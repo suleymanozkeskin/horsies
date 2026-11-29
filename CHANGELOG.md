@@ -8,6 +8,15 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
+0.9.0 adds the TypeScript client, the npm package `horsies` for Node 26
+and Bun 1.4, and the npm package `@horsies/eslint-plugin`. The wheel, the four
+crates and every npm package carry one version. The release also renames many
+names of the Python, Rust and CLI surfaces to full words and closes more types
+into unions, so most of these changes are breaking. The release date is the
+date of the prepare step and moves to the release date when the owner approves.
+
 ### TypeScript client (npm package `horsies`)
 
 - **A third client: the npm package `horsies`, for Node 26 and Bun 1.4.**
