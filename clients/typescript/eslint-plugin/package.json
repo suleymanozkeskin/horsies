@@ -1,7 +1,7 @@
 {
   "name": "@horsies/eslint-plugin",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.8.2",
   "description": "ESLint rule for the horsies TypeScript client: an expression statement that drops a horsies Result is an error",
   "license": "MIT",
   "homepage": "https://suleymanozkeskin.github.io/horsies/",
