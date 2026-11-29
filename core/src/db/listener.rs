@@ -506,9 +506,27 @@ impl Shared {
         self.notifications.load(Ordering::Relaxed)
     }
 
-    fn confirm_waiting(&self) {
+    /// Confirms the waiting subscribers whose channel the connection has
+    /// LISTENed (`listened`). Any other waiting subscriber stays waiting: it
+    /// registered after the snapshot of the turn, and its registration stored
+    /// a `task_wake` permit, so the next turn LISTENs its channel and then
+    /// confirms it.
+    fn confirm_listened(&self, listened: &HashSet<ChannelName>) {
+        self.confirm_where(|channel| listened.contains(channel));
+    }
+
+    /// Confirms every waiting subscriber while the link is down after a
+    /// working connection: the subscriber reads a gap after the reconnect.
+    fn confirm_all_waiting(&self) {
+        self.confirm_where(|_| true);
+    }
+
+    fn confirm_where(&self, confirmed: impl Fn(&ChannelName) -> bool) {
         let mut registry = lock(&self.registry);
         for subscriber in registry.subscribers.values_mut() {
+            if !confirmed(&subscriber.channel) {
+                continue;
+            }
             match std::mem::replace(&mut subscriber.confirmation, Confirmation::Confirmed) {
                 Confirmation::Waiting(sender) => {
                     let _caller_gone = sender.send(Ok(()));
@@ -924,7 +942,7 @@ async fn step_down(
     }
     if Instant::now() < down.retry_at {
         if let History::ConnectedBefore = down.history {
-            shared.confirm_waiting();
+            shared.confirm_all_waiting();
         }
         tokio::select! {
             () = tokio::time::sleep_until(down.retry_at) => {}
@@ -938,7 +956,7 @@ async fn step_down(
     };
     match started {
         Ok(up) => {
-            shared.confirm_waiting();
+            shared.confirm_listened(&up.listened);
             match down.history {
                 History::ConnectedBefore => {
                     tracing::info!(target: LOG_TARGET, "the listener reconnected");
@@ -954,7 +972,7 @@ async fn step_down(
                 History::NeverConnected => shared.fail_waiting(&SubscribeError::StartFailed {
                     cause: Arc::new(failure),
                 }),
-                History::ConnectedBefore => shared.confirm_waiting(),
+                History::ConnectedBefore => shared.confirm_all_waiting(),
             }
             Link::Down(down.after_failure())
         }
@@ -996,7 +1014,7 @@ async fn step_up(shared: &Arc<Shared>, mut up: Box<UpState>, snapshot: &Snapshot
         up.driver.abort();
         return Link::Down(DownState::after_loss());
     }
-    shared.confirm_waiting();
+    shared.confirm_listened(&up.listened);
     tokio::select! {
         end = &mut up.ended => {
             match end {
@@ -1310,6 +1328,55 @@ mod tests {
         shared.stop_all();
         assert_eq!(other_channel.recv().await, WakeEvent::Stopped);
         assert_eq!(queue.recv().await, PayloadEvent::Stopped);
+    }
+
+    /// A waiting subscriber is confirmed only when its channel is LISTENed;
+    /// the others stay waiting.
+    #[tokio::test]
+    async fn confirm_listened_confirms_only_the_listened_channels() {
+        let shared = Shared {
+            registry: Mutex::new(Registry {
+                lifecycle: Lifecycle::Running,
+                next_id: 0,
+                subscribers: HashMap::new(),
+            }),
+            task_wake: Notify::new(),
+            notifications: AtomicU64::new(0),
+        };
+        let listened_channel = ChannelName::parse("task_done").expect("valid name");
+        let unlistened_channel = ChannelName::parse("workflow_done").expect("valid name");
+        let mut receivers = Vec::new();
+        {
+            let mut registry = lock(&shared.registry);
+            for (id, channel) in [(0, listened_channel.clone()), (1, unlistened_channel)] {
+                let (sender, receiver) = oneshot::channel();
+                receivers.push(receiver);
+                let _previous = registry.subscribers.insert(
+                    SubscriberId(id),
+                    Subscriber {
+                        channel,
+                        sink: Sink::Wake {
+                            filter: PayloadFilter::AnyPayload,
+                            slot: Arc::new(WakeSlot::new()),
+                        },
+                        confirmation: Confirmation::Waiting(sender),
+                    },
+                );
+            }
+        }
+
+        shared.confirm_listened(&HashSet::from([listened_channel]));
+
+        let mut unlistened = receivers.pop().expect("two receivers");
+        let mut listened = receivers.pop().expect("two receivers");
+        assert!(matches!(listened.try_recv(), Ok(Ok(()))));
+        assert!(
+            matches!(
+                unlistened.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ),
+            "a subscriber whose channel is not LISTENed stays waiting",
+        );
     }
 
     /// The subscribers in the registry of `listener`.

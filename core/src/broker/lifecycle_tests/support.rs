@@ -1052,13 +1052,37 @@ enum DropTarget {
     RequestCarrying(Vec<u8>),
 }
 
+/// Where a [`DelayTarget`] holds the request it hits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DelayPoint {
+    /// The proxy holds the request before it sends it to the server.
+    Request,
+    /// The proxy holds the server's reply before it sends it to the client.
+    Reply,
+}
+
+/// A hold of one request, or of its reply, that carries a marker.
+#[derive(Debug)]
+struct DelayTarget {
+    marker: Vec<u8>,
+    point: DelayPoint,
+    duration: std::time::Duration,
+}
+
+/// The delays that are armed and not hit yet.
+type ArmedDelays = Arc<Mutex<Vec<DelayTarget>>>;
+
 /// A TCP proxy to the test database (Python's `RoundTripProxy`). It counts
 /// round trips, and it can drop the reply to one request: the next request,
 /// or the next request that carries a marker. The server receives and runs
-/// the request; the client gets no reply and then a closed connection.
+/// the request; the client gets no reply and then a closed connection. It
+/// can also hold one request, or its reply, that carries a marker, for a
+/// fixed time.
 pub(crate) struct WireProxy {
     port: u16,
     target: Arc<Mutex<DropTarget>>,
+    delays: ArmedDelays,
+    delays_released: Arc<AtomicU32>,
     dropped: Arc<AtomicBool>,
     round_trips: Arc<AtomicU32>,
     accept_loop: tokio::task::JoinHandle<()>,
@@ -1074,6 +1098,8 @@ impl WireProxy {
             .expect("bind the proxy");
         let port = listener.local_addr().expect("proxy address").port();
         let target = Arc::new(Mutex::new(DropTarget::Disarmed));
+        let delays: ArmedDelays = Arc::new(Mutex::new(Vec::new()));
+        let delays_released = Arc::new(AtomicU32::new(0));
         let dropped = Arc::new(AtomicBool::new(false));
         let round_trips = Arc::new(AtomicU32::new(0));
         let accept_loop = tokio::spawn(accept_connections(
@@ -1082,6 +1108,8 @@ impl WireProxy {
             upstream_port,
             RelayState {
                 target: Arc::clone(&target),
+                delays: Arc::clone(&delays),
+                delays_released: Arc::clone(&delays_released),
                 dropped: Arc::clone(&dropped),
                 round_trips: Arc::clone(&round_trips),
             },
@@ -1089,6 +1117,8 @@ impl WireProxy {
         Self {
             port,
             target,
+            delays,
+            delays_released,
             dropped,
             round_trips,
             accept_loop,
@@ -1121,6 +1151,52 @@ impl WireProxy {
         self.arm(DropTarget::RequestCarrying(marker.to_vec()));
     }
 
+    /// Hold the next request, of any connection, whose bytes carry `marker`
+    /// for `duration` before the server gets it. The requests before it are
+    /// relayed. The hold hits once.
+    ///
+    /// Panics when `marker` is empty or longer than
+    /// [`PROXY_MARKER_MAX_BYTES`].
+    pub(crate) fn delay_request_carrying(&self, marker: &[u8], duration: std::time::Duration) {
+        self.arm_delay(marker, DelayPoint::Request, duration);
+    }
+
+    /// Hold the reply to the next request, of any connection, whose bytes
+    /// carry `marker` for `duration` before the client gets it. The server
+    /// runs the request at once. The hold hits once.
+    ///
+    /// Panics when `marker` is empty or longer than
+    /// [`PROXY_MARKER_MAX_BYTES`].
+    pub(crate) fn delay_reply_to_request_carrying(
+        &self,
+        marker: &[u8],
+        duration: std::time::Duration,
+    ) {
+        self.arm_delay(marker, DelayPoint::Reply, duration);
+    }
+
+    fn arm_delay(&self, marker: &[u8], point: DelayPoint, duration: std::time::Duration) {
+        assert!(
+            (1..=PROXY_MARKER_MAX_BYTES).contains(&marker.len()),
+            "a request marker has 1 to {PROXY_MARKER_MAX_BYTES} bytes, not {}",
+            marker.len()
+        );
+        self.delays
+            .lock()
+            .expect("the proxy's delays")
+            .push(DelayTarget {
+                marker: marker.to_vec(),
+                point,
+                duration,
+            });
+    }
+
+    /// Delays that have hit a request and have ended their hold: the held
+    /// request was sent, or the held reply was relayed.
+    pub(crate) fn delays_released(&self) -> u32 {
+        self.delays_released.load(Ordering::SeqCst)
+    }
+
     fn arm(&self, target: DropTarget) {
         *self.target.lock().expect("the proxy's drop target") = target;
     }
@@ -1146,6 +1222,8 @@ impl WireProxy {
 #[derive(Debug, Clone)]
 struct RelayState {
     target: Arc<Mutex<DropTarget>>,
+    delays: ArmedDelays,
+    delays_released: Arc<AtomicU32>,
     dropped: Arc<AtomicBool>,
     round_trips: Arc<AtomicU32>,
 }
@@ -1186,9 +1264,14 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
     let opened_by_request = Arc::clone(&request_open);
     let RelayState {
         target,
+        delays,
+        delays_released,
         dropped,
         round_trips,
     } = state;
+    let reply_hold = Arc::new(Mutex::new(None::<std::time::Duration>));
+    let reply_hold_by_request = Arc::clone(&reply_hold);
+    let released_by_request = Arc::clone(&delays_released);
     let requests = tokio::spawn(async move {
         let mut buffer = vec![0_u8; PROXY_BUFFER_BYTES];
         let mut request_tail: Vec<u8> = Vec::with_capacity(2 * PROXY_REQUEST_TAIL_BYTES);
@@ -1205,7 +1288,16 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
             if hits_drop_target(&target, &request_tail, bytes) {
                 cut_by_request.store(true, Ordering::SeqCst);
             }
+            let request_hold = take_delay(&delays, DelayPoint::Request, &request_tail, bytes);
+            let reply_to_hold = take_delay(&delays, DelayPoint::Reply, &request_tail, bytes);
             keep_request_tail(&mut request_tail, bytes);
+            if let Some(duration) = reply_to_hold {
+                *reply_hold_by_request.lock().expect("the reply hold") = Some(duration);
+            }
+            if let Some(duration) = request_hold {
+                tokio::time::sleep(duration).await;
+                let _before = released_by_request.fetch_add(1, Ordering::SeqCst);
+            }
             if upstream_write.write_all(bytes).await.is_err() {
                 return;
             }
@@ -1223,11 +1315,36 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
             tokio::time::sleep(REPLY_DROP_SETTLE).await;
             break;
         }
+        let held = reply_hold.lock().expect("the reply hold").take();
+        if let Some(duration) = held {
+            tokio::time::sleep(duration).await;
+            let _before = delays_released.fetch_add(1, Ordering::SeqCst);
+        }
         if client_write.write_all(&buffer[..read]).await.is_err() {
             break;
         }
     }
     requests.abort();
+}
+
+/// Removes and returns the first armed delay of `point` whose marker the
+/// request carries. `request_tail` holds the last bytes of the earlier reads
+/// of the same request.
+fn take_delay(
+    delays: &Mutex<Vec<DelayTarget>>,
+    point: DelayPoint,
+    request_tail: &[u8],
+    read: &[u8],
+) -> Option<std::time::Duration> {
+    let mut armed = delays.lock().expect("the proxy's delays");
+    let window = [request_tail, read].concat();
+    let position = armed.iter().position(|delay| {
+        delay.point == point
+            && window
+                .windows(delay.marker.len())
+                .any(|part| part == delay.marker.as_slice())
+    })?;
+    Some(armed.remove(position).duration)
 }
 
 /// Whether one read of a client request hits `target`. `request_tail` holds
