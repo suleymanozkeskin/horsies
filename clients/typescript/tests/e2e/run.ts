@@ -21,7 +21,7 @@ import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { LAYER_FILES, type LayerFile, PENDING_SCENARIOS } from "./layers.ts";
-import { dropDatabase, randomHex, RUN_ID_VARIABLE, runDatabases, type ServerSettings, serverSettings, settingsRefusedText } from "./support/database.ts";
+import { dropDatabase, dropRefusedText, randomHex, RUN_ID_VARIABLE, runDatabases, type ServerSettings, serverSettings, settingsRefusedText } from "./support/database.ts";
 import { postgresErrorText } from "./support/postgres/client.ts";
 
 /** The runtimes of the lanes. */
@@ -165,7 +165,7 @@ async function dropLeftDatabases(settings: ServerSettings): Promise<readonly str
     const dropped = await dropDatabase(settings, name);
 
     if (!dropped.ok) {
-      process.stderr.write(`drop ${name}: ${postgresErrorText(dropped.error)}\n`);
+      process.stderr.write(`drop ${name}: ${dropRefusedText(dropped.error)}\n`);
     }
   }
 
