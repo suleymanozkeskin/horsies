@@ -75,7 +75,7 @@ COMMIT;
 
 The `FOR SHARE` lock holds the fence row until the commit. The `ON CONFLICT DO UPDATE` of a later attempt waits for that lock, so the later attempt takes the fence only after the write committed.
 
-The client pages show the first form in one statement: the Python page in [Defining Tasks](/horsies/tasks/defining-tasks/#fencing-token), the Rust page in [Defining Tasks](/horsies/rust/tasks/defining-tasks/#fencing-token).
+The client pages show the first form in one statement: the Python page in [Defining Tasks](/horsies/tasks/defining-tasks/#fencing-token), the Rust page in [Defining Tasks](/horsies/rust/tasks/defining-tasks/#fencing-token), the TypeScript page in [Defining Tasks](/horsies/typescript/tasks/defining-tasks/#fencing-token).
 
 ## Limits
 

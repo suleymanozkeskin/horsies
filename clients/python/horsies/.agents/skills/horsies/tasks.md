@@ -267,7 +267,7 @@ match outcome:  # a TaskOutcome[T, TaskError]
 
 ## Error Code Families
 
-The old flat `LibraryErrorCode` enum has been split into 4 families. The umbrella type alias is `BuiltInTaskCode`.
+Built-in error codes are in 4 families. The umbrella type alias is `BuiltInTaskCode`.
 
 ### `OperationalCode`
 

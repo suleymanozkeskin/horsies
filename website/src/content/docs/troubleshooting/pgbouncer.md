@@ -13,7 +13,7 @@ session-capable PostgreSQL URL: `database_url` is the pooled URL, a separate
 `session_database` holds the direct URL, and `pgbouncer_transaction_mode` is
 true. The API is on the client pages:
 [PgBouncer / Transaction Pooling](/horsies/configuration/broker-connections/#pgbouncer--transaction-pooling)
-(Python) and [PostgresConfig](/horsies/rust/configuration/app-config/#postgresconfig) (Rust).
+(Python) and [PostgresConfig](/horsies/rust/configuration/app-config/#postgresconfig) (Rust), and [PgBouncer](/horsies/typescript/configuration/app-config/#pgbouncer) (TypeScript).
 
 Managed providers, such as PlanetScale Postgres, may show separate pooled and
 direct connection strings. Verify the current ports and URLs in your provider

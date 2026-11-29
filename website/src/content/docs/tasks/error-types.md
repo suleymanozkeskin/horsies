@@ -369,7 +369,7 @@ def welcome_text(read: ReadResult[str, TaskError[WelcomeCode]]) -> str:
             return f"no outcome: {read_error.code}"
 ```
 
-Custom codes are auto-retried when `auto_retry_for` lists their members. `retry_for` takes code members only: built-in members, and members of the `Enum` class of `error_codes=`. `@app.task` refuses a plain `str` with `TASK_INVALID_OPTIONS`:
+Custom codes are auto-retried when `retry_for` lists their members. `retry_for` takes code members only: built-in members, and members of the `Enum` class of `error_codes=`. `@app.task` refuses a plain `str` with `TASK_INVALID_OPTIONS`:
 
 ```python
 class ApiCode(str, Enum):
