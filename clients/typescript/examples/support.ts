@@ -110,7 +110,7 @@ export function readErrorText(error: ReadError): string {
       return `no task has this id (${error.reason})`;
     case "resultNotAvailable":
       return `the task is ${error.status} and stores no result`;
-    case "storedResultUnreadable":
+    case "resultDeserializationError":
       return `the stored result does not read with the contract: ${error.cause}`;
     case "unknownCustomCode":
       return `the stored error has the code ${error.storedCode}, which the contract does not declare`;
@@ -141,7 +141,7 @@ export function workflowReadErrorText(error: WorkflowReadError): string {
       return "the workflow has no node with this id";
     case "resultNotReady":
       return "the node stores no result yet";
-    case "storedResultUnreadable":
+    case "resultDeserializationError":
       return `the stored result does not read with the contract: ${error.cause}`;
     case "unknownCustomCode":
       return `the stored error has the code ${error.storedCode}, which the contract does not declare`;

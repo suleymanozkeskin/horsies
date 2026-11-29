@@ -39,7 +39,7 @@ export type WorkflowReadError =
   /** The node exists and stores no result yet. */
   | ReadErrorTag<"resultNotReady">
   /** The stored value does not read with the handle's types. `cause` holds no value. */
-  | (ReadErrorTag<"storedResultUnreadable"> & { readonly cause: string })
+  | (ReadErrorTag<"resultDeserializationError"> & { readonly cause: string })
   /** The stored error has a custom code that the node's contract does not list. */
   | (ReadErrorTag<"unknownCustomCode"> & { readonly storedCode: string })
   /** A wait in a process that runs task bodies; nothing was read. */
@@ -95,7 +95,7 @@ export function readErrorOfHandle(error: HandleCoreError): WorkflowReadError {
       return Object.freeze({ kind: "workflowNotFound", code: RetrievalCode.WORKFLOW_NOT_FOUND });
     case "storedDataInvalid":
       return Object.freeze({
-        kind: "storedResultUnreadable",
+        kind: "resultDeserializationError",
         code: OperationalCode.RESULT_DESERIALIZATION_ERROR,
         cause: error.message,
       });

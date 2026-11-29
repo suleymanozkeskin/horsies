@@ -128,9 +128,9 @@ describe("WorkflowHandle.get", () => {
     [
       "a text that the strict check refused",
       { wait: { kind: "completed", result: { kind: "refused", cause: "x" } } },
-      "storedResultUnreadable",
+      "resultDeserializationError",
     ],
-    ["a NULL result", { wait: { kind: "completed", result: { kind: "none" } } }, "storedResultUnreadable"],
+    ["a NULL result", { wait: { kind: "completed", result: { kind: "none" } } }, "resultDeserializationError"],
     ["a failed read", { wait: { kind: "failed", error: rawDbFailed() } }, "databaseError"],
   ];
 
@@ -335,13 +335,13 @@ describe("WorkflowHandle.resultFor", () => {
     assert(!failed.ok && failed.error.kind === "databaseError" && failed.error.code === "DATABASE_ERROR");
   });
 
-  test("a stored text that the core's strict check refuses ends as storedResultUnreadable and never reaches the reader", async () => {
+  test("a stored text that the core's strict check refuses ends as resultDeserializationError and never reaches the reader", async () => {
     // The addon ran the strict check (`nodeResult`); a refused text crosses as its cause only, so no text is decoded.
     const refused = await handle({
       nodeResult: { kind: "stored", result: { kind: "refused", cause: "a repeated key" } },
     }).handle.resultFor("count");
 
-    assert.deepEqual(refused, { ok: false, error: { kind: "storedResultUnreadable", code: "RESULT_DESERIALIZATION_ERROR", cause: "a repeated key" } });
+    assert.deepEqual(refused, { ok: false, error: { kind: "resultDeserializationError", code: "RESULT_DESERIALIZATION_ERROR", cause: "a repeated key" } });
   });
 
   test("a handle by id reads with the contract that the caller gives", async () => {
@@ -380,12 +380,12 @@ describe("WorkflowHandle.resultFor", () => {
     assert.deepEqual(await byId.resultFor("child", child), { ok: true, value: { kind: "succeeded", value: 8 } });
   });
 
-  test("a sub-workflow node by id whose stored value is not the child's declared output: storedResultUnreadable", async () => {
+  test("a sub-workflow node by id whose stored value is not the child's declared output: resultDeserializationError", async () => {
     const { byId } = byIdReading(okEnvelope('"eight"'));
     const read = await byId.resultFor("child", child);
 
     assert(!read.ok);
-    assert.equal(read.error.kind, "storedResultUnreadable");
+    assert.equal(read.error.kind, "resultDeserializationError");
   });
 
   test("a sub-workflow node by id of a child that the app does not list: noTypeAvailable, no read", async () => {

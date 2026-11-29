@@ -39,7 +39,7 @@ export function workflowReadErrorText(error: WorkflowReadError): string {
       return "the workflow has no node of the id";
     case "resultNotReady":
       return "the node stores no result yet";
-    case "storedResultUnreadable":
+    case "resultDeserializationError":
       return `the stored result does not read: ${error.cause}`;
     case "unknownCustomCode":
       return `the stored error has the undeclared code ${error.storedCode}`;

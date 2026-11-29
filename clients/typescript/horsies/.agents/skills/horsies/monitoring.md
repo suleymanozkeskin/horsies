@@ -91,7 +91,7 @@ export async function checkHealth(app: Horsies): Promise<boolean> {
   per handle, as a send does; then it reads only. The database ping reads
   only.
 - `BoundedTaskList<T>` is `{ kind: "complete", rows }` or
-  `{ kind: "truncated", rows, bound }`, at most `TASK_LIST_ROW_BOUND` (10,000) rows.
+  `{ kind: "truncated", rows, bound }`, at most `TASK_LIST_BOUND` (10,000) rows.
 - `WorkerStateSnapshot.profile` is `{ kind: "named", name }` (the worker
   profile that the worker runs) or `{ kind: "notRecorded" }` (a worker of a
   build before schema migration 1004). A value that the worker could not
@@ -820,7 +820,7 @@ import {
   type StaleTasksQuery,
   // Monitoring reads
   type Monitoring, MONITORING_WINDOW_DEFAULT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH, MAX_BREAKDOWN_LIMIT,
-  MAX_WORKFLOW_RUNS_LIMIT, TASK_LIST_ROW_BOUND, MonitoringQueryRefusalCode, TaskStatus,
+  MAX_WORKFLOW_RUNS_LIMIT, TASK_LIST_BOUND, MonitoringQueryRefusalCode, TaskStatus,
   type MonitoringWindow, type TaskFilters, type TaskStatusCountsQuery, type TaskFacetsQuery, type TaskBreakdownQuery,
   type TaskListQuery, type TaskSort, type TaskSortField, type SortDirection, type TaskGroupBy,
   type ErrorCategory, type WorkflowRunsQuery,

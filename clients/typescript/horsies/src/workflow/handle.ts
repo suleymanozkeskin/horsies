@@ -457,7 +457,7 @@ function checkedOutcome(result: CheckedText, form: ReadForm): ReadOutcome {
 }
 
 function unreadable(cause: string): ReadOutcome {
-  return err(Object.freeze({ kind: "storedResultUnreadable", code: OperationalCode.RESULT_DESERIALIZATION_ERROR, cause }));
+  return err(Object.freeze({ kind: "resultDeserializationError", code: OperationalCode.RESULT_DESERIALIZATION_ERROR, cause }));
 }
 
 /** The result of one node with open codes and a JSON value. Pure. */

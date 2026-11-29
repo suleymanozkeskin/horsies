@@ -37,6 +37,15 @@ and there is no migration contract between pre-1.0 versions.
   packages through `typescript-packages.yml`, and publishes them with the
   new input `publish_npm`. The wheel, the four crates and every npm package
   carry one version.
+- **Rename: the read-error kind `storedResultUnreadable` is
+  `resultDeserializationError`.** The kind still has the code
+  `RESULT_DESERIALIZATION_ERROR`. A `switch` over the read errors names the
+  new kind.
+- **Rename: `TASK_LIST_ROW_BOUND` is `TASK_LIST_BOUND`.** The constant is
+  exported from `horsies` with the value 10,000, the name that the
+  core uses.
+- **Rename: the parameter of `AttemptNumber.parse` is `number`.** The call
+  is the same; the name shows in the signature.
 
 ### Added
 
