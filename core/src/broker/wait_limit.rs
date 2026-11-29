@@ -49,16 +49,34 @@ impl TryFrom<Duration> for BoundedWait {
     /// Errors: [`WaitLimitRefused`] for a longer limit.
     fn try_from(limit: Duration) -> Result<Self, Self::Error> {
         match limit {
-            above if above > Duration::from_millis(MAX_WAIT_LIMIT_MS) => Err(WaitLimitRefused),
+            above if above > Duration::from_millis(MAX_WAIT_LIMIT_MS) => {
+                Err(WaitLimitRefused::above_the_bound(above))
+            }
             within => Ok(Self(within)),
         }
     }
 }
 
-/// A limit above [`MAX_WAIT_LIMIT_MS`]. The message holds no input value.
+/// A limit above [`MAX_WAIT_LIMIT_MS`]: the limit that was asked for and the
+/// limit that a wait accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the wait limit is above {} ms (about 49.7 days)", MAX_WAIT_LIMIT_MS)]
-pub struct WaitLimitRefused;
+#[error("the wait limit is above {} ms (about 49.7 days)", .limit.as_millis())]
+pub struct WaitLimitRefused {
+    /// The `Within` limit of the refused wait.
+    pub requested: Duration,
+    /// The longest limit a wait accepts: [`MAX_WAIT_LIMIT_MS`] milliseconds.
+    pub limit: Duration,
+}
+
+impl WaitLimitRefused {
+    /// The refusal of `requested`, which is above the bound. Pure.
+    pub const fn above_the_bound(requested: Duration) -> Self {
+        Self {
+            requested,
+            limit: Duration::from_millis(MAX_WAIT_LIMIT_MS),
+        }
+    }
+}
 
 /// A wait limit that passed the bound check: the form a core wait runs
 /// with.
@@ -144,7 +162,7 @@ mod tests {
         for limit in limits_above_the_bound() {
             assert_eq!(
                 BoundedWait::try_from(limit),
-                Err(WaitLimitRefused),
+                Err(WaitLimitRefused::above_the_bound(limit)),
                 "{limit:?}"
             );
         }
@@ -153,9 +171,18 @@ mod tests {
     #[test]
     fn the_refusal_names_the_bound() {
         assert_eq!(
-            WaitLimitRefused.to_string(),
+            WaitLimitRefused::above_the_bound(Duration::MAX).to_string(),
             "the wait limit is above 4294967295 ms (about 49.7 days)",
         );
+    }
+
+    #[test]
+    fn the_refusal_carries_the_requested_wait_and_the_limit() {
+        let requested = Duration::from_millis(MAX_WAIT_LIMIT_MS + 1);
+        let refused = BoundedWait::try_from(requested).expect_err("above the bound");
+        assert_eq!(refused.requested, requested);
+        assert_eq!(refused.limit, Duration::from_millis(MAX_WAIT_LIMIT_MS));
+        assert!(refused.to_string().contains(&MAX_WAIT_LIMIT_MS.to_string()));
     }
 
     #[test]
@@ -172,7 +199,7 @@ mod tests {
         for limit in limits_above_the_bound() {
             assert_eq!(
                 WaitLimit::parse(Some(limit)),
-                Err(WaitLimitRefused),
+                Err(WaitLimitRefused::above_the_bound(limit)),
                 "{limit:?}"
             );
         }

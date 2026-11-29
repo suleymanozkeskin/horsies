@@ -871,7 +871,9 @@ mod tests {
             },
             ReadError::InvalidInput {
                 task_id: task(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1,
+                )),
             },
             ReadError::wait_inside_task("TaskHandle.get()"),
             ReadError::AsyncContext {
@@ -927,7 +929,9 @@ mod tests {
             },
             ReadError::InvalidInput {
                 task_id: task(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1,
+                )),
             },
             ReadError::wait_inside_task("TaskHandle.get()"),
             ReadError::AsyncContext {
@@ -957,7 +961,7 @@ mod tests {
     fn an_invalid_input_names_the_task_and_the_bound() {
         let error = ReadError::InvalidInput {
             task_id: task(),
-            cause: WaitLimitRefused,
+            cause: WaitLimitRefused::above_the_bound(Duration::from_millis(MAX_WAIT_LIMIT_MS + 1)),
         };
         assert_eq!(
             error.to_string(),
@@ -1141,13 +1145,15 @@ mod tests {
     fn a_limit_above_the_bound_is_invalid_input_with_the_task_id() {
         assert_eq!(
             checked_wait(WaitLimit::Within(Duration::MAX)),
-            Err(WaitLimitRefused)
+            Err(WaitLimitRefused::above_the_bound(Duration::MAX))
         );
         assert_eq!(
             checked_task_wait(task(), above_the_bound()),
             Err(ReadError::InvalidInput {
                 task_id: task(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1
+                )),
             }),
         );
     }
@@ -1167,7 +1173,9 @@ mod tests {
             refused,
             ReadError::InvalidInput {
                 task_id: task(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1
+                )),
             },
         );
         assert_eq!(refused.code().as_str(), "INVALID_INPUT");

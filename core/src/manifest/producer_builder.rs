@@ -25,7 +25,7 @@ const SHORT_URL_SCHEME: &str = "postgres://";
 ///
 /// The cause names the bound, never the value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BrokerSettingRefused {
+pub enum DatabaseSettingRefused {
     /// `pool_size` is outside 1 to [`super::MAX_POOL_CONNECTIONS`].
     #[error("database.pool_size: {cause}")]
     PoolSize { cause: String },
@@ -38,7 +38,7 @@ pub enum BrokerSettingRefused {
     Socket(SocketValueRefused),
 }
 
-impl BrokerSettingRefused {
+impl DatabaseSettingRefused {
     /// The `PostgresConfig` field that holds the refused value.
     pub fn field(&self) -> &'static str {
         match self {
@@ -78,7 +78,7 @@ impl BrokerSettingRefused {
 pub fn producer_manifest(
     config: &PostgresConfig,
     schema: SchemaMode,
-) -> Result<ProducerManifest, Vec<BrokerSettingRefused>> {
+) -> Result<ProducerManifest, Vec<DatabaseSettingRefused>> {
     Ok(ProducerManifest {
         manifest_version: ManifestVersion::CURRENT,
         database: database_manifest(config)?,
@@ -124,19 +124,19 @@ pub fn core_database_url(url: &str) -> DatabaseUrl {
 
 fn database_manifest(
     config: &PostgresConfig,
-) -> Result<DatabaseManifest, Vec<BrokerSettingRefused>> {
+) -> Result<DatabaseManifest, Vec<DatabaseSettingRefused>> {
     let pool_size = PoolSize::try_from(config.pool_size)
-        .map_err(|cause| BrokerSettingRefused::PoolSize { cause });
+        .map_err(|cause| DatabaseSettingRefused::PoolSize { cause });
     let max_overflow = PoolConnections::try_from(config.max_overflow)
-        .map_err(|cause| BrokerSettingRefused::MaxOverflow { cause });
+        .map_err(|cause| DatabaseSettingRefused::MaxOverflow { cause });
     let keepalives = config
         .tcp_keepalives
         .checked()
-        .map_err(BrokerSettingRefused::Socket);
+        .map_err(DatabaseSettingRefused::Socket);
     let user_timeout = config
         .tcp_user_timeout
         .checked()
-        .map_err(BrokerSettingRefused::Socket);
+        .map_err(DatabaseSettingRefused::Socket);
     match (pool_size, max_overflow, keepalives, user_timeout) {
         (Ok(pool_size), Ok(max_overflow), Ok(tcp_keepalives), Ok(tcp_user_timeout)) => {
             Ok(DatabaseManifest {
@@ -314,7 +314,7 @@ mod tests {
         };
         let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
             .expect_err("three values are outside their bounds");
-        let fields: Vec<&str> = refused.iter().map(BrokerSettingRefused::field).collect();
+        let fields: Vec<&str> = refused.iter().map(DatabaseSettingRefused::field).collect();
         assert_eq!(
             fields,
             ["pool_size", "max_overflow", "tcp_user_timeout.milliseconds"]

@@ -263,7 +263,9 @@ fn each_read_failure_has_python_s_code() {
         (
             WorkflowReadError::InvalidInput {
                 workflow_id: workflow(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(std::time::Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1,
+                )),
             },
             RetrievalCode::InvalidInput.into(),
         ),
@@ -309,7 +311,9 @@ async fn a_get_above_the_bound_is_invalid_input_before_any_statement() {
         refused,
         WorkflowReadError::InvalidInput {
             workflow_id: workflow(),
-            cause: WaitLimitRefused,
+            cause: WaitLimitRefused::above_the_bound(std::time::Duration::from_millis(
+                MAX_WAIT_LIMIT_MS + 1,
+            )),
         },
     );
     assert_eq!(refused.code().as_str(), "INVALID_INPUT");

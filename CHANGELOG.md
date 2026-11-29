@@ -272,6 +272,12 @@ and there is no migration contract between pre-1.0 versions.
     read takes (`None` for no limit), or `WaitLimitRefused` for a `Within`
     limit above `MAX_WAIT_LIMIT_MS`. `WaitLimitRefused` stays public as the
     `cause` of `ReadError::InvalidInput` and `WorkflowReadError::InvalidInput`.
+  - `WaitLimitRefused` is a struct with two fields: `requested` (the limit
+    that was asked for) and `limit` (the longest limit a wait accepts), both
+    `std::time::Duration`. It was a unit struct. Its text is unchanged. The
+    constructor `WaitLimitRefused::above_the_bound(requested)` builds one.
+  - The core enum `BrokerSettingRefused` is `DatabaseSettingRefused`
+    (`horsies_core::manifest`).
 
 - **The child program of a host child is named `host`, not `rust`.** In the
   worker manifest, `child_launch.program` has the kind `HOST` (was `RUST`),
