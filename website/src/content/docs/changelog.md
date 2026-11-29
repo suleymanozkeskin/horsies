@@ -13,6 +13,36 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+### TypeScript client (npm package `horsies`)
+
+- **A third client: the npm package `horsies`, for Node 26 and Bun 1.4.**
+  It runs on the same core as the Python client and the Rust client, and
+  loads the core as a prebuilt native addon. A database belongs to one
+  client: the core refuses a database that another client installed.
+- **Tasks and workflows.** `defineTask` and `defineWorkflow` declare the
+  argument and result types with the `h.*` wire types or with zod schemas
+  (`horsies/zod`); the signature is the stored form. `app.send` sends a
+  task, `app.start` starts a workflow, and each handle reads its outcome.
+  Every fallible call returns a `Result` with a closed union of named
+  errors.
+- **Workers, schedules and operations.** A worker runs tasks in the three
+  execution modes, with worker profiles. The package also has schedules,
+  cancellation, rerun (`horsies/rerun/pg`, `horsies/rerun/postgres`), the
+  health reads, the monitoring queries, a mountable web UI handler,
+  OpenTelemetry tracing and the `horsies` CLI.
+- **Platform packages.** The native addon of each platform is in its own
+  package: `@horsies/native-linux-x64-gnu` (glibc 2.17 or later),
+  `@horsies/native-linux-arm64-gnu` (glibc 2.28 or later) and
+  `@horsies/native-darwin-arm64`. Each is an optional dependency of
+  `horsies`; an install runs no install script.
+- **Lint rule.** The package `@horsies/eslint-plugin` has the rule
+  `horsies/no-dropped-result`: an expression statement that drops a horsies
+  `Result` is an error.
+- **Release workflow.** `release.yml` builds, packs and checks the npm
+  packages through `typescript-packages.yml`, and publishes them with the
+  new input `publish_npm`. The wheel, the four crates and every npm package
+  carry one version.
+
 ### Added
 
 - **Rust: `TestRun` installs the facts of a run for a unit test.**
