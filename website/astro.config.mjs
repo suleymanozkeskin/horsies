@@ -356,6 +356,7 @@ export default defineConfig({
 							label: 'Migrations',
 							items: [
 								{ label: 'Switching to 0.8.0', slug: 'rust/migrations/switching-to-0-8-0' },
+								{ label: 'Switching to 0.8.2', slug: 'rust/migrations/switching-to-0-8-2' },
 							],
 						},
 					],
@@ -443,6 +444,7 @@ export default defineConfig({
 						{ label: 'Migrating to 0.6.0', slug: 'migrations/migration-to-0-6-0' },
 						{ label: 'Migrating to 0.7.0', slug: 'migrations/migration-to-0-7-0' },
 						{ label: 'Migrating to 0.8.0', slug: 'migrations/migration-to-0-8-0' },
+						{ label: 'Migrating to 0.8.2', slug: 'migrations/migration-to-0-8-2' },
 					],
 				},
 				{

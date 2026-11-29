@@ -15,7 +15,7 @@ Consequences:
 - A task declares the type of each parameter and of its result. A client refuses, at task definition, a type that cannot cross the wire.
 - Two types with the same fields decode interchangeably when the reader's declared type matches either. The wire stores values, not classes.
 
-The types that each client accepts, and its codec API, are on the client pages: [Task Types](/horsies/tasks/task-types/) (Python) and [Defining Tasks](/horsies/rust/tasks/defining-tasks/) (Rust: the input and output types are serde types).
+The types that each client accepts, and its codec API, are on the client pages: [Task Types](/horsies/tasks/task-types/) (Python) and [Defining Tasks](/horsies/rust/tasks/defining-tasks/) (Rust: the input and output types are serde types), and [Wire Types](/horsies/typescript/tasks/wire-types/) (TypeScript).
 
 A `SignatureValidationError` of the Python client names the refused type and links this page. The allowed types are in [Type Surface at the Boundary](/horsies/tasks/task-types/#type-surface-at-the-boundary), and the refused shapes in [Shapes Refused at Definition](/horsies/tasks/task-types/#shapes-refused-at-definition).
 

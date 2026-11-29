@@ -17,7 +17,7 @@ Retention is about work that went right and is now history. A knob that
 decides when a record is deleted was never a recovery knob, so as of
 this release it no longer lives on `RecoveryConfig`.
 
-The API is on the client pages: [Retention Configuration](/horsies/configuration/app-config/#retention-configuration) (Python) and [AppConfig](/horsies/rust/configuration/app-config/#appconfig) (Rust).
+The API is on the client pages: [Retention Configuration](/horsies/configuration/app-config/#retention-configuration) (Python) and [AppConfig](/horsies/rust/configuration/app-config/#appconfig) (Rust), and [Retention](/horsies/typescript/configuration/app-config/#retention) (TypeScript).
 
 ## Retention per queue
 
@@ -83,7 +83,7 @@ For example, a send on the mapped `emails` queue keeps its record 7 days;
 a send on the same queue that asks for 30 days keeps its record 30 days.
 The send API is on the client pages:
 [Send With a Listed Retention Period](/horsies/tasks/sending-tasks/#send-with-a-listed-retention-period)
-(Python) and [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) (Rust).
+(Python) and [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) (Rust), and [Send Options](/horsies/typescript/tasks/sending-tasks/#send-options) (TypeScript).
 
 An explicit finite period must be one this process registers: the
 default, a mapped period, or one in `retention_periods`. Any other period

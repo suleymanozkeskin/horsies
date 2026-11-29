@@ -16,7 +16,7 @@ Tasks can become stale when:
 
 Horsies automatically detects and recovers these tasks.
 
-The settings are the `recovery` section of the app config. The API is on the client pages: [Recovery Configuration](/horsies/configuration/app-config/#recovery-configuration) (Python) and [AppConfig](/horsies/rust/configuration/app-config/#appconfig) (Rust).
+The settings are the `recovery` section of the app config. The API is on the client pages: [Recovery Configuration](/horsies/configuration/app-config/#recovery-configuration) (Python) and [AppConfig](/horsies/rust/configuration/app-config/#appconfig) (Rust), and [Recovery](/horsies/typescript/configuration/app-config/#recovery) (TypeScript).
 
 ## Fields
 
