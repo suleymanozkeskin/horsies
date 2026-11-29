@@ -1069,6 +1069,13 @@ struct DelayTarget {
     duration: std::time::Duration,
 }
 
+/// The count of delays that have hit a request, and the signal of each hit.
+#[derive(Debug, Default)]
+struct DelayHits {
+    count: AtomicU32,
+    hit: tokio::sync::Notify,
+}
+
 /// The delays that are armed and not hit yet.
 type ArmedDelays = Arc<Mutex<Vec<DelayTarget>>>;
 
@@ -1083,6 +1090,7 @@ pub(crate) struct WireProxy {
     target: Arc<Mutex<DropTarget>>,
     delays: ArmedDelays,
     delays_released: Arc<AtomicU32>,
+    delays_hit: Arc<DelayHits>,
     dropped: Arc<AtomicBool>,
     round_trips: Arc<AtomicU32>,
     accept_loop: tokio::task::JoinHandle<()>,
@@ -1100,6 +1108,7 @@ impl WireProxy {
         let target = Arc::new(Mutex::new(DropTarget::Disarmed));
         let delays: ArmedDelays = Arc::new(Mutex::new(Vec::new()));
         let delays_released = Arc::new(AtomicU32::new(0));
+        let delays_hit = Arc::new(DelayHits::default());
         let dropped = Arc::new(AtomicBool::new(false));
         let round_trips = Arc::new(AtomicU32::new(0));
         let accept_loop = tokio::spawn(accept_connections(
@@ -1110,6 +1119,7 @@ impl WireProxy {
                 target: Arc::clone(&target),
                 delays: Arc::clone(&delays),
                 delays_released: Arc::clone(&delays_released),
+                delays_hit: Arc::clone(&delays_hit),
                 dropped: Arc::clone(&dropped),
                 round_trips: Arc::clone(&round_trips),
             },
@@ -1119,6 +1129,7 @@ impl WireProxy {
             target,
             delays,
             delays_released,
+            delays_hit,
             dropped,
             round_trips,
             accept_loop,
@@ -1191,6 +1202,18 @@ impl WireProxy {
             });
     }
 
+    /// Waits until `count` delays have hit a request: the proxy has seen the
+    /// request and holds it, or holds its reply. Returns `false` when `bound`
+    /// passes first.
+    pub(crate) async fn wait_for_delays_hit(&self, count: u32, bound: std::time::Duration) -> bool {
+        let waiting = async {
+            while self.delays_hit.count.load(Ordering::SeqCst) < count {
+                self.delays_hit.hit.notified().await;
+            }
+        };
+        tokio::time::timeout(bound, waiting).await.is_ok()
+    }
+
     /// Delays that have hit a request and have ended their hold: the held
     /// request was sent, or the held reply was relayed.
     pub(crate) fn delays_released(&self) -> u32 {
@@ -1224,6 +1247,7 @@ struct RelayState {
     target: Arc<Mutex<DropTarget>>,
     delays: ArmedDelays,
     delays_released: Arc<AtomicU32>,
+    delays_hit: Arc<DelayHits>,
     dropped: Arc<AtomicBool>,
     round_trips: Arc<AtomicU32>,
 }
@@ -1266,6 +1290,7 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
         target,
         delays,
         delays_released,
+        delays_hit,
         dropped,
         round_trips,
     } = state;
@@ -1293,6 +1318,10 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
             keep_request_tail(&mut request_tail, bytes);
             if let Some(duration) = reply_to_hold {
                 *reply_hold_by_request.lock().expect("the reply hold") = Some(duration);
+                note_delay_hit(&delays_hit);
+            }
+            if request_hold.is_some() {
+                note_delay_hit(&delays_hit);
             }
             if let Some(duration) = request_hold {
                 tokio::time::sleep(duration).await;
@@ -1325,6 +1354,11 @@ async fn relay(client: TcpStream, upstream: TcpStream, state: RelayState) {
         }
     }
     requests.abort();
+}
+
+fn note_delay_hit(hits: &DelayHits) {
+    let _before = hits.count.fetch_add(1, Ordering::SeqCst);
+    hits.hit.notify_one();
 }
 
 /// Removes and returns the first armed delay of `point` whose marker the

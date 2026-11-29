@@ -885,8 +885,8 @@ mod tests {
     /// Time that the held LISTEN request of the late subscriber keeps the
     /// server from LISTENing its channel.
     const HELD_LISTEN_REQUEST: Duration = Duration::from_millis(400);
-    /// Time that the UNLISTEN of the first channel gets to reach the proxy.
-    const UNLISTEN_REACHES_PROXY: Duration = Duration::from_millis(250);
+    /// The bound of the wait until the proxy holds the UNLISTEN reply.
+    const UNLISTEN_HELD_BOUND: Duration = Duration::from_secs(5);
     /// The wait for a notification that the test expects.
     const NOTIFICATION_WAIT: Duration = Duration::from_secs(5);
     const FIRST_CHANNEL: &str = "horsies_listen_gap_first";
@@ -919,7 +919,10 @@ mod tests {
             proxy.delay_reply_to_request_carrying(b"UNLISTEN", HELD_UNLISTEN_REPLY);
             proxy.delay_request_carrying(LATE_CHANNEL.as_bytes(), HELD_LISTEN_REQUEST);
             drop(first);
-            tokio::time::sleep(UNLISTEN_REACHES_PROXY).await;
+            assert!(
+                proxy.wait_for_delays_hit(1, UNLISTEN_HELD_BOUND).await,
+                "the proxy did not see the UNLISTEN of the dropped subscription",
+            );
             TurnInUnlisten {
                 proxy,
                 listener,
