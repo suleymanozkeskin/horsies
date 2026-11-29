@@ -142,7 +142,7 @@ async function downSlots(app: Horsies): Promise<void> {
 | `ExpiredTaskRow` field | Type |
 |------------------------|------|
 | `taskId` | `TaskId` |
-| `taskName`, `queueName` | `string` |
+| `taskName`, `queue` | `string` |
 | `priority` | `number` |
 | `sentAt`, `enqueuedAt`, `goodUntil` | `Temporal.Instant` |
 | `expiredFor` | `Temporal.Duration`: how long ago `goodUntil` passed, on the database clock |

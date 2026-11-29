@@ -1502,7 +1502,7 @@ export interface ExpiredTaskRow {
     // (undocumented)
     readonly priority: number;
     // (undocumented)
-    readonly queueName: string;
+    readonly queue: string;
     // (undocumented)
     readonly sentAt: Temporal.Instant;
     // (undocumented)
@@ -4584,7 +4584,7 @@ export interface TaskSendPayload {
     // (undocumented)
     readonly priority: number;
     // (undocumented)
-    readonly queueName: string;
+    readonly queue: string;
     // (undocumented)
     readonly retentionClassKey: RetentionClassKey | null;
     // (undocumented)

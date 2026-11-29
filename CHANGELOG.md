@@ -278,6 +278,8 @@ and there is no migration contract between pre-1.0 versions.
     constructor `WaitLimitRefused::above_the_bound(requested)` builds one.
   - The core enum `BrokerSettingRefused` is `DatabaseSettingRefused`
     (`horsies_core::manifest`).
+  - TypeScript: the field `queueName` is `queue` on `TaskSendPayload` and
+    `ExpiredTaskRow`.
 
 - **The child program of a host child is named `host`, not `rust`.** In the
   worker manifest, `child_launch.program` has the kind `HOST` (was `RUST`),

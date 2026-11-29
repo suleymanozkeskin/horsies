@@ -14,7 +14,7 @@ void describe("taskSendCoreErrorFromNative on this runtime", () => {
         task_id: "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b",
         payload: {
           task_name: "report",
-          queue_name: "default",
+          queue: "default",
           priority: 50,
           input_json: null,
           sent_at: SENT_AT_MICROSECONDS,

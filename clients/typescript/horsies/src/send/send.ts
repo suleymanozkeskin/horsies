@@ -245,7 +245,7 @@ function requestOfPayload(taskId: string, payload: TaskSendPayload): EnqueueRequ
   const request: EnqueueRequest = {
     taskId,
     taskName: payload.taskName,
-    queueName: payload.queueName,
+    queueName: payload.queue,
     priority: payload.priority,
     inputJson: payload.inputJson ?? EMPTY_INPUT,
     sentAtMicros: epochMicrosTowardPast(payload.sentAt),

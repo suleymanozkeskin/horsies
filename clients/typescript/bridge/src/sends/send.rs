@@ -606,7 +606,7 @@ fn command_of(
         task_id: uuid_of_text("taskId", &request.task_id)?,
         payload: TaskSendPayload {
             task_name: request.task_name,
-            queue_name: request.queue_name,
+            queue: request.queue_name,
             priority,
             input_json: request.input_json,
             sent_at: instant_of_epoch_micros("sentAtMicros", &request.sent_at_micros)?,
@@ -681,7 +681,7 @@ fn checked_send<'command>(
     Ok(CheckedSend::check(
         &payload.task_name,
         &payload.input_json,
-        &payload.queue_name,
+        &payload.queue,
         payload.priority,
         Some(payload.sent_at),
         None,
@@ -1035,7 +1035,7 @@ mod tests {
     fn a_failed_enqueue_names_its_send_catalog_class() {
         let payload = TaskSendPayload {
             task_name: "report".to_owned(),
-            queue_name: "default".to_owned(),
+            queue: "default".to_owned(),
             priority: 100,
             input_json: "{}".to_owned(),
             sent_at: Utc::now(),

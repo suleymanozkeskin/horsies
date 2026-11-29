@@ -121,7 +121,7 @@ describe("the monitoring reads and the cancel on sent tasks", () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0]?.taskId, taskId);
     assert.equal(rows[0]?.taskName, sentTask.name);
-    assert.equal(rows[0]?.queueName, "default");
+    assert.equal(rows[0]?.queue, "default");
 
     const stored = rows[0]?.goodUntil;
 
