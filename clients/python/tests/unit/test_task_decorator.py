@@ -2555,7 +2555,7 @@ def _make_enqueue_failed_error(
     from datetime import datetime, timezone
     payload = TaskSendPayload(
         task_name=task_name,
-        queue_name='default',
+        queue='default',
         priority=100,
         input_json='{"x":1}',
         sent_at=datetime(2025, 1, 1, tzinfo=timezone.utc),

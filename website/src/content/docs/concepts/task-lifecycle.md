@@ -190,4 +190,4 @@ Tasks can have a `good_until` deadline, set at send time:
 - Both paths produce a `TASK_EXPIRED` outcome code. No attempt row is written since user code never ran.
 - `good_until` also caps retries — a retry scheduled at or past the deadline is rejected.
 
-The API is on the client pages: [Set a Task Deadline](/horsies/tasks/sending-tasks/#set-a-task-deadline) (Python) and [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) (Rust).
+The API is on the client pages: [Set a Task Deadline](/horsies/tasks/sending-tasks/#set-a-task-deadline) (Python) and [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) (Rust), and [Send Options](/horsies/typescript/tasks/sending-tasks/#send-options) (TypeScript).

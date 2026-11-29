@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn a_config_error_keeps_its_code_notes_and_help() {
-        let error = AppConfigError::WorkerProfile(
+        let error = AppConfigError::InvalidWorkerProfile(
             HorsiesError::new("worker_profiles['empty']: the profile starts no children")
                 .with_code(HorsiesErrorCode::ConfigInvalidWorkerProfile)
                 .with_note("a worker of the profile runs no task")
@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn a_payload_error_has_hrs_227_and_no_help() {
-        let error = AppConfigError::Payload(
+        let error = AppConfigError::InvalidPayload(
             "payload.warn_bytes must be >= 1 (use None to disable)".to_owned(),
         );
         assert_eq!(

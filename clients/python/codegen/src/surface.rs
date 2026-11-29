@@ -2346,7 +2346,7 @@ const MONITORING_CLASSES: &[StubClass] = &[
         properties: &[
             property("task_id", "uuid.UUID"),
             property("task_name", "str"),
-            property("queue_name", "str"),
+            property("queue", "str"),
             property("priority", "int"),
             property("sent_at", "datetime.datetime"),
             property("enqueued_at", "datetime.datetime"),

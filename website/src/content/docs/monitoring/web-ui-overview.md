@@ -21,7 +21,7 @@ Each client ships the monitoring app as an option of its package: the
 crate. The install is on the client pages:
 [Install the Extra](/horsies/monitoring/web-ui-mount/#install-the-extra)
 (Python) and [Add the Feature](/horsies/rust/monitoring/web-ui-mount/#add-the-feature)
-(Rust).
+(Rust), and [Web UI Mount](/horsies/typescript/monitoring/web-ui-mount/) (TypeScript).
 
 ## Surfaces
 

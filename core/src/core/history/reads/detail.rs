@@ -15,7 +15,7 @@ use crate::test_support::sql::{self, CallError, TestConnection};
 pub struct HistoryTaskDetail {
     pub task_id: Uuid,
     pub task_name: String,
-    pub queue_name: String,
+    pub queue: String,
     pub priority: i32,
     /// Parsed at the read: a stored text that is not a task status is a
     /// contract error of the read.
@@ -236,7 +236,7 @@ pub(crate) fn history_detail_from_wire(
     Ok(HistoryTaskDetail {
         task_id: row.task_id,
         task_name: row.task_name,
-        queue_name: row.queue_name,
+        queue: row.queue_name,
         priority: row.priority,
         status,
         terminalization_kind: row.terminalization_kind,

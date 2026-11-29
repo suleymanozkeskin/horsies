@@ -267,7 +267,7 @@ match outcome:  # a TaskOutcome[T, TaskError]
 
 ## Error Code Families
 
-The old flat `LibraryErrorCode` enum has been split into 4 families. The umbrella type alias is `BuiltInTaskCode`.
+Built-in error codes are in 4 families. The umbrella type alias is `BuiltInTaskCode`.
 
 ### `OperationalCode`
 
@@ -611,7 +611,7 @@ Validation failure text never contains the refused value: each failure is `<loc>
 ```python
 @dataclass(slots=True, frozen=True)
 class TaskSendPayload:
-    task_name: str, queue_name: str, priority: int
+    task_name: str, queue: str, priority: int
     input_json: str | None  # the keyword arguments as one JSON object; None for none
     sent_at: datetime, good_until: datetime | None
     enqueue_delay_seconds: int | None, task_options: str | None

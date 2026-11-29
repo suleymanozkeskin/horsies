@@ -147,7 +147,7 @@ export interface StaleTaskRow {
 export interface ExpiredTaskRow {
   readonly taskId: TaskId;
   readonly taskName: string;
-  readonly queueName: string;
+  readonly queue: string;
   readonly priority: number;
   readonly sentAt: Temporal.Instant;
   readonly enqueuedAt: Temporal.Instant;
@@ -157,7 +157,7 @@ export interface ExpiredTaskRow {
 }
 
 /**
- * A task list, and whether it stopped at its bound: `truncated` holds the first `bound` rows (`TASK_LIST_ROW_BOUND`),
+ * A task list, and whether it stopped at its bound: `truncated` holds the first `bound` rows (`TASK_LIST_BOUND`),
  * and more rows match.
  */
 export type BoundedTaskList<T> =

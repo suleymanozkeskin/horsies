@@ -2951,7 +2951,7 @@ fn history_task_info(
         task_name: detail.task_name,
         status,
         // History column queue_name.
-        queue: detail.queue_name,
+        queue: detail.queue,
         priority: detail.priority,
         retry_count: detail.retry_count as u32,
         max_retries: detail.max_retries as u32,
@@ -5802,7 +5802,7 @@ mod task_info_code_tests {
         HistoryTaskDetail {
             task_id: test_uuid("0192b3a4-0000-7000-8000-000000000001"),
             task_name: "stored_result".to_owned(),
-            queue_name: "default".to_owned(),
+            queue: "default".to_owned(),
             priority: 100,
             status: crate::core::TaskStatus::Failed,
             terminalization_kind: "FAIL_RUNNING".to_owned(),

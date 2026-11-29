@@ -79,7 +79,7 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
         start_types.WorkflowStartErrorCode,
         horsies._catalog.workflow_start.WorkflowStartErrorCode,
         (
-            'BROKER_NOT_CONFIGURED',
+            'DATABASE_NOT_CONFIGURED',
             'VALIDATION_FAILED',
             'WORKFLOW_ID_CONFLICT',
             'WORKFLOW_COMMAND_CONFLICT',

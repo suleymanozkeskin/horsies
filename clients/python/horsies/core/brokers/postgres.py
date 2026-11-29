@@ -402,7 +402,7 @@ def _expired_task_row(record: ExpiredTaskRecord) -> ExpiredTaskRow:
     return ExpiredTaskRow(
         task_id=record.task_id,
         task_name=record.task_name,
-        queue_name=record.queue_name,
+        queue=record.queue,
         priority=record.priority,
         sent_at=record.sent_at,
         enqueued_at=record.enqueued_at,

@@ -191,7 +191,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
   get_worker_state_async(worker_id) -> DatabaseResult[WorkerStateSnapshot | None],
   get_worker_state_history_async(worker_id, limit=WorkerHistoryLimitAllRetained() | WorkerHistoryLimitNewest(count)) -> DatabaseResult[list[WorkerStateSnapshot]],
   get_stale_tasks_async(threshold_minutes) -> DatabaseResult[BoundedTaskList[StaleTaskRow]] (RUNNING tasks with no runner heartbeat within the threshold; StaleTaskRow: task_id, task_name, worker_hostname, worker_pid, worker_process_name, started_at, last_heartbeat_at),
-  get_expired_tasks_async -> DatabaseResult[BoundedTaskList[ExpiredTaskRow]] (PENDING tasks past good_until; ExpiredTaskRow: task_id, task_name, queue_name, priority, sent_at, enqueued_at, good_until, expired_for: timedelta),
+  get_expired_tasks_async -> DatabaseResult[BoundedTaskList[ExpiredTaskRow]] (PENDING tasks past good_until; ExpiredTaskRow: task_id, task_name, queue, priority, sent_at, enqueued_at, good_until, expired_for: timedelta),
   BoundedTaskList = BoundedTaskListComplete(rows) | BoundedTaskListTruncated(rows, bound) (at most TASK_LIST_ROW_BOUND = 10,000 rows)
 - get_worker_stats was removed in 0.1.4; use list_worker_states_async (typed, includes idle workers)
 - Note: app.get_result_async / app.get_result return ReadResult[Any, TaskError], not a DatabaseResult: a database failure is Err(ReadDatabaseError(...)), a stored value that does not decode Err(ReadResultDeserializationError(...)), a task that is not registered in this process Err(ReadNoTypeAvailable(...)), a sync call in a running event loop Err(ReadAsyncContext(...)); the raw reads app.get_raw_result / broker.get_raw_result_record keep DatabaseResult
@@ -457,8 +457,8 @@ making web request, local will cost you less tokens and greater knowledgebase at
 - Ok(WorkflowHandle): workflow created and root tasks enqueued
 - Err(WorkflowStartError): start failed; match on the variant
 - WorkflowStartError is a union of frozen variants; every variant has code (WorkflowStartErrorCode), message (str), retryable (bool), workflow_name (str), workflow_id (str, the id this start used)
-- Variants: WorkflowStartBrokerNotConfigured; WorkflowStartValidationFailed (cause: BaseException | NoCause); WorkflowStartIdConflict (existing_workflow_name: str); WorkflowStartCommandConflict; WorkflowStartEnqueueFailed (retryable = the core's classification, cause: BaseException); WorkflowStartAsyncContext
-- WorkflowStartErrorCode: BROKER_NOT_CONFIGURED, VALIDATION_FAILED, WORKFLOW_ID_CONFLICT, WORKFLOW_COMMAND_CONFLICT, ENQUEUE_FAILED, ASYNC_CONTEXT
+- Variants: WorkflowStartDatabaseNotConfigured; WorkflowStartValidationFailed (cause: BaseException | NoCause); WorkflowStartIdConflict (existing_workflow_name: str); WorkflowStartCommandConflict; WorkflowStartEnqueueFailed (retryable = the core's classification, cause: BaseException); WorkflowStartAsyncContext
+- WorkflowStartErrorCode: DATABASE_NOT_CONFIGURED, VALIDATION_FAILED, WORKFLOW_ID_CONFLICT, WORKFLOW_COMMAND_CONFLICT, ENQUEUE_FAILED, ASYNC_CONTEXT
 - WORKFLOW_ID_CONFLICT: the workflow id exists for another workflow name; nothing was written; use another id
 - WORKFLOW_COMMAND_CONFLICT: the workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written; never retryable; resend_start refuses it; send the same start command or use another id
 - A start with an existing workflow_id: same name and same start command returns the existing handle; runs started before this release have no stored start command and are not checked
@@ -900,6 +900,7 @@ Each entry: Title -- summary -> URL
 - Migrating to 0.6.0 -- stop-all upgrade rule, schema v52, new settings and flags, required code changes -> /horsies/migrations/migration-to-0-6-0/
 - Migrating to 0.7.0 -- upgrade order: psycopg 3.3.7, worker profiles and the flag to field table, new error code cases, refused result waits inside a task, workflow limits, stop 0.6.x workers before schema v55, exit codes, behaviour changes -> /horsies/migrations/migration-to-0-7-0/
 - Migrating to 0.8.0 -- upgrade order: the database URL without +psycopg (HRS-203), the connection settings that the core reads, the native extension, drain 0.7 and start on a new database, task ids as uuid.UUID, the class of a database failure, ForkedAfterCoreStart and CoreStopped, removed and changed members, new config bounds, web API clients, the worker liveness lock and exit code 79 -> /horsies/migrations/migration-to-0-8-0/
+- Migrating to 0.8.2 -- upgrade order (stop all, drain tasks and workflows), renamed names by area (errors and codes, results and reads, tasks and sends, retry policy, workflows, config, health reads, monitoring and web mount, schedules, reruns, events), stored rows that fail closed, migrations 1007-1009 -> /horsies/migrations/migration-to-0-8-2/
 
 ### Changelog
 - Changelog -- notable changes per release -> /horsies/changelog/
@@ -1000,6 +1001,7 @@ migration 0.5.0, live/history split, offline cutover, schema v35 -> /horsies/mig
 migration 0.6.0, upgrade from 0.5.x, schema v52, stop all processes -> /horsies/migrations/migration-to-0-6-0/
 migration 0.7.0, worker profiles, removed worker flags, --profile, removed worker_child_pool fields -> /horsies/migrations/migration-to-0-7-0/
 migration 0.8.0, upgrade from 0.7.x, postgresql+psycopg refused, new database, native extension, ForkedAfterCoreStart, liveness lock -> /horsies/migrations/migration-to-0-8-0/
+migration 0.8.2, upgrade from 0.8.1, renamed names, Broker to Database, TaskResult to Result, auto_retry_for to retry_for, drain tasks, migrations 1007 1008 1009 -> /horsies/migrations/migration-to-0-8-2/
 WorkerProfile, IsolatedChildren, IsolatedRecycle, IsolatedPool, SharedPool, ParentPool, task_send_pool, PoolSize, PoolSizeFromSeats, ExecutorThreads, ExecutorThreadsFromSeats, TaskLimit, MemoryLimit, ClaimLimits, ChildPreload, worker_profiles, --profile -> /horsies/workers/worker-profiles/
 Execution, execution mode, ISOLATED, SHARED_ASYNC, SHARED_THREAD, choose a mode, free-threaded, GIL -> /horsies/workers/execution-modes/
 SharedAsyncChildren, SharedRecycle, cancel_grace_ms, TASK_BLOCKED_LOOP, NEIGHBOUR_BLOCKED_LOOP, on_shared_async_child_start -> /horsies/workers/shared-async-tasks/

@@ -8,7 +8,7 @@ tags: [tasks, retry, backoff]
 
 A retry policy makes a failed task run again on the same task row. The policy is part of the task options: a send stores it with the task row, and the worker reads it from the row.
 
-The API is on the client pages: [Configure Retries](/horsies/tasks/defining-tasks/#configure-retries) (Python) and [Retry Policy](/horsies/rust/tasks/defining-tasks/#retry-policy) (Rust).
+The API is on the client pages: [Configure Retries](/horsies/tasks/defining-tasks/#configure-retries) (Python) and [Retry Policy](/horsies/rust/tasks/defining-tasks/#retry-policy) (Rust), and [Retry Policy](/horsies/typescript/tasks/defining-tasks/#retry-policy) (TypeScript).
 
 ## Policy Fields
 

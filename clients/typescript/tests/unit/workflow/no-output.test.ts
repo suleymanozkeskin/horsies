@@ -222,16 +222,16 @@ describe("get of a workflow with no outputType", () => {
   ];
 
   for (const [title, text] of refused) {
-    test(`${title}: storedResultUnreadable`, async () => {
+    test(`${title}: resultDeserializationError`, async () => {
       const read = await getOf(fanout, text);
 
-      assert(!read.ok && read.error.kind === "storedResultUnreadable");
+      assert(!read.ok && read.error.kind === "resultDeserializationError");
     });
   }
 
-  test("the plain envelope read by a workflow with an outputType: storedResultUnreadable", async () => {
+  test("the plain envelope read by a workflow with an outputType: resultDeserializationError", async () => {
     const read = await getOf<BuildReturn>(parent, PLAIN_ENVELOPE);
 
-    assert(!read.ok && read.error.kind === "storedResultUnreadable");
+    assert(!read.ok && read.error.kind === "resultDeserializationError");
   });
 });

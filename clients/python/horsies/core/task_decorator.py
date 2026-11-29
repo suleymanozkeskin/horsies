@@ -2160,7 +2160,7 @@ def create_task_wrapper(
 
             result = broker.enqueue(
                 task_name,
-                payload.queue_name,
+                payload.queue,
                 task_id=task_id,
                 send_kind=_send_kind_of_attempt(first_kind, attempt),
                 input_json=payload.input_json,
@@ -2221,7 +2221,7 @@ def create_task_wrapper(
 
             result = await broker.enqueue_async(
                 task_name,
-                payload.queue_name,
+                payload.queue,
                 task_id=task_id,
                 send_kind=_send_kind_of_attempt(first_kind, attempt),
                 input_json=payload.input_json,
@@ -2259,7 +2259,7 @@ def create_task_wrapper(
     def _send_subject(task_id: UUID, payload: TaskSendPayload) -> TaskSendSubject:
         return TaskSendSubject(
             task_name=task_name,
-            queue=payload.queue_name,
+            queue=payload.queue,
             task_id=task_id,
         )
 
@@ -2428,7 +2428,7 @@ def create_task_wrapper(
 
         payload = TaskSendPayload(
             task_name=task_name,
-            queue_name=validated_queue_name,
+            queue=validated_queue_name,
             priority=priority,
             input_json=input_json,
             sent_at=sent_at,
@@ -2482,7 +2482,7 @@ def create_task_wrapper(
             )
         payload = dataclasses.replace(
             payload,
-            retention_class_key=_stamped_class(stamp, payload.queue_name),
+            retention_class_key=_stamped_class(stamp, payload.queue),
         )
         return _do_send(task_id, payload, SendKind.FIRST)
 
@@ -2528,7 +2528,7 @@ def create_task_wrapper(
             )
         payload = dataclasses.replace(
             payload,
-            retention_class_key=_stamped_class(stamp, payload.queue_name),
+            retention_class_key=_stamped_class(stamp, payload.queue),
         )
         return await _do_send_async(task_id, payload, SendKind.FIRST)
 

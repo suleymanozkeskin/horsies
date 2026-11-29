@@ -269,7 +269,7 @@ if is_ok(states) and is_ok(pongs):
 | `DatabasePing` | `latency_ms: float` |
 | `WorkerPong` | `worker_id: str`, `hostname: str`, `pid: int`, `round_trip_ms: float` |
 | `StaleTaskRow` | `task_id: UUID`, `task_name: str`, `worker_hostname: str \| None`, `worker_pid: int \| None`, `worker_process_name: str \| None`, `started_at: datetime`, `last_heartbeat_at: datetime \| None` (`None` when the task has no runner heartbeat since its start) |
-| `ExpiredTaskRow` | `task_id: UUID`, `task_name: str`, `queue_name: str`, `priority: int`, `sent_at: datetime`, `enqueued_at: datetime`, `good_until: datetime`, `expired_for: timedelta` (on the database clock) |
+| `ExpiredTaskRow` | `task_id: UUID`, `task_name: str`, `queue: str`, `priority: int`, `sent_at: datetime`, `enqueued_at: datetime`, `good_until: datetime`, `expired_for: timedelta` (on the database clock) |
 | `BoundedTaskListComplete` | `rows: tuple[Row, ...]`: every matching row |
 | `BoundedTaskListTruncated` | `rows: tuple[Row, ...]`, `bound: int`: the first `bound` matching rows; more rows match |
 | `ExecutionClassCoverage` | `checked_at: datetime`, `live_workers: int`, `streams: tuple[StreamCoverage, ...]` |

@@ -259,7 +259,7 @@ def might_crash() -> Result[str, TaskError]:
 
 ### Configure Retries
 
-`retry_policy` takes a `RetryPolicy`. A failure retries when its error code is in `retry_for` and retries remain. The entries of `auto_retry_for` are code members: members of the built-in code enums, or members of the `Enum` class that the task declares with `error_codes=` ([Declare Error Codes](#declare-error-codes)). The policy fields, the delay steps and the retry rules are on [Retry Policy](/horsies/tasks/retry-policy/).
+`retry_policy` takes a `RetryPolicy`. A failure retries when its error code is in `retry_for` and retries remain. The entries of `retry_for` are code members: members of the built-in code enums, or members of the `Enum` class that the task declares with `error_codes=` ([Declare Error Codes](#declare-error-codes)). The policy fields, the delay steps and the retry rules are on [Retry Policy](/horsies/tasks/retry-policy/).
 
 ```python
 from enum import Enum
@@ -494,7 +494,7 @@ def register(app: Horsies) -> None:
 - A `SubWorkflowNode` gives custom codes as text: a child workflow holds the codes of many tasks.
 - A `match` on `task_error.code` that leaves out a member of `E` fails pyright's exhaustiveness check.
 
-A task that returns `TaskError` keeps `str` codes with any declaration. Declaring is optional, and the default is `()`. A custom code that the task does not declare still works everywhere; its metric label is `undeclared`. An `auto_retry_for` entry of a code of the task's own is a member of the declared `Enum` class, so a task that retries on its own code declares an `Enum` class ([Configure Retries](#configure-retries)).
+A task that returns `TaskError` keeps `str` codes with any declaration. Declaring is optional, and the default is `()`. A custom code that the task does not declare still works everywhere; its metric label is `undeclared`. An `retry_for` entry of a code of the task's own is a member of the declared `Enum` class, so a task that retries on its own code declares an `Enum` class ([Configure Retries](#configure-retries)).
 
 The codes that the exception mappers can produce are declared with no second declaration: the values of the task's `exception_mapper` and of `AppConfig.exception_mapper` (as the app config holds it when the task is defined). A code that a task body returns directly needs `error_codes=`. For a task with `TaskError[E]`, a mapped exception gives the member of `E`, so each custom code of both mappers and both `default_unhandled_error_code` values must be the value of a member of `E`.
 

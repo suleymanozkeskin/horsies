@@ -10,7 +10,7 @@ from horsies.core.workflows.engine import (
 )
 from horsies.core.workflows.start_types import (
     WorkflowStartAsyncContext,
-    WorkflowStartBrokerNotConfigured,
+    WorkflowStartDatabaseNotConfigured,
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartError,
@@ -30,7 +30,7 @@ __all__ = [
     'resume_workflow_async',
     # Workflow start result types
     'WorkflowStartAsyncContext',
-    'WorkflowStartBrokerNotConfigured',
+    'WorkflowStartDatabaseNotConfigured',
     'WorkflowStartCommandConflict',
     'WorkflowStartEnqueueFailed',
     'WorkflowStartError',

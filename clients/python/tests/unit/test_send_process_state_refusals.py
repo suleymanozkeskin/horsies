@@ -100,7 +100,7 @@ def _failed_send(delay_seconds: int | None) -> TaskSendEnqueueFailed:
         task_id=_TASK_ID,
         payload=TaskSendPayload(
             task_name=_TASK_NAME,
-            queue_name='default',
+            queue='default',
             priority=100,
             input_json='{"x":1}',
             sent_at=datetime(2026, 11, 18, tzinfo=timezone.utc),

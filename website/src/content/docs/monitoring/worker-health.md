@@ -8,7 +8,7 @@ tags: [monitoring, health, liveness, worker]
 
 The health reads answer three operational questions: is Postgres reachable, which workers are responsive right now, and what is each worker doing.
 
-The API is on the client pages: [Health Reads](/horsies/monitoring/health-reads/) (Python) and [Health Reads](/horsies/rust/monitoring/health-reads/) (Rust).
+The API is on the client pages: [Health Reads](/horsies/monitoring/health-reads/) (Python) and [Health Reads](/horsies/rust/monitoring/health-reads/) (Rust), and [Health Reads](/horsies/typescript/monitoring/health-reads/) (TypeScript).
 
 ## Mental model
 

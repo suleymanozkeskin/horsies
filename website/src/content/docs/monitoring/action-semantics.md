@@ -55,8 +55,8 @@ to stop:
 
 | Execution and body | The task code gets | When the code does not stop |
 |---|---|---|
-| `ISOLATED`, async (Python `async def`, Rust `#[task]`) | Python: `asyncio.CancelledError` at its next `await`. Rust: `TaskRuntime::cancelled()` completes. Both: the cancel state of `TaskRuntime` | The code runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after the cancel |
-| `ISOLATED`, sync (Python `def`, Rust `#[blocking_task]`) | The cancel state of `TaskRuntime`: the code reads it | As for an async body |
+| `ISOLATED`, async (Python `async def`, Rust `#[task]`, TypeScript `async` body) | Python: `asyncio.CancelledError` at its next `await`. Rust: `TaskRuntime::cancelled()` completes. TypeScript: `runtime.signal` fires. All: the cancel state of `TaskRuntime` (TypeScript: `runtime.cancelState()`) | The code runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after the cancel |
+| `ISOLATED`, sync (Python `def`, Rust `#[blocking_task]`, TypeScript: a body that reads `runtime.cancelState()` between its steps) | The cancel state of `TaskRuntime`: the code reads it | As for an async body |
 | `SHARED_ASYNC` | As for an `ISOLATED` async body | After `cancel_grace_ms`, a second cancel and the cancel rounds, as at the deadline. A run that does not stop then keeps its seat; the worker kills the child only when no task in it has time left |
 | `SHARED_THREAD` | The cancel state of `TaskRuntime` | The thread runs until it returns: a thread cannot be stopped |
 
@@ -93,7 +93,7 @@ stopped, are in the `AttemptEnded` event, in the attempt span and in
 
 The task API is on the client pages:
 [Cancellation](/horsies/tasks/defining-tasks/#cancellation) (Python) and
-[Task Runtime](/horsies/rust/tasks/defining-tasks/#task-runtime) (Rust).
+[Task Runtime](/horsies/rust/tasks/defining-tasks/#task-runtime) (Rust), and [Cancellation](/horsies/typescript/tasks/cancellation/) (TypeScript).
 
 ```bash
 curl -X POST "$BASE/api/tasks/$TASK_ID/cancel" \
@@ -108,7 +108,7 @@ empty body, and a body with no `policy` key, cancel with
 other ineligible state. The policy keeps a cancel of running code deliberate;
 the UI gates it behind a checkbox. Python: `cancel_task(app, task_id,
 policy=CancelPolicy.INCLUDE_RUNNING)`. Rust: `cancel_task(&app, task_id,
-CancelPolicy::IncludeRunning)`. A key other than `policy` is refused with
+CancelPolicy::IncludeRunning)`. TypeScript: `app.monitoring.cancelTask(taskId, { policy: "includeRunning" })`. A key other than `policy` is refused with
 422, and nothing changes (see [Request bodies](#request-bodies)).
 
 **Settled when:** the task reads `CANCELLED` with its `CANCELLED` attempt. That
@@ -159,7 +159,7 @@ or no deadline.
 Each refusal is a distinct outcome, so a caller that matches over the
 outcomes cannot miss one.
 
-The API is on the client pages: [Rerun in Your Transaction](/horsies/operations/rerun-in-your-transaction/) (Python) and [Rerun in Your Transaction](/horsies/rust/operations/rerun-in-your-transaction/) (Rust).
+The API is on the client pages: [Rerun in Your Transaction](/horsies/operations/rerun-in-your-transaction/) (Python) and [Rerun in Your Transaction](/horsies/rust/operations/rerun-in-your-transaction/) (Rust), and [Rerun](/horsies/typescript/operations/rerun/) (TypeScript).
 
 **Settled when:** the call returns the new task id. The source record is
 unchanged: rerun never mutates history.

@@ -35,7 +35,7 @@ fn held_entry(status: &str, queue: &str, execution: &str, count: u64) -> HeldEnt
 
 fn pending(queue: &str, execution: Execution, count: PendingCount) -> PendingTasks {
     PendingTasks {
-        queue_name: queue.to_owned(),
+        queue: queue.to_owned(),
         execution,
         count,
     }
@@ -44,7 +44,7 @@ fn pending(queue: &str, execution: Execution, count: PendingCount) -> PendingTas
 fn held(status: HeldStatus, queue: &str, execution: Execution, count: u64) -> HeldTasks {
     HeldTasks {
         status,
-        queue_name: queue.to_owned(),
+        queue: queue.to_owned(),
         execution,
         count,
     }
@@ -221,7 +221,7 @@ fn the_oldest_due_head_of_each_stream_is_its_wait() {
         pending.streams,
         [
             StreamOldest {
-                queue_name: "a".to_owned(),
+                queue: "a".to_owned(),
                 execution: ISOLATED,
                 wait: StreamWait::Due {
                     oldest_due_at: oldest,
@@ -229,7 +229,7 @@ fn the_oldest_due_head_of_each_stream_is_its_wait() {
                 },
             },
             StreamOldest {
-                queue_name: "b".to_owned(),
+                queue: "b".to_owned(),
                 execution: ASYNC,
                 wait: StreamWait::NoneDue {
                     next_due_at: at() + TimeDelta::seconds(120),

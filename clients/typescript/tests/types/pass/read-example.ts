@@ -36,7 +36,7 @@ function describeReadError(error: ReadError): string {
       return `${code} ${error.status}`;
     }
 
-    case "storedResultUnreadable": {
+    case "resultDeserializationError": {
       const code: "RESULT_DESERIALIZATION_ERROR" = error.code;
 
       return `${code} ${error.cause}`;

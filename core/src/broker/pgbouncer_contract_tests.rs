@@ -170,7 +170,7 @@ fn sized(mut config: PostgresConfig) -> PostgresConfig {
 fn probe_payload(task_name: &str) -> TaskSendPayload {
     TaskSendPayload {
         task_name: task_name.to_owned(),
-        queue_name: "default".to_owned(),
+        queue: "default".to_owned(),
         priority: 100,
         input_json: "{}".to_owned(),
         sent_at: Utc::now(),
@@ -191,7 +191,7 @@ async fn enqueue_probe(
         .enqueue(
             &payload.task_name,
             &payload.input_json,
-            &payload.queue_name,
+            &payload.queue,
             payload.priority,
             Some(payload.sent_at),
             None,

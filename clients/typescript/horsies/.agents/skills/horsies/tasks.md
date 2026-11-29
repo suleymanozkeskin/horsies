@@ -734,7 +734,7 @@ function readErrorText(error: ReadError): string {
       return `no record holds the task (${error.reason})`;
     case "resultNotAvailable":
       return `the task is ${error.status} and stores no result`;
-    case "storedResultUnreadable":
+    case "resultDeserializationError":
       return error.cause;
     case "unknownCustomCode":
       return `the stored code ${error.storedCode} is not declared`;
@@ -825,7 +825,7 @@ or `"builtIn"` with `code: BuiltInTaskCode` (a code of horsies).
 | `waitTimeout` | `WAIT_TIMEOUT` | `status` | The task had not ended when the wait ended; it may still run | No |
 | `taskNotFound` | `TASK_NOT_FOUND` | `reason` | Neither the live table nor the history holds the task | No |
 | `resultNotAvailable` | `RESULT_NOT_AVAILABLE` | `status` | The task ended and stores no result | Yes |
-| `storedResultUnreadable` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored result does not read with the contract's types | Yes |
+| `resultDeserializationError` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored result does not read with the contract's types | Yes |
 | `unknownCustomCode` | `UNKNOWN_CUSTOM_CODE` | `storedCode` | The stored custom code is not in the contract's `errorCodes` | Yes |
 | `waitInsideTask` | `WAIT_INSIDE_TASK` | - | A result wait in a worker child. Nothing was read | No |
 | `databaseError` | `DATABASE_ERROR` | `databaseCode` (the code of the failed operation), `retryable`, `message` | The database or the connection failed | No |

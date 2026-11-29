@@ -17,7 +17,7 @@ and the library enforces the verdict it returns.
 The API is on the client pages: [Web UI Mount](/horsies/monitoring/web-ui-mount/)
 and [`horsies web`](/horsies/cli/#horsies-web) (Python), and
 [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/) and
-[`horsies web`](/horsies/rust/cli/#horsies-web) (Rust).
+[`horsies web`](/horsies/rust/cli/#horsies-web) (Rust), and [Web UI Mount](/horsies/typescript/monitoring/web-ui-mount/) and [`web`](/horsies/typescript/cli/#web) (TypeScript).
 
 ## Mounted mode
 

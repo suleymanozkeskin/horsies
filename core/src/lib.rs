@@ -91,7 +91,7 @@ pub use crate::broker::{
     TASK_WORKFLOW_NODE_STATEMENT_BOUND,
 };
 // The bounded limit of a result wait; a client checks it before the read.
-pub use crate::broker::wait_limit::{BoundedWait, WaitLimit, WaitLimitRefused, MAX_WAIT_LIMIT_MS};
+pub use crate::broker::wait_limit::{WaitLimit, WaitLimitRefused, MAX_WAIT_LIMIT_MS};
 
 // partition maintenance of a client handle (`PostgresBroker::ensure_partition_coverage`,
 // `PostgresBroker::prune_expired_partitions`)

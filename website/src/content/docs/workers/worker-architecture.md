@@ -73,7 +73,7 @@ Each isolated child holds one task, so a failure stays with that task. A shared 
 
 ### 1. Startup
 
-A worker starts from the CLI of its client, with the name of a worker profile. The commands are on the client pages: [`horsies worker`](/horsies/cli/#horsies-worker) (Python) and [`worker`](/horsies/rust/cli/#worker) (Rust). The start steps:
+A worker starts from the CLI of its client, with the name of a worker profile. The commands are on the client pages: [`horsies worker`](/horsies/cli/#horsies-worker) (Python) and [`worker`](/horsies/rust/cli/#worker) (Rust), and [`worker`](/horsies/typescript/cli/#worker) (TypeScript). The start steps:
 
 1. Load app from module
 2. Import task modules (for registry population)

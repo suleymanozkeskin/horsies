@@ -69,7 +69,7 @@ impl std::fmt::Display for TaskSendErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskSendPayload {
     pub task_name: String,
-    pub queue_name: String,
+    pub queue: String,
     pub priority: i32,
     /// The encoded task input as one JSON value.
     pub input_json: String,
@@ -99,7 +99,7 @@ impl TaskSendPayload {
         };
         vec![
             field("task_name", RecordValue::Str(&self.task_name)),
-            field("queue_name", RecordValue::Str(&self.queue_name)),
+            field("queue", RecordValue::Str(&self.queue)),
             field("priority", RecordValue::Int(i64::from(self.priority))),
             field(
                 "input_json",
@@ -551,7 +551,7 @@ mod tests {
     fn sample_payload() -> TaskSendPayload {
         TaskSendPayload {
             task_name: "my_task".to_owned(),
-            queue_name: "default".to_owned(),
+            queue: "default".to_owned(),
             priority: 100,
             input_json: "\"sensitive data\"".to_owned(),
             sent_at: Utc::now(),

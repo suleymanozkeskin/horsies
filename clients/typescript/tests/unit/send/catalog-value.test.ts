@@ -46,7 +46,7 @@ describe("nativeCatalogValue", () => {
 
     assert.deepEqual(value.slots["payload"], {
       task_name: "report",
-      queue_name: "default",
+      queue: "default",
       priority: 100,
       input_json: '{"n":1}',
       sent_at: SENT_AT_MICROS,

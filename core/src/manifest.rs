@@ -23,7 +23,7 @@ mod producer_builder;
 
 pub use producer_builder::{
     core_database_url, core_scheme_url, producer_manifest, send_manifest,
-    session_database_manifest, BrokerSettingRefused,
+    session_database_manifest, DatabaseSettingRefused,
 };
 
 /// The one manifest version this core reads.

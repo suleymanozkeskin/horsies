@@ -19,7 +19,7 @@ there is no migration contract between pre-1.0 versions.
 and Bun 1.4, and the npm package `@horsies/eslint-plugin`. The wheel, the four
 crates and every npm package carry one version. The release also renames many
 names of the Python, Rust and CLI surfaces to full words and closes more types
-into unions, so most of these changes are breaking. The release date is the
+into unions, so most of these changes are breaking. The signed renames of the three clients are complete, and the docs have migration pages for 0.8.2 (Python and Rust). The release date is the
 date of the prepare step and moves to the release date when the owner approves.
 
 ### TypeScript client (npm package `horsies`)
@@ -51,6 +51,15 @@ date of the prepare step and moves to the release date when the owner approves.
   packages through `typescript-packages.yml`, and publishes them with the
   new input `publish_npm`. The wheel, the four crates and every npm package
   carry one version.
+- **Rename: the read-error kind `storedResultUnreadable` is
+  `resultDeserializationError`.** The kind still has the code
+  `RESULT_DESERIALIZATION_ERROR`. A `switch` over the read errors names the
+  new kind.
+- **Rename: `TASK_LIST_ROW_BOUND` is `TASK_LIST_BOUND`.** The constant is
+  exported from `horsies` with the value 10,000, the name that the
+  core uses.
+- **Rename: the parameter of `AttemptNumber.parse` is `number`.** The call
+  is the same; the name shows in the signature.
 
 ### Added
 
@@ -260,6 +269,40 @@ date of the prepare step and moves to the release date when the owner approves.
   its sections with it; its refusal texts and paths do not change.
 
 ### Changed
+
+- **Breaking: renamed items of the Rust client and the core.**
+  - Rust `WorkflowContextError::NotInContext` is `NodeNotInContext`. The code
+    `NODE_NOT_IN_CONTEXT` is unchanged.
+  - The variants of `AppConfigError` are `InvalidQueueMode`,
+    `InvalidClusterCap`, `InvalidPrefetch`, `InvalidKeepalive`,
+    `InvalidRecovery`, `InvalidRetention`, `InvalidResilience`,
+    `InvalidSchedule`, `InvalidPayload` and `InvalidWorkerProfile`. They were
+    `QueueMode`, `ClusterCap`, `Prefetch`, `Keepalive`, `Recovery`,
+    `Retention`, `Resilience`, `Schedule`, `Payload` and `WorkerProfile`. The
+    codes of the variants are unchanged.
+  - The field `queue_name` is `queue` on the core records `TaskSendPayload`,
+    `HistoryTaskDetail`, `ExpiredTaskRow`, `PendingTasks`, `HeldTasks` and
+    `StreamOldest`. The database columns keep `queue_name`.
+  - The workflow start code `BROKER_NOT_CONFIGURED` is
+    `DATABASE_NOT_CONFIGURED` (core `WorkflowStartErrorCode::DatabaseNotConfigured`,
+    Python `WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED`). Only the Python
+    client produces this code. The Python class
+    `WorkflowStartBrokerNotConfigured` is `WorkflowStartDatabaseNotConfigured`.
+  - Python: the field `queue_name` is `queue` on `ExpiredTaskRow` and
+    `TaskSendPayload`, and on the core record `ExpiredTaskRecord`.
+  - `BoundedWait` is no longer public in `horsies_core` and in the Rust
+    client. `WaitLimit::as_read_limit` is new: it gives the limit that a core
+    read takes (`None` for no limit), or `WaitLimitRefused` for a `Within`
+    limit above `MAX_WAIT_LIMIT_MS`. `WaitLimitRefused` stays public as the
+    `cause` of `ReadError::InvalidInput` and `WorkflowReadError::InvalidInput`.
+  - `WaitLimitRefused` is a struct with two fields: `requested` (the limit
+    that was asked for) and `limit` (the longest limit a wait accepts), both
+    `std::time::Duration`. It was a unit struct. Its text is unchanged. The
+    constructor `WaitLimitRefused::above_the_bound(requested)` builds one.
+  - The core enum `BrokerSettingRefused` is `DatabaseSettingRefused`
+    (`horsies_core::manifest`).
+  - TypeScript: the field `queueName` is `queue` on `TaskSendPayload` and
+    `ExpiredTaskRow`.
 
 - **The child program of a host child is named `host`, not `rust`.** In the
   worker manifest, `child_launch.program` has the kind `HOST` (was `RUST`),

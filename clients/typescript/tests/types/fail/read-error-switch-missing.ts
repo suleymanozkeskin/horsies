@@ -12,7 +12,7 @@ export function describeReadError(error: ReadError): string {
     case "waitTimeout":
     case "taskNotFound":
     case "resultNotAvailable":
-    case "storedResultUnreadable":
+    case "resultDeserializationError":
     case "unknownCustomCode":
     case "waitInsideTask":
     case "databaseError":

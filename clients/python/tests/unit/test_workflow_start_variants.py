@@ -20,7 +20,7 @@ from horsies.core.types.result import is_err
 from horsies.core.workflows.lifecycle import start_workflow_async
 from horsies.core.workflows.start_types import (
     WorkflowStartAsyncContext,
-    WorkflowStartBrokerNotConfigured,
+    WorkflowStartDatabaseNotConfigured,
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartError,
@@ -43,7 +43,7 @@ def _every_variant(cause: BaseException) -> list[WorkflowStartError]:
     message = f'failed: {MESSAGE_MARKER}'
     ids = {'workflow_name': 'wf', 'workflow_id': WORKFLOW_ID}
     return [
-        WorkflowStartBrokerNotConfigured(message=message, **ids),
+        WorkflowStartDatabaseNotConfigured(message=message, **ids),
         WorkflowStartValidationFailed(message=message, cause=cause, **ids),
         WorkflowStartIdConflict(
             message=message, existing_workflow_name='other-wf', **ids,

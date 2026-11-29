@@ -10,7 +10,7 @@ tags: [operations, topology, enqueue, idempotency, idempotency_key, resend_on_tr
 
 No send and no workflow start takes the caller's database connection. A send opens its own connection from the broker pool and commits on its own. The application write and the enqueue are always two transactions, also when both use the same PostgreSQL database.
 
-The API is on the client pages: [Sending Tasks](/horsies/tasks/sending-tasks/#send-after-a-commit) (Python) and [Sending Tasks](/horsies/rust/tasks/sending-tasks/) (Rust).
+The API is on the client pages: [Sending Tasks](/horsies/tasks/sending-tasks/#send-after-a-commit) (Python) and [Sending Tasks](/horsies/rust/tasks/sending-tasks/) (Rust), and [Sending Tasks](/horsies/typescript/tasks/sending-tasks/) (TypeScript).
 
 The recommended instance for the horsies database, its connections and its failover limits are on [Deployment Topology](/horsies/operations/deployment-topology/).
 

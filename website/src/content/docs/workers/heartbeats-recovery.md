@@ -195,7 +195,7 @@ This runs before workflow finalization, so dependents are resolved in the same r
 
 ## Configuration
 
-The `recovery` section of the app config sets the heartbeat intervals, the stale thresholds and the reaper interval. The fields, their defaults and their ranges are on [Recovery Config](/horsies/configuration/recovery-config/#fields). The API is on the client pages: [Recovery Configuration](/horsies/configuration/app-config/#recovery-configuration) (Python) and [AppConfig](/horsies/rust/configuration/app-config/#appconfig) (Rust).
+The `recovery` section of the app config sets the heartbeat intervals, the stale thresholds and the reaper interval. The fields, their defaults and their ranges are on [Recovery Config](/horsies/configuration/recovery-config/#fields). The API is on the client pages: [Recovery Configuration](/horsies/configuration/app-config/#recovery-configuration) (Python) and [AppConfig](/horsies/rust/configuration/app-config/#appconfig) (Rust), and [Recovery](/horsies/typescript/configuration/app-config/#recovery) (TypeScript).
 
 ## Timing Guidelines
 
@@ -260,7 +260,7 @@ Three calls do by hand what the reaper does, each with a threshold that the call
 - The RUNNING pass recovers stale RUNNING tasks as [Stale RUNNING Recovery](#stale-running-recovery) states, and returns the number of tasks that it retried or failed.
 - The CLAIMED pass returns stale CLAIMED tasks to PENDING as [Stale CLAIMED → PENDING](#stale-claimed--pending) states, and returns the number of tasks that it requeued.
 
-The API is on the client pages: [Broker Methods](/horsies/monitoring/broker-methods/#methods) (Python: the three calls) and [Health Reads](/horsies/rust/monitoring/health-reads/) (Rust: the stale read).
+The API is on the client pages: [Broker Methods](/horsies/monitoring/broker-methods/#methods) (Python: the three calls) and [Health Reads](/horsies/rust/monitoring/health-reads/) (Rust: the stale read), and [Stale and Expired Tasks](/horsies/typescript/monitoring/health-reads/#stale-and-expired-tasks) (TypeScript).
 
 ## Disabling Recovery
 
