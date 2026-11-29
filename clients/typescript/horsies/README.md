@@ -1,0 +1,81 @@
+# horsies
+
+The TypeScript client of horsies, a task queue and workflow engine on PostgreSQL, for Node and Bun.
+
+The Python client, the Rust client and this package run on one core, written in Rust. This package loads the core as a
+prebuilt native addon. The behaviour and the guarantees of the core are the same in each client.
+
+A database belongs to one client. The core refuses a database that the Python client or the Rust client installed.
+
+## Requirements
+
+| Item | Floor |
+|------|-------|
+| Node | 26 or later |
+| Bun | 1.4 or later |
+| TypeScript | 6.0 or later, for the published types |
+| Database | PostgreSQL 14 or later |
+
+## Install
+
+With npm:
+
+```bash
+npm install horsies
+```
+
+With Bun:
+
+```bash
+bun add horsies
+```
+
+The package is ES modules only. Its entry points are `horsies`, `horsies/zod`, `horsies/rerun/pg` and
+`horsies/rerun/postgres`.
+
+## Platform packages
+
+The native addon of each platform is in its own npm package. Each platform package is an optional dependency of
+`horsies` and declares `os`, `cpu` and, on Linux, `libc`. The package manager installs only the package of the host.
+An install runs no install script and needs no Rust toolchain.
+
+| Host | Platform package | C library |
+|------|------------------|-----------|
+| Linux x86_64 | `@horsies/native-linux-x64-gnu` | glibc 2.17 or later |
+| Linux arm64 | `@horsies/native-linux-arm64-gnu` | glibc 2.28 or later |
+| macOS arm64 | `@horsies/native-darwin-arm64` | - |
+
+Linux with musl (for example Alpine Linux) and macOS on x86_64 have no platform package. On Linux, use a glibc image,
+for example `node:26-trixie-slim` or `oven/bun:debian`.
+
+## Optional peer packages
+
+| Package | Needed for |
+|---------|------------|
+| `zod` | zod schemas in `defineTask` and `defineWorkflow`, and the codecs of `horsies/zod` |
+| `pg` | `horsies/rerun/pg` |
+| `postgres` | `horsies/rerun/postgres` |
+| `@opentelemetry/api` | the spans and the producer metrics of an app that turns on OpenTelemetry tracing |
+
+## Lint rule
+
+The package `@horsies/eslint-plugin` has the ESLint rule `horsies/no-dropped-result`: an expression statement that
+drops a horsies `Result` is an error. Its version is the version of `horsies`.
+
+## Documentation
+
+- [Overview](https://suleymanozkeskin.github.io/horsies/typescript/)
+- [Installation](https://suleymanozkeskin.github.io/horsies/typescript/installation/)
+- [Getting Started](https://suleymanozkeskin.github.io/horsies/typescript/quick-start/getting-started/)
+- [Wire Types](https://suleymanozkeskin.github.io/horsies/typescript/tasks/wire-types/)
+- [Defining Tasks](https://suleymanozkeskin.github.io/horsies/typescript/tasks/defining-tasks/)
+- [Workflow API](https://suleymanozkeskin.github.io/horsies/typescript/concepts/workflows/workflow-api/)
+- [Worker Setup](https://suleymanozkeskin.github.io/horsies/typescript/workers/worker-setup/)
+
+## Changes
+
+See [CHANGELOG.md](https://github.com/suleymanozkeskin/horsies/blob/main/CHANGELOG.md) of the repository.
+
+## License
+
+MIT
