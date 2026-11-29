@@ -16,7 +16,7 @@ The resend methods ``WorkflowSpec.resend_start`` / ``resend_start_async`` take a
 The classes of the core's start catalog are generated from horsies-core into
 ``horsies._catalog.workflow_start_errors`` and re-exported here.
 ``WorkflowStartError`` is the generated union and
-``WorkflowStartBrokerNotConfigured``, which only this client produces.
+``WorkflowStartDatabaseNotConfigured``, which only this client produces.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from horsies.core.types.result import Result
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowStartBrokerNotConfigured:
+class WorkflowStartDatabaseNotConfigured:
     """The spec has no broker, so the start cannot run. Nothing ran.
 
     Build the spec with ``app.workflow()`` or set its broker. The retry
@@ -62,9 +62,9 @@ class WorkflowStartBrokerNotConfigured:
         return NoCause()
 
 
-type WorkflowStartError = WorkflowStartCoreError | WorkflowStartBrokerNotConfigured
+type WorkflowStartError = WorkflowStartCoreError | WorkflowStartDatabaseNotConfigured
 """Every failure of a workflow start: one variant per ``WorkflowStartErrorCode``.
-The classes of the core's catalog, and ``WorkflowStartBrokerNotConfigured``,
+The classes of the core's catalog, and ``WorkflowStartDatabaseNotConfigured``,
 which only this client produces."""
 
 type WorkflowStartResendable = WorkflowStartEnqueueFailed | WorkflowStartAsyncContext

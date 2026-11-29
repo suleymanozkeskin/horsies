@@ -67,7 +67,7 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 
 | Variant | `code` | Other fields | `retryable` | After the failure |
 |---|---|---|---|---|
-| `WorkflowStartBrokerNotConfigured` | `DATABASE_NOT_CONFIGURED` | – | `False` | Nothing ran |
+| `WorkflowStartDatabaseNotConfigured` | `DATABASE_NOT_CONFIGURED` | – | `False` | Nothing ran |
 | `WorkflowStartValidationFailed` | `VALIDATION_FAILED` | `cause: BaseException \| NoCause` | `False` | Nothing written |
 | `WorkflowStartIdConflict` | `WORKFLOW_ID_CONFLICT` | `existing_workflow_name: str` | `False` | Nothing written |
 | `WorkflowStartCommandConflict` | `WORKFLOW_COMMAND_CONFLICT` | – | `False` | Nothing written |

@@ -1767,11 +1767,11 @@ class WorkflowSpec(Generic[OutT]):
             import uuid as _uuid
 
             from horsies.core.workflows.start_types import (
-                WorkflowStartBrokerNotConfigured,
+                WorkflowStartDatabaseNotConfigured,
             )
             from horsies.core.types.result import Err as _Err
 
-            return _Err(WorkflowStartBrokerNotConfigured(
+            return _Err(WorkflowStartDatabaseNotConfigured(
                 message='WorkflowSpec requires a broker. Use app.workflow() or set broker.',
                 workflow_name=self.name,
                 workflow_id=workflow_id or str(_uuid.uuid4()),
@@ -1807,11 +1807,11 @@ class WorkflowSpec(Generic[OutT]):
             import uuid as _uuid
 
             from horsies.core.workflows.start_types import (
-                WorkflowStartBrokerNotConfigured,
+                WorkflowStartDatabaseNotConfigured,
             )
             from horsies.core.types.result import Err as _Err
 
-            return _Err(WorkflowStartBrokerNotConfigured(
+            return _Err(WorkflowStartDatabaseNotConfigured(
                 message='WorkflowSpec requires a broker. Use app.workflow() or set broker.',
                 workflow_name=self.name,
                 workflow_id=workflow_id or str(_uuid.uuid4()),

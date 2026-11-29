@@ -99,7 +99,7 @@ impl TaskSendPayload {
         };
         vec![
             field("task_name", RecordValue::Str(&self.task_name)),
-            field("queue_name", RecordValue::Str(&self.queue)),
+            field("queue", RecordValue::Str(&self.queue)),
             field("priority", RecordValue::Int(i64::from(self.priority))),
             field(
                 "input_json",

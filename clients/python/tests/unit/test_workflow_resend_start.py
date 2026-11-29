@@ -18,7 +18,7 @@ from horsies.core.types.error_detail import NoCause
 from horsies.core.types.result import Ok, is_ok, is_err
 from horsies.core.workflows.start_types import (
     WorkflowStartAsyncContext,
-    WorkflowStartBrokerNotConfigured,
+    WorkflowStartDatabaseNotConfigured,
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartError,
@@ -64,7 +64,7 @@ def _retryable_variants(workflow_id: str) -> list[WorkflowStartResendable]:
 
 def _refused_variants() -> list[WorkflowStartError]:
     return [
-        WorkflowStartBrokerNotConfigured(
+        WorkflowStartDatabaseNotConfigured(
             message='No broker', workflow_name='test-wf', workflow_id='wf-123',
         ),
         WorkflowStartValidationFailed(

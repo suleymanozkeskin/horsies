@@ -54,7 +54,7 @@ CAUSE_MARKER = 'cause-marker-41c2'
 def _payload() -> TaskSendPayload:
     return TaskSendPayload(
         task_name='test.good_fn',
-        queue_name='default',
+        queue='default',
         priority=100,
         input_json=f'{{"secret": "{PAYLOAD_MARKER}"}}',
         sent_at=datetime(2026, 1, 1, tzinfo=timezone.utc),

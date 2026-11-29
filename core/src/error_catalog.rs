@@ -582,7 +582,7 @@ pub const TASK_SEND_PAYLOAD: RecordClass = RecordClass {
             note: "",
         },
         RecordField {
-            name: "queue_name",
+            name: "queue",
             field_type: RecordFieldType::Str,
             default: FieldDefault::Required,
             note: "",
@@ -1091,7 +1091,7 @@ mod tests {
             fields,
             [
                 ("task_name", RecordFieldType::Str, FieldDefault::Required),
-                ("queue_name", RecordFieldType::Str, FieldDefault::Required),
+                ("queue", RecordFieldType::Str, FieldDefault::Required),
                 ("priority", RecordFieldType::Int, FieldDefault::Required),
                 (
                     "input_json",

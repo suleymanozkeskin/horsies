@@ -264,12 +264,14 @@ there is no migration contract between pre-1.0 versions.
     codes of the variants are unchanged.
   - The field `queue_name` is `queue` on the core records `TaskSendPayload`,
     `HistoryTaskDetail`, `ExpiredTaskRow`, `PendingTasks`, `HeldTasks` and
-    `StreamOldest`. The database columns and the field names of the Python
-    records keep `queue_name`.
+    `StreamOldest`. The database columns keep `queue_name`.
   - The workflow start code `BROKER_NOT_CONFIGURED` is
     `DATABASE_NOT_CONFIGURED` (core `WorkflowStartErrorCode::DatabaseNotConfigured`,
     Python `WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED`). Only the Python
-    client produces this code.
+    client produces this code. The Python class
+    `WorkflowStartBrokerNotConfigured` is `WorkflowStartDatabaseNotConfigured`.
+  - Python: the field `queue_name` is `queue` on `ExpiredTaskRow` and
+    `TaskSendPayload`, and on the core record `ExpiredTaskRecord`.
 
 - **The child program of a host child is named `host`, not `rust`.** In the
   worker manifest, `child_launch.program` has the kind `HOST` (was `RUST`),

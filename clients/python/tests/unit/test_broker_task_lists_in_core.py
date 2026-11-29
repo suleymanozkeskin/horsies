@@ -50,7 +50,7 @@ AT: Final = datetime(2026, 1, 1, tzinfo=UTC)
 EXPIRED_ROW: Final = ExpiredTaskRow(
     task_id=TASK_ID,
     task_name='slow_task',
-    queue_name='default',
+    queue='default',
     priority=100,
     sent_at=AT,
     enqueued_at=AT,
@@ -84,7 +84,7 @@ def _expired_record() -> MagicMock:
         ExpiredTaskRecord,
         task_id=TASK_ID,
         task_name='slow_task',
-        queue_name='default',
+        queue='default',
         priority=100,
         sent_at=AT,
         enqueued_at=AT,

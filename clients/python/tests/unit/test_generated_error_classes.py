@@ -187,7 +187,7 @@ def test_each_public_union_is_the_generated_union_and_its_client_only_classes() 
     assert task_actions.TaskActionError.__value__ is monitoring_errors.TaskActionCoreError
     assert start_types.WorkflowStartError.__value__ == (
         workflow_start_errors.WorkflowStartCoreError
-        | start_types.WorkflowStartBrokerNotConfigured
+        | start_types.WorkflowStartDatabaseNotConfigured
     )
 
 
@@ -272,7 +272,7 @@ def test_the_send_payload_is_the_generated_record_with_the_old_fields() -> None:
     assert '__slots__' in vars(payload)
     assert [(item.name, item.repr) for item in dataclasses.fields(payload)] == [
         ('task_name', True),
-        ('queue_name', True),
+        ('queue', True),
         ('priority', True),
         ('input_json', True),
         ('sent_at', True),

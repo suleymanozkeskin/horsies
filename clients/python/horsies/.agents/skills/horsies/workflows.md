@@ -256,7 +256,7 @@ match spec.start():
 
 | Variant | `code` | Other fields | `retryable` |
 |---|---|---|---|
-| `WorkflowStartBrokerNotConfigured` | `DATABASE_NOT_CONFIGURED` | – | `False` |
+| `WorkflowStartDatabaseNotConfigured` | `DATABASE_NOT_CONFIGURED` | – | `False` |
 | `WorkflowStartValidationFailed` | `VALIDATION_FAILED` | `cause: BaseException \| NoCause` | `False` |
 | `WorkflowStartIdConflict` | `WORKFLOW_ID_CONFLICT` | `existing_workflow_name: str` | `False` |
 | `WorkflowStartCommandConflict` | `WORKFLOW_COMMAND_CONFLICT` | – | `False` |
@@ -755,7 +755,7 @@ from horsies import (
     WorkflowHandleResumeRecoveryFailed, WorkflowHandleAsyncContext,
     # Start result types
     WorkflowStartResult, WorkflowStartError, WorkflowStartErrorCode,
-    WorkflowStartResendable, WorkflowStartBrokerNotConfigured,
+    WorkflowStartResendable, WorkflowStartDatabaseNotConfigured,
     WorkflowStartValidationFailed, WorkflowStartIdConflict, WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed, WorkflowStartAsyncContext,
     # Result primitives

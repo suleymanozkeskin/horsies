@@ -51,7 +51,7 @@ impl std::fmt::Display for WorkflowStartErrorCode {
 /// `horsies._catalog.workflow_start_errors`).
 ///
 /// The class that only the Python client produces is not a variant:
-/// `WorkflowStartBrokerNotConfigured`. A variant with an `exception` carries
+/// `WorkflowStartDatabaseNotConfigured`. A variant with an `exception` carries
 /// its typed cause, which the client builds that exception from
 /// (`ErrorClassValues`).
 #[derive(Debug, horsies_core_derive::ErrorCatalog, horsies_core_derive::ErrorClassValues)]

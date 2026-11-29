@@ -42,7 +42,7 @@ pub struct StaleTaskRecord {
 pub struct ExpiredTaskRecord {
     pub task_id: uuid::Uuid,
     pub task_name: String,
-    pub queue_name: String,
+    pub queue: String,
     pub priority: i32,
     pub sent_at: DateTime<Utc>,
     pub enqueued_at: DateTime<Utc>,
@@ -104,7 +104,7 @@ impl From<ExpiredTaskRow> for ExpiredTaskRecord {
         Self {
             task_id: row.task_id,
             task_name: row.task_name,
-            queue_name: row.queue,
+            queue: row.queue,
             priority: row.priority,
             sent_at: row.sent_at,
             enqueued_at: row.enqueued_at,
@@ -408,7 +408,7 @@ assert outcome.bound == 1
 assert type(row).__name__ == 'ExpiredTaskRecord', type(row)
 assert row.task_id == uuid.UUID('0198c0de-0000-7000-8000-000000000001'), row.task_id
 assert row.task_name == 'slow_task'
-assert row.queue_name == 'default'
+assert row.queue == 'default'
 assert row.priority == 100
 assert row.sent_at == started
 assert row.enqueued_at == started
