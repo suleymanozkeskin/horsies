@@ -45,8 +45,12 @@ An install runs no install script and needs no Rust toolchain.
 | Linux arm64 | `@horsies/native-linux-arm64-gnu` | glibc 2.28 or later |
 | macOS arm64 | `@horsies/native-darwin-arm64` | - |
 
-Linux with musl (for example Alpine Linux) and macOS on x86_64 have no platform package. On Linux, use a glibc image,
-for example `node:26-trixie-slim` or `oven/bun:debian`.
+The musl platform packages (`@horsies/native-linux-x64-musl` and `@horsies/native-linux-arm64-musl`, for example for
+Alpine Linux) are built and checked with each release. They are on the npm registry only for a release that publishes
+them. Check with `npm view @horsies/native-linux-x64-musl versions`. If `horsies` does not list the package as an
+optional dependency, install it by name beside `horsies`. If the registry does not have it, use a glibc image, for
+example `node:26-trixie-slim` or `oven/bun:debian`.
+macOS on x86_64 has no platform package.
 
 ## Optional peer packages
 

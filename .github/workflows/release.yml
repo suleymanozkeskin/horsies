@@ -267,9 +267,13 @@ jobs:
   # The native addon of every platform, the npm packages and their checks,
   # at the release commit. The called workflow uploads the checked tarballs
   # and their index.json as the artifact typescript-npm-packages of this
-  # run; publish-npm publishes those files. The PyPI publish job and the
-  # first crate publish job need this job too, so one failed build or check
-  # stops every registry.
+  # run; publish-npm publishes those files.
+  #
+  # Each publish job needs the builds of every registry: publish (PyPI)
+  # needs build-wheels, build-crates and typescript-packages;
+  # publish-horsies-core-derive needs the same three, and each later crate
+  # publish job needs the one before it; publish-npm needs all three too.
+  # So one failed or skipped build or check stops every registry.
   typescript-packages:
     needs: metadata
     permissions:
@@ -552,7 +556,7 @@ jobs:
   # dist/ folder.
   publish:
     if: ${{ inputs.publish_pypi }}
-    needs: [metadata, build-sdist, build-wheels, typescript-packages]
+    needs: [metadata, build-sdist, build-wheels, build-crates, typescript-packages]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -649,7 +653,7 @@ jobs:
   # after a failed publish does not publish a crate again.
   publish-horsies-core-derive:
     if: ${{ inputs.publish_crates }}
-    needs: [metadata, build-crates, typescript-packages]
+    needs: [metadata, build-crates, build-wheels, typescript-packages]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
