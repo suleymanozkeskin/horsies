@@ -47,7 +47,7 @@ class WorkflowStartBrokerNotConfigured:
     methods refuse this error.
     """
 
-    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.BROKER_NOT_CONFIGURED
+    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str

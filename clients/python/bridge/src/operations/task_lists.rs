@@ -104,7 +104,7 @@ impl From<ExpiredTaskRow> for ExpiredTaskRecord {
         Self {
             task_id: row.task_id,
             task_name: row.task_name,
-            queue_name: row.queue_name,
+            queue_name: row.queue,
             priority: row.priority,
             sent_at: row.sent_at,
             enqueued_at: row.enqueued_at,
@@ -388,7 +388,7 @@ assert row.last_heartbeat_at is None
         let row = ExpiredTaskRow {
             task_id: uuid::Uuid::parse_str(TASK_ID).expect("a valid task id"),
             task_name: "slow_task".to_owned(),
-            queue_name: "default".to_owned(),
+            queue: "default".to_owned(),
             priority: 100,
             sent_at: started(),
             enqueued_at: started(),

@@ -283,7 +283,7 @@ class TestWorkflowStartErrors:
         return session, broker, app
 
     async def test_start_broker_not_configured(self) -> None:
-        """WorkflowSpec.start_async without broker returns Err(BROKER_NOT_CONFIGURED)."""
+        """WorkflowSpec.start_async without broker returns Err(DATABASE_NOT_CONFIGURED)."""
         def task_fn(*, value: int) -> None:
             _ = value
 
@@ -300,7 +300,7 @@ class TestWorkflowStartErrors:
 
         r = await spec.start_async()
         assert is_err(r)
-        assert r.err_value.code == WorkflowStartErrorCode.BROKER_NOT_CONFIGURED
+        assert r.err_value.code == WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED
         assert r.err_value.retryable is False
         assert r.err_value.workflow_name == 'no_broker'
         assert r.err_value.workflow_id  # always populated

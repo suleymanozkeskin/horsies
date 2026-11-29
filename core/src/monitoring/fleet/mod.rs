@@ -155,7 +155,7 @@ pub struct QueueTasks {
 /// The `PENDING` rows of one (queue, class).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingTasks {
-    pub queue_name: String,
+    pub queue: String,
     pub execution: Execution,
     pub count: PendingCount,
 }
@@ -191,7 +191,7 @@ impl HeldStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldTasks {
     pub status: HeldStatus,
-    pub queue_name: String,
+    pub queue: String,
     pub execution: Execution,
     /// 1 or more.
     pub count: u64,
@@ -211,7 +211,7 @@ pub struct OldestPending {
 /// The wait of the oldest due row of one pending (queue, class).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamOldest {
-    pub queue_name: String,
+    pub queue: String,
     pub execution: Execution,
     /// `Due` with the wait of the oldest due row, or `NoneDue` when
     /// every row is due later.

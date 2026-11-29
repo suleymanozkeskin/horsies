@@ -142,53 +142,53 @@ fn default_max_claim_renew_age_ms() -> u32 {
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum AppConfigError {
     #[error("{0}")]
-    QueueMode(String),
+    InvalidQueueMode(String),
     #[error("{0}")]
-    ClusterCap(String),
+    InvalidClusterCap(String),
     #[error("{0}")]
-    Prefetch(String),
+    InvalidPrefetch(String),
     #[error("{0}")]
     DatabaseInvalidUrl(String),
     /// A TCP keepalive or user timeout value of the database config outside
     /// its bound.
     #[error("{0}")]
-    Keepalive(String),
+    InvalidKeepalive(String),
     #[error("{0}")]
-    Recovery(String),
+    InvalidRecovery(String),
     #[error("{0}")]
-    Retention(String),
+    InvalidRetention(String),
     #[error("{0}")]
-    Resilience(String),
+    InvalidResilience(String),
     #[error("{0}")]
-    Schedule(String),
+    InvalidSchedule(String),
     #[error("{0}")]
-    Payload(String),
+    InvalidPayload(String),
     /// A worker profile refusal. The message names the field path; the
     /// error also carries Python's notes and help.
     #[error("{}", .0.message)]
-    WorkerProfile(HorsiesError),
+    InvalidWorkerProfile(HorsiesError),
 }
 
 impl AppConfigError {
     /// The catalog code of the refusal, as Python's config models report it.
     ///
-    /// Every refusal has a code. `Payload` has `CONFIG_INVALID_PAYLOAD`;
+    /// Every refusal has a code. `InvalidPayload` has `CONFIG_INVALID_PAYLOAD`;
     /// Python refuses the same thresholds through a field bound
     /// (`Field(ge=1)`).
     pub fn error_code(&self) -> Option<crate::core::error::HorsiesErrorCode> {
         use crate::core::error::HorsiesErrorCode;
         match self {
-            Self::QueueMode(_) => Some(HorsiesErrorCode::ConfigInvalidQueueMode),
-            Self::ClusterCap(_) => Some(HorsiesErrorCode::ConfigInvalidClusterCap),
-            Self::Prefetch(_) => Some(HorsiesErrorCode::ConfigInvalidPrefetch),
+            Self::InvalidQueueMode(_) => Some(HorsiesErrorCode::ConfigInvalidQueueMode),
+            Self::InvalidClusterCap(_) => Some(HorsiesErrorCode::ConfigInvalidClusterCap),
+            Self::InvalidPrefetch(_) => Some(HorsiesErrorCode::ConfigInvalidPrefetch),
             Self::DatabaseInvalidUrl(_) => Some(HorsiesErrorCode::DatabaseInvalidUrl),
-            Self::Keepalive(_) => Some(HorsiesErrorCode::ConfigInvalidKeepalive),
-            Self::Recovery(_) => Some(HorsiesErrorCode::ConfigInvalidRecovery),
-            Self::Retention(_) => Some(HorsiesErrorCode::ConfigInvalidRetention),
-            Self::Resilience(_) => Some(HorsiesErrorCode::ConfigInvalidResilience),
-            Self::Schedule(_) => Some(HorsiesErrorCode::ConfigInvalidSchedule),
-            Self::Payload(_) => Some(HorsiesErrorCode::ConfigInvalidPayload),
-            Self::WorkerProfile(_) => Some(HorsiesErrorCode::ConfigInvalidWorkerProfile),
+            Self::InvalidKeepalive(_) => Some(HorsiesErrorCode::ConfigInvalidKeepalive),
+            Self::InvalidRecovery(_) => Some(HorsiesErrorCode::ConfigInvalidRecovery),
+            Self::InvalidRetention(_) => Some(HorsiesErrorCode::ConfigInvalidRetention),
+            Self::InvalidResilience(_) => Some(HorsiesErrorCode::ConfigInvalidResilience),
+            Self::InvalidSchedule(_) => Some(HorsiesErrorCode::ConfigInvalidSchedule),
+            Self::InvalidPayload(_) => Some(HorsiesErrorCode::ConfigInvalidPayload),
+            Self::InvalidWorkerProfile(_) => Some(HorsiesErrorCode::ConfigInvalidWorkerProfile),
         }
     }
 
@@ -198,17 +198,17 @@ impl AppConfigError {
     /// A worker profile refusal keeps its notes and help.
     pub fn to_horsies_error(&self) -> HorsiesError {
         match self {
-            Self::WorkerProfile(refusal) => refusal.clone(),
-            Self::QueueMode(_)
-            | Self::ClusterCap(_)
-            | Self::Prefetch(_)
+            Self::InvalidWorkerProfile(refusal) => refusal.clone(),
+            Self::InvalidQueueMode(_)
+            | Self::InvalidClusterCap(_)
+            | Self::InvalidPrefetch(_)
             | Self::DatabaseInvalidUrl(_)
-            | Self::Keepalive(_)
-            | Self::Recovery(_)
-            | Self::Retention(_)
-            | Self::Resilience(_)
-            | Self::Schedule(_)
-            | Self::Payload(_) => {
+            | Self::InvalidKeepalive(_)
+            | Self::InvalidRecovery(_)
+            | Self::InvalidRetention(_)
+            | Self::InvalidResilience(_)
+            | Self::InvalidSchedule(_)
+            | Self::InvalidPayload(_) => {
                 let converted = HorsiesError::new(self.to_string());
                 match self.error_code() {
                     Some(code) => converted.with_code(code),
@@ -419,7 +419,7 @@ impl AppConfig {
         match self.queue_mode {
             QueueMode::Default => {
                 if self.custom_queues.is_some() {
-                    errors.push(AppConfigError::QueueMode(
+                    errors.push(AppConfigError::InvalidQueueMode(
                         "custom_queues must be None in DEFAULT mode".to_owned(),
                     ));
                 }
@@ -427,12 +427,12 @@ impl AppConfig {
             QueueMode::Custom => {
                 match &self.custom_queues {
                     None => {
-                        errors.push(AppConfigError::QueueMode(
+                        errors.push(AppConfigError::InvalidQueueMode(
                             "custom_queues required in CUSTOM mode".to_owned(),
                         ));
                     }
                     Some(queues) if queues.is_empty() => {
-                        errors.push(AppConfigError::QueueMode(
+                        errors.push(AppConfigError::InvalidQueueMode(
                             "custom_queues must not be empty in CUSTOM mode".to_owned(),
                         ));
                     }
@@ -442,7 +442,7 @@ impl AppConfig {
                         let mut seen = std::collections::HashSet::new();
                         for name in &names {
                             if !seen.insert(name) {
-                                errors.push(AppConfigError::QueueMode(format!(
+                                errors.push(AppConfigError::InvalidQueueMode(format!(
                                     "duplicate queue name: '{}'",
                                     name
                                 )));
@@ -451,7 +451,7 @@ impl AppConfig {
                         // Validate individual queue configs (name non-empty, priority 1-100)
                         for queue in queues {
                             for e in queue.validate() {
-                                errors.push(AppConfigError::QueueMode(e.to_string()));
+                                errors.push(AppConfigError::InvalidQueueMode(e.to_string()));
                             }
                         }
                     }
@@ -469,28 +469,28 @@ impl AppConfig {
                 .collect(),
         };
         for error in self.retention.validate() {
-            errors.push(AppConfigError::Retention(error.to_string()));
+            errors.push(AppConfigError::InvalidRetention(error.to_string()));
         }
         for error in self.retention.validate_queues(declared_queues) {
-            errors.push(AppConfigError::Retention(error.to_string()));
+            errors.push(AppConfigError::InvalidRetention(error.to_string()));
         }
 
         // Cluster-wide cap
         if self.cluster_wide_cap == (ClusterCapSetting::ClusterCap { tasks: 0 }) {
-            errors.push(AppConfigError::ClusterCap(
+            errors.push(AppConfigError::InvalidClusterCap(
                 "cluster_wide_cap.tasks must be positive".to_owned(),
             ));
         }
 
         // Prefetch + claim lease validation
         if self.prefetch_buffer > 0 && self.claim_lease_ms.is_none() {
-            errors.push(AppConfigError::Prefetch(
+            errors.push(AppConfigError::InvalidPrefetch(
                 "claim_lease_ms required when prefetch_buffer > 0".to_owned(),
             ));
         }
         if let Some(lease) = self.claim_lease_ms {
             if lease == 0 {
-                errors.push(AppConfigError::Prefetch(
+                errors.push(AppConfigError::InvalidPrefetch(
                     "claim_lease_ms must be positive".to_owned(),
                 ));
             }
@@ -509,7 +509,7 @@ impl AppConfig {
                 Some(v) => format!("claim_lease_ms={}", v),
                 None => format!("default lease={}ms", DEFAULT_CLAIM_LEASE_MS),
             };
-            errors.push(AppConfigError::Prefetch(format!(
+            errors.push(AppConfigError::InvalidPrefetch(format!(
                 "claim lease too short relative to claimer heartbeat: \
                  effective lease: {}ms ({}), \
                  claimer_heartbeat_interval_ms: {}ms, \
@@ -521,11 +521,11 @@ impl AppConfig {
         // max_claim_renew_age_ms must be positive (0 would renew no claim)
         // and >= effective lease.
         if self.max_claim_renew_age_ms == 0 {
-            errors.push(AppConfigError::Prefetch(
+            errors.push(AppConfigError::InvalidPrefetch(
                 "max_claim_renew_age_ms must be positive".to_owned(),
             ));
         } else if lease_value_valid && self.max_claim_renew_age_ms < effective_lease_ms {
-            errors.push(AppConfigError::Prefetch(format!(
+            errors.push(AppConfigError::InvalidPrefetch(format!(
                 "max_claim_renew_age_ms must be >= effective claim lease: \
                  max_claim_renew_age_ms={}ms, effective lease={}ms",
                 self.max_claim_renew_age_ms, effective_lease_ms,
@@ -536,7 +536,7 @@ impl AppConfig {
         if matches!(self.cluster_wide_cap, ClusterCapSetting::ClusterCap { .. })
             && self.prefetch_buffer > 0
         {
-            errors.push(AppConfigError::ClusterCap(
+            errors.push(AppConfigError::InvalidClusterCap(
                 "cluster_wide_cap incompatible with prefetch mode".to_owned(),
             ));
         }
@@ -545,31 +545,31 @@ impl AppConfig {
         match self.database.validate() {
             Ok(()) => {}
             Err(PostgresConfigError::SocketValueOutOfBounds(refused)) => {
-                errors.push(AppConfigError::Keepalive(refused.to_string()));
+                errors.push(AppConfigError::InvalidKeepalive(refused.to_string()));
             }
             Err(error) => errors.push(AppConfigError::DatabaseInvalidUrl(error.to_string())),
         }
 
         // Recovery validation
         for e in self.recovery.validate() {
-            errors.push(AppConfigError::Recovery(e.to_string()));
+            errors.push(AppConfigError::InvalidRecovery(e.to_string()));
         }
 
         // Resilience validation
         for e in self.resilience.validate() {
-            errors.push(AppConfigError::Resilience(e.to_string()));
+            errors.push(AppConfigError::InvalidResilience(e.to_string()));
         }
 
         // Payload guardrail validation
         for e in self.payload.validate() {
-            errors.push(AppConfigError::Payload(e));
+            errors.push(AppConfigError::InvalidPayload(e));
         }
 
         // Schedule section: checked with the app config, every error
         // collected (Python validates ScheduleConfig when AppConfig is built).
         if let Some(schedule) = &self.schedule {
             for e in schedule.errors() {
-                errors.push(AppConfigError::Schedule(e));
+                errors.push(AppConfigError::InvalidSchedule(e));
             }
         }
 
@@ -577,10 +577,10 @@ impl AppConfig {
         // starts with, so a worker with a valid profile does not start from
         // a config with an invalid one.
         for refusal in worker_profiles_shape_errors(&self.worker_profiles) {
-            errors.push(AppConfigError::WorkerProfile(refusal));
+            errors.push(AppConfigError::InvalidWorkerProfile(refusal));
         }
         for refusal in worker_profiles_claim_errors(&self.worker_profiles, self.prefetch_buffer) {
-            errors.push(AppConfigError::WorkerProfile(refusal));
+            errors.push(AppConfigError::InvalidWorkerProfile(refusal));
         }
 
         errors
@@ -1333,7 +1333,7 @@ mod tests {
         config.max_claim_renew_age_ms = 0;
         let errors = config.validate();
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(matches!(errors[0], AppConfigError::Prefetch(_)));
+        assert!(matches!(errors[0], AppConfigError::InvalidPrefetch(_)));
         assert!(errors[0]
             .to_string()
             .contains("max_claim_renew_age_ms must be positive"));
@@ -1349,15 +1349,15 @@ mod tests {
         use crate::core::error::HorsiesErrorCode;
         let cases = [
             (
-                AppConfigError::QueueMode(String::new()),
+                AppConfigError::InvalidQueueMode(String::new()),
                 Some(HorsiesErrorCode::ConfigInvalidQueueMode),
             ),
             (
-                AppConfigError::ClusterCap(String::new()),
+                AppConfigError::InvalidClusterCap(String::new()),
                 Some(HorsiesErrorCode::ConfigInvalidClusterCap),
             ),
             (
-                AppConfigError::Prefetch(String::new()),
+                AppConfigError::InvalidPrefetch(String::new()),
                 Some(HorsiesErrorCode::ConfigInvalidPrefetch),
             ),
             (
@@ -1365,23 +1365,23 @@ mod tests {
                 Some(HorsiesErrorCode::DatabaseInvalidUrl),
             ),
             (
-                AppConfigError::Recovery(String::new()),
+                AppConfigError::InvalidRecovery(String::new()),
                 Some(HorsiesErrorCode::ConfigInvalidRecovery),
             ),
             (
-                AppConfigError::Retention(String::new()),
+                AppConfigError::InvalidRetention(String::new()),
                 Some(HorsiesErrorCode::ConfigInvalidRetention),
             ),
             (
-                AppConfigError::Resilience(String::new()),
+                AppConfigError::InvalidResilience(String::new()),
                 Some(HorsiesErrorCode::ConfigInvalidResilience),
             ),
             (
-                AppConfigError::Schedule(String::new()),
+                AppConfigError::InvalidSchedule(String::new()),
                 Some(HorsiesErrorCode::ConfigInvalidSchedule),
             ),
             (
-                AppConfigError::Payload(String::new()),
+                AppConfigError::InvalidPayload(String::new()),
                 Some(HorsiesErrorCode::ConfigInvalidPayload),
             ),
         ];
@@ -1432,7 +1432,7 @@ mod tests {
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert!(errors
             .iter()
-            .all(|error| matches!(error, AppConfigError::Schedule(_))));
+            .all(|error| matches!(error, AppConfigError::InvalidSchedule(_))));
         assert!(errors[0].to_string().contains("invalid timezone"));
         assert!(errors[1].to_string().contains("max_catch_up_runs"));
 

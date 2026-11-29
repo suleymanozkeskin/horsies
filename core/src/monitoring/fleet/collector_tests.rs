@@ -54,7 +54,7 @@ fn timed_out<T>(query: FleetQuery) -> FleetPart<T> {
 
 fn pending(queue: &str, execution: Execution, count: PendingCount) -> PendingTasks {
     PendingTasks {
-        queue_name: queue.to_owned(),
+        queue: queue.to_owned(),
         execution,
         count,
     }
@@ -63,7 +63,7 @@ fn pending(queue: &str, execution: Execution, count: PendingCount) -> PendingTas
 fn held(status: HeldStatus, queue: &str, execution: Execution, count: u64) -> HeldTasks {
     HeldTasks {
         status,
-        queue_name: queue.to_owned(),
+        queue: queue.to_owned(),
         execution,
         count,
     }
@@ -71,7 +71,7 @@ fn held(status: HeldStatus, queue: &str, execution: Execution, count: u64) -> He
 
 fn oldest(queue: &str, execution: Execution, wait: StreamWait) -> StreamOldest {
     StreamOldest {
-        queue_name: queue.to_owned(),
+        queue: queue.to_owned(),
         execution,
         wait,
     }

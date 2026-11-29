@@ -288,7 +288,7 @@ where
         );
         let payload = TaskSendPayload {
             task_name: self.task_name.clone(),
-            queue_name: self.queue.clone(),
+            queue: self.queue.clone(),
             priority,
             input_json,
             sent_at: Utc::now(),
@@ -401,7 +401,7 @@ where
         let span = TaskSendSpan::open(&TaskSendSubject {
             task_id,
             task_name: &payload.task_name,
-            queue_name: &payload.queue_name,
+            queue_name: &payload.queue,
         });
         let trace = span.trace();
         let handle_ref: &CoreConnection = &handle;
@@ -484,7 +484,7 @@ async fn enqueue_once(
     let send = CheckedSend::check(
         &payload.task_name,
         &payload.input_json,
-        &payload.queue_name,
+        &payload.queue,
         payload.priority,
         Some(payload.sent_at),
         None,
@@ -764,7 +764,7 @@ mod tests {
         let (task_id, payload) = function(&app).prepare(&options, &invoice()).unwrap();
         assert_eq!(task_id.get_version_num(), 7);
         assert_eq!(payload.task_name, "send_invoice");
-        assert_eq!(payload.queue_name, "default");
+        assert_eq!(payload.queue, "default");
         assert_eq!(payload.priority, 100);
         assert_eq!(payload.input_json, r#"{"id":7,"amount":12.5}"#);
         assert_eq!(payload.good_until, Some(deadline));

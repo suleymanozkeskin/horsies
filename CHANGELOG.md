@@ -247,6 +247,25 @@ and there is no migration contract between pre-1.0 versions.
 
 ### Changed
 
+- **Breaking: renamed items of the Rust client and the core.**
+  - Rust `WorkflowContextError::NotInContext` is `NodeNotInContext`. The code
+    `NODE_NOT_IN_CONTEXT` is unchanged.
+  - The variants of `AppConfigError` are `InvalidQueueMode`,
+    `InvalidClusterCap`, `InvalidPrefetch`, `InvalidKeepalive`,
+    `InvalidRecovery`, `InvalidRetention`, `InvalidResilience`,
+    `InvalidSchedule`, `InvalidPayload` and `InvalidWorkerProfile`. They were
+    `QueueMode`, `ClusterCap`, `Prefetch`, `Keepalive`, `Recovery`,
+    `Retention`, `Resilience`, `Schedule`, `Payload` and `WorkerProfile`. The
+    codes of the variants are unchanged.
+  - The field `queue_name` is `queue` on the core records `TaskSendPayload`,
+    `HistoryTaskDetail`, `ExpiredTaskRow`, `PendingTasks`, `HeldTasks` and
+    `StreamOldest`. The database columns and the field names of the Python
+    records keep `queue_name`.
+  - The workflow start code `BROKER_NOT_CONFIGURED` is
+    `DATABASE_NOT_CONFIGURED` (core `WorkflowStartErrorCode::DatabaseNotConfigured`,
+    Python `WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED`). Only the Python
+    client produces this code.
+
 - **The child program of a host child is named `host`, not `rust`.** In the
   worker manifest, `child_launch.program` has the kind `HOST` (was `RUST`),
   and the child init frame has the program kind `host` (was `rust`). The

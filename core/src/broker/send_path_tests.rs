@@ -55,7 +55,7 @@ fn with_query_parameter(url: &str, parameter: &str) -> String {
 fn plain_payload(task_name: &str, input: &str, task_options: Option<&str>) -> TaskSendPayload {
     TaskSendPayload {
         task_name: task_name.to_owned(),
-        queue_name: "default".to_owned(),
+        queue: "default".to_owned(),
         priority: 50,
         input_json: input.to_owned(),
         sent_at: Utc::now(),
@@ -78,7 +78,7 @@ async fn enqueue_payload(
         .enqueue(
             &payload.task_name,
             &payload.input_json,
-            &payload.queue_name,
+            &payload.queue,
             payload.priority,
             Some(payload.sent_at),
             None,

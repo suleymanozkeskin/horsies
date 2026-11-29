@@ -62,7 +62,7 @@ pub enum WorkflowContextError {
     /// `NodeKey` always has a node id, so this client has no read of a node
     /// without an id (`WORKFLOW_CONTEXT_MISSING_ID`).
     #[error("node '{node_id}' is not in the workflow context; name it in workflow_context_from")]
-    NotInContext { node_id: String },
+    NodeNotInContext { node_id: String },
     /// The stored value does not read as the asked type
     /// (`RESULT_DESERIALIZATION_ERROR`). `cause` names no value.
     #[error("the stored value of node '{node_id}' does not read: {cause}")]
@@ -108,7 +108,7 @@ impl WorkflowContext {
         let stored =
             self.results_by_id
                 .get(node_id)
-                .ok_or_else(|| WorkflowContextError::NotInContext {
+                .ok_or_else(|| WorkflowContextError::NodeNotInContext {
                     node_id: node_id.to_owned(),
                 })?;
         let read = read_stored_result::<T>(stored.0.get()).map_err(|refused| {
@@ -136,14 +136,14 @@ impl WorkflowContext {
     /// The summary of the context sub-workflow node `key`, its output as
     /// stored (Python `summary_for`).
     ///
-    /// Errors: [`WorkflowContextError::NotInContext`].
+    /// Errors: [`WorkflowContextError::NodeNotInContext`].
     pub fn summary_for<T>(
         &self,
         key: &NodeKey<T>,
     ) -> Result<&SubWorkflowSummary, WorkflowContextError> {
         self.summaries_by_id
             .get(key.node_id())
-            .ok_or_else(|| WorkflowContextError::NotInContext {
+            .ok_or_else(|| WorkflowContextError::NodeNotInContext {
                 node_id: key.node_id().to_owned(),
             })
     }
@@ -153,7 +153,7 @@ impl WorkflowContext {
     /// output decodes from its stored text, so an integer outside the `i64`
     /// and `u64` range reads as `u128` or `i128`, as Python reads any integer.
     ///
-    /// Errors: [`WorkflowContextError::NotInContext`];
+    /// Errors: [`WorkflowContextError::NodeNotInContext`];
     /// [`WorkflowContextError::ResultDeserializationError`] for an output that does not read
     /// as `T`.
     pub fn output_for<T: DeserializeOwned>(
@@ -297,7 +297,7 @@ mod tests {
         let context = context();
         assert_eq!(
             context.result_for::<u32, Infallible>(&NodeKey::new("absent")),
-            Err(WorkflowContextError::NotInContext {
+            Err(WorkflowContextError::NodeNotInContext {
                 node_id: "absent".to_owned()
             })
         );
@@ -311,7 +311,7 @@ mod tests {
         ));
         assert!(matches!(
             context.summary_for(&NodeKey::<u32>::new("fetch")),
-            Err(WorkflowContextError::NotInContext { .. })
+            Err(WorkflowContextError::NodeNotInContext { .. })
         ));
     }
 }

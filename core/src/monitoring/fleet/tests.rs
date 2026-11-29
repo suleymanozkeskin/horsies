@@ -241,13 +241,13 @@ async fn queue_tasks_count_the_live_rows_per_status_queue_and_class() {
     let state = read_fleet_state(&observer(&database)).await;
 
     let pending = |queue: &str, execution: Execution, rows: u64| PendingTasks {
-        queue_name: queue.to_owned(),
+        queue: queue.to_owned(),
         execution,
         count: PendingCount::Exact(rows),
     };
     let held = |status: HeldStatus, queue: &str, execution: Execution, rows: u64| HeldTasks {
         status,
-        queue_name: queue.to_owned(),
+        queue: queue.to_owned(),
         execution,
         count: rows,
     };
@@ -287,7 +287,7 @@ async fn a_stream_past_the_count_limit_reads_as_at_least_the_limit() {
         .expect("the queue tasks part answers")
         .pending
         .into_iter()
-        .map(|stream| (stream.queue_name, stream.count))
+        .map(|stream| (stream.queue, stream.count))
         .collect();
     assert_eq!(
         counts,
@@ -355,7 +355,7 @@ async fn the_class_parts_give_workers_seats_waits_and_coverage() {
     let waits: Vec<(&str, Execution)> = oldest
         .streams
         .iter()
-        .map(|stream| (stream.queue_name.as_str(), stream.execution))
+        .map(|stream| (stream.queue.as_str(), stream.execution))
         .collect();
     assert_eq!(waits, [("a", ASYNC), ("c", ISOLATED)]);
     for stream in &oldest.streams {

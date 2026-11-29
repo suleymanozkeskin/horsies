@@ -67,7 +67,7 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 
 | Variant | `code` | Other fields | `retryable` | After the failure |
 |---|---|---|---|---|
-| `WorkflowStartBrokerNotConfigured` | `BROKER_NOT_CONFIGURED` | – | `False` | Nothing ran |
+| `WorkflowStartBrokerNotConfigured` | `DATABASE_NOT_CONFIGURED` | – | `False` | Nothing ran |
 | `WorkflowStartValidationFailed` | `VALIDATION_FAILED` | `cause: BaseException \| NoCause` | `False` | Nothing written |
 | `WorkflowStartIdConflict` | `WORKFLOW_ID_CONFLICT` | `existing_workflow_name: str` | `False` | Nothing written |
 | `WorkflowStartCommandConflict` | `WORKFLOW_COMMAND_CONFLICT` | – | `False` | Nothing written |
@@ -81,7 +81,7 @@ Returned by `.start()`, `.start_async()`, `start_workflow()`, and `start_workflo
 <!-- members: WorkflowStartErrorCode -->
 | Code | Retryable | When |
 |---|---|---|
-| `BROKER_NOT_CONFIGURED` | No | `spec.start()` called without broker |
+| `DATABASE_NOT_CONFIGURED` | No | `spec.start()` called without broker |
 | `VALIDATION_FAILED` | No | A start check (`WorkflowValidationError`) refused the start, or a retry of another workflow's error. Any other exception in the start checks is a defect and propagates. In the start transaction, an exception that is not a database or driver error is a defect and propagates, also a `SerializationError` |
 | `WORKFLOW_ID_CONFLICT` | No | The workflow id exists for another workflow name; nothing was written. `existing_workflow_name` names it. Use another id |
 | `WORKFLOW_COMMAND_CONFLICT` | No | The workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written. Send the same start command, or use another id. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/) |
