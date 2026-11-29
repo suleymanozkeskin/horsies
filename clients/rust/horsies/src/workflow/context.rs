@@ -105,12 +105,11 @@ impl WorkflowContext {
         E: CustomErrorCode,
     {
         let node_id = key.node_id();
-        let stored =
-            self.results_by_id
-                .get(node_id)
-                .ok_or_else(|| WorkflowContextError::NodeNotInContext {
-                    node_id: node_id.to_owned(),
-                })?;
+        let stored = self.results_by_id.get(node_id).ok_or_else(|| {
+            WorkflowContextError::NodeNotInContext {
+                node_id: node_id.to_owned(),
+            }
+        })?;
         let read = read_stored_result::<T>(stored.0.get()).map_err(|refused| {
             WorkflowContextError::ResultDeserializationError {
                 node_id: node_id.to_owned(),
@@ -141,11 +140,11 @@ impl WorkflowContext {
         &self,
         key: &NodeKey<T>,
     ) -> Result<&SubWorkflowSummary, WorkflowContextError> {
-        self.summaries_by_id
-            .get(key.node_id())
-            .ok_or_else(|| WorkflowContextError::NodeNotInContext {
+        self.summaries_by_id.get(key.node_id()).ok_or_else(|| {
+            WorkflowContextError::NodeNotInContext {
                 node_id: key.node_id().to_owned(),
-            })
+            }
+        })
     }
 
     /// The output of the context sub-workflow node `key`, read with the

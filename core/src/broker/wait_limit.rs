@@ -6,7 +6,7 @@
 //! The bound also keeps `Instant + limit` far from overflow, which panics.
 //!
 //! The caller builds a [`WaitLimit`]. The Rust client checks a `Within`
-//! limit with `BoundedWait::try_from` before any statement. A core read
+//! limit with `WaitLimit::as_read_limit` before any statement. A core read
 //! takes the limit as `Option<Duration>` from every client and checks it
 //! again with `WaitLimit::parse`.
 
@@ -32,11 +32,11 @@ pub enum WaitLimit {
 /// A wait of 0 to [`MAX_WAIT_LIMIT_MS`] milliseconds. Only
 /// `BoundedWait::try_from` builds one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BoundedWait(Duration);
+pub(crate) struct BoundedWait(Duration);
 
 impl BoundedWait {
     /// The length of the wait.
-    pub const fn duration(self) -> Duration {
+    pub(crate) const fn duration(self) -> Duration {
         self.0
     }
 }
@@ -82,6 +82,21 @@ impl CheckedWaitLimit {
 }
 
 impl WaitLimit {
+    /// The limit as a core read takes it: `None` waits until the task ends,
+    /// `Some` waits at most that long. A client calls it before any
+    /// statement. Pure.
+    ///
+    /// Errors: [`WaitLimitRefused`] for a `Within` limit above
+    /// [`MAX_WAIT_LIMIT_MS`].
+    pub fn as_read_limit(self) -> Result<Option<Duration>, WaitLimitRefused> {
+        match self {
+            Self::NoLimit => Ok(None),
+            Self::Within(limit) => {
+                BoundedWait::try_from(limit).map(|bounded| Some(bounded.duration()))
+            }
+        }
+    }
+
     /// Parse the limit of a core read, which takes it as `Option<Duration>`
     /// (`None`: no limit). Pure.
     ///

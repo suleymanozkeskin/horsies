@@ -27,9 +27,9 @@ use horsies_core::core::task::result::{
 use horsies_core::core::task::StoredErrorRefused;
 use horsies_core::handle::CoreConnection;
 use horsies_core::{
-    process_role, wait_inside_task_message, BoundedWait, BrokerError, BuiltInTaskCode,
-    DatabaseErrorCode, DatabaseOperationError, JsonText, OperationalCode, OutcomeCode, ProcessRole,
-    RawResultRead, RawResultRecord, RetrievalCode, StoredEnvelopeText, TaskInfoRead, TaskResult,
+    process_role, wait_inside_task_message, BrokerError, BuiltInTaskCode, DatabaseErrorCode,
+    DatabaseOperationError, JsonText, OperationalCode, OutcomeCode, ProcessRole, RawResultRead,
+    RawResultRecord, RetrievalCode, StoredEnvelopeText, TaskInfoRead, TaskResult,
 };
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -400,12 +400,7 @@ fn task_info_of_stored(
 pub(crate) fn checked_wait(
     wait: WaitLimit,
 ) -> Result<Option<std::time::Duration>, WaitLimitRefused> {
-    match wait {
-        WaitLimit::NoLimit => Ok(None),
-        WaitLimit::Within(duration) => {
-            BoundedWait::try_from(duration).map(|bounded| Some(bounded.duration()))
-        }
-    }
+    wait.as_read_limit()
 }
 
 /// [`checked_wait`] for a read of task `task_id`. Pure.

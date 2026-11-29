@@ -272,6 +272,11 @@ there is no migration contract between pre-1.0 versions.
     `WorkflowStartBrokerNotConfigured` is `WorkflowStartDatabaseNotConfigured`.
   - Python: the field `queue_name` is `queue` on `ExpiredTaskRow` and
     `TaskSendPayload`, and on the core record `ExpiredTaskRecord`.
+  - `BoundedWait` is no longer public in `horsies_core` and in the Rust
+    client. `WaitLimit::as_read_limit` is new: it gives the limit that a core
+    read takes (`None` for no limit), or `WaitLimitRefused` for a `Within`
+    limit above `MAX_WAIT_LIMIT_MS`. `WaitLimitRefused` stays public as the
+    `cause` of `ReadError::InvalidInput` and `WorkflowReadError::InvalidInput`.
 
 - **The child program of a host child is named `host`, not `rust`.** In the
   worker manifest, `child_launch.program` has the kind `HOST` (was `RUST`),

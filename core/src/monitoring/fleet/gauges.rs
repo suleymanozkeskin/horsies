@@ -196,10 +196,9 @@ pub(crate) fn oldest_pending_series(
         .streams
         .iter()
         .filter_map(|stream| match stream.wait {
-            StreamWait::Due { wait, .. } => Some((
-                (queues.value_of(&stream.queue), stream.execution),
-                wait,
-            )),
+            StreamWait::Due { wait, .. } => {
+                Some(((queues.value_of(&stream.queue), stream.execution), wait))
+            }
             StreamWait::NoneDue { .. } => None,
         });
     combined(waits, std::cmp::max)

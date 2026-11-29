@@ -547,7 +547,12 @@ impl AppConfig {
             Err(PostgresConfigError::SocketValueOutOfBounds(refused)) => {
                 errors.push(AppConfigError::InvalidKeepalive(refused.to_string()));
             }
-            Err(error) => errors.push(AppConfigError::DatabaseInvalidUrl(error.to_string())),
+            Err(
+                error @ (PostgresConfigError::InvalidUrlScheme(_)
+                | PostgresConfigError::InvalidSessionUrlScheme(_)
+                | PostgresConfigError::MissingSessionDatabase
+                | PostgresConfigError::SessionUrlIsTransactionPoolUrl),
+            ) => errors.push(AppConfigError::DatabaseInvalidUrl(error.to_string())),
         }
 
         // Recovery validation
@@ -1321,6 +1326,70 @@ mod tests {
         let config = default_config();
         let output = config.format_for_logging();
         assert!(!output.contains("schedule:"));
+    }
+
+    // --- Routing of the database config refusals ---
+
+    fn database_refusal_of(config: &AppConfig) -> AppConfigError {
+        let mut errors = config.validate();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        errors.remove(0)
+    }
+
+    #[test]
+    fn a_url_with_a_wrong_scheme_is_an_invalid_database_url() {
+        let mut config = default_config();
+        config.database.database_url = "mysql://localhost/db".to_owned();
+        assert!(matches!(
+            database_refusal_of(&config),
+            AppConfigError::DatabaseInvalidUrl(_)
+        ));
+    }
+
+    #[test]
+    fn a_session_url_with_a_wrong_scheme_is_an_invalid_database_url() {
+        let mut config = default_config();
+        config.database.session_database = crate::core::config::SessionDatabase::Separate {
+            url: "mysql://localhost/db".to_owned(),
+        };
+        assert!(matches!(
+            database_refusal_of(&config),
+            AppConfigError::DatabaseInvalidUrl(_)
+        ));
+    }
+
+    #[test]
+    fn transaction_pooling_without_a_session_database_is_an_invalid_database_url() {
+        let mut config = default_config();
+        config.database.pgbouncer_transaction_mode = true;
+        assert!(matches!(
+            database_refusal_of(&config),
+            AppConfigError::DatabaseInvalidUrl(_)
+        ));
+    }
+
+    #[test]
+    fn a_session_url_equal_to_the_pool_url_is_an_invalid_database_url() {
+        let mut config = default_config();
+        config.database.pgbouncer_transaction_mode = true;
+        config.database.session_database = crate::core::config::SessionDatabase::Separate {
+            url: config.database.database_url.clone(),
+        };
+        assert!(matches!(
+            database_refusal_of(&config),
+            AppConfigError::DatabaseInvalidUrl(_)
+        ));
+    }
+
+    #[test]
+    fn a_socket_value_out_of_bounds_is_an_invalid_keepalive() {
+        let mut config = default_config();
+        config.database.tcp_user_timeout =
+            super::super::TcpUserTimeoutConfig::After { milliseconds: 0 };
+        assert!(matches!(
+            database_refusal_of(&config),
+            AppConfigError::InvalidKeepalive(_)
+        ));
     }
 
     // --- Refusals ported from Python test_app_config.py ---

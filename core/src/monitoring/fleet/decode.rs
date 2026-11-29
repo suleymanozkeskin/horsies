@@ -103,9 +103,8 @@ pub(super) fn queue_tasks(
         )));
     }
     let mut pending: Vec<PendingTasks> = pending.into_iter().map(pending_tasks).collect();
-    pending.sort_by(|left, right| {
-        (&left.queue, left.execution).cmp(&(&right.queue, right.execution))
-    });
+    pending
+        .sort_by(|left, right| (&left.queue, left.execution).cmp(&(&right.queue, right.execution)));
     let mut held: Vec<HeldTasks> = held.into_iter().map(held_tasks).collect();
     held.sort_by(|left, right| {
         (left.status, &left.queue, left.execution).cmp(&(
