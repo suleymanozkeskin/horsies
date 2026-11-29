@@ -383,7 +383,7 @@ export async function refreshed(): Promise<void> {
 
 ## List the Workflows
 
-`Horsies.create({ ..., tasks, workflows })` checks each workflow of `workflows`, in list order, and returns every refusal in `CreateRefused.refusals`:
+`Horsies.create({ ..., tasks, workflows })` checks each workflow of `workflows`, in list order, and returns every refusal in `ValidationReport.refusals` of the `Err` of `Horsies.create`:
 
 | Check | Code |
 |-------|------|
@@ -649,7 +649,7 @@ export async function readStored(text: string): Promise<void> {
 | `waitTimeout` | `WAIT_TIMEOUT` | - | The workflow had not ended when the wait ended. A later read may find it ended |
 | `workflowNotFound` | `WORKFLOW_NOT_FOUND` | - | No workflow has the id |
 | `resultNotReady` | `RESULT_NOT_READY` | - | `resultFor`: the node stores no result yet, or the workflow has no node of this id |
-| `storedResultUnreadable` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored value does not read with the handle's types. `cause` holds no value |
+| `resultDeserializationError` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored value does not read with the handle's types. `cause` holds no value |
 | `unknownCustomCode` | `UNKNOWN_CUSTOM_CODE` | `storedCode` | The stored error has a custom code that the node's contract does not list |
 | `waitInsideTask` | `WAIT_INSIDE_TASK` | - | A wait in a process that runs task bodies. Nothing was read |
 | `noTypeAvailable` | `NO_TYPE_AVAILABLE` | `workflowName` | The app does not list the workflow, so its output has no type to read with. Nothing was read |

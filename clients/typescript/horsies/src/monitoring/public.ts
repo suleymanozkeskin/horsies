@@ -66,7 +66,7 @@ export {
 
 export { MONITORING_WINDOW_DEFAULT } from "./bounds.ts";
 
-export { TASK_LIST_ROW_BOUND } from "../_catalog/broker_bounds.ts";
+export { TASK_LIST_BOUND } from "../_catalog/broker_bounds.ts";
 
 export {
   type ErrorCategory,

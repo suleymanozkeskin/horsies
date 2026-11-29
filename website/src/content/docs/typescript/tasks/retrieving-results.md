@@ -101,7 +101,7 @@ A task that was cancelled reads as the outcome `failed` with the built-in code `
 | `"waitTimeout"` | `WAIT_TIMEOUT` | `status`: `PENDING`, `CLAIMED` or `RUNNING` | The task had not finished when the wait ended. It may still run | May find it finished |
 | `"taskNotFound"` | `TASK_NOT_FOUND` | `reason`: `TaskAbsenceReason` | Neither the live table nor the history holds the task. A handle built from a stored id can race the commit of its send | May find it |
 | `"resultNotAvailable"` | `RESULT_NOT_AVAILABLE` | `status`: `COMPLETED`, `FAILED` or `EXPIRED` | The task finished and stores no result | Kept: gives the same |
-| `"storedResultUnreadable"` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored result does not read with the contract's types. `cause` holds no value | Kept: gives the same |
+| `"resultDeserializationError"` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored result does not read with the contract's types. `cause` holds no value | Kept: gives the same |
 | `"unknownCustomCode"` | `UNKNOWN_CUSTOM_CODE` | `storedCode` | The stored error has a custom code that the contract's `errorCodes` does not list | Kept: gives the same |
 | `"waitInsideTask"` | `WAIT_INSIDE_TASK` | - | A wait in a process that runs task bodies. Nothing was read. Compose the tasks with a workflow | - |
 | `"databaseError"` | `DATABASE_ERROR` | `databaseCode`, `retryable`, `message` | The database or the connection failed. `retryable` is the classification of the cause | May succeed |
@@ -118,7 +118,7 @@ A task that was cancelled reads as the outcome `failed` with the built-in code `
 | `"WITHIN_RETAINED_HISTORY"` | No removed history can have held the task: it did not exist, or its history was removed out of band |
 | `"NOT_CLASSIFIED"` | The id is not a UUIDv7, so it tells no time of birth |
 
-The handle keeps its first final read: an outcome, `resultNotAvailable`, `storedResultUnreadable` and `unknownCustomCode`. A later `get` gives it with no I/O. The `waitMs` check runs first, also on a handle that keeps a read.
+The handle keeps its first final read: an outcome, `resultNotAvailable`, `resultDeserializationError` and `unknownCustomCode`. A later `get` gives it with no I/O. The `waitMs` check runs first, also on a handle that keeps a read.
 
 ## Task Info
 
@@ -193,7 +193,7 @@ export async function readStoredOrder(app: Horsies, storedId: string): Promise<s
 | `TaskId.parse(text)` | `Result<TaskId, IdRefused>`. `IdRefused` is `{ kind: "notCanonicalUuid", detail }`; `detail` names the rule and never holds the text |
 | `app.taskHandle(contract, taskId)` | A `TaskHandle<O, E>` of the task. Starts nothing. The contract gives the types only: the app need not list it |
 
-A plain `string` is not a `TaskId`: the typecheck refuses it. A handle of a contract that does not compile reads `storedResultUnreadable`, and its `cause` names the refusals.
+A plain `string` is not a `TaskId`: the typecheck refuses it. A handle of a contract that does not compile reads `resultDeserializationError`, and its `cause` names the refusals.
 
 ## Things to Avoid
 

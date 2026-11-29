@@ -144,7 +144,10 @@ export type ChildArgumentsCheck =
   | { readonly kind: "child" }
   | { readonly kind: "badArguments"; readonly cause: string; readonly code: number };
 
-/** How the child host ended, as the core names it. */
+/**
+ * How the child host ended, as the core names it. A type of the addon boundary, not public API: no exported
+ * declaration names it, and the spellings are the core's, so this file does not rename them.
+ */
 export type ChildExitName =
   | "STOPPED"
   | "PARENT_GONE"

@@ -245,7 +245,7 @@ function decodedOutcome(text: string, form: ReadForm): Outcome {
   switch (form.kind) {
     case "unreadable":
       return err(
-        Object.freeze({ kind: "storedResultUnreadable", code: OperationalCode.RESULT_DESERIALIZATION_ERROR, cause: form.cause }),
+        Object.freeze({ kind: "resultDeserializationError", code: OperationalCode.RESULT_DESERIALIZATION_ERROR, cause: form.cause }),
       );
     case "readable": {
       const decoded = decodeEnvelope(form.output, jsonTextCheckedByCore(text), "worker");
@@ -253,7 +253,7 @@ function decodedOutcome(text: string, form: ReadForm): Outcome {
       if (!decoded.ok) {
         return err(
           Object.freeze({
-            kind: "storedResultUnreadable",
+            kind: "resultDeserializationError",
             code: OperationalCode.RESULT_DESERIALIZATION_ERROR,
             cause: refusalText(decoded.error),
           }),
@@ -292,7 +292,7 @@ function isFinal(read: Outcome): boolean {
 
   switch (read.error.kind) {
     case "resultNotAvailable":
-    case "storedResultUnreadable":
+    case "resultDeserializationError":
     case "unknownCustomCode":
       return true;
     case "waitTimeout":

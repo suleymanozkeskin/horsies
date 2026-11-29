@@ -28,7 +28,7 @@ export interface ReadErrorCodes {
   readonly nodeNotFound: "NODE_NOT_FOUND";
   readonly resultNotAvailable: "RESULT_NOT_AVAILABLE";
   readonly resultNotReady: "RESULT_NOT_READY";
-  readonly storedResultUnreadable: "RESULT_DESERIALIZATION_ERROR";
+  readonly resultDeserializationError: "RESULT_DESERIALIZATION_ERROR";
   readonly unknownCustomCode: "UNKNOWN_CUSTOM_CODE";
   readonly waitInsideTask: "WAIT_INSIDE_TASK";
   readonly noTypeAvailable: "NO_TYPE_AVAILABLE";
@@ -56,7 +56,7 @@ export type ReadError =
   /** The task finished and stores no result. */
   | (ReadErrorTag<"resultNotAvailable"> & { readonly status: FinishedStatus })
   /** The stored result does not read with the contract's types. `cause` holds no value. */
-  | (ReadErrorTag<"storedResultUnreadable"> & { readonly cause: string })
+  | (ReadErrorTag<"resultDeserializationError"> & { readonly cause: string })
   /** The stored error has a custom code that the contract's `errorCodes` does not list. */
   | (ReadErrorTag<"unknownCustomCode"> & { readonly storedCode: string })
   /** A wait in a process that runs task bodies; nothing was read. */
@@ -84,7 +84,7 @@ export function seatRelayFullRead(error: SeatRelayFull): ReadErrorTag<"seatRelay
 }
 
 /**
- * The read error of a raw record of the database catalog: `storedResultUnreadable` for a stored text that the core's
+ * The read error of a raw record of the database catalog: `resultDeserializationError` for a stored text that the core's
  * strict read rule refuses (`INVALID_JSON_PAYLOAD`, a fact of the stored data, as the Python and Rust clients read it),
  * else `databaseError`. An unknown class throws (a build defect).
  */
@@ -96,7 +96,7 @@ export function databaseReadError(raw: RawCatalogError): ReadError {
 
   if (error.kind === "invalidJsonPayload") {
     return Object.freeze({
-      kind: "storedResultUnreadable",
+      kind: "resultDeserializationError",
       code: OperationalCode.RESULT_DESERIALIZATION_ERROR,
       cause: error.message,
     });

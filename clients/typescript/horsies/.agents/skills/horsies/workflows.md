@@ -351,7 +351,7 @@ export async function refreshed(app: Horsies): Promise<void> {
   and `resultFor`; a SKIPPED node has no stored result.
 - A stored result whose form does not match the definition (the definition
   gained or lost `outputType` between the start and the read) is
-  `storedResultUnreadable`.
+  `resultDeserializationError`.
 - A sub-workflow node of such a child, `resultFor` of that node and an
   `h.taskOutcome(workflow)` parameter give `NoWorkflowOutput`.
 
@@ -528,7 +528,7 @@ export async function checkoutState(app: Horsies, text: string): Promise<void> {
 | `workflowNotFound` | `WORKFLOW_NOT_FOUND` | - | No workflow has the id (also the answer of a `resultFor` of an id that no workflow has) |
 | `nodeNotFound` | `NODE_NOT_FOUND` | - | `resultFor`: the workflow has no node of the id |
 | `resultNotReady` | `RESULT_NOT_READY` | - | `resultFor`: the node exists and stores no result yet |
-| `storedResultUnreadable` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored value does not read with the handle's types |
+| `resultDeserializationError` | `RESULT_DESERIALIZATION_ERROR` | `cause` | The stored value does not read with the handle's types |
 | `unknownCustomCode` | `UNKNOWN_CUSTOM_CODE` | `storedCode` | The stored custom code is not in the node contract's `errorCodes` |
 | `waitInsideTask` | `WAIT_INSIDE_TASK` | - | A wait in a worker child. Nothing was read |
 | `noTypeAvailable` | `NO_TYPE_AVAILABLE` | `workflowName` | The app does not list the workflow, so its output has no type to read with. Nothing was read |

@@ -207,7 +207,7 @@ export type AttemptNumber = number & {
 
 // @public
 export const AttemptNumber: {
-    readonly parse: (value: number) => Result<AttemptNumber, AttemptRefused>;
+    readonly parse: (number: number) => Result<AttemptNumber, AttemptRefused>;
     readonly MIN: number;
     readonly MAX: number;
 };
@@ -2699,7 +2699,7 @@ export type ReadError =
     readonly status: FinishedStatus;
 })
 /** The stored result does not read with the contract's types. `cause` holds no value. */
-| (ReadErrorTag<"storedResultUnreadable"> & {
+| (ReadErrorTag<"resultDeserializationError"> & {
     readonly cause: string;
 })
 /** The stored error has a custom code that the contract's `errorCodes` does not list. */
@@ -2738,13 +2738,13 @@ export interface ReadErrorCodes {
     // (undocumented)
     readonly noTypeAvailable: "NO_TYPE_AVAILABLE";
     // (undocumented)
+    readonly resultDeserializationError: "RESULT_DESERIALIZATION_ERROR";
+    // (undocumented)
     readonly resultNotAvailable: "RESULT_NOT_AVAILABLE";
     // (undocumented)
     readonly resultNotReady: "RESULT_NOT_READY";
     // (undocumented)
     readonly seatRelayFull: "SEAT_RELAY_FULL";
-    // (undocumented)
-    readonly storedResultUnreadable: "RESULT_DESERIALIZATION_ERROR";
     // (undocumented)
     readonly taskNotFound: "TASK_NOT_FOUND";
     // (undocumented)
@@ -4007,7 +4007,7 @@ export interface SuccessPolicy {
 }
 
 // @public (undocumented)
-export const TASK_LIST_ROW_BOUND = 10000;
+export const TASK_LIST_BOUND = 10000;
 
 // @public (undocumented)
 export const TaskAbsenceReason: {
@@ -5424,7 +5424,7 @@ ReadErrorTag<"waitTimeout"> | ReadErrorTag<"workflowNotFound">
 /** The node exists and stores no result yet. */
 | ReadErrorTag<"resultNotReady">
 /** The stored value does not read with the handle's types. `cause` holds no value. */
-| (ReadErrorTag<"storedResultUnreadable"> & {
+| (ReadErrorTag<"resultDeserializationError"> & {
     readonly cause: string;
 })
 /** The stored error has a custom code that the node's contract does not list. */

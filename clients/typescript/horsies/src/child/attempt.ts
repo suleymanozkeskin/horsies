@@ -15,9 +15,9 @@ export type AttemptRefused = { readonly kind: "notAnAttempt"; readonly reason: s
 /** The smallest attempt number: the first attempt of a task. */
 const MIN_ATTEMPT = 1;
 
-/** The attempt number of `value`, or why it is not one. Pure. */
-function parseAttempt(value: number): Result<AttemptNumber, AttemptRefused> {
-  if (!Number.isSafeInteger(value) || value < MIN_ATTEMPT || value > MAX_ATTEMPT) {
+/** The attempt number of `number`, or why it is not one. Pure. */
+function parseAttempt(number: number): Result<AttemptNumber, AttemptRefused> {
+  if (!Number.isSafeInteger(number) || number < MIN_ATTEMPT || number > MAX_ATTEMPT) {
     return err(
       Object.freeze({
         kind: "notAnAttempt",
@@ -27,12 +27,12 @@ function parseAttempt(value: number): Result<AttemptNumber, AttemptRefused> {
   }
 
   // SAFETY: the brand is the fact that the number is a whole number from 1 to MAX_ATTEMPT, checked above.
-  return ok(value as AttemptNumber);
+  return ok(number as AttemptNumber);
 }
 
 /** The parser and the bounds of attempt numbers. */
 export const AttemptNumber: {
-  readonly parse: (value: number) => Result<AttemptNumber, AttemptRefused>;
+  readonly parse: (number: number) => Result<AttemptNumber, AttemptRefused>;
   readonly MIN: number;
   readonly MAX: number;
 } = Object.freeze({ parse: parseAttempt, MIN: MIN_ATTEMPT, MAX: MAX_ATTEMPT });

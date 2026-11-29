@@ -135,7 +135,7 @@ The typecheck refuses an entry whose value does not have the key's type.
 
 ## Check the App
 
-`Horsies.create(config)` checks the config and every listed contract, and returns `CreateRefused` with every refusal. A test of the app's config asserts that it passes:
+`Horsies.create(config)` checks the config and every listed contract, and returns `Err(ValidationReport)`, whose `refusals` holds every refusal. A test of the app's config asserts that it passes:
 
 <!-- ts-check: skip partial -- appConfig is the config of the user's app -->
 ```ts
