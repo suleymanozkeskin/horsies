@@ -303,7 +303,7 @@ mod tests {
         ]);
         // clients/python/horsies/core/workflows/start_types.py
         assert_python_members::<WorkflowStartErrorCode>(&[
-            "BROKER_NOT_CONFIGURED",
+            "DATABASE_NOT_CONFIGURED",
             "VALIDATION_FAILED",
             "WORKFLOW_ID_CONFLICT",
             "WORKFLOW_COMMAND_CONFLICT",

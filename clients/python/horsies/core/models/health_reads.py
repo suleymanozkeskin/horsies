@@ -103,7 +103,7 @@ class ExpiredTaskRow:
 
     task_id: UUID
     task_name: str
-    queue_name: str
+    queue: str
     priority: int
     sent_at: datetime
     enqueued_at: datetime

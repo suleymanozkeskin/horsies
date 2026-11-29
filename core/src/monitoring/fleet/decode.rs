@@ -103,32 +103,31 @@ pub(super) fn queue_tasks(
         )));
     }
     let mut pending: Vec<PendingTasks> = pending.into_iter().map(pending_tasks).collect();
-    pending.sort_by(|left, right| {
-        (&left.queue_name, left.execution).cmp(&(&right.queue_name, right.execution))
-    });
+    pending
+        .sort_by(|left, right| (&left.queue, left.execution).cmp(&(&right.queue, right.execution)));
     let mut held: Vec<HeldTasks> = held.into_iter().map(held_tasks).collect();
     held.sort_by(|left, right| {
-        (left.status, &left.queue_name, left.execution).cmp(&(
+        (left.status, &left.queue, left.execution).cmp(&(
             right.status,
-            &right.queue_name,
+            &right.queue,
             right.execution,
         ))
     });
     Ok(QueueTasks { pending, held })
 }
 
-fn pending_tasks((queue_name, execution, counted): PendingEntry) -> PendingTasks {
+fn pending_tasks((queue, execution, counted): PendingEntry) -> PendingTasks {
     PendingTasks {
-        queue_name,
+        queue,
         execution: stored_execution(&execution),
         count: pending_count(counted),
     }
 }
 
-fn held_tasks((status, queue_name, execution, count): HeldEntry) -> HeldTasks {
+fn held_tasks((status, queue, execution, count): HeldEntry) -> HeldTasks {
     HeldTasks {
         status: held_status(&status),
-        queue_name,
+        queue,
         execution: stored_execution(&execution),
         count,
     }
@@ -204,9 +203,9 @@ pub(super) fn oldest_pending(row: OldestPendingRow) -> Result<OldestPending, Rea
     }
     let streams = grouped
         .into_iter()
-        .map(|((queue_name, execution), stream_heads)| StreamOldest {
+        .map(|((queue, execution), stream_heads)| StreamOldest {
             wait: stream_wait(&stream_heads, row.checked_at),
-            queue_name,
+            queue,
             execution,
         })
         .collect();

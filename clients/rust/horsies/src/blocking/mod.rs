@@ -644,7 +644,9 @@ mod tests {
             refused,
             ReadError::InvalidInput {
                 task_id,
-                cause: crate::WaitLimitRefused,
+                cause: crate::WaitLimitRefused::above_the_bound(std::time::Duration::from_millis(
+                    crate::MAX_WAIT_LIMIT_MS + 1,
+                )),
             },
         );
         assert!(handle.kept().is_none());

@@ -283,7 +283,9 @@ async fn a_blocking_outcome_read_above_the_bound_is_invalid_input_on_any_thread(
         read,
         WorkflowReadError::InvalidInput {
             workflow_id,
-            cause: crate::WaitLimitRefused,
+            cause: crate::WaitLimitRefused::above_the_bound(std::time::Duration::from_millis(
+                crate::MAX_WAIT_LIMIT_MS + 1,
+            )),
         },
     );
 }

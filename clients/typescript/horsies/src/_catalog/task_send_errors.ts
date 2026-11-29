@@ -5,7 +5,7 @@ import type { RetentionClassKey } from "./retention_class.ts";
 
 export interface TaskSendPayload {
   readonly taskName: string;
-  readonly queueName: string;
+  readonly queue: string;
   readonly priority: number;
   readonly inputJson: string | null;
   readonly sentAt: Temporal.Instant;
@@ -75,7 +75,7 @@ export type TaskSendCoreError =
 
 export interface NativeTaskSendPayload {
   readonly task_name: string;
-  readonly queue_name: string;
+  readonly queue: string;
   readonly priority: number;
   readonly input_json: string | null;
   readonly sent_at: bigint;
@@ -170,7 +170,7 @@ function unknownClass(converter: string, raw: { readonly class: string }): never
 export function taskSendPayloadFromNative(raw: NativeTaskSendPayload): TaskSendPayload {
   const value: TaskSendPayload = {
     taskName: raw.task_name,
-    queueName: raw.queue_name,
+    queue: raw.queue,
     priority: raw.priority,
     inputJson: raw.input_json,
     sentAt: instantOfMicroseconds(raw.sent_at),

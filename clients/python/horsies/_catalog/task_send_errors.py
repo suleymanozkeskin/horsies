@@ -24,7 +24,7 @@ class TaskSendPayload:
     """
 
     task_name: str
-    queue_name: str
+    queue: str
     priority: int
     # The task input as JSON text: the keyword arguments as one object, or
     # None for a send with none (stored as ``{}``).

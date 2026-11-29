@@ -149,7 +149,7 @@ pub(crate) fn queue_task_series(
     let pending = combined(
         tasks.pending.iter().map(|stream| {
             (
-                (queues.value_of(&stream.queue_name), stream.execution),
+                (queues.value_of(&stream.queue), stream.execution),
                 PendingTotal::of(stream.count),
             )
         }),
@@ -159,7 +159,7 @@ pub(crate) fn queue_task_series(
         tasks.held.iter().map(|group| {
             (
                 (
-                    queues.value_of(&group.queue_name),
+                    queues.value_of(&group.queue),
                     group.execution,
                     group.status.live_status(),
                 ),
@@ -196,10 +196,9 @@ pub(crate) fn oldest_pending_series(
         .streams
         .iter()
         .filter_map(|stream| match stream.wait {
-            StreamWait::Due { wait, .. } => Some((
-                (queues.value_of(&stream.queue_name), stream.execution),
-                wait,
-            )),
+            StreamWait::Due { wait, .. } => {
+                Some(((queues.value_of(&stream.queue), stream.execution), wait))
+            }
             StreamWait::NoneDue { .. } => None,
         });
     combined(waits, std::cmp::max)

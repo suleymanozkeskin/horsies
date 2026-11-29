@@ -27,9 +27,9 @@ use horsies_core::core::task::result::{
 use horsies_core::core::task::StoredErrorRefused;
 use horsies_core::handle::CoreConnection;
 use horsies_core::{
-    process_role, wait_inside_task_message, BoundedWait, BrokerError, BuiltInTaskCode,
-    DatabaseErrorCode, DatabaseOperationError, JsonText, OperationalCode, OutcomeCode, ProcessRole,
-    RawResultRead, RawResultRecord, RetrievalCode, StoredEnvelopeText, TaskInfoRead, TaskResult,
+    process_role, wait_inside_task_message, BrokerError, BuiltInTaskCode, DatabaseErrorCode,
+    DatabaseOperationError, JsonText, OperationalCode, OutcomeCode, ProcessRole, RawResultRead,
+    RawResultRecord, RetrievalCode, StoredEnvelopeText, TaskInfoRead, TaskResult,
 };
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -400,12 +400,7 @@ fn task_info_of_stored(
 pub(crate) fn checked_wait(
     wait: WaitLimit,
 ) -> Result<Option<std::time::Duration>, WaitLimitRefused> {
-    match wait {
-        WaitLimit::NoLimit => Ok(None),
-        WaitLimit::Within(duration) => {
-            BoundedWait::try_from(duration).map(|bounded| Some(bounded.duration()))
-        }
-    }
+    wait.as_read_limit()
 }
 
 /// [`checked_wait`] for a read of task `task_id`. Pure.
@@ -876,7 +871,9 @@ mod tests {
             },
             ReadError::InvalidInput {
                 task_id: task(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1,
+                )),
             },
             ReadError::wait_inside_task("TaskHandle.get()"),
             ReadError::AsyncContext {
@@ -932,7 +929,9 @@ mod tests {
             },
             ReadError::InvalidInput {
                 task_id: task(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1,
+                )),
             },
             ReadError::wait_inside_task("TaskHandle.get()"),
             ReadError::AsyncContext {
@@ -962,7 +961,7 @@ mod tests {
     fn an_invalid_input_names_the_task_and_the_bound() {
         let error = ReadError::InvalidInput {
             task_id: task(),
-            cause: WaitLimitRefused,
+            cause: WaitLimitRefused::above_the_bound(Duration::from_millis(MAX_WAIT_LIMIT_MS + 1)),
         };
         assert_eq!(
             error.to_string(),
@@ -1146,13 +1145,15 @@ mod tests {
     fn a_limit_above_the_bound_is_invalid_input_with_the_task_id() {
         assert_eq!(
             checked_wait(WaitLimit::Within(Duration::MAX)),
-            Err(WaitLimitRefused)
+            Err(WaitLimitRefused::above_the_bound(Duration::MAX))
         );
         assert_eq!(
             checked_task_wait(task(), above_the_bound()),
             Err(ReadError::InvalidInput {
                 task_id: task(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1
+                )),
             }),
         );
     }
@@ -1172,7 +1173,9 @@ mod tests {
             refused,
             ReadError::InvalidInput {
                 task_id: task(),
-                cause: WaitLimitRefused,
+                cause: WaitLimitRefused::above_the_bound(Duration::from_millis(
+                    MAX_WAIT_LIMIT_MS + 1
+                )),
             },
         );
         assert_eq!(refused.code().as_str(), "INVALID_INPUT");

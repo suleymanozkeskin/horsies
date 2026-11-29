@@ -85,7 +85,7 @@ child = SubWorkflowNode(workflow_definition=ChildPipeline, kwargs={"source_url":
 
 A `WorkflowSpec(...)` built directly has `broker=None` and no bound queue or priority on its `TaskNode` items.
 
-- `start()` returns `BROKER_NOT_CONFIGURED` only when `broker` is `None`.
+- `start()` returns `DATABASE_NOT_CONFIGURED` only when `broker` is `None`.
 - With `broker=` passed, the start runs the checks. Each top-level `TaskNode` must have `queue` and `priority` set. If one is `None`, `start()` returns `VALIDATION_FAILED` with `HRS-014` (queue) or `HRS-015` (priority).
 - For a top-level workflow, use `app.workflow()` or `build(app)`. They set the broker and bind the queue and priority.
 
@@ -256,7 +256,7 @@ match spec.start():
 
 | Variant | `code` | Other fields | `retryable` |
 |---|---|---|---|
-| `WorkflowStartBrokerNotConfigured` | `BROKER_NOT_CONFIGURED` | – | `False` |
+| `WorkflowStartDatabaseNotConfigured` | `DATABASE_NOT_CONFIGURED` | – | `False` |
 | `WorkflowStartValidationFailed` | `VALIDATION_FAILED` | `cause: BaseException \| NoCause` | `False` |
 | `WorkflowStartIdConflict` | `WORKFLOW_ID_CONFLICT` | `existing_workflow_name: str` | `False` |
 | `WorkflowStartCommandConflict` | `WORKFLOW_COMMAND_CONFLICT` | – | `False` |
@@ -268,7 +268,7 @@ match spec.start():
 <!-- members: WorkflowStartErrorCode -->
 | Code | Retryable | When |
 |---|---|---|
-| `BROKER_NOT_CONFIGURED` | No | `spec.start()` called without broker |
+| `DATABASE_NOT_CONFIGURED` | No | `spec.start()` called without broker |
 | `VALIDATION_FAILED` | No | A start check (`WorkflowValidationError`) refused the start, or a retry of another workflow's error. Any other exception in the start checks is a defect and propagates. In the start transaction, an exception that is not a database or driver error is a defect and propagates, also a `SerializationError` |
 | `WORKFLOW_ID_CONFLICT` | No | The workflow id exists for another workflow name; nothing was written — use another id |
 | `WORKFLOW_COMMAND_CONFLICT` | No | The workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written — send the same start command, or use another id |
@@ -755,7 +755,7 @@ from horsies import (
     WorkflowHandleResumeRecoveryFailed, WorkflowHandleAsyncContext,
     # Start result types
     WorkflowStartResult, WorkflowStartError, WorkflowStartErrorCode,
-    WorkflowStartResendable, WorkflowStartBrokerNotConfigured,
+    WorkflowStartResendable, WorkflowStartDatabaseNotConfigured,
     WorkflowStartValidationFailed, WorkflowStartIdConflict, WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed, WorkflowStartAsyncContext,
     # Result primitives

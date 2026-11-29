@@ -256,6 +256,40 @@ and there is no migration contract between pre-1.0 versions.
 
 ### Changed
 
+- **Breaking: renamed items of the Rust client and the core.**
+  - Rust `WorkflowContextError::NotInContext` is `NodeNotInContext`. The code
+    `NODE_NOT_IN_CONTEXT` is unchanged.
+  - The variants of `AppConfigError` are `InvalidQueueMode`,
+    `InvalidClusterCap`, `InvalidPrefetch`, `InvalidKeepalive`,
+    `InvalidRecovery`, `InvalidRetention`, `InvalidResilience`,
+    `InvalidSchedule`, `InvalidPayload` and `InvalidWorkerProfile`. They were
+    `QueueMode`, `ClusterCap`, `Prefetch`, `Keepalive`, `Recovery`,
+    `Retention`, `Resilience`, `Schedule`, `Payload` and `WorkerProfile`. The
+    codes of the variants are unchanged.
+  - The field `queue_name` is `queue` on the core records `TaskSendPayload`,
+    `HistoryTaskDetail`, `ExpiredTaskRow`, `PendingTasks`, `HeldTasks` and
+    `StreamOldest`. The database columns keep `queue_name`.
+  - The workflow start code `BROKER_NOT_CONFIGURED` is
+    `DATABASE_NOT_CONFIGURED` (core `WorkflowStartErrorCode::DatabaseNotConfigured`,
+    Python `WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED`). Only the Python
+    client produces this code. The Python class
+    `WorkflowStartBrokerNotConfigured` is `WorkflowStartDatabaseNotConfigured`.
+  - Python: the field `queue_name` is `queue` on `ExpiredTaskRow` and
+    `TaskSendPayload`, and on the core record `ExpiredTaskRecord`.
+  - `BoundedWait` is no longer public in `horsies_core` and in the Rust
+    client. `WaitLimit::as_read_limit` is new: it gives the limit that a core
+    read takes (`None` for no limit), or `WaitLimitRefused` for a `Within`
+    limit above `MAX_WAIT_LIMIT_MS`. `WaitLimitRefused` stays public as the
+    `cause` of `ReadError::InvalidInput` and `WorkflowReadError::InvalidInput`.
+  - `WaitLimitRefused` is a struct with two fields: `requested` (the limit
+    that was asked for) and `limit` (the longest limit a wait accepts), both
+    `std::time::Duration`. It was a unit struct. Its text is unchanged. The
+    constructor `WaitLimitRefused::above_the_bound(requested)` builds one.
+  - The core enum `BrokerSettingRefused` is `DatabaseSettingRefused`
+    (`horsies_core::manifest`).
+  - TypeScript: the field `queueName` is `queue` on `TaskSendPayload` and
+    `ExpiredTaskRow`.
+
 - **The child program of a host child is named `host`, not `rust`.** In the
   worker manifest, `child_launch.program` has the kind `HOST` (was `RUST`),
   and the child init frame has the program kind `host` (was `rust`). The

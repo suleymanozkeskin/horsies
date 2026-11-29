@@ -150,7 +150,7 @@ pub struct StaleTaskRow {
 pub struct ExpiredTaskRow {
     pub task_id: Uuid,
     pub task_name: String,
-    pub queue_name: String,
+    pub queue: String,
     pub priority: i32,
     pub sent_at: DateTime<Utc>,
     pub enqueued_at: DateTime<Utc>,

@@ -350,7 +350,7 @@ impl From<ExpiredTaskRow> for ExpiredTaskRecord {
         Self {
             task_id: text_of_uuid(row.task_id),
             task_name: row.task_name,
-            queue_name: row.queue_name,
+            queue_name: row.queue,
             priority: row.priority,
             sent_at_micros: epoch_micros_of(row.sent_at),
             enqueued_at_micros: epoch_micros_of(row.enqueued_at),
@@ -826,7 +826,7 @@ mod tests {
         let record = ExpiredTaskRecord::from(ExpiredTaskRow {
             task_id: Uuid::from_u128(4),
             task_name: "send".to_owned(),
-            queue_name: "default".to_owned(),
+            queue: "default".to_owned(),
             priority: 100,
             sent_at: instant(),
             enqueued_at: instant(),

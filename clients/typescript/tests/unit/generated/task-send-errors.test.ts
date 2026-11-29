@@ -26,7 +26,7 @@ const SENT_AT_MICROSECONDS = 1_700_000_000_123_456n;
 
 const NATIVE_PAYLOAD: NativeTaskSendPayload = {
   task_name: "report",
-  queue_name: "default",
+  queue: "default",
   priority: 50,
   input_json: '{"x":1}',
   sent_at: SENT_AT_MICROSECONDS,
@@ -41,7 +41,7 @@ const NATIVE_PAYLOAD: NativeTaskSendPayload = {
 function payloadFacts(payload: TaskSendPayload): ReadonlyArray<string | number | bigint | null> {
   return [
     payload.taskName,
-    payload.queueName,
+    payload.queue,
     payload.priority,
     payload.inputJson,
     payload.sentAt.epochNanoseconds,

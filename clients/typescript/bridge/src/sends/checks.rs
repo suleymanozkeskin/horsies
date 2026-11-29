@@ -15,7 +15,7 @@
 
 use horsies_core::core::config::SessionDatabase as CoreSessionDatabase;
 use horsies_core::manifest::{
-    core_scheme_url, producer_manifest, BrokerSettingRefused, SchemaMode,
+    core_scheme_url, producer_manifest, DatabaseSettingRefused, SchemaMode,
 };
 use horsies_core::{
     AppConfig, AppConfigError, CoverageRequest, DeclaredErrorCodes, HorsiesErrorCode,
@@ -207,7 +207,7 @@ fn app_config_check(mut config: AppConfig, schema: SchemaMode) -> AppConfigCheck
     let manifest = producer_manifest(&config.database, schema);
     let coverage = match errors
         .iter()
-        .any(|error| matches!(error, AppConfigError::Retention(_)))
+        .any(|error| matches!(error, AppConfigError::InvalidRetention(_)))
     {
         true => CoverageCheck::NotChecked,
         false => coverage_check(&config.retention),
@@ -267,9 +267,9 @@ fn coverage_check(retention: &RetentionConfig) -> CoverageCheck {
 /// The refusal of a pool setting outside a manifest bound (`HRS-213`), or
 /// nothing for a socket value: `AppConfig::validate` refuses it already.
 /// Pure.
-fn broker_refusal(refused: &BrokerSettingRefused) -> Option<CoreRefusal> {
+fn broker_refusal(refused: &DatabaseSettingRefused) -> Option<CoreRefusal> {
     match refused {
-        BrokerSettingRefused::PoolSize { .. } | BrokerSettingRefused::MaxOverflow { .. } => {
+        DatabaseSettingRefused::PoolSize { .. } | DatabaseSettingRefused::MaxOverflow { .. } => {
             Some(CoreRefusal::coded(
                 refused.code(),
                 format!("invalid database config: {refused}"),
@@ -277,7 +277,7 @@ fn broker_refusal(refused: &BrokerSettingRefused) -> Option<CoreRefusal> {
                 RefusalHelp::NoHelp,
             ))
         }
-        BrokerSettingRefused::Socket(_) => None,
+        DatabaseSettingRefused::Socket(_) => None,
     }
 }
 

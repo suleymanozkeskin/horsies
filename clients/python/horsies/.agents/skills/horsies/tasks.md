@@ -611,7 +611,7 @@ Validation failure text never contains the refused value: each failure is `<loc>
 ```python
 @dataclass(slots=True, frozen=True)
 class TaskSendPayload:
-    task_name: str, queue_name: str, priority: int
+    task_name: str, queue: str, priority: int
     input_json: str | None  # the keyword arguments as one JSON object; None for none
     sent_at: datetime, good_until: datetime | None
     enqueue_delay_seconds: int | None, task_options: str | None

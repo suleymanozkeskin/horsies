@@ -582,7 +582,7 @@ pub const TASK_SEND_PAYLOAD: RecordClass = RecordClass {
             note: "",
         },
         RecordField {
-            name: "queue_name",
+            name: "queue",
             field_type: RecordFieldType::Str,
             default: FieldDefault::Required,
             note: "",
@@ -977,7 +977,7 @@ mod tests {
     fn the_payload_values_are_the_fields_of_its_record() {
         let payload = |retention: crate::core::config::EnqueueRetention| TaskSendPayload {
             task_name: "report".to_owned(),
-            queue_name: "default".to_owned(),
+            queue: "default".to_owned(),
             priority: 50,
             input_json: r#"{"x":1}"#.to_owned(),
             sent_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
@@ -1091,7 +1091,7 @@ mod tests {
             fields,
             [
                 ("task_name", RecordFieldType::Str, FieldDefault::Required),
-                ("queue_name", RecordFieldType::Str, FieldDefault::Required),
+                ("queue", RecordFieldType::Str, FieldDefault::Required),
                 ("priority", RecordFieldType::Int, FieldDefault::Required),
                 (
                     "input_json",
@@ -2230,7 +2230,7 @@ mod tests {
         let payload = || {
             Box::new(TaskSendPayload {
                 task_name: "report".to_owned(),
-                queue_name: "default".to_owned(),
+                queue: "default".to_owned(),
                 priority: 50,
                 input_json: "{}".to_owned(),
                 sent_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,

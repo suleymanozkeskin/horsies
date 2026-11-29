@@ -283,7 +283,7 @@ fn expired_task_row(
     Ok(ExpiredTaskRow {
         task_id: column(row, statement, "task_id")?,
         task_name: column(row, statement, "task_name")?,
-        queue_name: column(row, statement, "queue_name")?,
+        queue: column(row, statement, "queue_name")?,
         priority: column(row, statement, "priority")?,
         sent_at: column(row, statement, "sent_at")?,
         enqueued_at: column(row, statement, "enqueued_at")?,

@@ -165,7 +165,7 @@ function expiredTaskRow(record: ExpiredTaskRecord): ExpiredTaskRow {
   return Object.freeze({
     taskId: taskIdFromCore(record.taskId, "expiredTasks"),
     taskName: record.taskName,
-    queueName: record.queueName,
+    queue: record.queueName,
     priority: record.priority,
     sentAt: instantOfMicros(record.sentAtMicros),
     enqueuedAt: instantOfMicros(record.enqueuedAtMicros),

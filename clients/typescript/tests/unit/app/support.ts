@@ -310,7 +310,7 @@ export const NO_CAUSE: ExceptionRecord = { kind: "noCause" };
 export function payloadFields(taskName: string): RawRecordField[] {
   return [
     { name: "task_name", value: { kind: "text", text: taskName } },
-    { name: "queue_name", value: { kind: "text", text: "default" } },
+    { name: "queue", value: { kind: "text", text: "default" } },
     { name: "priority", value: { kind: "integer", value: 100n } },
     { name: "input_json", value: { kind: "text", text: '{"n":1}' } },
     { name: "sent_at", value: { kind: "instant", epochMicros: SENT_AT_MICROS } },

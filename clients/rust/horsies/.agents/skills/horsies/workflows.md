@@ -204,7 +204,7 @@ worker writes the context into that parameter.
 | `summary_for(&key)` | `Result<&SubWorkflowSummary, WorkflowContextError>` of a sub-workflow node |
 | `output_for::<T>(&key)` | `Result<Option<T>, WorkflowContextError>`: the child's output |
 
-- `WorkflowContextError`: `NotInContext { node_id }` (the node is not in
+- `WorkflowContextError`: `NodeNotInContext { node_id }` (the node is not in
   `workflow_context_from`, or it did not end),
   `ResultDeserializationError { node_id, cause }`,
   `UnknownCustomCode { node_id, cause }`.

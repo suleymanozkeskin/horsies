@@ -108,7 +108,7 @@ from .core.workflows.engine import (
 )
 from .core.workflows.start_types import (
     WorkflowStartAsyncContext,
-    WorkflowStartBrokerNotConfigured,
+    WorkflowStartDatabaseNotConfigured,
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartError,
@@ -451,7 +451,7 @@ __all__ = [
     'resume_workflow',
     'resume_workflow_async',
     'WorkflowStartAsyncContext',
-    'WorkflowStartBrokerNotConfigured',
+    'WorkflowStartDatabaseNotConfigured',
     'WorkflowStartCommandConflict',
     'WorkflowStartEnqueueFailed',
     'WorkflowStartError',

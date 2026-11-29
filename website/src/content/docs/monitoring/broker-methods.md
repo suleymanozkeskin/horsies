@@ -108,7 +108,7 @@ For per-worker load, configuration, and liveness, use the typed [Health Reads](/
 
 Find PENDING tasks that exceeded their `good_until` deadline before being picked up. The app has the same read: `app.get_expired_tasks()` and `app.get_expired_tasks_async()`.
 
-**Returns:** `Ok(BoundedTaskListComplete(rows))`, or `Ok(BoundedTaskListTruncated(rows, bound))` when more than 10,000 rows (`TASK_LIST_ROW_BOUND`) match: the first 10,000 come back. Each row is an `ExpiredTaskRow` with `task_id` (a `uuid.UUID`), `task_name`, `queue_name`, `priority`, `sent_at`, `enqueued_at`, `good_until`, `expired_for` (a `timedelta`, on the database clock). Rows are ordered by `good_until`, oldest first, then by `task_id`.
+**Returns:** `Ok(BoundedTaskListComplete(rows))`, or `Ok(BoundedTaskListTruncated(rows, bound))` when more than 10,000 rows (`TASK_LIST_ROW_BOUND`) match: the first 10,000 come back. Each row is an `ExpiredTaskRow` with `task_id` (a `uuid.UUID`), `task_name`, `queue`, `priority`, `sent_at`, `enqueued_at`, `good_until`, `expired_for` (a `timedelta`, on the database clock). Rows are ordered by `good_until`, oldest first, then by `task_id`.
 
 ```python
 result = await broker.get_expired_tasks()

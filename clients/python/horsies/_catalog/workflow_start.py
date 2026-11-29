@@ -11,8 +11,8 @@ __all__ = ['WorkflowStartErrorCode']
 class WorkflowStartErrorCode(StrEnum):
     """Categorized workflow start failure codes."""
 
-    BROKER_NOT_CONFIGURED = 'BROKER_NOT_CONFIGURED'
-    """Config error: no broker attached."""
+    DATABASE_NOT_CONFIGURED = 'DATABASE_NOT_CONFIGURED'
+    """Config error: no database attached."""
 
     VALIDATION_FAILED = 'VALIDATION_FAILED'
     """Programmer error: bad DAG, bad args, serialization failure."""

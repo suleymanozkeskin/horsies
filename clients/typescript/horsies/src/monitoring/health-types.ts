@@ -147,7 +147,7 @@ export interface StaleTaskRow {
 export interface ExpiredTaskRow {
   readonly taskId: TaskId;
   readonly taskName: string;
-  readonly queueName: string;
+  readonly queue: string;
   readonly priority: number;
   readonly sentAt: Temporal.Instant;
   readonly enqueuedAt: Temporal.Instant;

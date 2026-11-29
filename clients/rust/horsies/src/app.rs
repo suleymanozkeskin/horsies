@@ -19,7 +19,7 @@ use horsies_core::{
 };
 
 pub use horsies_core::manifest::SchemaMode;
-use horsies_core::manifest::{producer_manifest, BrokerSettingRefused};
+use horsies_core::manifest::{producer_manifest, DatabaseSettingRefused};
 
 use crate::config::rust_config_refusals;
 use crate::registry::{check_queue, queue_priority, register_task, valid_queue_names, QueueSource};
@@ -453,13 +453,13 @@ fn config_report(refusal: HorsiesError) -> ValidationReport {
 
 /// The report of the phase `config` that holds every refusal of the broker
 /// settings, each with its catalog code. Pure.
-fn broker_refusals_report(refusals: &[BrokerSettingRefused]) -> ValidationReport {
+fn broker_refusals_report(refusals: &[DatabaseSettingRefused]) -> ValidationReport {
     ValidationReport::of(CONFIG_PHASE, broker_refusal_errors(refusals))
 }
 
 /// One error per refusal of the broker settings, each with its catalog code,
 /// in the order the core gives them. Pure.
-pub(crate) fn broker_refusal_errors(refusals: &[BrokerSettingRefused]) -> Vec<HorsiesError> {
+pub(crate) fn broker_refusal_errors(refusals: &[DatabaseSettingRefused]) -> Vec<HorsiesError> {
     refusals
         .iter()
         .map(|refused| {

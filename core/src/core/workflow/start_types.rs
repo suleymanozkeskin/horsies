@@ -13,8 +13,8 @@ use crate::FailureCause;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
 #[code_catalog(module = "workflow_start", values = "equal_text")]
 pub enum WorkflowStartErrorCode {
-    /// Config error: no broker attached.
-    BrokerNotConfigured,
+    /// Config error: no database attached.
+    DatabaseNotConfigured,
     /// Programmer error: bad DAG, bad args, serialization failure.
     ValidationFailed,
     /// The workflow id exists for another workflow name; nothing was written. Not retryable.
@@ -33,7 +33,7 @@ pub enum WorkflowStartErrorCode {
 impl std::fmt::Display for WorkflowStartErrorCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BrokerNotConfigured => write!(f, "BROKER_NOT_CONFIGURED"),
+            Self::DatabaseNotConfigured => write!(f, "DATABASE_NOT_CONFIGURED"),
             Self::ValidationFailed => write!(f, "VALIDATION_FAILED"),
             Self::WorkflowIdConflict => write!(f, "WORKFLOW_ID_CONFLICT"),
             Self::WorkflowCommandConflict => write!(f, "WORKFLOW_COMMAND_CONFLICT"),
@@ -51,7 +51,7 @@ impl std::fmt::Display for WorkflowStartErrorCode {
 /// `horsies._catalog.workflow_start_errors`).
 ///
 /// The class that only the Python client produces is not a variant:
-/// `WorkflowStartBrokerNotConfigured`. A variant with an `exception` carries
+/// `WorkflowStartDatabaseNotConfigured`. A variant with an `exception` carries
 /// its typed cause, which the client builds that exception from
 /// (`ErrorClassValues`).
 #[derive(Debug, horsies_core_derive::ErrorCatalog, horsies_core_derive::ErrorClassValues)]
@@ -431,8 +431,8 @@ mod tests {
     #[test]
     fn error_code_display() {
         assert_eq!(
-            WorkflowStartErrorCode::BrokerNotConfigured.to_string(),
-            "BROKER_NOT_CONFIGURED",
+            WorkflowStartErrorCode::DatabaseNotConfigured.to_string(),
+            "DATABASE_NOT_CONFIGURED",
         );
         assert_eq!(
             WorkflowStartErrorCode::EnqueueFailed.to_string(),
