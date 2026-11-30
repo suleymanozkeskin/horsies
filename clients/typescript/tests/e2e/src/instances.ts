@@ -273,7 +273,7 @@ function customQueues(queues: readonly QueueEntry[]): readonly [CustomQueueInput
 }
 
 /**
- * The connect timeout of each process that the suite starts, in seconds (`PGCONNECT_TIMEOUT`, Python `worker_env`):
+ * The connect timeout of each process that the suite starts, in seconds (the `connect_timeout` of every app URL, Python `with_short_connect_timeout`):
  * the regain overhead of a worker is then 17 s, so `FAST_RECOVERY` can hold the smallest running threshold.
  */
 export const WORKER_CONNECT_TIMEOUT_SECONDS = 1;
@@ -281,7 +281,7 @@ export const WORKER_CONNECT_TIMEOUT_SECONDS = 1;
 /**
  * Python `instance_recovery.py`: 1 s heartbeats and checks, the smallest stale thresholds that the validation admits,
  * and a worker state snapshot each second. The running threshold is twice the regain overhead of a worker, 17 s with
- * the connect timeout of 1 s that each worker process of the suite gets (`WORKER_CONNECT_TIMEOUT_SECONDS`).
+ * the connect timeout of 1 s that each URL of the suite carries (`WORKER_CONNECT_TIMEOUT_SECONDS`).
  */
 export const FAST_RECOVERY = {
   runnerHeartbeatIntervalMs: 1_000,

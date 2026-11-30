@@ -25,7 +25,6 @@ import {
   readyClass,
   type ReadyClass,
   type ThreadProfile,
-  WORKER_CONNECT_TIMEOUT_SECONDS,
 } from "../src/instances.ts";
 import { MARKER_DIR_ENV, MarkerDir } from "../src/markers.ts";
 import { customHealthcheck } from "../src/tasks/custom.ts";
@@ -157,7 +156,6 @@ export class Suite {
       ...connectionEnv(this.db.connection),
       [INSTANCE_ENV]: this.instance,
       [MARKER_DIR_ENV]: this.markers.path,
-      PGCONNECT_TIMEOUT: String(WORKER_CONNECT_TIMEOUT_SECONDS),
     };
   }
 
