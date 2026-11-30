@@ -40,7 +40,7 @@ config = AppConfig(
         runner_heartbeat_interval_ms=1_000,
         claimer_heartbeat_interval_ms=1_000,
         # The smallest threshold with fail_stale_running on and a connect
-        # timeout of 1 s (set for each worker, see `worker_env`): twice the
+        # timeout of 1 s (set by `e2e_database_url`): twice the
         # regain overhead of 17 s.
         running_stale_threshold_ms=34_000,
         claimed_stale_threshold_ms=2_000,
