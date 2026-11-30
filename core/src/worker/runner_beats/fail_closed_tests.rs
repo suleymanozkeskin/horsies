@@ -46,6 +46,9 @@ const LATE_BEATS_LINE: &str = "runner heartbeats are late; the worker runs on";
 const FAILED_WRITE_LINE: &str = "Runner heartbeat write failed (attempt ";
 /// The beat interval of the tests.
 const INTERVAL: Duration = Duration::from_millis(50);
+/// The beat interval of a test whose writes land on a new connection: one
+/// beat attempt, connect and statement, ends within it.
+const RECOVERING_BEAT_INTERVAL: Duration = Duration::from_millis(400);
 /// A fail-closed window that passes within a test.
 const SHORT_WINDOW: Duration = Duration::from_millis(500);
 /// Connections that one test gate accepts before it stops.
@@ -159,13 +162,25 @@ fn launch(
     live: &LiveDispatches,
     stale_running: StaleRunningRecovery,
 ) -> Launched {
+    launch_with_interval(pool, live, stale_running, INTERVAL)
+}
+
+/// [`launch`] with the beat interval `interval`. A beat attempt ends at its
+/// deadline, one interval after it starts, so an interval has to hold the
+/// connect and the statement of a beat on a new connection.
+fn launch_with_interval(
+    pool: Arc<CorePool>,
+    live: &LiveDispatches,
+    stale_running: StaleRunningRecovery,
+    interval: Duration,
+) -> Launched {
     let worker_stop = CancellationToken::new();
     let beats_cancel = CancellationToken::new();
     let fail_closed_stop = FailClosedStop::new(worker_stop.clone());
     let (watch, writer) = launch_runner_beats(
         pool,
         sender(),
-        INTERVAL,
+        interval,
         stale_running,
         live.clone(),
         beats_cancel.clone(),
@@ -289,10 +304,12 @@ async fn writes_failing_past_the_window_stop_the_worker() {
     end_child(spawner, spawned).await;
 }
 
-/// Python `test_a_write_that_never_returns_stops_the_worker`: the watchdog
-/// does not wait for a writer stuck in I/O.
+/// A write that gets no reply from the server ends at its deadline, one
+/// interval after it started, and counts as a failed write. The watchdog
+/// stops the worker when no beat landed within the window, and names the
+/// last error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_write_that_never_returns_stops_the_worker() {
+async fn a_write_that_gets_no_reply_ends_at_its_deadline_and_the_worker_stops() {
     let silent = TcpListener::bind("127.0.0.1:0").expect("bind a silent listener");
     let spawner = Spawner::start().expect("the spawner starts");
     let (mut spawned, child) = sleeping_child(&spawner).await;
@@ -310,9 +327,11 @@ async fn a_write_that_never_returns_stops_the_worker() {
     let cause = launched.failed_closed().await;
 
     assert!(
-        cause.ends_with("the last write has not returned"),
+        cause.starts_with("no runner heartbeat landed for"),
         "{cause}"
     );
+    assert!(cause.contains("; last error: "), "{cause}");
+    assert!(cause.contains("insert_runner_heartbeats"), "{cause}");
     assert_eq!(
         wait_for_exit(&mut spawned.exit, WAIT).await,
         killed_by_sigkill()
@@ -381,7 +400,12 @@ async fn a_failed_write_inside_the_window_recovers() {
         )
         .expect("the registry is open");
 
-    let launched = launch(pool, &live, recovery_on(Duration::from_secs(2)));
+    let launched = launch_with_interval(
+        pool,
+        &live,
+        recovery_on(Duration::from_secs(2)),
+        RECOVERING_BEAT_INTERVAL,
+    );
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     assert!(gate.refused.load(Ordering::SeqCst) > 0, "no write failed");
@@ -707,11 +731,11 @@ async fn with_recovery_on_a_dead_writer_stops_the_worker_through_its_supervision
         .expect("the watchdog thread joins");
 }
 
-/// Python `test_with_recovery_off_a_late_beat_is_logged`: a write that never
-/// returns is no failure yet; after two intervals the watch reads it as late
-/// and names the unreturned write, and the worker runs on.
+/// With recovery off, a write that gets no reply ends at its deadline and is
+/// logged as a failed write; after two intervals the watch reads the beat as
+/// late and names that error, and the worker runs on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn with_recovery_off_a_late_beat_names_the_unreturned_write() {
+async fn with_recovery_off_a_late_beat_names_the_last_failed_write() {
     let late_after = INTERVAL * LATE_BEAT_INTERVALS;
     let started_at = Instant::now();
     let coverage = Coverage {
@@ -745,11 +769,9 @@ async fn with_recovery_off_a_late_beat_names_the_unreturned_write() {
 
     let late = one_late_line(&capture);
     let cause = late.field("cause").expect("the late line names its cause");
-    assert!(
-        cause.ends_with("the last write has not returned"),
-        "{cause}"
-    );
-    assert!(capture
+    assert!(cause.contains("; last error: "), "{cause}");
+    assert!(cause.contains("insert_runner_heartbeats"), "{cause}");
+    assert!(!capture
         .lines_starting(tracing::Level::ERROR, FAILED_WRITE_LINE)
         .is_empty());
     launched.still_watching();
@@ -1002,12 +1024,24 @@ async fn an_unreachable_database_is_a_failed_write() {
     let pool = refusing_pool();
     let task_ids = vec![Uuid::new_v4()];
     let generations = vec![Utc::now()];
-    assert!(write_beats(&pool, &sender(), &task_ids, &generations)
-        .await
-        .is_err());
-    assert!(write_beats(&pool, &sender(), &task_ids, &generations)
-        .await
-        .is_err());
+    assert!(write_beats(
+        &pool,
+        &sender(),
+        &task_ids,
+        &generations,
+        crate::test_support::test_deadline(),
+    )
+    .await
+    .is_err());
+    assert!(write_beats(
+        &pool,
+        &sender(),
+        &task_ids,
+        &generations,
+        crate::test_support::test_deadline(),
+    )
+    .await
+    .is_err());
 }
 
 /// Python `test_each_cause_names_what_failed`, the cause of an overdue beat:

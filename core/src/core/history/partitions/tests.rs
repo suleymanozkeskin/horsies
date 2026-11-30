@@ -44,9 +44,7 @@ use crate::core::history::names::{
 use crate::core::history::outcomes::{CatalogConflictKind, LeafCreation, LeafDrop, LeafInspection};
 use crate::core::history::periods::RetentionDays;
 use crate::core::history::reads::publisher::StagedLoaderPublisher;
-use crate::db::{
-    CheckoutClass, CorePool, ParameterType, StatementBound, StatementFailure, TypedStatement,
-};
+use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 
 use super::catalog::{LeafLowerBound, ORDERING_INDEX_COLUMN};
 use super::manager::{
@@ -121,7 +119,7 @@ async fn set_core_session_timeouts(pool: &CorePool, statement_timeout: &str, loc
                 .value(&statement_timeout)
                 .value(&lock_timeout)
                 .finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("set the session timeouts");
@@ -137,7 +135,7 @@ async fn core_session_timeouts(pool: &CorePool) -> (String, String) {
     let rows = connection
         .query(
             &READ_SESSION_TIMEOUTS.bind().finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("read the session timeouts");
@@ -531,7 +529,7 @@ async fn proxied_core_pool(
             let _rows = connection
                 .query(
                     &SET_SESSION_TIMEZONE.bind().value(&timezone).finish(),
-                    StatementBound::ConnectionTimeouts,
+                    crate::test_support::test_deadline(),
                 )
                 .await
                 .expect("set the proxied session timezone");
@@ -551,7 +549,7 @@ async fn core_session_timezone(pool: &CorePool) -> String {
     let rows = connection
         .query(
             &READ_SESSION_TIMEZONE.bind().finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("read the proxied session timezone");

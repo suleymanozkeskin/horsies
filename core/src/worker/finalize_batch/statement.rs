@@ -25,9 +25,7 @@ use crate::broker::terminalization::log_terminalization_outcome;
 use crate::broker::PostgresBroker;
 use crate::core::lifecycle::outcomes::{decode_raw, RawOutcomeRow};
 use crate::core::lifecycle::TerminalizationOutcome;
-use crate::db::{
-    CheckoutClass, CorePool, ParameterType, Row, StatementBound, Transience, TypedStatement,
-};
+use crate::db::{CheckoutClass, CorePool, ParameterType, Row, Transience, TypedStatement};
 
 /// `horsies_complete_tasks_fused`. Parameters in order: task ids, claim
 /// generations, result texts (one element per row, in input order), worker
@@ -107,11 +105,7 @@ pub(crate) async fn complete_plain_successes(
         .finish();
     log.log(statement);
     let rows = pool
-        .query(
-            CheckoutClass::Batch,
-            &bound,
-            StatementBound::ConnectionTimeouts,
-        )
+        .query(CheckoutClass::Batch, &bound, pool.end_write_deadline())
         .await
         .map_err(|failure| BatchWriteError::from(&failure))?;
     let outcomes = outcomes_in_input_order(&rows, batch.rows().len())?;

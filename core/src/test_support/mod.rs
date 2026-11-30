@@ -27,6 +27,7 @@ pub(crate) use log_capture::{CapturedEvent, LogCapture};
 pub(crate) const SCRIPT_SHELL: &str = "/bin/bash";
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use tokio_postgres::AsyncMessage;
 
@@ -39,9 +40,17 @@ use crate::core::history::maintenance::coverage::{
 };
 use crate::core::PostgresConfig;
 use crate::db::{
-    open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
+    open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment, WorkDeadline,
     DEFAULT_SOCKET_SETTINGS,
 };
+
+/// The time that a test gives one unit of work on a healthy test database.
+pub(crate) const TEST_WORK_BOUND: Duration = Duration::from_secs(60);
+
+/// The deadline of a unit of work in a test, from now.
+pub(crate) fn test_deadline() -> WorkDeadline {
+    WorkDeadline::caller_work(TEST_WORK_BOUND)
+}
 
 /// The sessions of the pool that [`migrated_pool`] returns.
 const MIGRATED_POOL_CONNECTIONS: u32 = 5;

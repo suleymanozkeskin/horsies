@@ -17,9 +17,7 @@ use crate::broker::process_listener::{
     fixed_channel, CheckInterruption, ListenError, ProcessListener, SessionCheckFailure,
     SESSION_CAPABILITY_TIMEOUT, SESSION_CHECK_CHANNEL_PREFIX,
 };
-use crate::db::{
-    CheckoutClass, MaskedUrl, PayloadFilter, StatementBound, StatementFailure, WakeEvent,
-};
+use crate::db::{CheckoutClass, MaskedUrl, PayloadFilter, StatementFailure, WakeEvent};
 
 /// Why the LISTEN probe did not prove that the session URL delivers a
 /// NOTIFY. The probe's subscription is dropped; nothing else changed.
@@ -153,7 +151,7 @@ impl PostgresBroker {
             .execute(
                 CheckoutClass::Batch,
                 &HEALTH_CHECK.bind().finish(),
-                StatementBound::ConnectionTimeouts,
+                open.main().caller_work_deadline(),
             )
             .await
             .map_err(ConnectivityRefusal::MainUnreachable)?;
@@ -165,7 +163,7 @@ impl PostgresBroker {
                     .execute(
                         CheckoutClass::Batch,
                         &SESSION_CHECK.bind().finish(),
-                        StatementBound::ConnectionTimeouts,
+                        pool.caller_work_deadline(),
                     )
                     .await
                     .map_err(ConnectivityRefusal::SessionUnreachable)?;
@@ -222,7 +220,7 @@ impl PostgresBroker {
             .execute(
                 CheckoutClass::Batch,
                 &SESSION_CHECK_NOTIFY.bind().value(&channel_name).finish(),
-                StatementBound::ConnectionTimeouts,
+                open.main().caller_work_deadline(),
             )
             .await
             .map_err(ListenProbeFailure::Notify)?;

@@ -26,7 +26,9 @@ use crate::core::history::reads::result::{
     decode_result_row, task_result_function_signature, task_result_sql, ResultWireRow,
     TaskResultRead, FUNCTION_PUBLISHED_SQL, UNDEFINED_FUNCTION,
 };
-use crate::db::{CorePool, ParameterType, PooledConnection, Row, StatementFailure, TypedStatement};
+use crate::db::{
+    CorePool, ParameterType, PooledConnection, Row, StatementFailure, TypedStatement, WorkDeadline,
+};
 
 static TASK_RESULT_SQL: LazyLock<String> = LazyLock::new(task_result_sql);
 
@@ -111,10 +113,13 @@ pub(crate) async fn read_task_result(
         true => &TASK_RESULT,
         false => &FUNCTION_PUBLISHED,
     };
-    let mut connection = checkout_batch(pool, first_statement).await?;
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout_batch(pool, first_statement, deadline).await?;
     let connection = &mut connection;
     if !seen {
-        match function_published(connection, log, &task_result_function_signature()).await? {
+        match function_published(connection, log, &task_result_function_signature(), deadline)
+            .await?
+        {
             true => reader.mark_seen(),
             false => return Ok(TaskResultRead::NotPublished),
         }
@@ -123,6 +128,7 @@ pub(crate) async fn read_task_result(
         connection,
         log,
         &TASK_RESULT.bind().value(&task_id).finish(),
+        deadline,
     )
     .await;
     match read {
@@ -157,16 +163,18 @@ pub(crate) async fn read_history_detail(
     log: StatementLog,
     task_id: Uuid,
 ) -> Result<TaskDetailResult, BrokerError> {
-    let mut connection = checkout_batch(pool, &TASK_DETAIL).await?;
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout_batch(pool, &TASK_DETAIL, deadline).await?;
     let connection = &mut connection;
     let rows = query_on(
         connection,
         log,
         &TASK_DETAIL.bind().value(&task_id).finish(),
+        deadline,
     )
     .await?;
     let Some(row) = first_row(rows) else {
-        let reason = absence_reason(connection, log, task_id).await?;
+        let reason = absence_reason(connection, log, task_id, deadline).await?;
         return Ok(TaskDetailResult::Absent { task_id, reason });
     };
     let location: String = column(&row, &TASK_DETAIL, "location")?;
@@ -181,16 +189,19 @@ pub(crate) async fn read_history_detail(
     }
 }
 
-/// Whether the function of a `regprocedure` text exists.
+/// Whether the function of a `regprocedure` text exists, within the
+/// caller's `deadline`.
 async fn function_published(
     connection: &mut PooledConnection,
     log: StatementLog,
     signature: &str,
+    deadline: WorkDeadline,
 ) -> Result<bool, BrokerError> {
     let rows = query_on(
         connection,
         log,
         &FUNCTION_PUBLISHED.bind().value(&signature).finish(),
+        deadline,
     )
     .await?;
     let row = one_row(rows, &FUNCTION_PUBLISHED)?;
@@ -201,11 +212,13 @@ async fn absence_reason(
     connection: &mut PooledConnection,
     log: StatementLog,
     task_id: Uuid,
+    deadline: WorkDeadline,
 ) -> Result<TaskAbsenceReason, BrokerError> {
     let rows = query_on(
         connection,
         log,
         &TASK_ABSENCE_REASON.bind().value(&task_id).finish(),
+        deadline,
     )
     .await?;
     let row = one_row(rows, &TASK_ABSENCE_REASON)?;

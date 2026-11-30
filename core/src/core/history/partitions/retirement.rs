@@ -31,7 +31,7 @@ use crate::core::history::maintenance::pruning::PruneReach;
 use crate::core::history::outcomes::{
     CatalogConflictKind, LeafAttachment, LeafDrop, LeafInspection,
 };
-use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement};
+use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
 
 use super::locks::unlock_leaf_in_session;
 
@@ -153,6 +153,7 @@ pub(crate) async fn read_prune_candidates(
     connection: &mut PooledConnection,
     log: StatementLog,
     bound: usize,
+    deadline: WorkDeadline,
 ) -> Result<PruneCandidates, HistoryError> {
     let limit = bound
         .checked_add(1)
@@ -163,7 +164,13 @@ pub(crate) async fn read_prune_candidates(
             ))
         })?;
     let statement = &PRUNE_CANDIDATES;
-    let rows = query_on(connection, log, &statement.bind().value(&limit).finish()).await?;
+    let rows = query_on(
+        connection,
+        log,
+        &statement.bind().value(&limit).finish(),
+        deadline,
+    )
+    .await?;
     let rows = rows
         .iter()
         .map(candidate_row)
@@ -284,6 +291,7 @@ pub(crate) async fn inspect_retention_leaf(
     connection: &mut PooledConnection,
     log: StatementLog,
     leaf: &LeafRef,
+    deadline: WorkDeadline,
 ) -> Result<LeafInspection, HistoryError> {
     let statement = &INSPECT_LEAF;
     let leaf_name = leaf.leaf_name();
@@ -291,6 +299,7 @@ pub(crate) async fn inspect_retention_leaf(
         connection,
         log,
         &statement.bind().value(&leaf_name).finish(),
+        deadline,
     )
     .await?;
     let row = leaf_state_row(&one_row(rows, statement)?, statement)?;
@@ -524,6 +533,7 @@ pub(crate) async fn begin_leaf_detach(
     connection: &mut PooledConnection,
     log: StatementLog,
     leaf: &LeafRef,
+    deadline: WorkDeadline,
 ) -> Result<BeginDetach, HistoryError> {
     let statement = &BEGIN_LEAF_DETACH;
     let leaf_name = leaf.leaf_name();
@@ -531,6 +541,7 @@ pub(crate) async fn begin_leaf_detach(
         connection,
         log,
         &statement.bind().value(&leaf_name).finish(),
+        deadline,
     )
     .await?;
     let row = leaf_state_row(&one_row(rows, statement)?, statement)?;
@@ -543,7 +554,7 @@ pub(crate) async fn begin_leaf_detach(
         row.lower_anchor,
     ) {
         ("DETACHABLE" | "DETACH_INTERRUPTED", Some(class_key), Some(lower)) => {
-            unlock_leaf_in_session(connection, log, class_key, lower).await?;
+            unlock_leaf_in_session(connection, log, class_key, lower, deadline).await?;
         }
         _ => {}
     }
@@ -611,12 +622,14 @@ pub(crate) async fn record_leaf_detached(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     leaf_name: &str,
+    deadline: WorkDeadline,
 ) -> Result<DetachRecorded, HistoryError> {
     let statement = &RECORD_LEAF_DETACHED;
     let rows = query_in(
         transaction,
         log,
         &statement.bind().value(&leaf_name).finish(),
+        deadline,
     )
     .await?;
     let row = one_row(rows, statement)?;
@@ -682,6 +695,7 @@ pub(crate) async fn drop_detached_leaf_in(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     leaf: &LeafRef,
+    deadline: WorkDeadline,
 ) -> Result<LeafDrop, HistoryError> {
     let statement = &DROP_DETACHED_LEAF;
     let leaf_name = leaf.leaf_name();
@@ -689,6 +703,7 @@ pub(crate) async fn drop_detached_leaf_in(
         transaction,
         log,
         &statement.bind().value(&leaf_name).finish(),
+        deadline,
     )
     .await?;
     let row = leaf_state_row(&one_row(rows, statement)?, statement)?;

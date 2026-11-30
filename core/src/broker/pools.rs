@@ -36,7 +36,7 @@ use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectionAge, ConnectionEnvironment,
-    CorePool, EnvironmentError, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
+    CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork, PoolPlan, PoolRole, PoolSizing,
     PoolSizingError, Reserve, SocketSettings, StatementProtocol, UrlError, DEFAULT_IDLE_PING_AFTER,
     WORKER_RESERVED_CONNECTIONS,
 };
@@ -114,13 +114,34 @@ impl BrokerPools {
     /// of `config`.
     ///
     /// Errors: [`PoolSettingsError`]; nothing was built.
+    #[cfg(test)]
     pub(crate) fn open_with_environment(
         config: &PostgresConfig,
         profile: PoolProfile,
         environment: &ConnectionEnvironment,
     ) -> Result<BrokerPools, PoolSettingsError> {
+        BrokerPools::open_with_loops(config, profile, LoopWork::NoLoops, environment)
+    }
+
+    /// As [`BrokerPools::open_with_environment`]; every pool of a
+    /// [`PoolProfile::Worker`] carries `loops`, the main pool and a separate
+    /// session pool alike, so the worker parent's units get the same
+    /// deadline on either URL. The pools of the other profiles carry
+    /// [`LoopWork::NoLoops`].
+    ///
+    /// Errors: [`PoolSettingsError`]; nothing was built.
+    pub(crate) fn open_with_loops(
+        config: &PostgresConfig,
+        profile: PoolProfile,
+        loops: LoopWork,
+        environment: &ConnectionEnvironment,
+    ) -> Result<BrokerPools, PoolSettingsError> {
         let socket = config.socket_settings();
         let main_shape = main_pool_shape(profile);
+        let loop_work = match profile {
+            PoolProfile::Worker => loops,
+            PoolProfile::Producer | PoolProfile::Child { .. } => LoopWork::NoLoops,
+        };
         let main = open_pool(
             &config.database_url,
             main_pool_plan(config, profile).map_err(|cause| PoolSettingsError::Sizing {
@@ -129,7 +150,8 @@ impl BrokerPools {
             })?,
             environment,
             &socket,
-        )?;
+        )?
+        .with_loop_work(loop_work);
         let session_url = config.effective_session_database_url();
         let session = match session_url == config.database_url {
             true => SessionPool::SameAsMain,
@@ -148,7 +170,8 @@ impl BrokerPools {
                     })?,
                     environment,
                     &socket,
-                )?;
+                )?
+                .with_loop_work(loop_work);
                 SessionPool::Separate { pool }
             }
         };
@@ -231,6 +254,7 @@ enum HandleState {
 pub(crate) struct CoreHandle {
     config: PostgresConfig,
     profile: PoolProfile,
+    loops: LoopWork,
     environment: ConnectionEnvironment,
     state: Mutex<HandleState>,
 }
@@ -251,15 +275,29 @@ impl CoreHandle {
     /// Builds the pools at once, so refused settings fail the constructor
     /// before any connection. Reads what
     /// [`BrokerPools::open_with_environment`] reads.
+    #[cfg(test)]
     pub(crate) fn open_with_environment(
         config: &PostgresConfig,
         profile: PoolProfile,
         environment: ConnectionEnvironment,
     ) -> Result<CoreHandle, PoolSettingsError> {
-        let pools = BrokerPools::open_with_environment(config, profile, &environment)?;
+        CoreHandle::open_with_loops(config, profile, LoopWork::NoLoops, environment)
+    }
+
+    /// As [`CoreHandle::open_with_environment`]; the main pool of a
+    /// [`PoolProfile::Worker`] carries `loops`, also after a close and a
+    /// reopen.
+    pub(crate) fn open_with_loops(
+        config: &PostgresConfig,
+        profile: PoolProfile,
+        loops: LoopWork,
+        environment: ConnectionEnvironment,
+    ) -> Result<CoreHandle, PoolSettingsError> {
+        let pools = BrokerPools::open_with_loops(config, profile, loops, &environment)?;
         Ok(CoreHandle {
             config: config.clone(),
             profile,
+            loops,
             environment,
             state: Mutex::new(HandleState::Open(Arc::new(OpenPools {
                 pools,
@@ -272,10 +310,11 @@ impl CoreHandle {
     pub(crate) fn open(
         config: &PostgresConfig,
         profile: PoolProfile,
+        loops: LoopWork,
     ) -> Result<CoreHandle, PoolSettingsError> {
         let environment =
             ConnectionEnvironment::capture().map_err(PoolSettingsError::Environment)?;
-        CoreHandle::open_with_environment(config, profile, environment)
+        CoreHandle::open_with_loops(config, profile, loops, environment)
     }
 
     /// The config that the pools are built from.
@@ -314,9 +353,10 @@ impl CoreHandle {
         match state {
             HandleState::Open(open) => Ok(Arc::clone(open)),
             HandleState::Idle => {
-                let pools = BrokerPools::open_with_environment(
+                let pools = BrokerPools::open_with_loops(
                     &self.config,
                     self.profile,
+                    self.loops,
                     &self.environment,
                 )?;
                 let open = Arc::new(OpenPools {
@@ -835,6 +875,43 @@ mod tests {
         assert_eq!(pools.session_work().role(), PoolRole::Session);
     }
 
+    /// A worker's session pool carries the loops of the worker parent as its
+    /// main pool does: partition maintenance on the session URL gets the
+    /// same deadline as on the main URL. A producer's session pool has none.
+    #[test]
+    fn a_worker_session_pool_carries_the_worker_loops() {
+        let interval = Duration::from_secs(2);
+        let pool_timeout = Duration::from_secs(7);
+        let mut config = config();
+        config.session_database = crate::core::config::SessionDatabase::Separate {
+            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+        };
+        let loops = LoopWork::WorkerParent {
+            runner_heartbeat_interval: interval,
+        };
+        for (profile, parent_work) in [
+            (PoolProfile::Worker, interval),
+            (PoolProfile::Producer, pool_timeout),
+        ] {
+            let pools = BrokerPools::open_with_loops(
+                &config,
+                profile,
+                loops,
+                &ConnectionEnvironment::isolated(),
+            )
+            .expect("pools build without I/O");
+            assert_eq!(pools.session_work().role(), PoolRole::Session);
+            for pool in main_and_session(&pools) {
+                assert_eq!(
+                    pool.worker_parent_work_deadline().bound(),
+                    parent_work,
+                    "{profile:?} {:?}",
+                    pool.role()
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_distinct_session_url_gets_its_own_pool() {
         let mut config = config();
@@ -1048,8 +1125,7 @@ mod kept_session_tests {
 
     use super::*;
     use crate::db::{
-        CheckoutClass, IsolationLevel, PooledConnection, RollbackOutcome, StatementBound,
-        TypedStatement,
+        CheckoutClass, IsolationLevel, PooledConnection, RollbackOutcome, TypedStatement,
     };
     use crate::test_support::migrated_database_url;
 
@@ -1085,7 +1161,7 @@ mod kept_session_tests {
         let rows = connection
             .query(
                 &JIT_SETTING.bind().finish(),
-                StatementBound::ConnectionTimeouts,
+                crate::test_support::test_deadline(),
             )
             .await
             .expect("read the jit setting");
@@ -1129,18 +1205,16 @@ mod kept_session_tests {
             .await
             .expect("check out the only connection");
 
+        let deadline = crate::test_support::test_deadline();
         let mut transaction = connection
-            .begin(IsolationLevel::ServerDefault)
+            .begin(IsolationLevel::ServerDefault, deadline)
             .await
             .expect("begin");
         transaction
-            .query(
-                &STATEMENT_IN_TRANSACTION.bind().finish(),
-                StatementBound::ConnectionTimeouts,
-            )
+            .query(&STATEMENT_IN_TRANSACTION.bind().finish(), deadline)
             .await
             .expect("the statement in the transaction");
-        let rollback = transaction.rollback().await;
+        let rollback = transaction.rollback(deadline).await;
         let setting = jit_setting(&mut connection).await;
         drop(connection);
         pools.close();

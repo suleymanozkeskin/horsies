@@ -31,7 +31,7 @@ use crate::core::lifecycle::{
     decode_failed_attempt_row, decode_workflow_success_row, AttemptPlacement, FailedAttemptOutcome,
     OwnedClaim, RetryRefusal, UnreportedAttemptOutcome, WorkflowSuccessOutcome,
 };
-use crate::db::{CheckoutClass, CorePool, ParameterType, Row, StatementBound, TypedStatement};
+use crate::db::{CheckoutClass, CorePool, ParameterType, Row, TypedStatement};
 use crate::log_targets::{FAILED_ATTEMPT, WORKFLOW_SUCCESS};
 
 use super::error::BrokerError;
@@ -304,11 +304,7 @@ async fn run_failed_attempt(
         .finish();
     log.log(statement);
     let rows = pool
-        .query(
-            CheckoutClass::Reserved,
-            &bound,
-            StatementBound::ConnectionTimeouts,
-        )
+        .query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
         .await?;
     let row = exactly_one(rows, statement, command.task_id)?;
     decode_failed_attempt_row(&row).map_err(|error| {
@@ -341,11 +337,7 @@ pub(crate) async fn finish_workflow_success(
         .finish();
     log.log(statement);
     let rows = pool
-        .query(
-            CheckoutClass::Reserved,
-            &bound,
-            StatementBound::ConnectionTimeouts,
-        )
+        .query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
         .await?;
     let row = exactly_one(rows, statement, command.task_id)?;
     let outcome = decode_workflow_success_row(&row).map_err(|error| {

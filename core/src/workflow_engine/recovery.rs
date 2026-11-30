@@ -1596,27 +1596,34 @@ pub(crate) async fn complete_in_tree(
     workflow_id: Uuid,
 ) -> Result<TreeCompletion, WorkflowError> {
     let (open, _write) = broker.core_pools_for_write()?;
-    let mut connection =
-        checkout(open.main(), CheckoutClass::Reserved, &LOCK_TREE_CANDIDATE).await?;
+    let deadline = open.main().worker_parent_work_deadline();
+    let mut connection = checkout(
+        open.main(),
+        CheckoutClass::Reserved,
+        &LOCK_TREE_CANDIDATE,
+        deadline,
+    )
+    .await?;
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(IsolationLevel::ServerDefault, deadline)
         .await
         .map_err(BrokerError::from)?;
     let locked = query_in(
         &mut transaction,
         broker.statement_log(),
         &LOCK_TREE_CANDIDATE.bind().value(&workflow_id).finish(),
+        deadline,
     )
     .await
     .map_err(BrokerError::from)?;
     let Some(locked) = first_row(locked) else {
-        roll_back(transaction).await?;
+        roll_back(transaction, deadline).await?;
         return Ok(TreeCompletion::Unchanged);
     };
     let parent: Option<Uuid> = match column(&locked, &LOCK_TREE_CANDIDATE, "parent_workflow_id") {
         Ok(parent) => parent,
         Err(error) => {
-            roll_back(transaction).await?;
+            roll_back(transaction, deadline).await?;
             return Err(StepContractError::from(error).into());
         }
     };
@@ -1624,6 +1631,7 @@ pub(crate) async fn complete_in_tree(
         &mut transaction,
         broker.statement_log(),
         &TRY_COMPLETE.bind().value(&workflow_id).finish(),
+        deadline,
     )
     .await
     .map_err(BrokerError::from)?;
@@ -1632,11 +1640,14 @@ pub(crate) async fn complete_in_tree(
     {
         Ok(written) => written,
         Err(error) => {
-            roll_back(transaction).await?;
+            roll_back(transaction, deadline).await?;
             return Err(StepContractError::from(error).into());
         }
     };
-    transaction.commit().await.map_err(BrokerError::from)?;
+    transaction
+        .commit(deadline)
+        .await
+        .map_err(BrokerError::from)?;
     Ok(match (written, parent) {
         (None, _) => TreeCompletion::Unchanged,
         (Some(_), Some(_)) => TreeCompletion::Written {

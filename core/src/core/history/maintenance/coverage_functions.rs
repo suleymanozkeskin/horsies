@@ -19,7 +19,7 @@ use crate::core::history::names::{HEARTBEAT_CLASS_KEY, TASK_HISTORY_FOREVER_LEAF
 use crate::core::history::outcomes::{CatalogConflictKind, LeafCreation};
 use crate::core::history::partitions::catalog::LeafLowerBound;
 use crate::core::history::periods::RetentionDays;
-use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement};
+use crate::db::{ParameterType, PooledConnection, Row, Transaction, TypedStatement, WorkDeadline};
 
 use super::coverage::{registered_periods, HistoryCoverage};
 
@@ -258,6 +258,7 @@ pub(crate) async fn probe_coverage(
     connection: &mut PooledConnection,
     log: StatementLog,
     request: &CoverageRequest,
+    deadline: WorkDeadline,
 ) -> Result<CoverageProbe, HistoryError> {
     let statement = &COVERAGE_PROBE;
     let rows = query_on(
@@ -269,6 +270,7 @@ pub(crate) async fn probe_coverage(
             .value(&request.history_horizon_days)
             .value(&request.heartbeat_horizon_hours)
             .finish(),
+        deadline,
     )
     .await?;
     let rows = rows
@@ -442,6 +444,7 @@ pub(crate) async fn register_retention_classes(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     request: &CoverageRequest,
+    deadline: WorkDeadline,
 ) -> Result<(), HistoryError> {
     let statement = &REGISTER_CLASSES;
     let rows = query_in(
@@ -452,6 +455,7 @@ pub(crate) async fn register_retention_classes(
             .value(&request.declared_days)
             .value(&request.heartbeat_horizon_hours)
             .finish(),
+        deadline,
     )
     .await?;
     for row in &rows {
@@ -499,6 +503,7 @@ pub(crate) async fn create_history_leaf(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     leaf: &DamagedHistoryLeaf,
+    deadline: WorkDeadline,
 ) -> Result<LeafCreation, HistoryError> {
     let lower_anchor: Option<DateTime<Utc>> = match leaf.lower {
         LeafLowerBound::Open => None,
@@ -513,6 +518,7 @@ pub(crate) async fn create_history_leaf(
             .value(&leaf.class_key)
             .value(&lower_anchor)
             .finish(),
+        deadline,
     )
     .await?;
     let row = leaf_creation_row(&one_row(rows, statement)?, statement)?;
@@ -527,12 +533,14 @@ pub(crate) async fn create_heartbeat_leaf(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     leaf: &DamagedHeartbeatLeaf,
+    deadline: WorkDeadline,
 ) -> Result<LeafCreation, HistoryError> {
     let statement = &CREATE_HEARTBEAT_LEAF;
     let rows = query_in(
         transaction,
         log,
         &statement.bind().value(&leaf.lower_anchor).finish(),
+        deadline,
     )
     .await?;
     let row = leaf_creation_row(&one_row(rows, statement)?, statement)?;
