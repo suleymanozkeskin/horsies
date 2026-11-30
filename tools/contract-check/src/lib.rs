@@ -539,6 +539,9 @@ pub enum ContractChange {
     ConstraintAddedToExistingTable(ConstraintItem),
     /// A unique index on a table that existed.
     UniqueIndexAddedToExistingTable(TableObjectItem),
+    /// A trigger: an older build's write may now fail in it or observe what
+    /// it does, so no added trigger is known to be harmless.
+    TriggerAdded(TableObjectItem),
     /// An attribute added to a composite type that existed.
     AttributeAddedToExistingType(TypeAttributeItem),
     /// A NOT NULL column with no default on a table that existed.
@@ -562,6 +565,11 @@ impl fmt::Display for ContractChange {
                 formatter,
                 "unique index added to an existing table: {}",
                 ContractItem::UniqueIndex(item.clone()).render()
+            ),
+            Self::TriggerAdded(item) => write!(
+                formatter,
+                "trigger added: {}",
+                ContractItem::Trigger(item.clone()).render()
             ),
             Self::AttributeAddedToExistingType(item) => write!(
                 formatter,
@@ -609,12 +617,12 @@ pub fn contract_changes(base: &Snapshot, computed: &Snapshot) -> Vec<ContractCha
             {
                 Some(ContractChange::AttributeAddedToExistingType(attribute))
             }
-            // A new table, index, type or trigger: a build of the older line
-            // does not read it. A removed or changed one is found above.
+            ContractItem::Trigger(trigger) => Some(ContractChange::TriggerAdded(trigger)),
+            // A new table, index or type: a build of the older line does not
+            // read it. A removed or changed one is found above.
             ContractItem::Constraint(_)
             | ContractItem::UniqueIndex(_)
-            | ContractItem::TypeAttribute(_)
-            | ContractItem::Trigger(_) => None,
+            | ContractItem::TypeAttribute(_) => None,
             ContractItem::Column(column) => match (column.nullability, column.default) {
                 (Nullability::NotNull, DefaultState::NoDefault)
                     if existing_tables.contains(column.table.as_str()) =>

@@ -194,7 +194,7 @@ fn each_change_of_the_contract_is_found() {
     let table_constraint =
         "constraint horsies_tasks.horsies_tasks_note_check CHECK ((note <> ''::text))";
     let required_column = "column horsies_tasks.owner text NOT NULL NO DEFAULT";
-    let cases: [(Snapshot, ChangeMatcher); 9] = [
+    let cases: [(Snapshot, ChangeMatcher); 10] = [
         (base_without("function"), |change| {
             matches!(
                 change,
@@ -229,6 +229,12 @@ fn each_change_of_the_contract_is_found() {
                 "unique_index horsies_tasks.horsies_tasks_note_idx CREATE UNIQUE INDEX horsies_tasks_note_idx ON public.horsies_tasks USING btree (note)",
             ]),
             |change| matches!(change, ContractChange::UniqueIndexAddedToExistingTable(_)),
+        ),
+        (
+            base_with(&[
+                "trigger horsies_tasks.horsies_tasks_notify CREATE TRIGGER horsies_tasks_notify AFTER INSERT ON public.horsies_tasks FOR EACH ROW EXECUTE FUNCTION f()",
+            ]),
+            |change| matches!(change, ContractChange::TriggerAdded(_)),
         ),
         (
             base_with(&["attribute horsies_outcome.2 code integer"]),
@@ -266,7 +272,6 @@ fn a_change_that_older_builds_do_not_read_is_no_contract_change() {
         "constraint horsies_new_table.horsies_new_table_pkey PRIMARY KEY (id)",
         "constraint horsies_new_table.horsies_new_table_id_check CHECK ((id <> ''::text))",
         "unique_index horsies_new_table.horsies_new_table_id_idx CREATE UNIQUE INDEX horsies_new_table_id_idx ON public.horsies_new_table USING btree (id)",
-        "trigger horsies_tasks.horsies_tasks_notify CREATE TRIGGER horsies_tasks_notify AFTER INSERT ON public.horsies_tasks FOR EACH ROW EXECUTE FUNCTION f()",
         "attribute horsies_new_outcome.1 status text",
     ]);
     assert_eq!(contract_changes(&base, &computed), Vec::new());
