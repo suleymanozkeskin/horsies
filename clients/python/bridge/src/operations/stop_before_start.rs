@@ -11,7 +11,8 @@
 
 use chrono::{DateTime, Utc};
 use horsies_core::core::lifecycle::OwnedClaim;
-use horsies_core::{BrokerError, OrphanSelfHeal, StopBeforeStart, WorkDeadline};
+use horsies_core::db::WorkDeadline;
+use horsies_core::{BrokerError, OrphanSelfHeal, StopBeforeStart};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use uuid::Uuid;

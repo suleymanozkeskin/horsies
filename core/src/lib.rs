@@ -138,7 +138,6 @@ pub use crate::broker::{
     StopBeforeStart, StopMove, WorkflowRetentionFailed, WorkflowRetentionPass,
 };
 pub use crate::core::history::enqueue::SendPart;
-pub use crate::db::WorkDeadline;
 pub use crate::worker::execution::FinalizingMark;
 pub use crate::worker::finalize_batch::{
     BatchOutcomes, BatchWriteError, PlainSuccess, SuccessBatch, SuccessBatchError,
@@ -272,8 +271,7 @@ pub use crate::core::history::rerun::{
     RerunError, RerunErrorCode, RerunOutcome,
 };
 // One core statement in a transaction that the caller owns: the Rust
-// client's adapters implement `CallerTransaction`; the core's own
-// `db::Transaction` implements it too.
+// client's adapters implement `CallerTransaction`.
 pub use crate::core::history::rerun::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerRow, CallerRowRefused,
     CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,

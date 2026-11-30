@@ -18,9 +18,9 @@
 //! the single-row writes.
 
 use chrono::{DateTime, Utc};
+use horsies_core::db::WorkDeadline;
 use horsies_core::{
     BrokerError, OrphanAuditPage, PendingExpiryFailed as PassFailed, PendingExpiryPass, TaskRowEnd,
-    WorkDeadline,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;

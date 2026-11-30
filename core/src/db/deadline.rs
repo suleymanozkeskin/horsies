@@ -16,6 +16,7 @@
 //! the run of each statement ([`StepShare`]). A cap only shortens a step; no
 //! step runs past the deadline of its unit.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -123,11 +124,16 @@ pub(crate) enum PartitionDdlBound {
     /// the command first and the client deadline only catches a frozen
     /// server.
     ServerStatementTimeout(Duration),
-    /// The creation of one leaf in a function whose lock waits end after
-    /// `lock_wait` with a `BUSY` answer (`horsies_create_partition_leaf`):
-    /// the lock wait, then `work`, the bound of the unit's own work. The
-    /// server answers `BUSY` before the client deadline.
-    LeafCreation { lock_wait: Duration, work: Duration },
+    /// The creation of one leaf in a function that waits for `lock_steps`
+    /// locks in sequence, each for at most `lock_wait`, and answers `BUSY` at
+    /// the first one that is not granted (`horsies_create_partition_leaf`):
+    /// `lock_steps` times `lock_wait`, then `work`, the bound of the unit's
+    /// own work. The server answers `BUSY` before the client deadline.
+    LeafCreation {
+        lock_wait: Duration,
+        lock_steps: NonZeroU32,
+        work: Duration,
+    },
 }
 
 impl PartitionDdlBound {
@@ -137,7 +143,13 @@ impl PartitionDdlBound {
             PartitionDdlBound::ServerStatementTimeout(timeout) => {
                 timeout.saturating_add(WORST_END_AFTER_DEADLINE)
             }
-            PartitionDdlBound::LeafCreation { lock_wait, work } => lock_wait.saturating_add(work),
+            PartitionDdlBound::LeafCreation {
+                lock_wait,
+                lock_steps,
+                work,
+            } => lock_wait
+                .saturating_mul(lock_steps.get())
+                .saturating_add(work),
         }
     }
 }
@@ -270,6 +282,7 @@ impl WorkDeadline {
     }
 
     /// The time the unit had when the deadline was built.
+    #[cfg(test)]
     pub(crate) fn bound(self) -> Duration {
         self.bound
     }
@@ -366,10 +379,11 @@ mod tests {
             (
                 WorkDeadline::partition_ddl(PartitionDdlBound::LeafCreation {
                     lock_wait: Duration::from_secs(2),
+                    lock_steps: NonZeroU32::new(4).expect("non-zero"),
                     work: Duration::from_secs(1),
                 }),
                 DeadlineClass::PartitionDdl,
-                Duration::from_secs(3),
+                Duration::from_secs(9),
             ),
         ];
         for (deadline, class, bound) in cases {

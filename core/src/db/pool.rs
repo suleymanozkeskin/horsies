@@ -322,14 +322,18 @@ impl PoolDeadlines {
         }
     }
 
-    fn leaf_creation_deadline(&self, lock_wait: Duration) -> WorkDeadline {
+    fn leaf_creation_deadline(&self, lock_wait: Duration, lock_steps: NonZeroU32) -> WorkDeadline {
         let work = match self.loop_work {
             LoopWork::NoLoops => self.checkout_wait,
             LoopWork::WorkerParent {
                 runner_heartbeat_interval,
             } => runner_heartbeat_interval,
         };
-        WorkDeadline::partition_ddl(PartitionDdlBound::LeafCreation { lock_wait, work })
+        WorkDeadline::partition_ddl(PartitionDdlBound::LeafCreation {
+            lock_wait,
+            lock_steps,
+            work,
+        })
     }
 }
 
@@ -730,12 +734,17 @@ impl CorePool {
     }
 
     /// The deadline of the creation of one partition leaf that starts now,
-    /// before its checkout: `lock_wait` (the lock wait of the leaf function,
-    /// which answers `BUSY` after it), then the work of a unit of the worker
+    /// before its checkout: `lock_steps` lock waits of `lock_wait` each (the
+    /// leaf function waits for its locks in sequence and answers `BUSY` at
+    /// the first one that is not granted), then the work of a unit of the worker
     /// parent on a worker pool, or `pool_timeout_seconds` on a pool without
     /// worker loops.
-    pub(crate) fn leaf_creation_deadline(&self, lock_wait: Duration) -> WorkDeadline {
-        self.deadlines.leaf_creation_deadline(lock_wait)
+    pub(crate) fn leaf_creation_deadline(
+        &self,
+        lock_wait: Duration,
+        lock_steps: NonZeroU32,
+    ) -> WorkDeadline {
+        self.deadlines.leaf_creation_deadline(lock_wait, lock_steps)
     }
 
     /// The declared `pool_timeout_seconds` of the pool: the bound of a unit
@@ -840,7 +849,7 @@ impl CorePool {
     /// has to be opened is opened within the same time.
     ///
     /// Errors: [`CheckoutFailure`]; `TimedOut` also when `deadline` had
-    /// passed before the call. After an error nothing was sent and no
+    /// passed before the call (then `waited` is zero: no wait took place). After an error nothing was sent and no
     /// connection is held.
     pub(crate) async fn checkout_before(
         &self,
@@ -851,7 +860,7 @@ impl CorePool {
             Some(wait) => self.checkout_within(class, wait).await,
             None => Err(CheckoutFailure::TimedOut {
                 role: self.plan.role,
-                waited: deadline.bound(),
+                waited: Duration::ZERO,
             }),
         }
     }
@@ -1195,7 +1204,7 @@ impl PooledConnection {
                 statement,
                 cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
                     role: self.plan.role,
-                    waited: deadline.bound(),
+                    waited: Duration::ZERO,
                 }),
             });
         };
@@ -1463,6 +1472,7 @@ mod tests {
         use super::super::deadline::DeadlineClass;
 
         let lock_wait = Duration::from_secs(2);
+        let lock_steps = NonZeroU32::new(4).expect("non-zero");
         for (loop_work, work) in [
             (LoopWork::NoLoops, POOL_TIMEOUT),
             (
@@ -1472,9 +1482,9 @@ mod tests {
                 RUNNER_INTERVAL,
             ),
         ] {
-            let deadline = plan_with(loop_work).leaf_creation_deadline(lock_wait);
+            let deadline = plan_with(loop_work).leaf_creation_deadline(lock_wait, lock_steps);
             assert_eq!(deadline.class(), DeadlineClass::PartitionDdl);
-            assert_eq!(deadline.bound(), lock_wait + work, "{loop_work:?}");
+            assert_eq!(deadline.bound(), lock_wait * 4 + work, "{loop_work:?}");
         }
     }
 

@@ -1,5 +1,6 @@
 //! Startup and periodic owner for coverage plus reader publication.
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -132,12 +133,23 @@ pub(crate) fn registered_periods(declared_periods: &[RetentionDays]) -> Vec<Rete
 const LEAF_BUSY_ATTEMPTS: u32 = 3;
 const LEAF_BUSY_BACKOFF_MS: u64 = 25;
 
-/// The longest lock wait of one leaf creation: `horsies_create_partition_leaf`
-/// runs with `SET lock_timeout TO '2s'` (0008_history_maintenance_functions.sql)
-/// and answers `BUSY` when a lock is not granted by then. The deadline of a
-/// leaf creation adds the work bound of the pool to it
-/// ([`CorePool::leaf_creation_deadline`]), so the server answers first.
+/// The longest wait for one lock in a leaf creation:
+/// `horsies_create_partition_leaf` runs with `SET lock_timeout TO '2s'`
+/// (0008_history_maintenance_functions.sql), which applies to each lock it
+/// waits for, and answers `BUSY` at the first one that is not granted.
 const LEAF_CREATE_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// The most locks that one call of `horsies_create_partition_leaf` waits for
+/// in sequence. The create path waits for three: `CREATE TABLE ... PARTITION
+/// OF`, the catalog `INSERT` (KEY SHARE on the class row) and
+/// `horsies_publish_history_readers`. The repair path waits for two per
+/// damaged index (the `ALTER INDEX ... RENAME` and the `DROP INDEX`), and a
+/// history leaf has two indexes: four, the larger count. The unit tests pin
+/// each number to the SQL text.
+const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {
+    Some(steps) => steps,
+    None => panic!("the lock steps of a leaf creation are non-zero"),
+};
 
 /// The fewest connections of the session-work pool with which a gated pass
 /// takes the coverage gate: the gate transaction holds one connection, and
@@ -194,8 +206,9 @@ enum DamagedLeaf<'a> {
 /// [`LEAF_BUSY_ATTEMPTS`] times; the transaction ends and the connection
 /// goes back to the pool before each retry delay. Each attempt is one unit
 /// of partition DDL: its checkout, `BEGIN`, the call and `COMMIT` share the
-/// deadline of a leaf creation ([`LEAF_CREATE_LOCK_WAIT`] and the work bound
-/// of the pool).
+/// deadline of a leaf creation ([`LEAF_CREATE_LOCK_STEPS`] lock waits of
+/// [`LEAF_CREATE_LOCK_WAIT`] each, and the work bound of the pool), so the
+/// server answers `BUSY` before the client deadline.
 ///
 /// Errors: the checkout, `BEGIN`, the call or `COMMIT` failed
 /// ([`HistoryError::Statement`]; nothing of this leaf committed, except
@@ -213,7 +226,8 @@ async fn maintain_leaf(
     let mut attempt: u32 = 1;
     loop {
         let outcome = {
-            let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT);
+            let deadline =
+                pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
             let mut connection = maintenance_connection(pool, first, deadline).await?;
             let mut transaction = connection
                 .begin(IsolationLevel::ServerDefault, deadline)
@@ -709,21 +723,71 @@ mod leaf_creation_bound_tests {
     use super::*;
     use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
 
-    /// The lock wait of a leaf creation is the `lock_timeout` that the leaf
-    /// function sets on itself: the deadline of the unit is derived from it.
-    #[test]
-    fn the_lock_wait_is_the_lock_timeout_of_the_leaf_function() {
+    /// The text of `horsies_create_partition_leaf` from its header to the end
+    /// of the function.
+    fn leaf_function_text() -> &'static str {
         let header = "CREATE FUNCTION horsies_create_partition_leaf(";
         let function = BASELINE_SQL_FILE_TEXTS
             .iter()
             .find_map(|(_name, text)| text.find(header).map(|start| &text[start..]))
             .expect("the baseline defines horsies_create_partition_leaf");
-        let body = function
-            .find("AS $$")
-            .map(|end| &function[..end])
-            .expect("the function has a body");
+        let end = function.find("\n$$;").expect("the function ends with $$;");
+        &function[..end]
+    }
+
+    /// The text of the function before its body.
+    fn leaf_function_head() -> &'static str {
+        let function = leaf_function_text();
+        let end = function.find("AS $$").expect("the function has a body");
+        &function[..end]
+    }
+
+    /// The lock wait of a leaf creation is the `lock_timeout` that the leaf
+    /// function sets on itself: the deadline of the unit is derived from it.
+    #[test]
+    fn the_lock_wait_is_the_lock_timeout_of_the_leaf_function() {
+        let body = leaf_function_head();
         let setting = format!("SET lock_timeout TO '{}s'", LEAF_CREATE_LOCK_WAIT.as_secs());
         assert!(body.contains(&setting), "{body}");
+    }
+
+    /// The number of locks that one call waits for in sequence follows from
+    /// the statements of the function: each statement that takes a lock
+    /// without NOWAIT occurs once, the repair statements inside the loop over
+    /// the damaged indexes, and a history leaf has two indexes.
+    #[test]
+    fn the_lock_steps_are_the_waiting_statements_of_the_leaf_function() {
+        let function = leaf_function_text();
+        let once = |needle: &str| {
+            assert_eq!(function.matches(needle).count(), 1, "{needle}");
+        };
+        let create_path = [
+            "CREATE TABLE %I PARTITION OF",
+            "INSERT INTO horsies_task_history_leaf_catalog",
+            "PERFORM 1 FROM horsies_publish_history_readers()",
+        ];
+        for statement in create_path {
+            once(statement);
+        }
+        let repair_per_index = ["ALTER INDEX %I RENAME TO %I", "DROP INDEX %I"];
+        for statement in repair_per_index {
+            once(statement);
+        }
+        let history_indexes = BASELINE_SQL_FILE_TEXTS
+            .iter()
+            .find_map(|(_name, text)| {
+                let header = "CREATE FUNCTION horsies_history_leaf_indexes(";
+                text.find(header).map(|start| &text[start..])
+            })
+            .expect("the baseline defines horsies_history_leaf_indexes")
+            .lines()
+            .take_while(|line| !line.starts_with("$$;"))
+            .filter(|line| line.trim_start().starts_with("('HISTORY', '_"))
+            .count();
+        let most = create_path
+            .len()
+            .max(repair_per_index.len() * history_indexes);
+        assert_eq!(LEAF_CREATE_LOCK_STEPS.get() as usize, most);
     }
 }
 

@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use horsies_core::core::lifecycle::OwnedClaim;
+use horsies_core::db::WorkDeadline;
 use horsies_core::{
-    BrokerError, RunWorkflow, StartAttempt, StartOutcome, StartWindow, WindowedStart, WorkDeadline,
+    BrokerError, RunWorkflow, StartAttempt, StartOutcome, StartWindow, WindowedStart,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
