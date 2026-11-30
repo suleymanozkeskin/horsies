@@ -633,12 +633,16 @@ async def _warmup_workflow_statements(
         ),
     )
     warmup_wf_ids = [str(handle.workflow_id) for handle in warmup_handles]
-    warmup_task_ids: set[str] = set()
     for _, detail in settled:
         assert detail.run.status == 'COMPLETED', detail.run.status
-        for node in detail.nodes:
-            if node.task_id is not None:
-                warmup_task_ids.add(str(node.task_id))
+    warmup_task_ids: set[str] = set()
+    for task_name in (
+        'fault_l36_wf_step_isolated',
+        'fault_l36_wf_step_shared_async',
+        'fault_l36_wf_step_shared_thread',
+        'fault_l36_wf_join',
+    ):
+        warmup_task_ids.update(await list_task_ids_by_name(instance.app, task_name=task_name))
     return warmup_wf_ids, warmup_task_ids
 
 
