@@ -13,6 +13,20 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **The end of a stale attempt after a later attempt ended is a lost claim
+  (migration 1010).** A terminal write fenced on the worker and the claim
+  generation (the end of an attempt, the recovery of a run whose owner is
+  gone, the owned cancel and abandon of a workflow node) that found in
+  history an end of its own class from another claim (another claim
+  generation or another worker) answered `ALREADY_APPLIED`, and the worker
+  reported its end as written. It now answers `LOST_CLAIM`: the worker
+  reports the end as refused, and a stale workflow success owes no phase 2.
+  A repeated send of the attempt's own committed end still answers
+  `ALREADY_APPLIED`, and so does a repeated stop of a task that ended as
+  requeued `PENDING`, whose history row holds no claim. The first start of
+  this build applies migration 1010: it replaces
+  `horsies_terminalization_miss` in place and writes no row.
+
 - **Python: `rerun_task_in` and `rerun_task_in_async` refuse a connection that
   cannot carry the rerun.** A connection with no open transaction, a connection
   in `AUTOCOMMIT` mode, and a connection whose driver connection reports no
