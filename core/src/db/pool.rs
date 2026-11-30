@@ -21,6 +21,11 @@
 //! - A connection of a pool that keeps its session
 //!   ([`StatementProtocol::PreparedPerConnection`]) runs
 //!   [`KEPT_SESSION_SETUP_SQL`] once when it opens.
+//! - The driver task of each connection keeps the replication-wait warning
+//!   in the connection's notice slot (`notice`). A success reply after that
+//!   warning is `OutcomeUnknown`
+//!   ([`UnknownOutcomeCause::ReplicationWaitCancelled`]), never a confirmed
+//!   commit.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -37,7 +42,7 @@ use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 use tokio_postgres::error::SqlState;
-use tokio_postgres::{CancelToken, Row};
+use tokio_postgres::{AsyncMessage, CancelToken, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::connect::{open_connection, ConnectPlan, DriverConnection};
@@ -47,6 +52,7 @@ use super::failure::{
     error_scope, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure, ErrorScope,
     NotSentCause, RefusalCause, StatementFailure, UnknownOutcomeCause,
 };
+use super::notice::{ConnectionNotices, NoticeSlot};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
     execute_count, query_rows, run_command, AttemptError, BoundStatement, SqlScript, Stage,
@@ -358,10 +364,12 @@ enum ConnectionState {
 }
 
 /// A pooled connection: the driver client with its statement cache, the
-/// handle of its driver task, and its state.
+/// handle of its driver task, the notice slot that its driver task writes,
+/// and its state.
 pub(crate) struct CoreConnection {
     client: ClientWrapper,
     driver: AbortHandle,
+    notices: ConnectionNotices,
     state: ConnectionState,
 }
 
@@ -408,7 +416,9 @@ impl Manager for CoreManager {
     type Error = ConnectError;
 
     async fn create(&self) -> Result<CoreConnection, ConnectError> {
-        let (client, driver) = open_on_process_runtime(Arc::clone(&self.plan)).await?;
+        let notices = ConnectionNotices::new();
+        let (client, driver) =
+            open_on_process_runtime(Arc::clone(&self.plan), notices.clone()).await?;
         let abort = driver.abort_handle();
         // Dropping the wrapper on a failed setup aborts the driver task.
         let client = ClientWrapper::new(client, driver);
@@ -416,6 +426,7 @@ impl Manager for CoreManager {
         Ok(CoreConnection {
             client,
             driver: abort,
+            notices,
             state: ConnectionState::New,
         })
     }
@@ -548,23 +559,24 @@ async fn open_missing(
     Ok(())
 }
 
-/// Drives one pooled connection until it closes.
 /// Open a connection of `plan` and start its driver, both on the runtime of
 /// the process ([`crate::process_runtime`]): the socket belongs to the
 /// runtime that opened it, and the connection lives while its driver runs,
 /// so the connection serves every runtime of the process and outlives the
-/// runtime of the caller.
+/// runtime of the caller. The driver writes the notices of the connection
+/// into `notices`.
 ///
 /// Errors: the [`ConnectError`] of the attempt;
 /// [`ConnectFailure::RuntimeUnavailable`] when the process runtime cannot be
 /// used (nothing was connected).
 async fn open_on_process_runtime(
     plan: Arc<ConnectPlan>,
+    notices: ConnectionNotices,
 ) -> Result<(tokio_postgres::Client, JoinHandle<()>), ConnectError> {
     let masked_url = plan.masked_url().clone();
     let opening = spawn_on_process_runtime(async move {
         let (client, connection) = open_connection(&plan).await?;
-        let driver = tokio::spawn(drive_connection(connection));
+        let driver = tokio::spawn(drive_connection(connection, notices));
         Ok::<_, ConnectError>((client, driver))
     })
     .map_err(|refusal| ConnectError {
@@ -582,15 +594,27 @@ async fn open_on_process_runtime(
     }
 }
 
-async fn drive_connection(connection: DriverConnection) {
-    match connection.await {
-        Ok(()) => {}
-        Err(error) => {
-            tracing::debug!(
-                target: LOG_TARGET,
-                %error,
-                "a database connection ended with an error: {error}",
-            );
+/// Drives one pooled connection until it closes.
+///
+/// Each notice goes to `notices` before the connection is polled again. The
+/// driver forwards a reply to the client only on a later poll than the
+/// messages before it, and the server sends a statement's notices before
+/// its reply, so the slot holds the mark when the client reads the reply.
+/// A pooled connection does not `LISTEN`, so a notification is not kept.
+async fn drive_connection(mut connection: DriverConnection, notices: ConnectionNotices) {
+    loop {
+        match std::future::poll_fn(|context| connection.poll_message(context)).await {
+            Some(Ok(AsyncMessage::Notice(notice))) => notices.record(&notice),
+            Some(Ok(_notification)) => {}
+            Some(Err(error)) => {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    %error,
+                    "a database connection ended with an error: {error}",
+                );
+                return;
+            }
+            None => return,
         }
     }
 }
@@ -1020,7 +1044,7 @@ impl PooledConnection {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
-        self.disposition = Disposition::Discard;
+        self.start_run();
         let outcome = run_bounded(
             query_rows(&self.object.client, self.protocol, statement),
             bounding,
@@ -1039,7 +1063,7 @@ impl PooledConnection {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
-        self.disposition = Disposition::Discard;
+        self.start_run();
         let outcome = run_bounded(
             execute_count(&self.object.client, self.protocol, statement),
             bounding,
@@ -1058,6 +1082,14 @@ impl PooledConnection {
     /// Marks the connection to be discarded when the guard drops.
     pub(crate) fn discard(&mut self) {
         self.disposition = Disposition::Discard;
+    }
+
+    /// Prepares the connection for one run: it is discarded unless the run
+    /// settles ([`Self::settle`]), and its notice slot is empty, so a mark
+    /// read after the reply belongs to this run.
+    fn start_run(&mut self) {
+        self.disposition = Disposition::Discard;
+        self.object.notices.clear();
     }
 
     /// Refuses to send on a discarded or closed connection.
@@ -1090,7 +1122,7 @@ impl PooledConnection {
         let name = command.name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
-        self.disposition = Disposition::Discard;
+        self.start_run();
         let outcome = run_bounded(run_command(&self.object.client, command.sql()), bounding).await;
         self.settle(name, outcome)
     }
@@ -1106,7 +1138,7 @@ impl PooledConnection {
         let name = script.name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
-        self.disposition = Disposition::Discard;
+        self.start_run();
         let outcome = run_bounded(run_command(&self.object.client, script.sql()), bounding).await;
         self.settle(name, outcome)
     }
@@ -1162,7 +1194,7 @@ impl PooledConnection {
         sql: &str,
     ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
-        self.disposition = Disposition::Discard;
+        self.start_run();
         let outcome = run_bounded(run_command(&self.object.client, sql), Bounding::Unbounded).await;
         self.settle(name, outcome)
     }
@@ -1184,7 +1216,7 @@ impl PooledConnection {
         let name = ddl.name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
-        self.disposition = Disposition::Discard;
+        self.start_run();
         let sql = ddl.sql();
         let outcome = run_bounded(run_command(&self.object.client, &sql), bounding).await;
         self.settle(name, outcome)
@@ -1220,8 +1252,10 @@ impl PooledConnection {
     }
 
     /// The answer of a run that ended. Only a run that ended without a
-    /// cancel request gives the connection back to the pool; [`Self::classify`]
-    /// discards it again after a failure that leaves its state unknown.
+    /// cancel request and without a replication-wait warning gives the
+    /// connection back to the pool; [`Self::classify`] discards it again
+    /// after a failure that leaves its state unknown. A success reply is read
+    /// with the notice slot ([`success_reply`]).
     fn settle<T>(
         &mut self,
         statement: &'static str,
@@ -1229,8 +1263,12 @@ impl PooledConnection {
     ) -> Result<T, StatementFailure> {
         match outcome {
             BoundedOutcome::Completed(Ok(value)) => {
-                self.disposition = Disposition::Reusable;
-                Ok(value)
+                let answer = success_reply(statement, value, self.object.notices.read());
+                self.disposition = match answer {
+                    Ok(_) => Disposition::Reusable,
+                    Err(_) => Disposition::Discard,
+                };
+                answer
             }
             BoundedOutcome::Completed(Err(attempt)) => {
                 self.disposition = Disposition::Reusable;
@@ -1243,7 +1281,7 @@ impl PooledConnection {
                 result: Ok(value), ..
             } => {
                 self.discard();
-                Ok(value)
+                success_reply(statement, value, self.object.notices.read())
             }
             BoundedOutcome::CompletedAfterCancel {
                 result: Err(attempt),
@@ -1333,6 +1371,24 @@ impl Drop for PooledConnection {
                 self.object.state = ConnectionState::Discarded;
             }
         }
+    }
+}
+
+/// What a success reply of `statement` means, by the notice slot read after
+/// it. A reply after the replication-wait warning is `OutcomeUnknown`: the
+/// statement committed on the primary and may not be on a standby, so it is
+/// never reported as a confirmed commit. Pure.
+fn success_reply<T>(
+    statement: &'static str,
+    value: T,
+    notice: NoticeSlot,
+) -> Result<T, StatementFailure> {
+    match notice {
+        NoticeSlot::NoWarning => Ok(value),
+        NoticeSlot::ReplicationWaitCancelled => Err(StatementFailure::OutcomeUnknown {
+            statement,
+            cause: UnknownOutcomeCause::ReplicationWaitCancelled,
+        }),
     }
 }
 
@@ -1632,6 +1688,35 @@ mod tests {
         assert_eq!(
             hand_out(IdlePing::Off, ConnectionState::Discarded, later),
             HandOut::Replace
+        );
+    }
+
+    #[test]
+    fn a_success_reply_without_a_warning_is_confirmed() {
+        let answer = success_reply("probe", 7_u64, NoticeSlot::NoWarning);
+        assert!(matches!(answer, Ok(7)), "{answer:?}");
+    }
+
+    /// A success reply after the replication-wait warning committed on the
+    /// primary only: its outcome is unknown, and a caller may replay it.
+    #[test]
+    fn a_success_reply_after_the_replication_wait_warning_is_unknown() {
+        let answer = success_reply("commit", 7_u64, NoticeSlot::ReplicationWaitCancelled);
+        let failure = answer.expect_err("the reply is not a confirmed commit");
+        assert!(
+            matches!(
+                failure,
+                StatementFailure::OutcomeUnknown {
+                    statement: "commit",
+                    cause: UnknownOutcomeCause::ReplicationWaitCancelled,
+                }
+            ),
+            "{failure:?}",
+        );
+        assert_eq!(failure.transience(), super::super::Transience::Transient);
+        assert_eq!(
+            super::super::FailedTransactionOutcome::of(&failure),
+            super::super::FailedTransactionOutcome::Unknown,
         );
     }
 
