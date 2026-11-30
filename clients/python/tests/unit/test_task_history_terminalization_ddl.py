@@ -119,8 +119,14 @@ class TestOutcomeLayer:
 
     def test_miss_reads_the_history_claim_generation_through_detail(self) -> None:
         assert 'horsies_task_detail_staged(p_task_id) AS d' in MISS_CLASSIFIER_DDL
-        compare = 'v_history_claimed_at IS DISTINCT FROM p_claimed_at'
-        assert compare in MISS_CLASSIFIER_DDL
+        # A NULL history generation is the caller's own end; a held generation
+        # that differs from p_claimed_at, or another worker, is a lost claim.
+        assert 'v_history_claimed_at IS NOT NULL' in MISS_CLASSIFIER_DDL
+        assert 'v_history_claimed_at <> p_claimed_at' in MISS_CLASSIFIER_DDL
+        assert (
+            'v_history_worker_id IS DISTINCT FROM p_worker_id::varchar'
+            in MISS_CLASSIFIER_DDL
+        )
 
     def test_provenance_cannot_answer_live_after_a_live_miss(self) -> None:
         # No live flag is passed, so the reader cannot report the live table.
