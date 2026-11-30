@@ -33,6 +33,7 @@ mod cancel_task;
 mod fail_locked;
 mod fail_stale;
 mod refusals;
+mod run_claim_states;
 
 const WORKER: &str = "terminalization-test-worker";
 

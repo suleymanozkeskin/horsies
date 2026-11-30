@@ -8,6 +8,14 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
+  a worker holds (task id and claim generation), the function returns one
+  claim state: held (not started, running or finalizing), cancelled by an
+  operator, or lost, with the evidence of the loss (the live row is at another
+  claim, the task is in history, or no row exists). It reads only. The first
+  start of this build applies the migration; it adds one function and changes
+  no table.
+
 - **The end of a stale attempt after a later attempt ended is a lost claim
   (migration 1010).** A terminal write fenced on the worker and the claim
   generation (the end of an attempt, the recovery of a run whose owner is
