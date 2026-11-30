@@ -59,6 +59,7 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1008: 'retry policy keys and custom category',
     1009: 'outputless plain result',
     1010: 'terminalization miss claim generation',
+    1011: 'run claim states',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

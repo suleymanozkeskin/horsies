@@ -47,7 +47,7 @@ const EXPECTED_TABLES: [&str; 24] = [
     "horsies_workflows",
 ];
 
-const EXPECTED_FUNCTIONS: [&str; 169] = [
+const EXPECTED_FUNCTIONS: [&str; 170] = [
     // 0001_tables.sql: the UUIDv7 helper and the trigger functions.
     "horsies_uuidv7",
     "horsies_notify_task_changes",
@@ -229,6 +229,9 @@ const EXPECTED_FUNCTIONS: [&str; 169] = [
     // core/migrations/1003_attempt_cancelled.sql: the read of the cancelled
     // runs of a worker.
     "horsies_cancelled_runs",
+    // core/migrations/1011_run_claim_states.sql: the claim state of each run
+    // of a worker.
+    "horsies_run_claim_states",
 ];
 
 const TABLES_SQL: &str = r"
