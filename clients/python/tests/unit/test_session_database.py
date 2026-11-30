@@ -96,7 +96,7 @@ def test_e2e_database_url_requires_horsies_test_database_url_and_ignores_legacy(
         e2e_database_url()
 
     monkeypatch.setenv('HORSIES_TEST_DATABASE_URL', 'postgresql://disposable@db-e:5432/horsies')
-    assert e2e_database_url() == 'postgresql://disposable@db-e:5432/horsies'
+    assert e2e_database_url() == 'postgresql://disposable@db-e:5432/horsies?connect_timeout=1'
 
 
 def test_pgbouncer_urls_use_unified_names_and_ignore_legacy_direct_variable() -> None:
