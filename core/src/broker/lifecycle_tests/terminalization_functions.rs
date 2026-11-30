@@ -2062,3 +2062,174 @@ mod workflow_scoped_batches {
         }
     }
 }
+
+mod stale_end_after_a_later_attempt {
+    //! The end of a stale attempt that arrives after a later attempt of the
+    //! same task ended: the later attempt holds the claim of `WORKER` at
+    //! [`later_generation`]; the stale attempt sends its end with the fence
+    //! at `generation()`. History holds an end of the stale end's own class,
+    //! committed at another claim generation, so the stale end is a lost
+    //! claim, never the replay of its own commit. The replay of the later
+    //! attempt's end, at its own generation, stays `AlreadyApplied`.
+    use chrono::{DateTime, Utc};
+
+    use super::*;
+    use crate::core::lifecycle::ObservedTaskState;
+
+    /// The claim generation of the later attempt: one minute after the
+    /// stale attempt's `generation()`.
+    fn later_generation() -> DateTime<Utc> {
+        generation() + Duration::minutes(1)
+    }
+
+    /// The fence of the later attempt.
+    fn later_claim() -> OwnedClaim {
+        OwnedClaim {
+            worker_id: WORKER.to_owned(),
+            claimed_at: later_generation(),
+        }
+    }
+
+    /// A RUNNING row of `origin` that the later attempt holds.
+    fn held_by_the_later_attempt(origin: Origin) -> TaskSeed {
+        TaskSeed {
+            holder: Holder::Claim {
+                worker_id: WORKER.to_owned(),
+                claimed_at: later_generation(),
+            },
+            origin,
+            ..TaskSeed::running()
+        }
+    }
+
+    /// The observed state of a lost claim against the history row that the
+    /// later attempt wrote with `status`.
+    fn the_later_attempts_end(status: TaskStatus) -> ObservedTaskState {
+        ObservedTaskState {
+            status: Some(status),
+            worker_id: Some(WORKER.to_owned()),
+            claimed_at: Some(later_generation()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stale_completion_is_a_lost_claim() {
+        let pool = pool().await;
+        let task_id = seed_task(&pool, &held_by_the_later_attempt(Origin::Send)).await;
+        let later = TerminalizationCommand::CompleteTaskFused {
+            task_id,
+            fence: later_claim(),
+            result_json: r#"{"ok": 3}"#.to_owned(),
+            placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
+        };
+        let applied = terminalize(&pool, &later).await.expect("later completion");
+        assert!(
+            matches!(applied.as_slice(), [TerminalizationOutcome::Applied { .. }]),
+            "{applied:?}"
+        );
+        let committed = history_row(&pool, task_id).await.expect("history row");
+
+        let stale = terminalize(&pool, &fused_completion(task_id))
+            .await
+            .expect("stale completion");
+        let replay = terminalize(&pool, &later).await.expect("replay");
+
+        let [TerminalizationOutcome::LostClaim { observed, .. }] = stale.as_slice() else {
+            panic!("expected a lost claim, got {stale:?}");
+        };
+        assert_eq!(*observed, the_later_attempts_end(TaskStatus::Completed));
+        assert!(
+            matches!(
+                replay.as_slice(),
+                [TerminalizationOutcome::AlreadyApplied {
+                    kind: TerminalizationKind::CompleteFused,
+                    ..
+                }]
+            ),
+            "{replay:?}"
+        );
+        assert_eq!(history_row(&pool, task_id).await, Some(committed));
+        cleanup_tasks(&pool, &[task_id]).await;
+    }
+
+    #[tokio::test]
+    async fn a_stale_failure_is_a_lost_claim() {
+        let pool = pool().await;
+        let task_id = seed_task(&pool, &held_by_the_later_attempt(Origin::Send)).await;
+        let later = FinishFailedAttempt {
+            fence: later_claim(),
+            ..running_failure(task_id, None)
+        };
+        let applied = write_failed_attempt(&pool, &later)
+            .await
+            .expect("later failure");
+        assert!(
+            matches!(applied, FailedAttemptOutcome::FailureApplied { .. }),
+            "{applied:?}"
+        );
+        let committed = history_row(&pool, task_id).await.expect("history row");
+
+        let stale = write_failed_attempt(&pool, &running_failure(task_id, None))
+            .await
+            .expect("stale failure");
+        let replay = write_failed_attempt(&pool, &later).await.expect("replay");
+
+        let FailedAttemptOutcome::Refused(AttemptWriteRefusal::LostClaim { observed, .. }) = stale
+        else {
+            panic!("expected a lost claim, got {stale:?}");
+        };
+        assert_eq!(observed, the_later_attempts_end(TaskStatus::Failed));
+        assert!(
+            matches!(
+                replay,
+                FailedAttemptOutcome::Refused(AttemptWriteRefusal::AlreadyApplied { .. })
+            ),
+            "{replay:?}"
+        );
+        assert_eq!(history_row(&pool, task_id).await, Some(committed));
+        cleanup_tasks(&pool, &[task_id]).await;
+    }
+
+    #[tokio::test]
+    async fn a_stale_workflow_success_is_a_lost_claim() {
+        let pool = pool().await;
+        let workflow_id = Uuid::new_v4();
+        seed_workflow(&pool, workflow_id, "RUNNING").await;
+        let task_id = seed_task(&pool, &held_by_the_later_attempt(Origin::WorkflowNode)).await;
+        let _node = seed_node(&pool, workflow_id, Some(task_id), "RUNNING").await;
+        let later = FinishWorkflowSuccess {
+            fence: later_claim(),
+            ..workflow_success(task_id)
+        };
+        let applied = write_workflow_success(&pool, &later)
+            .await
+            .expect("later workflow success");
+        assert!(
+            matches!(applied, WorkflowSuccessOutcome::SuccessApplied { .. }),
+            "{applied:?}"
+        );
+        let committed = history_row(&pool, task_id).await.expect("history row");
+
+        let stale = write_workflow_success(&pool, &workflow_success(task_id))
+            .await
+            .expect("stale workflow success");
+        let replay = write_workflow_success(&pool, &later).await.expect("replay");
+
+        let WorkflowSuccessOutcome::Refused(AttemptWriteRefusal::LostClaim { observed, .. }) =
+            stale
+        else {
+            panic!("expected a lost claim, got {stale:?}");
+        };
+        assert_eq!(observed, the_later_attempts_end(TaskStatus::Completed));
+        assert!(
+            matches!(
+                replay,
+                WorkflowSuccessOutcome::Refused(AttemptWriteRefusal::AlreadyApplied { .. })
+            ),
+            "{replay:?}"
+        );
+        assert_eq!(history_row(&pool, task_id).await, Some(committed));
+        cleanup_tasks(&pool, &[task_id]).await;
+        cleanup_workflows(&pool, &[workflow_id]).await;
+    }
+}
