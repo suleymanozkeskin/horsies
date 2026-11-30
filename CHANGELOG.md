@@ -11,7 +11,7 @@ and there is no migration contract between pre-1.0 versions.
 - **Python: `rerun_task_in` and `rerun_task_in_async` refuse a connection that
   cannot carry the rerun.** A connection with no open transaction, a connection
   in `AUTOCOMMIT` mode, and a connection whose driver connection reports no
-  autocommit flag now return `RerunTransactionNotUsable` (with `reason`,
+  autocommit flag, or no driver connection, now return `TransactionNotUsable` (with `reason`,
   `subject` and `cause`) before any statement runs. Before, the rerun ran on
   such a connection and, in `AUTOCOMMIT` mode, committed at once. `RerunOutcome`
   has one more variant: a `match` that ends in `assert_never` needs the new

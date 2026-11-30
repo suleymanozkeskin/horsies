@@ -12,10 +12,10 @@ import pytest
 
 from horsies.core.history.rerun.operations import (
     AutocommitState,
-    ConnectionRefusalReason,
+    TransactionNotUsableReason,
     RerunCommand,
     RerunEnqueuePolicy,
-    RerunTransactionNotUsable,
+    TransactionNotUsable,
     _autocommit_state,  # pyright: ignore[reportPrivateUsage]
     _check_connection_state,  # pyright: ignore[reportPrivateUsage]
     rerun_task_in_async,
@@ -41,7 +41,7 @@ def _command() -> RerunCommand:
 
 def _refusal_of(
     autocommit: AutocommitState, in_transaction: bool,
-) -> RerunTransactionNotUsable:
+) -> TransactionNotUsable:
     match _check_connection_state(autocommit, in_transaction):
         case Err(err_value=refusal):
             return refusal
@@ -55,25 +55,30 @@ def test_a_transaction_outside_autocommit_is_usable() -> None:
 
 def test_autocommit_is_refused_with_subject_and_cause() -> None:
     refusal = _refusal_of(AutocommitState.ON, True)
-    assert refusal.reason is ConnectionRefusalReason.AUTOCOMMIT
+    assert refusal.reason is TransactionNotUsableReason.AUTOCOMMIT
     assert 'rerun_task_in' in refusal.subject
     assert 'AUTOCOMMIT' in refusal.cause
 
 
 def test_no_open_transaction_is_refused_with_subject_and_cause() -> None:
     refusal = _refusal_of(AutocommitState.OFF, False)
-    assert refusal.reason is ConnectionRefusalReason.NO_OPEN_TRANSACTION
+    assert refusal.reason is TransactionNotUsableReason.NO_OPEN_TRANSACTION
     assert 'no open transaction' in refusal.cause
 
 
 def test_an_unreadable_autocommit_flag_is_refused() -> None:
     refusal = _refusal_of(AutocommitState.NOT_READABLE, True)
-    assert refusal.reason is ConnectionRefusalReason.AUTOCOMMIT_NOT_READABLE
+    assert refusal.reason is TransactionNotUsableReason.AUTOCOMMIT_NOT_READABLE
+
+
+def test_a_missing_driver_connection_is_refused_as_not_connected() -> None:
+    refusal = _refusal_of(AutocommitState.NOT_CONNECTED, True)
+    assert refusal.reason is TransactionNotUsableReason.NOT_CONNECTED
 
 
 def test_autocommit_wins_over_no_open_transaction() -> None:
     refusal = _refusal_of(AutocommitState.ON, False)
-    assert refusal.reason is ConnectionRefusalReason.AUTOCOMMIT
+    assert refusal.reason is TransactionNotUsableReason.AUTOCOMMIT
 
 
 @pytest.mark.parametrize(
@@ -82,7 +87,8 @@ def test_autocommit_wins_over_no_open_transaction() -> None:
         (SimpleNamespace(autocommit=True), AutocommitState.ON),
         (SimpleNamespace(autocommit=False), AutocommitState.OFF),
         (SimpleNamespace(), AutocommitState.NOT_READABLE),
-        (None, AutocommitState.NOT_READABLE),
+        (None, AutocommitState.NOT_CONNECTED),
+        (object(), AutocommitState.NOT_READABLE),
     ],
 )
 def test_the_autocommit_state_is_read_from_the_driver_connection(
@@ -103,8 +109,8 @@ async def test_the_async_rerun_runs_no_statement_on_a_refused_connection() -> No
         connection, _command(), _policy(), registered_task_codes={},
     )
 
-    assert isinstance(outcome, RerunTransactionNotUsable)
-    assert outcome.reason is ConnectionRefusalReason.NO_OPEN_TRANSACTION
+    assert isinstance(outcome, TransactionNotUsable)
+    assert outcome.reason is TransactionNotUsableReason.NO_OPEN_TRANSACTION
     assert connection.execute.await_count == 0
 
 
@@ -117,6 +123,6 @@ def test_the_blocking_rerun_runs_no_statement_on_a_refused_connection() -> None:
         connection, _command(), _policy(), NO_TRACE_CARRIER, registered_task_codes={},
     )
 
-    assert isinstance(outcome, RerunTransactionNotUsable)
-    assert outcome.reason is ConnectionRefusalReason.AUTOCOMMIT
+    assert isinstance(outcome, TransactionNotUsable)
+    assert outcome.reason is TransactionNotUsableReason.AUTOCOMMIT
     assert connection.execute.call_count == 0

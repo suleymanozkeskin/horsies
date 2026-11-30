@@ -19,9 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from horsies.core.app import Horsies
 from horsies.core.history.rerun.operations import (
-    ConnectionRefusalReason,
+    TransactionNotUsableReason,
     RerunOutcome,
-    RerunTransactionNotUsable,
+    TransactionNotUsable,
 )
 
 from tests.integration.task_history_harness import (
@@ -90,8 +90,8 @@ async def task_count(schema: HistorySchema) -> int:
         return (await connection.execute(_COUNT_TASKS_SQL)).scalar_one()
 
 
-def assert_refused(outcome: RerunOutcome, reason: ConnectionRefusalReason) -> None:
-    assert isinstance(outcome, RerunTransactionNotUsable), outcome
+def assert_refused(outcome: RerunOutcome, reason: TransactionNotUsableReason) -> None:
+    assert isinstance(outcome, TransactionNotUsable), outcome
     assert outcome.reason is reason
     assert outcome.subject
     assert outcome.cause
@@ -114,7 +114,7 @@ class TestAsyncRerunBoundary:
                 await connection.rollback()
         finally:
             await engine.dispose()
-        assert_refused(outcome, ConnectionRefusalReason.NO_OPEN_TRANSACTION)
+        assert_refused(outcome, TransactionNotUsableReason.NO_OPEN_TRANSACTION)
         assert await task_count(terminalization_schema) == 0
 
     async def test_autocommit_option_of_the_connection(
@@ -127,7 +127,7 @@ class TestAsyncRerunBoundary:
                 outcome = await app.rerun_task_in_async(connection, command(source), policy())
         finally:
             await engine.dispose()
-        assert_refused(outcome, ConnectionRefusalReason.AUTOCOMMIT)
+        assert_refused(outcome, TransactionNotUsableReason.AUTOCOMMIT)
         assert await task_count(terminalization_schema) == 0
 
     async def test_autocommit_option_of_the_engine(
@@ -139,7 +139,7 @@ class TestAsyncRerunBoundary:
                 outcome = await app.rerun_task_in_async(connection, command(source), policy())
         finally:
             await engine.dispose()
-        assert_refused(outcome, ConnectionRefusalReason.AUTOCOMMIT)
+        assert_refused(outcome, TransactionNotUsableReason.AUTOCOMMIT)
         assert await task_count(terminalization_schema) == 0
 
 
@@ -155,7 +155,7 @@ class TestBlockingRerunBoundary:
                 connection.rollback()
         finally:
             engine.dispose()
-        assert_refused(outcome, ConnectionRefusalReason.NO_OPEN_TRANSACTION)
+        assert_refused(outcome, TransactionNotUsableReason.NO_OPEN_TRANSACTION)
         assert await task_count(terminalization_schema) == 0
 
     async def test_autocommit_option_of_the_connection(
@@ -167,7 +167,7 @@ class TestBlockingRerunBoundary:
                 outcome = app.rerun_task_in(connection, command(source), policy())
         finally:
             engine.dispose()
-        assert_refused(outcome, ConnectionRefusalReason.AUTOCOMMIT)
+        assert_refused(outcome, TransactionNotUsableReason.AUTOCOMMIT)
         assert await task_count(terminalization_schema) == 0
 
     async def test_autocommit_option_of_the_engine(
@@ -179,5 +179,5 @@ class TestBlockingRerunBoundary:
                 outcome = app.rerun_task_in(connection, command(source), policy())
         finally:
             engine.dispose()
-        assert_refused(outcome, ConnectionRefusalReason.AUTOCOMMIT)
+        assert_refused(outcome, TransactionNotUsableReason.AUTOCOMMIT)
         assert await task_count(terminalization_schema) == 0

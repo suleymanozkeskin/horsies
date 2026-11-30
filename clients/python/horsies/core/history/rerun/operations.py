@@ -217,27 +217,28 @@ class RerunKeyReplay:
     existing_task_id: UUID
 
 
-class ConnectionRefusalReason(Enum):
+class TransactionNotUsableReason(Enum):
     """Why a connection of the caller cannot carry a rerun."""
 
     NO_OPEN_TRANSACTION = 'NO_OPEN_TRANSACTION'
     AUTOCOMMIT = 'AUTOCOMMIT'
     AUTOCOMMIT_NOT_READABLE = 'AUTOCOMMIT_NOT_READABLE'
+    NOT_CONNECTED = 'NOT_CONNECTED'
 
 
 @dataclass(frozen=True, slots=True)
-class RerunTransactionNotUsable:
+class TransactionNotUsable:
     """The connection of the caller cannot carry the rerun: it has no open
     transaction, it is in ``AUTOCOMMIT`` mode (each statement commits at
-    once), or its driver connection reports no autocommit flag so the mode is
-    unknown. The rerun commits or rolls back with the caller's own writes only
+    once), its driver connection reports no autocommit flag so the mode is
+    unknown, or it holds no driver connection. The rerun commits or rolls back with the caller's own writes only
     inside an open transaction, so no statement ran and nothing was written.
 
     ``subject`` names what was refused and ``cause`` says why. Retry on a
     connection that the caller has begun a transaction on, outside
     ``AUTOCOMMIT``; a repeat on the same connection gives the same refusal."""
 
-    reason: ConnectionRefusalReason
+    reason: TransactionNotUsableReason
     subject: str
     cause: str
 
@@ -252,7 +253,7 @@ type RerunOutcome = (
     | RerunInputCorrupt
     | RerunKeyConflict
     | RerunKeyReplay
-    | RerunTransactionNotUsable
+    | TransactionNotUsable
 )
 
 CONNECTION_SUBJECT: Final = 'the connection passed to rerun_task_in'
@@ -265,6 +266,7 @@ class AutocommitState(Enum):
     ON = 'ON'
     OFF = 'OFF'
     NOT_READABLE = 'NOT_READABLE'
+    NOT_CONNECTED = 'NOT_CONNECTED'
 
 
 @runtime_checkable
@@ -276,6 +278,8 @@ def _autocommit_state(driver_connection: object) -> AutocommitState:
     """The ``autocommit`` flag of ``driver_connection`` (the DBAPI connection
     that the pool holds for the caller's connection). Pure."""
     match driver_connection:
+        case None:
+            return AutocommitState.NOT_CONNECTED
         case _HasAutocommit(autocommit=True):
             return AutocommitState.ON
         case _HasAutocommit(autocommit=False):
@@ -285,28 +289,33 @@ def _autocommit_state(driver_connection: object) -> AutocommitState:
 
 
 def _connection_refusal(
-    reason: ConnectionRefusalReason,
-) -> RerunTransactionNotUsable:
+    reason: TransactionNotUsableReason,
+) -> TransactionNotUsable:
     """The refusal of ``reason``, with the subject and the cause. Pure."""
     match reason:
-        case ConnectionRefusalReason.AUTOCOMMIT:
+        case TransactionNotUsableReason.AUTOCOMMIT:
             cause = (
                 'the connection is in AUTOCOMMIT mode, so each statement commits '
                 'at once and the rerun cannot join the transaction of the caller'
             )
-        case ConnectionRefusalReason.AUTOCOMMIT_NOT_READABLE:
+        case TransactionNotUsableReason.AUTOCOMMIT_NOT_READABLE:
             cause = (
                 'the driver connection reports no autocommit flag, so the mode '
                 'of the connection is unknown'
             )
-        case ConnectionRefusalReason.NO_OPEN_TRANSACTION:
+        case TransactionNotUsableReason.NOT_CONNECTED:
+            cause = (
+                'the connection holds no driver connection (it is closed or '
+                'detached)'
+            )
+        case TransactionNotUsableReason.NO_OPEN_TRANSACTION:
             cause = (
                 'the connection has no open transaction, so the rerun would '
                 'not commit or roll back with the writes of the caller'
             )
         case _ as unreachable:
             assert_never(unreachable)
-    return RerunTransactionNotUsable(
+    return TransactionNotUsable(
         reason=reason, subject=CONNECTION_SUBJECT, cause=cause,
     )
 
@@ -314,19 +323,21 @@ def _connection_refusal(
 def _check_connection_state(
     autocommit: AutocommitState,
     in_transaction: bool,
-) -> Result[None, RerunTransactionNotUsable]:
+) -> Result[None, TransactionNotUsable]:
     """``Ok`` when the connection state can carry the rerun. The autocommit
     state is refused before a missing transaction. Pure."""
     match (autocommit, in_transaction):
         case (AutocommitState.ON, _):
-            return Err(_connection_refusal(ConnectionRefusalReason.AUTOCOMMIT))
+            return Err(_connection_refusal(TransactionNotUsableReason.AUTOCOMMIT))
+        case (AutocommitState.NOT_CONNECTED, _):
+            return Err(_connection_refusal(TransactionNotUsableReason.NOT_CONNECTED))
         case (AutocommitState.NOT_READABLE, _):
             return Err(
-                _connection_refusal(ConnectionRefusalReason.AUTOCOMMIT_NOT_READABLE),
+                _connection_refusal(TransactionNotUsableReason.AUTOCOMMIT_NOT_READABLE),
             )
         case (AutocommitState.OFF, False):
             return Err(
-                _connection_refusal(ConnectionRefusalReason.NO_OPEN_TRANSACTION),
+                _connection_refusal(TransactionNotUsableReason.NO_OPEN_TRANSACTION),
             )
         case (AutocommitState.OFF, True):
             return Ok(None)
@@ -501,7 +512,7 @@ async def rerun_task_in_async(
     commits or rolls back with the caller's own writes. Every outcome but
     ``RerunEnqueued`` writes nothing. A connection with no open transaction,
     or in ``AUTOCOMMIT`` mode, runs no statement: the outcome is
-    ``RerunTransactionNotUsable``.
+    ``TransactionNotUsable``.
 
     ``registered_task_codes`` maps the name of each task that the calling
     app registers to the custom codes that it declares
