@@ -9,7 +9,7 @@
 //   node examples/zod-models.ts worker --profile default
 //   node examples/zod-models.ts demo
 
-import { Decimal, defineTask, Horsies, type Result, type SchemaSent } from "horsies";
+import { Decimal, defineTask, Horsies, OutageTolerance, type Result, type SchemaSent } from "horsies";
 import { hz } from "horsies/zod";
 import { z } from "zod";
 
@@ -62,6 +62,7 @@ const priceOrder = defineTask({ name: "price_order", input: { order: Order }, ou
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [priceOrder],
 });

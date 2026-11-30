@@ -22,10 +22,11 @@ import {
   h,
   Horsies,
   type HorsiesConfig,
-  type TaskSchedule,
+  OutageTolerance,
   type ScheduleSection,
-  taskSchedule,
   type TaskOutcome,
+  type TaskSchedule,
+  taskSchedule,
   type WorkerProfileInput,
 } from "../../../horsies/src/index.ts";
 import { err, ok, type Result } from "../../../horsies/src/wire/result.ts";
@@ -287,6 +288,7 @@ export const SCHEDULE_SECTION: ScheduleSection = { schedules: [PARITY_SCHEDULE],
 /** The config of the parity app on `databaseUrl`. Pure. */
 export function parityConfig(databaseUrl: string): HorsiesConfig {
   return {
+    databaseOutageTolerance: OutageTolerance.none(),
     database: {
       databaseUrl: { kind: "value", value: databaseUrl },
       poolSize: POOL_SIZE,

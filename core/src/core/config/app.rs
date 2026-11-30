@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use super::broker::{PostgresConfig, PostgresConfigError};
 use super::no_member_after_the_tag;
+use super::outage_tolerance::OutageTolerance;
 use super::payload::PayloadPolicy;
 use super::queue::{CustomQueueConfig, QueueMode, DEFAULT_QUEUE_NAME};
-use super::recovery::RecoveryConfig;
+use super::recovery::{RecoveryConfig, RecoveryConfigError};
 use super::resilience::WorkerResilienceConfig;
 use super::retention::RetentionConfig;
 use super::schedule::ScheduleConfig;
@@ -36,6 +37,12 @@ pub struct AppConfig {
 
     /// PostgreSQL database configuration.
     pub database: PostgresConfig,
+
+    /// What the workers do while the database is away: ride through an outage
+    /// of a declared duration and hold finished results up to a byte budget
+    /// ([`OutageTolerance::Tolerate`]), or hold none ([`OutageTolerance::None`]).
+    /// Required, with no default: the right value is a choice of the workload.
+    pub database_outage_tolerance: OutageTolerance,
 
     /// Cluster-wide cap on concurrently RUNNING tasks. Default:
     /// [`ClusterCapSetting::NoClusterCap`].
@@ -155,6 +162,10 @@ pub enum AppConfigError {
     InvalidKeepalive(String),
     #[error("{0}")]
     InvalidRecovery(String),
+    /// An outage tolerance refusal of the config: a worker profile sets
+    /// `held_results_budget` while the app declares no tolerance.
+    #[error("{0}")]
+    InvalidOutageTolerance(RecoveryConfigError),
     #[error("{0}")]
     InvalidRetention(String),
     #[error("{0}")]
@@ -184,6 +195,7 @@ impl AppConfigError {
             Self::DatabaseInvalidUrl(_) => Some(HorsiesErrorCode::DatabaseInvalidUrl),
             Self::InvalidKeepalive(_) => Some(HorsiesErrorCode::ConfigInvalidKeepalive),
             Self::InvalidRecovery(_) => Some(HorsiesErrorCode::ConfigInvalidRecovery),
+            Self::InvalidOutageTolerance(refusal) => refusal.outage_code(),
             Self::InvalidRetention(_) => Some(HorsiesErrorCode::ConfigInvalidRetention),
             Self::InvalidResilience(_) => Some(HorsiesErrorCode::ConfigInvalidResilience),
             Self::InvalidSchedule(_) => Some(HorsiesErrorCode::ConfigInvalidSchedule),
@@ -205,6 +217,7 @@ impl AppConfigError {
             | Self::DatabaseInvalidUrl(_)
             | Self::InvalidKeepalive(_)
             | Self::InvalidRecovery(_)
+            | Self::InvalidOutageTolerance(_)
             | Self::InvalidRetention(_)
             | Self::InvalidResilience(_)
             | Self::InvalidSchedule(_)
@@ -224,10 +237,11 @@ impl AppConfig {
     /// for all other settings.
     ///
     /// This is the intended lightweight constructor for examples and simple
-    /// apps. Override specific fields with struct update syntax when needed.
+    /// apps. The outage tolerance has no default: the caller declares it.
+    /// Override specific fields with struct update syntax when needed.
     ///
     /// ```rust
-    /// use horsies_core::{AppConfig, QueueMode, CustomQueueConfig};
+    /// use horsies_core::{AppConfig, OutageTolerance, QueueMode, CustomQueueConfig};
     ///
     /// let config = AppConfig {
     ///     queue_mode: QueueMode::Custom,
@@ -236,14 +250,18 @@ impl AppConfig {
     ///         priority: 1,
     ///         max_concurrency: Some(10),
     ///     }]),
-    ///     ..AppConfig::from_database_url("postgresql://localhost/mydb")
+    ///     ..AppConfig::from_database_url("postgresql://localhost/mydb", OutageTolerance::none())
     /// };
     /// ```
-    pub fn from_database_url(url: impl Into<String>) -> Self {
+    pub fn from_database_url(
+        url: impl Into<String>,
+        database_outage_tolerance: OutageTolerance,
+    ) -> Self {
         Self {
             queue_mode: default_queue_mode(),
             custom_queues: None,
             database: PostgresConfig::from_database_url(url),
+            database_outage_tolerance,
             cluster_wide_cap: ClusterCapSetting::NoClusterCap,
             prefetch_buffer: 0,
             claim_lease_ms: None,
@@ -307,6 +325,11 @@ impl AppConfig {
         ));
         lines.push(format!("    pool_size: {}", self.database.pool_size));
         lines.push(format!("    max_overflow: {}", self.database.max_overflow));
+
+        lines.push(format!(
+            "  database_outage_tolerance: {}",
+            describe_outage_tolerance(self.database_outage_tolerance),
+        ));
 
         // Recovery config
         lines.push("  recovery:".to_owned());
@@ -578,6 +601,12 @@ impl AppConfig {
             }
         }
 
+        // A profile override of the held results budget needs a budget to
+        // replace.
+        for refusal in self.profile_budget_without_tolerance() {
+            errors.push(AppConfigError::InvalidOutageTolerance(refusal));
+        }
+
         // Every worker profile is checked, not only the one that a worker
         // starts with, so a worker with a valid profile does not start from
         // a config with an invalid one.
@@ -589,6 +618,41 @@ impl AppConfig {
         }
 
         errors
+    }
+}
+
+impl AppConfig {
+    /// The profiles that set `held_results_budget` while the app declares
+    /// [`OutageTolerance::None`], in name order. Pure.
+    fn profile_budget_without_tolerance(&self) -> Vec<RecoveryConfigError> {
+        match self.database_outage_tolerance {
+            OutageTolerance::Tolerate { .. } => Vec::new(),
+            OutageTolerance::None => self
+                .worker_profiles
+                .iter()
+                .filter(|(_, profile)| profile.held_results_budget.is_some())
+                .map(
+                    |(name, _)| RecoveryConfigError::HeldResultsBudgetWithoutTolerance {
+                        profile: name.clone(),
+                    },
+                )
+                .collect(),
+        }
+    }
+}
+
+/// The outage tolerance in one line, for logs. Pure.
+fn describe_outage_tolerance(tolerance: OutageTolerance) -> String {
+    match tolerance {
+        OutageTolerance::None => "none".to_owned(),
+        OutageTolerance::Tolerate {
+            duration,
+            held_results_budget,
+        } => format!(
+            "tolerate (duration={}ms, held_results_budget={} bytes)",
+            duration.millis(),
+            held_results_budget.size().size_bytes(),
+        ),
     }
 }
 
@@ -652,6 +716,7 @@ mod tests {
     #[test]
     fn valid_default_mode() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -685,6 +750,7 @@ mod tests {
 
         // DEFAULT mode: only "default" is declared.
         let mut config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -725,6 +791,7 @@ mod tests {
     #[test]
     fn custom_queues_in_default_mode() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -751,6 +818,7 @@ mod tests {
     #[test]
     fn missing_custom_queues_in_custom_mode() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: None,
@@ -773,6 +841,7 @@ mod tests {
     #[test]
     fn prefetch_without_lease() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -795,6 +864,7 @@ mod tests {
     #[test]
     fn cluster_cap_with_prefetch_conflict() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -818,6 +888,7 @@ mod tests {
     #[test]
     fn multiple_errors_collected() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: None,
@@ -855,6 +926,7 @@ mod tests {
     #[test]
     fn queue_priority_out_of_range_rejected() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -885,6 +957,7 @@ mod tests {
     #[test]
     fn queue_priority_101_rejected() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: Some(vec![CustomQueueConfig {
@@ -950,6 +1023,7 @@ mod tests {
     #[test]
     fn format_for_logging_masks_password() {
         let config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -992,6 +1066,7 @@ mod tests {
 
     fn default_config() -> AppConfig {
         AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -1066,7 +1141,10 @@ mod tests {
 
     #[test]
     fn for_database_url_uses_expected_defaults() {
-        let config = AppConfig::from_database_url("postgresql://localhost/test");
+        let config = AppConfig::from_database_url(
+            "postgresql://localhost/test",
+            crate::OutageTolerance::none(),
+        );
         assert!(matches!(config.queue_mode, QueueMode::Default));
         assert!(config.custom_queues.is_none());
         assert_eq!(config.database.database_url, "postgresql://localhost/test");
@@ -1210,7 +1288,7 @@ mod tests {
     #[test]
     fn the_cluster_cap_json_form_is_tagged() {
         let capped: AppConfig = serde_json::from_str(
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": {"kind": "cluster_cap", "tasks": 20}}"#,
         )
         .expect("a tagged cap parses");
@@ -1219,13 +1297,13 @@ mod tests {
             ClusterCapSetting::ClusterCap { tasks: 20 }
         );
         let uncapped: AppConfig = serde_json::from_str(
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": {"kind": "no_cluster_cap"}}"#,
         )
         .expect("no cap parses");
         assert_eq!(uncapped.cluster_wide_cap, ClusterCapSetting::NoClusterCap);
         assert!(serde_json::from_str::<AppConfig>(
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": 20}"#,
         )
         .is_err());
@@ -1513,22 +1591,22 @@ mod tests {
     /// config or in a nested config is refused, not dropped.
     #[test]
     fn unknown_keys_are_refused_at_every_level() {
-        let accepted = r#"{"database": {"database_url": "postgresql://localhost/db"}}"#;
+        let accepted = r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"}}"#;
         let config: AppConfig = serde_json::from_str(accepted).expect("known keys only");
         assert!(config.validate().is_empty());
 
         let refused = [
-            r#"{"database": {"database_url": "postgresql://localhost/db"}, "prefetch": 1}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db", "pool": 1}}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"}, "prefetch": 1}"#,
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db", "pool": 1}}"#,
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"},
                 "queue_mode": "custom", "custom_queues": [{"name": "a", "prio": 1}]}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"},
                 "payload": {"reject": 10}}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"},
                 "resilience": {"db_retry_initial": 500}}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"},
                 "recovery": {"check_interval": 500}}"#,
-            r#"{"database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"},
                 "schedule": {"schedules": [], "interval": 1}}"#,
         ];
         for json in refused {
@@ -1551,20 +1629,29 @@ mod tests {
         (
             "extra_app_config",
             "EXTRA
+[database_outage_tolerance]
+kind = 'none'
+
 [database]
 database_url = \"postgresql://localhost/db\"
 ",
         ),
         (
             "extra_postgres_config",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 EXTRA
 ",
         ),
         (
             "extra_pool_recycle",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.pool_recycle]
 kind = \"AFTER_SECONDS\"
@@ -1574,7 +1661,10 @@ EXTRA
         ),
         (
             "extra_tcp_keepalives",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.tcp_keepalives]
 kind = \"ON\"
@@ -1586,7 +1676,10 @@ EXTRA
         ),
         (
             "extra_tcp_user_timeout",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.tcp_user_timeout]
 kind = \"AFTER\"
@@ -1596,7 +1689,10 @@ EXTRA
         ),
         (
             "extra_pool_recycle_never",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.pool_recycle]
 kind = \"NEVER\"
@@ -1605,7 +1701,10 @@ EXTRA
         ),
         (
             "extra_tcp_keepalives_off",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.tcp_keepalives]
 kind = \"OFF\"
@@ -1614,7 +1713,10 @@ EXTRA
         ),
         (
             "extra_tcp_user_timeout_system_default",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [database.tcp_user_timeout]
 kind = \"SYSTEM_DEFAULT\"
@@ -1624,6 +1726,9 @@ EXTRA
         (
             "extra_custom_queue_config",
             "queue_mode = \"custom\"
+[database_outage_tolerance]
+kind = 'none'
+
 [database]
 database_url = \"postgresql://localhost/db\"
 [[custom_queues]]
@@ -1633,7 +1738,10 @@ EXTRA
         ),
         (
             "extra_payload_policy",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [payload]
 EXTRA
@@ -1641,7 +1749,10 @@ EXTRA
         ),
         (
             "extra_recovery_config",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [recovery]
 EXTRA
@@ -1649,7 +1760,10 @@ EXTRA
         ),
         (
             "extra_retention_config",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [retention]
 EXTRA
@@ -1657,7 +1771,10 @@ EXTRA
         ),
         (
             "extra_worker_resilience_config",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [resilience]
 EXTRA
@@ -1665,7 +1782,10 @@ EXTRA
         ),
         (
             "extra_worker_profile",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default]
 EXTRA
@@ -1673,7 +1793,10 @@ EXTRA
         ),
         (
             "extra_isolated_children",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1683,7 +1806,10 @@ EXTRA
         ),
         (
             "extra_no_isolated_children",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"no_isolated_children\"
@@ -1692,7 +1818,10 @@ EXTRA
         ),
         (
             "extra_isolated_recycle",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1703,7 +1832,10 @@ EXTRA
         ),
         (
             "extra_task_limit",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1716,7 +1848,10 @@ EXTRA
         ),
         (
             "extra_no_task_limit",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1728,7 +1863,10 @@ EXTRA
         ),
         (
             "extra_memory_limit",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1741,7 +1879,10 @@ EXTRA
         ),
         (
             "extra_no_memory_limit",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1753,7 +1894,10 @@ EXTRA
         ),
         (
             "extra_isolated_pool",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1764,7 +1908,10 @@ EXTRA
         ),
         (
             "extra_pool_size",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.isolated]
 kind = \"isolated_children\"
@@ -1777,7 +1924,10 @@ EXTRA
         ),
         (
             "extra_shared_async_children",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1788,7 +1938,10 @@ EXTRA
         ),
         (
             "extra_no_shared_async_children",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"no_shared_async_children\"
@@ -1797,7 +1950,10 @@ EXTRA
         ),
         (
             "extra_shared_recycle",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1809,7 +1965,10 @@ EXTRA
         ),
         (
             "extra_shared_pool",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1821,7 +1980,10 @@ EXTRA
         ),
         (
             "extra_pool_size_setting",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1835,7 +1997,10 @@ EXTRA
         ),
         (
             "extra_pool_size_from_seats",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1848,7 +2013,10 @@ EXTRA
         ),
         (
             "extra_executor_threads",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1862,7 +2030,10 @@ EXTRA
         ),
         (
             "extra_executor_threads_from_seats",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_async]
 kind = \"shared_async_children\"
@@ -1875,7 +2046,10 @@ EXTRA
         ),
         (
             "extra_shared_thread_children",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_thread]
 kind = \"shared_thread_children\"
@@ -1886,7 +2060,10 @@ EXTRA
         ),
         (
             "extra_no_shared_thread_children",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.shared_thread]
 kind = \"no_shared_thread_children\"
@@ -1895,7 +2072,10 @@ EXTRA
         ),
         (
             "extra_parent_pool",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.pool]
 EXTRA
@@ -1903,7 +2083,10 @@ EXTRA
         ),
         (
             "extra_claim_limits",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [worker_profiles.default.claim]
 EXTRA
@@ -1911,7 +2094,10 @@ EXTRA
         ),
         (
             "extra_schedule_config",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [schedule]
 EXTRA
@@ -1919,7 +2105,10 @@ EXTRA
         ),
         (
             "extra_task_schedule",
-            "[database]
+            "[database_outage_tolerance]
+kind = 'none'
+
+[database]
 database_url = \"postgresql://localhost/db\"
 [[schedule.schedules]]
 name = \"a\"
@@ -1953,7 +2142,7 @@ EXTRA
 
     fn with_profiles(document: &str) -> AppConfig {
         serde_json::from_str(&format!(
-            r#"{{"database": {{"database_url": "postgresql://localhost/db"}},
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {{"database_url": "postgresql://localhost/db"}},
                 "worker_profiles": {document}}}"#
         ))
         .expect("the worker profiles parse")
@@ -1965,12 +2154,15 @@ EXTRA
     #[test]
     fn worker_profiles_default_to_none_and_are_kept_by_name() {
         let config: AppConfig =
-            serde_json::from_str(r#"{"database": {"database_url": "postgresql://localhost/db"}}"#)
+            serde_json::from_str(r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://localhost/db"}}"#)
                 .expect("known keys only");
         assert!(config.worker_profiles.is_empty());
-        assert!(AppConfig::from_database_url("postgresql://localhost/db")
-            .worker_profiles
-            .is_empty());
+        assert!(AppConfig::from_database_url(
+            "postgresql://localhost/db",
+            crate::OutageTolerance::none()
+        )
+        .worker_profiles
+        .is_empty());
 
         let config = with_profiles(
             r#"{"default": {"isolated": {"kind": "isolated_children", "count": 4}},
@@ -2087,8 +2279,11 @@ EXTRA
             )),
             "{formatted}",
         );
-        let without =
-            AppConfig::from_database_url("postgresql://localhost/db").format_for_logging();
+        let without = AppConfig::from_database_url(
+            "postgresql://localhost/db",
+            crate::OutageTolerance::none(),
+        )
+        .format_for_logging();
         assert!(!without.contains("worker_profiles"), "{without}");
     }
 
@@ -2120,5 +2315,136 @@ EXTRA
         let error = config_refusal(&collected);
         assert_eq!(error.code, Some(HorsiesErrorCode::ConfigInvalidRetention));
         assert_eq!(error.notes.len(), 2);
+    }
+
+    fn profile_with_budget() -> WorkerProfile {
+        WorkerProfile {
+            isolated: crate::core::config::worker_profile::input::IsolatedChildren::new(1).into(),
+            held_results_budget: Some(crate::ByteSize::from_mebibytes(64)),
+            ..WorkerProfile::default()
+        }
+    }
+
+    /// A profile budget with `OutageTolerance::None` is refused, in profile
+    /// name order, with the code of the refusal; the same profile is valid
+    /// with `Tolerate`.
+    #[test]
+    fn a_profile_budget_without_a_tolerance_is_refused_with_its_code() {
+        use crate::core::error::HorsiesErrorCode;
+
+        let mut config = default_config();
+        config
+            .worker_profiles
+            .insert("web".to_owned(), profile_with_budget());
+        config
+            .worker_profiles
+            .insert("batch".to_owned(), profile_with_budget());
+        config.worker_profiles.insert(
+            "plain".to_owned(),
+            WorkerProfile {
+                held_results_budget: None,
+                ..profile_with_budget()
+            },
+        );
+
+        let refusals: Vec<_> = config
+            .validate()
+            .into_iter()
+            .filter_map(|error| match error {
+                AppConfigError::InvalidOutageTolerance(
+                    RecoveryConfigError::HeldResultsBudgetWithoutTolerance { profile },
+                ) => Some(profile),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refusals, ["batch", "web"]);
+        let error = config_refusal(&config);
+        assert_eq!(
+            error.code,
+            Some(HorsiesErrorCode::HeldResultsBudgetWithoutTolerance)
+        );
+
+        config.database_outage_tolerance = crate::OutageTolerance::tolerate(
+            std::time::Duration::from_secs(60),
+            crate::ByteSize::from_mebibytes(256),
+        )
+        .expect("60 s and 256 MiB are inside their bounds");
+        assert!(config.validate().is_empty(), "{:?}", config.validate());
+    }
+
+    /// A profile budget outside its bound is refused with its path and the
+    /// code of the outage tolerance bound, in the shape errors of the profile.
+    #[test]
+    fn a_profile_budget_outside_its_bound_is_refused_with_its_path() {
+        use crate::core::error::HorsiesErrorCode;
+
+        for size in [
+            crate::ByteSize::from_bytes(0),
+            crate::ByteSize::from_bytes(
+                crate::core::config::outage_tolerance::HELD_RESULTS_BUDGET_MAX_BYTES + 1,
+            ),
+        ] {
+            let mut config = default_config();
+            config.database_outage_tolerance = crate::OutageTolerance::tolerate(
+                std::time::Duration::from_secs(60),
+                crate::ByteSize::from_mebibytes(256),
+            )
+            .expect("60 s and 256 MiB are inside their bounds");
+            config.worker_profiles.insert(
+                "web".to_owned(),
+                WorkerProfile {
+                    held_results_budget: Some(size),
+                    ..profile_with_budget()
+                },
+            );
+
+            let refusals = config.validate();
+
+            assert_eq!(refusals.len(), 1, "{refusals:?}");
+            let error = refusals[0].to_horsies_error();
+            assert_eq!(error.code, Some(HorsiesErrorCode::OutageToleranceInvalid));
+            assert!(
+                error
+                    .message
+                    .starts_with("worker_profiles['web'].held_results_budget"),
+                "{}",
+                error.message
+            );
+        }
+    }
+
+    /// The JSON config requires the outage tolerance: a document without it
+    /// is refused by name.
+    #[test]
+    fn the_json_config_requires_the_outage_tolerance() {
+        let error = serde_json::from_str::<AppConfig>(
+            r#"{"database": {"database_url": "postgresql://localhost/db"}}"#,
+        )
+        .expect_err("the outage tolerance has no default");
+        assert!(
+            error.to_string().contains("database_outage_tolerance"),
+            "{error}"
+        );
+    }
+
+    /// The log lines state the declared tolerance for each variant.
+    #[test]
+    fn the_log_lines_state_the_outage_tolerance() {
+        let none = default_config().format_for_logging();
+        assert!(none.contains("database_outage_tolerance: none"), "{none}");
+        let mut tolerate = default_config();
+        tolerate.database_outage_tolerance = crate::OutageTolerance::tolerate(
+            std::time::Duration::from_secs(60),
+            crate::ByteSize::from_mebibytes(256),
+        )
+        .expect("60 s and 256 MiB are inside their bounds");
+        let text = tolerate.format_for_logging();
+        assert!(
+            text.contains(
+                "database_outage_tolerance: tolerate (duration=60000ms, \
+                 held_results_budget=268435456 bytes)"
+            ),
+            "{text}"
+        );
     }
 }

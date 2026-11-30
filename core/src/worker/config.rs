@@ -110,6 +110,7 @@ mod tests {
         };
 
         AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Custom,
             custom_queues: Some(vec![
@@ -218,6 +219,7 @@ mod tests {
         use crate::core::{PostgresConfig, QueueMode, RecoveryConfig, WorkerResilienceConfig};
 
         let app_config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,

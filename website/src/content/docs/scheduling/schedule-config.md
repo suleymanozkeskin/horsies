@@ -12,9 +12,11 @@ Top-level scheduler configuration added to `AppConfig`.
 
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
+from horsies import OutageTolerance
 from horsies.core.models.schedule import ScheduleConfig, TaskSchedule
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(...),
     schedule=ScheduleConfig(
         enabled=True,

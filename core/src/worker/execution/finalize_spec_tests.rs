@@ -599,6 +599,100 @@ async fn a_stale_generation_success_leaves_the_newer_claim_unchanged() {
     cleanup(&pool, &seeded).await;
 }
 
+/// A later claim of `task_id` by the same worker: the claim generation moves
+/// one minute ahead. Returns the dispatch facts of the later attempt.
+async fn claimed_again(pool: &TestPool, task_id: Uuid) -> ClaimedTask {
+    let _moved = sql::query(
+        "UPDATE horsies_tasks SET claimed_at = claimed_at + interval '1 minute' WHERE id = $1",
+    )
+    .bind(task_id)
+    .execute(pool)
+    .await
+    .expect("move the claim generation");
+    claimed_task(pool, task_id).await
+}
+
+/// Entered at the finalize: a later attempt of a plain task ended first.
+/// The end of the stale attempt, success or failure, is refused, not
+/// reported as written, and history keeps the later attempt's end.
+#[tokio::test]
+async fn a_stale_end_after_a_later_attempt_ended_is_refused() {
+    let pool = crate::test_support::migrated_pool().await;
+    let queue = test_queue();
+    let succeeded = seed_task(&pool, &TaskSeed::plain(&queue)).await;
+    let failed = seed_task(&pool, &TaskSeed::plain(&queue)).await;
+    let stale_success = claimed_task(&pool, succeeded.task_id).await;
+    let stale_failure = claimed_task(&pool, failed.task_id).await;
+    let later_success = claimed_again(&pool, succeeded.task_id).await;
+    let later_failure = claimed_again(&pool, failed.task_id).await;
+
+    let later_ends = [
+        finalize_with(&pool, ok_result("later"), &later_success).await,
+        finalize_with(&pool, error_result("FATAL"), &later_failure).await,
+    ];
+    let completed = history_row(&pool, succeeded.task_id).await;
+    let failed_row = history_row(&pool, failed.task_id).await;
+    let stale_ends = [
+        finalize_with(&pool, ok_result("stale"), &stale_success).await,
+        finalize_with(&pool, error_result("FATAL"), &stale_failure).await,
+    ];
+
+    for outcome in &later_ends {
+        assert!(
+            matches!(outcome, Ok(FinalizeOutcome::Finalized)),
+            "{}",
+            describe(outcome)
+        );
+    }
+    for outcome in &stale_ends {
+        assert!(
+            matches!(outcome, Ok(FinalizeOutcome::Refused)),
+            "{}",
+            describe(outcome)
+        );
+    }
+    assert_eq!(history_row(&pool, succeeded.task_id).await, completed);
+    assert_eq!(history_row(&pool, failed.task_id).await, failed_row);
+    cleanup(&pool, &succeeded).await;
+    cleanup(&pool, &failed).await;
+}
+
+/// Entered at the finalize: a later attempt of a workflow task completed
+/// first and owes its phase 2. The success of the stale attempt is refused
+/// and owes no phase 2: the phase 2 belongs to the later attempt's end.
+#[tokio::test]
+async fn a_stale_workflow_success_after_a_later_attempt_completed_is_refused() {
+    let pool = crate::test_support::migrated_pool().await;
+    let queue = test_queue();
+    let seeded = seed_task(
+        &pool,
+        &TaskSeed {
+            origin: Origin::Workflow,
+            ..TaskSeed::plain(&queue)
+        },
+    )
+    .await;
+    let stale = claimed_task(&pool, seeded.task_id).await;
+    let later = claimed_again(&pool, seeded.task_id).await;
+
+    let later_end = finalize_with(&pool, ok_result("later"), &later).await;
+    let committed = history_row(&pool, seeded.task_id).await;
+    let stale_end = finalize_with(&pool, ok_result("stale"), &stale).await;
+
+    assert!(
+        matches!(later_end, Ok(FinalizeOutcome::Terminal { .. })),
+        "{}",
+        describe(&later_end)
+    );
+    assert!(
+        matches!(stale_end, Ok(FinalizeOutcome::Refused)),
+        "{}",
+        describe(&stale_end)
+    );
+    assert_eq!(history_row(&pool, seeded.task_id).await, committed);
+    cleanup(&pool, &seeded).await;
+}
+
 /// Python `test_worker_load_persisted_task_result.py::test_a_plain_task_owes_no_phase_two`
 /// (horsies #500): the terminal write of a plain task, success or failure,
 /// sends its capacity wake in the same statement and owes no phase 2.

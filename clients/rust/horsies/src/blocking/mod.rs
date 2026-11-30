@@ -562,6 +562,7 @@ mod tests {
     fn app() -> Horsies {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         app.register("bill", crate::blocking_task_fn!(bill, Invoice))

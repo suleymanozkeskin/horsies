@@ -231,6 +231,7 @@ async def payment_status(task_id: UUID) -> JSONResponse:
 <!-- check: skip partial -- shows the one changed field of the app config -->
 ```python
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

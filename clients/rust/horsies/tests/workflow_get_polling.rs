@@ -110,7 +110,11 @@ async fn covered_database() -> (TestDatabase, PostgresBroker) {
 /// Starts a workflow of one node, the task `answer`, which is its output,
 /// on an app of `url`. No worker runs the task: the workflow stays RUNNING.
 async fn start_one_node_workflow(url: &str, name: &str) -> Uuid {
-    let mut writer = Horsies::new(AppConfig::from_database_url(url)).expect("the writing app");
+    let mut writer = Horsies::new(AppConfig::from_database_url(
+        url,
+        horsies::OutageTolerance::none(),
+    ))
+    .expect("the writing app");
     let answer_function = answer::register(&mut writer).expect("register the task");
     let mut builder = writer.workflow_builder(name);
     builder.definition_key(format!("tests.workflow_get_polling.{name}.v1"));
@@ -133,7 +137,7 @@ async fn start_one_node_workflow(url: &str, name: &str) -> Uuid {
 /// Checks that the workflow is RUNNING: that read opens the connection of
 /// the app's core pool.
 async fn listener_refused_handle(url: &str, workflow_id: Uuid) -> WorkflowHandle<u32> {
-    let mut config = AppConfig::from_database_url(url);
+    let mut config = AppConfig::from_database_url(url, horsies::OutageTolerance::none());
     config.database.session_database = horsies::SessionDatabase::Separate {
         url: format!(
             "postgresql://postgres:none@127.0.0.1:1/listener_refused_{}",

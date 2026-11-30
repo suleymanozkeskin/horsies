@@ -271,7 +271,10 @@ mod tests {
     }
 
     fn default_config() -> AppConfig {
-        AppConfig::from_database_url("postgresql://localhost/horsies")
+        AppConfig::from_database_url(
+            "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
+        )
     }
 
     fn custom_config() -> AppConfig {

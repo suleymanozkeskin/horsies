@@ -19,6 +19,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import text
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
@@ -51,6 +52,7 @@ def _test_app(broker: PostgresBroker) -> Horsies:
     global _TEST_APP
     if _TEST_APP is None:
         cfg = AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://u:p@localhost/db',
             )
@@ -80,6 +82,7 @@ def _declaring_app(broker: PostgresBroker) -> Horsies:
     global _DECLARING_APP
     if _DECLARING_APP is None:
         cfg = AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://u:p@localhost/db',
             ),

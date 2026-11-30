@@ -24,6 +24,7 @@ import {
 import type { DeclaredEntry, ScheduleSection, TaskSchedule } from "../../../horsies/src/schedules/entry.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { DATABASE_URL, fakeEnvironment, OPTIONS_TEXT } from "../app/support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 /** A task of the default queue. */
 export const report = defineTask({ name: "report", input: { format: h.string() }, output: h.null() });
@@ -59,13 +60,14 @@ export function appOf(config: HorsiesConfig, scheduleCalls?: ScheduleCoreCalls):
 
 /** The app of the default queue mode with `report`, `ping` and `upstreamOnly`. */
 export function defaultModeApp(): Horsies {
-  return appOf({ database: { databaseUrl: DATABASE_URL }, tasks: [report, ping, upstreamOnly] });
+  return appOf({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [report, ping, upstreamOnly] });
 }
 
 /** The app of the custom queues `standard` and `urgent` with `sync`. */
 export function customModeApp(): Horsies {
   return appOf({
     database: { databaseUrl: DATABASE_URL },
+    databaseOutageTolerance: OutageTolerance.none(),
     queueMode: "custom",
     customQueues: [
       { name: "standard", priority: 50 },

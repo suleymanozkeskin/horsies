@@ -303,10 +303,11 @@ arguments.
 The worker entry builds the app and implements every listed contract:
 
 ```ts
-import { Horsies } from "horsies";
+import { Horsies, OutageTolerance } from "horsies";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [validateOrder, importFeed, recordShipment],
 });
 

@@ -545,7 +545,7 @@ async def test_stale_running_marked_failed_on_crash(
         await wait_for_all_terminal(
             current_resources(recovery_broker).session_factory,
             [task_id],
-            timeout_s=15.0,
+            timeout_s=instance_recovery.CRASH_RECOVERY_WAIT_S,
         )
 
     # Verify status and error code

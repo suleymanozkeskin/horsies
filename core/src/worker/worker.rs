@@ -32,8 +32,8 @@ use crate::core::history::maintenance::coverage::{
     startup_verdict, CoverageRequest, CoverageSerialization, StartupCoverageOutcome,
 };
 use crate::db::{
-    ChannelName, CheckoutClass, ParameterType, PayloadEvent, PayloadFilter, PayloadSubscription,
-    Reserve, TypedStatement, WakeEvent, WakeSubscription,
+    ChannelName, CheckoutClass, ConnectPlan, ParameterType, PayloadEvent, PayloadFilter,
+    PayloadSubscription, Reserve, TypedStatement, WakeEvent, WakeSubscription,
 };
 use crate::process_exit::ProcessExit;
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
@@ -70,7 +70,7 @@ use crate::worker::finalize_batch::stop::drain_then_close;
 use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound};
 use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::liveness::{
-    liveness_connect_plan, start_liveness_lock, LivenessRule, LivenessStartError,
+    liveness_connect_plan, start_liveness_lock, LivenessRule, LivenessStartError, RideThrough,
     StartedLivenessLock,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
@@ -605,6 +605,14 @@ fn preload_outcome(mode: PreloadMode, start: PreloadStart) -> PreloadOutcome {
             ),
         },
     }
+}
+
+/// What the liveness lock of a worker starts from: the plan of its session
+/// connection and the ride-through of the worker. Built before the worker
+/// starts anything.
+struct LivenessSetup {
+    plan: Arc<ConnectPlan>,
+    ride_through: RideThrough,
 }
 
 /// The children of a started worker, the spawner thread that starts them,
@@ -1501,6 +1509,9 @@ impl Worker {
 
     /// The steps of [`Worker::run`], from the memory fit to the stop.
     async fn run_steps(&self) -> Result<(), WorkerError> {
+        // The outage tolerance against this worker's window and session
+        // URL: a refusal starts nothing.
+        let liveness_setup = self.liveness_setup()?;
         // Machine facts of the profile: a warning, never a refusal (Python
         // `_log_memory_fit`, before the schema step).
         let _logged = log_memory_fit_at_boot(&self.profile);
@@ -1535,7 +1546,7 @@ impl Worker {
                 return Err(error);
             }
         };
-        self.serve(running, batcher).await
+        self.serve(running, batcher, liveness_setup).await
     }
 
     /// The finalize batcher of the plain successes, on the worker pool of
@@ -1846,6 +1857,7 @@ impl Worker {
         &self,
         running: RunningChildren,
         batcher: FinalizeBatcher<WorkerPoolSuccessWrite>,
+        liveness_setup: LivenessSetup,
     ) -> Result<(), WorkerError> {
         let RunningChildren {
             children,
@@ -1898,7 +1910,9 @@ impl Worker {
         // The liveness lock is held before the first claim, until every task
         // of the stop ended: a peer that finds it free in two passes far
         // enough apart recovers this worker's rows.
-        let liveness_start = self.start_liveness_with_resilience(&live).await;
+        let liveness_start = self
+            .start_liveness_with_resilience(&live, &liveness_setup)
+            .await;
         let StartedLivenessLock {
             running: liveness,
             holder: liveness_holder,
@@ -2287,6 +2301,31 @@ impl Worker {
         })
     }
 
+    /// The connection plan of the liveness lock and the ride-through of this
+    /// worker: the declared outage tolerance, the override of its profile and
+    /// its recovery config, against the connect bound of the session URL.
+    /// Reads the connection environment; connects to nothing.
+    ///
+    /// Errors: [`WorkerError::LivenessLock`] for a refused plan;
+    /// [`WorkerError::OutageTolerance`] for a tolerance that does not fit
+    /// this worker.
+    fn liveness_setup(&self) -> Result<LivenessSetup, WorkerError> {
+        let plan = liveness_connect_plan(&self.app_config.database)
+            .map_err(|refused| WorkerError::LivenessLock(LivenessStartError::Plan(refused)))?;
+        let ride_through = RideThrough::resolve(
+            self.app_config.database_outage_tolerance,
+            self.profile.profile.held_results_budget,
+            &self.profile.name,
+            &self.app_config.recovery,
+            plan.attempt_bound(),
+        )
+        .map_err(WorkerError::OutageTolerance)?;
+        Ok(LivenessSetup {
+            plan: Arc::new(plan),
+            ride_through,
+        })
+    }
+
     /// Take the worker's liveness lock and start its holder and watchdog
     /// ([`start_liveness_lock`]) on the session URL, with the resilience
     /// backoff after a failure that can clear, as the listener. A stop
@@ -2297,11 +2336,10 @@ impl Worker {
     async fn start_liveness_with_resilience(
         &self,
         live: &LiveDispatches,
+        setup: &LivenessSetup,
     ) -> Result<Option<StartedLivenessLock>, WorkerError> {
-        let plan = liveness_connect_plan(&self.app_config.database)
-            .map_err(|refused| WorkerError::LivenessLock(LivenessStartError::Plan(refused)))?;
-        let plan = Arc::new(plan);
-        let rule = LivenessRule::of_config(&self.app_config.recovery);
+        let plan = Arc::clone(&setup.plan);
+        let rule = LivenessRule::of_config(&self.app_config.recovery, &setup.ride_through);
         let mut backoff = RetryBackoff::from_config(&self.app_config.resilience);
         loop {
             let started = start_liveness_lock(
@@ -2542,7 +2580,10 @@ mod tests {
                 pool.url(),
                 crate::ClientFamily::Rust,
             )),
-            AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies"),
+            AppConfig::from_database_url(
+                "postgresql://horsies@127.0.0.1:1/horsies",
+                crate::OutageTolerance::none(),
+            ),
             WorkerConfig::default(),
         );
 
@@ -2574,7 +2615,10 @@ mod tests {
         ));
         let worker = worker_of_one_idle_child(
             Arc::clone(&broker),
-            AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies"),
+            AppConfig::from_database_url(
+                "postgresql://horsies@127.0.0.1:1/horsies",
+                crate::OutageTolerance::none(),
+            ),
             WorkerConfig {
                 queues: vec!["listener_boot_q".to_owned()],
                 ..WorkerConfig::default()
@@ -3226,7 +3270,7 @@ mod tests {
                 crate::ClientFamily::Rust,
             )),
             crate::test_support::child_specs::no_child_specs(),
-            AppConfig::from_database_url(url),
+            AppConfig::from_database_url(url, crate::OutageTolerance::none()),
             WorkerConfig::default(),
             SelectedProfile {
                 name: "default".to_owned(),
@@ -3258,7 +3302,7 @@ mod tests {
                 crate::ClientFamily::Rust,
             )),
             crate::test_support::child_specs::no_child_specs(),
-            AppConfig::from_database_url(url),
+            AppConfig::from_database_url(url, crate::OutageTolerance::none()),
             WorkerConfig::default(),
             SelectedProfile {
                 name: "empty".to_owned(),
@@ -3304,7 +3348,7 @@ mod tests {
                     crate::ClientFamily::Rust,
                 )),
                 crate::test_support::child_specs::no_child_specs(),
-                AppConfig::from_database_url(url),
+                AppConfig::from_database_url(url, crate::OutageTolerance::none()),
                 WorkerConfig::default(),
                 SelectedProfile {
                     name: name.to_owned(),
@@ -4004,7 +4048,10 @@ mod tests {
     /// with no `claim_lease_ms`, claims carry the 60 s default lease.
     #[test]
     fn hard_cap_returns_default_lease() {
-        let mut app_config = AppConfig::from_database_url("postgresql://unused/test");
+        let mut app_config = AppConfig::from_database_url(
+            "postgresql://unused/test",
+            crate::OutageTolerance::none(),
+        );
         assert_eq!(app_config.claim_lease_ms, None);
         assert_eq!(
             effective_claim_lease_ms(&app_config),
@@ -5471,6 +5518,7 @@ mod tests {
         use crate::core::config::{PostgresConfig, QueueMode, WorkerResilienceConfig};
 
         AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,

@@ -3,7 +3,7 @@
 //   node examples/basic-tasks.ts worker --profile default
 //   node examples/basic-tasks.ts demo
 
-import { defineTask, h, Horsies, type Result } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance, type Result } from "horsies";
 
 import {
   DATABASE_URL,
@@ -39,6 +39,7 @@ const charge = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [add, wordCount, charge],
 });

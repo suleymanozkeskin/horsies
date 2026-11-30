@@ -12,10 +12,10 @@ tags: [rust, configuration, AppConfig, Horsies, SchemaMode]
 ## Build the App
 
 ```rust
-use horsies::{AppConfig, Horsies, ValidationReport};
+use horsies::{AppConfig, OutageTolerance, Horsies, ValidationReport};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies");
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
     Horsies::new(config)
 }
 ```
@@ -35,13 +35,14 @@ See [Database Config](/horsies/configuration/broker-config/#schema-initializatio
 
 ## AppConfig
 
-`AppConfig` is the core's one config schema, which the Python client reads too. `AppConfig::from_database_url(url)` builds it with every default. The meaning, the default and the range of each field are on the shared pages.
+`AppConfig` is the core's one config schema, which the Python client reads too. `AppConfig::from_database_url(url, database_outage_tolerance)` builds it with every default but the outage tolerance, which has none. The meaning, the default and the range of each field are on the shared pages.
 
 | Field | Type | Meaning |
 |-------|------|---------|
 | `queue_mode` | `QueueMode` (`Default`, `Custom`) | [Queue Modes](/horsies/concepts/queue-modes/) |
 | `custom_queues` | `Option<Vec<CustomQueueConfig>>` (`name`, `priority`, `max_concurrency`) | [Queue Modes](/horsies/concepts/queue-modes/) |
 | `database` | `PostgresConfig` | [Database Config](/horsies/configuration/broker-config/) |
+| `database_outage_tolerance` | `OutageTolerance` (`OutageTolerance::none()` or `OutageTolerance::tolerate(duration, held_results_budget)?`), required | [Database Outage Tolerance](#database-outage-tolerance) |
 | `cluster_wide_cap` | `ClusterCapSetting::ClusterCap { tasks }` or `ClusterCapSetting::NoClusterCap` (default) | [Concurrency](/horsies/workers/concurrency/) |
 | `prefetch_buffer` | `u32` | [Concurrency](/horsies/workers/concurrency/) |
 | `claim_lease_ms` | `Option<u32>` | [Concurrency](/horsies/workers/concurrency/) |
@@ -55,7 +56,7 @@ See [Database Config](/horsies/configuration/broker-config/#schema-initializatio
 | `resend_on_transient_error` | `bool` | [Sending Tasks](/horsies/rust/tasks/sending-tasks/#resend-on-transient-errors) |
 
 ```rust
-use horsies::{AppConfig, CustomQueueConfig, Horsies, QueueMode, ValidationReport};
+use horsies::{AppConfig, OutageTolerance, CustomQueueConfig, Horsies, QueueMode, ValidationReport};
 
 fn build_app(database_url: &str) -> Result<Horsies, ValidationReport> {
     let config = AppConfig {
@@ -64,7 +65,7 @@ fn build_app(database_url: &str) -> Result<Horsies, ValidationReport> {
             CustomQueueConfig { name: "critical".to_owned(), priority: 1, max_concurrency: None },
             CustomQueueConfig { name: "standard".to_owned(), priority: 50, max_concurrency: Some(10) },
         ]),
-        ..AppConfig::from_database_url(database_url)
+        ..AppConfig::from_database_url(database_url, OutageTolerance::none())
     };
     Horsies::new(config)
 }
@@ -101,7 +102,7 @@ The other fields have the names and the meanings of the [Database Config](/horsi
 Raise both values for a producer that sends at a high rate:
 
 ```rust
-use horsies::{AppConfig, Horsies, PostgresConfig, ValidationReport};
+use horsies::{AppConfig, OutageTolerance, Horsies, PostgresConfig, ValidationReport};
 
 fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationReport> {
     let config = AppConfig {
@@ -110,11 +111,73 @@ fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationRepor
             max_overflow: 40,
             ..PostgresConfig::from_database_url(database_url)
         },
-        ..AppConfig::from_database_url(database_url)
+        ..AppConfig::from_database_url(database_url, OutageTolerance::none())
     };
     Horsies::new(config)
 }
 ```
+
+## Database Outage Tolerance
+
+`database_outage_tolerance` is required and has no default. The right value is a choice of the workload.
+
+```rust
+use std::time::Duration;
+
+use horsies::{AppConfig, ByteSize, OutageTolerance, OutageToleranceInvalid, WorkerProfile};
+
+fn tolerant(url: &str) -> Result<AppConfig, OutageToleranceInvalid> {
+    // The worker rides through an outage of up to 60 s and holds up to 256 MiB
+    // of finished results.
+    let tolerance =
+        OutageTolerance::tolerate(Duration::from_secs(60), ByteSize::from_mebibytes(256))?;
+    Ok(AppConfig::from_database_url(url, tolerance))
+}
+
+fn strict(url: &str) -> AppConfig {
+    // The worker holds no result through an outage.
+    AppConfig::from_database_url(url, OutageTolerance::none())
+}
+
+fn small_budget() -> WorkerProfile {
+    WorkerProfile {
+        held_results_budget: Some(ByteSize::from_mebibytes(64)),
+        ..WorkerProfile::default()
+    }
+}
+```
+
+| Value | Meaning |
+|-------|---------|
+| `OutageTolerance::none()` | The worker holds no result through an outage. No budget exists. `T` = 0 in every derivation below. |
+| `OutageTolerance::tolerate(duration, held_results_budget)` | The worker rides through an outage of `duration` and holds finished results up to `held_results_budget`. Both values are required. |
+
+- `duration`: whole milliseconds, from 1 ms to 3,600,000 ms. Use `none()` for no tolerance.
+- `held_results_budget`: `ByteSize::from_bytes`, `from_kibibytes`, `from_mebibytes` or `from_gibibytes`, from 1 byte to 16 GiB. The bound refuses a value in the wrong unit.
+- `tolerate` returns `Err(OutageToleranceInvalid)` for a value outside its bound: `DurationNotPositive`, `DurationNotWholeMilliseconds`, `DurationAboveMaximum`, `BudgetNotPositive` or `BudgetAboveMaximum`. A JSON or TOML config refuses the same values with the same code, `OUTAGE_TOLERANCE_INVALID` (`HRS-230`).
+- `WorkerProfile::held_results_budget` replaces the budget for the workers of one profile. With `OutageTolerance::none()` the override is refused with `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` (`HRS-231`).
+
+### Regain bound
+
+Each worker holds a liveness lock on its session connection. The longest it runs a task without a confirmed hold of that lock is its regain bound `RB`.
+
+| Term | Meaning |
+|------|---------|
+| `T` | The declared `duration`; 0 for `none()`. |
+| `I` | `recovery.runner_heartbeat_interval_ms`. |
+| `W` | The fail-closed window: half of `recovery.running_stale_threshold_ms`. |
+| `E` | The worst end of a statement after its deadline: 10 s. |
+| `R` | The heartbeat retry wait: the smaller of 5 s and `I`. |
+| `O` | The regain overhead: 5 s probe interval + 2 x the connect bound of the session URL + 5 s reconnect wait + 5 s lock statement. The connect bound is `connect_timeout` (10 s by default) times the number of hosts. |
+| `RB` | `T + O`. |
+
+With `recovery.fail_stale_running` on, `RB` never exceeds `W`. A worker checks this when it starts:
+
+- `W < O`: no duration is valid, `none()` included. The worker refuses to start with `WINDOW_BELOW_REGAIN_FLOOR` (`HRS-229`). The message gives the smallest `running_stale_threshold_ms`, which is `2 x O`.
+- `T` above `min(max(0, W - I - E - R), W - O)`: the worker refuses to start with `OUTAGE_TOLERANCE_ABOVE_MAXIMUM` (`HRS-228`). The message gives the maximum.
+- With `fail_stale_running` off, no reaper acts on `RB`: the duration is not capped. The budget still applies.
+
+A peer judges a worker gone only after `RB` + 15 s. With the defaults (`I` = 30 s, `W` = 150 s) and one host in the session URL, `O` = 35 s and the largest `T` is 105 s; `T` = 60 s gives `RB` = 95 s. With two hosts, `O` = 55 s and the largest `T` is 95 s.
 
 ## Rules That Only a Rust App Has
 

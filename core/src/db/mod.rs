@@ -15,7 +15,9 @@
 //!    [`PooledConnection`]. Each run takes a [`WorkDeadline`], built by the
 //!    constructor of its class.
 //! 5. A failure is one of the three outcomes of [`StatementFailure`], each
-//!    with a [`Transience`].
+//!    with a [`Transience`]. A success reply after which the server warned
+//!    that it cancelled the wait for synchronous replication is
+//!    `OutcomeUnknown` ([`UnknownOutcomeCause::ReplicationWaitCancelled`]).
 //! 6. [`PooledConnection::begin`] opens a [`Transaction`]; its `COMMIT` has
 //!    the same three outcomes. A [`SqlScript`] (a migration text: several
 //!    statements, no parameters) runs in a transaction with
@@ -34,6 +36,7 @@ mod deadline;
 mod environment;
 mod failure;
 mod listener;
+mod notice;
 mod pool;
 mod pooling_check;
 mod session_lock;

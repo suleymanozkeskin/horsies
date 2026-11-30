@@ -8,6 +8,28 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
+  a worker holds (task id and claim generation), the function returns one
+  claim state: held (not started, running or finalizing), cancelled by an
+  operator, or lost, with the evidence of the loss (the live row is at another
+  claim, the task is in history, or no row exists). It reads only. The first
+  start of this build applies the migration; it adds one function and changes
+  no table.
+
+- **The end of a stale attempt after a later attempt ended is a lost claim
+  (migration 1010).** A terminal write fenced on the worker and the claim
+  generation (the end of an attempt, the recovery of a run whose owner is
+  gone, the owned cancel and abandon of a workflow node) that found in
+  history an end of its own class from another claim (another claim
+  generation or another worker) answered `ALREADY_APPLIED`, and the worker
+  reported its end as written. It now answers `LOST_CLAIM`: the worker
+  reports the end as refused, and a stale workflow success owes no phase 2.
+  A repeated send of the attempt's own committed end still answers
+  `ALREADY_APPLIED`, and so does a repeated stop of a task that ended as
+  requeued `PENDING`, whose history row holds no claim. The first start of
+  this build applies migration 1010: it replaces
+  `horsies_terminalization_miss` in place and writes no row.
+
 - **Python: `rerun_task_in` and `rerun_task_in_async` refuse a connection that
   cannot carry the rerun.** A connection with no open transaction, a connection
   in `AUTOCOMMIT` mode, and a connection whose driver connection reports no
@@ -16,6 +38,37 @@ and there is no migration contract between pre-1.0 versions.
   such a connection and, in `AUTOCOMMIT` mode, committed at once. `RerunOutcome`
   has one more variant: a `match` that ends in `assert_never` needs the new
   case.
+
+### Database outage tolerance (Python, Rust, TypeScript)
+
+- **`database_outage_tolerance` is required in `AppConfig`.** It is
+  `OutageTolerance.none()` (the worker holds no result through an outage) or
+  `OutageTolerance.tolerate(duration=..., held_results_budget=...)` (Rust:
+  `OutageTolerance::tolerate(duration, held_results_budget)?`). The duration is
+  1 ms to 3,600,000 ms; the budget is a `ByteSize` from 1 byte to 16 GiB. A
+  value outside its bound is refused with `OUTAGE_TOLERANCE_INVALID`
+  (`HRS-230`). `AppConfig::from_database_url` takes the tolerance as its second
+  argument. A JSON or TOML config needs the key `database_outage_tolerance`.
+- **TypeScript: `databaseOutageTolerance` is required in `AppConfigInput`.** It
+  is `OutageTolerance.none()` or
+  `OutageTolerance.tolerate({ durationMs, heldResultsBudget })`, with
+  `heldResultsBudget` a `ByteSize` (`ByteSize.mebibytes(256)`), and
+  `WorkerProfileInput.heldResultsBudget` replaces the budget of one profile.
+  `Horsies.create` refuses a value outside its bound with `HRS-230` and the
+  path of the field.
+- **A worker profile may replace the budget.** `WorkerProfile.held_results_budget`
+  (`Option<ByteSize>` in Rust). With `OutageTolerance.none()` the override is
+  refused with `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` (`HRS-231`).
+- **The liveness regain bound follows the declared duration.** A worker fails
+  closed after `T + O` without a confirmed hold of its liveness lock: `T` is
+  the declared duration and `O` the regain overhead (5 s + 2 x the connect
+  bound of the session URL + 5 s + 5 s). It was 60 s for every worker. With
+  `fail_stale_running` on, a worker refuses to start when `T + O` would exceed
+  the fail-closed window: half of `running_stale_threshold_ms` below `O`
+  (`WINDOW_BELOW_REGAIN_FLOOR`, `HRS-229`, with the smallest value), or a
+  duration above its maximum (`OUTAGE_TOLERANCE_ABOVE_MAXIMUM`, `HRS-228`, with
+  the maximum). A config with `running_stale_threshold_ms` below 70 s (one
+  host, defaults) is now refused at the start of the worker.
 
 ## [0.8.2] - 2026-11-30
 

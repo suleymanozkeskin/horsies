@@ -271,13 +271,14 @@ function appFile(): string {
   const workflowImportLines = chunks(workflowNames, workflowsPerFile).map((names, file) => `import { ${names.join(", ")} } from "./workflows/w${pad(file)}.ts";`);
 
   return [
-    'import { Horsies } from "horsies";',
+    'import { Horsies, OutageTolerance } from "horsies";',
     "",
     ...taskImportLines,
     ...workflowImportLines,
     "",
     "const created = Horsies.create({",
     `  database: { databaseUrl: ${databaseSecret} },`,
+    "  databaseOutageTolerance: OutageTolerance.none(),",
     '  workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },',
     `  tasks: [${taskNames.join(", ")}],`,
     `  workflows: [${workflowNames.join(", ")}],`,

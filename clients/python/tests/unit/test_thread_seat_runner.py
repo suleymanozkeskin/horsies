@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.codec.json_io import loads_json
@@ -77,6 +78,7 @@ TASK_ID: Final = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000041')
 
 APP = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://u:p@localhost/unused'),
         ),

@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto";
 
 import { err, ok, type Result } from "../../../horsies/src/wire/result.ts";
 import type { Connection } from "../src/connection.ts";
+import { WORKER_CONNECT_TIMEOUT_SECONDS } from "../src/instances.ts";
 import { openSession, parseTarget, type PostgresError, postgresErrorText, type PostgresSession } from "./postgres/client.ts";
 
 /** The variable that names the test server. */
@@ -122,6 +123,21 @@ export function urlWithDatabase(url: string, database: string): Result<string, P
   const parsed = new URL(url);
 
   parsed.pathname = `/${database}`;
+
+  return ok(parsed.toString());
+}
+
+/** `url` with `connect_timeout` of `WORKER_CONNECT_TIMEOUT_SECONDS` unless it sets one. A URL that does not parse is refused. Pure. */
+export function withShortConnectTimeout(url: string): Result<string, PostgresError> {
+  if (!URL.canParse(url)) {
+    return err({ kind: "urlRefused", detail: "the URL does not parse" });
+  }
+
+  const parsed = new URL(url);
+
+  if (!parsed.searchParams.has("connect_timeout")) {
+    parsed.searchParams.set("connect_timeout", String(WORKER_CONNECT_TIMEOUT_SECONDS));
+  }
 
   return ok(parsed.toString());
 }
@@ -315,12 +331,27 @@ async function onAdminDatabase<T>(
 
 function connectionOf(topology: PoolTopology, name: string, directUrl: string): Result<Connection, PostgresError> {
   switch (topology.kind) {
-    case "direct":
-      return ok({ kind: "direct", databaseUrl: directUrl });
+    case "direct": {
+      const databaseUrl = withShortConnectTimeout(directUrl);
+
+      return databaseUrl.ok ? ok({ kind: "direct", databaseUrl: databaseUrl.value }) : databaseUrl;
+    }
+
     case "transactionPool": {
       const poolUrl = urlWithDatabase(topology.poolUrl, name);
 
-      return poolUrl.ok ? ok({ kind: "transactionPool", poolUrl: poolUrl.value, sessionUrl: directUrl }) : poolUrl;
+      if (!poolUrl.ok) {
+        return poolUrl;
+      }
+
+      const pooled = withShortConnectTimeout(poolUrl.value);
+      const session = withShortConnectTimeout(directUrl);
+
+      if (!pooled.ok) {
+        return pooled;
+      }
+
+      return session.ok ? ok({ kind: "transactionPool", poolUrl: pooled.value, sessionUrl: session.value }) : session;
     }
   }
 }

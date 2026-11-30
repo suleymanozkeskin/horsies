@@ -48,6 +48,12 @@ from horsies.core.manifest_database import (
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.cluster_cap import ClusterCap, NoClusterCap
+from horsies.core.models.outage_tolerance import (
+    ByteSize,
+    NoOutageTolerance,
+    OutageToleranceSetting,
+    ToleratedOutage,
+)
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.queues import CustomQueueConfig, QueueMode
 from horsies.core.models.recovery import RecoveryConfig
@@ -161,6 +167,7 @@ def to_worker_manifest(
         retention=retention_manifest(config.retention),
         resilience=resilience_manifest(config.resilience),
         payload=payload_manifest(config.payload),
+        outage_tolerance=outage_tolerance_manifest(config.database_outage_tolerance),
         tasks={name: task_manifest(facts) for name, facts in tasks.items()},
         handlers=handlers_manifest(handlers),
         worker_ended_spans=worker_ended_spans_manifest(config.tracing),
@@ -591,7 +598,35 @@ def worker_profile_manifest(profile: WorkerProfile) -> wire.WorkerProfileManifes
         drain_timeout_ms=drain_timeout_ms(profile.drain_timeout),
         preload=_preload(profile.preload),
         parent_cpu=_parent_cpu(profile.parent_cpu),
+        held_results_budget=_held_results_budget(profile.held_results_budget),
     )
+
+
+def outage_tolerance_manifest(
+    tolerance: OutageToleranceSetting,
+) -> wire.OutageToleranceManifest:
+    """The outage tolerance section: `NoOutageTolerance` is `NO_TOLERANCE`.
+    Pure; each value was checked when it was built."""
+    match tolerance:
+        case NoOutageTolerance():
+            return wire.OutageToleranceManifestNoTolerance()
+        case ToleratedOutage(
+            duration_ms=duration_ms,
+            held_results_budget_bytes=budget_bytes,
+        ):
+            return wire.OutageToleranceManifestTolerate(
+                duration_ms=duration_ms,
+                held_results_budget_bytes=budget_bytes,
+            )
+
+
+def _held_results_budget(budget: ByteSize | None) -> wire.HeldResultsBudgetChoice:
+    """The override of a profile: `None` keeps the app's budget. Pure."""
+    match budget:
+        case None:
+            return wire.HeldResultsBudgetChoiceNoOverride()
+        case ByteSize(size_bytes=size_bytes):
+            return wire.HeldResultsBudgetChoiceBudget(bytes=size_bytes)
 
 
 def dump_worker_profiles(profiles: Mapping[str, WorkerProfile]) -> str:

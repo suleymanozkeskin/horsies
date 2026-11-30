@@ -22,6 +22,7 @@ from typing import Any, Final, cast
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.worker_manifest import PRELOAD_MAIN_MODULE
 from tests.fixtures.core_frames import framed, init_meta
 from tests.fixtures.preload_worker import read_frame
@@ -37,6 +38,7 @@ REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[2]
 CHILDREN: Final = 2
 
 APP_HEAD: Final = """
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -44,6 +46,7 @@ from horsies.core.models.queues import QueueMode
 
 app = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url='postgresql://u:p@localhost/none'),
     ),

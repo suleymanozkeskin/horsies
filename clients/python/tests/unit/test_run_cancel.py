@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import _core as core
 from horsies import (
     CancelCause,
@@ -90,6 +91,7 @@ WAIT_S: Final = 10.0
 
 APP = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:password@localhost/unused'),
         ),

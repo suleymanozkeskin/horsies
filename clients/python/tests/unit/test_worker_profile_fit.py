@@ -13,6 +13,7 @@ from unittest import mock
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._core import RuntimeStartFailed
 from horsies.core.app import Horsies
 from horsies.core.errors import HorsiesErrorCode
@@ -37,7 +38,7 @@ def _app(
     **broker_fields: Any,
 ) -> Horsies:
     return Horsies(
-        AppConfig(database=_broker(**broker_fields), worker_profiles=profiles),
+        AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_broker(**broker_fields), worker_profiles=profiles),
     )
 
 

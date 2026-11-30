@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import _core
 from horsies._catalog import worker_manifest as wire
 from horsies.core.app import Horsies
@@ -40,6 +41,7 @@ LOGGER = logging.getLogger('tests.core_run')
 def _app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:secret@localhost:5432/db'),
             ),

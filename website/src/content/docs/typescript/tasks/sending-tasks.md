@@ -12,7 +12,7 @@ tags: [typescript, send, TaskSendOptions, TaskSendError, resend, idempotency, re
 ## Send a Task
 
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const sendReceipt = defineTask({
   name: "send_receipt",
@@ -22,6 +22,7 @@ const sendReceipt = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [sendReceipt],
 });
 

@@ -14,6 +14,7 @@ import type {
   SharedThreadSetting,
   WorkerProfileInput,
 } from "#horsies";
+import { OutageTolerance } from "#horsies";
 import { err, ok, type Result } from "../../../horsies/src/wire/result.ts";
 import type { Connection } from "./connection.ts";
 
@@ -182,7 +183,11 @@ export function readyQueue(instance: Instance): string {
 
 /** The config of `instance` on `connection`, without its task list. Pure. */
 export function instanceConfig(instance: Instance, connection: Connection): AppConfigInput {
-  const base = { database: brokerOf(connection), workerProfiles: workerProfiles(instance) };
+  const base = {
+    database: brokerOf(connection),
+    databaseOutageTolerance: OutageTolerance.none(),
+    workerProfiles: workerProfiles(instance),
+  };
 
   switch (instance) {
     case "default":
@@ -268,13 +273,20 @@ function customQueues(queues: readonly QueueEntry[]): readonly [CustomQueueInput
 }
 
 /**
+ * The connect timeout of each process that the suite starts, in seconds (the `connect_timeout` of every app URL, Python `with_short_connect_timeout`):
+ * the regain overhead of a worker is then 17 s, so `FAST_RECOVERY` can hold the smallest running threshold.
+ */
+export const WORKER_CONNECT_TIMEOUT_SECONDS = 1;
+
+/**
  * Python `instance_recovery.py`: 1 s heartbeats and checks, the smallest stale thresholds that the validation admits,
- * and a worker state snapshot each second.
+ * and a worker state snapshot each second. The running threshold is twice the regain overhead of a worker, 17 s with
+ * the connect timeout of 1 s that each URL of the suite carries (`WORKER_CONNECT_TIMEOUT_SECONDS`).
  */
 export const FAST_RECOVERY = {
   runnerHeartbeatIntervalMs: 1_000,
   claimerHeartbeatIntervalMs: 1_000,
-  runningStaleThresholdMs: 6_000,
+  runningStaleThresholdMs: 34_000,
   claimedStaleThresholdMs: 2_000,
   crashedWorkerRecoveryGraceMs: 2_000,
   checkIntervalMs: 1_000,

@@ -15,7 +15,7 @@ async fn no_arg_with_options() -> Result<i32, TaskError<std::convert::Infallible
 fn main() {
     let Ok(app) = Horsies::new(AppConfig::from_database_url(
         "postgresql://localhost/horsies",
-    )) else {
+     horsies::OutageTolerance::none(),)) else {
         return;
     };
     let delayed = TaskSendOptions::new().delay(WholeSeconds::from_secs(30));

@@ -9,7 +9,7 @@ import { describe, test } from "node:test";
 
 import { appCoreHandle } from "../../../horsies/src/app/core-access.ts";
 import { appInternals } from "../../../horsies/src/app/internals.ts";
-import { defineTask, h, Horsies, type SchemaMode } from "../../../horsies/src/index.ts";
+import { defineTask, h, Horsies, OutageTolerance, type SchemaMode } from "../../../horsies/src/index.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { testDatabaseUrl } from "./manifest.ts";
 
@@ -22,6 +22,7 @@ const ping = defineTask({ name: "producer_end_to_end_ping", input: { n: h.int() 
 function testApp(schemaMode: SchemaMode = "MIGRATE_AND_VALIDATE"): Horsies {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
+    databaseOutageTolerance: OutageTolerance.none(),
     tasks: [ping],
     schemaMode,
   });

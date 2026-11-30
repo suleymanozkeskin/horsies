@@ -14,6 +14,7 @@ from typing import Any, Final, assert_never
 
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._core import (
     ChildSpecBuilt,
     ChildSpecRefused,
@@ -36,6 +37,7 @@ PARENT_NAME: Final = 'tests.extension.parent'
 
 APP: Final = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(
             database_url=SecretStr('postgresql://extension@127.0.0.1:1/never_connected'),

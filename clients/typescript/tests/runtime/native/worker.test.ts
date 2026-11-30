@@ -31,6 +31,7 @@ const REFUSED_DATABASE_URL = "postgresql://horsies@127.0.0.1:1/none";
 function configText(databaseUrl: string): string {
   return JSON.stringify({
     database: { database_url: databaseUrl },
+    database_outage_tolerance: { kind: "none" },
     worker_profiles: { io: { isolated: { kind: "isolated_children", count: 1 } } },
   });
 }
@@ -68,6 +69,7 @@ describe("the worker area of the addon", () => {
 
     const pooled = JSON.stringify({
       database: { database_url: "postgresql://127.0.0.1:6432/horsies", pgbouncer_transaction_mode: true },
+      database_outage_tolerance: { kind: "none" },
       worker_profiles: { io: { isolated: { kind: "isolated_children", count: 1 } } },
     });
 
@@ -77,6 +79,7 @@ describe("the worker area of the addon", () => {
     // The config check compares the URLs as the manifest writes them (`postgres://` as `postgresql://`), so it
     // refuses one URL named twice before the plan's connection step.
     const sameSession = JSON.stringify({
+      database_outage_tolerance: { kind: "none" },
       database: {
         database_url: "postgres://127.0.0.1:6432/horsies",
         session_database: { kind: "SEPARATE", url: "postgresql://127.0.0.1:6432/horsies" },
@@ -89,6 +92,7 @@ describe("the worker area of the addon", () => {
 
     const capped = JSON.stringify({
       database: { database_url: "postgresql://127.0.0.1:55432/horsies" },
+      database_outage_tolerance: { kind: "none" },
       cluster_wide_cap: { kind: "cluster_cap", tasks: 4_294_967_295 },
       worker_profiles: { io: { isolated: { kind: "isolated_children", count: 1 } } },
     });
@@ -99,6 +103,7 @@ describe("the worker area of the addon", () => {
 
     const threads = JSON.stringify({
       database: { database_url: "postgresql://127.0.0.1:55432/horsies" },
+      database_outage_tolerance: { kind: "none" },
       worker_profiles: {
         cpu: {
           isolated: { kind: "isolated_children", count: 1 },

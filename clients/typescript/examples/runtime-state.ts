@@ -7,7 +7,7 @@
 //   node examples/runtime-state.ts worker --profile default
 //   node examples/runtime-state.ts demo
 
-import { defineTask, h, Horsies, type Result } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance, type Result } from "horsies";
 
 import {
   DATABASE_URL,
@@ -37,6 +37,7 @@ const audit = defineTask({ name: "audit", input: { entry: h.string() }, output: 
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [welcome, audit],
 });

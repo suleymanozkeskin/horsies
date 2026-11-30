@@ -13,6 +13,7 @@ from typing import Any, Generic, Literal, Mapping, Sequence  # noqa: F401
 
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import *  # noqa: F403
 from horsies import (
     AppConfig,
@@ -22,6 +23,7 @@ from horsies import (
 
 app = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
         ),

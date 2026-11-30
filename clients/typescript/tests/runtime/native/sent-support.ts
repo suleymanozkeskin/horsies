@@ -10,6 +10,7 @@ import {
   defineWorkflow,
   h,
   Horsies,
+  OutageTolerance,
   type RerunInputDefault,
   TaskId,
   WorkflowId,
@@ -46,6 +47,7 @@ export const KEEP_POLICY: RerunEnqueuePolicy = {
 export function sentApp(databaseUrl: string, retainInput: RerunInputDefault): Horsies {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: databaseUrl }, retainRerunInputDefault: retainInput },
+    databaseOutageTolerance: OutageTolerance.none(),
     tasks: [sentTask, nodeTask],
     workflows: [sentWorkflow],
   });

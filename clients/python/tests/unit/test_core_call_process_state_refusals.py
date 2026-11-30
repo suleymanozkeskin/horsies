@@ -24,6 +24,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._core import CoreError, CoreStopped, ForkedAfterCoreStart
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
@@ -77,6 +78,7 @@ _WINDOW: Final = MonitoringWindow(lower=_UPPER - timedelta(days=1), upper=_UPPER
 
 _APP: Final = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url=SecretStr(_URL)),
     ),
@@ -127,7 +129,7 @@ def broker() -> Iterator[PostgresBroker]:
 def _app_of(broker: PostgresBroker) -> Horsies:
     """An app whose broker is ``broker``: the monitoring reads and the
     cancel take the app."""
-    app = Horsies(AppConfig(database=PostgresConfig(database_url=SecretStr(_URL))))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(_URL))))
     app._broker = broker  # pyright: ignore[reportPrivateUsage]
     return app
 
@@ -353,7 +355,7 @@ class TestAppLiveCheck:
     )
     @pytest.mark.parametrize('refusal', _refusals())
     def test_a_live_step_raises_the_refusal(self, step: str, refusal: CoreError) -> None:
-        app = Horsies(AppConfig(database=PostgresConfig(database_url=SecretStr(_URL))))
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(_URL))))
 
         with _live_check(step, refusal) as built:
             with pytest.raises(type(refusal)) as raised:

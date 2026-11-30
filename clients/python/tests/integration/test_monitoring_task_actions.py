@@ -24,6 +24,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -93,7 +94,7 @@ async def unreachable_app() -> AsyncGenerator[Horsies, None]:
         ),
         schema_mode=SchemaMode.ASSUME_INITIALIZED,
     )
-    app = Horsies(AppConfig(database=broken.config))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=broken.config))
     app._broker = broken  # pyright: ignore[reportPrivateUsage]
     yield app
     await broken.close_async()

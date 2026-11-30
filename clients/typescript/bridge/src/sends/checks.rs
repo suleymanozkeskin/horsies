@@ -287,7 +287,7 @@ mod tests {
 
     /// The JSON text of an app config with `broker` as its broker section.
     fn config_text(broker: &str) -> String {
-        format!(r#"{{"database": {broker}}}"#)
+        format!(r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {broker}}}"#)
     }
 
     const BROKER: &str = r#"{"database_url": "postgres://user:secret@127.0.0.1:55432/horsies"}"#;
@@ -365,9 +365,9 @@ mod tests {
 
     #[test]
     fn a_text_that_the_config_reader_refuses_is_a_client_defect() {
-        let Err(NativeThrown::ClientDefect { subject, rule }) =
-            read_app_config(&format!(r#"{{"database": {BROKER}, "unknown_key": 1}}"#))
-        else {
+        let Err(NativeThrown::ClientDefect { subject, rule }) = read_app_config(&format!(
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {BROKER}, "unknown_key": 1}}"#
+        )) else {
             panic!("a text with an unknown key is a client defect");
         };
         assert_eq!(subject, "checkAppConfig");
@@ -379,7 +379,9 @@ mod tests {
 
     #[test]
     fn a_rule_of_the_core_validation_is_refused_with_its_catalog_code() {
-        let text = format!(r#"{{"database": {BROKER}, "queue_mode": "custom"}}"#);
+        let text = format!(
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {BROKER}, "queue_mode": "custom"}}"#
+        );
         let refusals = refusals_of(check_of(&text));
         assert_eq!(refusals[0].code, "HRS-200");
     }
@@ -405,7 +407,7 @@ mod tests {
             ),
         ] {
             let text = format!(
-                r#"{{"database": {{"database_url": "{database}", "session_database": {{"kind": "SEPARATE", "url": "{session}"}}, "pgbouncer_transaction_mode": true}}}}"#
+                r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {{"database_url": "{database}", "session_database": {{"kind": "SEPARATE", "url": "{session}"}}, "pgbouncer_transaction_mode": true}}}}"#
             );
             let refusals = refusals_of(check_of(&text));
             assert_eq!(refusals.len(), 1, "{database} {session}: {refusals:?}");
@@ -421,13 +423,15 @@ mod tests {
 
     #[test]
     fn two_urls_of_different_hosts_are_accepted_in_transaction_mode() {
-        let text = r#"{"database": {"database_url": "postgres://127.0.0.1:6432/horsies", "session_database": {"kind": "SEPARATE", "url": "postgresql://127.0.0.1:5432/horsies"}, "pgbouncer_transaction_mode": true}}"#;
+        let text = r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgres://127.0.0.1:6432/horsies", "session_database": {"kind": "SEPARATE", "url": "postgresql://127.0.0.1:5432/horsies"}, "pgbouncer_transaction_mode": true}}"#;
         assert!(matches!(check_of(text), AppConfigCheck::Accepted { .. }));
     }
 
     #[test]
     fn a_payload_rule_is_refused_with_hrs_227() {
-        let text = format!(r#"{{"database": {BROKER}, "payload": {{"warn_bytes": 0}}}}"#);
+        let text = format!(
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {BROKER}, "payload": {{"warn_bytes": 0}}}}"#
+        );
         let refusals = refusals_of(check_of(&text));
         assert_eq!(refusals.len(), 1, "{refusals:?}");
         assert_eq!(refusals[0].code, "HRS-227");
@@ -514,8 +518,9 @@ mod tests {
     /// coverage is not checked, so the config has one refusal, not two.
     #[test]
     fn a_retention_refusal_leaves_the_coverage_not_checked() {
-        let text =
-            format!(r#"{{"database": {BROKER}, "retention": {{"history_leaf_horizon_days": 1}}}}"#);
+        let text = format!(
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {BROKER}, "retention": {{"history_leaf_horizon_days": 1}}}}"#
+        );
         let refusals = refusals_of(check_of(&text));
         assert_eq!(refusals.len(), 1, "{refusals:?}");
         assert_eq!(refusals[0].code, "HRS-216");

@@ -69,7 +69,7 @@ Declare the task with `execution: "SHARED_THREAD"` and a `timeoutMs`. The body c
 ```ts
 import { gzipSync } from "node:zlib";
 
-import { cli, defineTask, h, Horsies } from "horsies";
+import { cli, defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const compressReport = defineTask({
   name: "compress_report",
@@ -81,6 +81,7 @@ const compressReport = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: {
     default: { sharedThread: { kind: "sharedThreadChildren", count: 2, seats: 4 } },
   },

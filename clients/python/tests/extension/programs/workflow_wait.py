@@ -19,6 +19,7 @@ from typing import Final, assert_never, cast
 
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -61,6 +62,7 @@ def ctrl_c_ends_a_blocking_get() -> Report:
     _ = signal.signal(signal.SIGINT, signal.default_int_handler)
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(url)),
         ),

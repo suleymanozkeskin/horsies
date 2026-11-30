@@ -1,7 +1,7 @@
 // Compile-pass cases: the `schedule` section of the app config, each entry made by `taskSchedule` with its input typed
 // by its own task, a list declared apart, and an empty list.
 
-import { defineTask, type HorsiesConfig, type ScheduleSection, type TaskSchedule, taskSchedule } from "../../../horsies/src/index.ts";
+import { defineTask, type HorsiesConfig, OutageTolerance, type ScheduleSection, type TaskSchedule, taskSchedule } from "../../../horsies/src/index.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 
 const buildReport = defineTask({ name: "build_report", input: { format: h.string() }, output: h.null() });
@@ -29,6 +29,7 @@ const SCHEDULES: readonly TaskSchedule[] = [
 
 export const config: HorsiesConfig = {
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [buildReport, refreshStock],
   schedule: { enabled: true, schedules: SCHEDULES, checkIntervalSeconds: 1 },
 };
