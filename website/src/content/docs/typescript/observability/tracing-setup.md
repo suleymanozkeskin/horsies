@@ -24,12 +24,13 @@ npm install @opentelemetry/api @opentelemetry/sdk-trace @opentelemetry/core @ope
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const chargeCard = defineTask({ name: "charge_card", input: { orderId: h.uuid() }, output: h.null() });
 
 export const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [chargeCard],
   tracing: { kind: "otelTracing", parentage: "childOfSend", workerEndedSpans: "makeSpans" },
 });

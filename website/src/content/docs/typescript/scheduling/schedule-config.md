@@ -13,7 +13,7 @@ The `schedule` section of `Horsies.create` holds the schedules that the schedule
 
 <!-- ts-check: alone -->
 ```ts
-import { cli, defineTask, h, Horsies, taskSchedule } from "horsies";
+import { cli, defineTask, h, Horsies, OutageTolerance, taskSchedule } from "horsies";
 
 const buildReport = defineTask({ name: "build_report", input: { region: h.string() }, output: h.string() });
 
@@ -21,6 +21,7 @@ const cleanCache = defineTask({ name: "clean_cache", input: {}, output: h.int() 
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [buildReport, cleanCache],
   schedule: {
     schedules: [

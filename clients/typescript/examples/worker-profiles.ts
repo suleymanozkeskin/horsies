@@ -7,7 +7,7 @@
 //   node examples/worker-profiles.ts worker --profile mixed
 //   node examples/worker-profiles.ts demo
 
-import { defineTask, h, Horsies, type Result, type TaskHandle } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance, type Result, type TaskHandle } from "horsies";
 
 import {
   DATABASE_URL,
@@ -46,6 +46,7 @@ const fetchPage = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: {
     [PROFILE]: {
       isolated: { kind: "isolatedChildren", count: 1 },

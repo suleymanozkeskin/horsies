@@ -12,7 +12,7 @@ tags: [typescript, configuration, Horsies.create, HorsiesConfig, AppConfigInput,
 ## Create the App
 
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const sendReceipt = defineTask({
   name: "send_receipt",
@@ -22,6 +22,7 @@ const sendReceipt = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [sendReceipt],
 });
 
@@ -60,7 +61,7 @@ export const app = created.value;
 
 ## HorsiesConfig
 
-`HorsiesConfig` is `AppConfigInput` with the contract lists. Only `database.databaseUrl` and `tasks` are required. A field that the config leaves out has the core's default, which the Python and Rust clients have too. The meaning, the default and the range of each field are on the shared pages.
+`HorsiesConfig` is `AppConfigInput` with the contract lists. Only `database.databaseUrl`, `databaseOutageTolerance` and `tasks` are required. A field that the config leaves out has the core's default, which the Python and Rust clients have too. The meaning, the default and the range of each field are on the shared pages.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -69,6 +70,7 @@ export const app = created.value;
 | `queueMode`, `customQueues` | `"default"`, or `"custom"` with a non-empty list of `CustomQueueInput` | [Queues](#queues), [Queue Modes](/horsies/concepts/queue-modes/) |
 | `schedule` | `ScheduleSection` | [Schedules](#schedules), [Schedule Config](/horsies/typescript/scheduling/schedule-config/) |
 | `database` | `DatabaseConfigInput` | [Database](#database), [Broker Config](/horsies/configuration/broker-config/) |
+| `databaseOutageTolerance` | `OutageTolerance`: `OutageTolerance.none()` or `OutageTolerance.tolerate({ durationMs, heldResultsBudget })`. Required, no default | [Database Outage Tolerance](#database-outage-tolerance) |
 | `clusterWideCap` | `ClusterCapSetting`: `{ kind: "clusterCap", tasks }` or `{ kind: "noClusterCap" }` (the default) | [Concurrency](/horsies/workers/concurrency/#cluster-level-cluster_wide_cap) |
 | `claim` | `ClaimMode` | [Claim Mode](#claim-mode) |
 | `maxClaimRenewAgeMs` | `number` | [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) |
@@ -131,7 +133,7 @@ The meaning and the default of each core field are on [Broker Config](/horsies/c
 `Horsies.create` refuses a `sessionDatabaseUrl` that names the same server as `databaseUrl`, with `HRS-203`. The check reads `postgres://` and `postgresql://` as one scheme.
 
 ```ts
-import type { AppConfigInput } from "horsies";
+import { type AppConfigInput, OutageTolerance } from "horsies";
 
 export const pooledConfig: AppConfigInput = {
   database: {
@@ -141,10 +143,51 @@ export const pooledConfig: AppConfigInput = {
       sessionDatabaseUrl: { kind: "fromEnv", name: "DIRECT_DATABASE_URL" },
     },
   },
+  databaseOutageTolerance: OutageTolerance.none(),
 };
 ```
 
 The rules of the mode are on [Broker Config](/horsies/configuration/broker-config/#pgbouncer--transaction-pooling) and [PgBouncer Troubleshooting](/horsies/troubleshooting/pgbouncer/).
+
+## Database Outage Tolerance
+
+`databaseOutageTolerance` sets what the workers of the app do while the database is away. It is required and has no default: the right value is a choice of the workload.
+
+<!-- ts-check: alone -->
+```ts
+import { ByteSize, defineTask, h, Horsies, OutageTolerance } from "horsies";
+
+const resizeImage = defineTask({ name: "resize_image", input: { url: h.string() }, output: h.null() });
+
+export const created = Horsies.create({
+  database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  // The workers ride through an outage of up to 60 s and hold up to 256 MiB of finished results.
+  databaseOutageTolerance: OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) }),
+  workerProfiles: {
+    // The workers of this profile hold up to 64 MiB of finished results.
+    images: { isolated: { kind: "isolatedChildren", count: 4 }, heldResultsBudget: ByteSize.mebibytes(64) },
+  },
+  tasks: [resizeImage],
+});
+```
+
+| Value | Meaning |
+|-------|---------|
+| `OutageTolerance.none()` | The worker holds no result through an outage. No budget exists. The outage duration of every derivation is 0. |
+| `OutageTolerance.tolerate({ durationMs, heldResultsBudget })` | The worker rides through an outage of `durationMs` milliseconds and holds finished results up to `heldResultsBudget`. Both values are required. |
+
+- `durationMs`: whole milliseconds, from 1 to 3,600,000. Use `none()` for no tolerance.
+- `heldResultsBudget`: a `ByteSize`, from 1 byte to 16 GiB. `ByteSize.bytes(n)`, `ByteSize.kibibytes(n)`, `ByteSize.mebibytes(n)` and `ByteSize.gibibytes(n)` build it; each unit is a power of 1,024. A `ByteSize` is the frozen value `{ sizeBytes }`. The bound refuses a value in the wrong unit.
+- `heldResultsBudget` of a worker profile replaces the budget for the workers of that profile. See [Worker Setup](/horsies/typescript/workers/worker-setup/#held-results-budget).
+- The constructors do not refuse a value. `Horsies.create` refuses a duration or a budget outside its bound with `HRS-230` (`OUTAGE_TOLERANCE_INVALID`) and the path of the field (`databaseOutageTolerance.durationMs`, `databaseOutageTolerance.heldResultsBudget`, `workerProfiles["images"].heldResultsBudget`). A duration or a budget that is not a whole number is refused too. When both values are outside their bounds, only the duration is refused.
+- A profile `heldResultsBudget` while the app declares `none()` is refused at `Horsies.create` with `HRS-231` (`HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE`), and the message names the profile.
+
+The duration sets the regain bound of each worker: the outage duration plus the regain overhead of its session connection. With `recovery.failStaleRunning` on, the regain bound must fit in the fail-closed window (half of `recovery.runningStaleThresholdMs`). A worker checks this when it starts, against its own session URL:
+
+- A window below the regain overhead admits no value, `none()` included: the worker refuses to start with `HRS-229` (`WINDOW_BELOW_REGAIN_FLOOR`). The message gives the smallest `runningStaleThresholdMs`.
+- A duration above the maximum of the worker: the worker refuses to start with `HRS-228` (`OUTAGE_TOLERANCE_ABOVE_MAXIMUM`). The message gives the maximum.
+
+Both refusals end the run of `worker` with the boot cause `CONFIG_REFUSED`; the worker starts nothing. The terms, the derivation and the values at the default settings are on [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance).
 
 ## Queues
 
@@ -163,7 +206,7 @@ The rules of the mode are on [Broker Config](/horsies/configuration/broker-confi
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const chargeCard = defineTask({
   name: "charge_card",
@@ -186,6 +229,7 @@ export const queued = Horsies.create({
     { name: "standard", priority: 50, maxConcurrency: { kind: "cap", tasks: 10 } },
   ],
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [chargeCard, buildReport],
 });
 ```
@@ -301,12 +345,13 @@ The `schedule` section holds the schedules of the app. Each entry comes from `ta
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, h, Horsies, taskSchedule } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance, taskSchedule } from "horsies";
 
 const buildReport = defineTask({ name: "build_report", input: { format: h.string() }, output: h.null() });
 
 export const scheduled = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [buildReport],
   schedule: {
     schedules: [
@@ -372,6 +417,10 @@ A log sink function gets the records, so the format does not apply to it.
 | `HRS-216` | A `retention` field |
 | `HRS-218` | A worker profile field |
 | `HRS-227` | A `payload` field |
+| `HRS-228` | `databaseOutageTolerance.durationMs` above the maximum of a worker (at the worker start) |
+| `HRS-229` | A fail-closed window below the regain overhead of a worker (at the worker start) |
+| `HRS-230` | `databaseOutageTolerance.durationMs`, `databaseOutageTolerance.heldResultsBudget` or a profile `heldResultsBudget` outside its bound |
+| `HRS-231` | A profile `heldResultsBudget` while the app declares `OutageTolerance.none()` |
 | `HRS-301` | A task contract listed twice, or two contracts with one task name |
 
 The full list of codes is on [Errors Reference](/horsies/tasks/errors/).

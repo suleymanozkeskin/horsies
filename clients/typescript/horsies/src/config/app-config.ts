@@ -8,7 +8,7 @@
 // - The parse checks only what the core's config reader needs before it can read the text (`checked.ts`); the core
 //   checks every rule of the config (the bridge's `checkAppConfig`).
 // - A refusal of the cluster cap has the code `HRS-201`; a refusal of a claim field has the code of the prefetch
-//   setting (`HRS-202`).
+//   setting (`HRS-202`); a refusal of an outage duration or a held results budget has the code `HRS-230`.
 
 import { HorsiesErrorCode } from "../_catalog/error_codes.ts";
 import type { HorsiesError } from "../app/refusal.ts";
@@ -16,6 +16,7 @@ import type { TracingConfigInput } from "../telemetry/tracing-config.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type DatabaseConfigInput, databaseJson } from "./database.ts";
+import { type OutageTolerance, outageToleranceJson } from "./outage-tolerance.ts";
 import {
   accepted,
   type Checked,
@@ -61,11 +62,17 @@ export type ClusterCapSetting =
   | { readonly kind: "noClusterCap" };
 
 /**
- * The config of an app, without its task and workflow lists. Only `database.databaseUrl` is required; every field left
- * out has the core's default.
+ * The config of an app, without its task and workflow lists. `database.databaseUrl` and `databaseOutageTolerance` are
+ * required; every field left out has the core's default.
  */
 export type AppConfigInput = QueueConfigInput & {
   readonly database: DatabaseConfigInput;
+  /**
+   * What the workers do while the database is away: `OutageTolerance.tolerate({ durationMs, heldResultsBudget })` rides
+   * through an outage of `durationMs` and holds finished results up to `heldResultsBudget`; `OutageTolerance.none()`
+   * holds no result. No default: the value is a choice of the workload.
+   */
+  readonly databaseOutageTolerance: OutageTolerance;
   /** The most tasks that run at once in the whole cluster, or no cap. Left out: `{ kind: "noClusterCap" }`. */
   readonly clusterWideCap?: ClusterCapSetting;
   readonly claim?: ClaimMode;
@@ -159,6 +166,10 @@ function coreConfigObject(input: AppConfigInput, environment: EnvironmentRead): 
   return checkedObject([
     queueEntries(input),
     entry("database", databaseJson(input.database, environment, "database")),
+    entry(
+      "database_outage_tolerance",
+      outageToleranceJson(input.databaseOutageTolerance, "databaseOutageTolerance"),
+    ),
     optionalEntry("cluster_wide_cap", input.clusterWideCap, (cap) => clusterCapJson(cap, "clusterWideCap")),
     claimEntries(input.claim, "claim"),
     optionalEntry("max_claim_renew_age_ms", input.maxClaimRenewAgeMs, (value) =>

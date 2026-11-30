@@ -4,7 +4,7 @@
 //   `MAX_CHUNKS` (1 GiB) on its own, so a runtime that ignores the cap cannot grow past the watchdog's bound.
 // - `probe`: returns 1.
 
-import { cli, defineTask, h, Horsies } from "../../../horsies/src/index.ts";
+import { cli, defineTask, h, Horsies, OutageTolerance } from "../../../horsies/src/index.ts";
 
 /** The most chunks that `allocate` keeps: 1 GiB of the heap. */
 const MAX_CHUNKS = 1024;
@@ -19,7 +19,7 @@ const probe = defineTask({ name: "probe", input: {}, output: h.int(), execution:
 // The isolate connects nowhere: the URL is never opened.
 const databaseUrl = { kind: "value", value: "postgresql://postgres@127.0.0.1:55432/horsies" } as const;
 
-const created = Horsies.create({ database: { databaseUrl }, tasks: [allocate, probe] });
+const created = Horsies.create({ database: { databaseUrl }, databaseOutageTolerance: OutageTolerance.none(), tasks: [allocate, probe] });
 
 if (!created.ok) {
   throw new Error(`the fixture app was refused: ${created.error.refusals.map((refused) => refused.message).join("; ")}`);

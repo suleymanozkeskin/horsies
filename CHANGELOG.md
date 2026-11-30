@@ -8,7 +8,7 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
-### Database outage tolerance (Python, Rust)
+### Database outage tolerance (Python, Rust, TypeScript)
 
 - **`database_outage_tolerance` is required in `AppConfig`.** It is
   `OutageTolerance.none()` (the worker holds no result through an outage) or
@@ -18,6 +18,13 @@ and there is no migration contract between pre-1.0 versions.
   value outside its bound is refused with `OUTAGE_TOLERANCE_INVALID`
   (`HRS-230`). `AppConfig::from_database_url` takes the tolerance as its second
   argument. A JSON or TOML config needs the key `database_outage_tolerance`.
+- **TypeScript: `databaseOutageTolerance` is required in `AppConfigInput`.** It
+  is `OutageTolerance.none()` or
+  `OutageTolerance.tolerate({ durationMs, heldResultsBudget })`, with
+  `heldResultsBudget` a `ByteSize` (`ByteSize.mebibytes(256)`), and
+  `WorkerProfileInput.heldResultsBudget` replaces the budget of one profile.
+  `Horsies.create` refuses a value outside its bound with `HRS-230` and the
+  path of the field.
 - **A worker profile may replace the budget.** `WorkerProfile.held_results_budget`
   (`Option<ByteSize>` in Rust). With `OutageTolerance.none()` the override is
   refused with `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` (`HRS-231`).

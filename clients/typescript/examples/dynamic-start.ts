@@ -5,7 +5,7 @@
 //   node examples/dynamic-start.ts worker --profile default
 //   node examples/dynamic-start.ts demo
 
-import { defineTask, defineWorkflow, h, Horsies, type Result, WorkflowId } from "horsies";
+import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, type Result, WorkflowId } from "horsies";
 
 import {
   DATABASE_URL,
@@ -59,6 +59,7 @@ const startReport = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [fetchSales, formatReport, startReport],
   workflows: [regionalReport],

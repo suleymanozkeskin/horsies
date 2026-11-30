@@ -14,12 +14,13 @@ import type { TraceArgument } from "../../../horsies/src/native/values/records.t
 import { h } from "../../../horsies/src/wire/public.ts";
 import { type Ok, ok } from "../../../horsies/src/wire/result.ts";
 import { DATABASE_URL, fakeEnvironment } from "./support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 const listed = defineTask({ name: "listed", input: { n: h.int() }, output: h.int() });
 const unlisted = defineTask({ name: "unlisted", input: {}, output: h.null() });
 
 function app(): Horsies {
-  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [listed] }, fakeEnvironment());
+  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [listed] }, fakeEnvironment());
 
   if (!created.ok) {
     throw new Error("the app of the hub tests is refused");

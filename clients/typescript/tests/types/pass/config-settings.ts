@@ -1,11 +1,14 @@
 // Compile-pass cases of the tagged settings: each worker profile setting kind, the pool recycle by age, each log sink
-// kind, and a switch over each kind of a codec refusal.
+// kind, a switch over each kind of a codec refusal, and each outage tolerance kind with the profile budget override.
 
 import {
+  type AppConfigInput,
+  ByteSize,
   type DatabaseConfigInput,
   type CodecRefused,
   configureLogging,
   type LogSinkSetting,
+  OutageTolerance,
   type WorkerProfileInput,
 } from "../../../horsies/src/index.ts";
 
@@ -25,6 +28,23 @@ export const broker: DatabaseConfigInput = {
   databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" },
   poolRecycle: { kind: "after", seconds: 3_600 },
 };
+
+export const tolerated: AppConfigInput = {
+  database: broker,
+  databaseOutageTolerance: OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) }),
+  workerProfiles: { io: { heldResultsBudget: ByteSize.mebibytes(64) } },
+};
+
+export const notTolerated: AppConfigInput = { database: broker, databaseOutageTolerance: OutageTolerance.none() };
+
+export function heldBytes(tolerance: OutageTolerance): number {
+  switch (tolerance.kind) {
+    case "none":
+      return 0;
+    case "tolerate":
+      return tolerance.heldResultsBudget.sizeBytes;
+  }
+}
 
 const toStderr: LogSinkSetting = { kind: "stderr" };
 

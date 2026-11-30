@@ -21,10 +21,11 @@ What a worker and a check do is on the shared pages: [Worker Architecture](/hors
 End the entry file with `cli.run`:
 
 ```ts
-import { cli, Horsies } from "horsies";
+import { cli, Horsies, OutageTolerance } from "horsies";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [],
 });

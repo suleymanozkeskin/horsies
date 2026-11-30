@@ -25,6 +25,7 @@ import {
   SERVER_URL_VARIABLE,
   TRANSACTION_POOL_URL_VARIABLE,
   urlWithDatabase,
+  withShortConnectTimeout,
   DATABASE_PREFIX_VARIABLE,
 } from "../support/database.ts";
 import { DATABASE_URL_VARIABLE, resolveTestDatabaseUrl } from "../../runtime/native/manifest.ts";
@@ -118,6 +119,18 @@ describe("the server settings", () => {
       ok: true,
       value: "postgresql://postgres:secret@127.0.0.1:55432/horsies_test_ts_00?sslmode=disable",
     });
+  });
+
+  test("a URL gets connect_timeout of 1 unless it sets one", () => {
+    assert.deepEqual(withShortConnectTimeout("postgresql://postgres@127.0.0.1:55432/db?sslmode=disable"), {
+      ok: true,
+      value: "postgresql://postgres@127.0.0.1:55432/db?sslmode=disable&connect_timeout=1",
+    });
+    assert.deepEqual(withShortConnectTimeout("postgresql://postgres@127.0.0.1:55432/db?connect_timeout=5"), {
+      ok: true,
+      value: "postgresql://postgres@127.0.0.1:55432/db?connect_timeout=5",
+    });
+    assert.equal(withShortConnectTimeout("not a url").ok, false);
   });
 });
 

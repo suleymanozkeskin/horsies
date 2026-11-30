@@ -8,14 +8,19 @@ import { type AppConfigInput, parseAppConfig } from "../../../horsies/src/config
 import type { EnvironmentRead } from "../../../horsies/src/config/secret.ts";
 import type { LogFormat, SchemaMode } from "../../../horsies/src/config/process-settings.ts";
 import type { WorkerProfileInput } from "../../../horsies/src/config/worker-profiles.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 const DATABASE_URL = "postgresql://horsies:secret@127.0.0.1:55432/horsies";
 
 const NO_ENVIRONMENT: EnvironmentRead = () => undefined;
 
-/** A config with only a database URL value and the given fields. */
+/** A config with only a database URL value, no outage tolerance and the given fields. */
 function configWith(fields: Partial<AppConfigInput>): AppConfigInput {
-  return { database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, ...fields };
+  return {
+    database: { databaseUrl: { kind: "value", value: DATABASE_URL } },
+    databaseOutageTolerance: OutageTolerance.none(),
+    ...fields,
+  };
 }
 
 /** The refusals of a config that the parse must refuse. */
@@ -40,22 +45,28 @@ describe("parseAppConfig", () => {
   test("a config with a URL value is accepted, and the text holds only the given fields", () => {
     assert.deepEqual(coreObjectOf(configWith({})), {
       database: { database_url: DATABASE_URL },
+      database_outage_tolerance: { kind: "none" },
       resend_on_transient_error: false,
     });
   });
 
   test("a URL from the environment is read at the parse", () => {
-    const input: AppConfigInput = { database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } } };
+    const input: AppConfigInput = {
+      database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } },
+      databaseOutageTolerance: OutageTolerance.none(),
+    };
+
     const environment: EnvironmentRead = (name) => (name === "APP_DATABASE_URL" ? DATABASE_URL : undefined);
 
     assert.deepEqual(coreObjectOf(input, environment), {
       database: { database_url: DATABASE_URL },
+      database_outage_tolerance: { kind: "none" },
       resend_on_transient_error: false,
     });
   });
 
   test("an environment variable that is not set is refused with HRS-203, and the message names the variable", () => {
-    const refusals = refusalsOf({ database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } } });
+    const refusals = refusalsOf({ database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } }, databaseOutageTolerance: OutageTolerance.none() });
 
     assert.deepEqual(
       refusals.map((one) => [one.code, one.path]),
@@ -106,6 +117,7 @@ describe("parseAppConfig", () => {
       queueMode: "custom",
       customQueues: [{ name: "urgent\uD800", priority: 1 }],
       database: { databaseUrl: { kind: "value", value: "postgresql://\uD800" } },
+      databaseOutageTolerance: OutageTolerance.none(),
       retention: { queueRetention: { ["bulk\uD800"]: { kind: "forever" } } },
     });
 
@@ -264,6 +276,7 @@ describe("parseAppConfig", () => {
       queueMode: "custom",
       customQueues: [{ name: "urgent", priority: 1.5 }],
       database: { databaseUrl: { kind: "fromEnv", name: "UNSET_URL" }, maxOverflow: -1 },
+      databaseOutageTolerance: OutageTolerance.none(),
       claim: { kind: "softCap", prefetchBuffer: 0.5, leaseMs: 30_000 },
       workerProfiles: { cpu: { drainTimeoutMs: 0 } },
     });
@@ -288,6 +301,7 @@ describe("parseAppConfig", () => {
     assert.deepEqual(parsed.value.logFormat, { kind: "textLogs" });
     assert.deepEqual(Object.keys(coreObjectOf(configWith({ schemaMode: "OBSERVE_ONLY", logFormat: { kind: "jsonLogs" } }))), [
       "database",
+      "database_outage_tolerance",
       "resend_on_transient_error",
     ]);
   });

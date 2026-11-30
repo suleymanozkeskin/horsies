@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 
-import { defineTask, defineWorkflow, h, Horsies, WorkflowId } from "../../../horsies/src/index.ts";
+import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "../../../horsies/src/index.ts";
 import { appCoreHandle } from "../../../horsies/src/app/core-access.ts";
 import { appInternals } from "../../../horsies/src/app/internals.ts";
 import { envelopeValue } from "../../../horsies/src/native/call/envelope.ts";
@@ -44,6 +44,7 @@ const parent = defineWorkflow(
 function testApp(): Horsies {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
+    databaseOutageTolerance: OutageTolerance.none(),
     tasks: [greet],
     workflows: [hello, parent],
   });

@@ -14,7 +14,7 @@
 
 import { dlopenFiles } from "./dlopen-spy.ts";
 
-import { cli, configureLogging, defineTask, h, Horsies, TaskId } from "../../../../horsies/src/index.ts";
+import { cli, configureLogging, defineTask, h, Horsies, OutageTolerance, TaskId } from "../../../../horsies/src/index.ts";
 
 configureLogging({ levels: { default: "INFO" } });
 
@@ -48,10 +48,11 @@ const facadesProbe = defineTask({ name: "facades_probe", input: {}, output: h.st
 
 const created = Horsies.create({
   database: { databaseUrl },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [probe, spin, sendAndWait, exitNow, throwLater, rejectUnawaited, foreignState, facadesProbe],
 });
 
-const otherApp = Horsies.create({ database: { databaseUrl }, tasks: [] });
+const otherApp = Horsies.create({ database: { databaseUrl }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] });
 
 if (!otherApp.ok) {
   throw new Error("the second fixture app was refused");

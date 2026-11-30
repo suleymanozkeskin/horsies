@@ -21,11 +21,12 @@ import type { EventHandlerOptions, HandlerChildStartHook } from "../../../horsie
 import { ClientDefect } from "../../../horsies/src/thrown-errors.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { DATABASE_URL, fakeChecks, fakeEnvironment } from "../app/support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 const listed = defineTask({ name: "listed", input: {}, output: h.null() });
 
 function app(): Horsies {
-  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [listed] }, fakeEnvironment());
+  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [listed] }, fakeEnvironment());
 
   if (!created.ok) {
     throw new Error("the app of the event tests is refused");

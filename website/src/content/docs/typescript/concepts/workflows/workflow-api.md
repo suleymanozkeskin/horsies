@@ -12,7 +12,7 @@ A workflow is a DAG of task nodes and sub-workflow nodes. `defineWorkflow` gives
 ## Define and Start a Workflow
 
 ```ts
-import { defineTask, defineWorkflow, h, Horsies, WorkflowId } from "horsies";
+import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "horsies";
 
 const Order = h.object({
   orderId: h.uuid(),
@@ -81,6 +81,7 @@ List the tasks and the workflows in `Horsies.create`, then start the workflow:
 ```ts
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [validateOrder, reserveStock, chargePayment, sendReceipt],
   workflows: [fulfilOrder],
 });
@@ -433,7 +434,7 @@ A task body can start a workflow through the app. In a worker child, the start g
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, defineWorkflow, h, Horsies, WorkflowId } from "horsies";
+import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "horsies";
 
 const buildReport = defineTask({ name: "build_report", input: { region: h.string() }, output: h.string() });
 
@@ -457,6 +458,7 @@ const startReport = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [buildReport, startReport],
   workflows: [regionReport],
 });

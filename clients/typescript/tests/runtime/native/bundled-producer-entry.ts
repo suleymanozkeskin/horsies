@@ -3,7 +3,7 @@
 
 import { z } from "zod";
 
-import { defineTask, Horsies } from "../../../horsies/src/index.ts";
+import { defineTask, Horsies, OutageTolerance } from "../../../horsies/src/index.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { testDatabaseUrl } from "./manifest.ts";
 
@@ -20,6 +20,7 @@ const placeOrder = defineTask({
 async function outcome(): Promise<string> {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
+    databaseOutageTolerance: OutageTolerance.none(),
     tasks: [placeOrder],
   });
 

@@ -44,12 +44,13 @@ export const sendReceipt = defineTask({
 
 <!-- ts-check: skip partial -- imports ./contracts.ts, the module of the block above -->
 ```ts
-import { Horsies } from "horsies";
+import { Horsies, OutageTolerance } from "horsies";
 
 import { sendReceipt } from "./contracts.ts";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [sendReceipt],
 });

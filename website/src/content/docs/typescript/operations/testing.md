@@ -22,7 +22,7 @@ tags: [typescript, testing, unit test, TaskRuntime, forTest, implementation.run,
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AttemptNumber, defineTask, h, Horsies, TaskId, TaskRuntime } from "horsies";
+import { AttemptNumber, defineTask, h, Horsies, OutageTolerance, TaskId, TaskRuntime } from "horsies";
 
 const validateOrder = defineTask({
   name: "validate_order",
@@ -39,6 +39,7 @@ const welcomeUser = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "value", value: "postgresql://localhost/horsies_test" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [validateOrder, welcomeUser],
 });
 
