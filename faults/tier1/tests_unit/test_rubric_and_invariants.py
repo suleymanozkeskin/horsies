@@ -59,6 +59,9 @@ from faults.tier1.harness.verdicts import (
     L10Observation,
     L16Observation,
     L17Observation,
+    L36Observation,
+    L36TaskBurstObservation,
+    L36WorkflowBurstObservation,
     TaskExecutionKind,
     decide_l01_verdict,
     decide_l02_verdict,
@@ -70,6 +73,7 @@ from faults.tier1.harness.verdicts import (
     decide_l10_verdict,
     decide_l16_verdict,
     decide_l17_verdict,
+    decide_l36_verdict,
     execution_mode_matches_marker,
 )
 
@@ -753,6 +757,160 @@ def test_decide_l17_verdict_all_outcomes() -> None:
     ).verdict is Verdict.RED
     assert decide_l17_verdict(
         L17Observation(True, True, False, 3.0, 6.0, 0, 'COMPLETED', (1, 2), 1),
+    ).verdict is Verdict.RED
+
+
+def test_decide_l36_verdict_all_outcomes() -> None:
+    def _burst(
+        case_id: str,
+        mode: TaskExecutionKind,
+        batch_size: int,
+    ) -> L36TaskBurstObservation:
+        return L36TaskBurstObservation(
+            case_id=case_id,
+            execution_mode=mode,
+            batch_size=batch_size,
+            toxic_proven_initial=True,
+            toxic_proven_after_returning=True,
+            toxic_proven_before_clear=True,
+            mode_proven=True,
+            marker_ids_match_sent=True,
+            returning_spread_ms=30.0,
+            max_returning_spread_ms=1_000.0,
+            dropped_backend_count=2,
+            committed_while_reset_active=2,
+            completed_count=batch_size,
+            failed_count=0,
+            worker_crashed_count=0,
+            payload_mismatch_count=0,
+            max_attempts=1,
+            worker_running_after=True,
+        )
+
+    iso = _burst('isolated_burst', TaskExecutionKind.ISOLATED, 4)
+    sh_async = _burst('shared_async_burst', TaskExecutionKind.SHARED_ASYNC, 4)
+    sh_thread = _burst('shared_thread_burst', TaskExecutionKind.SHARED_THREAD, 4)
+    batch64 = _burst('batch64_shared_async', TaskExecutionKind.SHARED_ASYNC, 64)
+    bursts = (iso, sh_async, sh_thread, batch64)
+    wf_ok = L36WorkflowBurstObservation(
+        workflow_count=10,
+        expected_total_tasks=40,
+        observed_total_tasks=40,
+        toxic_proven_initial=True,
+        toxic_proven_before_clear=True,
+        pre_fault_mode_proven=True,
+        post_fault_mode_proven=True,
+        promote_dropped_backend_count=3,
+        iso_dropped_backend_count=2,
+        dependents_advanced_during_reset=12,
+        promote_phase2_pending_seen_max=2,
+        iso_nodes_completed_during_reset=4,
+        iso_phase2_pending_seen_max=1,
+        completed_workflows=10,
+        output_mismatch_count=0,
+        failed_task_count=0,
+        worker_crashed_count=0,
+        max_task_attempts=1,
+        worker_running_after=True,
+    )
+
+    # Empty bursts or missing workflow burst -> NOT_EXERCISED.
+    assert decide_l36_verdict(L36Observation((), wf_ok)).verdict is Verdict.NOT_EXERCISED
+    assert decide_l36_verdict(L36Observation(bursts, None)).verdict is Verdict.NOT_EXERCISED
+
+    # All task bursts and workflow burst proven and healthy -> GREEN.
+    green = decide_l36_verdict(L36Observation(bursts, wf_ok))
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None
+    assert 'SHARED_ASYNCx64' in green.fault_proof
+    assert 'SHARED_THREADx4' in green.fault_proof
+    assert 'dep_adv=12' in green.fault_proof
+    assert 'iso_done=4' in green.fault_proof
+
+    # Missing toxic/mode/marker/spread/backend-drop/commit-overlap proof -> INCONCLUSIVE.
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, toxic_proven_after_returning=False), sh_async), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(sh_async, mode_proven=False), iso), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(batch64, marker_ids_match_sent=False),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(batch64, returning_spread_ms=1_500.0),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, dropped_backend_count=0),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, committed_while_reset_active=0),), wf_ok),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, promote_dropped_backend_count=0)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, iso_dropped_backend_count=0)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(
+            bursts,
+            replace(wf_ok, dependents_advanced_during_reset=0, promote_phase2_pending_seen_max=0),
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(
+            bursts,
+            replace(wf_ok, iso_nodes_completed_during_reset=0, iso_phase2_pending_seen_max=0),
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, pre_fault_mode_proven=False)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, post_fault_mode_proven=False)),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Product failures -> RED (never masked by commit overlap or missing post-fault markers).
+    assert decide_l36_verdict(
+        L36Observation(
+            (replace(iso, committed_while_reset_active=0, completed_count=3, failed_count=1, worker_crashed_count=1),),
+            wf_ok,
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation((replace(sh_thread, payload_mismatch_count=1),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation((replace(batch64, max_attempts=2),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation((replace(iso, worker_running_after=False),), wf_ok),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, observed_total_tasks=41)),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, output_mismatch_count=1)),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(
+            bursts,
+            replace(
+                wf_ok,
+                completed_workflows=9,
+                observed_total_tasks=39,
+                failed_task_count=1,
+                worker_crashed_count=1,
+                post_fault_mode_proven=False,
+            ),
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, max_task_attempts=2)),
+    ).verdict is Verdict.RED
+    assert decide_l36_verdict(
+        L36Observation(bursts, replace(wf_ok, worker_running_after=False)),
     ).verdict is Verdict.RED
 
 

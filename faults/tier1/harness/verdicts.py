@@ -742,3 +742,140 @@ def decide_l17_verdict(obs: L17Observation) -> VerdictDecision:
     ):
         return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
     return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L36: Downstream reset_peer on finalize (all modes + batch) and phase-2 replies
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L36TaskBurstObservation:
+    case_id: str
+    execution_mode: TaskExecutionKind
+    batch_size: int
+    toxic_proven_initial: bool
+    toxic_proven_after_returning: bool
+    toxic_proven_before_clear: bool
+    mode_proven: bool
+    marker_ids_match_sent: bool
+    returning_spread_ms: float
+    max_returning_spread_ms: float
+    dropped_backend_count: int
+    committed_while_reset_active: int
+    completed_count: int
+    failed_count: int
+    worker_crashed_count: int
+    payload_mismatch_count: int
+    max_attempts: int
+    worker_running_after: bool
+
+
+@dataclass(frozen=True, slots=True)
+class L36WorkflowBurstObservation:
+    workflow_count: int
+    expected_total_tasks: int
+    observed_total_tasks: int
+    toxic_proven_initial: bool
+    toxic_proven_before_clear: bool
+    pre_fault_mode_proven: bool
+    post_fault_mode_proven: bool
+    promote_dropped_backend_count: int
+    iso_dropped_backend_count: int
+    dependents_advanced_during_reset: int
+    promote_phase2_pending_seen_max: int
+    iso_nodes_completed_during_reset: int
+    iso_phase2_pending_seen_max: int
+    completed_workflows: int
+    output_mismatch_count: int
+    failed_task_count: int
+    worker_crashed_count: int
+    max_task_attempts: int
+    worker_running_after: bool
+
+
+@dataclass(frozen=True, slots=True)
+class L36Observation:
+    task_bursts: tuple[L36TaskBurstObservation, ...]
+    workflow_burst: L36WorkflowBurstObservation | None
+
+
+def decide_l36_verdict(obs: L36Observation) -> VerdictDecision:
+    """Decide L36 verdict across all-mode finalize bursts and workflow phase-2 reply resets. Pure."""
+    if not obs.task_bursts or obs.workflow_burst is None:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    wf = obs.workflow_burst
+    for case in obs.task_bursts:
+        toxic_proven = (
+            case.toxic_proven_initial
+            and case.toxic_proven_after_returning
+            and case.toxic_proven_before_clear
+        )
+        if not (toxic_proven and case.mode_proven and case.marker_ids_match_sent):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.dropped_backend_count < 1:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    if not (wf.toxic_proven_initial and wf.toxic_proven_before_clear and wf.pre_fault_mode_proven):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if wf.promote_dropped_backend_count < 1 or wf.iso_dropped_backend_count < 1:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    burst_labels = [
+        f'{c.case_id}({c.execution_mode.value}x{c.batch_size},'
+        f'dropped_pg={c.dropped_backend_count},'
+        f'committed_during_rst={c.committed_while_reset_active})'
+        for c in obs.task_bursts
+    ]
+    proof = (
+        'reset_peer_verified:'
+        + ','.join(burst_labels)
+        + f';wf(promote_dropped_pg={wf.promote_dropped_backend_count},'
+        + f'dep_adv={wf.dependents_advanced_during_reset},'
+        + f'promote_p2_max={wf.promote_phase2_pending_seen_max},'
+        + f'iso_dropped_pg={wf.iso_dropped_backend_count},'
+        + f'iso_done={wf.iso_nodes_completed_during_reset},'
+        + f'iso_p2_max={wf.iso_phase2_pending_seen_max})'
+    )
+
+    # Evaluate product outcomes BEFORE checking commit/phase2 overlap or post-fault dependent
+    # markers so a real crash/failure caused by reset_peer is reported as RED, never INCONCLUSIVE.
+    for case in obs.task_bursts:
+        task_ok = (
+            case.completed_count == case.batch_size
+            and case.failed_count == 0
+            and case.worker_crashed_count == 0
+            and case.payload_mismatch_count == 0
+            and case.max_attempts == 1
+            and case.worker_running_after
+        )
+        if not task_ok:
+            return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    wf_ok = (
+        wf.completed_workflows == wf.workflow_count
+        and wf.output_mismatch_count == 0
+        and wf.observed_total_tasks == wf.expected_total_tasks
+        and wf.failed_task_count == 0
+        and wf.worker_crashed_count == 0
+        and wf.max_task_attempts == 1
+        and wf.worker_running_after
+    )
+    if not wf_ok:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    # Every product check passed: require positive proof of post-fault execution modes and that
+    # finalize commits and both workflow phase-2 waves actually overlapped active reset_peer.
+    if any(c.committed_while_reset_active < 1 for c in obs.task_bursts):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if not wf.post_fault_mode_proven:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if wf.dependents_advanced_during_reset < 1 and wf.promote_phase2_pending_seen_max < 1:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if wf.iso_nodes_completed_during_reset < 1 and wf.iso_phase2_pending_seen_max < 1:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
