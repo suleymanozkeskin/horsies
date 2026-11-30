@@ -1,0 +1,24 @@
+[package]
+name = "horsies-contract-check"
+version = "0.8.2"
+edition = "2021"
+description = "Repository tool: the CI contract check of the cluster contract (snapshot, release line, rules). Never published."
+license = "MIT"
+publish = false
+
+[lib]
+name = "horsies_contract_check"
+path = "src/lib.rs"
+
+[[bin]]
+name = "horsies-contract-snapshot"
+path = "src/main.rs"
+
+[dependencies]
+horsies-core = { path = "../../core" }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "time", "net", "io-util"] }
+tokio-postgres = "=0.7.18"
+
+[lints]
+workspace = true
