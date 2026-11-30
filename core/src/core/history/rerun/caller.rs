@@ -8,8 +8,9 @@
 //!   cast on each parameter, and every value and column has a built-in type
 //!   ([`CallerType`]), so the caller's driver infers nothing and needs no
 //!   type extension.
-//! - [`CallerTransaction`]: the one method a transaction needs, to run one
-//!   such statement and give its one row. The Rust client implements it for
+//! - [`CallerTransaction`]: the two methods a transaction needs, to run one
+//!   such statement and give its one row, and to classify its driver error
+//!   by SQLSTATE ([`SqlStateOf`]). The Rust client implements it for
 //!   `tokio_postgres::Transaction` and `sqlx::Transaction<'_, Postgres>`.
 //!   The core's own [`Transaction`] implements it here, so the core's own
 //!   path needs no adapter.
@@ -23,8 +24,8 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{one_row, RowDecodeError};
 use crate::db::{
-    ParameterBinder, ParameterType, Row, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline,
+    NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
+    TypedStatement, UnknownOutcomeCause, WorkDeadline,
 };
 
 /// The types a caller statement binds and reads: built-in PostgreSQL types
@@ -463,6 +464,100 @@ pub trait CallerTransaction: Send {
         &mut self,
         statement: &CallerStatement,
     ) -> impl Future<Output = Result<CallerRow, Self::Error>> + Send;
+
+    /// The SQLSTATE of a driver error that this transaction gave. Pure: it
+    /// reads `error` and runs nothing.
+    fn sql_state(error: &Self::Error) -> SqlStateOf;
+}
+
+/// Why a text is not a SQLSTATE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SqlStateCodeRefused {
+    /// The text is not five bytes long.
+    #[error("a SQLSTATE has {SQL_STATE_LENGTH} bytes; the text has {given_bytes}")]
+    WrongLength { given_bytes: usize },
+    /// The byte at `position` (from 0) is not an ASCII digit or an
+    /// uppercase letter.
+    #[error("byte {position} of a SQLSTATE must be an ASCII digit or an uppercase letter")]
+    InvalidByte { position: usize },
+}
+
+/// The length of a SQLSTATE.
+const SQL_STATE_LENGTH: usize = 5;
+
+/// The length of a SQLSTATE class (its first characters).
+const SQL_STATE_CLASS_LENGTH: usize = 2;
+
+/// A five-character PostgreSQL SQLSTATE, such as `42P01`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SqlStateCode([u8; SQL_STATE_LENGTH]);
+
+impl SqlStateCode {
+    /// Parse `text`.
+    ///
+    /// Errors: [`SqlStateCodeRefused`] when `text` is not five ASCII digits
+    /// or uppercase letters.
+    pub fn parse(text: &str) -> Result<Self, SqlStateCodeRefused> {
+        let bytes: [u8; SQL_STATE_LENGTH] =
+            text.as_bytes()
+                .try_into()
+                .map_err(|_| SqlStateCodeRefused::WrongLength {
+                    given_bytes: text.len(),
+                })?;
+        match bytes
+            .iter()
+            .position(|byte| !(byte.is_ascii_digit() || byte.is_ascii_uppercase()))
+        {
+            None => Ok(Self(bytes)),
+            Some(position) => Err(SqlStateCodeRefused::InvalidByte { position }),
+        }
+    }
+
+    /// The five characters.
+    pub fn as_str(&self) -> &str {
+        // Every byte is ASCII, checked by `parse`, the only constructor.
+        std::str::from_utf8(&self.0).expect("a SqlStateCode holds ASCII bytes only")
+    }
+
+    /// The class: the first two characters (`40` is a serialization failure
+    /// or a deadlock, `08` a connection failure).
+    pub fn class(&self) -> &str {
+        &self.as_str()[..SQL_STATE_CLASS_LENGTH]
+    }
+}
+
+impl std::fmt::Display for SqlStateCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// What a driver error says about SQLSTATE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlStateOf {
+    /// The server refused the statement with this SQLSTATE.
+    Database(SqlStateCode),
+    /// The server refused the statement, and the driver gave no SQLSTATE.
+    DatabaseCodeAbsent,
+    /// The server refused the statement, and the driver's code is not five
+    /// ASCII digits or uppercase letters. The caller still holds the driver
+    /// error with the text.
+    DatabaseCodeMalformed,
+    /// The error did not come from a server reply (connection, encoding,
+    /// decoding).
+    NotADatabaseError,
+}
+
+impl SqlStateOf {
+    /// The classification of a server error whose driver code text is
+    /// `code`. Pure.
+    pub fn of_database_error_code(code: Option<&str>) -> Self {
+        match code.map(SqlStateCode::parse) {
+            Some(Ok(state)) => Self::Database(state),
+            Some(Err(_)) => Self::DatabaseCodeMalformed,
+            None => Self::DatabaseCodeAbsent,
+        }
+    }
 }
 
 /// Why a caller statement failed on the core's own transaction.
@@ -513,6 +608,54 @@ impl CallerTransaction for OwnTransaction<'_, '_> {
         let rows = self.transaction.query(&bound, self.deadline).await?;
         let row = one_row(rows, statement.statement)?;
         Ok(decode_row(&row, statement)?)
+    }
+
+    fn sql_state(error: &OwnTransactionError) -> SqlStateOf {
+        match error {
+            OwnTransactionError::Statement(failure) => failure_sql_state(failure),
+            OwnTransactionError::RowDecode(_) => SqlStateOf::NotADatabaseError,
+        }
+    }
+}
+
+/// The SQLSTATE of a statement failure that carries a server error. The
+/// `NotSentCause::TransactionAborted` and `NotSentCause::Checkout` arms are
+/// `NotADatabaseError` by design: a transaction that is open and running
+/// this statement has passed its checkout and is not yet aborted, so they
+/// do not occur mid-transaction.
+fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
+    let database = |code: &str| SqlStateOf::of_database_error_code(Some(code));
+    match failure {
+        StatementFailure::StatementRefused { cause, .. } => {
+            database(cause.server_error().code().code())
+        }
+        StatementFailure::OutcomeUnknown {
+            cause: UnknownOutcomeCause::SessionTerminated(error),
+            ..
+        } => database(error.code().code()),
+        StatementFailure::NotSent {
+            cause: NotSentCause::PrepareFailed(error),
+            ..
+        } => match error.code() {
+            Some(code) => database(code.code()),
+            None => SqlStateOf::NotADatabaseError,
+        },
+        StatementFailure::OutcomeUnknown {
+            cause:
+                UnknownOutcomeCause::ConnectionLost(_)
+                | UnknownOutcomeCause::DriverFailed(_)
+                | UnknownOutcomeCause::NoReplyWithinBound { .. }
+                | UnknownOutcomeCause::ReplicationWaitCancelled,
+            ..
+        }
+        | StatementFailure::NotSent {
+            cause:
+                NotSentCause::Checkout(_)
+                | NotSentCause::ConnectionClosed
+                | NotSentCause::ConnectionDiscarded
+                | NotSentCause::TransactionAborted { .. },
+            ..
+        } => SqlStateOf::NotADatabaseError,
     }
 }
 
@@ -610,6 +753,58 @@ fn decode_column(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A SQLSTATE is five digits or uppercase letters; anything else is
+    /// refused, and the class is the first two characters.
+    #[test]
+    fn sql_state_parses_five_valid_characters_only() {
+        let state = SqlStateCode::parse("40001").unwrap();
+        assert_eq!((state.as_str(), state.class()), ("40001", "40"));
+        for text in ["", "4000", "400011", "4000a", "40 01", "abcde", "400\u{e9}"] {
+            assert!(SqlStateCode::parse(text).is_err(), "{text:?}");
+        }
+        // Four characters, five bytes: the length check passes, the byte check
+        // refuses the first byte of the two-byte character.
+        assert_eq!(
+            SqlStateCode::parse("400\u{e9}"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 3 })
+        );
+        assert_eq!(
+            SqlStateCode::parse("abcde"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 0 })
+        );
+        assert_eq!(
+            SqlStateCode::parse("4000a"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 4 })
+        );
+    }
+
+    /// Each outcome of the code text has its own variant.
+    #[test]
+    fn database_error_code_text_maps_to_its_variant() {
+        assert_eq!(
+            SqlStateOf::of_database_error_code(Some("42883")),
+            SqlStateOf::Database(SqlStateCode::parse("42883").unwrap())
+        );
+        assert_eq!(
+            SqlStateOf::of_database_error_code(Some("bad")),
+            SqlStateOf::DatabaseCodeMalformed
+        );
+        assert_eq!(
+            SqlStateOf::of_database_error_code(None),
+            SqlStateOf::DatabaseCodeAbsent
+        );
+    }
+
+    /// The core's own transaction: a row decode failure is no server reply.
+    #[test]
+    fn own_transaction_row_decode_failure_is_not_a_database_error() {
+        let error = OwnTransactionError::RowDecode(RowDecodeError::NoRow { statement: "s" });
+        assert_eq!(
+            <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+            SqlStateOf::NotADatabaseError
+        );
+    }
 
     static READ: TypedStatement = TypedStatement::new(
         "caller_read",

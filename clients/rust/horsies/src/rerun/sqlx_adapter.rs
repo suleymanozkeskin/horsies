@@ -2,7 +2,8 @@
 //! rerun.
 
 use horsies_core::{
-    CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, StatementValue,
+    CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, SqlStateOf,
+    StatementValue,
 };
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
@@ -47,6 +48,19 @@ impl CallerTransaction for SqlxCaller<'_, '_> {
             .map(|(index, column)| column_value(&row, index, column))
             .collect::<Result<Vec<StatementValue>, sqlx::Error>>()
             .map(CallerRow::new)
+    }
+
+    fn sql_state(error: &sqlx::Error) -> SqlStateOf {
+        match error {
+            sqlx::Error::Database(database_error) => {
+                SqlStateOf::of_database_error_code(database_error.code().as_deref())
+            }
+            // `sqlx::Error` is non_exhaustive, so a wildcard is required.
+            // Every other variant (I/O, protocol, decode, pool, ...) is not
+            // a server reply; `BeginFailed` and `Migrate` cannot occur on
+            // `query_one` inside the caller's open transaction.
+            _ => SqlStateOf::NotADatabaseError,
+        }
     }
 }
 
@@ -123,4 +137,79 @@ fn column_value(
             .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(index)?
             .map_or(null, StatementValue::Timestamptz),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::fmt;
+
+    use sqlx::error::{DatabaseError, ErrorKind};
+
+    use super::*;
+
+    /// A server error with a chosen code.
+    #[derive(Debug)]
+    struct ServerError(Option<&'static str>);
+
+    impl fmt::Display for ServerError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("scripted server error")
+        }
+    }
+
+    impl std::error::Error for ServerError {}
+
+    impl DatabaseError for ServerError {
+        fn message(&self) -> &str {
+            "scripted server error"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            self.0.map(Cow::Borrowed)
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    fn database_error(code: Option<&'static str>) -> sqlx::Error {
+        sqlx::Error::Database(Box::new(ServerError(code)))
+    }
+
+    /// A server error gives its SQLSTATE; a server error without a valid
+    /// code and an error that is no server reply are distinct answers.
+    #[test]
+    fn sql_state_classifies_each_kind_of_error() {
+        let missing = horsies_core::SqlStateCode::parse("42P01").unwrap();
+        assert_eq!(
+            SqlxCaller::sql_state(&database_error(Some("42P01"))),
+            SqlStateOf::Database(missing)
+        );
+        assert_eq!(
+            SqlxCaller::sql_state(&database_error(None)),
+            SqlStateOf::DatabaseCodeAbsent
+        );
+        assert_eq!(
+            SqlxCaller::sql_state(&database_error(Some("not a code"))),
+            SqlStateOf::DatabaseCodeMalformed
+        );
+        assert_eq!(
+            SqlxCaller::sql_state(&sqlx::Error::PoolClosed),
+            SqlStateOf::NotADatabaseError
+        );
+    }
 }
