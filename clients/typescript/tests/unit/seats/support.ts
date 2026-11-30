@@ -24,6 +24,7 @@ import {
 } from "../../../horsies/src/seats/protocol.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { DATABASE_URL, fakeEnvironment, TASK_ID } from "../app/support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 /** A `SHARED_THREAD` task with a sync body in the tests. */
 export const crunch = defineTask({
@@ -45,7 +46,7 @@ export const fetchPage = defineTask({
 
 /** The app of `crunch` and `fetchPage`, built with the fakes; a failed create fails the test. */
 export function seatApp(): Horsies {
-  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [crunch, fetchPage] }, fakeEnvironment());
+  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [crunch, fetchPage] }, fakeEnvironment());
 
   if (!created.ok) {
     assert.fail(`the seat app was refused: ${created.error.refusals.map((refused) => refused.message).join("; ")}`);

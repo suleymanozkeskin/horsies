@@ -14,7 +14,7 @@ A body returns an error with `err({ code, message?, data? })`. The code is one o
 `errorCodes` of `defineTask` lists the codes that the task may return, as literals:
 
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const chargeCard = defineTask({
   name: "charge_card",
@@ -41,6 +41,7 @@ The listed codes are the task's [declared error codes](/horsies/tasks/errors/#de
 ```ts
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [chargeCard],
 });
 

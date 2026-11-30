@@ -151,6 +151,7 @@ const WORKFLOW_SAMPLE: WorkflowSpecData = {
 /** The config text of an app with the profile `io` of one isolated child. */
 const WORKER_CONFIG = JSON.stringify({
   database: { database_url: "postgresql://127.0.0.1:55432/horsies" },
+  database_outage_tolerance: { kind: "tolerate", duration_ms: 60_000, held_results_budget_bytes: 268_435_456 },
   worker_profiles: { io: { isolated: { kind: "isolated_children", count: 1 } } },
 });
 

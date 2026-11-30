@@ -25,6 +25,7 @@ import { h } from "../../../horsies/src/wire/public.ts";
 import { probeAddon } from "./callback-probe.ts";
 import { EXIT_RECORD_CODE, EXIT_RECORD_MESSAGE } from "./logging-cases.ts";
 import { manifestJson, testDatabaseUrl } from "./manifest.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 // The addon of these tests is the dev build that HORSIES_NATIVE_ADDON_PATH names.
 void requireDevAddon();
@@ -95,6 +96,7 @@ async function idleExitWithSink(): Promise<string> {
 async function commandJsonLines(): Promise<string> {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
+    databaseOutageTolerance: OutageTolerance.none(),
     tasks: [],
     logFormat: { kind: "jsonLogs" },
   });
@@ -232,6 +234,7 @@ function warningRules(): NativeSendRules {
   const config = parseAppConfig(
     {
       database: { databaseUrl: { kind: "value", value: UNUSED_DATABASE_URL } },
+      databaseOutageTolerance: OutageTolerance.none(),
       payload: { warnBytes: { kind: "bytes", bytes: WARN_BYTES } },
     },
     () => undefined,

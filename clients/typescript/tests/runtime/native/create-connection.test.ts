@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { defineTask, h, Horsies } from "../../../horsies/src/index.ts";
+import { defineTask, h, Horsies, OutageTolerance } from "../../../horsies/src/index.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 
 // The addon of these tests is the dev build that HORSIES_NATIVE_ADDON_PATH names.
@@ -24,6 +24,7 @@ const SAME_URL_TEXT = "must not use the transaction-pool URL";
 /** Creates an app in PgBouncer transaction mode with the pooled URL `pooled` and the session URL `session`. */
 function createPooled(pooled: string, session: string): ReturnType<typeof Horsies.create> {
   return Horsies.create({
+    databaseOutageTolerance: OutageTolerance.none(),
     database: {
       databaseUrl: { kind: "value", value: pooled },
       connection: { kind: "pgbouncerTransaction", sessionDatabaseUrl: { kind: "value", value: session } },

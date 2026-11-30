@@ -9,7 +9,7 @@
 //
 // `demo` prints each schedule and the state that the scheduler stored for it.
 
-import { defineTask, h, Horsies, type Result, type ScheduleStateInfo, taskSchedule } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance, type Result, type ScheduleStateInfo, taskSchedule } from "horsies";
 
 import { DATABASE_URL, DEFAULT_PROFILE, DEMO_DONE, demoFailed, ISOLATED_PROFILE, printLine, refusalLines, runExample } from "./support.ts";
 
@@ -35,6 +35,7 @@ const SCHEDULES = [
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [recordHeartbeat, compactLogs],
   schedule: { schedules: SCHEDULES },

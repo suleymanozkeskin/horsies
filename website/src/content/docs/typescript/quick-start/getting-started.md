@@ -31,7 +31,7 @@ The package is an ES module. Set `"type": "module"` in the `package.json` of the
 `main.ts`:
 
 ```ts
-import { cli, defineTask, h, Horsies } from "horsies";
+import { cli, defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const greet = defineTask({
   name: "greet",
@@ -42,6 +42,7 @@ const greet = defineTask({
 // Every process builds the same app: the producer, the worker and each child.
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [greet],
 });

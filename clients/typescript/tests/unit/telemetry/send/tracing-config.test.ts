@@ -19,6 +19,7 @@ import { h } from "../../../../horsies/src/wire/public.ts";
 import { NO_OP_START_OBSERVER } from "../../../../horsies/src/workflow/start.ts";
 import { catalogRefusal, DATABASE_URL, fakeChecks, fakeEnvironment } from "../../app/support.ts";
 import { API, installSdk, recordedWarnings } from "../support.ts";
+import { OutageTolerance } from "../../../../horsies/src/config/outage-tolerance.ts";
 
 const listed = defineTask({ name: "listed", input: {}, output: h.null() });
 
@@ -153,7 +154,7 @@ describe("Horsies.create and the tracing step", () => {
     const { loader } = countingLoader(MISSING);
 
     const created = createHorsies(
-      { database: { databaseUrl: { kind: "fromEnv", name: "NOT_SET" } }, tracing: { kind: "otelTracing" }, tasks: [listed] },
+      { database: { databaseUrl: { kind: "fromEnv", name: "NOT_SET" } }, databaseOutageTolerance: OutageTolerance.none(), tracing: { kind: "otelTracing" }, tasks: [listed] },
       fakeEnvironment({ otelApi: loader }),
     );
 
@@ -172,7 +173,7 @@ describe("Horsies.create and the tracing step", () => {
     });
 
     const created = createHorsies(
-      { database: { databaseUrl: DATABASE_URL }, tracing: { kind: "otelTracing" }, tasks: [listed] },
+      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tracing: { kind: "otelTracing" }, tasks: [listed] },
       fakeEnvironment({ otelApi: loader, checks }),
     );
 
@@ -182,7 +183,7 @@ describe("Horsies.create and the tracing step", () => {
 
   test("an app with no tracing never loads the API", () => {
     const { loader, calls } = countingLoader(MISSING);
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [listed] }, fakeEnvironment({ otelApi: loader }));
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [listed] }, fakeEnvironment({ otelApi: loader }));
 
     assert.equal(created.ok, true);
     assert.equal(calls.count, 0);
@@ -191,11 +192,11 @@ describe("Horsies.create and the tracing step", () => {
 
   test("an app with otel tracing has the attempt-span observers; an app with none has the ones that do nothing", () => {
     const traced = createHorsies(
-      { database: { databaseUrl: DATABASE_URL }, tracing: { kind: "otelTracing" }, tasks: [listed] },
+      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tracing: { kind: "otelTracing" }, tasks: [listed] },
       fakeEnvironment({ otelApi: countingLoader({ kind: "loaded", api: API }).loader }),
     );
 
-    const plain = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [listed] }, fakeEnvironment());
+    const plain = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [listed] }, fakeEnvironment());
 
     assert.notEqual(traced.ok ? bodyObserverOf(appInternals(traced.value)) : NO_BODY_OBSERVER, NO_BODY_OBSERVER);
     assert.equal(plain.ok ? bodyObserverOf(appInternals(plain.value)) : undefined, NO_BODY_OBSERVER);
@@ -204,7 +205,7 @@ describe("Horsies.create and the tracing step", () => {
   });
 
   test("a context that Horsies.create did not make has no tracing parts: ClientDefect", () => {
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [listed] }, fakeEnvironment());
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [listed] }, fakeEnvironment());
     const context = created.ok ? appInternals(created.value) : assert.fail("the app is refused");
 
     assert.equal(tracingPartsOfApp(context).setting.kind, "noTracing");
@@ -215,7 +216,7 @@ describe("Horsies.create and the tracing step", () => {
     const { loader } = countingLoader({ kind: "loaded", api: API });
 
     const created = createHorsies(
-      { database: { databaseUrl: DATABASE_URL }, tracing: { kind: "otelTracing", workerEndedSpans: "noSpans" }, tasks: [listed] },
+      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tracing: { kind: "otelTracing", workerEndedSpans: "noSpans" }, tasks: [listed] },
       fakeEnvironment({ otelApi: loader }),
     );
 

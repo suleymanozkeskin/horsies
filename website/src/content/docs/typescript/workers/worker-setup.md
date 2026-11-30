@@ -48,6 +48,7 @@ node main.ts worker --profile default
 | `claim` | `ClaimLimitsInput` | No limits |
 | `drainTimeoutMs` | `number`: how long a stopping worker waits for running tasks, in milliseconds | 300,000 (300 s) |
 | `parentCpu` | `"shared"` or `"ownCore"` | `"shared"` |
+| `heldResultsBudget` | `ByteSize`: the held results budget of the workers of this profile | The budget of the app's `databaseOutageTolerance` |
 
 ### Children
 
@@ -99,6 +100,25 @@ The rules are on [Concurrency](/horsies/workers/concurrency/#process-recycling).
 
 Set the drain timeout below the stop window of the supervisor. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown).
 
+### Held Results Budget
+
+`heldResultsBudget` replaces the budget of `OutageTolerance.tolerate({ durationMs, heldResultsBudget })` for the workers of one profile. The duration has no override: it is the same for every worker of the app.
+
+<!-- ts-check: alone -->
+```ts
+import { ByteSize, type WorkerProfileInput } from "horsies";
+
+export const images: WorkerProfileInput = {
+  isolated: { kind: "isolatedChildren", count: 4 },
+  heldResultsBudget: ByteSize.mebibytes(64),
+};
+```
+
+- The budget is 1 byte to 16 GiB. A budget outside it is refused at `Horsies.create` with `HRS-230` and the path of the field.
+- With `OutageTolerance.none()` there is no budget to replace: `Horsies.create` refuses the override with `HRS-231`.
+
+See [Database Outage Tolerance](/horsies/typescript/configuration/app-config/#database-outage-tolerance).
+
 ### Bounds
 
 | Field | Bounds |
@@ -111,6 +131,7 @@ Set the drain timeout below the stop window of the supervisor. See [Graceful Shu
 | `mb` of a `MemoryLimit` | 1 to 16,777,216 |
 | `connections` of a `PoolSize` | 1 to 1,000 |
 | `minSize` | 0 to 1,000 |
+| `heldResultsBudget` | 1 byte to 16 GiB (17,179,869,184 bytes) |
 
 ## Execution Classes on Node and Bun
 
@@ -169,7 +190,7 @@ Each child runs the entry file from its first line. Build the app there (config,
 
 <!-- ts-check: alone -->
 ```ts
-import { cli, defineTask, h, Horsies } from "horsies";
+import { cli, defineTask, h, Horsies, OutageTolerance } from "horsies";
 import pg from "pg";
 
 const countOrders = defineTask({
@@ -180,6 +201,7 @@ const countOrders = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [countOrders],
 });

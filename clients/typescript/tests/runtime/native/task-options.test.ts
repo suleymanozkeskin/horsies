@@ -28,6 +28,7 @@ import {
 import { coreState } from "../../../horsies/src/native/process-core/process-core.ts";
 import { epochMicrosTowardPast } from "../../../horsies/src/send/options.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 // The addon of these tests is the dev build that HORSIES_NATIVE_ADDON_PATH names.
 void requireDevAddon();
@@ -126,7 +127,7 @@ function checkedOptions(vector: OptionsVector): NativeTaskOptions {
 
 /** The send rules of a config with only a database URL. */
 function sendRules(): NativeSendRules {
-  const config = parseAppConfig({ database: { databaseUrl: { kind: "value", value: UNUSED_DATABASE_URL } } }, () => undefined);
+  const config = parseAppConfig({ database: { databaseUrl: { kind: "value", value: UNUSED_DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none() }, () => undefined);
 
   if (!config.ok) {
     assert.fail(`the minimal config is refused: ${JSON.stringify(config.error)}`);

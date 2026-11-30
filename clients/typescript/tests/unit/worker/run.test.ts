@@ -34,6 +34,7 @@ import {
 import { catalogRefusal, DATABASE_URL, fakeChecks, fakeCoreHandle, fakeEnvironment } from "../app/support.ts";
 import { API } from "../telemetry/support.ts";
 import { contextOf, implementedApp, testApp } from "./support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 const START: WorkerStart = {
   profile: { kind: "NAMED", name: "io" },
@@ -311,7 +312,7 @@ describe("the worker run", () => {
     const { deps, steps } = fakeDeps();
 
     const created = createHorsies(
-      { database: { databaseUrl: DATABASE_URL }, tracing: { kind: "otelTracing" }, tasks: [] },
+      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tracing: { kind: "otelTracing" }, tasks: [] },
       fakeEnvironment({ otelApi: () => ({ kind: "loaded", api: API }) }),
     );
 
@@ -327,7 +328,7 @@ describe("the worker run", () => {
 describe("the worker run of this process", () => {
   test("the run gets the core handle that Horsies.create built for the app", async () => {
     const handle = fakeCoreHandle();
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [] }, fakeEnvironment({ handle }));
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] }, fakeEnvironment({ handle }));
 
     if (!created.ok) {
       assert.fail("the app is created");
@@ -352,7 +353,7 @@ describe("the worker run of this process", () => {
   });
 
   test("the preparation gets the heap cap of the worker threads of the runtime of this process", () => {
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [] }, fakeEnvironment());
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] }, fakeEnvironment());
 
     if (!created.ok) {
       assert.fail("the app is created");
@@ -391,7 +392,7 @@ describe("the worker run of this process", () => {
 
   test("the handle of an app without the addon is a defect", () => {
     const created = createHorsies(
-      { database: { databaseUrl: DATABASE_URL }, tasks: [] },
+      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] },
       fakeEnvironment({ mainThread: false }),
     );
 

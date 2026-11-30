@@ -14,7 +14,7 @@ first operation. Every process of a deployment runs the same entry file and
 builds the same app.
 
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const chargePayment = defineTask({
   name: "charge_payment",
@@ -32,6 +32,7 @@ const sendReceipt = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   queueMode: "custom",
   customQueues: [
     { name: "critical", priority: 1 },
@@ -80,8 +81,9 @@ const app = created.value;
 
 `HorsiesConfig` is `AppConfigInput` plus the contract lists and the
 `schedule` section. Only
-`database.databaseUrl` is required. A field that the config leaves out takes
-the core's default: the package holds no copy of a default.
+`database.databaseUrl` and `databaseOutageTolerance` are required. A field
+that the config leaves out takes the core's default: the package holds no
+copy of a default.
 
 | Field | Type | Shared docs page |
 |---|---|---|
@@ -90,6 +92,7 @@ the core's default: the package holds no copy of a default.
 | `schedule` | `ScheduleSection`: `enabled?`, `schedules: readonly TaskSchedule[]`, `checkIntervalSeconds?` (1 to 60, default 1) | `scheduling/schedule-config` |
 | `queueMode`, `customQueues` | `"default"`, or `"custom"` with a non-empty `CustomQueueInput[]` | `concepts/queue-modes` |
 | `database` | `DatabaseConfigInput` | `configuration/broker-config` |
+| `databaseOutageTolerance` | `OutageTolerance`: `OutageTolerance.none()` or `OutageTolerance.tolerate({ durationMs, heldResultsBudget })`; required, no default | `configuration/app-config` (database outage tolerance) |
 | `clusterWideCap` | `ClusterCapSetting`: `{ kind: "clusterCap", tasks }` or `{ kind: "noClusterCap" }` (the default) | `workers/concurrency` |
 | `claim` | `ClaimMode`: `{ kind: "hardCap", leaseMs? }` or `{ kind: "softCap", prefetchBuffer, leaseMs }` | `workers/concurrency` |
 | `maxClaimRenewAgeMs` | `number` | `workers/heartbeats-recovery` |
@@ -110,6 +113,15 @@ for example `https://suleymanozkeskin.github.io/horsies/configuration/broker-con
   `softCap` claims up to `prefetchBuffer` (at least 1) tasks past them, and
   each claim holds for `leaseMs` milliseconds. A `softCap` with no `leaseMs`
   does not compile.
+- `databaseOutageTolerance`: `none()` holds no result through a database
+  outage. `tolerate({ durationMs, heldResultsBudget })` rides through an
+  outage of `durationMs` (1 to 3,600,000) and holds finished results up to
+  `heldResultsBudget`, a `ByteSize` (`ByteSize.mebibytes(256)`; 1 byte to
+  16 GiB). A worker profile's `heldResultsBudget` replaces the budget for
+  its workers. `Horsies.create` refuses a value outside its bound with
+  `HRS-230` and a profile budget under `none()` with `HRS-231`; a worker
+  refuses to start with `HRS-228` or `HRS-229` when the duration does not
+  fit its fail-closed window.
 - `resendOnTransientError: true` sends again, up to 3 times, after a send
   fails with a transient database error.
 - `schemaMode` is the mode of the app's core handle: the producer, the
@@ -127,12 +139,13 @@ entry: it does not compile.
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, h, Horsies, taskSchedule } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance, taskSchedule } from "horsies";
 
 const buildReport = defineTask({ name: "build_report", input: { format: h.string() }, output: h.null() });
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [buildReport],
   schedule: {
     schedules: [
@@ -223,7 +236,7 @@ refuses it with `HRS-220` when the API does not load.
 
 <!-- ts-check: alone -->
 ```ts
-import type { AppConfigInput } from "horsies";
+import { type AppConfigInput, OutageTolerance } from "horsies";
 
 export const highTrafficConfig: AppConfigInput = {
   database: {
@@ -232,6 +245,7 @@ export const highTrafficConfig: AppConfigInput = {
     maxOverflow: 40,
     tcpKeepalives: { kind: "on", idleSeconds: 30, intervalSeconds: 10, probes: 3 },
   },
+  databaseOutageTolerance: OutageTolerance.none(),
 };
 ```
 
@@ -282,7 +296,7 @@ drain timeout.
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const resizeImage = defineTask({
   name: "resize_image",
@@ -292,6 +306,7 @@ const resizeImage = defineTask({
 
 export const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: {
     default: {
       isolated: {
@@ -316,6 +331,7 @@ export const created = Horsies.create({
 | `claim` | `ClaimLimitsInput`: `perQueuePerPass`, `claimedPerWorker` (`TaskLimit`) |
 | `drainTimeoutMs` | `number`: 1 to 86,400,000 ms; default 300,000 ms (300 s) |
 | `parentCpu` | `"shared"` (the CPUs that the worker inherits) or `"ownCore"` (one physical core, Linux only) |
+| `heldResultsBudget` | `ByteSize`: replaces the held results budget of `databaseOutageTolerance` for the workers of this profile; 1 byte to 16 GiB; refused with `HRS-231` under `OutageTolerance.none()` |
 
 - `TaskLimit` is `{ kind: "taskLimit", tasks }` (1 to 2,147,483,647) or
   `{ kind: "noTaskLimit" }`. `MemoryLimit` is `{ kind: "memoryLimit", mb }` (1 to
@@ -505,12 +521,13 @@ metrics server.
 
 <!-- ts-check: alone -->
 ```ts
-import { cli, defineTask, h, Horsies } from "horsies";
+import { cli, defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const greet = defineTask({ name: "greet", input: { name: h.string() }, output: h.string() });
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [greet],
 });

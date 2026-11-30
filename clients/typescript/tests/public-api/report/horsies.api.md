@@ -56,6 +56,7 @@ export type AnyWorkflowContract = WorkflowContract<ParameterSchemas, BuildReturn
 // @public
 export type AppConfigInput = QueueConfigInput & {
     readonly database: DatabaseConfigInput;
+    readonly databaseOutageTolerance: OutageTolerance;
     readonly clusterWideCap?: ClusterCapSetting;
     readonly claim?: ClaimMode;
     readonly maxClaimRenewAgeMs?: number;
@@ -533,6 +534,19 @@ export const BUILT_IN_TASK_CODES: readonly ["UNHANDLED_EXCEPTION", "TASK_EXCEPTI
 
 // @public (undocumented)
 export type BuiltInTaskCode = OperationalCode | ContractCode | RetrievalCode | OutcomeCode;
+
+// @public
+export type ByteSize = {
+    readonly bytes: number;
+};
+
+// @public
+export const ByteSize: {
+    readonly bytes: (count: number) => ByteSize;
+    readonly kibibytes: (count: number) => ByteSize;
+    readonly mebibytes: (count: number) => ByteSize;
+    readonly gibibytes: (count: number) => ByteSize;
+};
 
 // @public
 export interface CallerColumn {
@@ -1761,6 +1775,10 @@ export const HorsiesErrorCode: {
     readonly EVENT_HANDLER_INVALID_NAME: "HRS-225";
     readonly EVENT_HANDLER_LIMIT: "HRS-226";
     readonly CONFIG_INVALID_PAYLOAD: "HRS-227";
+    readonly OUTAGE_TOLERANCE_ABOVE_MAXIMUM: "HRS-228";
+    readonly WINDOW_BELOW_REGAIN_FLOOR: "HRS-229";
+    readonly OUTAGE_TOLERANCE_INVALID: "HRS-230";
+    readonly HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE: "HRS-231";
     readonly TASK_NOT_REGISTERED: "HRS-300";
     readonly TASK_DUPLICATE_NAME: "HRS-301";
     readonly WORKFLOW_UNREGISTERED_TASK: "HRS-302";
@@ -2343,6 +2361,11 @@ export interface NoIsolatedChildren {
 export type NonEmpty<T> = readonly [T, ...T[]];
 
 // @public
+export type NoOutageTolerance = {
+    readonly kind: "none";
+};
+
+// @public
 export type NoRunningTask = {
     readonly kind: "noTask";
 };
@@ -2419,6 +2442,18 @@ export type OperationalCode = (typeof OperationalCode)[keyof typeof OperationalC
 
 // @public (undocumented)
 export type OperatorCancelEnd = "RETURNED_AFTER_SIGNAL" | "DROPPED_AFTER_GRACE" | "BEFORE_BODY";
+
+// @public
+export type OutageTolerance = NoOutageTolerance | ToleratedOutage;
+
+// @public
+export const OutageTolerance: {
+    readonly none: () => NoOutageTolerance;
+    readonly tolerate: (values: {
+        readonly durationMs: number;
+        readonly heldResultsBudget: ByteSize;
+    }) => ToleratedOutage;
+};
 
 // @public (undocumented)
 export const OutcomeCode: {
@@ -4811,6 +4846,13 @@ export interface TimingSegmentInfo {
 }
 
 // @public
+export type ToleratedOutage = {
+    readonly kind: "tolerate";
+    readonly durationMs: number;
+    readonly heldResultsBudget: ByteSize;
+};
+
+// @public
 export class TooManyPendingCalls extends CoreError {
     constructor(facts: {
         readonly subject: string;
@@ -5075,6 +5117,7 @@ export interface WorkerProfileInput {
     // (undocumented)
     readonly claim?: ClaimLimitsInput;
     readonly drainTimeoutMs?: number;
+    readonly heldResultsBudget?: ByteSize;
     // (undocumented)
     readonly isolated?: IsolatedSetting;
     // (undocumented)
