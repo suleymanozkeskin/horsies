@@ -897,7 +897,8 @@ async def test_workflow_recovers_after_worker_crash(
         ready_check=_make_recovery_ready_check(),
     ):
         status = await wait_for_workflow_completion(
-            current_resources(recovery_broker).session_factory, str(handle.workflow_id), timeout_s=30.0,
+            current_resources(recovery_broker).session_factory, str(handle.workflow_id),
+            timeout_s=instance_recovery.CRASH_RECOVERY_WAIT_S,
         )
 
     # -- Assertions --
