@@ -264,7 +264,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/tests-full.yml
 
-  # The contract check (core/src/contract.rs) at the release commit: rules
+  # The contract check (tools/contract-check) at the release commit: rules
   # 1 to 3 against the merge base with main, and rule 4: a patch release keeps
   # the release line of the previous release tag. build-sdist and build-crates
   # need it, and every wheel, crate and npm publish job needs one of them, so a

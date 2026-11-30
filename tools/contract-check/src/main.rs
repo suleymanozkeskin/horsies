@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use horsies_core::contract::{
+use horsies_contract_check::{
     check_contract, compute_snapshot, CheckScope, ComputeSnapshotError, ContractCheckInput,
     ContractViolations, MergeBase, PreviousReleaseLine, ReleaseLine, ReleaseLineError,
     ReleaseUnderCheck, ReleaseVersion, ReleaseVersionError, Snapshot, SnapshotError,

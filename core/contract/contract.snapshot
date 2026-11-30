@@ -568,7 +568,6 @@ function horsies_workflow_tree_check(p_top_parent_workflow_id uuid, p_top_parent
 function horsies_workflow_try_complete(p_workflow_id uuid) -> text
 function horsies_workflow_unbuildable_nodes(p_workflow_id uuid, p_task_indexes integer[]) -> TABLE(task_index integer, error_result text)
 function horsies_workflow_unreadable_result_cause(p_result text) -> text
-protocol input_envelope version 1
 protocol notify horsies_task_cancel payload task_id claim_generation_epoch_microseconds
 protocol notify horsies_task_status payload task_id
 protocol notify horsies_worker_state payload worker_id
@@ -579,5 +578,6 @@ protocol notify task_queue_<queue_name> payload one of capacity,class,new
 protocol notify workflow_done payload workflow_id
 protocol stored_envelope attempts versions 1,2
 protocol stored_envelope history_row versions 1
+protocol stored_envelope input_envelope versions 1
 protocol stored_envelope rerun_input versions 1
 protocol stored_envelope result versions 1

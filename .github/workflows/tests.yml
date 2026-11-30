@@ -487,7 +487,7 @@ jobs:
             echo 'run_python=true' >> "$GITHUB_OUTPUT"
           fi
 
-  # The contract check (core/src/contract.rs): the snapshot of the migration
+  # The contract check (tools/contract-check): the snapshot of the migration
   # chain and the cross-build protocol, and the release line, against the files
   # of the merge base. It fails when the committed snapshot is stale, when a
   # contract change does not set the line to the merge-base line + 1, and when

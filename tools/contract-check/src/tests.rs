@@ -376,7 +376,7 @@ fn notify_channels(sql: &str) -> Vec<NotifyChannel> {
 
 #[test]
 fn every_pg_notify_channel_of_the_chain_is_listed() {
-    let mut found: Vec<NotifyChannel> = crate::broker::migrations::migration_sql_file_texts()
+    let mut found: Vec<NotifyChannel> = horsies_core::migration_sql_file_texts()
         .iter()
         .flat_map(|(_, _, text)| notify_channels(text))
         .collect();
@@ -407,24 +407,19 @@ fn the_scanner_reads_a_channel_on_the_next_line_and_a_prefixed_channel() {
 #[test]
 fn the_protocol_items_hold_every_channel_and_envelope() {
     let rendered: Vec<String> = protocol_items().iter().map(ContractItem::render).collect();
-    assert_eq!(
-        rendered.len(),
-        NOTIFY_DECLARATIONS.len() + ArchiveDomain::ALL.len() + 1
-    );
+    assert_eq!(rendered.len(), NOTIFY_DECLARATIONS.len() + 5);
     assert!(rendered.contains(
         &"protocol notify task_queue_<queue_name> payload one of capacity,class,new".to_owned()
     ));
     assert!(rendered.contains(&"protocol stored_envelope attempts versions 1,2".to_owned()));
-    assert!(rendered.contains(&format!(
-        "protocol input_envelope version {INPUT_ENVELOPE_VERSION}"
-    )));
+    assert!(rendered.contains(&"protocol stored_envelope input_envelope versions 1".to_owned()));
 }
 
 // ---- the committed files ----
 
 #[test]
 fn the_committed_contract_files_are_readable() {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("contract");
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/contract");
     let line_text = std::fs::read_to_string(directory.join("release_line")).expect("release_line");
     ReleaseLine::parse(&line_text).expect("a valid release line");
     let snapshot_text =
@@ -434,7 +429,7 @@ fn the_committed_contract_files_are_readable() {
 
 #[test]
 fn the_committed_snapshot_holds_this_builds_protocol_items() {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("contract");
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/contract");
     let text = std::fs::read_to_string(directory.join("contract.snapshot")).expect("snapshot");
     let committed = Snapshot::parse(&text).expect("a canonical snapshot");
     for item in protocol_items() {

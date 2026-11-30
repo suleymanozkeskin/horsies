@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The contract check (core/src/contract.rs) for one commit.
+# The contract check (tools/contract-check) for one commit.
 #
 #   contract-check.sh <base-commit> [<release-version> <release-ref>]
 #
@@ -74,5 +74,5 @@ if [ "$#" -eq 3 ]; then
   esac
 fi
 
-cargo run --quiet --locked -p horsies-core --bin horsies-contract-snapshot -- "${arguments[@]}"
+cargo run --quiet --locked -p horsies-contract-check --bin horsies-contract-snapshot -- "${arguments[@]}"
 echo "contract check passed"

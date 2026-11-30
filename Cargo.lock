@@ -1003,6 +1003,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "horsies-contract-check"
+version = "0.8.2"
+dependencies = [
+ "horsies-core",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "horsies-core"
 version = "0.8.2"
 dependencies = [

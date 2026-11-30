@@ -1,3 +1,5 @@
+//! The contract check of the repository (not part of any published crate).
+//!
 //! The cluster contract: what two builds of one cluster exchange through the
 //! database, as a committed snapshot and a release line.
 //!
@@ -25,15 +27,11 @@ use std::num::NonZeroU16;
 
 use tokio_postgres::Client;
 
-use crate::core::history::archive::registry::retained_versions;
-use crate::core::history::archive::versions::ArchiveDomain;
-use crate::core::history::rerun::input_envelope::INPUT_ENVELOPE_VERSION;
-use crate::db::{
+use horsies_core::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
 };
-use crate::ClientFamily;
-use crate::{BrokerError, PostgresBroker};
+use horsies_core::{stored_envelope_versions, BrokerError, ClientFamily, PostgresBroker};
 
 /// The line that the first committed `release_line` holds.
 pub const FIRST_RELEASE_LINE: ReleaseLine = ReleaseLine(NonZeroU16::MIN);
@@ -844,17 +842,6 @@ pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 8] = [
     },
 ];
 
-/// The domains of the stored archive envelopes, with the name that the
-/// snapshot uses. The match is exhaustive over [`ArchiveDomain`].
-fn archive_domain_name(domain: ArchiveDomain) -> &'static str {
-    match domain {
-        ArchiveDomain::HistoryRow => "history_row",
-        ArchiveDomain::Result => "result",
-        ArchiveDomain::Attempts => "attempts",
-        ArchiveDomain::RerunInput => "rerun_input",
-    }
-}
-
 fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
     let channel = match declaration.channel {
         NotifyChannel::Exact(name) => name.to_owned(),
@@ -870,14 +857,10 @@ fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
     ProtocolItem(format!("notify {channel} payload {payload}"))
 }
 
-fn archive_item(domain: ArchiveDomain) -> ProtocolItem {
-    let versions: Vec<String> = retained_versions(domain)
-        .iter()
-        .map(i16::to_string)
-        .collect();
+fn envelope_item(name: &str, versions: &[i16]) -> ProtocolItem {
+    let versions: Vec<String> = versions.iter().map(i16::to_string).collect();
     ProtocolItem(format!(
-        "stored_envelope {} versions {}",
-        archive_domain_name(domain),
+        "stored_envelope {name} versions {}",
         versions.join(",")
     ))
 }
@@ -887,13 +870,11 @@ fn archive_item(domain: ArchiveDomain) -> ProtocolItem {
 /// the version of the rerun-input envelope. Pure.
 pub fn protocol_items() -> Vec<ContractItem> {
     let notifications = NOTIFY_DECLARATIONS.iter().map(notify_item);
-    let archives = ArchiveDomain::ALL.into_iter().map(archive_item);
-    let input_envelope = std::iter::once(ProtocolItem(format!(
-        "input_envelope version {INPUT_ENVELOPE_VERSION}"
-    )));
+    let envelopes = stored_envelope_versions()
+        .into_iter()
+        .map(|(name, versions)| envelope_item(name, &versions));
     notifications
-        .chain(archives)
-        .chain(input_envelope)
+        .chain(envelopes)
         .map(ContractItem::Protocol)
         .collect()
 }
