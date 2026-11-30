@@ -1,0 +1,744 @@
+"""Pure verdict decision functions for every Tier 1 fault row.
+
+Each row constructs a typed observation dataclass from external observables and
+calls its pure ``decide_lXX_verdict`` function so every verdict branch is
+directly unit-testable without Docker or PostgreSQL.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+from typing import Final, assert_never
+
+from faults.tier1.harness.report import Verdict
+
+
+class L1FaultMode(str, Enum):
+    """Outage injection mechanism for L1 finalize subcases."""
+
+    REFUSE = 'refuse'
+    BLACKHOLE = 'blackhole'
+    PAUSE = 'pause'
+
+
+class L7FaultMechanism(str, Enum):
+    """Fault mechanism for L7 worker fail-closed subcases."""
+
+    BLACKHOLE = 'blackhole'
+    PAUSE = 'pause'
+
+
+class TaskExecutionKind(str, Enum):
+    """Execution mode exercised by a fault subcase."""
+
+    ISOLATED = 'ISOLATED'
+    SHARED_ASYNC = 'SHARED_ASYNC'
+    SHARED_THREAD = 'SHARED_THREAD'
+
+
+def execution_mode_matches_marker(
+    mode: TaskExecutionKind,
+    marker: Mapping[str, object],
+) -> bool:
+    """Verify runtime loop and thread observables in a task marker match ``mode``. Pure."""
+    has_running_loop = marker.get('has_running_loop')
+    thread_name = marker.get('thread_name')
+    is_main_thread = marker.get('is_main_thread')
+    if not isinstance(has_running_loop, bool):
+        return False
+    if not isinstance(thread_name, str) or not thread_name:
+        return False
+    if not isinstance(is_main_thread, bool):
+        return False
+    match mode:
+        case TaskExecutionKind.ISOLATED:
+            return (
+                not has_running_loop
+                and is_main_thread
+                and thread_name == 'MainThread'
+            )
+        case TaskExecutionKind.SHARED_ASYNC:
+            return has_running_loop
+        case TaskExecutionKind.SHARED_THREAD:
+            return (
+                not has_running_loop
+                and not is_main_thread
+                and thread_name != 'MainThread'
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+L2_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
+L4_FAIL_CLOSED_DOC_REF: Final = 'website/src/content/docs/workers/worker-architecture.md:416'
+L5_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:78'
+
+FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77, 79})
+L17_ALLOWED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77})
+SIGKILL_EXIT_CODE: Final = 137
+
+
+@dataclass(frozen=True, slots=True)
+class VerdictDecision:
+    verdict: Verdict
+    fault_proof: str | None = None
+    doc_limit_ref: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# L1: DB outage during task finalize
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L1SubcaseObservation:
+    case_id: str
+    fault_mode: L1FaultMode
+    execution_mode: TaskExecutionKind
+    batch_size: int
+    outage_s: float
+    outage_proven_initial: bool
+    outage_proven_after_returning: bool
+    outage_proven_before_restore: bool
+    mode_proven: bool
+    marker_ids_match_sent: bool
+    effective_outage_after_last_return_s: float | None
+    outage_tolerance_s: float
+    returning_spread_ms: float
+    max_returning_spread_ms: float
+    pause_terminal_epoch_proven: bool
+    completed_during_outage: bool
+    terminal_during_outage: bool
+    completed_count: int
+    status: str
+    error_code: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class L1Observation:
+    is_default_bounds: bool
+    fail_closed_window_s: float
+    cases: tuple[L1SubcaseObservation, ...]
+
+
+def _l1_subcase_proof_label(case: L1SubcaseObservation) -> str:
+    match case.fault_mode:
+        case L1FaultMode.REFUSE:
+            mechanism = 'toxiproxy_refuse'
+        case L1FaultMode.BLACKHOLE:
+            mechanism = 'toxiproxy_blackhole'
+        case L1FaultMode.PAUSE:
+            mechanism = 'postgres_paused=True'
+        case _ as unreachable:
+            assert_never(unreachable)
+    return f'{case.case_id}({mechanism}/{case.execution_mode.value}x{case.batch_size})'
+
+
+def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
+    """Decide L1 verdict across refuse, blackhole, pause, shared-mode, and batch subcases. Pure."""
+    if not obs.cases:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    for case in obs.cases:
+        outage_proven = (
+            case.outage_proven_initial
+            and case.outage_proven_after_returning
+            and case.outage_proven_before_restore
+        )
+        if not outage_proven:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if not case.mode_proven or not case.marker_ids_match_sent:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if (
+            case.effective_outage_after_last_return_s is None
+            or case.effective_outage_after_last_return_s
+            < (case.outage_s - case.outage_tolerance_s)
+        ):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.fault_mode is L1FaultMode.PAUSE and not case.pause_terminal_epoch_proven:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        # Any task that already reached COMPLETED before the outage lifted missed the outage window.
+        # A task reaching FAILED during the outage is not a missed window and is evaluated below.
+        if case.completed_during_outage:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = 'outage_verified:' + ','.join(_l1_subcase_proof_label(c) for c in obs.cases)
+
+    saw_confounded = False
+    for case in obs.cases:
+        succeeded = case.status == 'COMPLETED' and case.completed_count == case.batch_size
+        if succeeded:
+            continue
+        match case.fault_mode:
+            case L1FaultMode.REFUSE | L1FaultMode.BLACKHOLE | L1FaultMode.PAUSE:
+                if obs.is_default_bounds or case.outage_s < obs.fail_closed_window_s:
+                    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+                saw_confounded = True
+            case _ as unreachable:
+                assert_never(unreachable)
+
+    if saw_confounded:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L2: Worker SIGKILL during finalize
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L2Observation:
+    once_hit_before_commit: bool
+    retry_hit_before_commit: bool
+    once_kill_exit_code: int
+    retry_kill_exit_code: int
+    once_status: str
+    once_error_code: str | None
+    retry_status: str
+    retry_attempts: tuple[int, ...]
+    retry_fenced_commits: int
+
+
+def decide_l02_verdict(obs: L2Observation) -> VerdictDecision:
+    """Decide L2 verdict from pre-commit kill proof and recovery outcomes. Pure."""
+    if not (obs.once_hit_before_commit and obs.retry_hit_before_commit):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'live_running_at_kill=True,once_exit={obs.once_kill_exit_code},'
+        f'retry_exit={obs.retry_kill_exit_code}'
+    )
+    both_killed_137 = (
+        obs.once_kill_exit_code == SIGKILL_EXIT_CODE
+        and obs.retry_kill_exit_code == SIGKILL_EXIT_CODE
+    )
+    once_ok = obs.once_status == 'FAILED' and obs.once_error_code == 'WORKER_CRASHED'
+    retry_ok = (
+        obs.retry_status == 'COMPLETED'
+        and obs.retry_attempts == (1, 2)
+        and obs.retry_fenced_commits == 1
+    )
+    if both_killed_137 and once_ok and retry_ok:
+        return VerdictDecision(
+            verdict=Verdict.AMBER,
+            fault_proof=proof,
+            doc_limit_ref=L2_DOC_LIMIT_REF,
+        )
+    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L3: Claim reply reset_peer
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L3Observation:
+    total_tasks: int
+    completed_tasks: int
+    worker_running: bool
+    reset_toxic_proven: bool
+    orphaned_claimed_count: int
+    multi_claim_reclaim_count: int
+    min_reclaim_delay_s: float | None
+    reclaim_floor_s: float
+    unstarted_crashed_count: int
+
+
+def decide_l03_verdict(obs: L3Observation) -> VerdictDecision:
+    """Decide L3 verdict: check fault proof first, then product outcome. Pure."""
+    if not obs.reset_toxic_proven:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    claim_fault_proven = (
+        obs.orphaned_claimed_count > 0
+        and obs.multi_claim_reclaim_count > 0
+        and obs.min_reclaim_delay_s is not None
+        and obs.min_reclaim_delay_s >= obs.reclaim_floor_s
+    )
+
+    if obs.unstarted_crashed_count > 0:
+        return VerdictDecision(
+            verdict=Verdict.RED,
+            fault_proof=(
+                f'reset_peer_verified=True,unstarted_crashed={obs.unstarted_crashed_count},'
+                f'orphaned_claimed={obs.orphaned_claimed_count}'
+            ),
+        )
+
+    if not claim_fault_proven:
+        if obs.orphaned_claimed_count == 0:
+            return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'reset_peer_verified=True,orphaned_claimed={obs.orphaned_claimed_count},'
+        f'multi_claim_reclaimed={obs.multi_claim_reclaim_count},'
+        f'min_reclaim_delay_s={obs.min_reclaim_delay_s}'
+    )
+    if obs.completed_tasks == obs.total_tasks and obs.worker_running:
+        return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L4: PostgreSQL restart between workflow phase 1 and phase 2
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L4Observation:
+    trigger_proven: bool
+    workflow_count: int
+    completed_workflows: int
+    output_mismatch_count: int
+    pg_restart_s: float
+    fail_closed_window_s: float
+    worker_restarted: bool
+    reaper_restarted: bool
+    exited_codes: tuple[int, ...]
+    pre_restart_phase2_pending: int
+    pre_restart_completed_nodes: int
+
+
+def decide_l04_verdict(obs: L4Observation) -> VerdictDecision:
+    """Decide L4 verdict: trigger never reached -> NOT_EXERCISED (no restart ran). Pure."""
+    if not obs.trigger_proven:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    proof = (
+        f'pg_restarted_mid_flight={obs.pg_restart_s}s,'
+        f'pre_restart_p2={obs.pre_restart_phase2_pending},'
+        f'pre_restart_nodes={obs.pre_restart_completed_nodes}'
+    )
+    if obs.completed_workflows != obs.workflow_count or obs.output_mismatch_count > 0:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    if obs.worker_restarted or obs.reaper_restarted:
+        documented_fail_closed = (
+            obs.pg_restart_s >= obs.fail_closed_window_s
+            and bool(obs.exited_codes)
+            and all(code in FAIL_CLOSED_EXIT_CODES for code in obs.exited_codes)
+        )
+        if documented_fail_closed:
+            return VerdictDecision(
+                verdict=Verdict.AMBER,
+                fault_proof=proof,
+                doc_limit_ref=L4_FAIL_CLOSED_DOC_REF,
+            )
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L5: Worker parent SIGSTOP (child kept running)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L5SubcaseObservation:
+    case_id: str
+    execution_mode: TaskExecutionKind
+    retryable: bool
+    mode_proven: bool
+    child_running_while_stopped: bool
+    attempt2_entry_seen: bool
+    attempt2_distinct_host: bool
+    attempt2_token_strictly_greater: bool
+    status: str
+    error_code: str | None
+    post_sigcont_status: str
+    post_sigcont_attempts: tuple[int, ...]
+    attempts: tuple[int, ...]
+    committed_attempts: tuple[int, ...]
+    refused_attempts: tuple[int, ...]
+    unfenced_attempts: tuple[int, ...]
+    attempt1_finished_while_parent_stopped: bool
+    attempt1_resumed_while_parent_stopped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class L5Observation:
+    parent_stopped_proven: bool
+    post_sigcont_worker_running: bool
+    post_sigcont_worker_exit_code: int | None
+    subcases: tuple[L5SubcaseObservation, ...]
+
+
+def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
+    """Decide L5 verdict across execution modes, default policy, and post-SIGCONT exit. Pure.
+
+    Note:
+        Under current worker behavior, the ``GREEN`` branch is unreachable for
+        retryable subcases because the unfrozen child process resumes attempt 1
+        and executes its unfenced write while the worker parent is ``SIGSTOP``d
+        (producing two ``unfenced_attempts`` and
+        ``attempt1_resumed_while_parent_stopped=True``). ``GREEN`` is retained
+        for completeness in case a future child-side lease prevents attempt 1
+        from resuming while its parent is stopped.
+    """
+    if not obs.subcases:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    if not obs.parent_stopped_proven or any(
+        not s.child_running_while_stopped or not s.mode_proven
+        for s in obs.subcases
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        'parent_proc_state_T=True,subcases='
+        + ','.join(
+            f'{s.case_id}({s.execution_mode.value}/retry={s.retryable})'
+            for s in obs.subcases
+        )
+    )
+    post_sigcont_exit_ok = obs.post_sigcont_worker_running or (
+        obs.post_sigcont_worker_exit_code in FAIL_CLOSED_EXIT_CODES
+    )
+    if not post_sigcont_exit_ok:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    overlap_or_zombie_observed = False
+    saw_missing_attempt2_entry = False
+    for sub in obs.subcases:
+        if sub.retryable:
+            horsies_ok = (
+                sub.status == 'COMPLETED'
+                and sub.attempts == (1, 2)
+                and sub.post_sigcont_status == 'COMPLETED'
+                and sub.post_sigcont_attempts == (1, 2)
+            )
+            fenced_ok = sub.committed_attempts == (2,)
+            refusal_ok = (not sub.attempt1_finished_while_parent_stopped) or (
+                sub.refused_attempts == (1,)
+            )
+            if not (horsies_ok and fenced_ok and refusal_ok):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            if not sub.attempt2_entry_seen:
+                saw_missing_attempt2_entry = True
+                continue
+            if not (sub.attempt2_distinct_host and sub.attempt2_token_strictly_greater):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            if (
+                len(sub.unfenced_attempts) > 1
+                or sub.attempt1_finished_while_parent_stopped
+                or sub.attempt1_resumed_while_parent_stopped
+            ):
+                overlap_or_zombie_observed = True
+        else:
+            horsies_ok = (
+                sub.status == 'FAILED'
+                and sub.error_code == 'WORKER_CRASHED'
+                and sub.attempts == (1,)
+                and sub.post_sigcont_status == 'FAILED'
+                and sub.post_sigcont_attempts == (1,)
+            )
+            fenced_ok = len(sub.committed_attempts) <= 1 and all(
+                attempt == 1 for attempt in sub.committed_attempts
+            )
+            no_second_attempt_unfenced = all(
+                attempt == 1 for attempt in sub.unfenced_attempts
+            )
+            if not (
+                horsies_ok
+                and fenced_ok
+                and no_second_attempt_unfenced
+                and not sub.attempt2_entry_seen
+            ):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            if (
+                sub.attempt1_finished_while_parent_stopped
+                or sub.attempt1_resumed_while_parent_stopped
+            ):
+                overlap_or_zombie_observed = True
+
+    if saw_missing_attempt2_entry:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    if overlap_or_zombie_observed:
+        return VerdictDecision(
+            verdict=Verdict.AMBER,
+            fault_proof=proof,
+            doc_limit_ref=L5_DOC_LIMIT_REF,
+        )
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L7: Network blackhole & frozen PostgreSQL server (docker pause)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L7SubcaseObservation:
+    case_id: str
+    mechanism: L7FaultMechanism
+    fault_proven: bool
+    liveness_path_reachable: bool
+    worker_exited_during_fault: bool
+    worker_exit_code: int | None
+    time_to_worker_exit_s: float | None
+    liveness_exit_upper_bound_s: float
+    child_process_gone_during_fault: bool
+    attempt1_finished_normally: bool
+    child_stopped_after_fault_s: float | None
+    child_kill_upper_bound_s: float
+    reaper_running_after_fault: bool
+    recovered_status: str
+    attempts: tuple[int, ...]
+    zero_overlap: bool
+
+
+@dataclass(frozen=True, slots=True)
+class L7Observation:
+    subcases: tuple[L7SubcaseObservation, ...]
+
+
+def _l7_subcase_proof_label(sub: L7SubcaseObservation) -> str:
+    match sub.mechanism:
+        case L7FaultMechanism.BLACKHOLE:
+            kind = 'blackhole_toxic_verified=True'
+        case L7FaultMechanism.PAUSE:
+            kind = 'postgres_paused=True'
+        case _ as unreachable:
+            assert_never(unreachable)
+    return (
+        f'{sub.case_id}({kind},proc_gone={sub.child_process_gone_during_fault},'
+        f'child_stopped_s={sub.child_stopped_after_fault_s})'
+    )
+
+
+def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
+    """Decide L7 verdict across blackhole and frozen-server (docker pause) subcases. Pure."""
+    if not obs.subcases:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    if any(not sub.fault_proven for sub in obs.subcases):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = ';'.join(_l7_subcase_proof_label(sub) for sub in obs.subcases)
+    saw_inconclusive = False
+
+    for sub in obs.subcases:
+        child_killed_in_bounds = (
+            sub.child_process_gone_during_fault
+            and not sub.attempt1_finished_normally
+            and sub.child_stopped_after_fault_s is not None
+            and 0.0 <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
+        )
+        recovered_ok = (
+            sub.recovered_status == 'COMPLETED'
+            and sub.attempts == (1, 2)
+            and sub.reaper_running_after_fault
+        )
+        if sub.liveness_path_reachable:
+            exit_in_bounds = (
+                sub.worker_exited_during_fault
+                and sub.worker_exit_code == 79
+                and sub.time_to_worker_exit_s is not None
+                and sub.time_to_worker_exit_s <= sub.liveness_exit_upper_bound_s
+            )
+            if not (exit_in_bounds and child_killed_in_bounds and recovered_ok and sub.zero_overlap):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        else:
+            # Fast profile cannot reach the compiled 60s LIVENESS_REGAIN_BOUND.
+            fast_ok = (
+                child_killed_in_bounds
+                and recovered_ok
+                and sub.zero_overlap
+                and sub.worker_exit_code in FAIL_CLOSED_EXIT_CODES
+            )
+            if not fast_ok:
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            saw_inconclusive = True
+
+    if saw_inconclusive:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L9: Producer send() downstream reset_peer
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L9Observation:
+    committed_before_rst_9a: bool
+    committed_before_rst_9b: bool
+    committed_before_rst_9c: bool
+    task_count_9a: int
+    same_id_9a: bool
+    task_count_9b: int
+    task_count_9c: int
+
+
+def decide_l09_verdict(obs: L9Observation) -> VerdictDecision:
+    """Decide L9 verdict requiring pre-RST commit proof in all 3 subcases. Pure."""
+    all_proven = (
+        obs.committed_before_rst_9a
+        and obs.committed_before_rst_9b
+        and obs.committed_before_rst_9c
+    )
+    if not all_proven:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = 'pre_rst_commit_verified=9a+9b+9c'
+    ok_9a = obs.task_count_9a == 1 and obs.same_id_9a
+    ok_9b = obs.task_count_9b == 1
+    ok_9c = obs.task_count_9c == 2
+    if ok_9a and ok_9b and ok_9c:
+        return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L10: Poison task os._exit(1) x21
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L10Observation:
+    expected_attempts: int
+    marker_body_runs: int
+    status: str
+    error_code: str | None
+    attempts: tuple[int, ...]
+    worker_running: bool
+    followup_succeeded: bool
+
+
+def decide_l10_verdict(obs: L10Observation) -> VerdictDecision:
+    """Decide L10 verdict requiring proof that child bodies executed and exited. Pure."""
+    if obs.marker_body_runs == 0:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = f'child_os_exit_body_runs={obs.marker_body_runs}'
+    expected_dense = tuple(range(1, obs.expected_attempts + 1))
+    ok = (
+        obs.status == 'FAILED'
+        and obs.error_code == 'WORKER_CRASHED'
+        and obs.attempts == expected_dense
+        and obs.marker_body_runs == obs.expected_attempts
+        and obs.worker_running
+        and obs.followup_succeeded
+    )
+    return VerdictDecision(
+        verdict=Verdict.GREEN if ok else Verdict.RED,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L16: Kill LISTEN backend + isolated beat-miss cancel fallback
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L16Observation:
+    found_listen_backend_a: bool
+    terminated_a_ok: bool
+    killed_pids_gone_a: bool
+    listen_backends_before_cancel_a: int
+    status_a: str
+    error_code_a: str | None
+    cancel_cause_a: str | None
+    latency_a_s: float
+    pre_listen_count_b: int
+    listener_dropped_b: bool
+    proxy_disabled_at_delivery_b: bool
+    session_backends_at_delivery_b: int
+    status_b: str
+    error_code_b: str | None
+    cancel_cause_b: str | None
+    latency_b_s: float
+    allowed_latency_s: float
+
+
+def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
+    """Decide L16 verdict: missing LISTEN precondition -> NOT_EXERCISED. Pure."""
+    if not obs.found_listen_backend_a:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    fault_proven_a = (
+        obs.terminated_a_ok
+        and obs.killed_pids_gone_a
+        and obs.listen_backends_before_cancel_a == 0
+    )
+    beat_miss_isolated_b = (
+        obs.pre_listen_count_b > 0
+        and obs.listener_dropped_b
+        and obs.proxy_disabled_at_delivery_b
+        and obs.session_backends_at_delivery_b == 0
+    )
+    if not (fault_proven_a and beat_miss_isolated_b):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = '16a_listen_zero_before_cancel=True,16b_proxy_disabled=True,16b_session_backends=0'
+    ok_a = (
+        obs.status_a == 'CANCELLED'
+        and obs.error_code_a == 'TASK_CANCELLED'
+        and obs.cancel_cause_a == 'OPERATOR'
+        and obs.latency_a_s <= obs.allowed_latency_s
+    )
+    ok_b = (
+        obs.status_b == 'CANCELLED'
+        and obs.error_code_b == 'TASK_CANCELLED'
+        and obs.cancel_cause_b == 'OPERATOR'
+        and obs.latency_b_s <= obs.allowed_latency_s
+    )
+    return VerdictDecision(
+        verdict=Verdict.GREEN if (ok_a and ok_b) else Verdict.RED,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L17: LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L17Observation:
+    worker_blocked_on_lock: bool
+    child_process_gone_during_lock: bool
+    attempt1_done_normally: bool
+    child_stopped_after_lock_s: float | None
+    child_kill_upper_bound_s: float
+    worker_exit_code: int | None
+    recovered_status: str
+    attempts: tuple[int, ...]
+    worker_crashed_attempts: int
+
+
+def decide_l17_verdict(obs: L17Observation) -> VerdictDecision:
+    """Decide L17 verdict requiring pg_locks proof that the worker blocked on lock. Pure."""
+    if not obs.worker_blocked_on_lock:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'pg_locks_worker_blocked=True,proc_gone={obs.child_process_gone_during_lock},'
+        f'child_stopped_s={obs.child_stopped_after_lock_s}'
+    )
+    child_killed_in_window = (
+        obs.child_process_gone_during_lock
+        and not obs.attempt1_done_normally
+        and obs.child_stopped_after_lock_s is not None
+        and 0.0 <= obs.child_stopped_after_lock_s <= obs.child_kill_upper_bound_s
+    )
+    worker_stopped_ok = obs.worker_exit_code in L17_ALLOWED_EXIT_CODES
+    recovered_ok = obs.recovered_status == 'COMPLETED' and obs.attempts == (1, 2)
+    if (
+        child_killed_in_window
+        and worker_stopped_ok
+        and recovered_ok
+        and obs.worker_crashed_attempts >= 1
+    ):
+        return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)

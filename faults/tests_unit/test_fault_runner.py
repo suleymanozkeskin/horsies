@@ -1,0 +1,690 @@
+"""Unit tests for the proof manifest, safety rules, resolver, rollup, and CLI."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from pathlib import Path
+
+from faults.runner.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE_OR_REFUSED, run_cli
+from faults.runner.execute import (
+    HostCapabilities,
+    _classify_bun_test_output,
+    _classify_cargo_output,
+    _classify_pytest_output,
+    _classify_ts_e2e_output,
+    missing_requirements_for,
+    parse_harness_report_rows,
+)
+from faults.runner.manifest import (
+    ManifestSchemaError,
+    UnknownGuaranteeError,
+    load_manifest,
+    select_entries,
+)
+from faults.runner.model import (
+    CellKind,
+    ClientKind,
+    EntryResult,
+    Err,
+    ManifestEntry,
+    Ok,
+    Requirement,
+    RunnerKind,
+    SelectAll,
+    SelectClient,
+    SelectGuarantee,
+    Verdict,
+)
+from faults.runner.report import (
+    RunReportMetadata,
+    build_rollups,
+    rollup_verdicts,
+    write_run_report,
+)
+from faults.runner.resolve import (
+    _E2E_TEST_TITLE_RE,
+    _TS_UNIT_TITLE_RE,
+    _extract_regex_titles,
+    resolve_entries,
+    strip_js_comments,
+)
+from faults.runner.safety import (
+    DATABASE_PREFIX_ENV,
+    FORBIDDEN_ENV_VARS,
+    OPT_IN_ENV,
+    PGBOUNCER_GATE_ENV,
+    PGBOUNCER_TX_URL_ENV,
+    TEST_DB_URL_ENV,
+    InvalidDatabasePrefixError,
+    MissingDatabaseUrlError,
+    MissingOptInError,
+    MissingPoolerUrlError,
+    NonDisposableServerError,
+    SafetyConfig,
+    admin_postgres_url,
+    evaluate_server_disposability,
+    resolve_database_prefix,
+    sanitized_subprocess_env,
+    validate_execution_safety,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+MANIFEST_PATH = REPO_ROOT / 'faults' / 'manifest.toml'
+
+
+def _sample_entry(
+    *,
+    cell: str = 'task-end-once/fence-logic',
+    guarantee: str = 'task-end-once',
+    client: ClientKind = ClientKind.CORE,
+    runner: RunnerKind = RunnerKind.PYTEST,
+    entry_id: str = 'clients/python/tests/unit/test_workflow_limits.py::TestNodeLimit::test_a_spec_over_the_limit_raises_hrs_038',
+    requires: tuple[Requirement, ...] = (),
+    kind: CellKind = CellKind.LINK,
+) -> ManifestEntry:
+    return ManifestEntry(
+        cell=cell,
+        guarantee=guarantee,
+        client=client,
+        runner=runner,
+        id=entry_id,
+        requires=requires,
+        kind=kind,
+    )
+
+
+def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
+    res = load_manifest(MANIFEST_PATH)
+    assert isinstance(res, Ok), res
+    manifest = res.value
+
+    # 44 catalog guarantees + send-in (4 cells)
+    assert len(manifest.guarantees) == 45
+    assert 'task-end-once' in manifest.guarantees
+    assert 'send-in' in manifest.guarantees
+    assert 'type-contract' in manifest.guarantees
+
+    # Every cell in the matrix (171 distinct cells across 5.2-5.6)
+    cell_kind_by_cell: dict[str, CellKind] = {}
+    for entry in manifest.entries:
+        if entry.cell not in cell_kind_by_cell:
+            cell_kind_by_cell[entry.cell] = entry.kind
+
+    assert len(cell_kind_by_cell) == 171
+    kind_counts = Counter(cell_kind_by_cell.values())
+    assert kind_counts[CellKind.ROW] == 81
+    assert kind_counts[CellKind.ROW_CALIBRATION] == 3
+    assert kind_counts[CellKind.LINK] == 50
+    assert kind_counts[CellKind.SUITE_GAP] == 34
+    assert kind_counts[CellKind.UNMAPPED] == 3
+
+
+def test_select_entries_client_includes_core_and_excludes_other_clients() -> None:
+    res = load_manifest(MANIFEST_PATH)
+    assert isinstance(res, Ok), res
+    manifest = res.value
+
+    for target_client in (ClientKind.PYTHON, ClientKind.RUST, ClientKind.TYPESCRIPT):
+        selected = select_entries(manifest, SelectClient(client=target_client))
+        assert isinstance(selected, Ok)
+        clients_seen = {e.client for e in selected.value}
+        assert target_client in clients_seen
+        assert ClientKind.CORE in clients_seen
+        assert clients_seen <= {target_client, ClientKind.CORE}
+
+    unknown = select_entries(manifest, SelectGuarantee(guarantees=('no-such-guarantee',)))
+    assert isinstance(unknown, Err)
+    assert isinstance(unknown.error, UnknownGuaranteeError)
+
+    all_selected = select_entries(manifest, SelectAll())
+    assert isinstance(all_selected, Ok)
+    assert len(all_selected.value) == len(manifest.entries)
+
+
+def test_manifest_schema_rejects_invalid_shapes(tmp_path: Path) -> None:
+    bad_cargo = tmp_path / 'bad_cargo.toml'
+    bad_cargo.write_text(
+        'version = 1\nguarantees = ["g1"]\n\n'
+        '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "rust"\n'
+        'runner = "cargo"\nid = "horsies-core missing_exact_flag"\n'
+        'requires = []\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+    res = load_manifest(bad_cargo)
+    assert isinstance(res, Err)
+    assert isinstance(res.error, ManifestSchemaError)
+
+    bad_feature = tmp_path / 'bad_feature.toml'
+    bad_feature.write_text(
+        'version = 1\nguarantees = ["g1"]\n\n'
+        '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\n'
+        'runner = "pytest"\nid = "a.py::test_x"\n'
+        'cargo_features = ["web"]\nrequires = []\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+    res2 = load_manifest(bad_feature)
+    assert isinstance(res2, Err)
+    assert isinstance(res2.error, ManifestSchemaError)
+
+    link_missing = tmp_path / 'link_missing.toml'
+    link_missing.write_text(
+        'version = 1\nguarantees = ["g1"]\n\n'
+        '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\n'
+        'runner = "missing"\nid = "placeholder"\nrequires = []\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+    res3 = load_manifest(link_missing)
+    assert isinstance(res3, Err)
+    assert isinstance(res3.error, ManifestSchemaError)
+    assert 'LINK' in res3.error.message and 'missing' in res3.error.message
+
+
+def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
+    db_entry = _sample_entry(requires=(Requirement.POSTGRES_CREATEDB,))
+    pgb_entry = _sample_entry(
+        cell='pooler-support/smoke',
+        guarantee='pooler-support',
+        requires=(Requirement.POSTGRES_CREATEDB, Requirement.PGBOUNCER),
+    )
+
+    # Refuses without opt-in even if DB URL is set
+    no_opt = validate_execution_safety(
+        [db_entry],
+        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/horsies'},
+        opt_in_flag=False,
+        require_pooler_if_selected=True,
+    )
+    assert isinstance(no_opt, Err)
+    assert isinstance(no_opt.error, MissingOptInError)
+
+    # Ignores DATABASE_URL, DB_PASSWORD, HORSES_E2E_DB_URL, HORSIES_TEST_DATABASE_URL_DIRECT
+    forbidden_only_env = {
+        OPT_IN_ENV: '1',
+        'DATABASE_URL': 'postgresql://postgres:secret@localhost:5432/prod',
+        'DB_PASSWORD': 'secret',
+        'HORSES_E2E_DB_URL': 'postgresql://postgres:secret@localhost:5432/old',
+        'HORSIES_TEST_DATABASE_URL_DIRECT': 'postgresql://postgres:secret@localhost:5432/old',
+    }
+    missing_db = validate_execution_safety(
+        [db_entry],
+        env=forbidden_only_env,
+        opt_in_flag=False,
+        require_pooler_if_selected=True,
+    )
+    assert isinstance(missing_db, Err)
+    assert isinstance(missing_db.error, MissingDatabaseUrlError)
+    assert missing_db.error.variable == TEST_DB_URL_ENV
+
+    # Requires pooler URL when targeted directly
+    missing_pgb = validate_execution_safety(
+        [pgb_entry],
+        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/horsies'},
+        opt_in_flag=True,
+        require_pooler_if_selected=True,
+    )
+    assert isinstance(missing_pgb, Err)
+    assert isinstance(missing_pgb.error, MissingPoolerUrlError)
+    assert missing_pgb.error.variable == PGBOUNCER_TX_URL_ENV
+
+    # Allows missing pooler URL when require_pooler_if_selected=False (--all)
+    ok_all = validate_execution_safety(
+        [pgb_entry],
+        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/horsies'},
+        opt_in_flag=True,
+        require_pooler_if_selected=False,
+    )
+    assert isinstance(ok_all, Ok)
+    assert ok_all.value.pgbouncer_transaction_url is None
+
+    # Sanitized subprocess env strips all forbidden variables AND strips the
+    # PgBouncer gate/URL unless explicitly enabled for a PgBouncer entry.
+    safety_both = SafetyConfig(
+        test_database_url='postgresql://u:p@db:5432/horsies',
+        pgbouncer_transaction_url='postgresql://u:p@pgb:6432/horsies',
+        needs_postgres=True,
+    )
+    parent_with_leak = {
+        **forbidden_only_env,
+        PGBOUNCER_GATE_ENV: '1',
+        PGBOUNCER_TX_URL_ENV: 'postgresql://u:p@pgb:6432/horsies',
+        'PATH': '/usr/bin',
+    }
+    clean_default = sanitized_subprocess_env(
+        parent_with_leak,
+        safety_both,
+        enable_pgbouncer_gate=False,
+    )
+    for var in FORBIDDEN_ENV_VARS:
+        assert var not in clean_default
+    assert PGBOUNCER_GATE_ENV not in clean_default
+    assert PGBOUNCER_TX_URL_ENV not in clean_default
+    assert clean_default[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/horsies'
+
+    clean_pgb = sanitized_subprocess_env(
+        parent_with_leak,
+        safety_both,
+        enable_pgbouncer_gate=True,
+    )
+    for var in FORBIDDEN_ENV_VARS:
+        if var == PGBOUNCER_GATE_ENV:
+            continue
+        assert var not in clean_pgb
+    assert clean_pgb[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/horsies'
+    assert clean_pgb[PGBOUNCER_TX_URL_ENV] == 'postgresql://u:p@pgb:6432/horsies'
+    assert clean_pgb[PGBOUNCER_GATE_ENV] == '1'
+
+    # Even with enable_pgbouncer_gate=True, if no pooler URL is configured the gate stays unset.
+    clean_pgb_no_url = sanitized_subprocess_env(
+        parent_with_leak,
+        SafetyConfig(test_database_url='postgresql://u:p@db:5432/horsies', pgbouncer_transaction_url=None),
+        enable_pgbouncer_gate=True,
+    )
+    assert PGBOUNCER_GATE_ENV not in clean_pgb_no_url
+    assert PGBOUNCER_TX_URL_ENV not in clean_pgb_no_url
+
+
+def test_disposability_probe_and_prefix_validation(tmp_path: Path) -> None:
+    assert resolve_database_prefix({}) == Ok('horsies_test_')
+    assert resolve_database_prefix({DATABASE_PREFIX_ENV: 'ci_run_1_'}) == Ok('ci_run_1_')
+    bad_prefix = resolve_database_prefix({DATABASE_PREFIX_ENV: 'NotValid'})
+    assert isinstance(bad_prefix, Err)
+    assert isinstance(bad_prefix.error, InvalidDatabasePrefixError)
+
+    admin_url, label = admin_postgres_url('postgresql+psycopg://user:secret@db.internal:5433/appdb?sslmode=disable')
+    assert admin_url == 'postgresql://user:secret@db.internal:5433/postgres?sslmode=disable'
+    assert label == 'db.internal:5433'
+    assert 'secret' not in label
+
+    # Disposable server with only system DBs and prefix-matching DBs passes
+    ok_disp = evaluate_server_disposability(
+        ['postgres', 'template0', 'template1', 'horsies_test_abcdef01'],
+        allowed_prefix='horsies_test_',
+        server_label='db:5432',
+    )
+    assert isinstance(ok_disp, Ok)
+
+    # Server holding any user/application database is refused
+    bad_disp = evaluate_server_disposability(
+        ['postgres', 'template0', 'template1', 'horsies_test_abcdef01', 'prod_orders', 'staging'],
+        allowed_prefix='horsies_test_',
+        server_label='db:5432',
+    )
+    assert isinstance(bad_disp, Err)
+    assert isinstance(bad_disp.error, NonDisposableServerError)
+    assert bad_disp.error.unexpected_databases == ('prod_orders', 'staging')
+
+    # Custom prefix refuses databases from another prefix
+    wrong_prefix = evaluate_server_disposability(
+        ['postgres', 'template0', 'template1', 'horsies_test_other'],
+        allowed_prefix='my_run_',
+        server_label='db:5432',
+    )
+    assert isinstance(wrong_prefix, Err)
+    assert isinstance(wrong_prefix.error, NonDisposableServerError)
+    assert wrong_prefix.error.unexpected_databases == ('horsies_test_other',)
+
+    # CLI refuses with exit 2 when disposability probe rejects the server
+    db_manifest = tmp_path / 'db.toml'
+    db_manifest.write_text(
+        'version = 1\nguarantees = ["g1"]\n\n'
+        '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\nrunner = "pytest"\n'
+        'id = "clients/python/tests/unit/test_workflow_limits.py::TestNodeLimit::test_a_spec_over_the_limit_raises_hrs_038"\n'
+        'requires = ["postgres-createdb"]\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+
+    def _reject_probe(_url: str, _prefix: str, _root: Path) -> Err[NonDisposableServerError]:
+        return Err(
+            NonDisposableServerError(
+                server_label='db:5432',
+                unexpected_databases=('prod_db',),
+                allowed_prefix='horsies_test_',
+                message='non-disposable server: prod_db',
+            ),
+        )
+
+    rc = run_cli(
+        ['--all', '--i-understand-this-drops-databases', '--manifest', str(db_manifest)],
+        repo_root=REPO_ROOT,
+        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/postgres'},
+        disposability_probe=_reject_probe,
+    )
+    assert rc == EXIT_USAGE_OR_REFUSED
+
+
+def test_ts_resolver_ignores_commented_out_test_declarations(tmp_path: Path) -> None:
+    ts_file = tmp_path / 'sample.ts'
+    ts_file.write_text(
+        '// e2eTest("commented line title", "default", async () => {});\n'
+        '/*\n'
+        '  e2eTest("commented block title", "default", async () => {});\n'
+        '  test("commented unit title", () => {});\n'
+        '*/\n'
+        'const note = "not // a comment /* ok */";\n'
+        'e2eTest("real e2e title", "default", async () => {});\n'
+        'test("real unit title", () => {});\n',
+        encoding='utf-8',
+    )
+    stripped = strip_js_comments(ts_file.read_text(encoding='utf-8'))
+    assert 'commented line title' not in stripped
+    assert 'commented block title' not in stripped
+    assert 'not // a comment /* ok */' in stripped
+    assert _extract_regex_titles(ts_file, _E2E_TEST_TITLE_RE) == {'real e2e title'}
+    assert _extract_regex_titles(ts_file, _TS_UNIT_TITLE_RE) == {'real unit title'}
+
+
+def test_missing_requirements_names_all_unmet_capabilities() -> None:
+    caps = HostCapabilities(
+        has_postgres_createdb=True,
+        has_pgbouncer=False,
+        has_docker_toxiproxy=False,
+        profile='fast',
+        has_virt=False,
+        has_scale=False,
+        has_native_addon=False,
+        has_parity_rust_bin=False,
+        has_bun=False,
+        has_cargo=True,
+    )
+    cal_entry = _sample_entry(
+        runner=RunnerKind.HARNESS_ROW,
+        entry_id='L7',
+        requires=(Requirement.DOCKER_TOXIPROXY, Requirement.PROFILE_DEFAULT_BOUNDS),
+        kind=CellKind.ROW_CALIBRATION,
+    )
+    assert missing_requirements_for(cal_entry, caps) == (
+        'docker-toxiproxy',
+        'profile=default-bounds',
+    )
+
+    missing_entry = _sample_entry(
+        runner=RunnerKind.MISSING,
+        entry_id='SUITE-GAP',
+        kind=CellKind.SUITE_GAP,
+    )
+    assert missing_requirements_for(missing_entry, caps) == ('unbuilt',)
+
+
+def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
+    assert rollup_verdicts([]) is Verdict.NOT_EXERCISED
+    assert rollup_verdicts([Verdict.GREEN, Verdict.AMBER]) is Verdict.AMBER
+    assert rollup_verdicts([Verdict.AMBER, Verdict.NOT_EXERCISED]) is Verdict.NOT_EXERCISED
+    assert rollup_verdicts([Verdict.NOT_EXERCISED, Verdict.INCONCLUSIVE]) is Verdict.INCONCLUSIVE
+    assert rollup_verdicts([Verdict.INCONCLUSIVE, Verdict.SETUP_FAILED]) is Verdict.SETUP_FAILED
+    assert rollup_verdicts([Verdict.SETUP_FAILED, Verdict.RED]) is Verdict.RED
+
+    results = [
+        EntryResult(
+            cell='g1/c1',
+            guarantee='g1',
+            client=ClientKind.CORE,
+            runner=RunnerKind.PYTEST,
+            id='a.py::test_1',
+            kind=CellKind.LINK,
+            verdict=Verdict.GREEN,
+            duration_s=0.5,
+            detail='ok',
+        ),
+        EntryResult(
+            cell='g1/c1',
+            guarantee='g1',
+            client=ClientKind.PYTHON,
+            runner=RunnerKind.MISSING,
+            id='SUITE-GAP',
+            kind=CellKind.SUITE_GAP,
+            verdict=Verdict.NOT_EXERCISED,
+            duration_s=0.0,
+            detail='missing test',
+            missing_requirements=('unbuilt',),
+        ),
+        EntryResult(
+            cell='g1/c2',
+            guarantee='g1',
+            client=ClientKind.PYTHON,
+            runner=RunnerKind.HARNESS_ROW,
+            id='L1',
+            kind=CellKind.ROW,
+            verdict=Verdict.RED,
+            duration_s=12.0,
+            detail='outage lost result',
+        ),
+    ]
+    cells, guarantees = build_rollups(results)
+    assert len(cells) == 2
+    assert cells[0].verdict is Verdict.NOT_EXERCISED
+    assert cells[1].verdict is Verdict.RED
+    assert len(guarantees) == 1
+    assert guarantees[0].verdict is Verdict.RED
+
+    json_path, md_path = write_run_report(
+        tmp_path,
+        metadata=RunReportMetadata(
+            run_id='run123',
+            git_sha='abc123def456',
+            selector='--all',
+            profile='fast',
+            started_at='2026-01-01T00:00:00+00:00',
+            finished_at='2026-01-01T00:01:00+00:00',
+        ),
+        results=results,
+    )
+    payload = json.loads(json_path.read_text(encoding='utf-8'))
+    assert payload['run_id'] == 'run123'
+    assert payload['git_sha'] == 'abc123def456'
+    assert payload['guarantees'][0]['verdict'] == 'RED'
+    assert payload['cells'][0]['verdict'] == 'NOT_EXERCISED'
+    md = md_path.read_text(encoding='utf-8')
+    assert 'abc123def456' in md
+    assert '`g1/c1`' in md
+    assert '**RED**' in md
+
+
+def test_resolve_only_fails_closed_on_missing_targets(tmp_path: Path) -> None:
+    broken_manifest = tmp_path / 'broken.toml'
+    broken_manifest.write_text(
+        'version = 1\n'
+        'guarantees = ["g1"]\n\n'
+        '[[entry]]\n'
+        'cell = "g1/py"\nguarantee = "g1"\nclient = "python"\nrunner = "pytest"\n'
+        'id = "clients/python/tests/unit/test_workflow_limits.py::test_definitely_missing_xyz"\n'
+        'requires = []\nkind = "LINK"\n\n'
+        '[[entry]]\n'
+        'cell = "g1/row"\nguarantee = "g1"\nclient = "python"\nrunner = "harness-row"\n'
+        'id = "L999"\nrequires = ["docker-toxiproxy"]\nkind = "ROW"\n\n'
+        '[[entry]]\n'
+        'cell = "g1/ts-e2e"\nguarantee = "g1"\nclient = "typescript"\nrunner = "ts-e2e"\n'
+        'id = "layer1-tasks::no such test title"\nrequires = ["postgres-createdb"]\nkind = "LINK"\n\n'
+        '[[entry]]\n'
+        'cell = "g1/ts-unit"\nguarantee = "g1"\nclient = "typescript"\nrunner = "ts-unit"\n'
+        'id = "clients/typescript/tests/unit/workflow/checks.test.ts::no such test title"\n'
+        'requires = []\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+    loaded = load_manifest(broken_manifest)
+    assert isinstance(loaded, Ok)
+    report = resolve_entries(REPO_ROOT, loaded.value.entries)
+    assert not report.ok
+    assert len(report.unresolved) == 4
+    assert {u.cell for u in report.unresolved} == {'g1/py', 'g1/row', 'g1/ts-e2e', 'g1/ts-unit'}
+
+    # CLI exits 1 without requiring opt-in or database URLs
+    exit_code = run_cli(
+        ['--resolve-only', '--manifest', str(broken_manifest)],
+        repo_root=REPO_ROOT,
+        env={},
+    )
+    assert exit_code == EXIT_FAILED
+
+
+def test_cli_refuses_execution_without_opt_in_and_allows_resolve_only_with_empty_env(
+    tmp_path: Path,
+) -> None:
+    mini = tmp_path / 'mini.toml'
+    mini.write_text(
+        'version = 1\n'
+        'guarantees = ["workflow-limits"]\n\n'
+        '[[entry]]\n'
+        'cell = "workflow-limits/depth-nodes"\nguarantee = "workflow-limits"\n'
+        'client = "typescript"\nrunner = "ts-unit"\n'
+        'id = "clients/typescript/tests/unit/workflow/checks.test.ts::a build with 10,001 nodes: HRS-038"\n'
+        'requires = []\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+    # Resolve-only succeeds with empty env and no opt-in
+    rc_resolve = run_cli(
+        ['--resolve-only', '--manifest', str(mini)],
+        repo_root=REPO_ROOT,
+        env={},
+    )
+    assert rc_resolve == EXIT_OK
+
+    # Executing without opt-in exits 2 before running anything
+    rc_refused = run_cli(
+        ['--all', '--manifest', str(mini)],
+        repo_root=REPO_ROOT,
+        env={},
+    )
+    assert rc_refused == EXIT_USAGE_OR_REFUSED
+
+
+def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
+    from faults.tier1.harness.report import BaselineReporter, RowRecord
+    from faults.tier1.harness.report import Verdict as HarnessVerdict
+
+    assert _classify_pytest_output(0, '1 passed in 0.1s')[0] is Verdict.GREEN
+    assert _classify_pytest_output(0, '1 skipped in 0.1s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(0, '1 xfailed in 0.1s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(0, '1 xpassed in 0.1s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(0, '3 deselected in 0.1s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(0, 'no tests ran in 0.01s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(5, '3 deselected in 0.01s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(1, '1 failed in 0.2s')[0] is Verdict.RED
+    assert _classify_pytest_output(4, 'ERROR collecting')[0] is Verdict.SETUP_FAILED
+
+    assert _classify_cargo_output(0, 'test result: ok. 1 passed; 0 failed; 0 ignored;')[0] is Verdict.GREEN
+    assert _classify_cargo_output(0, 'test result: ok. 0 passed; 0 failed; 1 ignored;')[0] is Verdict.NOT_EXERCISED
+    assert _classify_cargo_output(101, 'test result: FAILED. 0 passed; 1 failed; 0 ignored;')[0] is Verdict.RED
+    assert _classify_cargo_output(101, 'error[E0433]: failed to resolve')[0] is Verdict.SETUP_FAILED
+
+    # TypeScript bun test classifier (unit and e2e bun runtime)
+    assert (
+        _classify_bun_test_output(
+            0,
+            '✓ the checks > a build with 10,001 nodes: HRS-038 [2.2ms]\n 1 pass\n 0 fail\n',
+            expected_title='a build with 10,001 nodes: HRS-038',
+            label='bun test',
+        )[0]
+        is Verdict.GREEN
+    )
+    assert (
+        _classify_bun_test_output(
+            0,
+            ' 0 pass\n 1 skip\n 0 fail\n',
+            expected_title='a skipped test',
+            label='bun test',
+        )[0]
+        is Verdict.NOT_EXERCISED
+    )
+    assert (
+        _classify_bun_test_output(
+            1,
+            'error: regex "^foo$" matched 0 tests. Searched 1 file (skipping 29 tests)\n',
+            expected_title='foo',
+            label='bun test',
+        )[0]
+        is Verdict.NOT_EXERCISED
+    )
+    assert (
+        _classify_bun_test_output(
+            1,
+            '✗ failing test [1.0ms]\n 0 pass\n 1 fail\n',
+            expected_title='failing test',
+            label='bun test',
+        )[0]
+        is Verdict.RED
+    )
+
+    # TypeScript node --test e2e classifier (including unmatched filter quirk where node reports pass=1 for file)
+    node_matched = (
+        '✔ the retry of a task runs with a greater token (1200.5ms)\n'
+        'ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\n'
+    )
+    assert (
+        _classify_ts_e2e_output(
+            0,
+            node_matched,
+            runtime='node',
+            expected_title='the retry of a task runs with a greater token',
+            layer='layer1-tasks',
+        )[0]
+        is Verdict.GREEN
+    )
+    node_unmatched = (
+        '✔ tests/e2e/layers/layer1-tasks.ts (130.0ms)\n'
+        'ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\n'
+    )
+    assert (
+        _classify_ts_e2e_output(
+            0,
+            node_unmatched,
+            runtime='node',
+            expected_title='the retry of a task runs with a greater token',
+            layer='layer1-tasks',
+        )[0]
+        is Verdict.NOT_EXERCISED
+    )
+    node_skipped = (
+        '− the retry of a task runs with a greater token (0.1ms) # SKIP\n'
+        'ℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1\n'
+    )
+    assert (
+        _classify_ts_e2e_output(
+            0,
+            node_skipped,
+            runtime='node',
+            expected_title='the retry of a task runs with a greater token',
+            layer='layer1-tasks',
+        )[0]
+        is Verdict.NOT_EXERCISED
+    )
+    node_failed = (
+        '✖ the retry of a task runs with a greater token (200.0ms)\n'
+        'ℹ tests 1\nℹ pass 0\nℹ fail 1\n'
+    )
+    assert (
+        _classify_ts_e2e_output(
+            1,
+            node_failed,
+            runtime='node',
+            expected_title='the retry of a task runs with a greater token',
+            layer='layer1-tasks',
+        )[0]
+        is Verdict.RED
+    )
+
+    reporter = BaselineReporter(out_dir=tmp_path, profile='fast')
+    reporter.record(
+        RowRecord(
+            row='L2',
+            fault='SIGKILL',
+            invariant='fenced <= 1',
+            clients='Python',
+            precondition='fenced',
+            verdict=HarnessVerdict.AMBER,
+            calibrated=False,
+            summary='kill observed',
+            duration_s=4.2,
+            invariants_ok=True,
+            fault_proof='live_running_at_kill=True',
+            doc_limit_ref='website/src/content/docs/workers/heartbeats-recovery.md:162-168',
+        ),
+    )
+    payload = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
+    parsed = parse_harness_report_rows(payload)
+    assert 'L2' in parsed
+    verdict, dur, summary, doc_ref = parsed['L2']
+    assert verdict is Verdict.AMBER
+    assert dur == 4.2
+    assert summary == 'kill observed'
+    assert doc_ref == 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'

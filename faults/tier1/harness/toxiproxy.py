@@ -88,6 +88,15 @@ class ToxiproxyClient:
             allowed_statuses=(201, 200),
         )
 
+    def get_proxy(self, proxy: str) -> dict[str, Any]:
+        """Inspect proxy ``proxy`` state (enabled flag, active toxics)."""
+        result = self._request('GET', f'/proxies/{proxy}', allowed_statuses=(200,))
+        if not isinstance(result, dict):
+            raise RuntimeError(
+                f'Toxiproxy GET /proxies/{proxy} returned non-object payload: {result!r}',
+            )
+        return result
+
     def set_enabled(self, proxy: str, enabled: bool) -> None:
         """Enable or disable a proxy (``enabled=False`` drops existing links and refuses new connects)."""
         self._request(

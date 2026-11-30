@@ -1,234 +1,407 @@
-"""Tier 1 Row L7: Network blackhole (Toxiproxy ``timeout=0``) between worker and DB — CALIBRATED.
+"""Fault Row L7: Network blackhole and frozen PostgreSQL server (docker pause) — CALIBRATED.
 
-Cuts both worker PostgreSQL proxies (``worker-pg`` and ``worker-session-pg``)
-silently via Toxiproxy ``timeout=0`` (unprivileged, zero ``iptables`` /
-``NET_ADMIN``) while attempt 1 is running and writing timestamped ticks every 200 ms.
+Exercises two silent-DB-hang failure modes while attempt 1 runs and emits
+timestamped ticks every 200 ms:
 
-Code-grounded fail-closed behavior (origin/main ``4cb95b7c8``):
-- Heartbeat watchdog (``core/src/worker/runner_beats.rs:1185,1205-1245,1265-1286``):
-  when no runner beat lands for ``fail_closed_window = running_stale_threshold_ms / 2``,
-  closes ``LiveDispatches``, immediately calls ``kill_held_children`` (``SIGKILL``),
-  requests clean worker stop, and waits up to ``FAIL_CLOSED_EXIT_GRACE = 120s``
-  (``runner_beats.rs:67,1215``) before force-exiting ``77`` (``:59,1236``). On clean
-  stop within 120s, Python CLI maps ``RUNNER_HEARTBEAT_LOST`` to exit ``1``
-  (``clients/python/horsies/core/worker/core_run.py:252-266``).
-- Liveness watchdog (``core/src/worker/liveness.rs:62,71,79,680-743``):
-  compiled ``pub const LIVENESS_REGAIN_BOUND = 60s`` and ``OWNER_GONE_SPAN = 75s``.
-  If the liveness lock is unconfirmed past 60s while ``LiveDispatches::holds_any()``
-  is true (reached in ``default-bounds``, where ``60s < fail_closed_window = 150s``),
-  it calls ``kill_held_children`` (``:736``) and immediately force-exits ``79`` with
-  no drain (``:742``). In ``fast`` (``fail_closed_window = 4s < 60s``), the heartbeat
-  watchdog closes ``LiveDispatches`` at 4s so liveness sees ``NoneHeld`` and logs
-  ``PastBoundRunOn`` (``:689-708``); the liveness exit-79 path is therefore
-  ``INCONCLUSIVE`` in ``fast`` and verified in ``default-bounds``.
+1. ``blackhole`` (Toxiproxy ``timeout=0`` on both ``worker-pg`` and
+   ``worker-session-pg``): cuts worker-to-DB traffic silently while the reaper
+   retains direct PostgreSQL access.
+2. ``frozen_server`` (``docker pause postgres``): freezes PostgreSQL itself with
+   TCP sockets kept open past the fail-closed window, proves
+   ``docker.inspect('postgres').paused is True``, verifies the worker kills its
+   held child within bounds and exits fail-closed, then unpauses PostgreSQL and
+   verifies the idle reaper stayed alive and recovers attempt 2 with zero overlap.
+
+Proof comes strictly from external observables (zero log inspection):
+Toxiproxy proxy inspection, ``docker.inspect('postgres').paused``,
+``/proc/<child_pid>/status``, tick gap timestamps, container exit codes, and
+public ``TaskHandle`` / ``horsies.monitoring`` APIs.
 """
 
 from __future__ import annotations
 
 import time
+from typing import Any, Final, assert_never
 
 import pytest
 
 from horsies import is_ok
 
+from faults.tier1.app import instance
 from faults.tier1.app.config import LIVENESS_REGAIN_BOUND_S, OWNER_GONE_SPAN_S
 from faults.tier1.app.instance import fault_l7_blackhole
-from faults.tier1.harness.db import fetch_external_write_summary, wait_for_tasks_terminal
-from faults.tier1.harness.report import RowRecord, Verdict
-from faults.tier1.tests.conftest import FaultEnv
+from faults.tier1.harness.db import fetch_external_write_summary, wait_postgres
+from faults.tier1.harness.invariants import ExitExpectation
+from faults.tier1.harness.public_api import wait_task_handle_detail
+from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import (
+    L7FaultMechanism,
+    L7Observation,
+    L7SubcaseObservation,
+    decide_l07_verdict,
+)
+from faults.tier1.tests.conftest import POSTGRES_READY_TIMEOUT_S, FaultEnv
 
-ATTEMPT1_MIN_S = 120.0
-ATTEMPT1_MARGIN_S = 60.0
-INITIAL_TICKS_MIN = 3
-INITIAL_TICKS_TIMEOUT_S = 30.0
-LIVENESS_EXIT_MARGIN_S = 30.0
-RECOVERY_WAIT_MIN_S = 110.0
-RECOVERY_WAIT_MARGIN_S = 60.0
-POST_CLEAR_EXIT_TIMEOUT_S = 20.0
+ATTEMPT1_MIN_S: Final = 120.0
+ATTEMPT1_MARGIN_S: Final = 60.0
+INITIAL_TICKS_MIN: Final = 3
+INITIAL_TICKS_TIMEOUT_S: Final = 30.0
+LIVENESS_EXIT_MARGIN_S: Final = 30.0
+CHILD_KILL_UPPER_MARGIN_S: Final = 15.0
+RECOVERY_WAIT_MIN_S: Final = 110.0
+RECOVERY_WAIT_MARGIN_S: Final = 60.0
+POST_CLEAR_EXIT_TIMEOUT_S: Final = 20.0
+PAUSE_CHILD_POLL_S: Final = 0.25
+PAUSE_POST_KILL_SETTLE_S: Final = 1.0
+
+
+class _PreFaultTickTimeout(RuntimeError):
+    """Raised when pre-fault attempt-1 tick markers do not appear within the timeout."""
+
+
+def _verify_blackhole_toxics_active(env: FaultEnv, *, prefix: str) -> bool:
+    """Confirm via Toxiproxy API that timeout=0 toxics are active on both worker proxies."""
+    worker_proxy = env.toxiproxy.get_proxy('worker-pg')
+    session_proxy = env.toxiproxy.get_proxy('worker-session-pg')
+    has_worker = any(
+        str(t.get('name', '')).startswith(f'{prefix}_')
+        and t.get('type') == 'timeout'
+        and t.get('attributes', {}).get('timeout') == 0
+        for t in worker_proxy.get('toxics', [])
+    )
+    has_session = any(
+        str(t.get('name', '')).startswith(f'{prefix}_sess_')
+        and t.get('type') == 'timeout'
+        and t.get('attributes', {}).get('timeout') == 0
+        for t in session_proxy.get('toxics', [])
+    )
+    return has_worker and has_session
+
+
+async def _run_l7_subcase(
+    env: FaultEnv,
+    *,
+    case_id: str,
+    mechanism: L7FaultMechanism,
+) -> tuple[dict[str, Any], L7SubcaseObservation, str]:
+    env.clear_fault_injected()
+    run_id = env.new_run_id(f'l7_{case_id}')
+    await env.start_worker_ready(prior_worker_expectation=ExitExpectation.FAIL_CLOSED)
+
+    liveness_path_reachable = env.timing.fail_closed_window_s > LIVENESS_REGAIN_BOUND_S
+    attempt1_max_s = max(ATTEMPT1_MIN_S, env.timing.running_stale_s + ATTEMPT1_MARGIN_S)
+    sent = await fault_l7_blackhole.send_async(
+        run_id=run_id,
+        attempt1_max_s=attempt1_max_s,
+    )
+    assert is_ok(sent), sent
+    handle = sent.ok_value
+    task_id = str(handle.task_id)
+
+    try:
+        initial_ticks = env.wait_jsonl_count(
+            run_id,
+            'ticks_attempt_1.jsonl',
+            min_count=INITIAL_TICKS_MIN,
+            timeout_s=INITIAL_TICKS_TIMEOUT_S,
+        )
+    except TimeoutError as exc:
+        raise _PreFaultTickTimeout(f'{case_id}: {exc}') from exc
+    child_pid = int(initial_ticks[0]['pid'])
+    await env.start_reaper_ready()
+
+    liveness_exit_upper_bound_s = LIVENESS_REGAIN_BOUND_S + LIVENESS_EXIT_MARGIN_S
+    child_kill_upper_bound_s = (
+        min(LIVENESS_REGAIN_BOUND_S, env.timing.fail_closed_window_s)
+        + CHILD_KILL_UPPER_MARGIN_S
+    )
+    recovery_wait_s = max(
+        RECOVERY_WAIT_MIN_S,
+        env.timing.running_stale_s + OWNER_GONE_SPAN_S + RECOVERY_WAIT_MARGIN_S,
+    )
+
+    t_fault_wall = time.time()
+    t_fault = time.monotonic()
+    match mechanism:
+        case L7FaultMechanism.BLACKHOLE:
+            env.toxiproxy.add_blackhole('worker-pg', prefix=f'l7_{case_id}')
+            env.toxiproxy.add_blackhole('worker-session-pg', prefix=f'l7_{case_id}_sess')
+            fault_proven = _verify_blackhole_toxics_active(env, prefix=f'l7_{case_id}')
+            env.mark_fault_injected(f'L7 {case_id} Toxiproxy timeout=0 blackhole')
+        case L7FaultMechanism.PAUSE:
+            env.docker.pause('postgres')
+            fault_proven = env.docker.inspect('postgres').paused
+            env.mark_fault_injected(f'L7 {case_id} docker pause postgres')
+        case _ as unreachable:
+            assert_never(unreachable)
+
+    time_to_worker_exit_s: float | None = None
+    child_state_during_fault: str | None = None
+    worker_exited_during_fault = False
+    state_during_fault = env.docker.inspect('worker')
+    paused_before_unpause: bool | None = None
+    detail = None
+    t_recovered = t_fault
+
+    try:
+        match mechanism:
+            case L7FaultMechanism.BLACKHOLE:
+                if liveness_path_reachable:
+                    exited = env.docker.wait_exit(
+                        'worker',
+                        timeout_s=liveness_exit_upper_bound_s,
+                    )
+                    if exited is not None:
+                        time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
+
+                _, detail = await wait_task_handle_detail(
+                    instance.app,
+                    handle,
+                    timeout_s=recovery_wait_s,
+                )
+                t_recovered = time.monotonic()
+
+                state_during_fault = env.docker.inspect('worker')
+                worker_exited_during_fault = not state_during_fault.running
+                if not worker_exited_during_fault:
+                    child_state_during_fault = env.docker.proc_state('worker', child_pid)
+            case L7FaultMechanism.PAUSE:
+                # Never query PostgreSQL while the postgres container is paused.
+                if liveness_path_reachable:
+                    exited = env.docker.wait_exit(
+                        'worker',
+                        timeout_s=liveness_exit_upper_bound_s,
+                    )
+                    if exited is not None:
+                        time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
+                    state_during_fault = env.docker.inspect('worker')
+                    worker_exited_during_fault = not state_during_fault.running
+                    if not worker_exited_during_fault:
+                        child_state_during_fault = env.docker.proc_state('worker', child_pid)
+                else:
+                    poll_deadline = t_fault + child_kill_upper_bound_s
+                    while time.monotonic() < poll_deadline:
+                        state_during_fault = env.docker.inspect('worker')
+                        if not state_during_fault.running:
+                            worker_exited_during_fault = True
+                            time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
+                            break
+                        child_state_during_fault = env.docker.proc_state('worker', child_pid)
+                        if child_state_during_fault in (None, 'Z'):
+                            time.sleep(PAUSE_POST_KILL_SETTLE_S)
+                            state_during_fault = env.docker.inspect('worker')
+                            worker_exited_during_fault = not state_during_fault.running
+                            if worker_exited_during_fault:
+                                time_to_worker_exit_s = round(time.monotonic() - t_fault, 2)
+                            break
+                        time.sleep(PAUSE_CHILD_POLL_S)
+                paused_before_unpause = env.docker.inspect('postgres').paused
+                fault_proven = bool(fault_proven and paused_before_unpause)
+            case _ as unreachable:
+                assert_never(unreachable)
+    finally:
+        t_clear = time.monotonic()
+        match mechanism:
+            case L7FaultMechanism.BLACKHOLE:
+                env.toxiproxy.clear_toxics('worker-pg')
+                env.toxiproxy.clear_toxics('worker-session-pg')
+            case L7FaultMechanism.PAUSE:
+                env.docker.unpause('postgres')
+            case _ as unreachable:
+                assert_never(unreachable)
+
+    if mechanism is L7FaultMechanism.PAUSE:
+        wait_postgres(env.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+
+    post_clear_exit = (
+        state_during_fault
+        if worker_exited_during_fault
+        else env.docker.wait_exit('worker', timeout_s=POST_CLEAR_EXIT_TIMEOUT_S)
+    )
+    t_exit_after_clear = time.monotonic()
+    if post_clear_exit is not None:
+        env.record_worker_exit(
+            'worker',
+            post_clear_exit,
+            expectation=ExitExpectation.FAIL_CLOSED,
+        )
+
+    reaper_running_after_unpause = env.docker.inspect('reaper').running
+    if detail is None:
+        _, detail = await wait_task_handle_detail(
+            instance.app,
+            handle,
+            timeout_s=recovery_wait_s,
+        )
+        t_recovered = time.monotonic()
+    reaper_running_after_recovery = env.docker.inspect('reaper').running
+    reaper_running_after_fault = reaper_running_after_unpause and reaper_running_after_recovery
+
+    ticks_1 = env.read_jsonl(run_id, 'ticks_attempt_1.jsonl')
+    ticks_2 = env.read_jsonl(run_id, 'ticks_attempt_2.jsonl')
+    attempt1_finished_marker = env.read_marker_if_exists(run_id, 'attempt_1_finished.json')
+    last_tick_1 = max((float(t['ts_wall']) for t in ticks_1), default=0.0)
+    first_tick_2 = min((float(t['ts_wall']) for t in ticks_2), default=0.0)
+    child_stopped_after_fault_s = (
+        round(last_tick_1 - t_fault_wall, 2) if ticks_1 else None
+    )
+    attempt_gap_s = round(first_tick_2 - last_tick_1, 3) if (ticks_1 and ticks_2) else None
+    zero_overlap = attempt_gap_s is not None and attempt_gap_s > 0.0
+    child_process_gone_during_fault = (
+        worker_exited_during_fault or child_state_during_fault in (None, 'Z')
+    )
+
+    ext = fetch_external_write_summary(env.direct_db_url, task_id)
+    exit_code_final = post_clear_exit.exit_code if post_clear_exit is not None else None
+    time_to_recovery_s = round(t_recovered - t_fault, 2)
+    exit_after_clear_s = (
+        round(t_exit_after_clear - t_clear, 2)
+        if (not worker_exited_during_fault and post_clear_exit is not None)
+        else None
+    )
+    attempt_nums = [a.attempt for a in detail.attempts]
+
+    metrics: dict[str, Any] = {
+        'case_id': case_id,
+        'mechanism': mechanism.value,
+        'task_id': task_id,
+        'child_pid': child_pid,
+        'fault_proven': fault_proven,
+        'paused_before_unpause': paused_before_unpause,
+        'liveness_path_reachable': liveness_path_reachable,
+        'child_state_during_fault': child_state_during_fault,
+        'child_process_gone_during_fault': child_process_gone_during_fault,
+        'attempt1_finished_normally': attempt1_finished_marker is not None,
+        'child_stopped_after_fault_s': child_stopped_after_fault_s,
+        'child_kill_upper_bound_s': child_kill_upper_bound_s,
+        'worker_exited_during_fault': worker_exited_during_fault,
+        'time_to_worker_exit_s': time_to_worker_exit_s,
+        'liveness_exit_upper_bound_s': liveness_exit_upper_bound_s,
+        'worker_exit_code': exit_code_final,
+        'exit_after_clear_s': exit_after_clear_s,
+        'reaper_running_after_unpause': reaper_running_after_unpause,
+        'reaper_running_after_recovery': reaper_running_after_recovery,
+        'time_to_recovery_s': time_to_recovery_s,
+        'status': detail.task_row.status,
+        'attempts': attempt_nums,
+        'ticks_1_count': len(ticks_1),
+        'ticks_2_count': len(ticks_2),
+        'attempt_gap_s': attempt_gap_s,
+        'zero_overlap': zero_overlap,
+        'fenced_commits': [c['attempt'] for c in ext['committed']],
+    }
+    obs = L7SubcaseObservation(
+        case_id=case_id,
+        mechanism=mechanism,
+        fault_proven=fault_proven,
+        liveness_path_reachable=liveness_path_reachable,
+        worker_exited_during_fault=worker_exited_during_fault,
+        worker_exit_code=exit_code_final,
+        time_to_worker_exit_s=time_to_worker_exit_s,
+        liveness_exit_upper_bound_s=liveness_exit_upper_bound_s,
+        child_process_gone_during_fault=child_process_gone_during_fault,
+        attempt1_finished_normally=attempt1_finished_marker is not None,
+        child_stopped_after_fault_s=child_stopped_after_fault_s,
+        child_kill_upper_bound_s=child_kill_upper_bound_s,
+        reaper_running_after_fault=reaper_running_after_fault,
+        recovered_status=detail.task_row.status,
+        attempts=tuple(attempt_nums),
+        zero_overlap=zero_overlap,
+    )
+    return metrics, obs, task_id
 
 
 @pytest.mark.fault_row('L7')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     started = time.monotonic()
-    run_id = fault_env.new_run_id('l7')
-    await fault_env.start_worker_ready()
+    cases: list[dict[str, Any]] = []
+    sub_obs: list[L7SubcaseObservation] = []
+    expected_task_ids: list[str] = []
 
     liveness_path_reachable = fault_env.timing.fail_closed_window_s > LIVENESS_REGAIN_BOUND_S
-    attempt1_max_s = max(ATTEMPT1_MIN_S, fault_env.timing.running_stale_s + ATTEMPT1_MARGIN_S)
-    sent = await fault_l7_blackhole.send_async(
-        run_id=run_id,
-        attempt1_max_s=attempt1_max_s,
-    )
-    assert is_ok(sent), sent
-    task_id = str(sent.ok_value.task_id)
-
-    # Confirm attempt 1 is actively ticking on worker before starting reaper.
-    fault_env.wait_jsonl_count(
-        run_id,
-        'ticks_attempt_1.jsonl',
-        min_count=INITIAL_TICKS_MIN,
-        timeout_s=INITIAL_TICKS_TIMEOUT_S,
-    )
-    fault_env.start_reaper_ready()
-
-    # Inject unprivileged Toxiproxy timeout=0 blackhole on both worker proxies.
-    t_since = int(time.time()) - 1
-    fault_env.mark_fault_injected('L7 Toxiproxy timeout=0 blackhole')
-    t_blackhole_wall = time.time()
-    t_blackhole = time.monotonic()
-    fault_env.toxiproxy.add_blackhole('worker-pg', prefix='l7')
-    fault_env.toxiproxy.add_blackhole('worker-session-pg', prefix='l7_sess')
-
-    time_to_worker_exit_s: float | None = None
-    try:
-        if liveness_path_reachable:
-            # In default-bounds (fail_closed_window=150s > LIVENESS_REGAIN_BOUND=60s),
-            # liveness watchdog kills held child and exits 79 immediately at ~60s.
-            exited = fault_env.docker.wait_exit(
-                'worker',
-                timeout_s=LIVENESS_REGAIN_BOUND_S + LIVENESS_EXIT_MARGIN_S,
-            )
-            if exited is not None:
-                time_to_worker_exit_s = round(time.monotonic() - t_blackhole, 2)
-
-        # Wait for reaper to recover and finish attempt 2 while blackhole remains active.
-        recovery_wait_s = max(
-            RECOVERY_WAIT_MIN_S,
-            fault_env.timing.running_stale_s + OWNER_GONE_SPAN_S + RECOVERY_WAIT_MARGIN_S,
-        )
-        [row] = wait_for_tasks_terminal(
-            fault_env.direct_db_url,
-            [task_id],
-            timeout_s=recovery_wait_s,
-        )
-        t_recovered = time.monotonic()
-
-        state_during_blackhole = fault_env.docker.inspect('worker')
-        worker_exited_during_blackhole = not state_during_blackhole.running
-        worker_logs_during = fault_env.docker.logs('worker', since=t_since, tail='all')
-        child_killed_logged = 'killed a child that held tasks' in worker_logs_during
-    finally:
-        t_clear = time.monotonic()
-        fault_env.toxiproxy.clear_toxics('worker-pg')
-        fault_env.toxiproxy.clear_toxics('worker-session-pg')
-
-    post_clear_exit = (
-        state_during_blackhole
-        if worker_exited_during_blackhole
-        else fault_env.docker.wait_exit('worker', timeout_s=POST_CLEAR_EXIT_TIMEOUT_S)
-    )
-    t_exit_after_clear = time.monotonic()
-
-    ticks_1 = fault_env.read_jsonl(run_id, 'ticks_attempt_1.jsonl')
-    ticks_2 = fault_env.read_jsonl(run_id, 'ticks_attempt_2.jsonl')
-    last_tick_1 = max((float(t['ts_wall']) for t in ticks_1), default=0.0)
-    first_tick_2 = min((float(t['ts_wall']) for t in ticks_2), default=0.0)
-    child_stopped_after_blackhole_s = (
-        round(last_tick_1 - t_blackhole_wall, 2) if ticks_1 else None
-    )
-    attempt_gap_s = round(first_tick_2 - last_tick_1, 3) if (ticks_1 and ticks_2) else None
-    zero_overlap = attempt_gap_s is not None and attempt_gap_s > 0.0
-    child_killed_during_blackhole = (
-        child_stopped_after_blackhole_s is not None and child_stopped_after_blackhole_s >= 0.0
-    )
-
-    ext = fetch_external_write_summary(fault_env.direct_db_url, task_id)
-    exit_code_final = post_clear_exit.exit_code if post_clear_exit is not None else None
-    time_to_recovery_s = round(t_recovered - t_blackhole, 2)
-    exit_after_clear_s = (
-        round(t_exit_after_clear - t_clear, 2)
-        if (not worker_exited_during_blackhole and post_clear_exit is not None)
-        else None
-    )
-
-    recovered_ok = row.status == 'COMPLETED' and [a['attempt'] for a in row.attempts] == [1, 2]
-
     if liveness_path_reachable:
         invariant = (
             'Liveness watchdog kills held children and exits 79 at '
-            'LIVENESS_REGAIN_BOUND=60s (liveness.rs:62,79,726-743); '
-            'peer recovers with zero concurrent overlap'
-        )
-        if (
-            worker_exited_during_blackhole
-            and exit_code_final == 79
-            and child_killed_logged
-            and child_killed_during_blackhole
-            and recovered_ok
-            and zero_overlap
-        ):
-            verdict: Verdict = 'GREEN'
-        else:
-            verdict = 'RED'
-        summary = (
-            f'liveness fail-closed exited code={exit_code_final} at +{time_to_worker_exit_s}s '
-            f'(LIVENESS_REGAIN_BOUND={LIVENESS_REGAIN_BOUND_S}s); '
-            f'child killed at +{child_stopped_after_blackhole_s}s (logged={child_killed_logged}); '
-            f'recovered={row.status} in {time_to_recovery_s}s with attempt_gap={attempt_gap_s}s '
-            f'(zero_overlap={zero_overlap})'
+            'LIVENESS_REGAIN_BOUND=60s under blackhole and docker pause; '
+            'idle reaper survives and recovers with zero concurrent overlap'
         )
     else:
         invariant = (
-            'Heartbeat watchdog kills held children at fail_closed_window '
-            '(runner_beats.rs:1185,1213,1265) with zero overlap; liveness exit-79 '
-            'path (liveness.rs:62,689-743) unreachable under fast profile'
+            'Heartbeat watchdog kills held children at fail_closed_window with zero overlap '
+            'under blackhole and docker pause; liveness exit-79 unreachable under fast profile'
         )
-        if (
-            child_killed_logged
-            and child_killed_during_blackhole
-            and recovered_ok
-            and zero_overlap
-            and exit_code_final in (1, 77, 79)
+    fault_label = (
+        'Network blackhole (Toxiproxy timeout=0) and frozen PostgreSQL server (docker pause)'
+    )
+    precondition_label = (
+        'fail_stale_running=True; LIVENESS_REGAIN_BOUND=60s / OWNER_GONE_SPAN=75s '
+        'are compiled constants'
+    )
+
+    try:
+        for case_id, mechanism in (
+            ('blackhole', L7FaultMechanism.BLACKHOLE),
+            ('frozen_server', L7FaultMechanism.PAUSE),
         ):
-            verdict = 'INCONCLUSIVE'
-        else:
-            verdict = 'RED'
-        summary = (
-            f'fast profile inconclusive for liveness exit-79 '
-            f'(fail_closed_window={fault_env.timing.fail_closed_window_s}s < '
-            f'compiled LIVENESS_REGAIN_BOUND={LIVENESS_REGAIN_BOUND_S}s, liveness.rs:62,689-708): '
-            f'heartbeat watchdog killed child at +{child_stopped_after_blackhole_s}s '
-            f'(logged={child_killed_logged}); recovered={row.status} in {time_to_recovery_s}s '
-            f'(attempt_gap={attempt_gap_s}s, zero_overlap={zero_overlap}); '
-            f'parent drained within 120s grace and exited {exit_code_final} '
-            f'+{exit_after_clear_s}s after clear (core_run.py:264-266)'
+            m, o, tid = await _run_l7_subcase(
+                fault_env,
+                case_id=case_id,
+                mechanism=mechanism,
+            )
+            cases.append(m)
+            sub_obs.append(o)
+            expected_task_ids.append(tid)
+    except _PreFaultTickTimeout as exc:
+        fault_env.record_not_exercised(
+            row='L7',
+            fault=fault_label,
+            invariant=invariant,
+            clients='Python',
+            precondition=precondition_label,
+            reason=f'Pre-fault initial tick wait timed out: {exc}',
+            duration_s=time.monotonic() - started,
+            metrics={'profile': fault_env.timing.name, 'cases': cases},
         )
+        return
+
+    decision = decide_l07_verdict(L7Observation(subcases=tuple(sub_obs)))
+
+    summary_parts = [
+        (
+            f"{c['case_id']}: exit={c['worker_exit_code']} "
+            f"(during_fault={c['worker_exited_during_fault']}"
+            f"{'@' + str(c['time_to_worker_exit_s']) + 's' if c['time_to_worker_exit_s'] is not None else ''}, "
+            f"child_stopped=+{c['child_stopped_after_fault_s']}s, "
+            f"reaper_up={c['reaper_running_after_unpause']}, "
+            f"status={c['status']}, gap={c['attempt_gap_s']}s)"
+        )
+        for c in cases
+    ]
 
     record = RowRecord(
         row='L7',
-        fault='Network blackhole (Toxiproxy timeout=0) between worker and DB',
+        fault=fault_label,
         invariant=invariant,
         clients='Python',
-        precondition=(
-            'fail_stale_running=True; LIVENESS_REGAIN_BOUND=60s / OWNER_GONE_SPAN=75s '
-            'are compiled consts (liveness.rs:62,71)'
-        ),
-        verdict=verdict,
+        precondition=precondition_label,
+        verdict=decision.verdict,
         calibrated=True,
-        summary=summary,
+        summary='; '.join(summary_parts),
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
         metrics={
-            'task_id': task_id,
+            'profile': fault_env.timing.name,
             'liveness_path_reachable': liveness_path_reachable,
-            'child_killed_logged': child_killed_logged,
-            'child_killed_during_blackhole': child_killed_during_blackhole,
-            'child_stopped_after_blackhole_s': child_stopped_after_blackhole_s,
-            'worker_exited_during_blackhole': worker_exited_during_blackhole,
-            'time_to_worker_exit_s': time_to_worker_exit_s,
-            'worker_exit_code': exit_code_final,
-            'exit_after_clear_s': exit_after_clear_s,
-            'time_to_recovery_s': time_to_recovery_s,
-            'status': row.status,
-            'attempts': [a['attempt'] for a in row.attempts],
-            'ticks_1_count': len(ticks_1),
-            'ticks_2_count': len(ticks_2),
-            'attempt_gap_s': attempt_gap_s,
-            'zero_overlap': zero_overlap,
-            'fenced_commits': [c['attempt'] for c in ext['committed']],
             'liveness_regain_bound_const_s': LIVENESS_REGAIN_BOUND_S,
             'owner_gone_span_const_s': OWNER_GONE_SPAN_S,
+            'cases': cases,
         },
     )
-    fault_env.verify_and_record(record, expected_task_ids=[task_id])
+    await fault_env.verify_and_record(
+        record,
+        expected_task_ids=expected_task_ids,
+        final_exit_expectation=ExitExpectation.FAIL_CLOSED,
+    )

@@ -799,11 +799,7 @@ async fn an_expired_workflow_task_replays_its_phase_two() {
         seed_task(&pool, &queue, CLAIMED_WORKFLOW_TASK_PAST_ITS_DEADLINE).await;
     let workflow_id = seed_workflow(&pool, task_id, &queue, "ENQUEUED").await;
     let expired = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust)
-        .expire_claimed_task_before_start(
-            task_id,
-            WORKER,
-            crate::broker::child_writes::WriteDeadline::start_attempt(),
-        )
+        .expire_claimed_task_before_start(task_id, WORKER, crate::db::WorkDeadline::start_attempt())
         .await
         .expect("the expiry that the child writes");
     assert_eq!(expired, PrestartExpiry::Expired);
@@ -857,11 +853,7 @@ async fn an_expired_workflow_task_fails_its_node_skips_its_dependent_and_fails_t
     .await
     .expect("seed the dependent node");
     let expired = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust)
-        .expire_claimed_task_before_start(
-            task_id,
-            WORKER,
-            crate::broker::child_writes::WriteDeadline::start_attempt(),
-        )
+        .expire_claimed_task_before_start(task_id, WORKER, crate::db::WorkDeadline::start_attempt())
         .await
         .expect("the expiry that the child writes");
     assert_eq!(expired, PrestartExpiry::Expired);

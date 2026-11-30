@@ -6,6 +6,7 @@ members = [
     "clients/typescript/codegen",
     "core",
     "core/derive",
+    "tools/contract-check",
     "clients/rust/macros",
     "clients/python/bridge",
     "clients/typescript/bridge",

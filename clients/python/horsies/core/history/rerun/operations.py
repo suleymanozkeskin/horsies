@@ -49,9 +49,10 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from uuid import UUID
 
-from typing import assert_never
+from typing import Final, Protocol, assert_never, runtime_checkable
 
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import ResourceClosedError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from horsies._core import (
@@ -83,7 +84,7 @@ from horsies.core.telemetry.send_telemetry import NO_TRACE_CARRIER, TraceArgumen
 
 from ..ddl.tables import FOREVER_CLASS_KEY
 from ..periods import parse_retention_period, period_class_key
-from horsies.core.types.result import Err, Ok
+from horsies.core.types.result import Err, Ok, Result
 from ..identity.keys import validate_reservation_window
 from horsies._catalog.history import TaskAbsenceReason
 
@@ -217,6 +218,32 @@ class RerunKeyReplay:
     existing_task_id: UUID
 
 
+class TransactionNotUsableReason(Enum):
+    """Why a connection of the caller cannot carry a rerun."""
+
+    NO_OPEN_TRANSACTION = 'NO_OPEN_TRANSACTION'
+    AUTOCOMMIT = 'AUTOCOMMIT'
+    AUTOCOMMIT_NOT_READABLE = 'AUTOCOMMIT_NOT_READABLE'
+    NOT_CONNECTED = 'NOT_CONNECTED'
+
+
+@dataclass(frozen=True, slots=True)
+class TransactionNotUsable:
+    """The connection of the caller cannot carry the rerun: it has no open
+    transaction, it is in ``AUTOCOMMIT`` mode (each statement commits at
+    once), its driver connection reports no autocommit flag so the mode is
+    unknown, or it holds no driver connection. The rerun commits or rolls back with the caller's own writes only
+    inside an open transaction, so no statement ran and nothing was written.
+
+    ``subject`` names what was refused and ``cause`` says why. Retry on a
+    connection that the caller has begun a transaction on, outside
+    ``AUTOCOMMIT``; a repeat on the same connection gives the same refusal."""
+
+    reason: TransactionNotUsableReason
+    subject: str
+    cause: str
+
+
 type RerunOutcome = (
     RerunEnqueued
     | RerunSourceLive
@@ -227,7 +254,137 @@ type RerunOutcome = (
     | RerunInputCorrupt
     | RerunKeyConflict
     | RerunKeyReplay
+    | TransactionNotUsable
 )
+
+CONNECTION_SUBJECT: Final = 'the connection passed to rerun_task_in'
+
+
+class AutocommitState(Enum):
+    """What the driver connection under the caller's connection reports about
+    ``AUTOCOMMIT``."""
+
+    ON = 'ON'
+    OFF = 'OFF'
+    NOT_READABLE = 'NOT_READABLE'
+    NOT_CONNECTED = 'NOT_CONNECTED'
+
+
+@runtime_checkable
+class _HasAutocommit(Protocol):
+    autocommit: bool
+
+
+def _autocommit_state(driver_connection: object) -> AutocommitState:
+    """The ``autocommit`` flag of ``driver_connection`` (the DBAPI connection
+    that the pool holds for the caller's connection). Pure."""
+    match driver_connection:
+        case None:
+            return AutocommitState.NOT_CONNECTED
+        case _HasAutocommit(autocommit=True):
+            return AutocommitState.ON
+        case _HasAutocommit(autocommit=False):
+            return AutocommitState.OFF
+        case _:
+            return AutocommitState.NOT_READABLE
+
+
+@dataclass(frozen=True, slots=True)
+class _ConnectionReading:
+    """What the caller's connection reports before the rerun runs."""
+
+    autocommit: AutocommitState
+    in_transaction: bool
+
+
+_CLOSED_CONNECTION: Final = _ConnectionReading(
+    autocommit=AutocommitState.NOT_CONNECTED, in_transaction=False,
+)
+
+
+def _read_connection_blocking(connection: Connection) -> _ConnectionReading:
+    """The reading of ``connection``. A closed connection
+    (``ResourceClosedError``) reads as ``NOT_CONNECTED``; no other exception
+    is caught."""
+    try:
+        in_transaction = connection.in_transaction()
+        driver_connection = connection.connection.dbapi_connection
+    except ResourceClosedError:
+        return _CLOSED_CONNECTION
+    return _ConnectionReading(
+        autocommit=_autocommit_state(driver_connection),
+        in_transaction=in_transaction,
+    )
+
+
+async def _read_connection_async(connection: AsyncConnection) -> _ConnectionReading:
+    """``_read_connection_blocking`` of an ``AsyncConnection``."""
+    try:
+        in_transaction = connection.in_transaction()
+        raw_connection = await connection.get_raw_connection()
+    except ResourceClosedError:
+        return _CLOSED_CONNECTION
+    return _ConnectionReading(
+        autocommit=_autocommit_state(raw_connection.dbapi_connection),
+        in_transaction=in_transaction,
+    )
+
+
+def _connection_refusal(
+    reason: TransactionNotUsableReason,
+) -> TransactionNotUsable:
+    """The refusal of ``reason``, with the subject and the cause. Pure."""
+    match reason:
+        case TransactionNotUsableReason.AUTOCOMMIT:
+            cause = (
+                'the connection is in AUTOCOMMIT mode, so each statement commits '
+                'at once and the rerun cannot join the transaction of the caller'
+            )
+        case TransactionNotUsableReason.AUTOCOMMIT_NOT_READABLE:
+            cause = (
+                'the driver connection reports no autocommit flag, so the mode '
+                'of the connection is unknown'
+            )
+        case TransactionNotUsableReason.NOT_CONNECTED:
+            cause = (
+                'the connection holds no driver connection (it is closed or '
+                'detached)'
+            )
+        case TransactionNotUsableReason.NO_OPEN_TRANSACTION:
+            cause = (
+                'the connection has no open transaction, so the rerun would '
+                'not commit or roll back with the writes of the caller'
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+    return TransactionNotUsable(
+        reason=reason, subject=CONNECTION_SUBJECT, cause=cause,
+    )
+
+
+def _check_connection_state(
+    autocommit: AutocommitState,
+    in_transaction: bool,
+) -> Result[None, TransactionNotUsable]:
+    """``Ok`` when the connection state can carry the rerun. The autocommit
+    state is refused before a missing transaction. Pure."""
+    match (autocommit, in_transaction):
+        case (AutocommitState.ON, _):
+            return Err(_connection_refusal(TransactionNotUsableReason.AUTOCOMMIT))
+        case (AutocommitState.NOT_CONNECTED, _):
+            return Err(_connection_refusal(TransactionNotUsableReason.NOT_CONNECTED))
+        case (AutocommitState.NOT_READABLE, _):
+            return Err(
+                _connection_refusal(TransactionNotUsableReason.AUTOCOMMIT_NOT_READABLE),
+            )
+        case (AutocommitState.OFF, False):
+            return Err(
+                _connection_refusal(TransactionNotUsableReason.NO_OPEN_TRANSACTION),
+            )
+        case (AutocommitState.OFF, True):
+            return Ok(None)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 async def _run_prepared(
@@ -395,7 +552,9 @@ async def rerun_task_in_async(
     source read ``horsies_rerun_source_read``, then for an eligible source
     one ``horsies_enqueue_task`` with the lineage ``RERUN``), so the rerun
     commits or rolls back with the caller's own writes. Every outcome but
-    ``RerunEnqueued`` writes nothing.
+    ``RerunEnqueued`` writes nothing. A connection with no open transaction,
+    or in ``AUTOCOMMIT`` mode, runs no statement: the outcome is
+    ``TransactionNotUsable``.
 
     ``registered_task_codes`` maps the name of each task that the calling
     app registers to the custom codes that it declares
@@ -450,6 +609,12 @@ async def rerun_with_trace_async(
     or the ``TraceCarrier`` of the caller's current context. The core checks
     the bounds of the carrier: a carrier that breaks one is not stored and
     never refuses the rerun. Raises as ``rerun_task_in_async``."""
+    reading = await _read_connection_async(connection)
+    match _check_connection_state(reading.autocommit, reading.in_transaction):
+        case Err(err_value=refusal):
+            return refusal
+        case Ok():
+            pass
     request = _core_request(command, policy, trace, registered_task_codes)
     read = core_rerun_read(request.command, request.policy)
     read_row = await _run_prepared(connection, read)
@@ -471,6 +636,12 @@ def rerun_with_trace(
 ) -> RerunOutcome:
     """``rerun_with_trace_async`` on a blocking connection of the caller:
     the same statements, outcomes and errors."""
+    reading = _read_connection_blocking(connection)
+    match _check_connection_state(reading.autocommit, reading.in_transaction):
+        case Err(err_value=refusal):
+            return refusal
+        case Ok():
+            pass
     request = _core_request(command, policy, trace, registered_task_codes)
     read = core_rerun_read(request.command, request.policy)
     read_row = _run_prepared_blocking(connection, read)

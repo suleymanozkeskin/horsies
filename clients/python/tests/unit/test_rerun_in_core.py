@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from datetime import timedelta
 from enum import Enum
 from typing import Final
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
@@ -52,6 +53,10 @@ def _connection(**values: object) -> AsyncMock:
     result = MagicMock()
     result.one.return_value = tuple(named.get(column) for column in _READ_COLUMNS)
     connection = AsyncMock()
+    connection.in_transaction = MagicMock(return_value=True)
+    connection.get_raw_connection = AsyncMock(
+        return_value=SimpleNamespace(dbapi_connection=SimpleNamespace(autocommit=False)),
+    )
     connection.execute = AsyncMock(return_value=result)
     return connection
 
@@ -162,6 +167,10 @@ def _history_connection(retry_for: list[str]) -> AsyncMock:
     result = MagicMock()
     result.one.return_value = _history_row(retry_for)
     connection = AsyncMock()
+    connection.in_transaction = MagicMock(return_value=True)
+    connection.get_raw_connection = AsyncMock(
+        return_value=SimpleNamespace(dbapi_connection=SimpleNamespace(autocommit=False)),
+    )
     connection.execute = AsyncMock(side_effect=[result, WriteSent()])
     return connection
 

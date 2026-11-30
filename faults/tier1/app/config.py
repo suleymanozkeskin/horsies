@@ -32,6 +32,9 @@ from horsies import (
     RecoveryConfig,
     SessionDatabaseSameAsDatabaseUrl,
     SessionDatabaseSeparate,
+    SharedAsyncChildren,
+    SharedRecycle,
+    SharedThreadChildren,
     WorkerProfile,
     WorkerResilienceConfig,
 )
@@ -159,7 +162,16 @@ def load_profile_timing(profile_name: str | None = None) -> ProfileTiming:
     raise ValueError(f'Unknown FAULT_PROFILE={raw!r}; expected "fast" or "default-bounds"')
 
 
-WORKER_PROFILE_SEATS: Final = 16
+WORKER_ISOLATED_COUNT: Final = 4
+WORKER_SHARED_ASYNC_COUNT: Final = 1
+WORKER_SHARED_ASYNC_SEATS: Final = 64
+WORKER_SHARED_THREAD_COUNT: Final = 1
+WORKER_SHARED_THREAD_SEATS: Final = 4
+REAPER_ISOLATED_COUNT: Final = 2
+REAPER_SHARED_ASYNC_COUNT: Final = 1
+REAPER_SHARED_ASYNC_SEATS: Final = 4
+REAPER_SHARED_THREAD_COUNT: Final = 1
+REAPER_SHARED_THREAD_SEATS: Final = 4
 
 
 def with_connect_timeout(url: str, seconds: int | None) -> str:
@@ -172,21 +184,41 @@ def with_connect_timeout(url: str, seconds: int | None) -> str:
 
 
 def fault_worker_profiles(timing: ProfileTiming) -> dict[str, WorkerProfile]:
-    """Worker profiles used by the ``worker`` and ``reaper`` containers: 16
-    seats each, and the drain timeout of ``timing``."""
+    """Worker profiles used by the ``worker`` and ``reaper`` containers, with
+    the drain timeout of ``timing``."""
     return {
         'fault-worker': WorkerProfile(
             isolated=IsolatedChildren(
-                count=WORKER_PROFILE_SEATS,
+                count=WORKER_ISOLATED_COUNT,
                 recycle=IsolatedRecycle(after=NoTaskLimit()),
+            ),
+            shared_async=SharedAsyncChildren(
+                count=WORKER_SHARED_ASYNC_COUNT,
+                seats=WORKER_SHARED_ASYNC_SEATS,
+                recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
+            ),
+            shared_thread=SharedThreadChildren(
+                count=WORKER_SHARED_THREAD_COUNT,
+                seats=WORKER_SHARED_THREAD_SEATS,
+                recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
             ),
             drain_timeout=timedelta(seconds=timing.drain_timeout_s),
             preload=ChildPreload.LIBRARY,
         ),
         'fault-reaper': WorkerProfile(
             isolated=IsolatedChildren(
-                count=WORKER_PROFILE_SEATS,
+                count=REAPER_ISOLATED_COUNT,
                 recycle=IsolatedRecycle(after=NoTaskLimit()),
+            ),
+            shared_async=SharedAsyncChildren(
+                count=REAPER_SHARED_ASYNC_COUNT,
+                seats=REAPER_SHARED_ASYNC_SEATS,
+                recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
+            ),
+            shared_thread=SharedThreadChildren(
+                count=REAPER_SHARED_THREAD_COUNT,
+                seats=REAPER_SHARED_THREAD_SEATS,
+                recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
             ),
             drain_timeout=timedelta(seconds=timing.drain_timeout_s),
             preload=ChildPreload.LIBRARY,

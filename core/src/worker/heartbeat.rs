@@ -8,6 +8,7 @@ use crate::broker::core_rows::execute_in;
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::db::{
     CheckoutClass, IsolationLevel, NotSentCause, ParameterType, StatementFailure, TypedStatement,
+    WorkDeadline,
 };
 
 /// SQL: Insert claimer heartbeats for all CLAIMED tasks owned by this worker.
@@ -103,6 +104,7 @@ pub fn spawn_claimer_heartbeat(
                 pid,
                 claim_lease_ms,
                 max_claim_renew_age_ms,
+                WorkDeadline::claimer_beat(interval),
             )
             .await
             {
@@ -159,25 +161,28 @@ async fn send_claimer_heartbeat(
     pid: i32,
     claim_lease_ms: u32,
     max_claim_renew_age_ms: u32,
+    deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let (open, _write) = broker.core_pools_for_write()?;
     let log = broker.statement_log();
     let mut connection = open
         .main()
-        .checkout(CheckoutClass::Reserved)
+        .checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| StatementFailure::NotSent {
             statement: CLAIMER_HEARTBEAT.name(),
             cause: NotSentCause::Checkout(cause),
         })?;
-    let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
     let beat = CLAIMER_HEARTBEAT
         .bind()
         .value(&worker_id)
         .value(&hostname)
         .value(&pid)
         .finish();
-    let _beats = execute_in(&mut transaction, log, &beat).await?;
+    let _beats = execute_in(&mut transaction, log, &beat, deadline).await?;
     let lease_ms = i64::from(claim_lease_ms);
     let renew_age_ms = i64::from(max_claim_renew_age_ms);
     let renew = RENEW_CLAIM_LEASE
@@ -186,8 +191,8 @@ async fn send_claimer_heartbeat(
         .value(&lease_ms)
         .value(&renew_age_ms)
         .finish();
-    let _renewed = execute_in(&mut transaction, log, &renew).await?;
-    transaction.commit().await?;
+    let _renewed = execute_in(&mut transaction, log, &renew, deadline).await?;
+    transaction.commit(deadline).await?;
     Ok(())
 }
 
@@ -260,9 +265,17 @@ mod tests {
             .await
             .expect("clock");
         let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
-        send_claimer_heartbeat(&broker, BEAT_WORKER, "h", 1, 60_000, 180_000)
-            .await
-            .expect("beat and renew");
+        send_claimer_heartbeat(
+            &broker,
+            BEAT_WORKER,
+            "h",
+            1,
+            60_000,
+            180_000,
+            crate::test_support::test_deadline(),
+        )
+        .await
+        .expect("beat and renew");
         let after: DateTime<Utc> = sql::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&pool)
             .await

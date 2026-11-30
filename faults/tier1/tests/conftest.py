@@ -8,9 +8,11 @@ import os
 import shutil
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any, Final
 
 import pytest
 import pytest_asyncio
@@ -23,13 +25,54 @@ from faults.tier1.harness.db import (
     ensure_external_tables,
     truncate_all,
     wait_for_app_connection,
-    wait_for_worker_hostname_in_states,
     wait_postgres,
 )
-from faults.tier1.harness.docker_ctl import DockerCtl
-from faults.tier1.harness.invariants import InvariantReport, check_all_invariants
-from faults.tier1.harness.report import BaselineReporter, RowRecord
+from faults.tier1.harness.docker_ctl import ContainerState, DockerCtl
+from faults.tier1.harness.invariants import (
+    ExitExpectation,
+    HarnessCheckError,
+    InvariantReport,
+    KeyedSendCheck,
+    WorkerExitObservation,
+    check_all_invariants,
+)
+from faults.tier1.harness.public_api import wait_worker_state_published
+from faults.tier1.harness.report import BaselineReporter, RowRecord, Verdict
 from faults.tier1.harness.toxiproxy import ToxiproxyClient
+
+HEALTHCHECK_SLICE_MS: Final = 5_000
+HEALTHCHECK_MIN_SLICE_MS: Final = 1_000
+HEALTHCHECK_RETRY_SLEEP_S: Final = 0.5
+SERVICE_CONNECT_SLICE_S: Final = 1.0
+DEFAULT_KILL_EXIT_TIMEOUT_S: Final = 15.0
+DEFAULT_MARKER_TIMEOUT_S: Final = 30.0
+DEFAULT_JSONL_TIMEOUT_S: Final = 30.0
+DEFAULT_HEALTHCHECK_TIMEOUT_S: Final = 45.0
+DEFAULT_SERVICE_CONNECT_TIMEOUT_S: Final = 30.0
+REAPER_READY_MIN_TIMEOUT_S: Final = 35.0
+REAPER_READY_MARGIN_S: Final = 15.0
+POSTGRES_READY_TIMEOUT_S: Final = 45.0
+TOXIPROXY_READY_TIMEOUT_S: Final = 30.0
+READY_CLOCK_SKEW_S: Final = 1.0
+DIAGNOSTIC_LOG_TAIL_LINES: Final = 400
+SETUP_LOG_TAIL_LINES: Final = 120
+HOOK_REASON_MAX_CHARS: Final = 240
+
+
+class PostgresUnpauseError(RuntimeError):
+    """Raised when inspecting or unpausing the ``postgres`` container fails."""
+
+
+def _ensure_postgres_unpaused(docker: DockerCtl, *, phase: str) -> None:
+    """Ensure ``postgres`` is not paused; fail closed with subject and cause."""
+    try:
+        state = docker.inspect('postgres')
+        if state.paused:
+            docker.unpause('postgres')
+    except Exception as exc:
+        raise PostgresUnpauseError(
+            f"Failed to ensure container 'postgres' is unpaused during {phase}: {exc}",
+        ) from exc
 
 
 @dataclass
@@ -44,16 +87,110 @@ class FaultEnv:
     assert_all_green: bool
     fault_injected: bool = False
     fault_injection_label: str = ''
+    started_services: set[str] = field(default_factory=set)
+    worker_exits: list[WorkerExitObservation] = field(default_factory=list)
+    recorded_finish_stamps: set[tuple[str, str]] = field(default_factory=set)
+    keyed_send_checks: list[KeyedSendCheck] = field(default_factory=list)
 
     def mark_fault_injected(self, label: str = '') -> None:
-        """Mark that the test has entered fault injection (post-injection errors -> RED)."""
+        """Mark that fault injection has completed (post-injection errors -> RED).
+
+        Always call strictly *after* the fault injection API call returns so
+        injection-tool errors stay ``SETUP_FAILED`` rather than product ``RED``.
+        """
         self.fault_injected = True
         if label:
             self.fault_injection_label = label
 
-    def reset_fault_state(self) -> None:
+    def clear_fault_injected(self) -> None:
+        """Clear the active fault-injected flag before a later subcase's setup."""
         self.fault_injected = False
         self.fault_injection_label = ''
+
+    def reset_fault_state(self) -> None:
+        self.clear_fault_injected()
+        self.started_services.clear()
+        self.worker_exits.clear()
+        self.recorded_finish_stamps.clear()
+        self.keyed_send_checks.clear()
+
+    def record_worker_exit(
+        self,
+        service: str,
+        state: ContainerState,
+        *,
+        expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+    ) -> None:
+        """Record a container exit once per ``(service, finished_at)`` for invariant 5."""
+        key = (service, state.finished_at)
+        if key in self.recorded_finish_stamps:
+            return
+        self.recorded_finish_stamps.add(key)
+        self.worker_exits.append(
+            WorkerExitObservation(
+                service=service,
+                exit_code=state.exit_code,
+                expectation=expectation,
+            ),
+        )
+
+    def stop_service_recorded(
+        self,
+        service: str,
+        *,
+        running_expectation: ExitExpectation = ExitExpectation.CLEAN_STOP,
+        spontaneous_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+    ) -> None:
+        """Stop ``service`` while recording its exit code (whether already exited or stopped now)."""
+        if service not in self.started_services:
+            self.docker.ensure_stopped(service)
+            return
+        prev = self.docker.inspect(service)
+        if not prev.running:
+            self.record_worker_exit(service, prev, expectation=spontaneous_expectation)
+            return
+        self.docker.ensure_stopped(service)
+        stopped = self.docker.inspect(service)
+        if not stopped.running:
+            self.record_worker_exit(service, stopped, expectation=running_expectation)
+
+    def kill_service(
+        self,
+        service: str,
+        *,
+        signal_name: str = 'SIGKILL',
+        timeout_s: float = DEFAULT_KILL_EXIT_TIMEOUT_S,
+    ) -> ContainerState:
+        """Send ``signal_name`` to ``service`` (must be running), wait for exit, and record it."""
+        self.docker.kill(service, signal_name=signal_name, allow_not_running=False)
+        exit_state = self.docker.wait_exit(service, timeout_s=timeout_s)
+        if exit_state is None:
+            raise TimeoutError(
+                f'Service {service!r} did not exit within {timeout_s}s after {signal_name}',
+            )
+        expectation = (
+            ExitExpectation.INJECTED_SIGKILL
+            if signal_name == 'SIGKILL'
+            else ExitExpectation.CLEAN_STOP
+        )
+        self.record_worker_exit(service, exit_state, expectation=expectation)
+        return exit_state
+
+    def register_keyed_send(
+        self,
+        key_label: str,
+        task_ids: Sequence[str],
+        *,
+        replay_probe: Callable[[], Awaitable[str]] | None = None,
+    ) -> None:
+        """Register observed task IDs and optional public replay probe for invariant 6."""
+        self.keyed_send_checks.append(
+            KeyedSendCheck(
+                key_label=key_label,
+                observed_task_ids=tuple(task_ids),
+                replay_probe=replay_probe,
+            ),
+        )
 
     def new_run_id(self, prefix: str) -> str:
         run_id = f'{prefix}_{uuid.uuid4().hex[:10]}'
@@ -75,7 +212,7 @@ class FaultEnv:
         run_id: str,
         filename: str,
         *,
-        timeout_s: float = 30.0,
+        timeout_s: float = DEFAULT_MARKER_TIMEOUT_S,
         poll_s: float = 0.05,
     ) -> dict[str, Any]:
         path = self.marker_path(run_id, filename)
@@ -85,6 +222,36 @@ class FaultEnv:
                 return json.loads(path.read_text(encoding='utf-8'))
             time.sleep(poll_s)
         raise TimeoutError(f'Marker {path} did not appear within {timeout_s}s')
+
+    def wait_all_markers(
+        self,
+        run_id: str,
+        filenames: Sequence[str],
+        *,
+        timeout_s: float = DEFAULT_MARKER_TIMEOUT_S,
+        poll_s: float = 0.05,
+    ) -> dict[str, dict[str, Any]]:
+        """Wait until every marker in ``filenames`` exists under ``run_id``."""
+        found: dict[str, dict[str, Any]] = {}
+        remaining = list(filenames)
+        deadline = time.monotonic() + timeout_s
+        while remaining and time.monotonic() < deadline:
+            still_waiting: list[str] = []
+            for name in remaining:
+                path = self.marker_path(run_id, name)
+                if path.exists():
+                    found[name] = json.loads(path.read_text(encoding='utf-8'))
+                else:
+                    still_waiting.append(name)
+            remaining = still_waiting
+            if remaining:
+                time.sleep(poll_s)
+        if remaining:
+            raise TimeoutError(
+                f'Markers under {self.shared_dir / run_id} missing after {timeout_s}s: '
+                f'{len(remaining)}/{len(filenames)} (sample={remaining[:5]})',
+            )
+        return found
 
     def read_marker_if_exists(self, run_id: str, filename: str) -> dict[str, Any] | None:
         path = self.marker_path(run_id, filename)
@@ -113,7 +280,7 @@ class FaultEnv:
         filename: str,
         *,
         min_count: int,
-        timeout_s: float = 30.0,
+        timeout_s: float = DEFAULT_JSONL_TIMEOUT_S,
         poll_s: float = 0.1,
     ) -> list[dict[str, Any]]:
         deadline = time.monotonic() + timeout_s
@@ -125,10 +292,10 @@ class FaultEnv:
         rows = self.read_jsonl(run_id, filename)
         raise TimeoutError(
             f'JSONL {run_id}/{filename} reached {len(rows)} rows (wanted >= {min_count}) '
-            f'within {timeout_s}s'
+            f'within {timeout_s}s',
         )
 
-    async def wait_healthcheck(self, *, timeout_s: float = 45.0) -> str:
+    async def wait_healthcheck(self, *, timeout_s: float = DEFAULT_HEALTHCHECK_TIMEOUT_S) -> str:
         """Send ``fault_healthcheck`` and wait until a live worker completes it."""
         deadline = time.monotonic() + timeout_s
         last_err: object = None
@@ -136,15 +303,18 @@ class FaultEnv:
             sent = await instance.fault_healthcheck.send_async()
             if not is_ok(sent):
                 last_err = sent.err_value
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
                 continue
             handle = sent.ok_value
-            remaining_ms = max(1_000, int((deadline - time.monotonic()) * 1000))
-            read = await handle.get_async(wait_ms=min(5_000, remaining_ms))
+            remaining_ms = max(
+                HEALTHCHECK_MIN_SLICE_MS,
+                int((deadline - time.monotonic()) * 1_000),
+            )
+            read = await handle.get_async(wait_ms=min(HEALTHCHECK_SLICE_MS, remaining_ms))
             if is_ok(read) and isinstance(read.ok_value, Succeeded):
                 return str(handle.task_id)
             last_err = read
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
         raise TimeoutError(f'Worker did not complete healthcheck within {timeout_s}s: {last_err}')
 
     def _wait_service_connected(
@@ -153,105 +323,189 @@ class FaultEnv:
         *,
         application_name: str,
         since_epoch: float | None = None,
-        timeout_s: float = 30.0,
+        timeout_s: float = DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
     ) -> list[int]:
         """Wait for ``service`` to connect to Postgres, failing fast if the container exits."""
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             state = self.docker.inspect(service)
             if not state.running:
-                logs = self.docker.logs(service, tail=120)
+                logs = self.docker.diagnostic_logs(service, tail=SETUP_LOG_TAIL_LINES)
                 raise RuntimeError(
                     f'Container {service!r} exited early with code {state.exit_code} '
-                    f'before connecting with application_name={application_name!r}:\n{logs}'
+                    f'before connecting with application_name={application_name!r}:\n{logs}',
                 )
             try:
                 return wait_for_app_connection(
                     self.direct_db_url,
                     application_name=application_name,
                     since_epoch=since_epoch,
-                    timeout_s=1.0,
+                    timeout_s=SERVICE_CONNECT_SLICE_S,
                 )
             except RuntimeError:
                 pass
-        logs = self.docker.logs(service, tail=120)
+        logs = self.docker.diagnostic_logs(service, tail=SETUP_LOG_TAIL_LINES)
         raise RuntimeError(
             f'No PostgreSQL connection with application_name={application_name!r} '
-            f'from {service!r} within {timeout_s}s.\nRecent {service} logs:\n{logs}'
+            f'from {service!r} within {timeout_s}s.\nRecent {service} logs:\n{logs}',
         )
 
-    async def start_worker_ready(self) -> None:
+    async def start_worker_ready(
+        self,
+        *,
+        prior_worker_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+    ) -> None:
         """Start ``worker`` fresh (with ``reaper`` stopped) and prove readiness."""
-        self.docker.ensure_stopped('reaper')
+        self.stop_service_recorded(
+            'reaper',
+            running_expectation=ExitExpectation.CLEAN_STOP,
+            spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+        )
+        self.stop_service_recorded(
+            'worker',
+            running_expectation=ExitExpectation.CLEAN_STOP,
+            spontaneous_expectation=prior_worker_expectation,
+        )
         self.toxiproxy.reset_all()
-        wait_postgres(self.direct_db_url)
-        since_epoch = time.time() - 1.0
+        _ensure_postgres_unpaused(self.docker, phase='start_worker_ready')
+        wait_postgres(self.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+        since_epoch = time.time() - READY_CLOCK_SKEW_S
         self.docker.ensure_running_fresh('worker')
+        self.started_services.add('worker')
         self._wait_service_connected(
             'worker',
             application_name='fault_worker',
             since_epoch=since_epoch,
-            timeout_s=30.0,
+            timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
         )
         self._wait_service_connected(
             'worker',
             application_name='fault_worker_session',
             since_epoch=since_epoch,
-            timeout_s=30.0,
+            timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
         )
-        await self.wait_healthcheck(timeout_s=45.0)
+        await self.wait_healthcheck(timeout_s=DEFAULT_HEALTHCHECK_TIMEOUT_S)
 
-    def start_reaper_ready(self) -> str:
-        """Start ``reaper`` fresh and wait until it connects and publishes state."""
-        since_epoch = time.time() - 1.0
+    async def start_reaper_ready(self) -> str:
+        """Start ``reaper`` fresh and wait until it connects and publishes worker state."""
+        self.stop_service_recorded(
+            'reaper',
+            running_expectation=ExitExpectation.CLEAN_STOP,
+            spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+        )
+        since_epoch = time.time() - READY_CLOCK_SKEW_S
+        since_utc = datetime.now(timezone.utc) - timedelta(seconds=READY_CLOCK_SKEW_S)
         self.docker.ensure_running_fresh('reaper')
+        self.started_services.add('reaper')
         reaper_state = self.docker.inspect('reaper')
         self._wait_service_connected(
             'reaper',
             application_name='fault_reaper',
             since_epoch=since_epoch,
-            timeout_s=30.0,
+            timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
         )
         self._wait_service_connected(
             'reaper',
             application_name='fault_reaper_session',
             since_epoch=since_epoch,
-            timeout_s=30.0,
+            timeout_s=DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
         )
-        return wait_for_worker_hostname_in_states(
-            self.direct_db_url,
+        reaper_timeout_s = max(
+            REAPER_READY_MIN_TIMEOUT_S,
+            self.timing.worker_state_snapshot_interval_ms / 1000.0 + REAPER_READY_MARGIN_S,
+        )
+        return await wait_worker_state_published(
+            instance.app,
             hostname=reaper_state.hostname,
-            since_epoch=since_epoch,
-            timeout_s=max(35.0, self.timing.worker_state_snapshot_interval_ms / 1000.0 + 15.0),
+            since_utc=since_utc,
+            timeout_s=reaper_timeout_s,
         )
 
     def capture_logs(self, row_id: str) -> None:
+        """Save container logs as diagnostic artifacts only (never used for verdicts)."""
         for svc in ('worker', 'reaper'):
             try:
-                text = self.docker.logs(svc, tail=400)
+                text = self.docker.diagnostic_logs(svc, tail=DIAGNOSTIC_LOG_TAIL_LINES)
             except Exception as exc:
                 text = f'<log capture error for {svc}: {exc}>'
             self.reporter.write_log(f'{row_id.lower()}_{svc}.log', text)
 
-    def verify_and_record(
+    def _collect_final_worker_exits(
+        self,
+        *,
+        default_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+    ) -> None:
+        """Inspect started worker/reaper containers for any exit not yet recorded."""
+        for svc in sorted(self.started_services):
+            state = self.docker.inspect(svc)
+            if not state.running:
+                self.record_worker_exit(svc, state, expectation=default_expectation)
+
+    def record_not_exercised(
+        self,
+        *,
+        row: str,
+        fault: str,
+        invariant: str,
+        clients: str,
+        precondition: str,
+        reason: str,
+        duration_s: float = 0.0,
+        metrics: dict[str, Any] | None = None,
+    ) -> None:
+        """Record a ``NOT_EXERCISED`` row explicitly (missing host requirement or unbuilt row)."""
+        self.reporter.record(
+            RowRecord(
+                row=row,
+                fault=fault,
+                invariant=invariant,
+                clients=clients,
+                precondition=precondition,
+                verdict=Verdict.NOT_EXERCISED,
+                calibrated=False,
+                summary=reason,
+                duration_s=round(duration_s, 2),
+                invariants_ok=True,
+                metrics=metrics or {},
+            ),
+        )
+
+    async def verify_and_record(
         self,
         record: RowRecord,
         *,
-        expected_task_ids: list[str] | None = None,
-        expected_workflow_ids: list[str] | None = None,
+        expected_task_ids: Sequence[str] | None = None,
+        expected_workflow_ids: Sequence[str] | None = None,
         reaper_settle_s: float = 0.0,
+        final_exit_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
     ) -> InvariantReport:
-        """Run shared SQL invariants, record baseline entry, and enforce gates."""
-        inv = check_all_invariants(
-            self.direct_db_url,
-            expected_task_ids=expected_task_ids,
-            expected_workflow_ids=expected_workflow_ids,
-            reaper_settle_s=reaper_settle_s,
-        )
+        """Run all shared invariants, record the row verdict, and enforce gates."""
+        self._collect_final_worker_exits(default_expectation=final_exit_expectation)
+        try:
+            inv = await check_all_invariants(
+                instance.app,
+                self.direct_db_url,
+                expected_task_ids=expected_task_ids,
+                expected_workflow_ids=expected_workflow_ids,
+                worker_exits=self.worker_exits,
+                keyed_send_checks=self.keyed_send_checks,
+                reaper_settle_s=reaper_settle_s,
+            )
+        except HarnessCheckError as exc:
+            record.verdict = Verdict.SETUP_FAILED
+            record.invariants_ok = False
+            record.invariant_violations = [f'HARNESS CHECK ERROR: {exc}']
+            record.summary = f'{record.summary} | HARNESS CHECK ERROR: {exc}'
+            self.capture_logs(record.row)
+            self.reporter.record(record)
+            raise
+
         record.invariants_ok = inv.ok
         record.invariant_violations = list(inv.violations)
         if not inv.ok:
-            record.verdict = 'RED'
+            record.verdict = Verdict.RED
+            if not (record.fault_proof or '').strip():
+                record.fault_proof = f'shared_invariant_violation:{record.row}'
             record.summary = f'{record.summary} | INVARIANT VIOLATIONS: {"; ".join(inv.violations)}'
 
         self.capture_logs(record.row)
@@ -259,8 +513,8 @@ class FaultEnv:
 
         assert inv.ok, f'{record.row} violated shared invariants: {inv.violations}'
         if self.assert_all_green:
-            assert record.verdict == 'GREEN', (
-                f'{record.row} verdict is {record.verdict} under FAULT_ASSERT_ALL_GREEN=1: '
+            assert record.verdict is Verdict.GREEN, (
+                f'{record.row} verdict is {record.verdict.value} under FAULT_ASSERT_ALL_GREEN=1: '
                 f'{record.summary}'
             )
         return inv
@@ -269,26 +523,37 @@ class FaultEnv:
 _ACTIVE_ENV: FaultEnv | None = None
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
-    """Record SETUP_FAILED pre-injection and RED for uncaught post-injection failures."""
-    outcome = yield
-    rep = outcome.get_result()
-    if not rep.failed or rep.when not in ('setup', 'call'):
-        return
-    env = _ACTIVE_ENV
-    if env is None:
-        return
-    marker = item.get_closest_marker('fault_row')
-    if marker is None or not marker.args:
-        return
-    row_id = str(marker.args[0])
+def record_pytest_outcome(
+    env: FaultEnv,
+    *,
+    row_id: str,
+    item_name: str,
+    when: str,
+    failed: bool,
+    skipped: bool,
+    reason: str,
+    duration_s: float,
+) -> None:
+    """Record ``NOT_EXERCISED``, ``SETUP_FAILED``, or post-fault ``RED`` from pytest hook."""
     if env.reporter.has_row(row_id):
         return
+    if skipped and when in ('setup', 'call'):
+        env.record_not_exercised(
+            row=row_id,
+            fault=item_name,
+            invariant='Row skipped before exercising fault',
+            clients='Python',
+            precondition='Host requirements met',
+            reason=f'NOT_EXERCISED (skipped during {when}): {reason[:HOOK_REASON_MAX_CHARS]}',
+            duration_s=duration_s,
+        )
+        return
+    if not failed or when not in ('setup', 'call'):
+        return
+
     env.capture_logs(row_id)
-    reason = str(rep.longrepr).splitlines()[-1] if rep.longrepr else 'failure'
-    if rep.when == 'call' and env.fault_injected:
-        label = env.fault_injection_label or item.name
+    if when == 'call' and env.fault_injected:
+        label = env.fault_injection_label or item_name
         env.reporter.record(
             RowRecord(
                 row=row_id,
@@ -296,30 +561,65 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
                 invariant='Post-fault recovery / completion check failed',
                 clients='Python',
                 precondition='Fault injected successfully; product recovery failed',
-                verdict='RED',
+                verdict=Verdict.RED,
                 calibrated=False,
-                summary=f'POST-FAULT FAILURE ({label}): {reason[:240]}',
-                duration_s=round(float(getattr(rep, 'duration', 0.0)), 2),
+                summary=f'POST-FAULT FAILURE ({label}): {reason[:HOOK_REASON_MAX_CHARS]}',
+                duration_s=round(duration_s, 2),
                 invariants_ok=False,
-                invariant_violations=[f'POST-FAULT FAILURE: {reason[:240]}'],
-            )
+                fault_proof=f'fault_injected:{label}',
+                invariant_violations=[f'POST-FAULT FAILURE: {reason[:HOOK_REASON_MAX_CHARS]}'],
+            ),
         )
     else:
         env.reporter.record(
             RowRecord(
                 row=row_id,
-                fault=item.name,
+                fault=item_name,
                 invariant='Fault injection did not start (pre-injection setup failure)',
                 clients='Python',
                 precondition='Harness setup succeeded before fault injection',
-                verdict='SETUP_FAILED',
+                verdict=Verdict.SETUP_FAILED,
                 calibrated=False,
-                summary=f'SETUP_FAILED ({rep.when}, pre-fault): {reason[:240]}',
-                duration_s=round(float(getattr(rep, 'duration', 0.0)), 2),
+                summary=f'SETUP_FAILED ({when}, pre-fault): {reason[:HOOK_REASON_MAX_CHARS]}',
+                duration_s=round(duration_s, 2),
                 invariants_ok=False,
-                invariant_violations=[f'SETUP_FAILED during {rep.when} (pre-fault)'],
-            )
+                invariant_violations=[f'SETUP_FAILED during {when} (pre-fault)'],
+            ),
         )
+
+
+def _extract_report_reason(rep: pytest.TestReport) -> str:
+    if isinstance(rep.longrepr, tuple) and len(rep.longrepr) >= 3:
+        return str(rep.longrepr[2])
+    if rep.longrepr:
+        lines = str(rep.longrepr).splitlines()
+        return lines[-1] if lines else 'failure'
+    return 'skipped' if rep.skipped else 'failure'
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
+    """Record NOT_EXERCISED on skip, SETUP_FAILED pre-injection, and RED post-injection."""
+    outcome = yield
+    rep = outcome.get_result()
+    if rep.when not in ('setup', 'call') or not (rep.failed or rep.skipped):
+        return
+    env = _ACTIVE_ENV
+    if env is None:
+        return
+    marker = item.get_closest_marker('fault_row')
+    if marker is None or not marker.args:
+        return
+    record_pytest_outcome(
+        env,
+        row_id=str(marker.args[0]),
+        item_name=item.name,
+        when=rep.when,
+        failed=bool(rep.failed),
+        skipped=bool(rep.skipped),
+        reason=_extract_report_reason(rep),
+        duration_s=float(getattr(rep, 'duration', 0.0)),
+    )
 
 
 @pytest_asyncio.fixture(scope='session', loop_scope='session')
@@ -336,8 +636,9 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy = ToxiproxyClient(toxiproxy_url)
     reporter = BaselineReporter(out_dir=report_dir, profile=timing.name)
 
-    wait_postgres(direct_db_url, timeout_s=45.0)
-    toxiproxy.wait_ready(timeout_s=30.0)
+    _ensure_postgres_unpaused(docker, phase='session_setup')
+    wait_postgres(direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+    toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
     toxiproxy.reset_all()
     toxiproxy.ensure_proxy('worker-pg', listen='0.0.0.0:15432', upstream='postgres:5432')
     toxiproxy.ensure_proxy('producer-pg', listen='0.0.0.0:15433', upstream='postgres:5432')
@@ -369,6 +670,11 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         yield env
     finally:
         _ACTIVE_ENV = None
+        unpause_err: PostgresUnpauseError | None = None
+        try:
+            _ensure_postgres_unpaused(docker, phase='session_teardown')
+        except PostgresUnpauseError as exc:
+            unpause_err = exc
         for svc in ('worker', 'reaper'):
             try:
                 docker.ensure_stopped(svc)
@@ -383,38 +689,34 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         except Exception:
             pass
         reporter.flush()
+        if unpause_err is not None:
+            raise unpause_err
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope='session')
 async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]:
     """Ensure clean containers, Toxiproxy, database, and marker volume around each test."""
     fault_env.reset_fault_state()
+    _ensure_postgres_unpaused(fault_env.docker, phase='test_setup')
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
-    wait_postgres(fault_env.direct_db_url, timeout_s=45.0)
+    wait_postgres(fault_env.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
     truncate_all(fault_env.direct_db_url)
     if fault_env.shared_dir.exists():
         for child in fault_env.shared_dir.iterdir():
             if child.is_dir():
                 shutil.rmtree(child, ignore_errors=True)
-            else:
-                try:
-                    child.unlink()
-                except OSError:
-                    pass
     try:
         yield
     finally:
+        unpause_err: PostgresUnpauseError | None = None
+        try:
+            _ensure_postgres_unpaused(fault_env.docker, phase='test_teardown')
+        except PostgresUnpauseError as exc:
+            unpause_err = exc
         fault_env.toxiproxy.reset_all()
-        for svc in ('worker', 'reaper'):
-            try:
-                state = fault_env.docker.inspect(svc)
-                if state.paused:
-                    fault_env.docker.unpause(svc)
-            except Exception:
-                pass
         fault_env.docker.ensure_stopped('worker')
         fault_env.docker.ensure_stopped('reaper')
-        wait_postgres(fault_env.direct_db_url, timeout_s=45.0)
-        fault_env.reset_fault_state()
+        if unpause_err is not None:
+            raise unpause_err

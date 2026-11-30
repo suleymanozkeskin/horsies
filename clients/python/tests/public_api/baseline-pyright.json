@@ -1,5 +1,5 @@
 {
- "completeness_score": 0.9818271727036717,
+ "completeness_score": 0.9818809318377912,
  "diagnostics": [
   "horsies.AppConfig | warning | No docstring found for class \"horsies.AppConfig\"",
   "horsies.NotEligibleReason | warning | No docstring found for class \"horsies.NotEligibleReason\"",

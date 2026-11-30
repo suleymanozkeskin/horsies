@@ -264,6 +264,53 @@ jobs:
       contents: read
     uses: ./.github/workflows/tests-full.yml
 
+  # The contract check (tools/contract-check) at the release commit: rules
+  # 1 to 3 against the merge base with main, and rule 4: a patch release keeps
+  # the release line of the previous release tag. build-sdist and build-crates
+  # need it, and every wheel, crate and npm publish job needs one of them, so a
+  # failed check stops every registry.
+  contract-check:
+    needs: metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: contract
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-retries 5
+          --health-timeout 5s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check the contract
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+          HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+        run: |
+          base="$(git merge-base origin/main HEAD)"
+          .github/scripts/contract-check.sh "$base" "$VERSION" HEAD
+
   # The native addon of every platform, the npm packages and their checks,
   # at the release commit. The called workflow uploads the checked tarballs
   # and their index.json as the artifact typescript-npm-packages of this
@@ -286,7 +333,7 @@ jobs:
   # build needs: the Rust sources, the baseline SQL files, the web UI build
   # and the skill files.
   build-sdist:
-    needs: [metadata, tests]
+    needs: [metadata, tests, contract-check]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -576,7 +623,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   build-crates:
-    needs: [metadata, tests]
+    needs: [metadata, tests, contract-check]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:

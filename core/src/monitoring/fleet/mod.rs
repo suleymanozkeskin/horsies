@@ -65,8 +65,10 @@ pub use read::{read_fleet_state, read_fleet_state_through};
 #[cfg(feature = "metrics-endpoint")]
 pub use serve::serve_fleet_metrics;
 
-/// The bound of each statement of the fleet read. After it the core sends a
-/// cancel request; the part answers [`FleetQueryFailure::TimedOut`].
+/// The bound of each part of the fleet read: the checkout of its connection
+/// and its statement, from before the checkout. A checkout that has no
+/// connection by then, or a statement still running then (the core sends a
+/// cancel request), makes the part answer [`FleetQueryFailure::TimedOut`].
 pub const FLEET_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The most `PENDING` rows of one (queue, class) that the count reads. A
@@ -99,9 +101,10 @@ pub struct FleetQueryError {
 /// reads, so after each failure nothing changed in the database.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FleetQueryFailure {
-    /// The statement ran past `bound` ([`FLEET_QUERY_TIMEOUT`]); the core
-    /// sent a cancel request, and the server cancelled the statement or gave
-    /// no reply within the cancel grace. The next read may answer.
+    /// The part ran past `bound` ([`FLEET_QUERY_TIMEOUT`]): the pool gave
+    /// no connection by then, or the core sent a cancel request to the
+    /// statement and the server cancelled it or gave no reply within the
+    /// cancel grace. The next read may answer.
     #[error("no answer within {bound:?}")]
     TimedOut { bound: Duration },
     /// The database did not run the statement: the pool could not give a

@@ -15,8 +15,7 @@ use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::postgres::SendCommand;
 use crate::broker::{BrokerError, RowDecodeError};
 use crate::db::{
-    CheckoutClass, CorePool, ParameterType, Row, StatementBound, StatementFailure, Transience,
-    TypedStatement,
+    CheckoutClass, CorePool, ParameterType, Row, StatementFailure, Transience, TypedStatement,
 };
 
 /// The due read: the rows of the names in `$1` whose `next_run_at` is at or
@@ -296,7 +295,7 @@ async fn query(
     pool.query(
         CheckoutClass::Batch,
         statement,
-        StatementBound::ConnectionTimeouts,
+        pool.worker_parent_work_deadline(),
     )
     .await
 }

@@ -14,13 +14,13 @@ use super::host::{ChildApp, ChildLogSetup, ChildStartHook};
 use super::link::FrameWriter;
 use super::run::{mark_finalizing, start_attempt, HostContext, RunFacts, Started};
 use crate::broker::child_writes::{
-    WriteDeadline, CHILD_STATEMENT_BOUND, FINALIZING_MARKER_BOUND, FINALIZING_MARKER_END,
-    START_ATTEMPT_END,
+    CHILD_STATEMENT_BOUND, FINALIZING_MARKER_BOUND, FINALIZING_MARKER_END, START_ATTEMPT_END,
 };
 use crate::broker::claims::RunWorkflow;
 use crate::broker::{OrphanSelfHeal, PostgresBroker, PrestartExpiry};
 use crate::core::config::PostgresConfig;
 use crate::core::registry::task::TaskRegistry;
+use crate::db::WorkDeadline;
 use crate::db::{CheckoutClass, CorePool, KeptOpen};
 use crate::process_exit::ProcessExit;
 use crate::test_support::migrated_database_url;
@@ -691,11 +691,11 @@ async fn the_expiry_before_the_start_records_task_expired_and_a_replay_reads_as_
     let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
 
     let applied = broker
-        .expire_claimed_task_before_start(task_id, WORKER_ID, WriteDeadline::start_attempt())
+        .expire_claimed_task_before_start(task_id, WORKER_ID, WorkDeadline::start_attempt())
         .await
         .expect("the expiry");
     let replayed = broker
-        .expire_claimed_task_before_start(task_id, WORKER_ID, WriteDeadline::start_attempt())
+        .expire_claimed_task_before_start(task_id, WORKER_ID, WorkDeadline::start_attempt())
         .await
         .expect("the replay of the expiry");
 
@@ -742,7 +742,7 @@ async fn a_refused_or_absent_expiry_is_not_an_expiry() {
         (Uuid::new_v4(), "an absent task"),
     ] {
         let expiry = broker
-            .expire_claimed_task_before_start(task_id, WORKER_ID, WriteDeadline::start_attempt())
+            .expire_claimed_task_before_start(task_id, WORKER_ID, WorkDeadline::start_attempt())
             .await
             .expect(case);
         assert_eq!(expiry, PrestartExpiry::NotExpired, "{case}");

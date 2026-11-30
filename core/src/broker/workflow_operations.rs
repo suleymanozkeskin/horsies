@@ -28,7 +28,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
 use crate::core::config::retention::PausedWorkflowAge;
 use crate::core::workflow::handle_types::HandleResult;
-use crate::db::{CheckoutClass, ParameterType, StatementBound, TypedStatement};
+use crate::db::{CheckoutClass, ParameterType, TypedStatement};
 use crate::worker::recovery::DELETE_EXPIRED_WORKFLOWS_SQL;
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::error::WorkflowError;
@@ -206,7 +206,7 @@ impl PostgresBroker {
                 .execute(
                     CheckoutClass::Reserved,
                     &bound,
-                    StatementBound::ConnectionTimeouts,
+                    open.main().worker_parent_work_deadline(),
                 )
                 .await
                 .map_err(|failure| WorkflowRetentionFailed {

@@ -1,26 +1,51 @@
 # Horsies Fault Harness
 
-Reproducible fault-injection suite for Horsies durability and recovery verification.
+Reproducible black-box fault-injection suite for Horsies durability and recovery verification.
 
-## Tier 1 Scope
+## Scope
 
-Tier 1 exercises one PostgreSQL instance, Toxiproxy (`worker-pg`, `worker-session-pg`,
+The Compose stack runs one PostgreSQL instance, Toxiproxy (`worker-pg`, `worker-session-pg`,
 and `producer-pg`), and isolated worker containers (`init: true`) on a private Docker
 Compose network with **zero host port bindings** and **no privileged network
 operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 
 | Row | Fault | Client(s) | Calibrated |
 | --- | --- | --- | --- |
-| L1 | DB outage during task finalize (2s, 5s, 30s active refuse + 5s blackhole) | Python | Yes (`default-bounds`) |
+| L1 | DB outage during task finalize (2s/5s/30s active refuse, 5s blackhole, 5s `docker pause postgres`, `SHARED_ASYNC`, `SHARED_THREAD`, and 64-row batch end) | Python | Yes (`default-bounds`) |
 | L2 | Worker `SIGKILL` during finalize commit (verified live row pre-kill, exit `137`) | Python | No |
 | L3 | Downstream `reset_peer` during 20-task claim burst | Python | No |
 | L4 | PostgreSQL container restart mid-flight across 8 diamond workflows | Python | No |
-| L5 | `SIGSTOP` worker parent PID only (`init: true` + Exec API; isolated child kept running) past stale threshold, then `SIGCONT` | Python | Yes |
-| L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) | Python | Yes (`default-bounds`) |
+| L5 | `SIGSTOP` worker parent PID only (`init: true` + Exec API; `ISOLATED` retryable & default policy, `SHARED_ASYNC`, and `SHARED_THREAD` children kept running) past stale threshold, then `SIGCONT` | Python | Yes |
+| L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) and frozen PostgreSQL server (`docker pause postgres`) | Python | Yes (`default-bounds`) |
 | L9 | Downstream `reset_peer` on producer `send()` (9A keyed+resend, 9B unkeyed+resend, 9C negative control) | Python | No |
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
-| L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated `BeatMisses` fallback (session proxy disabled) | Python | No |
+| L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
+
+## Black-Box Rules
+
+- Fault rows drive public APIs (`TaskHandle`, `WorkflowHandle`, `Horsies`, `horsies.monitoring`) and real processes.
+- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, and external marker/fenced tables).
+- No verdict reads internal log strings. Container logs (`DockerCtl.diagnostic_logs`) are captured strictly as diagnostic artifacts under `out/logs/` and startup error messages.
+- No custom white-box decoders of internal binary/JSON columns: attempt history and task/workflow state are read via `horsies.monitoring`.
+- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) and runner timestamps (`L1`, `L7`, `L16`, `L17`) assume all containers share one Docker host kernel clock.
+
+## Permitted Direct Database Reads
+
+Every remaining direct SQL query in `faults/tier1/` is listed below with its reason; any unlisted internal table read is a defect:
+
+| File | Function | Tables / Catalogs | Reason |
+| --- | --- | --- | --- |
+| `harness/db.py` | `wait_postgres`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*` | Harness test-isolation setup and cleanup between rows |
+| `harness/db.py` | `fetch_external_write_summary` | `fault_fenced_*`, `fault_unfenced_writes` | External harness side-effect tables (user-domain store under test) |
+| `harness/db.py` | `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `has_waiting_lock_on_table` | `pg_stat_activity`, `pg_locks` | PostgreSQL system catalogs used as external observables for backend readiness, `LISTEN` disconnect proof (`L16`), and lock contention proof (`L17`) |
+| `harness/db.py` | `fetch_live_finalizing_at_set` | `horsies_tasks.finalizing_at` | Diagnostic metric in `L2` (public `TaskDetail` already drives the pre-commit `RUNNING` trigger check) |
+| `harness/db.py` | `fetch_phase2_pending_count` | `horsies_workflow_phase2_pending` | Trigger observation in `L4` (whether a phase-2 handoff row is in flight right before PostgreSQL restart; no public API exposes the internal pending queue) |
+| `harness/invariants.py` | `check_all_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
+| `harness/invariants.py` | `check_all_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
+| `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
+
+Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStateInfo`), `L3` reclaim counts, `L4` workflow task lists, and `L9` subcase task counts all run strictly through public `Horsies` and `horsies.monitoring` APIs.
 
 ## Timing Profiles
 
@@ -31,7 +56,7 @@ Select with `FAULT_PROFILE`:
   `finalizing_stale_threshold_ms=30000`, `claimed_stale_threshold_ms=4000`,
   `check_interval_ms=1000`, `crashed_worker_recovery_grace_ms=1000`,
   `claim_lease_ms=4000`, `max_claim_renew_age_ms=6000`, URLs with
-  `connect_timeout=1`, `drain_timeout=10s`, worker profiles of 16 seats, and
+  `connect_timeout=1`, `drain_timeout=10s`, and
   `database_outage_tolerance=tolerate(8 s, 32 MiB)`. The regain bound of a
   worker is then 25 s and its owner-gone span 40 s.
 - `default-bounds`: production `v0.8.2` defaults (`RecoveryConfig()`:
@@ -40,34 +65,47 @@ Select with `FAULT_PROFILE`:
   `claimed_stale_threshold_ms=120000`, `check_interval_ms=30000`,
   `crashed_worker_recovery_grace_ms=10000`, default `claim_lease_ms`,
   `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`,
-  worker profiles of 16 seats, and `database_outage_tolerance=tolerate(60 s,
-  256 MiB)`. The regain bound is 95 s and the owner-gone span 110 s.
+  and `database_outage_tolerance=tolerate(60 s, 256 MiB)`. The regain bound is
+  95 s and the owner-gone span 110 s.
+
+Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
+children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;
+`fault-reaper` runs 2 isolated children, 1 shared async child of 4 seats and
+1 shared thread child of 4 seats.
 
 ## Verdict Rubric
 
-Defined authoritatively in `faults/tier1/harness/report.py` and applied consistently across all rows:
+Defined authoritatively by the closed `Verdict` enum in `faults/tier1/harness/report.py` and applied consistently across all rows:
 
-- **`GREEN`**: Fault trigger was empirically verified, shared SQL invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
-- **`AMBER`**: Fault trigger was empirically verified and Horsies internal SQL invariants held (`0` violations), **but** the safe Horsies API still exhibits an inherent at-least-once limit or an open phase gap (e.g., L2 lost finalize / unfenced duplicate on `SIGKILL`; L5 zombie child executing unfenced writes after claim loss while parent is `SIGSTOP`'d; L4 worker/reaper requiring supervisor restart after a brief DB restart).
-- **`RED`**: A durability invariant, shared SQL invariant, or uncaught post-injection recovery/completion check failed.
-- **`INCONCLUSIVE`**: The target fault trigger or profile timing window could not be proved (e.g., L7 in `fast` due to compiled `LIVENESS_REGAIN_BOUND=60s`, or L2/L3/L4/L9/L16 if the fault window was missed). Never reported as `GREEN`.
-- **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase or pre-injection body failure). Post-injection exceptions always record `RED`.
+- **`GREEN`**: Fault trigger was empirically proven (`fault_proof` non-empty), shared invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
+- **`AMBER`**: Fault trigger was empirically proven (`fault_proof` non-empty) and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` (`path:line`). An undocumented limit or open defect is **`RED`**, never `AMBER`.
+- **`RED`**: Fault trigger was proven (`fault_proof` non-empty) and a durability invariant, shared invariant, or uncaught post-injection recovery/completion check failed, or an undocumented limit was observed.
+- **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast` due to compiled `LIVENESS_REGAIN_BOUND=60s`). Never reported as `GREEN`.
+- **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase, injection-tool error, or invariant-check DB failure). Post-injection product exceptions record `RED`.
+- **`NOT_EXERCISED`**: No run reached the fault (row not built, skipped due to an unmet host requirement, or a row precondition/retry budget did not reach fault injection).
 
 ## Shared Invariants
 
-Every test runs the shared SQL invariant checker (`faults/tier1/harness/invariants.py`)
-against PostgreSQL after the workload settles:
+Every test runs the shared invariant checker (`faults/tier1/harness/invariants.py`)
+after the workload settles:
 
 1. Each sent task has zero rows in `horsies_tasks` and exactly one terminal row
    in `horsies_task_history` (no duplicates anywhere in history).
-2. Recorded attempts per task satisfy `len(attempts) <= max_retries + 1` with
-   dense attempt numbering `1..=N`.
+2. Recorded attempts per task (read through `horsies.monitoring.get_task_detail`
+   with bounded transient DB retries) satisfy `len(attempts) <= max_retries + 1`
+   with dense attempt numbering `1..=N`.
 3. No two attempts of the same task both commit to the fenced external table
    (`fault_fenced_committed`).
 4. No workflow node in `horsies_workflow_tasks` stays non-terminal after its
    workflow is terminal; no `RUNNING` workflow remains after all its nodes are
    terminal (after one reaper cycle); no unresolved rows stay in
    `horsies_workflow_phase2_pending` or `horsies_workflow_recovery_failures`.
+5. Every worker/reaper exit code matches its expected lifecycle set:
+   `CLEAN_STOP` (`{0}`), `FAIL_CLOSED` (`{1, 77, 79}`),
+   `CLEAN_OR_FAIL_CLOSED` (`{0, 1, 77, 79}`), or `INJECTED_SIGKILL` (`{137}`).
+6. Every keyed send has at most one task (verified via observed handle IDs and
+   public same-key replay) and every recurring schedule (`ScheduleStateInfo` via
+   `horsies.monitoring.list_schedules`) points to an existing task.
 
 ## Running in CI
 
@@ -75,16 +113,39 @@ The suite runs on GitHub Actions `ubuntu-latest` via `.github/workflows/fault-su
 (`push` to `fault/**` and `workflow_dispatch`). It is intentionally separate from
 `.github/workflows/tests.yml`.
 
-- **Baseline mode (`assert_all_green=false`, default):** `RED`, `AMBER`, and
-  `INCONCLUSIVE` verdicts are recorded in the report without failing the CI job;
-  only shared SQL invariant violations or uncaught harness/post-fault exceptions
-  fail the job. Set `assert_all_green=true` to fail the job on any non-`GREEN`
-  verdict.
+- **Baseline mode (`assert_all_green=false`, default):** `RED`, `AMBER`, `INCONCLUSIVE`,
+  and `NOT_EXERCISED` verdicts are recorded in the report without failing the CI job;
+  only shared invariant violations or uncaught harness/post-fault exceptions fail the job.
+  Set `assert_all_green=true` to fail the job on any non-`GREEN` verdict.
 - **Concurrency:** Grouped by `ref + event_name + profile`, so manual
   `workflow_dispatch` runs do not cancel in-progress `push` runs (or runs of
   another timing profile) on the same branch.
 
 Artifacts written to `faults/tier1/out/`:
 - `report.json` — structured per-row observations, timings, and verdicts
-- `report.md` — Markdown baseline matrix table
-- `logs/` — per-row `worker` and `reaper` container logs
+- `report.md` — Markdown run matrix table
+- `logs/` — per-row `worker` and `reaper` container diagnostic logs
+
+## Unified Dispatcher (`faults/run`)
+
+`faults/run` resolves and executes durability proofs defined in `faults/manifest.toml` across Rust core, Python, Rust, TypeScript, and Tier 1 fault rows:
+
+```bash
+faults/run --resolve-only
+faults/run --guarantee <id> --i-understand-this-drops-databases
+faults/run --client <python|rust|typescript> --i-understand-this-drops-databases
+faults/run --all --i-understand-this-drops-databases
+```
+
+### Safety Rules
+
+- Executing proofs requires explicit opt-in (`--i-understand-this-drops-databases` or `HORSIES_FAULTS_OPT_IN=1`).
+- The disposable PostgreSQL server URL is read strictly from `HORSIES_TEST_DATABASE_URL`, and the transaction-mode pooler URL strictly from `HORSIES_TEST_DATABASE_URL_TRANSACTION`. Legacy or fallback variables (`DATABASE_URL`, `DB_PASSWORD`, `HORSES_E2E_DB_URL`, `.env`, `localhost`) are never used and are stripped from every child environment.
+- `HORSIES_PGBOUNCER_TEST=1` and `HORSIES_TEST_DATABASE_URL_TRANSACTION` are passed ONLY to entries that declare `requires = ["pgbouncer"]` and are always stripped for all other entries so non-PgBouncer suites run in fresh per-session `horsies_test_*` databases.
+- Before executing any proof that requires PostgreSQL, `faults/run` connects to `HORSIES_TEST_DATABASE_URL` and refuses (exit `2`, `NonDisposableServerError`) if the server holds any database other than `postgres`, `template0`, `template1`, and `<prefix>*` (default `horsies_test_`, configurable only via `HORSIES_TEST_DATABASE_PREFIX`).
+
+### Exit-Code Policy
+
+- **`0`**: Default mode when every selected entry finishes `GREEN`, `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`; `--baseline` when no entry is `SETUP_FAILED`; `--resolve-only` when all runnable entries resolve.
+- **`1`**: Default mode when any entry is `RED` or `SETUP_FAILED`; `--assert-all-green` when any entry is not `GREEN` (including `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`); `--baseline` when any entry is `SETUP_FAILED`; `--resolve-only` when any entry fails resolution.
+- **`2`**: Usage error, invalid manifest (including `kind="LINK"` paired with `runner="missing"`), unknown guarantee, missing opt-in, missing required database/pooler URL, invalid `HORSIES_TEST_DATABASE_PREFIX`, or server disposability refusal.

@@ -46,9 +46,7 @@ use uuid::Uuid;
 use crate::broker::claims::stored_trace_id_of;
 use crate::broker::core_rows::{column, one_row, read_rows, RowDecodeError, StatementLog};
 use crate::core::lifecycle::{decode_stale_attempt_row, StaleAttemptOutcome};
-use crate::db::{
-    BoundStatement, CheckoutClass, CorePool, ParameterType, Row, StatementBound, TypedStatement,
-};
+use crate::db::{BoundStatement, CheckoutClass, CorePool, ParameterType, Row, TypedStatement};
 use crate::telemetry::trace_carrier::StoredTraceId;
 
 use super::error::BrokerError;
@@ -942,7 +940,7 @@ async fn run_reserved(
         .query(
             CheckoutClass::Reserved,
             bound,
-            StatementBound::ConnectionTimeouts,
+            pool.worker_parent_work_deadline(),
         )
         .await?)
 }

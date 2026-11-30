@@ -4,9 +4,7 @@
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::db::{
-    CheckoutClass, CorePool, ParameterType, StatementBound, StatementFailure, TypedStatement,
-};
+use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 
 /// The wake of a task queue: `$1` the channel `task_queue_<queue>`, `$2` the
 /// task id as text.
@@ -34,11 +32,7 @@ pub(crate) async fn notify_task_queue(
     let bound = statement.bind().value(&channel).value(&payload).finish();
     statement_log.log(statement);
     let _notified = pool
-        .execute(
-            CheckoutClass::Reserved,
-            &bound,
-            StatementBound::ConnectionTimeouts,
-        )
+        .execute(CheckoutClass::Reserved, &bound, pool.caller_work_deadline())
         .await?;
     Ok(())
 }

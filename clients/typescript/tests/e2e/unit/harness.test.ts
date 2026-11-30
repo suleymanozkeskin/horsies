@@ -231,6 +231,41 @@ describe("the runner's plan", () => {
     assert.deepEqual(node.args.slice(6), ["node", "--test", "--test-reporter=spec", "tests/e2e/layers/retention.ts"]);
     assert.deepEqual(bun.args.slice(6), ["bun", "test", "./tests/e2e/layers/retention.ts"]);
   });
+
+  test("--test selects one test pattern and passes it to node or bun", () => {
+    const parsed = runPlan(["node", "layer1-tasks", "--test", "^a single test$"]);
+
+    assert.ok(parsed.ok);
+    assert.deepEqual(
+      parsed.plan.files.map((file) => file.name),
+      ["layer1-tasks"],
+    );
+    assert.equal(parsed.plan.testPattern, "^a single test$");
+
+    assert.equal(runPlan(["node", "layer1-tasks", "--test"]).ok, false);
+    assert.equal(runPlan(["node", "layer1-tasks", "--test", "  "]).ok, false);
+    assert.equal(runPlan(["node", "layer1-tasks", "--test", "a", "--test", "b"]).ok, false);
+
+    const file = { name: "layer1-tasks", boundSeconds: 600 };
+    const nodeFiltered = fileCommand("node", file, "^a single test$");
+    const bunFiltered = fileCommand("bun", file, "(?:^| )a single test$");
+
+    assert.deepEqual(nodeFiltered.args.slice(6), [
+      "node",
+      "--test",
+      "--test-reporter=spec",
+      "--test-name-pattern",
+      "^a single test$",
+      "tests/e2e/layers/layer1-tasks.ts",
+    ]);
+    assert.deepEqual(bunFiltered.args.slice(6), [
+      "bun",
+      "test",
+      "-t",
+      "(?:^| )a single test$",
+      "./tests/e2e/layers/layer1-tasks.ts",
+    ]);
+  });
 });
 
 describe("the instances", () => {

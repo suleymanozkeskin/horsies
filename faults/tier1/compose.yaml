@@ -114,6 +114,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - fault_shared:/fault-shared
       - ./out:/fault-out
+      - ../../website/src/content/docs:/workspace/website/src/content/docs:ro
     depends_on:
       postgres:
         condition: service_healthy

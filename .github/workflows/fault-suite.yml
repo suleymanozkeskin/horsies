@@ -18,7 +18,7 @@ on:
         type: string
         default: ''
       assert_all_green:
-        description: Fail the job if any row verdict is not GREEN (RED, AMBER, INCONCLUSIVE, or SETUP_FAILED)
+        description: Fail the job if any row verdict is not GREEN (RED, AMBER, INCONCLUSIVE, NOT_EXERCISED, or SETUP_FAILED)
         type: boolean
         default: false
 
@@ -70,7 +70,8 @@ jobs:
   fault-tier1:
     needs: [python-wheel]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 90m gives headroom for full default-bounds runs across extended L1, L5, and L7 subcases.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -100,6 +101,11 @@ jobs:
           docker compose -f faults/tier1/compose.yaml build worker
           docker compose -f faults/tier1/compose.yaml up -d postgres toxiproxy
           docker compose -f faults/tier1/compose.yaml create worker reaper
+
+      - name: Run harness rubric and invariant unit tests
+        run: |
+          docker compose -f faults/tier1/compose.yaml run --rm runner \
+            python -m pytest -c /workspace/faults/tier1/pytest.ini -v --tb=short /workspace/faults/tier1/tests_unit
 
       - name: Run Tier 1 fault suite
         env:

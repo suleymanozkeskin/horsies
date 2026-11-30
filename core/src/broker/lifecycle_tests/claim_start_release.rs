@@ -184,7 +184,7 @@ mod start {
             &core_pool_for_test_url(pool.url()),
             StatementLog::Off,
             &start(task_id),
-            crate::broker::child_writes::WriteDeadline::start_attempt(),
+            crate::db::WorkDeadline::start_attempt(),
         )
         .await
         .expect("start");
@@ -242,7 +242,7 @@ mod start {
                 &core_pool_for_test_url(pool.url()),
                 StatementLog::Off,
                 &start(task_id),
-                crate::broker::child_writes::WriteDeadline::start_attempt(),
+                crate::db::WorkDeadline::start_attempt(),
             )
             .await
             .expect("start");
@@ -314,7 +314,7 @@ mod start {
             &core_pool_for_test_url(pool.url()),
             StatementLog::Off,
             &first_start,
-            crate::broker::child_writes::WriteDeadline::start_attempt(),
+            crate::db::WorkDeadline::start_attempt(),
         )
         .await
         .expect("start of the first claim");
@@ -333,7 +333,7 @@ mod start {
             &core_pool_for_test_url(pool.url()),
             StatementLog::Off,
             &second_start,
-            crate::broker::child_writes::WriteDeadline::start_attempt(),
+            crate::db::WorkDeadline::start_attempt(),
         )
         .await
         .expect("start of the second claim");
@@ -369,7 +369,7 @@ mod start {
             StatementLog::Off,
             &start(closed),
             StartWindow::Until(passed),
-            crate::broker::child_writes::WriteDeadline::start_attempt(),
+            crate::db::WorkDeadline::start_attempt(),
         )
         .await
         .expect("start");
@@ -387,7 +387,7 @@ mod start {
                 StatementLog::Off,
                 &start(task_id),
                 window,
-                crate::broker::child_writes::WriteDeadline::start_attempt(),
+                crate::db::WorkDeadline::start_attempt(),
             )
             .await
             .expect("start");
