@@ -3,21 +3,21 @@
 from horsies.core.workflows.engine import (
     start_workflow,
     start_workflow_async,
+    pause_workflow_async,
     pause_workflow,
-    pause_workflow_sync,
+    resume_workflow_async,
     resume_workflow,
-    resume_workflow_sync,
 )
 from horsies.core.workflows.start_types import (
     WorkflowStartAsyncContext,
-    WorkflowStartBrokerNotConfigured,
+    WorkflowStartDatabaseNotConfigured,
     WorkflowStartCommandConflict,
     WorkflowStartEnqueueFailed,
     WorkflowStartError,
     WorkflowStartErrorCode,
     WorkflowStartIdConflict,
     WorkflowStartResult,
-    WorkflowStartRetryable,
+    WorkflowStartResendable,
     WorkflowStartValidationFailed,
 )
 
@@ -25,18 +25,18 @@ __all__ = [
     'start_workflow',
     'start_workflow_async',
     'pause_workflow',
-    'pause_workflow_sync',
+    'pause_workflow_async',
     'resume_workflow',
-    'resume_workflow_sync',
+    'resume_workflow_async',
     # Workflow start result types
     'WorkflowStartAsyncContext',
-    'WorkflowStartBrokerNotConfigured',
+    'WorkflowStartDatabaseNotConfigured',
     'WorkflowStartCommandConflict',
     'WorkflowStartEnqueueFailed',
     'WorkflowStartError',
     'WorkflowStartErrorCode',
     'WorkflowStartIdConflict',
     'WorkflowStartResult',
-    'WorkflowStartRetryable',
+    'WorkflowStartResendable',
     'WorkflowStartValidationFailed',
 ]

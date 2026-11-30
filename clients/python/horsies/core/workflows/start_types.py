@@ -10,13 +10,13 @@ variant.
 ``workflow_id`` is the id that this start used: the caller's id, or the id
 minted for the start when the caller gave none.
 
-The retry methods ``WorkflowSpec.retry_start`` / ``retry_start_async`` take a
-``WorkflowStartRetryable`` and start the workflow again with its id.
+The resend methods ``WorkflowSpec.resend_start`` / ``resend_start_async`` take a
+``WorkflowStartResendable`` and start the workflow again with its id.
 
 The classes of the core's start catalog are generated from horsies-core into
 ``horsies._catalog.workflow_start_errors`` and re-exported here.
 ``WorkflowStartError`` is the generated union and
-``WorkflowStartBrokerNotConfigured``, which only this client produces.
+``WorkflowStartDatabaseNotConfigured``, which only this client produces.
 """
 
 from __future__ import annotations
@@ -35,30 +35,39 @@ from horsies._catalog.workflow_start_errors import (
     WorkflowStartIdConflict as WorkflowStartIdConflict,
     WorkflowStartValidationFailed as WorkflowStartValidationFailed,
 )
+from horsies.core.types.error_detail import NoCause
 from horsies.core.types.result import Result
 
 
 @dataclass(slots=True, frozen=True)
-class WorkflowStartBrokerNotConfigured:
+class WorkflowStartDatabaseNotConfigured:
     """The spec has no broker, so the start cannot run. Nothing ran.
 
     Build the spec with ``app.workflow()`` or set its broker. The retry
     methods refuse this error.
     """
 
-    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.BROKER_NOT_CONFIGURED
+    code: ClassVar[WorkflowStartErrorCode] = WorkflowStartErrorCode.DATABASE_NOT_CONFIGURED
     retryable: ClassVar[bool] = False
     message: str = field(repr=False)
     workflow_name: str
     workflow_id: str
 
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause, or ``NoCause()`` when no exception caused it.
 
-type WorkflowStartError = WorkflowStartCoreError | WorkflowStartBrokerNotConfigured
+        Use it before ``raise ... from``, an ``exc_info=`` or an error tracker
+        call. It does not change the error.
+        """
+        return NoCause()
+
+
+type WorkflowStartError = WorkflowStartCoreError | WorkflowStartDatabaseNotConfigured
 """Every failure of a workflow start: one variant per ``WorkflowStartErrorCode``.
-The classes of the core's catalog, and ``WorkflowStartBrokerNotConfigured``,
+The classes of the core's catalog, and ``WorkflowStartDatabaseNotConfigured``,
 which only this client produces."""
 
-type WorkflowStartRetryable = WorkflowStartEnqueueFailed | WorkflowStartAsyncContext
+type WorkflowStartResendable = WorkflowStartEnqueueFailed | WorkflowStartAsyncContext
 """The variants that the retry methods accept. Each carries the id of its start."""
 
 type WorkflowStartResult[T] = Result[T, WorkflowStartError]

@@ -15,7 +15,7 @@ use crate::test_support::sql::{self, CallError, TestConnection};
 pub struct HistoryTaskDetail {
     pub task_id: Uuid,
     pub task_name: String,
-    pub queue_name: String,
+    pub queue: String,
     pub priority: i32,
     /// Parsed at the read: a stored text that is not a task status is a
     /// contract error of the read.
@@ -61,7 +61,7 @@ pub struct HistoryTaskDetail {
 /// What a read knows about a task id that neither the live table nor the
 /// task history holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::CodeCatalog)]
-#[code_catalog(module = "history", base = "str_enum")]
+#[code_catalog(module = "history", values = "equal_text")]
 pub enum TaskAbsenceReason {
     /// The UUIDv7 birth, plus the clock bound, is before the latest upper
     /// bound of a period-class leaf that retention detached: retention can
@@ -236,7 +236,7 @@ pub(crate) fn history_detail_from_wire(
     Ok(HistoryTaskDetail {
         task_id: row.task_id,
         task_name: row.task_name,
-        queue_name: row.queue_name,
+        queue: row.queue_name,
         priority: row.priority,
         status,
         terminalization_kind: row.terminalization_kind,

@@ -4,7 +4,7 @@
 
 # Horsies
 
-**PostgreSQL-backed background task queue and workflow engine for Python.**
+**PostgreSQL-backed background task queue and workflow engine, with clients for Python, Rust and TypeScript.**
 
 [**Full Documentation**](https://suleymanozkeskin.github.io/horsies/) | [**PyPI**](https://pypi.org/project/horsies/) | [**GitHub**](https://github.com/suleymanozkeskin/horsies)
 
@@ -26,7 +26,7 @@ That promise about execution state is the reason Horsies exists. There is no unc
 
 There is one way for a task to fail. Every task returns its value or a `TaskError` with a code, and that is part of the task contract. Your error cases are defined and handled, and they do not disappear into whatever happened to raise. This matters even more when an AI coding agent writes the task: it cannot skip the error path, because the contract does not let it.
 
-The library's own failures use the same form, sorted into families, so you can tell a failing broker from a task that broke its contract, from a task that timed out, from a business error you chose to return. Retries follow those codes, so you decide which failures are worth another attempt.
+The library's own failures use the same form, sorted into families, so you can tell a failing database from a task that broke its contract, from a task that timed out, from a business error you chose to return. Retries follow those codes, so you decide which failures are worth another attempt.
 
 Those state machines do two jobs: they remember what happened to each step, and they decide what runs next. Horsies does the first job for you, because every task ends in a typed value or a named error, and that outcome is stored. That leaves the decision, and you declare it. A workflow is a graph of tasks: each node says what it waits for and what happens if that fails, and the workflow says what counts as success. A step can even take a failure as its input and act on it. A whole workflow can be one node in another, so your largest process is built from the same few declarations as your smallest, and your tasks keep only your business logic.
 
@@ -40,4 +40,4 @@ You can run as many schedulers as you want for high availability, without worryi
 
 The feature set of this library is a way to judge how many sharp edges have already been thought through and solved for you.
 
-Horsies is pre-1.0. Breaking API changes can come in minor releases, and the [changelog](https://suleymanozkeskin.github.io/horsies/changelog/) documents each one.
+Horsies is pre-1.0. Breaking API changes can come in any release before 1.0, and the [changelog](https://suleymanozkeskin.github.io/horsies/changelog/) documents each one.

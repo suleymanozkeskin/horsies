@@ -1,8 +1,8 @@
 [package]
 name = "horsies"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.95"
 description = "Rust client of the horsies task queue and workflow engine"
 license = "MIT"
 repository = "https://github.com/suleymanozkeskin/horsies"
@@ -53,8 +53,8 @@ name = "tools_cli"
 required-features = ["cli"]
 
 [dependencies]
-horsies-core = { version = "0.8.1", path = "../../../core" }
-horsies-macros = { version = "0.8.1", path = "../macros" }
+horsies-core = { version = "0.8.2", path = "../../../core" }
+horsies-macros = { version = "0.8.2", path = "../macros" }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 # `unbounded_depth`: a task input or a returned value that the strict reader
@@ -78,7 +78,7 @@ clap = { version = "4", features = ["derive"], optional = true }
 # body.
 futures-util = { version = "0.3", optional = true }
 owo-colors = { version = "4", optional = true }
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "postgres",
     "uuid",
@@ -90,7 +90,7 @@ tokio-postgres = { version = "=0.7.18", features = [
     "with-uuid-1",
     "with-chrono-0_4",
 ], optional = true }
-toml = { version = "0.8", optional = true }
+toml = { version = "1", optional = true }
 tracing-subscriber = { version = "0.3", features = [
     "env-filter",
     "fmt",

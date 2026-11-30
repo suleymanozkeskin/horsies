@@ -16,7 +16,7 @@ use crate::broker::core_rows::{column, one_row, RowDecodeError};
 use crate::broker::slot_health::parse_slot_health;
 use crate::core::task::Execution;
 use crate::db::Row;
-use crate::{BudgetLoad, ClassCoverage, SlotHealth, PENDING_STREAM_LIMIT};
+use crate::{BudgetLoad, ExecutionClassCoverage, SlotHealth, PENDING_STREAM_LIMIT};
 
 use super::statements::{OLDEST_PENDING, WORKERS};
 use super::{
@@ -103,32 +103,31 @@ pub(super) fn queue_tasks(
         )));
     }
     let mut pending: Vec<PendingTasks> = pending.into_iter().map(pending_tasks).collect();
-    pending.sort_by(|left, right| {
-        (&left.queue_name, left.execution).cmp(&(&right.queue_name, right.execution))
-    });
+    pending
+        .sort_by(|left, right| (&left.queue, left.execution).cmp(&(&right.queue, right.execution)));
     let mut held: Vec<HeldTasks> = held.into_iter().map(held_tasks).collect();
     held.sort_by(|left, right| {
-        (left.status, &left.queue_name, left.execution).cmp(&(
+        (left.status, &left.queue, left.execution).cmp(&(
             right.status,
-            &right.queue_name,
+            &right.queue,
             right.execution,
         ))
     });
     Ok(QueueTasks { pending, held })
 }
 
-fn pending_tasks((queue_name, execution, counted): PendingEntry) -> PendingTasks {
+fn pending_tasks((queue, execution, counted): PendingEntry) -> PendingTasks {
     PendingTasks {
-        queue_name,
+        queue,
         execution: stored_execution(&execution),
         count: pending_count(counted),
     }
 }
 
-fn held_tasks((status, queue_name, execution, count): HeldEntry) -> HeldTasks {
+fn held_tasks((status, queue, execution, count): HeldEntry) -> HeldTasks {
     HeldTasks {
         status: held_status(&status),
-        queue_name,
+        queue,
         execution: stored_execution(&execution),
         count,
     }
@@ -204,9 +203,9 @@ pub(super) fn oldest_pending(row: OldestPendingRow) -> Result<OldestPending, Rea
     }
     let streams = grouped
         .into_iter()
-        .map(|((queue_name, execution), stream_heads)| StreamOldest {
+        .map(|((queue, execution), stream_heads)| StreamOldest {
             wait: stream_wait(&stream_heads, row.checked_at),
-            queue_name,
+            queue,
             execution,
         })
         .collect();
@@ -247,7 +246,9 @@ pub(super) fn fleet_workers(row: WorkersRow) -> Result<FleetWorkers, ReadRefused
 ///
 /// Errors: [`ReadRefused`] as the fleet check
 /// (`crate::broker::class_coverage_reads::coverage_from_row`).
-pub(super) fn fleet_class_coverage(row: CoverageRow) -> Result<ClassCoverage, ReadRefused> {
+pub(super) fn fleet_class_coverage(
+    row: CoverageRow,
+) -> Result<ExecutionClassCoverage, ReadRefused> {
     Ok(coverage_from_row(row)?)
 }
 
@@ -261,11 +262,11 @@ fn live_worker_counts(live: Value) -> Result<LiveWorkerCounts, ReadRefused> {
             degraded: 0,
         },
         |counts, entry| match slot_health(entry)? {
-            SlotHealth::AllSlotsServing => Ok(LiveWorkerCounts {
+            SlotHealth::AllServing => Ok(LiveWorkerCounts {
                 serving: counts.serving + 1,
                 ..counts
             }),
-            SlotHealth::SlotsDown(_) => Ok(LiveWorkerCounts {
+            SlotHealth::SlotsDown { .. } => Ok(LiveWorkerCounts {
                 degraded: counts.degraded + 1,
                 ..counts
             }),

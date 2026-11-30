@@ -155,7 +155,7 @@ pub enum SessionCheckFailure {
     #[error(
         "LISTEN on {session_url} received no NOTIFY within {} ms: the session URL does not \
          keep session state (for example PgBouncer transaction pooling); set \
-         session_database_url to a direct or session-pooled URL",
+         session_database to a separate direct or session-pooled URL",
         .waited.as_millis()
     )]
     NotCapable {
@@ -496,7 +496,7 @@ impl ProcessListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Keepalives, ListenerStartFailure, DEFAULT_SOCKET_SETTINGS};
+    use crate::db::{Keepalives, ListenerStartFailure, PayloadEvent, DEFAULT_SOCKET_SETTINGS};
     use crate::test_support::sql;
 
     fn any_channel() -> ChannelName {
@@ -647,13 +647,14 @@ mod tests {
     #[tokio::test]
     async fn the_listener_of_a_broker_takes_the_socket_settings_of_its_config() {
         let session_url = "postgresql://horsies@127.0.0.1:2/horsies";
-        let mut config = crate::core::config::PostgresConfig::from_url(
+        let mut config = crate::core::config::PostgresConfig::from_database_url(
             "postgresql://horsies@127.0.0.1:1/horsies",
         );
-        config.session_database_url = Some(session_url.to_owned());
+        config.session_database = crate::core::config::SessionDatabase::Separate {
+            url: session_url.to_owned(),
+        };
         config.tcp_user_timeout = crate::core::config::TcpUserTimeoutConfig::After {
-            milliseconds: crate::core::config::TcpUserTimeoutMs::try_from(12_345_u32)
-                .expect("12345 ms is in bounds"),
+            milliseconds: 12_345,
         };
 
         let broker =
@@ -765,7 +766,7 @@ mod tests {
         assert!(!not_capable.is_retryable());
         let message = not_capable.to_string();
         assert!(!message.contains("secret"), "{message}");
-        assert!(message.contains("session_database_url"), "{message}");
+        assert!(message.contains("session_database"), "{message}");
         for interruption in [CheckInterruption::Reconnected, CheckInterruption::Stopped] {
             assert!(SessionCheckFailure::Interrupted(interruption).is_retryable());
         }
@@ -877,6 +878,107 @@ mod tests {
             "the proxy relayed the LISTEN reply"
         );
         assert_start_refused(&refused, a_failed_listen);
+    }
+
+    /// Time that the held UNLISTEN reply keeps the turn of the listener open.
+    const HELD_UNLISTEN_REPLY: Duration = Duration::from_millis(1500);
+    /// Time that the held LISTEN request of the late subscriber keeps the
+    /// server from LISTENing its channel.
+    const HELD_LISTEN_REQUEST: Duration = Duration::from_millis(400);
+    /// The bound of the wait until the proxy holds the UNLISTEN reply.
+    const UNLISTEN_HELD_BOUND: Duration = Duration::from_secs(5);
+    /// The wait for a notification that the test expects.
+    const NOTIFICATION_WAIT: Duration = Duration::from_secs(5);
+    const FIRST_CHANNEL: &str = "horsies_listen_gap_first";
+    const LATE_CHANNEL: &str = "horsies_listen_gap_late";
+
+    /// A listener whose turn is inside the UNLISTEN of a dropped
+    /// subscription, with the LISTEN of `LATE_CHANNEL` held at the proxy.
+    struct TurnInUnlisten {
+        proxy: crate::broker::lifecycle_tests::support::WireProxy,
+        listener: ProcessListener,
+        pool: sql::TestPool,
+    }
+
+    impl TurnInUnlisten {
+        async fn start() -> TurnInUnlisten {
+            use crate::broker::lifecycle_tests::support::WireProxy;
+
+            let pool = crate::test_support::migrated_pool().await;
+            let url = crate::test_support::database_of_this_test()
+                .await
+                .url()
+                .to_owned();
+            let proxy = WireProxy::start(url.as_str()).await;
+            let listener =
+                ProcessListener::on_session_url(&proxy.url(&url), DEFAULT_SOCKET_SETTINGS);
+            let first = listener
+                .subscribe_wake(fixed_channel(FIRST_CHANNEL), PayloadFilter::AnyPayload)
+                .await
+                .expect("the first subscription confirms");
+            proxy.delay_reply_to_request_carrying(b"UNLISTEN", HELD_UNLISTEN_REPLY);
+            proxy.delay_request_carrying(LATE_CHANNEL.as_bytes(), HELD_LISTEN_REQUEST);
+            drop(first);
+            assert!(
+                proxy.wait_for_delays_hit(1, UNLISTEN_HELD_BOUND).await,
+                "the proxy did not see the UNLISTEN of the dropped subscription",
+            );
+            TurnInUnlisten {
+                proxy,
+                listener,
+                pool,
+            }
+        }
+    }
+
+    /// A subscription that registers while the turn runs an UNLISTEN is
+    /// confirmed after its own LISTEN, so a NOTIFY sent when the subscribe
+    /// returns reaches it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_subscription_registered_during_a_turn_receives_the_notify_sent_after_its_subscribe()
+    {
+        let turn = TurnInUnlisten::start().await;
+
+        let late = turn
+            .listener
+            .subscribe_payloads(fixed_channel(LATE_CHANNEL), default_payload_capacity())
+            .await
+            .expect("the late subscription confirms");
+        sql::query("SELECT pg_notify($1, $2)")
+            .bind(LATE_CHANNEL.to_owned())
+            .bind("after the subscribe".to_owned())
+            .execute(&turn.pool)
+            .await
+            .expect("send the NOTIFY");
+
+        let event = tokio::time::timeout(NOTIFICATION_WAIT, late.recv())
+            .await
+            .expect("the late subscription reads the NOTIFY");
+        assert_eq!(
+            event,
+            PayloadEvent::Payload("after the subscribe".to_owned())
+        );
+    }
+
+    /// The subscribe of a subscription that registered during a turn
+    /// returns only after the LISTEN of its channel ran: the next turn picks
+    /// the subscriber up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_subscription_registered_during_a_turn_confirms_after_the_next_turns_listen() {
+        let turn = TurnInUnlisten::start().await;
+
+        let _late = turn
+            .listener
+            .subscribe_wake(fixed_channel(LATE_CHANNEL), PayloadFilter::AnyPayload)
+            .await
+            .expect("the late subscription confirms");
+
+        assert_eq!(
+            turn.proxy.delays_released(),
+            2,
+            "the UNLISTEN reply and the LISTEN request of the late channel were both released \
+             before the subscribe returned",
+        );
     }
 
     /// Python `TestCallerUnwrapContract::test_broker_ensure_initialized_does_not_start_listener`:

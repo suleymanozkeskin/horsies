@@ -10,7 +10,7 @@ tags: [concepts, queues, mode, configuration]
 
 Horsies supports two queue modes: DEFAULT for simple single-queue setups, and CUSTOM for multiple named queues with priorities and concurrency limits.
 
-The API is on the client pages: [Queue Mode Configuration](/horsies/configuration/app-config/#queue-mode-configuration) (Python) and [Queues](/horsies/rust/configuration/app-config/#queues) (Rust).
+The API is on the client pages: [Queue Mode Configuration](/horsies/configuration/app-config/#queue-mode-configuration) (Python) and [Queues](/horsies/rust/configuration/app-config/#queues) (Rust), and [Queues](/horsies/typescript/configuration/app-config/#queues) (TypeScript).
 
 ## DEFAULT Mode
 

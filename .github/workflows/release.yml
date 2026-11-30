@@ -32,6 +32,38 @@ on:
         options:
           - trusted
           - token
+      # Off unless the dispatch turns it on. With it off, typescript-packages
+      # still builds, packs and checks every npm package, and publish-npm
+      # does not run.
+      publish_npm:
+        description: Publish the npm packages (each platform package, horsies, @horsies/eslint-plugin) to the npm registry
+        required: true
+        default: false
+        type: boolean
+      # How publish-npm authenticates to the npm registry. One mode never
+      # falls back to the other.
+      # token: the secret NPM_TOKEN of the npm environment. A package that
+      #   is not on the npm registry yet can only be published this way.
+      # trusted: npm trusted publishing. The package must exist on the npm
+      #   registry and name this repository, release.yml and the npm
+      #   environment as a trusted publisher. npm exchanges the job's OIDC
+      #   token for a publish token and makes a provenance statement.
+      npm_auth:
+        description: npm authentication of publish-npm (token = the NPM_TOKEN secret of the npm environment, trusted = npm trusted publishing)
+        required: true
+        default: token
+        type: choice
+        options:
+          - token
+          - trusted
+      # The musl platform packages (the rows of the platform list whose
+      # c_library is musl) are built, packed and checked in every run. With
+      # this input off, publish-npm does not publish them.
+      publish_npm_musl:
+        description: Also publish the musl platform packages to the npm registry (needs publish_npm)
+        required: true
+        default: false
+        type: boolean
 
 concurrency:
   group: release-${{ github.ref }}
@@ -45,13 +77,20 @@ env:
   BUILD_MATURIN_VERSION: v1.16.0
 
 jobs:
-  # The wheel and every published crate carry one version: pyproject.toml,
-  # horsies-core-derive, horsies-core, horsies-macros and horsies, and each
-  # version requirement of one of these crates on another. Every build and
-  # publish job reads it here. The Python build jobs also read the Rust
+  # The wheel, every published crate and every npm package carry one
+  # version: pyproject.toml, horsies-core-derive, horsies-core,
+  # horsies-macros and horsies, each version requirement of one of these
+  # crates on another, the npm packages horsies and @horsies/eslint-plugin,
+  # and each committed optional dependency of horsies. The npm platform
+  # packages have no committed manifest: tests/packages/stage.ts writes each
+  # one with the version of horsies, and the pack step of
+  # typescript-packages.yml checks it. Every build and publish job reads the
+  # version here. The Python build jobs also read the Rust
   # toolchain that rust-toolchain.toml pins here, and give it to
   # maturin-action: the wheel jobs build from the unpacked source
-  # distribution, not from a checkout of the repository.
+  # distribution, not from a checkout of the repository. The wheel matrix
+  # comes from the platform list, .github/release-platforms.json, which the
+  # npm packages of the TypeScript client read too.
   metadata:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -60,8 +99,9 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       rust_toolchain: ${{ steps.toolchain.outputs.channel }}
+      wheel_matrix: ${{ steps.platforms.outputs.wheel_matrix }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -69,13 +109,14 @@ jobs:
         id: version
         run: |
           python - <<'PY'
+          import json
           import os
           import sys
           import tomllib
           from pathlib import Path
 
           # (file, key path) of every value that must equal the one version.
-          SOURCES = (
+          TOML_SOURCES = (
               ("clients/python/pyproject.toml", ("project", "version")),
               ("core/derive/Cargo.toml", ("package", "version")),
               ("core/Cargo.toml", ("package", "version")),
@@ -85,16 +126,40 @@ jobs:
               ("clients/rust/horsies/Cargo.toml", ("dependencies", "horsies-core", "version")),
               ("clients/rust/horsies/Cargo.toml", ("dependencies", "horsies-macros", "version")),
           )
+          JSON_SOURCES = (
+              ("clients/typescript/horsies/package.json", ("version",)),
+              ("clients/typescript/eslint-plugin/package.json", ("version",)),
+          )
+          # Each value of the optionalDependencies of this manifest, when it
+          # has the field, must equal the one version too.
+          OPTIONAL_DEPENDENCIES_FILE = "clients/typescript/horsies/package.json"
 
-          values = {}
-          for file, keys in SOURCES:
-              value = tomllib.loads(Path(file).read_text())
+          def lookup(document, file, keys):
+              value = document
               for key in keys:
                   if not isinstance(value, dict) or key not in value:
                       print(f"::error::{file} has no {'.'.join(keys)}")
                       sys.exit(1)
                   value = value[key]
-              values[f"{file} {'.'.join(keys)}"] = value
+              return value
+
+          values = {}
+          for file, keys in TOML_SOURCES:
+              document = tomllib.loads(Path(file).read_text())
+              values[f"{file} {'.'.join(keys)}"] = lookup(document, file, keys)
+          for file, keys in JSON_SOURCES:
+              document = json.loads(Path(file).read_text())
+              values[f"{file} {'.'.join(keys)}"] = lookup(document, file, keys)
+          optional = json.loads(Path(OPTIONAL_DEPENDENCIES_FILE).read_text()).get("optionalDependencies", {})
+          if not isinstance(optional, dict):
+              print(f"::error::{OPTIONAL_DEPENDENCIES_FILE} optionalDependencies is not an object")
+              sys.exit(1)
+          for name, value in optional.items():
+              values[f"{OPTIONAL_DEPENDENCIES_FILE} optionalDependencies.{name}"] = value
+          if not all(isinstance(value, str) for value in values.values()):
+              listed = "; ".join(f"{name} = {value!r}" for name, value in values.items() if not isinstance(value, str))
+              print(f"::error::a version is not a text: {listed}")
+              sys.exit(1)
           if len(set(values.values())) != 1:
               listed = "; ".join(f"{name} = {value}" for name, value in values.items())
               print(f"::error::the versions disagree: {listed}")
@@ -102,7 +167,72 @@ jobs:
           version = next(iter(values.values()))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               output.write(f"version={version}\n")
-          print(f"horsies {version}: the wheel, horsies-core-derive, horsies-core, horsies-macros and horsies")
+          print(f"horsies {version}: the wheel, horsies-core-derive, horsies-core, horsies-macros, horsies, the npm packages horsies and @horsies/eslint-plugin")
+          PY
+
+      # One wheel row per platform of the list whose release is publish; a
+      # held row builds no wheel. The step refuses a list whose rows do not
+      # have the fields of their platform, so no row reaches build-wheels
+      # with a missing field.
+      - name: Read the wheel rows of the platform list
+        id: platforms
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          PLATFORMS_FILE = ".github/release-platforms.json"
+          ROW_FIELDS = {"name", "release", "runner", "rust_target", "c_library", "wheel", "npm"}
+          RELEASE_STATES = {"publish", "hold"}
+          # The wheel fields of a Linux row and of a macOS row.
+          WHEEL_FIELDS = {
+              "glibc": {"manylinux", "platform_tag", "import_image", "web_ui_check"},
+              "musl": {"manylinux", "platform_tag", "import_image", "web_ui_check"},
+              "libsystem": {"platform_tag", "web_ui_check"},
+          }
+
+          def refuse(message):
+              print(f"::error::{PLATFORMS_FILE}: {message}")
+              sys.exit(1)
+
+          document = json.loads(Path(PLATFORMS_FILE).read_text())
+          rows = document.get("platforms") if isinstance(document, dict) else None
+          if not isinstance(rows, list) or not rows:
+              refuse("has no list of platforms")
+          include = []
+          names = set()
+          for index, row in enumerate(rows):
+              if not isinstance(row, dict) or set(row) != ROW_FIELDS:
+                  refuse(f"row {index} does not have exactly the fields {sorted(ROW_FIELDS)}")
+              texts = [row[field] for field in ("name", "release", "runner", "rust_target", "c_library")]
+              if not all(isinstance(text, str) and text for text in texts):
+                  refuse(f"row {index}: name, release, runner, rust_target and c_library must be texts")
+              name = row["name"]
+              if name in names:
+                  refuse(f"the name {name} is on two rows")
+              names.add(name)
+              if row["release"] not in RELEASE_STATES:
+                  refuse(f"row {name}: release {row['release']!r} is not one of {sorted(RELEASE_STATES)}")
+              if row["c_library"] not in WHEEL_FIELDS:
+                  refuse(f"row {name}: c_library {row['c_library']!r} is not one of {sorted(WHEEL_FIELDS)}")
+              wheel = row["wheel"]
+              fields = WHEEL_FIELDS[row["c_library"]]
+              if not isinstance(wheel, dict) or set(wheel) != fields:
+                  refuse(f"row {name}: wheel does not have exactly the fields {sorted(fields)}")
+              if not isinstance(wheel["web_ui_check"], bool):
+                  refuse(f"row {name}: wheel.web_ui_check must be true or false")
+              if not all(isinstance(wheel[field], str) and wheel[field] for field in fields - {"web_ui_check"}):
+                  refuse(f"row {name}: the wheel fields {sorted(fields - {'web_ui_check'})} must be texts")
+              if row["release"] == "publish":
+                  include.append({"name": name, "runner": row["runner"], "target": row["rust_target"], **wheel})
+          if not include:
+              refuse("no row has release publish")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"wheel_matrix={json.dumps({'include': include})}\n")
+          for entry in include:
+              print(f"wheel row {entry['name']}: {json.dumps(entry)}")
           PY
 
       - name: Read the pinned Rust toolchain
@@ -134,6 +264,22 @@ jobs:
       contents: read
     uses: ./.github/workflows/tests-full.yml
 
+  # The native addon of every platform, the npm packages and their checks,
+  # at the release commit. The called workflow uploads the checked tarballs
+  # and their index.json as the artifact typescript-npm-packages of this
+  # run; publish-npm publishes those files.
+  #
+  # Each publish job needs the builds of every registry: publish (PyPI)
+  # needs build-wheels, build-crates and typescript-packages;
+  # publish-horsies-core-derive needs the same three, and each later crate
+  # publish job needs the one before it; publish-npm needs all three too.
+  # So one failed or skipped build or check stops every registry.
+  typescript-packages:
+    needs: metadata
+    permissions:
+      contents: read
+    uses: ./.github/workflows/typescript-packages.yml
+
   # The source distribution, built once. Every wheel is built from it, as
   # pip and uv build from it on a platform that has no wheel. A wheel that
   # passes its checks also shows that the source distribution holds what a
@@ -146,7 +292,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -165,7 +311,7 @@ jobs:
           rust-toolchain: ${{ needs.metadata.outputs.rust_toolchain }}
 
       - name: Upload the source distribution
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: horsies-dist-sdist-${{ needs.metadata.outputs.version }}
           path: dist/*.tar.gz
@@ -176,19 +322,22 @@ jobs:
   # (PyO3 feature abi3-py313 in clients/python/bridge/Cargo.toml), so each
   # wheel is tagged cp313-abi3 and serves CPython 3.13 and later.
   #
-  # One matrix row per platform:
+  # One matrix row per platform of .github/release-platforms.json whose
+  # release is publish (the metadata job reads the list):
   #   name          the job name and the artifact name
   #   runner        a runner of the wheel's own platform: the build and the
   #                 import check run natively
-  #   target        the Rust target triple
+  #   target        the Rust target triple (rust_target in the list)
   #   manylinux     Linux only: the platform policy that maturin builds and
   #                 audits the wheel against
-  #   platform_tag  the platform tag that the wheel name must carry
+  #   platform_tag  the platform tag that the wheel name must carry; for
+  #                 macOS, maturin tags the wheel with the macOS version that
+  #                 rustc gives as the default deployment target of
+  #                 aarch64-apple-darwin
   #   import_image  Linux only: the Python image that the import check runs in
   #   web_ui_check  true: the web UI check runs on this wheel
-  # A musllinux wheel is one more row: a *-unknown-linux-musl target,
-  # manylinux musllinux_1_2, platform_tag musllinux_1_2_<arch> and a musl
-  # image such as python:3.13-alpine.
+  # The musllinux rows are in the list with release hold: no wheel is built
+  # for them until their release is publish.
   build-wheels:
     name: build-wheels (${{ matrix.name }})
     needs: [metadata, build-sdist]
@@ -199,29 +348,7 @@ jobs:
     strategy:
       # Every platform reports its result, also when another one fails.
       fail-fast: false
-      matrix:
-        include:
-          - name: linux-x86_64
-            runner: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            manylinux: '2_28'
-            platform_tag: manylinux_2_28_x86_64
-            import_image: python:3.13-slim-trixie
-            web_ui_check: true
-          - name: linux-aarch64
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            manylinux: '2_28'
-            platform_tag: manylinux_2_28_aarch64
-            import_image: python:3.13-slim-trixie
-            web_ui_check: false
-          # maturin tags the wheel with the macOS version that rustc gives as
-          # the default deployment target of aarch64-apple-darwin.
-          - name: macos-arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            platform_tag: macosx_11_0_arm64
-            web_ui_check: false
+      matrix: ${{ fromJSON(needs.metadata.outputs.wheel_matrix) }}
     env:
       # The import check. -I keeps the working folder off sys.path, so that
       # horsies comes from the installed wheel.
@@ -234,7 +361,7 @@ jobs:
         with:
           python-version: '3.13'
 
-      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: 0.11.14
           enable-cache: false
@@ -339,12 +466,12 @@ jobs:
           async def main() -> None:
               app = Horsies(
                   AppConfig(
-                      broker=PostgresConfig(
+                      database=PostgresConfig(
                           database_url=SecretStr('postgresql://check:none@127.0.0.1:1/none'),
                       ),
                   ),
               )
-              web = create_monitoring_app(app, auth_policy=AllowAll())
+              web = create_monitoring_app(app, authorization_policy=AllowAll())
               transport = ASGITransport(app=web)
               async with AsyncClient(transport=transport, base_url='http://check') as client:
                   page = await client.get('/')
@@ -419,7 +546,7 @@ jobs:
           "$RUNNER_TEMP/import-check/bin/python" -I -c "$IMPORT_CHECK"
 
       - name: Upload the wheel
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: horsies-dist-wheel-${{ matrix.name }}-${{ needs.metadata.outputs.version }}
           path: dist/*.whl
@@ -429,7 +556,7 @@ jobs:
   # dist/ folder.
   publish:
     if: ${{ inputs.publish_pypi }}
-    needs: [metadata, build-sdist, build-wheels]
+    needs: [metadata, build-sdist, build-wheels, build-crates, typescript-packages]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -444,7 +571,7 @@ jobs:
           path: dist
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b # release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   build-crates:
     needs: [metadata, tests]
@@ -455,7 +582,7 @@ jobs:
     env:
       VERSION: ${{ needs.metadata.outputs.version }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -475,6 +602,13 @@ jobs:
       # warning here and an error in the publish jobs.
       - name: Package and verify the crates
         run: cargo publish --dry-run -p horsies-core-derive -p horsies-core -p horsies-macros -p horsies
+
+      # The dry run above does not leave the .crate files in target/package/
+      # (Cargo 1.95). The checks below and the artifact read them there, and
+      # each publish job compares its own `cargo package --no-verify` with
+      # them, so they are made here the same way.
+      - name: Write the crate files to target/package
+        run: cargo package --no-verify -p horsies-core-derive -p horsies-core -p horsies-macros -p horsies
 
       # horsies-core compiles in the SQL files of the migration chain
       # (core/baseline/ and core/migrations/, include_str!) and, with the
@@ -512,7 +646,7 @@ jobs:
           echo "OK: $client carries no baseline/, migrations/ or webui-dist/"
 
       - name: Upload verified crates
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: horsies-crates-${{ needs.metadata.outputs.version }}
           path: |
@@ -526,7 +660,7 @@ jobs:
   # after a failed publish does not publish a crate again.
   publish-horsies-core-derive:
     if: ${{ inputs.publish_crates }}
-    needs: [metadata, build-crates]
+    needs: [metadata, build-crates, build-wheels, typescript-packages]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -550,7 +684,7 @@ jobs:
           fi
           echo "OK: the secret CARGO_REGISTRY_TOKEN of the crates-io environment is set"
 
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -629,7 +763,7 @@ jobs:
           fi
           echo "OK: the secret CARGO_REGISTRY_TOKEN of the crates-io environment is set"
 
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -703,7 +837,7 @@ jobs:
           fi
           echo "OK: the secret CARGO_REGISTRY_TOKEN of the crates-io environment is set"
 
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -774,7 +908,7 @@ jobs:
           fi
           echo "OK: the secret CARGO_REGISTRY_TOKEN of the crates-io environment is set"
 
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -822,3 +956,193 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish -p horsies
+
+  # Publishes the tarballs that typescript-packages packed and checked:
+  # each platform package first, then horsies (its optional dependencies
+  # are the platform packages), then @horsies/eslint-plugin. A musl
+  # platform package is published only with publish_npm_musl. Before each
+  # publish, the job reads the dist.integrity of <name>@<version> from the
+  # registry: equal to the local tarball, the package is skipped; not
+  # published (E404), it is published; any other state stops the job. So
+  # "Re-run failed jobs" after a failed publish does not publish a package
+  # again.
+  publish-npm:
+    if: ${{ inputs.publish_npm }}
+    needs: [metadata, typescript-packages, tests, build-wheels, build-crates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+      NPM_PACKAGES_DIR: ${{ github.workspace }}/npm-packages
+      PUBLISH_PLAN_FILE: ${{ github.workspace }}/npm-publish-plan.tsv
+      NPM_AUTH: ${{ inputs.npm_auth }}
+      PUBLISH_NPM_MUSL: ${{ inputs.publish_npm_musl }}
+    steps:
+      # npm_auth=token: the job stops here, before any other step, when the
+      # secret is empty or not set.
+      - name: Check the NPM_TOKEN secret
+        if: ${{ inputs.npm_auth == 'token' }}
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "::error::npm_auth=token needs the secret NPM_TOKEN of the npm environment; the secret is empty or not set"
+            exit 1
+          fi
+          echo "OK: the secret NPM_TOKEN of the npm environment is set"
+
+      # The platform list: which platform packages the job publishes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # registry-url writes an .npmrc for the npm registry that reads the
+      # token from NODE_AUTH_TOKEN. No npm install runs, so the action
+      # caches no npm folder.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.1"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      # npm trusted publishing needs npm 11.5.1 or later.
+      - name: Check the npm version for trusted publishing
+        if: ${{ inputs.npm_auth == 'trusted' }}
+        run: |
+          set -euo pipefail
+          npm_version="$(npm --version)"
+          lowest="$(printf '%s\n%s\n' "11.5.1" "$npm_version" | sort --version-sort | head -n 1)"
+          if [ "$lowest" != "11.5.1" ]; then
+            echo "::error::npm_auth=trusted needs npm 11.5.1 or later; the runner has npm $npm_version"
+            exit 1
+          fi
+          echo "OK: npm $npm_version"
+
+      - name: Download the checked tarballs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: typescript-npm-packages
+          path: ${{ env.NPM_PACKAGES_DIR }}
+
+      - name: Check that typescript-packages packed the one version
+        env:
+          PACKED_VERSION: ${{ needs.typescript-packages.outputs.version }}
+        run: |
+          if [ "$PACKED_VERSION" != "$VERSION" ]; then
+            echo "::error::typescript-packages packed version $PACKED_VERSION; the release version is $VERSION"
+            exit 1
+          fi
+          echo "OK: the npm packages carry $VERSION"
+
+      # The plan: one line per package to publish, in publish order, with
+      # the file and the sha512 integrity of the local tarball. The step
+      # refuses an index.json that does not hold exactly one tarball per
+      # platform row, horsies and @horsies/eslint-plugin, a tarball of
+      # another version, and a tarball whose integrity is not the one that
+      # index.json records.
+      - name: Make the publish plan
+        run: |
+          python - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          PLATFORMS_FILE = ".github/release-platforms.json"
+          PLATFORM_PACKAGE_PREFIX = "@horsies/native-"
+          MAIN_PACKAGES = ("horsies", "@horsies/eslint-plugin")
+          packages_dir = Path(os.environ["NPM_PACKAGES_DIR"])
+          version = os.environ["VERSION"]
+          publish_musl = os.environ["PUBLISH_NPM_MUSL"] == "true"
+
+          def refuse(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          entries = {}
+          for entry in json.loads((packages_dir / "index.json").read_text()):
+              if entry["name"] in entries:
+                  refuse(f"index.json lists {entry['name']} twice")
+              entries[entry["name"]] = entry
+
+          every_platform_package = []
+          platform_packages = []
+          for row in json.loads(Path(PLATFORMS_FILE).read_text())["platforms"]:
+              name = f"{PLATFORM_PACKAGE_PREFIX}{row['npm']['platform']}"
+              every_platform_package.append(name)
+              match (row["release"], row["c_library"], publish_musl):
+                  case ("publish", "musl", False):
+                      refuse(f"horsies lists the musl platform package {name} (release publish in {PLATFORMS_FILE}); publish it with publish_npm_musl, or set its row to hold")
+                  case ("publish", _, _) | ("hold", "musl", True):
+                      print(f"plan: {name} (row {row['name']}, release {row['release']})")
+                      platform_packages.append(name)
+                  case ("hold", _, _):
+                      print(f"not published: {name} (row {row['name']}, release hold)")
+                  case _:
+                      refuse(f"row {row['name']}: release {row['release']!r} is not publish or hold")
+
+          expected = {*every_platform_package, *MAIN_PACKAGES}
+          if set(entries) != expected:
+              refuse(f"index.json lists {sorted(entries)}; the platform list and the main packages give {sorted(expected)}")
+
+          lines = []
+          for name in [*platform_packages, *MAIN_PACKAGES]:
+              entry = entries[name]
+              if entry["version"] != version:
+                  refuse(f"{entry['filename']} is {name}@{entry['version']}; the release version is {version}")
+              digest = hashlib.sha512((packages_dir / entry["filename"]).read_bytes()).digest()
+              integrity = f"sha512-{base64.b64encode(digest).decode('ascii')}"
+              if integrity != entry["integrity"]:
+                  refuse(f"{entry['filename']} has integrity {integrity}; index.json records {entry['integrity']}")
+              lines.append(f"{name}\t{entry['filename']}\t{integrity}\n")
+          Path(os.environ["PUBLISH_PLAN_FILE"]).write_text("".join(lines))
+          print("".join(lines), end="")
+          PY
+
+      # npm_auth=token: NODE_AUTH_TOKEN is the secret NPM_TOKEN of the npm
+      # environment, which the first step of the job checks.
+      # npm_auth=trusted: no token; npm exchanges the job's OIDC token for a
+      # publish token (trusted publishing) and --provenance makes the
+      # provenance statement of each package.
+      - name: Publish the npm packages
+        env:
+          NODE_AUTH_TOKEN: ${{ inputs.npm_auth == 'token' && secrets.NPM_TOKEN || '' }}
+        run: |
+          set -euo pipefail
+          case "$NPM_AUTH" in
+            token) auth_args=() ;;
+            trusted) auth_args=(--provenance) ;;
+            *) echo "::error::npm_auth $NPM_AUTH is not token or trusted"; exit 1 ;;
+          esac
+          while IFS=$'\t' read -r name filename local_integrity; do
+            access_args=()
+            case "$name" in
+              @*) access_args=(--access public) ;;
+            esac
+            set +e
+            published="$(npm view "$name@$VERSION" dist.integrity --prefer-online 2> "$RUNNER_TEMP/npm-view.err")"
+            view_status=$?
+            set -e
+            if [ "$view_status" -eq 0 ] && [ "$published" = "$local_integrity" ]; then
+              echo "skipped: $name@$VERSION is on the registry with the integrity of $filename"
+              continue
+            fi
+            if [ "$view_status" -eq 0 ]; then
+              echo "::error::$name@$VERSION is on the registry with integrity '$published'; $filename has $local_integrity. The job publishes nothing over another published state."
+              exit 1
+            fi
+            if ! grep --quiet "E404" "$RUNNER_TEMP/npm-view.err"; then
+              echo "::error::npm view $name@$VERSION failed with exit status $view_status and no E404; the published state is not known"
+              cat "$RUNNER_TEMP/npm-view.err"
+              exit 1
+            fi
+            echo "publishing $name@$VERSION from $filename"
+            npm publish "$NPM_PACKAGES_DIR/$filename" "${access_args[@]}" "${auth_args[@]}"
+          done < "$PUBLISH_PLAN_FILE"

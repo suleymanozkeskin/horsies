@@ -36,7 +36,7 @@ tags: [workers, concurrency, claiming, limits]
 
 ## Worker-Level: Children
 
-Each worker runs the children of its worker profile. A profile with 8 isolated children runs up to 8 tasks at once. The API is on the client pages: [Worker Profiles](/horsies/workers/worker-profiles/) (Python) and [Worker Setup](/horsies/rust/workers/worker-setup/) (Rust).
+Each worker runs the children of its worker profile. A profile with 8 isolated children runs up to 8 tasks at once. The API is on the client pages: [Worker Profiles](/horsies/workers/worker-profiles/) (Python) and [Worker Setup](/horsies/rust/workers/worker-setup/) (Rust), and [Worker Setup](/horsies/typescript/workers/worker-setup/) (TypeScript).
 
 - Limits concurrent task execution on this worker
 - Each isolated child handles one task at a time
@@ -207,8 +207,8 @@ In CUSTOM mode, `max_concurrency` on a custom queue limits the concurrent tasks 
 
 `max_concurrency=None` declares the queue uncapped: no per-queue limit is
 enforced and the claim pass skips the in-flight count query for that queue
-(worker- and cluster-level limits still apply), mirroring
-`cluster_wide_cap=None`. `max_concurrency=0` is a valid edge that pauses
+(worker- and cluster-level limits still apply), as `NoClusterCap()` does
+for `cluster_wide_cap`. `max_concurrency=0` is a valid edge that pauses
 claiming from the queue.
 
 Use cases:
