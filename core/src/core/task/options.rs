@@ -56,7 +56,7 @@ pub enum BackoffStrategy {
 /// 2. Exponential: uses a single base interval, exponentially increases
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetryPolicy {
-    /// Maximum number of retry attempts (1-20). Initial send not counted.
+    /// Maximum number of retry attempts (1 to [`MAX_RETRIES`]). Initial send not counted.
     pub max_retries: u32,
     /// Delay intervals in seconds between retry attempts.
     pub intervals_seconds: Vec<u32>,
@@ -74,7 +74,7 @@ pub struct RetryPolicy {
 /// Validation error for RetryPolicy construction.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum RetryPolicyError {
-    #[error("max_retries must be between 1 and 20, got {0}")]
+    #[error("max_retries must be between 1 and {MAX_RETRIES}, got {0}")]
     MaxRetriesOutOfRange(u32),
 
     #[error("intervals_seconds must not be empty")]
@@ -111,7 +111,7 @@ impl RetryPolicy {
             }
         }
         let max_retries = intervals_seconds.len() as u32;
-        if max_retries > 20 {
+        if max_retries > MAX_RETRIES {
             return Err(RetryPolicyError::MaxRetriesOutOfRange(max_retries));
         }
         Ok(Self {
@@ -134,7 +134,7 @@ impl RetryPolicy {
         if base_seconds == 0 || base_seconds > 86400 {
             return Err(RetryPolicyError::IntervalOutOfRange(base_seconds));
         }
-        if max_retries == 0 || max_retries > 20 {
+        if max_retries == 0 || max_retries > MAX_RETRIES {
             return Err(RetryPolicyError::MaxRetriesOutOfRange(max_retries));
         }
         Ok(Self {
@@ -155,7 +155,7 @@ impl RetryPolicy {
 
     /// Validate internal consistency (used after deserialization).
     pub fn validate(&self) -> Result<(), RetryPolicyError> {
-        if self.max_retries == 0 || self.max_retries > 20 {
+        if self.max_retries == 0 || self.max_retries > MAX_RETRIES {
             return Err(RetryPolicyError::MaxRetriesOutOfRange(self.max_retries));
         }
         if self.intervals_seconds.is_empty() {

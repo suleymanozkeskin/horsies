@@ -248,13 +248,7 @@ fn declared_error_codes<'a>(
 }
 
 /// The crash rule of each registered task, by task name. A task with no
-/// options ends `FAILED`. The option phase passed before, so each retry
-/// policy is in range. Pure.
-///
-/// # Panics
-///
-/// When a retry policy that lists `WORKER_CRASHED` has a `max_retries`
-/// outside its range, which the option phase refuses first.
+/// options ends `FAILED` on a crash. Pure.
 fn crash_rules<'a>(
     tasks: impl Iterator<Item = (&'a str, &'a RegisteredTask)>,
 ) -> BTreeMap<String, CrashRule> {
@@ -262,9 +256,7 @@ fn crash_rules<'a>(
         .map(|(name, task)| {
             let rule = match task.task_options() {
                 None => CrashRule::EndsFailed,
-                Some(options) => CrashRule::of_options(options).unwrap_or_else(|refused| {
-                    panic!("task '{name}': retry policy passed the option phase: {refused}")
-                }),
+                Some(options) => CrashRule::of_options(options),
             };
             (name.to_owned(), rule)
         })
@@ -696,9 +688,9 @@ mod tests {
             "ok: all validations passed\n  3 task(s) registered\n  declared error codes:\n    \
              charge: RATE_LIMITED, CARD_DECLINED\n    send_mail: BOUNCED\n  \
              after a worker crash (WORKER_CRASHED):\n    \
-             charge: ends FAILED; the body ran at most once\n    \
-             resize: ends FAILED; the body ran at most once\n    \
-             send_mail: ends FAILED; the body ran at most once"
+             charge: ends FAILED on a crash; a crash is never retried\n    \
+             resize: ends FAILED on a crash; a crash is never retried\n    \
+             send_mail: ends FAILED on a crash; a crash is never retried"
         );
     }
 
@@ -744,10 +736,10 @@ mod tests {
             text,
             "ok: all validations passed\n  4 task(s) registered\n  declared error codes: none\n  \
              after a worker crash (WORKER_CRASHED):\n    \
-             charge_card: retried, at most 4 attempts; the body can run more than once\n    \
-             refund: ends FAILED; the body ran at most once\n    \
-             send_receipt: retried, at most 4 attempts; the body can run more than once\n    \
-             sync_ledger: ends FAILED; the body ran at most once"
+             charge_card: retried after a crash, at most 4 attempts\n    \
+             refund: ends FAILED on a crash; a crash is never retried\n    \
+             send_receipt: retried after a crash, at most 4 attempts\n    \
+             sync_ledger: ends FAILED on a crash; a crash is never retried"
         );
     }
 

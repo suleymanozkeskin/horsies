@@ -15,6 +15,7 @@ import pytest
 
 from horsies._catalog import worker_manifest as wire
 from horsies.core.app import Horsies
+from horsies._core import crash_rule_of_stored_options
 from horsies.core.cli import (
     REMOVED_WORKER_FLAGS,
     ProfileNotGiven,
@@ -42,7 +43,6 @@ from horsies.core.errors import (
     ValidationReport,
     WorkflowValidationError,
 )
-from horsies.core.models.crash_rule import EndsFailed, RetriedUpTo
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.cluster_cap import NoClusterCap
 from horsies.core.models.recovery import RecoveryConfig
@@ -1313,10 +1313,15 @@ class TestCheckCommand:
         app.check.return_value = _check_report()
         app.registered_task_names.return_value = ['sync_ledger', 'send_receipt', 'charge_card']
         app.declared_error_codes.return_value = {}
+        retried = crash_rule_of_stored_options(
+            '{"retry_policy": {"max_retries": 3, "intervals_seconds": [1, 2, 3], '
+            '"backoff_strategy": "fixed", "jitter": false, "retry_for": ["WORKER_CRASHED"]}}'
+        )
+        ends_failed = crash_rule_of_stored_options(None)
         app.crash_rules.return_value = {
-            'sync_ledger': EndsFailed(),
-            'send_receipt': RetriedUpTo(attempts=4),
-            'charge_card': EndsFailed(),
+            'sync_ledger': ends_failed,
+            'send_receipt': retried,
+            'charge_card': ends_failed,
         }
         mock_discover.return_value = (app, 'app', 'my.mod', None)
 
@@ -1329,9 +1334,9 @@ class TestCheckCommand:
             '  3 task(s) registered\n'
             '  declared error codes: none\n'
             '  after a worker crash (WORKER_CRASHED):\n'
-            '    charge_card: ends FAILED; the body ran at most once\n'
-            '    send_receipt: retried, at most 4 attempts; the body can run more than once\n'
-            '    sync_ledger: ends FAILED; the body ran at most once\n'
+            '    charge_card: ends FAILED on a crash; a crash is never retried\n'
+            '    send_receipt: retried after a crash, at most 4 attempts\n'
+            '    sync_ledger: ends FAILED on a crash; a crash is never retried\n'
             '  tracing: off\n'
         )
 

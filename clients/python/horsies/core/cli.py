@@ -24,8 +24,10 @@ from typing import Any, Final, NoReturn, assert_never
 
 from horsies._catalog import worker_manifest as wire
 from horsies._core import (
+    EndsFailed,
     ListenAddress,
     ListenAddressRefused,
+    RetriedUpTo,
     parse_listen_address,
 )
 from horsies.core.app import Horsies
@@ -41,7 +43,6 @@ from horsies.core.errors import (
 )
 from horsies.core.fleet_metrics import listen_address, run_fleet_metrics
 from horsies.core.logging import TEXT_LOGS, get_logger
-from horsies.core.models.crash_rule import CrashRule, crash_rule_text
 from horsies.core.models.log_format import JsonLogs, TextLogs
 from horsies.core.models.resilience import WorkerResilienceConfig
 from horsies.core.models.schema_mode import AppRole, SchemaMode
@@ -778,13 +779,13 @@ def check_passed_text(
     *,
     task_count: int,
     declared_error_codes: Mapping[str, tuple[str, ...]],
-    crash_rules: Mapping[str, CrashRule],
+    crash_rules: Mapping[str, EndsFailed | RetriedUpTo],
     tracing: OtelTracing | NoTracing,
 ) -> str:
     """The success text of `horsies check`: the task count, then the
     declared error codes of each task that declares some, in task name
     order, or `none`, then, when a task is registered, the crash rule of
-    each task in task name order (`crash_rule_text`), then the tracing
+    each task in task name order (the `line` of the core's rule), then the tracing
     setting (`tracing_label`). The Rust client prints the same lines before
     the tracing line (`CheckPassed`'s `Display`). Pure."""
     lines = ['ok: all validations passed', f'  {task_count} task(s) registered']
@@ -800,7 +801,7 @@ def check_passed_text(
     if crash_rules:
         lines.append('  after a worker crash (WORKER_CRASHED):')
         lines.extend(
-            f'    {task_name}: {crash_rule_text(rule)}'
+            f'    {task_name}: {rule.line}'
             for task_name, rule in sorted(crash_rules.items())
         )
     lines.append(f'  tracing: {tracing_label(tracing)}')

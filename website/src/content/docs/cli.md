@@ -119,13 +119,13 @@ ok: all validations passed
   3 task(s) registered
   declared error codes: none
   after a worker crash (WORKER_CRASHED):
-    charge_card: ends FAILED; the body ran at most once
-    send_receipt: retried, at most 4 attempts; the body can run more than once
-    sync_ledger: ends FAILED; the body ran at most once
+    charge_card: ends FAILED on a crash; a crash is never retried
+    send_receipt: retried after a crash, at most 4 attempts
+    sync_ledger: ends FAILED on a crash; a crash is never retried
   tracing: off
 ```
 
-The crash rule line follows the retry policy of the task ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)): a task whose `retry_for` does not list `WORKER_CRASHED` ends `FAILED`, and its body started at most once; a task that lists it runs up to `max_retries + 1` attempts. The section is absent when no task is registered. It adds no refusal and no warning.
+The crash rule line follows the retry policy of the task ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)): a task whose `retry_for` does not list `WORKER_CRASHED` ends `FAILED` on a crash, and a crash is never retried; a task that lists it retries a crash up to `max_retries + 1` attempts. The line says nothing about the retries of other codes. The section is absent when no task is registered. It adds no refusal and no warning.
 
 **Examples:**
 

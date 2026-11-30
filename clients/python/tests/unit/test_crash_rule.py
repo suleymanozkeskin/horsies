@@ -1,27 +1,22 @@
-"""The crash rule of a task, derived from its retry policy
-(`horsies.core.models.crash_rule`), and the `check` line it prints."""
+"""The crash rule of a task, read by the core from the stored task options as
+the worker reads them (`horsies._core.crash_rule_of_stored_options`), and the
+`check` line it carries."""
 
 from __future__ import annotations
 
 import pytest
-from pydantic import SecretStr
 
+from horsies._core import EndsFailed, RetriedUpTo, crash_rule_of_stored_options
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import OperationalCode, RetryPolicy, TaskError
-from horsies.core.models.crash_rule import (
-    MAX_ATTEMPTS,
-    EndsFailed,
-    RetriedUpTo,
-    StoredOptionsUnreadable,
-    crash_rule_of_stored_options,
-    crash_rule_text,
-)
-from horsies.core.types.result import Err, Ok, Result
+from horsies.core.types.result import Ok, Result
+from pydantic import SecretStr
 
 _DATABASE_URL = 'postgresql://user:pass@localhost/db'
+_ENDS_FAILED_LINE = 'ends FAILED on a crash; a crash is never retried'
 
 
 def _app() -> Horsies:
@@ -33,53 +28,53 @@ def _app() -> Horsies:
     )
 
 
-def _policy_text(retry_for: str, max_retries: object) -> str:
+def _policy_text(retry_for: str, max_retries: int) -> str:
     return (
-        '{"retry_policy": {"max_retries": %s, "intervals_seconds": [1], '
+        '{"retry_policy": {"max_retries": %d, "intervals_seconds": [1], '
         '"backoff_strategy": "exponential", "jitter": false, "retry_for": [%s]}}'
         % (max_retries, retry_for)
     )
 
 
+def _attempts(text: str) -> int:
+    rule = crash_rule_of_stored_options(text)
+    assert isinstance(rule, RetriedUpTo)
+    return rule.attempts.value
+
+
 @pytest.mark.unit
 class TestCrashRuleOfStoredOptions:
     def test_a_task_with_no_options_ends_failed(self) -> None:
-        assert crash_rule_of_stored_options(None) == Ok(EndsFailed())
+        rule = crash_rule_of_stored_options(None)
+        assert isinstance(rule, EndsFailed)
+        assert rule.line == _ENDS_FAILED_LINE
 
     def test_options_without_a_retry_policy_end_failed(self) -> None:
-        assert crash_rule_of_stored_options('{"retry_policy": null}') == Ok(EndsFailed())
+        assert isinstance(crash_rule_of_stored_options('{"retry_policy": null}'), EndsFailed)
 
-    def test_a_policy_without_worker_crashed_ends_failed(self) -> None:
+    def test_a_policy_without_worker_crashed_ends_failed_on_a_crash(self) -> None:
         text = _policy_text('"TASK_TIMEOUT"', 3)
-        assert crash_rule_of_stored_options(text) == Ok(EndsFailed())
+        assert isinstance(crash_rule_of_stored_options(text), EndsFailed)
 
     def test_a_policy_with_worker_crashed_retries_up_to_max_retries_plus_one(self) -> None:
         text = _policy_text('"TASK_TIMEOUT", "WORKER_CRASHED"', 3)
-        assert crash_rule_of_stored_options(text) == Ok(RetriedUpTo(attempts=4))
+        rule = crash_rule_of_stored_options(text)
+        assert isinstance(rule, RetriedUpTo)
+        assert rule.attempts.value == 4
+        assert rule.line == 'retried after a crash, at most 4 attempts'
 
-    def test_the_most_retries_give_the_most_attempts(self) -> None:
-        text = _policy_text('"WORKER_CRASHED"', 20)
-        assert crash_rule_of_stored_options(text) == Ok(RetriedUpTo(attempts=MAX_ATTEMPTS))
-        assert MAX_ATTEMPTS == 21
+    def test_the_bounds_of_the_attempt_count(self) -> None:
+        assert _attempts(_policy_text('"WORKER_CRASHED"', 1)) == 2
+        assert _attempts(_policy_text('"WORKER_CRASHED"', 20)) == 21
 
-    def test_a_max_retries_out_of_range_is_refused(self) -> None:
+    def test_a_policy_the_worker_refuses_ends_failed(self) -> None:
         for max_retries in (0, 21):
-            result = crash_rule_of_stored_options(_policy_text('"WORKER_CRASHED"', max_retries))
-            assert isinstance(result, Err)
-            assert isinstance(result.err_value, StoredOptionsUnreadable)
+            text = _policy_text('"WORKER_CRASHED"', max_retries)
+            assert isinstance(crash_rule_of_stored_options(text), EndsFailed)
 
-    def test_text_that_is_not_a_json_object_is_refused(self) -> None:
-        assert isinstance(crash_rule_of_stored_options('[1]'), Err)
-        assert isinstance(crash_rule_of_stored_options('{'), Err)
-
-
-@pytest.mark.unit
-class TestCrashRuleText:
-    def test_each_rule_has_its_line(self) -> None:
-        assert crash_rule_text(EndsFailed()) == 'ends FAILED; the body ran at most once'
-        assert crash_rule_text(RetriedUpTo(attempts=4)) == (
-            'retried, at most 4 attempts; the body can run more than once'
-        )
+    def test_options_that_do_not_parse_end_failed(self) -> None:
+        for text in ('', '[1]', '{'):
+            assert isinstance(crash_rule_of_stored_options(text), EndsFailed)
 
 
 @pytest.mark.unit
@@ -109,8 +104,10 @@ class TestAppCrashRules:
             return Ok(1)
 
         _ = (sync_ledger, send_receipt, charge_card)
-        assert list(app.crash_rules().items()) == [
-            ('charge_card', EndsFailed()),
-            ('send_receipt', RetriedUpTo(attempts=4)),
-            ('sync_ledger', EndsFailed()),
-        ]
+        rules = app.crash_rules()
+        assert list(rules) == ['charge_card', 'send_receipt', 'sync_ledger']
+        assert isinstance(rules['charge_card'], EndsFailed)
+        assert isinstance(rules['sync_ledger'], EndsFailed)
+        send_receipt_rule = rules['send_receipt']
+        assert isinstance(send_receipt_rule, RetriedUpTo)
+        assert send_receipt_rule.attempts.value == 4

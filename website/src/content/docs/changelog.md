@@ -15,12 +15,15 @@ there is no migration contract between pre-1.0 versions.
 
 - **Python and Rust: `check` prints the crash rule of each task.** After the
   declared error codes, the success text has the section `after a worker crash
-  (WORKER_CRASHED):` with one line per task in name order: `ends FAILED; the
-  body ran at most once` (no retry policy, or `WORKER_CRASHED` not in
-  `retry_for`) or `retried, at most N attempts; the body can run more than
-  once` (`WORKER_CRASHED` in `retry_for`, N is `max_retries + 1`). The check
+  (WORKER_CRASHED):` with one line per task in name order: `ends FAILED on a crash; a crash is
+  never retried` (no retry policy, or `WORKER_CRASHED` not in `retry_for`) or
+  `retried after a crash, at most N attempts` (`WORKER_CRASHED` in `retry_for`,
+  N is `max_retries + 1`). The lines say nothing about the retries of other
+  codes. The core reads the rule from the stored task options as the worker
+  does. The check
   adds no refusal and no warning. Rust: `CheckPassed::crash_rules()`, the types
-  `CrashRule` and `AttemptCount`. Python: `Horsies.crash_rules()`.
+  `CrashRule` and `AttemptCount`. Python: `Horsies.crash_rules()`, which
+  returns `EndsFailed` or `RetriedUpTo` of `horsies._core`.
 - **Python: `rerun_task_in` and `rerun_task_in_async` refuse a connection that
   cannot carry the rerun.** A connection with no open transaction, a connection
   in `AUTOCOMMIT` mode, and a connection whose driver connection reports no
