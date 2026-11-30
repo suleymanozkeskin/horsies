@@ -616,6 +616,16 @@ def fault_l17_locked(
     if attempt == 1:
         deadline = time.monotonic() + attempt1_max_s
         while time.monotonic() < deadline:
+            _append_jsonl(
+                run_id,
+                'ticks_attempt_1.jsonl',
+                {
+                    'task_id': task_id,
+                    'attempt': attempt,
+                    'pid': os.getpid(),
+                    'ts_wall': time.time(),
+                },
+            )
             time.sleep(0.2)
     else:
         time.sleep(0.2)

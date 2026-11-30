@@ -242,6 +242,44 @@ class FaultEnv:
         return inv
 
 
+_ACTIVE_ENV: FaultEnv | None = None
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
+    """Record SETUP_FAILED if a fault row fails before completing fault injection."""
+    outcome = yield
+    rep = outcome.get_result()
+    if not rep.failed or rep.when not in ('setup', 'call'):
+        return
+    env = _ACTIVE_ENV
+    if env is None:
+        return
+    marker = item.get_closest_marker('fault_row')
+    if marker is None or not marker.args:
+        return
+    row_id = str(marker.args[0])
+    if env.reporter.has_row(row_id):
+        return
+    env.capture_logs(row_id)
+    reason = str(rep.longrepr).splitlines()[-1] if rep.longrepr else 'setup failed'
+    env.reporter.record(
+        RowRecord(
+            row=row_id,
+            fault=item.name,
+            invariant='Fault injection did not complete',
+            clients='Python',
+            precondition='Harness setup succeeded before fault injection',
+            verdict='SETUP_FAILED',
+            calibrated=False,
+            summary=f'SETUP_FAILED ({rep.when}): {reason[:240]}',
+            duration_s=round(float(getattr(rep, 'duration', 0.0)), 2),
+            invariants_ok=False,
+            invariant_violations=[f'SETUP_FAILED during {rep.when}'],
+        )
+    )
+
+
 @pytest_asyncio.fixture(scope='session', loop_scope='session')
 async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     direct_db_url = os.environ['FAULT_DIRECT_DB_URL']
@@ -272,6 +310,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     assert is_ok(schema), f'Failed to initialize Horsies schema: {schema}'
     ensure_external_tables(direct_db_url)
 
+    global _ACTIVE_ENV
     env = FaultEnv(
         docker=docker,
         toxiproxy=toxiproxy,
@@ -282,9 +321,11 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         shared_dir=shared_dir,
         assert_all_green=assert_all_green,
     )
+    _ACTIVE_ENV = env
     try:
         yield env
     finally:
+        _ACTIVE_ENV = None
         for svc in ('worker', 'reaper'):
             try:
                 docker.ensure_stopped(svc)

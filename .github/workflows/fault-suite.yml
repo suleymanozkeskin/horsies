@@ -70,7 +70,7 @@ jobs:
   fault-tier1:
     needs: [python-wheel]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -138,10 +138,11 @@ jobs:
         if: failure()
         run: |
           mkdir -p faults/tier1/out/logs
-          docker compose -f faults/tier1/compose.yaml logs --tail=200 postgres > faults/tier1/out/logs/postgres.log 2>&1 || true
-          docker compose -f faults/tier1/compose.yaml logs --tail=200 toxiproxy > faults/tier1/out/logs/toxiproxy.log 2>&1 || true
-          docker compose -f faults/tier1/compose.yaml logs --tail=200 worker > faults/tier1/out/logs/worker_final.log 2>&1 || true
-          docker compose -f faults/tier1/compose.yaml logs --tail=200 reaper > faults/tier1/out/logs/reaper_final.log 2>&1 || true
+          for svc in postgres toxiproxy worker reaper; do
+            docker compose -f faults/tier1/compose.yaml logs --tail=200 "${svc}" > "faults/tier1/out/logs/${svc}_final.log" 2>&1 || true
+            echo "=== ${svc} logs (tail 100) ==="
+            tail -n 100 "faults/tier1/out/logs/${svc}_final.log" || true
+          done
 
       - name: Upload Tier 1 fault report and logs
         if: always()

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-Verdict = Literal['GREEN', 'AMBER', 'RED']
+Verdict = Literal['GREEN', 'AMBER', 'RED', 'SETUP_FAILED']
 
 
 @dataclass(slots=True)
@@ -42,6 +42,9 @@ class BaselineReporter:
     @property
     def logs_dir(self) -> Path:
         return self._out_dir / 'logs'
+
+    def has_row(self, row: str) -> bool:
+        return row in self._rows
 
     def record(self, entry: RowRecord) -> None:
         self._rows[entry.row] = entry

@@ -5,11 +5,14 @@ Cuts the worker's path to PostgreSQL silently via Toxiproxy ``timeout=0``
 and writing timestamped ticks every 200 ms.
 
 Calibrates:
-- Exact worker fail-closed exit code (77 runner heartbeat vs 79 liveness lock)
-  and elapsed time from blackhole start to container exit.
-- Whether attempt 1 stopped strictly before attempt 2 started on ``reaper``
-  (zero concurrent execution overlap).
-- Total recovery latency on ``reaper``.
+- Exact elapsed time until the OS-thread heartbeat watchdog kills the running
+  child (``last_tick_1 - t_blackhole`` vs ``fail_closed_window_s``).
+- Exact elapsed time until ``reaper`` recovers and finishes attempt 2
+  (``time_to_recovery_s``) and inter-attempt gap (zero concurrent overlap).
+- Whether the worker parent process itself exits during the blackhole or blocks
+  in shutdown drain (up to ``FAIL_CLOSED_EXIT_GRACE = 120 s`` before exit 77),
+  and its exit code once connectivity restores (Python CLI maps clean
+  ``RUNNER_HEARTBEAT_LOST`` stop to exit code 1).
 - Documents the ``LIVENESS_REGAIN_BOUND`` (60 s) / ``OWNER_GONE_SPAN`` (75 s)
   compiled constant gap in ``fast`` profile.
 """
@@ -49,16 +52,11 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     fault_env.start_reaper_ready()
 
     # Inject unprivileged Toxiproxy timeout=0 blackhole on both directions.
+    t_blackhole_wall = time.time()
     t_blackhole = time.monotonic()
     fault_env.toxiproxy.add_blackhole('worker-pg', prefix='l7')
 
-    exit_wait_s = max(
-        90.0,
-        min(fault_env.timing.fail_closed_window_s, LIVENESS_REGAIN_BOUND_S) + 45.0,
-    )
-    exit_state = fault_env.docker.wait_exit('worker', timeout_s=exit_wait_s)
-    t_worker_exit = time.monotonic()
-
+    # Wait for reaper to recover and finish attempt 2 while worker remains blackholed.
     recovery_wait_s = max(
         110.0,
         fault_env.timing.running_stale_s + OWNER_GONE_SPAN_S + 30.0,
@@ -70,42 +68,66 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     )
     t_recovered = time.monotonic()
 
+    # Check whether the worker parent exited on its own during the blackhole.
+    state_during_blackhole = fault_env.docker.inspect('worker')
+    worker_exited_during_blackhole = not state_during_blackhole.running
+    worker_logs_during = fault_env.docker.logs('worker', tail=120)
+    child_killed_logged = 'killed a child that held tasks' in worker_logs_during
+
+    # Clear blackhole and observe whether worker exits cleanly now (exit 1 / 77 / 79).
+    t_clear = time.monotonic()
     fault_env.toxiproxy.clear_toxics('worker-pg')
+    post_clear_exit = (
+        state_during_blackhole
+        if worker_exited_during_blackhole
+        else fault_env.docker.wait_exit('worker', timeout_s=20.0)
+    )
+    t_exit_after_clear = time.monotonic()
 
     ticks_1 = fault_env.read_jsonl(run_id, 'ticks_attempt_1.jsonl')
     ticks_2 = fault_env.read_jsonl(run_id, 'ticks_attempt_2.jsonl')
     last_tick_1 = max((float(t['ts_wall']) for t in ticks_1), default=0.0)
     first_tick_2 = min((float(t['ts_wall']) for t in ticks_2), default=0.0)
+    child_stopped_after_blackhole_s = (
+        round(last_tick_1 - t_blackhole_wall, 2) if ticks_1 else None
+    )
     attempt_gap_s = round(first_tick_2 - last_tick_1, 3) if (ticks_1 and ticks_2) else None
     zero_overlap = attempt_gap_s is not None and attempt_gap_s > 0.0
 
     ext = fetch_external_write_summary(fault_env.direct_db_url, task_id)
-    worker_exit_code = exit_state.exit_code if exit_state is not None else None
-    time_to_exit_s = round(t_worker_exit - t_blackhole, 2) if exit_state is not None else None
+    exit_code_final = post_clear_exit.exit_code if post_clear_exit is not None else None
     time_to_recovery_s = round(t_recovered - t_blackhole, 2)
+    exit_after_clear_s = (
+        round(t_exit_after_clear - t_clear, 2)
+        if (not worker_exited_during_blackhole and post_clear_exit is not None)
+        else None
+    )
 
-    fail_closed_ok = worker_exit_code in (77, 79)
     recovered_ok = row.status == 'COMPLETED' and [a['attempt'] for a in row.attempts] == [1, 2]
-
-    if fail_closed_ok and recovered_ok and zero_overlap:
+    # Child is killed immediately at fail_closed_window (zero overlap), while the parent
+    # stays in shutdown drain for up to FAIL_CLOSED_EXIT_GRACE (120s) under blackhole
+    # and exits 1 (RUNNER_HEARTBEAT_LOST) if connectivity returns before 120s.
+    if worker_exited_during_blackhole and exit_code_final in (77, 79) and recovered_ok and zero_overlap:
         verdict: Verdict = 'GREEN'
-    elif recovered_ok and zero_overlap:
+    elif child_killed_logged and recovered_ok and zero_overlap:
         verdict = 'AMBER'
     else:
         verdict = 'RED'
 
     summary = (
-        f'worker_exit={worker_exit_code} in {time_to_exit_s}s '
-        f'(fail_closed_window={fault_env.timing.fail_closed_window_s}s, '
-        f'LIVENESS_REGAIN_BOUND={LIVENESS_REGAIN_BOUND_S}s const); '
-        f'recovered={row.status} in {time_to_recovery_s}s; '
-        f'attempt_gap={attempt_gap_s}s (zero_overlap={zero_overlap}, '
-        f'ticks_1={len(ticks_1)}, ticks_2={len(ticks_2)})'
+        f'child killed at +{child_stopped_after_blackhole_s}s '
+        f'(fail_closed_window={fault_env.timing.fail_closed_window_s}s, logged={child_killed_logged}); '
+        f'recovered={row.status} in {time_to_recovery_s}s with attempt_gap={attempt_gap_s}s '
+        f'(zero_overlap={zero_overlap}); '
+        f'parent_exited_during_blackhole={worker_exited_during_blackhole} '
+        f'(blocks in shutdown drain up to FAIL_CLOSED_EXIT_GRACE=120s; '
+        f'exit_code={exit_code_final} +{exit_after_clear_s}s after clear; '
+        f'LIVENESS_REGAIN_BOUND={LIVENESS_REGAIN_BOUND_S}s const)'
     )
     record = RowRecord(
         row='L7',
         fault='Network blackhole (Toxiproxy timeout=0) between worker and DB',
-        invariant='Worker fails closed (exit 77/79) before peer starts attempt 2; zero overlap',
+        invariant='Worker fails closed before peer starts attempt 2; zero concurrent overlap',
         clients='Python',
         precondition=(
             'fail_stale_running=True; LIVENESS_REGAIN_BOUND=60s / OWNER_GONE_SPAN=75s '
@@ -118,9 +140,11 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
         invariants_ok=True,
         metrics={
             'task_id': task_id,
-            'worker_exited': exit_state is not None,
-            'worker_exit_code': worker_exit_code,
-            'time_to_exit_s': time_to_exit_s,
+            'child_killed_logged': child_killed_logged,
+            'child_stopped_after_blackhole_s': child_stopped_after_blackhole_s,
+            'worker_exited_during_blackhole': worker_exited_during_blackhole,
+            'worker_exit_code': exit_code_final,
+            'exit_after_clear_s': exit_after_clear_s,
             'time_to_recovery_s': time_to_recovery_s,
             'status': row.status,
             'attempts': [a['attempt'] for a in row.attempts],
