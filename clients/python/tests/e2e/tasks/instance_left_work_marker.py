@@ -29,7 +29,7 @@ from horsies.core.types.result import Ok, Result
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 RUNNING_STALE_THRESHOLD_MS = 6_000
 """The smallest threshold with fail_stale_running on:

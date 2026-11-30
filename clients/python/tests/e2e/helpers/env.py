@@ -1,65 +1,55 @@
 """One place that decides which database the e2e suite talks to.
 
-Every caller wants the same thing: an explicit override if one is set,
-otherwise a local URL built from `DB_PASSWORD`. Written inline as
-`os.environ.get(NAME, f'...{os.environ["DB_PASSWORD"]}...')`, the default
-is built BEFORE `get` chooses, so the fallback raised `KeyError` even
-when the override was present and was the value that would have been
-used. An override alone was therefore not enough to run the suite.
-
-Resolution is lazy here, which is the whole fix: an override is honoured
-without `DB_PASSWORD` existing.
-
-Resolving with NOTHING set still yields a URL rather than raising, and
-that is deliberate rather than lax. The unit suite imports e2e task
-modules as fixtures for the app-locator tests -- `test_worker_imports`
-loads `tests.e2e.tasks.instance` -- and the unit job carries no database
-credentials. Import must therefore not require one. A URL that cannot
-authenticate fails at connect time, where the test that needs a database
-is the one that reports it, rather than at import, where a test that
-only wanted the module object collapses instead.
+Every caller reads ``HORSIES_TEST_DATABASE_URL`` (or the explicit variable
+passed to ``e2e_database_url``) and fails closed when unset or blank: there is
+no fallback to ``localhost:5432``, ``DB_PASSWORD``, ``DATABASE_URL``, or the
+retired ``HORSES_E2E_DB_URL`` variable.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from typing import Final
 
 from sqlalchemy.engine import make_url
 
-DEFAULT_URL_ENV_NAMES = ('HORSIES_TEST_DATABASE_URL', 'HORSES_E2E_DB_URL')
-"""Overrides, in precedence order."""
-
-TASK_MODULE_URL_ENV_NAME = 'HORSES_E2E_DB_URL'
+TASK_MODULE_URL_ENV_NAME: Final = 'HORSIES_TEST_DATABASE_URL'
 """The variable that every e2e task module reads at import, in the test
 process and in each scheduler or worker subprocess."""
 
-CHECK_LIVE_URL_ENV_NAME = 'HORSIES_E2E_CHECK_LIVE_DATABASE_URL'
+DEFAULT_URL_ENV_NAMES: Final = (TASK_MODULE_URL_ENV_NAME,)
+"""Variables consulted by ``e2e_database_url`` when none are named."""
+
+CHECK_LIVE_URL_ENV_NAME: Final = 'HORSIES_E2E_CHECK_LIVE_DATABASE_URL'
 """The variable that ``tests.e2e.tasks.instance_check_live`` reads at import,
 in place of ``TASK_MODULE_URL_ENV_NAME``: each ``horsies check --live``
 process test gives its own database URL to the app. It has no default."""
 
 
 def e2e_database_url(*env_names: str) -> str:
-    """The e2e database URL: first override set, else built locally.
+    """The e2e database URL from ``HORSIES_TEST_DATABASE_URL`` (or ``env_names``).
 
-    `env_names` overrides which variables are consulted, for the modules
-    that historically read only one of them.
+    Raises ``RuntimeError`` when unset or blank. Never falls back to
+    ``localhost``, ``DB_PASSWORD``, ``DATABASE_URL``, or ``HORSES_E2E_DB_URL``.
     """
     return e2e_database_url_in(os.environ, *env_names)
 
 
 def e2e_database_url_in(environment: Mapping[str, str], *env_names: str) -> str:
-    """`e2e_database_url` resolved from `environment` in place of this
+    """``e2e_database_url`` resolved from ``environment`` in place of this
     process's environment: the URL that a subprocess started with
-    `environment` resolves."""
-    for name in env_names or DEFAULT_URL_ENV_NAMES:
-        value = environment.get(name)
+    ``environment`` resolves."""
+    names = env_names or DEFAULT_URL_ENV_NAMES
+    for name in names:
+        value = environment.get(name, '').strip()
         if value:
             return value
-    password = environment.get('DB_PASSWORD', '')
-    return (
-        f'postgresql://postgres:{password}@localhost:5432/horsies'
+    expected = ', '.join(names)
+    raise RuntimeError(
+        f'{expected} is not set: set {expected} to a disposable PostgreSQL '
+        'server URL; the e2e suite never falls back to localhost, DB_PASSWORD, '
+        'DATABASE_URL, or HORSES_E2E_DB_URL'
     )
 
 

@@ -18,7 +18,7 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final
 
-from crossclient.parity import app as parity
+from crossclient.parity import spec as parity
 
 
 class SendForm(Enum):

@@ -157,7 +157,7 @@ def block_handler(event: AttemptEnded) -> None:
 
 FAULT: Final = fault_from_environment()
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 
 def _tracing(fault: TelemetryFault) -> OtelTracing | NoTracing:

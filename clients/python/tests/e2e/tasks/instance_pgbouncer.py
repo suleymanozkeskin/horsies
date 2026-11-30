@@ -13,7 +13,7 @@ from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 
 
 DB_URL = os.environ["HORSIES_TEST_DATABASE_URL_TRANSACTION"]
-SESSION_DB_URL = os.environ["HORSIES_TEST_DATABASE_URL_DIRECT"]
+SESSION_DB_URL = os.environ["HORSIES_TEST_DATABASE_URL"]
 
 config = AppConfig(
     queue_mode=QueueMode.DEFAULT,

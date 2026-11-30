@@ -15,8 +15,8 @@ pub(crate) mod terminal_writes;
 
 pub(crate) use database::{
     connect, database_name_prefix, database_of_this_test, is_generated_name, is_valid_prefix,
-    new_test_database_name, server_url, with_database, TestDatabase, DATABASE_PREFIX_VARIABLE,
-    DEFAULT_DATABASE_PREFIX,
+    new_test_database_name, resolve_server_url, server_url, with_database, TestDatabase,
+    DATABASE_PREFIX_VARIABLE, DEFAULT_DATABASE_PREFIX, SERVER_URL_VARIABLE,
 };
 pub(crate) use log_capture::{CapturedEvent, LogCapture};
 
@@ -198,6 +198,53 @@ async fn install_template(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_url_requires_horsies_test_database_url_and_ignores_legacy_variables() {
+        assert_eq!(SERVER_URL_VARIABLE, "HORSIES_TEST_DATABASE_URL");
+
+        let only_legacy = |name: &str| match name {
+            "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
+            "HORSES_E2E_DB_URL" => Some("postgresql://postgres:pw@db-b:5432/old".to_owned()),
+            "HORSIES_TEST_DATABASE_URL_DIRECT" => {
+                Some("postgresql://postgres:pw@db-c:15432/direct".to_owned())
+            }
+            "DB_PASSWORD" => Some("secret".to_owned()),
+            _ => None,
+        };
+        let Err(missing) = resolve_server_url(only_legacy) else {
+            panic!("legacy variables must not satisfy server_url");
+        };
+        assert!(
+            missing.contains(SERVER_URL_VARIABLE),
+            "missing message should name {SERVER_URL_VARIABLE}: {missing}"
+        );
+
+        let empty = |name: &str| match name {
+            "HORSIES_TEST_DATABASE_URL" => Some("   ".to_owned()),
+            "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
+            _ => None,
+        };
+        let Err(blank) = resolve_server_url(empty) else {
+            panic!("blank HORSIES_TEST_DATABASE_URL must fail closed");
+        };
+        assert!(
+            blank.contains(SERVER_URL_VARIABLE),
+            "blank message should name {SERVER_URL_VARIABLE}: {blank}"
+        );
+
+        let configured = |name: &str| match name {
+            "HORSIES_TEST_DATABASE_URL" => {
+                Some("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+            }
+            "DATABASE_URL" => Some("postgresql://postgres:pw@prod:5432/prod".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_server_url(configured),
+            Ok("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+        );
+    }
 
     #[test]
     fn the_prefix_rule_is_python_s() {

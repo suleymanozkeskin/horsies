@@ -3,9 +3,9 @@
 //! The core's [`Listener`] hands one [`PayloadSubscription`] per
 //! subscription.
 //!
-//! `DATABASE_URL` names the server; each test creates its own empty database
-//! through the core's test support (`src/test_support/database.rs`) and drops
-//! it at the end, so NOTIFY traffic of other tests cannot reach it.
+//! `HORSIES_TEST_DATABASE_URL` names the server; each test creates its own
+//! empty database through the core's test support (`src/test_support/database.rs`)
+//! and drops it at the end, so NOTIFY traffic of other tests cannot reach it.
 
 use std::sync::Arc;
 use std::time::Duration;

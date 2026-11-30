@@ -11,8 +11,6 @@ task module and register it for child-process discovery.
 
 from __future__ import annotations
 
-import os
-
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -26,11 +24,9 @@ from horsies.core.models.worker_profile import (
     TaskLimit,
     WorkerProfile,
 )
+from tests.session_database import base_database_url
 
-_DB_URL = os.environ.get(
-    'HORSES_E2E_DB_URL',
-    f'postgresql://postgres:{os.environ.get("DB_PASSWORD", "")}@localhost:5432/horsies',
-)
+_DB_URL = base_database_url()
 
 PROCESSES = 2
 COUNT_N = 8

@@ -27,6 +27,8 @@ from typing import Any
 
 import psycopg
 
+from horsies.core.utils.url import to_psycopg_url
+from tests.session_database import base_database_url
 from tests.spike.conn_accum.repro_app import PROCESSES, REPRO_PROFILE
 from tests.spike.conn_accum.repro_db import APP_ENGINE_APPLICATION_NAME
 from tests.spike.conn_accum.repro_tasks import app_db_task
@@ -39,8 +41,9 @@ LOCATOR = 'tests.spike.conn_accum.repro_app:app'
 
 
 def _probe_conninfo() -> str:
-    pw = os.environ.get('DB_PASSWORD', '')
-    return f'host=localhost port=5432 dbname=horsies user=postgres password={pw} application_name=repro_probe'
+    url = to_psycopg_url(base_database_url())
+    sep = '&' if '?' in url else '?'
+    return f'{url}{sep}application_name=repro_probe'
 
 
 def sample(conn: psycopg.Connection[Any]) -> dict[str, int]:

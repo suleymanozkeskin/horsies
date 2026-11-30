@@ -27,6 +27,7 @@ import {
   urlWithDatabase,
   DATABASE_PREFIX_VARIABLE,
 } from "../support/database.ts";
+import { DATABASE_URL_VARIABLE, resolveTestDatabaseUrl } from "../../runtime/native/manifest.ts";
 import { sqlText } from "../support/rows.ts";
 
 const SERVER = "postgresql://postgres@127.0.0.1:55432/postgres";
@@ -37,12 +38,34 @@ function variables(values: Readonly<Record<string, string>>): (name: string) => 
 }
 
 describe("the server settings", () => {
-  test("an unset or empty server URL is refused: there is no default", () => {
-    for (const values of [{}, { [SERVER_URL_VARIABLE]: "" }]) {
+  test("an unset, blank, or legacy-only server URL is refused: there is no default", () => {
+    const legacyOnly = {
+      DATABASE_URL: SERVER,
+      HORSES_E2E_DB_URL: SERVER,
+      HORSIES_TEST_DATABASE_URL_DIRECT: SERVER,
+      DB_PASSWORD: "secret",
+    };
+
+    for (const values of [{}, { [SERVER_URL_VARIABLE]: "" }, { [SERVER_URL_VARIABLE]: "   " }, legacyOnly]) {
       const settings = serverSettings(variables(values));
 
       assert.equal(settings.ok ? "accepted" : settings.error.variable, SERVER_URL_VARIABLE);
     }
+  });
+
+  test("native runtime manifest database URL refuses unset, blank, and legacy-only values", () => {
+    const legacyOnly = {
+      DATABASE_URL: SERVER,
+      HORSES_E2E_DB_URL: SERVER,
+      HORSIES_TEST_DATABASE_URL_DIRECT: SERVER,
+      DB_PASSWORD: "secret",
+    };
+
+    for (const values of [{}, { [DATABASE_URL_VARIABLE]: "" }, { [DATABASE_URL_VARIABLE]: "   " }, legacyOnly]) {
+      assert.throws(() => resolveTestDatabaseUrl(variables(values)), new RegExp(DATABASE_URL_VARIABLE));
+    }
+
+    assert.equal(resolveTestDatabaseUrl(variables({ [DATABASE_URL_VARIABLE]: SERVER })), SERVER);
   });
 
   test("the defaults: the prefix horsies_test_, a random run id, a direct topology", () => {

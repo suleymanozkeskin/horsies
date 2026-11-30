@@ -42,7 +42,7 @@ SPAN_OUT_ENV: Final = 'HORSIES_E2E_SPAN_OUT'
 SLEEPER_TIMEOUT_MS: Final = 1_000
 """The timeout of the sleeper: the worker kills its child at it."""
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 config = AppConfig(
     queue_mode=QueueMode.DEFAULT,

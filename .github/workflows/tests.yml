@@ -189,7 +189,7 @@ jobs:
 
       - name: Run dual-run integration tests
         env:
-          DB_PASSWORD: testpassword
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/snapshot/ -m integration -v --tb=short
 
   extension:
@@ -243,7 +243,7 @@ jobs:
 
       - name: Run the extension module tests
         env:
-          DB_PASSWORD: testpassword
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
   newest-pydantic:
@@ -634,7 +634,7 @@ jobs:
 
       # The core's tests create one database per test, copied from a
       # template that each test process installs, on the server of
-      # DATABASE_URL (core/src/test_support/database.rs).
+      # HORSIES_TEST_DATABASE_URL (core/src/test_support/database.rs).
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres horsies-core
 
@@ -642,7 +642,7 @@ jobs:
       # test needs the feature off.
       - name: Test the core
         env:
-          DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
         run: cargo test -p horsies-core --features web
 
       - name: Test the extension module crate
@@ -655,14 +655,14 @@ jobs:
       # only in this run.
       - name: Test the client with default features
         env:
-          DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test -p horsies
 
       # The rerun adapters and the carrier of a traced send run against the
-      # server of DATABASE_URL.
+      # server of HORSIES_TEST_DATABASE_URL.
       - name: Test the client with every feature
         env:
-          DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test -p horsies --features web,tokio-postgres,sqlx,otel
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/

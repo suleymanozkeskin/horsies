@@ -10,6 +10,8 @@ file with `-k "not typescript"`, which deselects every test whose id holds
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +30,7 @@ from crossclient.parity.snapshot.worker_run import (
 )
 from crossclient.parity.runner import (
     BUN_BINARY_ENV,
+    DATABASE_URL_ENV,
     NATIVE_ADDON_BUILD,
     NATIVE_ADDON_PATH_ENV,
     NODE_BINARY_ENV,
@@ -396,3 +399,41 @@ def test_a_report_difference_names_the_key_and_both_sides() -> None:
 
     assert differing.report_differences == ((('task', 1), COMPLETED, retried),)
     assert equal.report_differences == ()
+
+
+def test_parity_app_fails_closed_without_database_url() -> None:
+    """`crossclient.parity.app` requires `HORSIES_PARITY_DATABASE_URL` and never
+    falls back to a placeholder URL, while `runner` and `scenarios` stay
+    importable without it."""
+    base_env = {k: v for k, v in os.environ.items() if k != DATABASE_URL_ENV}
+    existing_pythonpath = base_env.get('PYTHONPATH')
+    base_env['PYTHONPATH'] = (
+        f'{REPO_ROOT}{os.pathsep}{existing_pythonpath}'
+        if existing_pythonpath
+        else str(REPO_ROOT)
+    )
+
+    for value in (None, '   '):
+        env = dict(base_env)
+        if value is not None:
+            env[DATABASE_URL_ENV] = value
+        result = subprocess.run(
+            [sys.executable, '-c', 'import crossclient.parity.app'],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode != 0
+        assert DATABASE_URL_ENV in result.stderr
+
+    pure_import = subprocess.run(
+        [sys.executable, '-c', 'import crossclient.parity.runner, crossclient.parity.scenarios'],
+        cwd=REPO_ROOT,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pure_import.returncode == 0, pure_import.stderr

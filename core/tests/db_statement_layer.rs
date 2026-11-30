@@ -1,13 +1,13 @@
 //! Statement layer against a live PostgreSQL.
 //!
-//! `DATABASE_URL` names the server (the `horsies-core` database of the core
-//! suite); each test creates its own empty database through the core's test
-//! support (`src/test_support/database.rs`) and drops it at the end. The
-//! PgBouncer tests are ignored unless the feature `pgbouncer-fixture-tests`
-//! is on; they read their URLs from `HORSIES_STMT_PGBOUNCER_STATEMENT_URL`
-//! (a pool in statement mode) and `HORSIES_STMT_PGBOUNCER_TRANSACTION_URL`
-//! (transaction mode with `max_prepared_statements = 0`). The `rust-pgbouncer`
-//! job of `.github/workflows/tests-full.yml` runs them on the fixture of
+//! `HORSIES_TEST_DATABASE_URL` names the server; each test creates its own
+//! empty database through the core's test support
+//! (`src/test_support/database.rs`) and drops it at the end. The PgBouncer
+//! tests are ignored unless the feature `pgbouncer-fixture-tests` is on; they
+//! read their URLs from `HORSIES_TEST_DATABASE_URL_STATEMENT` (a pool in
+//! statement mode) and `HORSIES_TEST_DATABASE_URL_TRANSACTION` (transaction
+//! mode with `max_prepared_statements = 0`). The `rust-pgbouncer` job of
+//! `.github/workflows/tests-full.yml` runs them on the fixture of
 //! `clients/python/tests/fixtures/pgbouncer/`.
 
 use std::sync::Arc;
@@ -1015,14 +1015,93 @@ async fn a_session_pool_runs_the_statement_pooling_check() {
     database.remove().await;
 }
 
+const PGBOUNCER_STATEMENT_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_STATEMENT";
+const PGBOUNCER_TRANSACTION_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
+
+fn resolve_pgbouncer_url(
+    variable: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    match lookup(variable) {
+        Some(url) if !url.trim().is_empty() => Ok(url),
+        Some(_) | None => Err(format!(
+            "{variable} is not set: set {variable} to the PgBouncer fixture endpoint URL"
+        )),
+    }
+}
+
+fn required_pgbouncer_url(variable: &str) -> String {
+    resolve_pgbouncer_url(variable, |name| std::env::var(name).ok())
+        .unwrap_or_else(|message| panic!("{message}"))
+}
+
+#[test]
+fn pgbouncer_statement_layer_urls_require_unified_variables_and_ignore_legacy_names() {
+    let legacy_only = |name: &str| match name {
+        "HORSIES_STMT_PGBOUNCER_STATEMENT_URL" => {
+            Some("postgresql://postgres:pw@localhost:16434/horsies".to_owned())
+        }
+        "HORSIES_STMT_PGBOUNCER_TRANSACTION_URL" => {
+            Some("postgresql://postgres:pw@localhost:16432/horsies".to_owned())
+        }
+        "DATABASE_URL" => Some("postgresql://postgres:pw@localhost:5432/horsies".to_owned()),
+        _ => None,
+    };
+
+    for variable in [
+        PGBOUNCER_STATEMENT_URL_VARIABLE,
+        PGBOUNCER_TRANSACTION_URL_VARIABLE,
+    ] {
+        let Err(missing) = resolve_pgbouncer_url(variable, legacy_only) else {
+            panic!("legacy variables must not satisfy {variable}");
+        };
+        assert!(
+            missing.contains(variable),
+            "error should name {variable}: {missing}"
+        );
+
+        let blank = |name: &str| {
+            if name == variable {
+                Some("   ".to_owned())
+            } else {
+                legacy_only(name)
+            }
+        };
+        let Err(empty) = resolve_pgbouncer_url(variable, blank) else {
+            panic!("blank {variable} must fail closed");
+        };
+        assert!(
+            empty.contains(variable),
+            "blank error should name {variable}: {empty}"
+        );
+    }
+
+    let configured = |name: &str| match name {
+        "HORSIES_TEST_DATABASE_URL_STATEMENT" => {
+            Some("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+        }
+        "HORSIES_TEST_DATABASE_URL_TRANSACTION" => {
+            Some("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+        }
+        _ => None,
+    };
+    assert_eq!(
+        resolve_pgbouncer_url(PGBOUNCER_STATEMENT_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+    );
+    assert_eq!(
+        resolve_pgbouncer_url(PGBOUNCER_TRANSACTION_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+    );
+}
+
 #[tokio::test]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
-    ignore = "needs PgBouncer in statement mode, HORSIES_STMT_PGBOUNCER_STATEMENT_URL and the feature pgbouncer-fixture-tests"
+    ignore = "needs PgBouncer in statement mode, HORSIES_TEST_DATABASE_URL_STATEMENT and the feature pgbouncer-fixture-tests"
 )]
 async fn a_statement_pooled_url_is_refused_at_every_first_checkout() {
-    let url = std::env::var("HORSIES_STMT_PGBOUNCER_STATEMENT_URL")
-        .expect("HORSIES_STMT_PGBOUNCER_STATEMENT_URL is set");
+    let url = required_pgbouncer_url(PGBOUNCER_STATEMENT_URL_VARIABLE);
     let pool = CorePool::new(
         PoolPlan {
             role: PoolRole::Main,
@@ -1067,13 +1146,12 @@ async fn a_statement_pooled_url_is_refused_at_every_first_checkout() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
-    ignore = "needs PgBouncer in transaction mode, HORSIES_STMT_PGBOUNCER_TRANSACTION_URL and the feature pgbouncer-fixture-tests"
+    ignore = "needs PgBouncer in transaction mode, HORSIES_TEST_DATABASE_URL_TRANSACTION and the feature pgbouncer-fixture-tests"
 )]
 async fn unnamed_statements_stay_correct_under_transaction_pooling() {
     const CLIENTS: i64 = 32;
     const QUERIES_PER_CLIENT: i64 = 500;
-    let url = std::env::var("HORSIES_STMT_PGBOUNCER_TRANSACTION_URL")
-        .expect("HORSIES_STMT_PGBOUNCER_TRANSACTION_URL is set");
+    let url = required_pgbouncer_url(PGBOUNCER_TRANSACTION_URL_VARIABLE);
     let pool = Arc::new(CorePool::new(
         PoolPlan {
             role: PoolRole::Main,

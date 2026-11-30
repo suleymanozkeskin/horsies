@@ -19,8 +19,8 @@
 //!   creation, a process drops the inactive databases and templates of this
 //!   prefix that an earlier process left. The sweep runs once and before any
 //!   database of the process exists, so it never meets one of them.
-//! - The server is `DATABASE_URL`, or the local server with `DB_PASSWORD` of
-//!   the workspace `.env`.
+//! - The server URL comes from `HORSIES_TEST_DATABASE_URL` only: there is no
+//!   fallback to `DATABASE_URL`, `.env`, `DB_PASSWORD`, or `localhost`.
 //!
 //! The library compiles this file into its tests; an integration test
 //! includes it with `#[path]`. So it names the library `horsies_core` and
@@ -37,6 +37,10 @@ use tokio::runtime::{Handle, Id as RuntimeId};
 use tokio::sync::OnceCell;
 use tokio_postgres::Client;
 use uuid::Uuid;
+
+/// The variable that names the test PostgreSQL server (shared with the
+/// Rust client, Python, and TypeScript suites).
+pub(crate) const SERVER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
 
 /// The variable of the name prefix, shared with the Python suites.
 pub(crate) const DATABASE_PREFIX_VARIABLE: &str = "HORSIES_TEST_DATABASE_PREFIX";
@@ -156,25 +160,26 @@ pub(crate) fn new_test_database_name() -> String {
     )
 }
 
-/// The URL of the test server.
-pub(crate) fn server_url() -> String {
-    if let Ok(url) = std::env::var("DATABASE_URL") {
-        return url;
+/// Resolves the test server URL from `lookup`. Reads [`SERVER_URL_VARIABLE`]
+/// only — never `DATABASE_URL`, `.env`, `DB_PASSWORD`, or `localhost`.
+pub(crate) fn resolve_server_url(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    match lookup(SERVER_URL_VARIABLE) {
+        Some(url) if !url.trim().is_empty() => Ok(url),
+        Some(_) | None => Err(format!(
+            "{SERVER_URL_VARIABLE} is not set: set {SERVER_URL_VARIABLE} to a disposable \
+             PostgreSQL server URL; the core test suite never falls back to DATABASE_URL, \
+             .env, DB_PASSWORD, or localhost"
+        )),
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .find(|path| path.join(".env").exists());
-    let password = root
-        .and_then(|path| std::fs::read_to_string(path.join(".env")).ok())
-        .and_then(|contents| {
-            contents
-                .lines()
-                .filter_map(|line| line.trim().split_once('='))
-                .find(|(key, _)| key.trim() == "DB_PASSWORD")
-                .map(|(_, value)| value.trim().to_owned())
-        })
-        .unwrap_or_else(|| "W0rklane".to_owned());
-    format!("postgresql://postgres:{password}@localhost:5432/horsies-core")
+}
+
+/// The URL of the test server. Panics when `HORSIES_TEST_DATABASE_URL` is
+/// unset or empty.
+pub(crate) fn server_url() -> String {
+    resolve_server_url(|name| std::env::var(name).ok())
+        .unwrap_or_else(|message| panic!("{message}"))
 }
 
 /// `url` with its database replaced by `database`; the query is kept.

@@ -28,7 +28,7 @@ from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 HANDLER_OUT_ENV: Final = 'HORSIES_E2E_HANDLER_OUT'
 """The environment variable that names the file of the handler lines."""
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 config = AppConfig(
     queue_mode=QueueMode.DEFAULT,

@@ -17,8 +17,9 @@
 //! ```
 //!
 //! The URLs come from the same variables as Python's
-//! `clients/python/tests/pgbouncer_utils.py` (`HORSIES_TEST_DATABASE_URL_DIRECT`,
-//! `..._TRANSACTION`, `..._SESSION`, `..._STATEMENT`), with its defaults.
+//! `clients/python/tests/pgbouncer_utils.py` (`HORSIES_TEST_DATABASE_URL`,
+//! `HORSIES_TEST_DATABASE_URL_TRANSACTION`, `HORSIES_TEST_DATABASE_URL_SESSION`,
+//! `HORSIES_TEST_DATABASE_URL_STATEMENT`), with no local fallback.
 //! Each test creates a database of its own through the direct URL, named
 //! like every core test database (`<prefix>rs_<32 hex>`,
 //! `src/test_support/database.rs`); every PgBouncer pool routes any database
@@ -85,15 +86,36 @@ struct PgbouncerUrls {
     statement: String,
 }
 
-/// The template URL of one endpoint: the variable, else Python's default.
-/// A driver suffix in the scheme (`postgresql+psycopg://`) is removed: the
-/// core takes `postgresql://` only.
-fn template_url(variable: &str, port: u16) -> String {
-    let url = std::env::var(variable).unwrap_or_else(|_| {
-        let password = std::env::var("DB_PASSWORD").unwrap_or_else(|_| "testpassword".to_owned());
-        format!("postgresql://postgres:{password}@localhost:{port}/horsies")
-    });
-    url.replacen("postgresql+psycopg://", "postgresql://", 1)
+const DIRECT_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
+const TRANSACTION_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_TRANSACTION";
+const SESSION_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_SESSION";
+const STATEMENT_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_STATEMENT";
+
+/// Resolves a required PgBouncer endpoint URL from `lookup`. Never falls back
+/// to `HORSIES_TEST_DATABASE_URL_DIRECT`, `DATABASE_URL`, `DB_PASSWORD`, or
+/// `localhost`. A driver suffix in the scheme (`postgresql+psycopg://`) is
+/// removed: the core takes `postgresql://` only.
+fn resolve_required_url(
+    variable: &str,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    match lookup(variable) {
+        Some(url) if !url.trim().is_empty() => {
+            Ok(url.replacen("postgresql+psycopg://", "postgresql://", 1))
+        }
+        Some(_) | None => Err(format!(
+            "{variable} is not set: set {variable} to the PgBouncer fixture endpoint URL; \
+             the tests never fall back to HORSIES_TEST_DATABASE_URL_DIRECT, DATABASE_URL, \
+             DB_PASSWORD, or localhost"
+        )),
+    }
+}
+
+/// The template URL of one endpoint from the environment. Panics when unset or
+/// empty.
+fn required_url(variable: &str) -> String {
+    resolve_required_url(variable, |name| std::env::var(name).ok())
+        .unwrap_or_else(|message| panic!("{message}"))
 }
 
 /// The same URL with another database name; the query is kept.
@@ -115,7 +137,10 @@ fn with_query_parameter(url: &str, parameter: &str) -> String {
 
 impl PgbouncerUrls {
     async fn create() -> Self {
-        let direct = template_url("HORSIES_TEST_DATABASE_URL_DIRECT", 15432);
+        let direct = required_url(DIRECT_URL_VARIABLE);
+        let transaction = required_url(TRANSACTION_URL_VARIABLE);
+        let session = required_url(SESSION_URL_VARIABLE);
+        let statement = required_url(STATEMENT_URL_VARIABLE);
         let database_name = new_test_database_name();
         let admin = with_database(&direct, "postgres");
         let mut connection = TestConnection::connect(&admin)
@@ -129,18 +154,9 @@ impl PgbouncerUrls {
         Self {
             admin,
             direct: with_database(&direct, &database_name),
-            transaction: with_database(
-                &template_url("HORSIES_TEST_DATABASE_URL_TRANSACTION", 16432),
-                &database_name,
-            ),
-            session: with_database(
-                &template_url("HORSIES_TEST_DATABASE_URL_SESSION", 16433),
-                &database_name,
-            ),
-            statement: with_database(
-                &template_url("HORSIES_TEST_DATABASE_URL_STATEMENT", 16434),
-                &database_name,
-            ),
+            transaction: with_database(&transaction, &database_name),
+            session: with_database(&session, &database_name),
+            statement: with_database(&statement, &database_name),
             database_name,
         }
     }
@@ -425,4 +441,87 @@ async fn a_statement_pooled_runtime_url_fails_the_send_as_not_retryable() {
     direct.close().await;
     broker.close().await;
     urls.drop().await;
+}
+
+#[test]
+fn pgbouncer_urls_require_explicit_variables_and_ignore_legacy_direct_name() {
+    let only_legacy = |name: &str| match name {
+        "HORSIES_TEST_DATABASE_URL_DIRECT" => {
+            Some("postgresql://postgres:pw@localhost:15432/horsies".to_owned())
+        }
+        "HORSIES_STMT_PGBOUNCER_TRANSACTION_URL" => {
+            Some("postgresql://postgres:pw@localhost:16432/horsies".to_owned())
+        }
+        "HORSIES_STMT_PGBOUNCER_STATEMENT_URL" => {
+            Some("postgresql://postgres:pw@localhost:16434/horsies".to_owned())
+        }
+        "DATABASE_URL" => Some("postgresql://postgres:pw@localhost:5432/horsies".to_owned()),
+        "DB_PASSWORD" => Some("testpassword".to_owned()),
+        _ => None,
+    };
+
+    for variable in [
+        DIRECT_URL_VARIABLE,
+        TRANSACTION_URL_VARIABLE,
+        SESSION_URL_VARIABLE,
+        STATEMENT_URL_VARIABLE,
+    ] {
+        let Err(missing) = resolve_required_url(variable, only_legacy) else {
+            panic!("legacy variables must not satisfy {variable}");
+        };
+        assert!(
+            missing.contains(variable),
+            "error should name {variable}: {missing}"
+        );
+
+        let blank = |name: &str| {
+            if name == variable {
+                Some("   ".to_owned())
+            } else {
+                only_legacy(name)
+            }
+        };
+        let Err(empty) = resolve_required_url(variable, blank) else {
+            panic!("blank {variable} must fail closed");
+        };
+        assert!(
+            empty.contains(variable),
+            "blank error should name {variable}: {empty}"
+        );
+    }
+
+    let configured = |name: &str| match name {
+        "HORSIES_TEST_DATABASE_URL" => {
+            Some("postgresql+psycopg://postgres:pw@pg:15432/horsies".to_owned())
+        }
+        "HORSIES_TEST_DATABASE_URL_DIRECT" => {
+            Some("postgresql://postgres:pw@legacy:15432/horsies".to_owned())
+        }
+        "HORSIES_TEST_DATABASE_URL_TRANSACTION" => {
+            Some("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+        }
+        "HORSIES_TEST_DATABASE_URL_SESSION" => {
+            Some("postgresql://postgres:pw@pg:16433/horsies".to_owned())
+        }
+        "HORSIES_TEST_DATABASE_URL_STATEMENT" => {
+            Some("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+        }
+        _ => None,
+    };
+    assert_eq!(
+        resolve_required_url(DIRECT_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:15432/horsies".to_owned())
+    );
+    assert_eq!(
+        resolve_required_url(TRANSACTION_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+    );
+    assert_eq!(
+        resolve_required_url(SESSION_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:16433/horsies".to_owned())
+    );
+    assert_eq!(
+        resolve_required_url(STATEMENT_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+    );
 }

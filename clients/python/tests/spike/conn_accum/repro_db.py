@@ -18,17 +18,13 @@ or process exit. That retention is what this repro measures.
 
 from __future__ import annotations
 
-import os
-
 from sqlalchemy import Engine, create_engine
+from tests.session_database import base_database_url
 from tests.sqlalchemy_url import sqlalchemy_url
 
 APP_ENGINE_APPLICATION_NAME = 'repro_app_engine'
 
-_DB_URL = os.environ.get(
-    'HORSES_E2E_DB_URL',
-    f'postgresql://postgres:{os.environ.get("DB_PASSWORD", "")}@localhost:5432/horsies',
-)
+_DB_URL = base_database_url()
 
 # Small pool so per-child accumulation is easy to read in pg_stat_activity.
 app_engine: Engine = create_engine(
