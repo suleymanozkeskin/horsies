@@ -162,7 +162,9 @@ pub(crate) fn new_test_database_name() -> String {
 
 /// Resolves the test server URL from `lookup`. Reads [`SERVER_URL_VARIABLE`]
 /// only — never `DATABASE_URL`, `.env`, `DB_PASSWORD`, or `localhost`.
-pub(crate) fn resolve_server_url(lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+pub(crate) fn resolve_server_url(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
     match lookup(SERVER_URL_VARIABLE) {
         Some(url) if !url.trim().is_empty() => Ok(url),
         Some(_) | None => Err(format!(

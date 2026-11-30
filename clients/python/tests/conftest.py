@@ -4,13 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
-from dotenv import load_dotenv
-
-# Load test environment before any test module imports
-load_dotenv(dotenv_path=Path(__file__).parents[3] / '.env.test')
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -19,7 +14,8 @@ def pytest_configure(config: pytest.Config) -> None:
     A run that names an integration or e2e path gets a fresh database before
     any test module is imported, because the e2e task modules read the
     database URL at import (tests/session_database.py). A unit run opens no
-    connection.
+    connection. Configuration comes from environment variables only (never
+    from ``.env`` or ``.env.test`` files).
     """
     config.addinivalue_line('markers', 'unit: Unit tests (no database)')
     config.addinivalue_line(
@@ -29,7 +25,10 @@ def pytest_configure(config: pytest.Config) -> None:
     from tests.session_database import selects_database_suites, suite_database_url
 
     if selects_database_suites(config.args, config.invocation_params.dir):
-        _ = suite_database_url()
+        try:
+            _ = suite_database_url()
+        except RuntimeError as exc:
+            raise pytest.UsageError(str(exc)) from exc
 
 
 class _LibraryRefusals(logging.Handler):

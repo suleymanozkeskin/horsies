@@ -97,8 +97,10 @@ from crossclient.parity.snapshot.worker_run import (
     compared_part,
     judge_snapshots,
 )
-from crossclient.parity.app import DATABASE_URL_ENV
 from crossclient.parity.scenarios import NoScheduler, Scenario, ScheduleSlots, WorkerStart
+
+DATABASE_URL_ENV: Final = 'HORSIES_PARITY_DATABASE_URL'
+"""The database URL variable that this runner sets for each side process."""
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 

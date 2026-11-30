@@ -160,9 +160,14 @@ async def _wait_for_marker(name: str) -> bool:
 
 
 def _database_url() -> str:
-    """The URL that the runner set. The module may be imported without it
-    (a type check, a unit test of the runner); then it names no server."""
-    return os.environ.get(DATABASE_URL_ENV, 'postgresql://unset@localhost/unset')
+    """The URL that the runner set. Fails closed when unset or blank."""
+    value = os.environ.get(DATABASE_URL_ENV, '').strip()
+    if not value:
+        raise RuntimeError(
+            f'{DATABASE_URL_ENV} is not set: the dual-run harness sets '
+            f'{DATABASE_URL_ENV} for each worker process; there is no default URL'
+        )
+    return value
 
 
 config = AppConfig(

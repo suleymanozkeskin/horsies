@@ -34,9 +34,11 @@ against the baseline SQL functions.
 
 Every database-backed test suite (Rust core, Rust client, Python, and
 TypeScript) reads its disposable PostgreSQL server URL exclusively from
-`HORSIES_TEST_DATABASE_URL` and fails closed when unset or blank. Suites never
-fall back to `DATABASE_URL`, `.env`, `DB_PASSWORD`, `HORSES_E2E_DB_URL`,
-`HORSIES_TEST_DATABASE_URL_DIRECT`, or `localhost:5432`.
+process environment variables — **no file source (`.env`, `.env.test`) is ever
+loaded**. Set `HORSIES_TEST_DATABASE_URL`; suites fail closed when it is unset
+or blank and never fall back to `DATABASE_URL`, `.env`, `.env.test`,
+`DB_PASSWORD`, `HORSES_E2E_DB_URL`, `HORSIES_TEST_DATABASE_URL_DIRECT`, or
+`localhost:5432`.
 
 Because the suites connect to the `postgres` maintenance database and create
 and drop temporary `<prefix>*` databases (prefix configured via
@@ -46,4 +48,5 @@ and drop temporary `<prefix>*` databases (prefix configured via
 PgBouncer lanes use the same direct URL (`HORSIES_TEST_DATABASE_URL`) plus
 `HORSIES_TEST_DATABASE_URL_TRANSACTION` (and, for pool-mode contract tests,
 `HORSIES_TEST_DATABASE_URL_PREPARED`, `HORSIES_TEST_DATABASE_URL_SESSION`, and
-`HORSIES_TEST_DATABASE_URL_STATEMENT`).
+`HORSIES_TEST_DATABASE_URL_STATEMENT`). Python PgBouncer tests also require
+`HORSIES_PGBOUNCER_TEST=1` (omitting it skips all Python PgBouncer tests).

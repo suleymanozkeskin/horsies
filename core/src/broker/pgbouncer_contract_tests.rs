@@ -449,17 +449,46 @@ fn pgbouncer_urls_require_explicit_variables_and_ignore_legacy_direct_name() {
         "HORSIES_TEST_DATABASE_URL_DIRECT" => {
             Some("postgresql://postgres:pw@localhost:15432/horsies".to_owned())
         }
+        "HORSIES_STMT_PGBOUNCER_TRANSACTION_URL" => {
+            Some("postgresql://postgres:pw@localhost:16432/horsies".to_owned())
+        }
+        "HORSIES_STMT_PGBOUNCER_STATEMENT_URL" => {
+            Some("postgresql://postgres:pw@localhost:16434/horsies".to_owned())
+        }
         "DATABASE_URL" => Some("postgresql://postgres:pw@localhost:5432/horsies".to_owned()),
         "DB_PASSWORD" => Some("testpassword".to_owned()),
         _ => None,
     };
-    let Err(missing) = resolve_required_url(DIRECT_URL_VARIABLE, only_legacy) else {
-        panic!("legacy HORSIES_TEST_DATABASE_URL_DIRECT must not satisfy DIRECT_URL_VARIABLE");
-    };
-    assert!(
-        missing.contains(DIRECT_URL_VARIABLE),
-        "error should name {DIRECT_URL_VARIABLE}: {missing}"
-    );
+
+    for variable in [
+        DIRECT_URL_VARIABLE,
+        TRANSACTION_URL_VARIABLE,
+        SESSION_URL_VARIABLE,
+        STATEMENT_URL_VARIABLE,
+    ] {
+        let Err(missing) = resolve_required_url(variable, only_legacy) else {
+            panic!("legacy variables must not satisfy {variable}");
+        };
+        assert!(
+            missing.contains(variable),
+            "error should name {variable}: {missing}"
+        );
+
+        let blank = |name: &str| {
+            if name == variable {
+                Some("   ".to_owned())
+            } else {
+                only_legacy(name)
+            }
+        };
+        let Err(empty) = resolve_required_url(variable, blank) else {
+            panic!("blank {variable} must fail closed");
+        };
+        assert!(
+            empty.contains(variable),
+            "blank error should name {variable}: {empty}"
+        );
+    }
 
     let configured = |name: &str| match name {
         "HORSIES_TEST_DATABASE_URL" => {
@@ -468,10 +497,31 @@ fn pgbouncer_urls_require_explicit_variables_and_ignore_legacy_direct_name() {
         "HORSIES_TEST_DATABASE_URL_DIRECT" => {
             Some("postgresql://postgres:pw@legacy:15432/horsies".to_owned())
         }
+        "HORSIES_TEST_DATABASE_URL_TRANSACTION" => {
+            Some("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+        }
+        "HORSIES_TEST_DATABASE_URL_SESSION" => {
+            Some("postgresql://postgres:pw@pg:16433/horsies".to_owned())
+        }
+        "HORSIES_TEST_DATABASE_URL_STATEMENT" => {
+            Some("postgresql://postgres:pw@pg:16434/horsies".to_owned())
+        }
         _ => None,
     };
     assert_eq!(
         resolve_required_url(DIRECT_URL_VARIABLE, configured),
         Ok("postgresql://postgres:pw@pg:15432/horsies".to_owned())
+    );
+    assert_eq!(
+        resolve_required_url(TRANSACTION_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:16432/horsies".to_owned())
+    );
+    assert_eq!(
+        resolve_required_url(SESSION_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:16433/horsies".to_owned())
+    );
+    assert_eq!(
+        resolve_required_url(STATEMENT_URL_VARIABLE, configured),
+        Ok("postgresql://postgres:pw@pg:16434/horsies".to_owned())
     );
 }

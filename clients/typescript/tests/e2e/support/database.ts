@@ -71,7 +71,7 @@ export type VariableRead = (name: string) => string | undefined;
 
 /** The test server settings of the environment `read`. Pure. */
 export function serverSettings(read: VariableRead): Result<ServerSettings, SettingsRefused> {
-  const serverUrl = read(SERVER_URL_VARIABLE) ?? "";
+  const serverUrl = (read(SERVER_URL_VARIABLE) ?? "").trim();
 
   if (serverUrl === "") {
     return err({ variable: SERVER_URL_VARIABLE, rule: "set it to the URL of a throwaway PostgreSQL server; there is no default" });

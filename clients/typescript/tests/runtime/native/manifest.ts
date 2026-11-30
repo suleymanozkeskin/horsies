@@ -3,15 +3,20 @@
 /** The environment variable that names the database of the tests: a throwaway PostgreSQL. */
 export const DATABASE_URL_VARIABLE = "HORSIES_TEST_DATABASE_URL";
 
-/** The database of the tests. Throws when the variable is unset: the tests need it. */
-export function testDatabaseUrl(): string {
-  const url = process.env[DATABASE_URL_VARIABLE];
+/** Resolves the database URL from `read`, refusing unset or blank values. */
+export function resolveTestDatabaseUrl(read: (name: string) => string | undefined): string {
+  const url = (read(DATABASE_URL_VARIABLE) ?? "").trim();
 
-  if (url === undefined) {
+  if (url === "") {
     throw new Error(`set ${DATABASE_URL_VARIABLE} to a throwaway PostgreSQL database`);
   }
 
   return url;
+}
+
+/** The database of the tests. Throws when the variable is unset or blank: the tests need it. */
+export function testDatabaseUrl(): string {
+  return resolveTestDatabaseUrl((name) => process.env[name]);
 }
 
 /** The schema modes of a producer manifest. */
