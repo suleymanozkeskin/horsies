@@ -35,7 +35,7 @@ trap 'rm -rf "$work"' EXIT
 
 # Prints how many of the two contract files the commit holds.
 contract_files_at() {
-  XX
+  git ls-tree --name-only "$1" -- "$SNAPSHOT_PATH" "$LINE_PATH" | wc -l | tr -d ' '
 }
 
 arguments=(check --snapshot "$SNAPSHOT_PATH" --release-line "$LINE_PATH")
