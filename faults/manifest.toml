@@ -1,0 +1,3131 @@
+# Horsies durability proof manifest.
+#
+# Every guarantee cell maps to one or more runnable proof entries across
+# core, Python, Rust, TypeScript, and the Tier 1 Docker/Toxiproxy fault
+# harness. Unbuilt fault rows, missing suite tests, and unmapped areas use
+# runner = "missing" and always report NOT_EXERCISED.
+#
+# Validate without running tests or connecting to a database:
+#   python3 faults/run --resolve-only
+
+version = 1
+
+guarantees = [
+  "task-end-once",
+  "task-end-survives-outage",
+  "crash-at-most-once",
+  "crash-retry-bounded",
+  "unstarted-is-not-a-crash",
+  "no-overlapping-attempts",
+  "fencing-token",
+  "crash-detected",
+  "worker-fails-closed",
+  "owner-gone-rule",
+  "child-containment",
+  "timeout-per-mode",
+  "cancel",
+  "expiry",
+  "db-clock",
+  "beats-independent-of-task-code",
+  "drain-on-stop",
+  "retry-schedule",
+  "send-resend-same-task",
+  "send-key-once",
+  "send-refused-writes-nothing",
+  "send-outside-caller-tx",
+  "send-in",
+  "rerun-in-caller-tx",
+  "workflow-start-once",
+  "node-advance-once",
+  "workflow-terminates",
+  "pause-resume",
+  "workflow-cancel",
+  "workflow-limits",
+  "schedule-slot-once",
+  "schedule-catch-up",
+  "sync-replication-no-loss",
+  "async-failover-loss-bounded",
+  "liveness-after-failover",
+  "pooler-support",
+  "connection-bounds",
+  "schema-version-gate",
+  "partition-coverage",
+  "retention-horizons",
+  "caps-and-priority",
+  "web-under-db-failure",
+  "telemetry-never-affects-tasks",
+  "config-refused-at-boot",
+  "type-contract",
+]
+
+# === task-end-once ===
+
+[[entry]]
+cell = "task-end-once/stale-attempt"
+guarantee = "task-end-once"
+client = "python"
+runner = "harness-row"
+id = "L5"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "task-end-once/fence-logic"
+guarantee = "task-end-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::terminalization_matrix::fused_stale_generation_is_lost_claim"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "task-end-once/fence-logic"
+guarantee = "task-end-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::terminalization_matrix::complete_locked_wrong_worker_is_lost_claim_and_absent_is_absent"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "task-end-once/fence-logic"
+guarantee = "task-end-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::lifecycle_tests::autocommit_outcomes::a_lost_claim_generation_writes_nothing"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "task-end-once/fence-logic"
+guarantee = "task-end-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_task_history_terminalization_move.py::TestMissClassification::test_foreign_claim_is_a_lost_claim"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "task-end-once/stale-end-classified"
+guarantee = "task-end-once"
+client = "core"
+runner = "missing"
+id = "core:broker/lifecycle_tests/terminalization_functions.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:broker/lifecycle_tests/terminalization_functions.rs"
+
+[[entry]]
+cell = "task-end-once/async-failover"
+guarantee = "task-end-once"
+client = "python"
+runner = "missing"
+id = "L46"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L46 (gha host) not built yet"
+
+# === task-end-survives-outage ===
+
+[[entry]]
+cell = "task-end-survives-outage/refuse"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L1"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "task-end-survives-outage/modes"
+guarantee = "task-end-survives-outage"
+client = "core"
+runner = "missing"
+id = "L1"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L1 (gha host) not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/blackhole"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L1"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "task-end-survives-outage/pause"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "missing"
+id = "L1"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L1 (gha host) not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/reply-reset"
+guarantee = "task-end-survives-outage"
+client = "core"
+runner = "missing"
+id = "L36"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L36 (gha host) not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/lock"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "missing"
+id = "L1"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L1 (gha host) not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/sigterm-in-outage"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "missing"
+id = "L20"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L20 (gha host) not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/past-regain-bound"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "missing"
+id = "L21"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L21 (gha host) not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/standby-lost"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "missing"
+id = "L27"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L27 (gha host) not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/kill-in-finalize"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "harness-row"
+id = "L2"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "task-end-survives-outage/kill-in-finalize"
+guarantee = "task-end-survives-outage"
+client = "rust"
+runner = "missing"
+id = "L37"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Rust worker fault image for kill-in-finalize not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/kill-in-finalize"
+guarantee = "task-end-survives-outage"
+client = "typescript"
+runner = "missing"
+id = "L37"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "TypeScript worker fault image for kill-in-finalize not built yet"
+
+[[entry]]
+cell = "task-end-survives-outage/replay-logic"
+guarantee = "task-end-survives-outage"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::lifecycle_tests::autocommit_outcomes::a_lost_reply_is_retried_and_classified_on_the_replay"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "task-end-survives-outage/replay-logic"
+guarantee = "task-end-survives-outage"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::lifecycle_tests::autocommit_outcomes::a_replay_is_already_applied_and_writes_nothing"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "task-end-survives-outage/replay-logic"
+guarantee = "task-end-survives-outage"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::lifecycle_tests::finalize_batch_rows::a_lost_reply_of_a_batch_is_classified_by_the_replay_of_each_row"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "task-end-survives-outage/replay-logic"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_task_history_terminalization_move.py::TestMissClassification::test_replay_is_already_applied_from_history"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+# === crash-at-most-once ===
+
+[[entry]]
+cell = "crash-at-most-once/worker-kill"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_layer2_cluster.py::test_stale_running_marked_failed_on_crash"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-at-most-once/worker-kill"
+guarantee = "crash-at-most-once"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_stale_running_marked_failed_on_crash"
+cargo_target = "layer2_cluster"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-at-most-once/worker-kill"
+guarantee = "crash-at-most-once"
+client = "typescript"
+runner = "ts-e2e"
+id = "layer2-cluster::a RUNNING task of a crashed worker fails with WORKER_CRASHED"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-at-most-once/one-start"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "missing"
+id = "clients/python/tests/e2e/test_child_isolation.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert single attempt row and single body marker after mid-body crash"
+
+[[entry]]
+cell = "crash-at-most-once/one-start"
+guarantee = "crash-at-most-once"
+client = "rust"
+runner = "missing"
+id = "clients/rust/tests/worker/tests/child_model.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert single attempt row and single body marker after mid-body crash"
+
+[[entry]]
+cell = "crash-at-most-once/one-start"
+guarantee = "crash-at-most-once"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/e2e/layers/child-model.ts"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert single attempt row and single body marker after mid-body crash"
+
+[[entry]]
+cell = "crash-at-most-once/oom"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "missing"
+id = "L6"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L6 (gha host) not built yet"
+
+[[entry]]
+cell = "crash-at-most-once/stalled-parent"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "missing"
+id = "L5"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L5 (gha host) not built yet"
+
+[[entry]]
+cell = "crash-at-most-once/at-drain"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_drain_deadline_records_the_crash_at_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-at-most-once/at-drain"
+guarantee = "crash-at-most-once"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_drain_past_its_timeout_ends_the_task_and_the_worker"
+cargo_target = "child_model"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-at-most-once/at-drain"
+guarantee = "crash-at-most-once"
+client = "typescript"
+runner = "ts-e2e"
+id = "child-model::a stop while a task runs past the drain timeout ends the task with WORKER_CRASHED and the worker with 0"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-at-most-once/async-failover"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "missing"
+id = "L46"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L46 (gha host) not built yet"
+
+[[entry]]
+cell = "crash-at-most-once/check-text"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "missing"
+id = "py-unit:"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in py-unit:"
+
+# === crash-retry-bounded ===
+
+[[entry]]
+cell = "crash-retry-bounded/poison"
+guarantee = "crash-retry-bounded"
+client = "python"
+runner = "missing"
+id = "clients/python/tests/e2e/test_child_isolation.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Migrate poison crash-retry bound test from tier1 harness row L10 to Python e2e"
+
+[[entry]]
+cell = "crash-retry-bounded/logic"
+guarantee = "crash-retry-bounded"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::lifecycle_tests::stale_recovery_functions::finish::a_crash_retry_by_policy"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-retry-bounded/logic"
+guarantee = "crash-retry-bounded"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::lifecycle_tests::stale_recovery_functions::finish::a_crash_retry_at_or_after_the_deadline_fails_the_task"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-retry-bounded/logic"
+guarantee = "crash-retry-bounded"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_task_attempt_history.py::test_stale_cleanup_with_retry_policy_schedules_retry"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-retry-bounded/repeated-crash-bound"
+guarantee = "crash-retry-bounded"
+client = "core"
+runner = "missing"
+id = "core:broker/lifecycle_tests/stale_recovery_functions.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:broker/lifecycle_tests/stale_recovery_functions.rs"
+
+[[entry]]
+cell = "crash-retry-bounded/clients"
+guarantee = "crash-retry-bounded"
+client = "rust"
+runner = "missing"
+id = "clients/rust/tests/worker/tests/child_model.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Add bounded repeated crash-retry test to Rust e2e"
+
+[[entry]]
+cell = "crash-retry-bounded/clients"
+guarantee = "crash-retry-bounded"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/e2e/layers/child-model.ts"
+requires = []
+kind = "SUITE-GAP"
+note = "Add bounded repeated crash-retry test to TypeScript e2e"
+
+# === unstarted-is-not-a-crash ===
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/lost-start-reply"
+guarantee = "unstarted-is-not-a-crash"
+client = "python"
+runner = "harness-row"
+id = "L3"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/lost-claim-reply"
+guarantee = "unstarted-is-not-a-crash"
+client = "python"
+runner = "harness-row"
+id = "L3"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/stale-claim"
+guarantee = "unstarted-is-not-a-crash"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_layer2_cluster.py::test_stale_claimed_requeued_and_completed"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/stale-claim"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_stale_claimed_requeued_and_completed"
+cargo_target = "layer2_cluster"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/stale-claim"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "ts-e2e"
+id = "layer2-cluster::a stale claim of a dead worker is requeued and completed"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/child-before-start"
+guarantee = "unstarted-is-not-a-crash"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::executor::slots::settle_tests::an_unreported_end_of_a_row_still_claimed_puts_it_back_with_no_attempt_row"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/child-before-start"
+guarantee = "unstarted-is-not-a-crash"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_core_stopped.py::test_a_start_refused_by_a_stopped_core_is_released_and_a_new_child_runs_it"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/clients"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "missing"
+id = "L37"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Rust worker fault image for start-reply reset not built yet"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/clients"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "missing"
+id = "L37"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "TypeScript worker fault image for start-reply reset not built yet"
+
+# === no-overlapping-attempts ===
+
+[[entry]]
+cell = "no-overlapping-attempts/stalled-parent"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L5"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "no-overlapping-attempts/stalled-parent-modes"
+guarantee = "no-overlapping-attempts"
+client = "core"
+runner = "missing"
+id = "L5"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L5 (gha host) not built yet"
+
+[[entry]]
+cell = "no-overlapping-attempts/blackhole"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L7"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+kind = "ROW"
+
+[[entry]]
+cell = "no-overlapping-attempts/beats-blocked"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L17"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+kind = "ROW (CALIBRATION)"
+
+[[entry]]
+cell = "no-overlapping-attempts/net-cut"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "missing"
+id = "L44"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L44 (gha host) not built yet"
+
+[[entry]]
+cell = "no-overlapping-attempts/peer-threshold"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "missing"
+id = "L18"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L18 (gha host) not built yet"
+
+[[entry]]
+cell = "no-overlapping-attempts/db-clock-forward"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "missing"
+id = "L19"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L19 (gha host) not built yet"
+
+[[entry]]
+cell = "no-overlapping-attempts/suspend"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "missing"
+id = "B9"
+requires = ["docker-toxiproxy", "virt"]
+kind = "ROW"
+note = "Planned fault row B9 (virt host) not built yet"
+
+[[entry]]
+cell = "no-overlapping-attempts/power-off"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "missing"
+id = "B2"
+requires = ["docker-toxiproxy", "virt"]
+kind = "ROW"
+note = "Planned fault row B2 (virt host) not built yet"
+
+[[entry]]
+cell = "no-overlapping-attempts/in-worker"
+guarantee = "no-overlapping-attempts"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_timed_out_thread_does_not_overlap_its_retry"
+cargo_target = "child_model"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "no-overlapping-attempts/in-worker"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_shared_thread_tasks.py::test_a_timed_out_task_ends_after_its_neighbour_with_time_left"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "no-overlapping-attempts/in-worker"
+guarantee = "no-overlapping-attempts"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/e2e/layers/shared-thread.ts"
+requires = []
+kind = "SUITE-GAP"
+note = "Add timed-out thread non-overlap test to TypeScript e2e"
+
+[[entry]]
+cell = "no-overlapping-attempts/clients"
+guarantee = "no-overlapping-attempts"
+client = "rust"
+runner = "missing"
+id = "L37"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Rust worker fault image for stalled-parent not built yet"
+
+[[entry]]
+cell = "no-overlapping-attempts/clients"
+guarantee = "no-overlapping-attempts"
+client = "typescript"
+runner = "missing"
+id = "L37"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "TypeScript worker fault image for stalled-parent not built yet"
+
+[[entry]]
+cell = "no-overlapping-attempts/async-failover"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "missing"
+id = "L46"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L46 (gha host) not built yet"
+
+# === fencing-token ===
+
+[[entry]]
+cell = "fencing-token/values"
+guarantee = "fencing-token"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_fencing_token.py::test_a_retry_runs_with_a_greater_value"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "fencing-token/values"
+guarantee = "fencing-token"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_fencing_token.py::test_two_reads_in_one_attempt_are_equal"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "fencing-token/values"
+guarantee = "fencing-token"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_fencing_token.py::test_each_execution_mode_gives_the_token_of_its_run"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "fencing-token/values"
+guarantee = "fencing-token"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_fencing_token_rises_on_retry"
+cargo_target = "layer1_tasks"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "fencing-token/values"
+guarantee = "fencing-token"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_fencing_token_is_the_same_within_one_attempt"
+cargo_target = "layer1_tasks"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "fencing-token/typescript"
+guarantee = "fencing-token"
+client = "typescript"
+runner = "ts-e2e"
+id = "layer1-tasks::the retry of a task runs with a greater token"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "fencing-token/typescript"
+guarantee = "fencing-token"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/e2e/layers/layer1-tasks.ts"
+requires = []
+kind = "SUITE-GAP"
+note = "Add two-reads-in-one-attempt fencing-token equality test in layer1-tasks.ts"
+
+[[entry]]
+cell = "fencing-token/not-in-a-run"
+guarantee = "fencing-token"
+client = "rust"
+runner = "missing"
+id = "rs:src/task/runtime.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in rs:src/task/runtime.rs"
+
+[[entry]]
+cell = "fencing-token/stalled-overlap"
+guarantee = "fencing-token"
+client = "python"
+runner = "harness-row"
+id = "L5"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+# === crash-detected ===
+
+[[entry]]
+cell = "crash-detected/child-at-once"
+guarantee = "crash-detected"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_crash_leaves_healthy_siblings_running"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-detected/child-at-once"
+guarantee = "crash-detected"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_crash_in_task_code_ends_one_child_not_the_worker"
+cargo_target = "child_model"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-detected/process-end"
+guarantee = "crash-detected"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::liveness::tests::a_killed_worker_process_is_recovered_within_the_detection_time"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "crash-detected/silent-peer"
+guarantee = "crash-detected"
+client = "python"
+runner = "missing"
+id = "L44"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L44 (gha host) not built yet"
+
+[[entry]]
+cell = "crash-detected/power-off"
+guarantee = "crash-detected"
+client = "python"
+runner = "missing"
+id = "B2"
+requires = ["docker-toxiproxy", "virt"]
+kind = "ROW"
+note = "Planned fault row B2 (virt host) not built yet"
+
+[[entry]]
+cell = "crash-detected/child-no-exit"
+guarantee = "crash-detected"
+client = "core"
+runner = "missing"
+id = "core:worker/executor/slots/stop_and_loss_tests.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:worker/executor/slots/stop_and_loss_tests.rs"
+
+# === worker-fails-closed ===
+
+[[entry]]
+cell = "worker-fails-closed/blackhole"
+guarantee = "worker-fails-closed"
+client = "python"
+runner = "harness-row"
+id = "L7"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+kind = "ROW (CALIBRATION)"
+
+[[entry]]
+cell = "worker-fails-closed/lock"
+guarantee = "worker-fails-closed"
+client = "python"
+runner = "harness-row"
+id = "L17"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+kind = "ROW (CALIBRATION)"
+
+[[entry]]
+cell = "worker-fails-closed/lock-fast"
+guarantee = "worker-fails-closed"
+client = "core"
+runner = "missing"
+id = "core:worker/runner_beats/"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:worker/runner_beats/"
+
+[[entry]]
+cell = "worker-fails-closed/frozen-server"
+guarantee = "worker-fails-closed"
+client = "python"
+runner = "missing"
+id = "L7"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L7 (gha host) not built yet"
+
+[[entry]]
+cell = "worker-fails-closed/conn-exhaust"
+guarantee = "worker-fails-closed"
+client = "python"
+runner = "missing"
+id = "L40"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L40 (gha host) not built yet"
+
+[[entry]]
+cell = "worker-fails-closed/disk-full"
+guarantee = "worker-fails-closed"
+client = "python"
+runner = "missing"
+id = "L13"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L13 (gha host) not built yet"
+
+[[entry]]
+cell = "worker-fails-closed/partition-lapse"
+guarantee = "worker-fails-closed"
+client = "python"
+runner = "missing"
+id = "L12"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L12 (gha host) not built yet"
+
+[[entry]]
+cell = "worker-fails-closed/below-tolerance"
+guarantee = "worker-fails-closed"
+client = "python"
+runner = "missing"
+id = "L22"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L22 (gha host) not built yet"
+
+[[entry]]
+cell = "worker-fails-closed/ddl-behind-reader"
+guarantee = "worker-fails-closed"
+client = "python"
+runner = "missing"
+id = "L23"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L23 (gha host) not built yet"
+
+[[entry]]
+cell = "worker-fails-closed/exit-codes"
+guarantee = "worker-fails-closed"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::runner_beats::fail_closed_tests::writes_failing_past_the_window_stop_the_worker"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "worker-fails-closed/exit-codes"
+guarantee = "worker-fails-closed"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::runner_beats::fail_closed_tests::an_immediate_exit_after_a_worker_that_did_not_stop_gives_77"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "worker-fails-closed/exit-codes"
+guarantee = "worker-fails-closed"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::liveness::tests::an_immediate_fail_closed_exit_of_the_liveness_watch_gives_79"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+# === owner-gone-rule ===
+
+[[entry]]
+cell = "owner-gone-rule/lock-session-killed"
+guarantee = "owner-gone-rule"
+client = "core"
+runner = "missing"
+id = "core:worker/liveness/tests.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:worker/liveness/tests.rs"
+
+[[entry]]
+cell = "owner-gone-rule/logic"
+guarantee = "owner-gone-rule"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::liveness::tests::two_losses_with_a_regain_between_two_reads_mark_no_owner_gone"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "owner-gone-rule/logic"
+guarantee = "owner-gone-rule"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::liveness::tests::a_lock_lost_and_regained_within_the_bound_causes_no_recovery"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "owner-gone-rule/logic"
+guarantee = "owner-gone-rule"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::liveness::tests::a_single_loss_past_the_bound_marks_the_owner_gone"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "owner-gone-rule/failover"
+guarantee = "owner-gone-rule"
+client = "python"
+runner = "missing"
+id = "L24"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L24 (gha host) not built yet"
+
+[[entry]]
+cell = "owner-gone-rule/drain-session-loss"
+guarantee = "owner-gone-rule"
+client = "python"
+runner = "missing"
+id = "L33"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L33 (gha host) not built yet"
+
+# === child-containment ===
+
+[[entry]]
+cell = "child-containment/isolated"
+guarantee = "child-containment"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_crash_leaves_healthy_siblings_running"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "child-containment/isolated"
+guarantee = "child-containment"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::executor::slots::isolated_verdict_tests::a_child_that_exits_with_its_task_takes_the_crash_path_beside_healthy_siblings"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "child-containment/isolated"
+guarantee = "child-containment"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_crash_in_task_code_ends_one_child_not_the_worker"
+cargo_target = "child_model"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "child-containment/isolated"
+guarantee = "child-containment"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/e2e/layers/child-model.ts"
+requires = []
+kind = "SUITE-GAP"
+note = "Add isolated child crash sibling-continuation test to TypeScript e2e"
+
+[[entry]]
+cell = "child-containment/shared-all-tasks"
+guarantee = "child-containment"
+client = "python"
+runner = "missing"
+id = "clients/python/tests/e2e/test_shared_async_tasks.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert shared child crash fails all resident tasks with WORKER_CRASHED"
+
+[[entry]]
+cell = "child-containment/shared-all-tasks"
+guarantee = "child-containment"
+client = "rust"
+runner = "missing"
+id = "clients/rust/tests/worker/tests/child_model.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert shared child crash fails all resident tasks with WORKER_CRASHED"
+
+[[entry]]
+cell = "child-containment/shared-all-tasks"
+guarantee = "child-containment"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/e2e/layers/child-model.ts"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert shared child crash fails all resident tasks with WORKER_CRASHED"
+
+[[entry]]
+cell = "child-containment/oom"
+guarantee = "child-containment"
+client = "python"
+runner = "missing"
+id = "L6"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L6 (gha host) not built yet"
+
+[[entry]]
+cell = "child-containment/parent-death"
+guarantee = "child-containment"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_child_stops_when_the_parent_dies"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "child-containment/parent-death"
+guarantee = "child-containment"
+client = "rust"
+runner = "missing"
+id = "clients/rust/tests/worker/tests/child_model.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert children stop promptly when parent worker dies in Rust e2e"
+
+[[entry]]
+cell = "child-containment/parent-death"
+guarantee = "child-containment"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/e2e/layers/child-model.ts"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert children stop promptly when parent worker dies in TypeScript e2e"
+
+# === timeout-per-mode ===
+
+[[entry]]
+cell = "timeout-per-mode/isolated"
+guarantee = "timeout-per-mode"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_timeout_leaves_healthy_siblings_running"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/isolated"
+guarantee = "timeout-per-mode"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_task_timeout_fails_with_task_timeout"
+cargo_target = "layer1_tasks"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/isolated"
+guarantee = "timeout-per-mode"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::executor::slots::tests::the_deadline_kills_the_child_and_ends_the_task_as_timed_out"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/shared-async"
+guarantee = "timeout-per-mode"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_shared_async_tasks.py::test_shared_tasks_run_at_once_and_a_timeout_leaves_neighbours_finished"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/shared-async"
+guarantee = "timeout-per-mode"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_shared_async_tasks.py::test_a_blocked_loop_kills_the_child_and_names_the_culprit"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/shared-thread"
+guarantee = "timeout-per-mode"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_shared_thread_tasks.py::test_a_timed_out_task_ends_after_its_neighbour_with_time_left"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/shared-thread"
+guarantee = "timeout-per-mode"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::executor::slots::shared_thread_tests::a_thread_run_that_ends_after_its_deadline_times_out_and_the_child_retires"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/clients"
+guarantee = "timeout-per-mode"
+client = "rust"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[rust-isolated_timeout]"
+requires = ["postgres-createdb", "parity-rust-bin"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/clients"
+guarantee = "timeout-per-mode"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-node-isolated_timeout]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/clients"
+guarantee = "timeout-per-mode"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-bun-isolated_timeout]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/clients"
+guarantee = "timeout-per-mode"
+client = "rust"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[rust-shared_async_timeout_cancel_grace]"
+requires = ["postgres-createdb", "parity-rust-bin"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/clients"
+guarantee = "timeout-per-mode"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-node-shared_async_timeout_cancel_grace]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/clients"
+guarantee = "timeout-per-mode"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-bun-shared_async_timeout_cancel_grace]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/clients"
+guarantee = "timeout-per-mode"
+client = "rust"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[rust-shared_thread_timeout]"
+requires = ["postgres-createdb", "parity-rust-bin"]
+kind = "LINK"
+
+[[entry]]
+cell = "timeout-per-mode/clients"
+guarantee = "timeout-per-mode"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-node-shared_thread_timeout]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+# === cancel ===
+
+[[entry]]
+cell = "cancel/session-cut"
+guarantee = "cancel"
+client = "python"
+runner = "harness-row"
+id = "L16"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "cancel/listener-backend-kill"
+guarantee = "cancel"
+client = "python"
+runner = "missing"
+id = "py-e2e:test_cancel_running.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in py-e2e:test_cancel_running.py"
+
+[[entry]]
+cell = "cancel/per-mode"
+guarantee = "cancel"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_cancel_running.py::test_the_code_of_each_mode_sees_the_cancel_and_history_records_it"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/per-mode"
+guarantee = "cancel"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact an_isolated_async_body_sees_the_cancel"
+cargo_target = "cancel_running"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/per-mode"
+guarantee = "cancel"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact an_isolated_blocking_body_sees_the_cancel"
+cargo_target = "cancel_running"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/per-mode"
+guarantee = "cancel"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_shared_async_body_sees_the_cancel"
+cargo_target = "cancel_running"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/per-mode"
+guarantee = "cancel"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_shared_thread_body_sees_the_cancel"
+cargo_target = "cancel_running"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/per-mode"
+guarantee = "cancel"
+client = "typescript"
+runner = "ts-e2e"
+id = "cancel-running::an isolated async body sees the cancel through runtime.signal with the cause OPERATOR"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/per-mode"
+guarantee = "cancel"
+client = "typescript"
+runner = "ts-e2e"
+id = "cancel-running::an isolated sync body sees the cancel through runtime.cancelState() with the cause OPERATOR"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/per-mode"
+guarantee = "cancel"
+client = "typescript"
+runner = "ts-e2e"
+id = "cancel-running::a shared async body sees the cancel through runtime.signal with the cause OPERATOR"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/grace-kill"
+guarantee = "cancel"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_cancel_running.py::test_an_isolated_task_with_a_grace_is_killed_after_the_grace"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/grace-kill"
+guarantee = "cancel"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact an_isolated_task_that_ignores_the_cancel_is_killed_after_its_grace"
+cargo_target = "cancel_running"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/grace-kill"
+guarantee = "cancel"
+client = "typescript"
+runner = "ts-e2e"
+id = "cancel-running::an isolated task with a grace that ignores the cancel is killed with its child after the grace"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/cas"
+guarantee = "cancel"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::terminalization_functions::cancel_task::a_pending_or_claimed_cancel_writes_no_attempt_and_sends_no_notice"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/cas"
+guarantee = "cancel"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::terminalization_functions::cancel_task::a_running_cancel_records_the_cancelled_attempt_and_sends_one_notice"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/cas"
+guarantee = "cancel"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact sql_tests::terminalization_functions::cancel_task::running_requires_explicit_permission"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "cancel/final-against-end"
+guarantee = "cancel"
+client = "core"
+runner = "missing"
+id = "core:broker/lifecycle_tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:broker/lifecycle_tests/"
+
+[[entry]]
+cell = "cancel/lost-reply"
+guarantee = "cancel"
+client = "python"
+runner = "missing"
+id = "py-int:test_monitoring_task_actions.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in py-int:test_monitoring_task_actions.py"
+
+# === expiry ===
+
+[[entry]]
+cell = "expiry/logic"
+guarantee = "expiry"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_layer1_tasks.py::test_task_expires_before_claim"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "expiry/logic"
+guarantee = "expiry"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_layer1_tasks.py::test_retry_blocked_by_good_until_expiry"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "expiry/logic"
+guarantee = "expiry"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_good_until_expires_while_claimed_before_start"
+cargo_target = "layer1_tasks"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "expiry/logic"
+guarantee = "expiry"
+client = "typescript"
+runner = "ts-e2e"
+id = "layer1-tasks::a task whose goodUntil passed before the worker started does not run"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "expiry/logic"
+guarantee = "expiry"
+client = "typescript"
+runner = "ts-e2e"
+id = "layer1-tasks::a retry that would start after goodUntil does not run"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "expiry/producer-skew"
+guarantee = "expiry"
+client = "python"
+runner = "missing"
+id = "L8"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L8 (gha host) not built yet"
+
+# === db-clock ===
+
+[[entry]]
+cell = "db-clock/worker-skew"
+guarantee = "db-clock"
+client = "python"
+runner = "missing"
+id = "L8"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L8 (gha host) not built yet"
+
+[[entry]]
+cell = "db-clock/db-forward"
+guarantee = "db-clock"
+client = "python"
+runner = "missing"
+id = "L19"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L19 (gha host) not built yet"
+
+[[entry]]
+cell = "db-clock/db-backward"
+guarantee = "db-clock"
+client = "python"
+runner = "missing"
+id = "L42"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L42 (gha host) not built yet"
+
+[[entry]]
+cell = "db-clock/failover-skew"
+guarantee = "db-clock"
+client = "python"
+runner = "missing"
+id = "L43"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L43 (gha host) not built yet"
+
+[[entry]]
+cell = "db-clock/scheduler"
+guarantee = "db-clock"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::scheduler::state::tests::scheduler_times_come_from_the_database_clock"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "db-clock/retry-time"
+guarantee = "db-clock"
+client = "core"
+runner = "missing"
+id = "core:broker/lifecycle_tests/failed_attempt_finish.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:broker/lifecycle_tests/failed_attempt_finish.rs"
+
+# === beats-independent-of-task-code ===
+
+[[entry]]
+cell = "beats-independent-of-task-code/gil"
+guarantee = "beats-independent-of-task-code"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_a_task_that_holds_the_gil_is_not_failed_as_stale"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "beats-independent-of-task-code/cpu-starve"
+guarantee = "beats-independent-of-task-code"
+client = "python"
+runner = "missing"
+id = "L45"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L45 (gha host) not built yet"
+
+# === drain-on-stop ===
+
+[[entry]]
+cell = "drain-on-stop/deadline"
+guarantee = "drain-on-stop"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_drain_deadline_records_the_crash_at_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "drain-on-stop/deadline"
+guarantee = "drain-on-stop"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_child_isolation.py::test_sigterm_to_every_process_still_drains"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "drain-on-stop/deadline"
+guarantee = "drain-on-stop"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact a_drain_past_its_timeout_ends_the_task_and_the_worker"
+cargo_target = "child_model"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "drain-on-stop/deadline"
+guarantee = "drain-on-stop"
+client = "typescript"
+runner = "ts-e2e"
+id = "child-model::a stop while a task runs past the drain timeout ends the task with WORKER_CRASHED and the worker with 0"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "drain-on-stop/rolling-deploy"
+guarantee = "drain-on-stop"
+client = "python"
+runner = "missing"
+id = "B3"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+kind = "ROW"
+note = "Planned fault row B3 (lab host) not built yet"
+
+# === retry-schedule ===
+
+[[entry]]
+cell = "retry-schedule/policy"
+guarantee = "retry-schedule"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::retry::tests::jitter_adds_up_to_a_quarter_above_the_base"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "retry-schedule/policy"
+guarantee = "retry-schedule"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::retry::tests::the_cap_bounds_the_delay_after_backoff_and_jitter"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "retry-schedule/policy"
+guarantee = "retry-schedule"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::retry::tests::the_delay_is_at_least_one_second"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+# === send-resend-same-task ===
+
+[[entry]]
+cell = "send-resend-same-task/lost-reply"
+guarantee = "send-resend-same-task"
+client = "python"
+runner = "missing"
+id = "clients/python/tests/integration/test_enqueue_idempotency_key.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Migrate lost-reply resend test from harness row L9 using RoundTripProxy"
+
+[[entry]]
+cell = "send-resend-same-task/clients"
+guarantee = "send-resend-same-task"
+client = "rust"
+runner = "missing"
+id = "clients/rust/horsies/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Add lost-reply send resend test for Rust client"
+
+[[entry]]
+cell = "send-resend-same-task/clients"
+guarantee = "send-resend-same-task"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Add lost-reply send resend test for TypeScript client"
+
+[[entry]]
+cell = "send-resend-same-task/logic"
+guarantee = "send-resend-same-task"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::enqueue_identity_ports::a_repeat_send_of_a_finished_task_answers_from_history"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-resend-same-task/logic"
+guarantee = "send-resend-same-task"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/unit/test_task_decorator.py::TestAutoRetry::test_send_with_resend_on_transient_error_gives_up_after_max_retries"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "send-resend-same-task/logic"
+guarantee = "send-resend-same-task"
+client = "rust"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[rust-send_retry]"
+requires = ["postgres-createdb", "parity-rust-bin"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-resend-same-task/logic"
+guarantee = "send-resend-same-task"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-node-send_retry]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-resend-same-task/logic"
+guarantee = "send-resend-same-task"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-bun-send_retry]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-resend-same-task/bound-rust-ts"
+guarantee = "send-resend-same-task"
+client = "rust"
+runner = "missing"
+id = "clients/rust/horsies/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert at most 4 broker calls and 200/400/800ms waits on Rust send retry"
+
+[[entry]]
+cell = "send-resend-same-task/bound-rust-ts"
+guarantee = "send-resend-same-task"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/unit/"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert at most 4 broker calls and 200/400/800ms waits on TypeScript send retry"
+
+[[entry]]
+cell = "send-resend-same-task/async-failover"
+guarantee = "send-resend-same-task"
+client = "python"
+runner = "missing"
+id = "L46"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L46 (gha host) not built yet"
+
+# === send-key-once ===
+
+[[entry]]
+cell = "send-key-once/concurrent"
+guarantee = "send-key-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_enqueue_idempotency_key.py::test_concurrent_sends_of_one_key_commit_one_task"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/concurrent"
+guarantee = "send-key-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::enqueue_identity_ports::concurrent_sends_of_one_key_apply_once_and_replay_the_rest"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/window"
+guarantee = "send-key-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_enqueue_idempotency_key.py::test_a_key_replays_after_the_terminal_move_inside_its_window"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/window"
+guarantee = "send-key-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_enqueue_idempotency_key.py::test_an_expired_key_applies_to_a_new_task_and_the_old_task_stays"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/window"
+guarantee = "send-key-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::enqueue_identity_ports::a_key_replays_its_task_after_the_history_row_is_gone"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/conflict"
+guarantee = "send-key-once"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_idempotency_key_other_input_is_a_conflict"
+cargo_target = "layer1_tasks"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/conflict"
+guarantee = "send-key-once"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_idempotency_key_same_input_returns_the_first_task"
+cargo_target = "layer1_tasks"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/conflict"
+guarantee = "send-key-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_send_idempotency_conflict.py::TestKeyReservedByAnotherTask::test_conflict_names_the_owner_and_resend_is_refused"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/conflict"
+guarantee = "send-key-once"
+client = "rust"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[rust-idempotency_key]"
+requires = ["postgres-createdb", "parity-rust-bin"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/conflict"
+guarantee = "send-key-once"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-node-idempotency_key]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/conflict"
+guarantee = "send-key-once"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-bun-idempotency_key]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-key-once/lost-reply"
+guarantee = "send-key-once"
+client = "python"
+runner = "missing"
+id = "send-resend-same-task/lost-reply"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in send-resend-same-task/lost-reply"
+
+[[entry]]
+cell = "send-key-once/producer-skew"
+guarantee = "send-key-once"
+client = "python"
+runner = "missing"
+id = "L8"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L8 (gha host) not built yet"
+
+# === send-refused-writes-nothing ===
+
+[[entry]]
+cell = "send-refused-writes-nothing/core"
+guarantee = "send-refused-writes-nothing"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::send_path_tests::a_malformed_retry_policy_is_refused_before_any_row"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-refused-writes-nothing/core"
+guarantee = "send-refused-writes-nothing"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::send_path_tests::a_shared_async_task_without_a_timeout_is_refused_before_any_row"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-refused-writes-nothing/core"
+guarantee = "send-refused-writes-nothing"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_retention_class_at_enqueue.py::TestRetentionClassAtEnqueue::test_an_unregistered_period_is_refused_at_send_with_no_row"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "send-refused-writes-nothing/kwargs"
+guarantee = "send-refused-writes-nothing"
+client = "python"
+runner = "missing"
+id = "clients/python/tests/integration/test_send_validation_writes_nothing.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert invalid/positional kwargs leave zero rows in horsies_tasks"
+
+[[entry]]
+cell = "send-refused-writes-nothing/kwargs"
+guarantee = "send-refused-writes-nothing"
+client = "rust"
+runner = "missing"
+id = "clients/rust/horsies/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert invalid send arguments leave zero rows in horsies_tasks"
+
+[[entry]]
+cell = "send-refused-writes-nothing/kwargs"
+guarantee = "send-refused-writes-nothing"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Assert invalid send arguments leave zero rows in horsies_tasks"
+
+# === send-in ===
+
+[[entry]]
+cell = "send-in/conn-lost-before-commit"
+guarantee = "send-in"
+client = "core"
+runner = "missing"
+id = "L47"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L47 (gha host) not built yet"
+
+[[entry]]
+cell = "send-in/lost-commit-reply"
+guarantee = "send-in"
+client = "core"
+runner = "missing"
+id = "L48"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L48 (gha host) not built yet"
+
+[[entry]]
+cell = "send-in/advance"
+guarantee = "send-in"
+client = "python"
+runner = "missing"
+id = "L35"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L35 (gha host) not built yet"
+
+[[entry]]
+cell = "send-in/logic"
+guarantee = "send-in"
+client = "python"
+runner = "missing"
+id = "py-int:"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in py-int:"
+
+# === rerun-in-caller-tx ===
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact core::history::rerun::tests::a_rerun_rolls_back_with_the_callers_transaction"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_sqlx_rerun_commits_or_rolls_back_with_the_caller"
+cargo_target = "rerun_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact a_tokio_postgres_rerun_commits_or_rolls_back_with_the_caller"
+cargo_target = "rerun_in_caller_transaction"
+cargo_features = ["sqlx", "tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/commit-rollback"
+guarantee = "rerun-in-caller-tx"
+client = "python"
+runner = "missing"
+id = "clients/python/tests/integration/test_task_history_rerun.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Add commit-and-rollback caller transaction test in Python"
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in clients/typescript/tests/"
+
+[[entry]]
+cell = "rerun-in-caller-tx/lost-commit-reply"
+guarantee = "rerun-in-caller-tx"
+client = "core"
+runner = "missing"
+id = "L48"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L48 (gha host) not built yet"
+
+# === workflow-start-once ===
+
+[[entry]]
+cell = "workflow-start-once/concurrent"
+guarantee = "workflow-start-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::start_rows::two_concurrent_starts_with_one_id_make_one_workflow"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-start-once/concurrent"
+guarantee = "workflow-start-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::start_rows::two_concurrent_starts_with_one_id_and_two_commands_make_one_workflow"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-start-once/concurrent"
+guarantee = "workflow-start-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_workflow_start.py::TestWorkflowStart::test_duplicate_workflow_id_with_another_start_command_is_a_command_conflict"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-start-once/concurrent"
+guarantee = "workflow-start-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_workflow_start.py::TestWorkflowStart::test_concurrent_starts_with_one_id_and_two_commands_write_one_workflow"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-start-once/concurrent"
+guarantee = "workflow-start-once"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact two_concurrent_starts_with_one_id_and_two_commands_write_one_workflow"
+cargo_target = "blocking_views_on_a_database"
+cargo_features = ["tokio-postgres"]
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-start-once/concurrent"
+guarantee = "workflow-start-once"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Add concurrent workflow-start idempotency test for TypeScript"
+
+[[entry]]
+cell = "workflow-start-once/lost-reply"
+guarantee = "workflow-start-once"
+client = "python"
+runner = "missing"
+id = "clients/python/tests/integration/test_workflow_start.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Add lost-reply resend_start test with RoundTripProxy"
+
+[[entry]]
+cell = "workflow-start-once/lost-reply"
+guarantee = "workflow-start-once"
+client = "rust"
+runner = "missing"
+id = "clients/rust/horsies/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Add lost-reply workflow resend_start test for Rust"
+
+[[entry]]
+cell = "workflow-start-once/lost-reply"
+guarantee = "workflow-start-once"
+client = "typescript"
+runner = "missing"
+id = "clients/typescript/tests/"
+requires = []
+kind = "SUITE-GAP"
+note = "Add lost-reply workflow resend_start test for TypeScript"
+
+[[entry]]
+cell = "workflow-start-once/after-retention"
+guarantee = "workflow-start-once"
+client = "core"
+runner = "missing"
+id = "core:workflow_engine/port_tests/start_rows.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:workflow_engine/port_tests/start_rows.rs"
+
+[[entry]]
+cell = "workflow-start-once/async-failover"
+guarantee = "workflow-start-once"
+client = "python"
+runner = "missing"
+id = "L46"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L46 (gha host) not built yet"
+
+# === node-advance-once ===
+
+[[entry]]
+cell = "node-advance-once/db-restart"
+guarantee = "node-advance-once"
+client = "python"
+runner = "harness-row"
+id = "L4"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+
+[[entry]]
+cell = "node-advance-once/kill-between-phases"
+guarantee = "node-advance-once"
+client = "python"
+runner = "missing"
+id = "L38"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L38 (gha host) not built yet"
+
+[[entry]]
+cell = "node-advance-once/reply-reset"
+guarantee = "node-advance-once"
+client = "python"
+runner = "missing"
+id = "L36"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L36 (gha host) not built yet"
+
+[[entry]]
+cell = "node-advance-once/logic"
+guarantee = "node-advance-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::node_finalize::a_lost_reply_is_retried_and_the_replay_runs_phase_two"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "node-advance-once/logic"
+guarantee = "node-advance-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::phase2_recovery::tests::recovery_contains_retaining_row_advances_healthy_row_and_quarantines_at_bound"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "node-advance-once/logic"
+guarantee = "node-advance-once"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_layer6_workflow_advanced.py::test_workflow_recovers_after_worker_crash"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "node-advance-once/async-failover"
+guarantee = "node-advance-once"
+client = "python"
+runner = "missing"
+id = "L46"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L46 (gha host) not built yet"
+
+[[entry]]
+cell = "node-advance-once/scale"
+guarantee = "node-advance-once"
+client = "python"
+runner = "missing"
+id = "B5"
+requires = ["docker-toxiproxy", "scale"]
+kind = "ROW"
+note = "Planned fault row B5 (scale host) not built yet"
+
+# === workflow-terminates ===
+
+[[entry]]
+cell = "workflow-terminates/long-outage"
+guarantee = "workflow-terminates"
+client = "python"
+runner = "missing"
+id = "L39"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L39 (gha host) not built yet"
+
+[[entry]]
+cell = "workflow-terminates/limit-logic"
+guarantee = "workflow-terminates"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::recovery_limit_pass::a_transient_raise_never_counts"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-terminates/limit-logic"
+guarantee = "workflow-terminates"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::recovery_limit_pass::a_connection_loss_counts_no_candidate_of_the_pass"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-terminates/limit-logic"
+guarantee = "workflow-terminates"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::recovery_limit_pass::the_limit_bounds_case_0"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-terminates/reconcile"
+guarantee = "workflow-terminates"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::recovery_cases::recovery_completes_a_workflow_whose_node_completed_and_stores_its_result"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-terminates/reconcile"
+guarantee = "workflow-terminates"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::recovery_cases::a_crashed_task_fails_its_node_and_skips_the_dependent"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-terminates/synthesized-results"
+guarantee = "workflow-terminates"
+client = "core"
+runner = "missing"
+id = "core:workflow_engine/port_tests/recovery_cases.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:workflow_engine/port_tests/recovery_cases.rs"
+
+# === pause-resume ===
+
+[[entry]]
+cell = "pause-resume/abandon"
+guarantee = "pause-resume"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_shared_lifecycle_writes.py::test_a_paused_workflow_abandons_the_claim_through_the_async_path"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "pause-resume/abandon"
+guarantee = "pause-resume"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::error_handling::a_ready_node_of_a_paused_workflow_is_not_enqueued"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "pause-resume/resume"
+guarantee = "pause-resume"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/integration/test_workflow_error_handling.py::TestEnqueuedFailureConversion::test_resume_enqueues_ready_tasks"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "pause-resume/resume"
+guarantee = "pause-resume"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::pause_resume_cancel::the_batch_abandon_refuses_after_a_committed_resume"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "pause-resume/resume"
+guarantee = "pause-resume"
+client = "rust"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[rust-workflow_pause_resume_cancel]"
+requires = ["postgres-createdb", "parity-rust-bin"]
+kind = "LINK"
+
+[[entry]]
+cell = "pause-resume/resume"
+guarantee = "pause-resume"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-node-workflow_pause_resume_cancel]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "pause-resume/resume"
+guarantee = "pause-resume"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-bun-workflow_pause_resume_cancel]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+# === workflow-cancel ===
+
+[[entry]]
+cell = "workflow-cancel/logic"
+guarantee = "workflow-cancel"
+client = "rust"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[rust-workflow_pause_resume_cancel]"
+requires = ["postgres-createdb", "parity-rust-bin"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-cancel/logic"
+guarantee = "workflow-cancel"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-node-workflow_pause_resume_cancel]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-cancel/logic"
+guarantee = "workflow-cancel"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-bun-workflow_pause_resume_cancel]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-cancel/crash-while-draining"
+guarantee = "workflow-cancel"
+client = "python"
+runner = "missing"
+id = "py-e2e:test_layer6_workflow_advanced.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in py-e2e:test_layer6_workflow_advanced.py"
+
+# === workflow-limits ===
+
+[[entry]]
+cell = "workflow-limits/depth-nodes"
+guarantee = "workflow-limits"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact workflow_engine::port_tests::subworkflow_rows::a_root_nesting_stops_at_the_depth_limit"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-limits/depth-nodes"
+guarantee = "workflow-limits"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/unit/test_workflow_limits.py::TestNodeLimit::test_a_spec_over_the_limit_raises_hrs_038"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-limits/depth-nodes"
+guarantee = "workflow-limits"
+client = "rust"
+runner = "cargo"
+id = "horsies --exact workflow::spec::tests::more_nodes_than_the_limit_are_refused"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-limits/depth-nodes"
+guarantee = "workflow-limits"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/workflow/checks.test.ts::a build with 10,001 nodes: HRS-038"
+requires = []
+kind = "LINK"
+
+# === schedule-slot-once ===
+
+[[entry]]
+cell = "schedule-slot-once/concurrent-fire"
+guarantee = "schedule-slot-once"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::scheduler::service::tests::fire_tests::concurrent_fires_of_one_slot_write_one_task_and_one_run"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-slot-once/kill-loop"
+guarantee = "schedule-slot-once"
+client = "python"
+runner = "missing"
+id = "py-e2e:test_layer3_scheduler.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in py-e2e:test_layer3_scheduler.py"
+
+[[entry]]
+cell = "schedule-slot-once/fire-reply-reset"
+guarantee = "schedule-slot-once"
+client = "core"
+runner = "missing"
+id = "core:worker/scheduler/service/tests/fire_tests.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:worker/scheduler/service/tests/fire_tests.rs"
+
+[[entry]]
+cell = "schedule-slot-once/history-slot"
+guarantee = "schedule-slot-once"
+client = "core"
+runner = "missing"
+id = "core:worker/scheduler/service/tests/fire_tests.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:worker/scheduler/service/tests/fire_tests.rs"
+
+[[entry]]
+cell = "schedule-slot-once/clock"
+guarantee = "schedule-slot-once"
+client = "python"
+runner = "missing"
+id = "L19"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L19 (gha host) not built yet"
+
+# === schedule-catch-up ===
+
+[[entry]]
+cell = "schedule-catch-up/logic"
+guarantee = "schedule-catch-up"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::scheduler::service::tests::a_backlog_without_catch_up_fires_only_the_latest_due_slot"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-catch-up/logic"
+guarantee = "schedule-catch-up"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::scheduler::service::tests::a_catch_up_fire_plan_sends_at_most_max_catch_up_runs_slots"
+cargo_target = "lib"
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-catch-up/logic"
+guarantee = "schedule-catch-up"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_layer3_scheduler.py::test_catch_up_missed_enqueues_missed_runs"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-catch-up/logic"
+guarantee = "schedule-catch-up"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_scheduler_restart_reuses_existing_state"
+cargo_target = "layer3_scheduler"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-catch-up/logic"
+guarantee = "schedule-catch-up"
+client = "rust"
+runner = "cargo"
+id = "horsies-test-worker --exact test_catch_up_missed_enqueues_missed_runs"
+cargo_target = "layer3_scheduler"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-catch-up/logic"
+guarantee = "schedule-catch-up"
+client = "rust"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[rust-schedule_slots]"
+requires = ["postgres-createdb", "parity-rust-bin"]
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-catch-up/logic"
+guarantee = "schedule-catch-up"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-node-schedule_slots]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-catch-up/logic"
+guarantee = "schedule-catch-up"
+client = "typescript"
+runner = "pytest"
+id = "crossclient/parity/test_parity.py::test_the_candidate_leaves_what_the_python_client_leaves[typescript-bun-schedule_slots]"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "schedule-catch-up/long-down"
+guarantee = "schedule-catch-up"
+client = "core"
+runner = "missing"
+id = "core/src/worker/scheduler/service/tests.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Add multi-tick drain test proving catch-up drains >100 missed slots across ticks"
+
+# === sync-replication-no-loss ===
+
+[[entry]]
+cell = "sync-replication-no-loss/short-failover"
+guarantee = "sync-replication-no-loss"
+client = "python"
+runner = "missing"
+id = "L24"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L24 (gha host) not built yet"
+
+[[entry]]
+cell = "sync-replication-no-loss/long-failover"
+guarantee = "sync-replication-no-loss"
+client = "python"
+runner = "missing"
+id = "L25"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L25 (gha host) not built yet"
+
+[[entry]]
+cell = "sync-replication-no-loss/frozen-old-primary"
+guarantee = "sync-replication-no-loss"
+client = "python"
+runner = "missing"
+id = "L26"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L26 (gha host) not built yet"
+
+[[entry]]
+cell = "sync-replication-no-loss/standby-lost"
+guarantee = "sync-replication-no-loss"
+client = "python"
+runner = "missing"
+id = "L27"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L27 (gha host) not built yet"
+
+[[entry]]
+cell = "sync-replication-no-loss/under-load"
+guarantee = "sync-replication-no-loss"
+client = "python"
+runner = "missing"
+id = "B1"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+kind = "ROW"
+note = "Planned fault row B1 (lab host) not built yet"
+
+# === async-failover-loss-bounded ===
+
+[[entry]]
+cell = "async-failover-loss-bounded/negative"
+guarantee = "async-failover-loss-bounded"
+client = "python"
+runner = "missing"
+id = "L46"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L46 (gha host) not built yet"
+
+# === liveness-after-failover ===
+
+[[entry]]
+cell = "liveness-after-failover/regain"
+guarantee = "liveness-after-failover"
+client = "python"
+runner = "missing"
+id = "L24"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L24 (gha host) not built yet"
+
+[[entry]]
+cell = "liveness-after-failover/past-bound"
+guarantee = "liveness-after-failover"
+client = "python"
+runner = "missing"
+id = "L25"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L25 (gha host) not built yet"
+
+# === pooler-support ===
+
+[[entry]]
+cell = "pooler-support/smoke"
+guarantee = "pooler-support"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_pgbouncer_smoke.py::test_worker_processes_task_and_workflow_through_pgbouncer_split_urls"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+
+[[entry]]
+cell = "pooler-support/smoke"
+guarantee = "pooler-support"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::pgbouncer_contract_tests::a_transaction_pool_with_a_direct_session_installs_checks_locks_and_enqueues"
+cargo_target = "lib"
+cargo_features = ["pgbouncer-fixture-tests"]
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+
+[[entry]]
+cell = "pooler-support/smoke"
+guarantee = "pooler-support"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::pgbouncer_contract_tests::a_session_url_on_the_transaction_pool_fails_the_worker_session_check"
+cargo_target = "lib"
+cargo_features = ["pgbouncer-fixture-tests"]
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+
+[[entry]]
+cell = "pooler-support/smoke"
+guarantee = "pooler-support"
+client = "typescript"
+runner = "ts-e2e"
+id = "layer1-tasks::a simple task runs and gives its value"
+requires = ["postgres-createdb", "pgbouncer", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "pooler-support/restart"
+guarantee = "pooler-support"
+client = "python"
+runner = "missing"
+id = "L41"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L41 (gha host) not built yet"
+
+[[entry]]
+cell = "pooler-support/cancel"
+guarantee = "pooler-support"
+client = "python"
+runner = "missing"
+id = "L28"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L28 (gha host) not built yet"
+
+# === connection-bounds ===
+
+[[entry]]
+cell = "connection-bounds/exhaust"
+guarantee = "connection-bounds"
+client = "python"
+runner = "missing"
+id = "L40"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L40 (gha host) not built yet"
+
+[[entry]]
+cell = "connection-bounds/silent-socket"
+guarantee = "connection-bounds"
+client = "python"
+runner = "missing"
+id = "L44"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L44 (gha host) not built yet"
+
+[[entry]]
+cell = "connection-bounds/refused-settings"
+guarantee = "connection-bounds"
+client = "python"
+runner = "missing"
+id = "py-unit:"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in py-unit:"
+
+# === schema-version-gate ===
+
+[[entry]]
+cell = "schema-version-gate/refusal"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_newer_version_is_refused_unchanged"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/refusal"
+guarantee = "schema-version-gate"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::migrations::tests::a_busy_lock_refuses_after_its_wait_and_changes_nothing"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "schema-version-gate/mixed-builds"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "missing"
+id = "L14"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L14 (gha host) not built yet"
+
+[[entry]]
+cell = "schema-version-gate/release-line"
+guarantee = "schema-version-gate"
+client = "python"
+runner = "missing"
+id = "L29"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L29 (gha host) not built yet"
+
+# === partition-coverage ===
+
+[[entry]]
+cell = "partition-coverage/detach"
+guarantee = "partition-coverage"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact core::history::partitions::tests::lifecycle_ports::a_busy_detach_is_bounded_and_restores_both_timeouts"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "partition-coverage/detach"
+guarantee = "partition-coverage"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::recovery::reaper_loop_tests::a_started_reaper_drops_an_overdue_heartbeat_leaf"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "partition-coverage/alarm"
+guarantee = "partition-coverage"
+client = "core"
+runner = "missing"
+id = "core:core/history/partitions/tests/coverage_ports.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:core/history/partitions/tests/coverage_ports.rs"
+
+[[entry]]
+cell = "partition-coverage/lapse"
+guarantee = "partition-coverage"
+client = "python"
+runner = "missing"
+id = "L12"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L12 (gha host) not built yet"
+
+[[entry]]
+cell = "partition-coverage/days"
+guarantee = "partition-coverage"
+client = "python"
+runner = "missing"
+id = "B6"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+kind = "ROW"
+note = "Planned fault row B6 (lab host) not built yet"
+
+# === retention-horizons ===
+
+[[entry]]
+cell = "retention-horizons/key-after-history"
+guarantee = "retention-horizons"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact broker::enqueue_identity_ports::a_key_replays_its_task_after_the_history_row_is_gone"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "retention-horizons/start-after-retention"
+guarantee = "retention-horizons"
+client = "core"
+runner = "missing"
+id = "core:workflow_engine/port_tests/start_rows.rs"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in core:workflow_engine/port_tests/start_rows.rs"
+
+# === caps-and-priority ===
+
+[[entry]]
+cell = "caps-and-priority/hard-cap-race"
+guarantee = "caps-and-priority"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_layer2_cluster.py::test_softcap_db_ledger_race_single_execution"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "caps-and-priority/hard-cap-race"
+guarantee = "caps-and-priority"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact worker::worker::claim_config_tests::claim_function::per_queue_cap_never_over_claims"
+cargo_target = "lib"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "caps-and-priority/hard-cap-race"
+guarantee = "caps-and-priority"
+client = "typescript"
+runner = "ts-e2e"
+id = "layer2-cluster::the cluster-wide cap bounds the RUNNING tasks of two workers"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "caps-and-priority/saturation"
+guarantee = "caps-and-priority"
+client = "python"
+runner = "missing"
+id = "B4"
+requires = ["docker-toxiproxy", "scale"]
+kind = "ROW"
+note = "Planned fault row B4 (scale host) not built yet"
+
+# === web-under-db-failure ===
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "python"
+runner = "missing"
+id = "L15"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Planned fault row L15 (gha host) not built yet"
+
+[[entry]]
+cell = "web-under-db-failure/mapping"
+guarantee = "web-under-db-failure"
+client = "core"
+runner = "cargo"
+id = "horsies-core --exact web::tests::a_database_failure_that_may_clear_is_503_on_every_route_kind"
+cargo_target = "lib"
+cargo_features = ["web"]
+requires = []
+kind = "LINK"
+
+[[entry]]
+cell = "web-under-db-failure/mapping"
+guarantee = "web-under-db-failure"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/web-handler.test.ts::a broker that cannot connect answers 503 with the cause"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "web-under-db-failure/python"
+guarantee = "web-under-db-failure"
+client = "python"
+runner = "missing"
+id = "py-int:test_web_api.py"
+requires = []
+kind = "SUITE-GAP"
+note = "Missing suite proof planned in py-int:test_web_api.py"
+
+# === telemetry-never-affects-tasks ===
+
+[[entry]]
+cell = "telemetry-never-affects-tasks/handler-crash"
+guarantee = "telemetry-never-affects-tasks"
+client = "python"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Event-handler fault tests not mapped yet"
+
+[[entry]]
+cell = "telemetry-never-affects-tasks/handler-crash"
+guarantee = "telemetry-never-affects-tasks"
+client = "rust"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Event-handler fault tests not mapped yet"
+
+[[entry]]
+cell = "telemetry-never-affects-tasks/handler-crash"
+guarantee = "telemetry-never-affects-tasks"
+client = "typescript"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Event-handler fault tests not mapped yet"
+
+[[entry]]
+cell = "telemetry-never-affects-tasks/overflow"
+guarantee = "telemetry-never-affects-tasks"
+client = "python"
+runner = "missing"
+id = "B4"
+requires = ["docker-toxiproxy", "scale"]
+kind = "ROW"
+note = "Planned fault row B4 (scale host) not built yet"
+
+# === config-refused-at-boot ===
+
+[[entry]]
+cell = "config-refused-at-boot/check"
+guarantee = "config-refused-at-boot"
+client = "python"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Boot and check config refusal tests not mapped yet"
+
+[[entry]]
+cell = "config-refused-at-boot/check"
+guarantee = "config-refused-at-boot"
+client = "rust"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Boot and check config refusal tests not mapped yet"
+
+[[entry]]
+cell = "config-refused-at-boot/check"
+guarantee = "config-refused-at-boot"
+client = "typescript"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Boot and check config refusal tests not mapped yet"
+
+# === type-contract ===
+
+[[entry]]
+cell = "type-contract/codecs"
+guarantee = "type-contract"
+client = "python"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Codec and type-contract tests not mapped yet"
+
+[[entry]]
+cell = "type-contract/codecs"
+guarantee = "type-contract"
+client = "rust"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Codec and type-contract tests not mapped yet"
+
+[[entry]]
+cell = "type-contract/codecs"
+guarantee = "type-contract"
+client = "typescript"
+runner = "missing"
+id = "UNMAPPED"
+requires = []
+kind = "UNMAPPED"
+note = "Codec and type-contract tests not mapped yet"

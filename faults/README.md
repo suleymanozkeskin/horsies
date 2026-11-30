@@ -122,3 +122,27 @@ Artifacts written to `faults/tier1/out/`:
 - `report.json` — structured per-row observations, timings, and verdicts
 - `report.md` — Markdown run matrix table
 - `logs/` — per-row `worker` and `reaper` container diagnostic logs
+
+## Unified Dispatcher (`faults/run`)
+
+`faults/run` resolves and executes durability proofs defined in `faults/manifest.toml` across Rust core, Python, Rust, TypeScript, and Tier 1 fault rows:
+
+```bash
+faults/run --resolve-only
+faults/run --guarantee <id> --i-understand-this-drops-databases
+faults/run --client <python|rust|typescript> --i-understand-this-drops-databases
+faults/run --all --i-understand-this-drops-databases
+```
+
+### Safety Rules
+
+- Executing proofs requires explicit opt-in (`--i-understand-this-drops-databases` or `HORSIES_FAULTS_OPT_IN=1`).
+- The disposable PostgreSQL server URL is read strictly from `HORSIES_TEST_DATABASE_URL`, and the transaction-mode pooler URL strictly from `HORSIES_TEST_DATABASE_URL_TRANSACTION`. Legacy or fallback variables (`DATABASE_URL`, `DB_PASSWORD`, `HORSES_E2E_DB_URL`, `.env`, `localhost`) are never used and are stripped from every child environment.
+- `HORSIES_PGBOUNCER_TEST=1` and `HORSIES_TEST_DATABASE_URL_TRANSACTION` are passed ONLY to entries that declare `requires = ["pgbouncer"]` and are always stripped for all other entries so non-PgBouncer suites run in fresh per-session `horsies_test_*` databases.
+- Before executing any proof that requires PostgreSQL, `faults/run` connects to `HORSIES_TEST_DATABASE_URL` and refuses (exit `2`, `NonDisposableServerError`) if the server holds any database other than `postgres`, `template0`, `template1`, and `<prefix>*` (default `horsies_test_`, configurable only via `HORSIES_TEST_DATABASE_PREFIX`).
+
+### Exit-Code Policy
+
+- **`0`**: Default mode when every selected entry finishes `GREEN`, `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`; `--baseline` when no entry is `SETUP_FAILED`; `--resolve-only` when all runnable entries resolve.
+- **`1`**: Default mode when any entry is `RED` or `SETUP_FAILED`; `--assert-all-green` when any entry is not `GREEN` (including `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`); `--baseline` when any entry is `SETUP_FAILED`; `--resolve-only` when any entry fails resolution.
+- **`2`**: Usage error, invalid manifest (including `kind="LINK"` paired with `runner="missing"`), unknown guarantee, missing opt-in, missing required database/pooler URL, invalid `HORSIES_TEST_DATABASE_PREFIX`, or server disposability refusal.
