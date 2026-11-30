@@ -38,7 +38,9 @@
 //!   hold the code category of a custom code (`CUSTOM`). Version 1009
 //!   (`1009_outputless_plain_result.sql`) stores the plain envelope
 //!   `{"__h_task_result__":true,"ok":null,"err":null}` as the result of a
-//!   COMPLETED workflow with no output node.
+//!   COMPLETED workflow with no output node. Version 1011
+//!   (`1011_run_claim_states.sql`) adds `horsies_run_claim_states`, the
+//!   claim state of each run that a worker holds.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -193,12 +195,16 @@ pub(crate) const RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION: i64 = 
 /// (`core/migrations/1009_outputless_plain_result.sql`).
 pub(crate) const OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION: i64 = 1009;
 
+/// Version of the migration that adds the claim state of each run that a
+/// worker holds (`core/migrations/1011_run_claim_states.sql`).
+pub(crate) const RUN_CLAIM_STATES_MIGRATION_VERSION: i64 = 1011;
+
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 9] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 10] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -243,6 +249,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 9] = [
         OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
         "1009_outputless_plain_result.sql",
         include_str!("../../migrations/1009_outputless_plain_result.sql"),
+    ),
+    (
+        RUN_CLAIM_STATES_MIGRATION_VERSION,
+        "1011_run_claim_states.sql",
+        include_str!("../../migrations/1011_run_claim_states.sql"),
     ),
 ];
 
@@ -347,7 +358,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 10] = [
+const MIGRATION_SOURCES: [MigrationSource; 11] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`).
@@ -490,6 +501,20 @@ const MIGRATION_SOURCES: [MigrationSource; 10] = [
         script: SqlScript::new(
             "migration_1009_outputless_plain_result",
             LATER_MIGRATION_FILES[8].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration adds no column, builds no index and changes no CHECK: it
+    // adds one function, horsies_run_claim_states, and writes no row.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[9].0,
+        description: "run claim states",
+        script: SqlScript::new(
+            "migration_1011_run_claim_states",
+            LATER_MIGRATION_FILES[9].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,

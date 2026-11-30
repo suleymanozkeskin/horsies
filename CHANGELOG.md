@@ -8,6 +8,14 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
+  a worker holds (task id and claim generation), the function returns one
+  claim state: held (not started, running or finalizing), cancelled by an
+  operator, or lost, with the evidence of the loss (the live row is at another
+  claim, the task is in history, or no row exists). It reads only. The first
+  start of this build applies the migration; it adds one function and changes
+  no table.
+
 - **Python: `rerun_task_in` and `rerun_task_in_async` refuse a connection that
   cannot carry the rerun.** A connection with no open transaction, a connection
   in `AUTOCOMMIT` mode, and a connection whose driver connection reports no
