@@ -77,7 +77,7 @@ function toleratingDuration(durationMs: number): OutageTolerance {
 describe("ByteSize", () => {
   test("each unit is a power of 1,024 bytes", () => {
     assert.deepEqual(
-      [ByteSize.bytes(7), ByteSize.kibibytes(2), ByteSize.mebibytes(3), ByteSize.gibibytes(1)].map((size) => size.bytes),
+      [ByteSize.bytes(7), ByteSize.kibibytes(2), ByteSize.mebibytes(3), ByteSize.gibibytes(1)].map((size) => size.sizeBytes),
       [7, 2048, 3_145_728, 1_073_741_824],
     );
   });
@@ -98,7 +98,7 @@ describe("OutageTolerance", () => {
   test("tolerate() keeps the duration and the budget in a frozen value of kind tolerate", () => {
     const tolerance = OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) });
 
-    assert.deepEqual(tolerance, { kind: "tolerate", durationMs: 60_000, heldResultsBudget: { bytes: 268_435_456 } });
+    assert.deepEqual(tolerance, { kind: "tolerate", durationMs: 60_000, heldResultsBudget: { sizeBytes: 268_435_456 } });
     assert.ok(Object.isFrozen(tolerance) && Object.isFrozen(tolerance.heldResultsBudget));
   });
 });

@@ -537,7 +537,7 @@ export type BuiltInTaskCode = OperationalCode | ContractCode | RetrievalCode | O
 
 // @public
 export type ByteSize = {
-    readonly bytes: number;
+    readonly sizeBytes: number;
 };
 
 // @public

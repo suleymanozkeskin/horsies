@@ -42,7 +42,7 @@ export function heldBytes(tolerance: OutageTolerance): number {
     case "none":
       return 0;
     case "tolerate":
-      return tolerance.heldResultsBudget.bytes;
+      return tolerance.heldResultsBudget.sizeBytes;
   }
 }
 

@@ -21,7 +21,7 @@ import { unreachable } from "../wire/unreachable.ts";
 import { accepted, type Checked, type ConfigJson, mapChecked, memberPath, refused } from "./checked.ts";
 
 /** A size in whole bytes. `ByteSize.bytes`, `.kibibytes`, `.mebibytes` and `.gibibytes` build it. */
-export type ByteSize = { readonly bytes: number };
+export type ByteSize = { readonly sizeBytes: number };
 
 const BYTES_PER_KIBIBYTE = 1024;
 const BYTES_PER_MEBIBYTE = 1024 * BYTES_PER_KIBIBYTE;
@@ -29,7 +29,7 @@ const BYTES_PER_GIBIBYTE = 1024 * BYTES_PER_MEBIBYTE;
 
 /** A frozen size of `count` units of `unitBytes` bytes. Pure. */
 function byteSizeOf(count: number, unitBytes: number): ByteSize {
-  return Object.freeze({ bytes: count * unitBytes });
+  return Object.freeze({ sizeBytes: count * unitBytes });
 }
 
 /**
@@ -88,7 +88,7 @@ export const OutageTolerance: {
     Object.freeze({
       kind: "tolerate",
       durationMs: values.durationMs,
-      heldResultsBudget: Object.freeze({ bytes: values.heldResultsBudget.bytes }),
+      heldResultsBudget: Object.freeze({ sizeBytes: values.heldResultsBudget.sizeBytes }),
     }),
 });
 
@@ -151,25 +151,25 @@ function checkedOutageDuration(valueMs: number, path: string): Checked<number> {
  * as the core's number of bytes, or the refusal of its cause (not whole, not positive, above the maximum). Pure.
  */
 export function heldResultsBudgetJson(size: ByteSize, path: string): Checked<ConfigJson> {
-  const check = wholeCheck(size.bytes, HELD_RESULTS_BUDGET_BYTES_MIN, HELD_RESULTS_BUDGET_BYTES_MAX);
+  const check = wholeCheck(size.sizeBytes, HELD_RESULTS_BUDGET_BYTES_MIN, HELD_RESULTS_BUDGET_BYTES_MAX);
 
   switch (check) {
     case "notWhole":
-      return outageRefused(path, `the held results budget ${size.bytes} is not a whole number of bytes`, "give whole bytes");
+      return outageRefused(path, `the held results budget ${size.sizeBytes} is not a whole number of bytes`, "give whole bytes");
     case "belowMinimum":
       return outageRefused(
         path,
-        `the held results budget is ${size.bytes} bytes; a budget must be at least ${HELD_RESULTS_BUDGET_BYTES_MIN} byte`,
+        `the held results budget is ${size.sizeBytes} bytes; a budget must be at least ${HELD_RESULTS_BUDGET_BYTES_MIN} byte`,
         "use OutageTolerance.none() to hold no result",
       );
     case "aboveMaximum":
       return outageRefused(
         path,
-        `the held results budget is ${size.bytes} bytes; the most is ${HELD_RESULTS_BUDGET_BYTES_MAX} bytes`,
+        `the held results budget is ${size.sizeBytes} bytes; the most is ${HELD_RESULTS_BUDGET_BYTES_MAX} bytes`,
         "check the unit: bytes, kibibytes, mebibytes or gibibytes",
       );
     case "inBound":
-      return accepted(size.bytes);
+      return accepted(size.sizeBytes);
     default:
       return unreachable(check, "heldResultsBudgetJson");
   }

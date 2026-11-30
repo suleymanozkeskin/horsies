@@ -177,7 +177,7 @@ export const created = Horsies.create({
 | `OutageTolerance.tolerate({ durationMs, heldResultsBudget })` | The worker rides through an outage of `durationMs` milliseconds and holds finished results up to `heldResultsBudget`. Both values are required. |
 
 - `durationMs`: whole milliseconds, from 1 to 3,600,000. Use `none()` for no tolerance.
-- `heldResultsBudget`: a `ByteSize`, from 1 byte to 16 GiB. `ByteSize.bytes(n)`, `ByteSize.kibibytes(n)`, `ByteSize.mebibytes(n)` and `ByteSize.gibibytes(n)` build it; each unit is a power of 1,024. A `ByteSize` is the frozen value `{ bytes }`. The bound refuses a value in the wrong unit.
+- `heldResultsBudget`: a `ByteSize`, from 1 byte to 16 GiB. `ByteSize.bytes(n)`, `ByteSize.kibibytes(n)`, `ByteSize.mebibytes(n)` and `ByteSize.gibibytes(n)` build it; each unit is a power of 1,024. A `ByteSize` is the frozen value `{ sizeBytes }`. The bound refuses a value in the wrong unit.
 - `heldResultsBudget` of a worker profile replaces the budget for the workers of that profile. See [Worker Setup](/horsies/typescript/workers/worker-setup/#held-results-budget).
 - The constructors do not refuse a value. `Horsies.create` refuses a duration or a budget outside its bound with `HRS-230` (`OUTAGE_TOLERANCE_INVALID`) and the path of the field (`databaseOutageTolerance.durationMs`, `databaseOutageTolerance.heldResultsBudget`, `workerProfiles["images"].heldResultsBudget`). A duration or a budget that is not a whole number is refused too. When both values are outside their bounds, only the duration is refused.
 - A profile `heldResultsBudget` while the app declares `none()` is refused at `Horsies.create` with `HRS-231` (`HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE`), and the message names the profile.
