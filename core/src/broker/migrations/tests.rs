@@ -14,7 +14,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
 
 use super::*;
-use crate::db::{CheckoutFailure, PoolRole, WorkDeadline};
+use crate::db::{CheckoutFailure, PoolRole, WorkDeadline, SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL};
 use crate::test_support::{core_handle, TestDatabase};
 
 /// An empty database of one test, with the install helpers.
@@ -4516,7 +4516,9 @@ async fn a_database_installed_by_a_family_keeps_refusing_another_family() {
 /// stops at that migration, and its transaction rolls back. The text of
 /// each migration starts with a line of its own (`-- horsies schema
 /// migration <version>: ...`), and the install sends the whole text as one
-/// query, so `current_query()` starts with that line.
+/// query after the setting of a schema change
+/// ([`SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL`]), so `current_query()` starts
+/// with the setting and that line.
 async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize) {
     let first_line = embedded_migrations()[position]
         .script
@@ -4524,6 +4526,7 @@ async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize
         .lines()
         .next()
         .expect("the text of a migration has a first line");
+    let first_line = format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{first_line}");
     database
         .execute(&format!(
             "CREATE FUNCTION install_migration_probe() RETURNS event_trigger
@@ -4534,7 +4537,7 @@ async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize
                  END IF;
              END
              $$",
-            first_line = sql_literal(first_line),
+            first_line = sql_literal(&first_line),
         ))
         .await;
     database

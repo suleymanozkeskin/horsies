@@ -69,6 +69,8 @@ pub use listener::{
     MAX_SUBSCRIPTIONS,
 };
 pub(crate) use pool::LoopWork;
+#[cfg(test)]
+pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
     PoolSizingError, PoolStatus, PooledConnection, Reserve, DEFAULT_IDLE_PING_AFTER,
