@@ -182,6 +182,7 @@ fn with_profiles(config: AppConfig) -> AppConfig {
 | `drain_timeout` | `Duration`, above 0 and at most 24 hours, default 300 s |
 | `preload` | `ChildPreload`, default `NoPreload`: the only value that a Rust app takes |
 | `parent_cpu` | `ParentCpu::Shared` (default) or `OwnCore` (Linux) |
+| `held_results_budget` | `Option<ByteSize>`: replaces the budget of the app's `OutageTolerance::tolerate`; refused with `OutageTolerance::none()` |
 
 - `WorkerProfile::default()` has no children. A profile needs at least one
   child.
