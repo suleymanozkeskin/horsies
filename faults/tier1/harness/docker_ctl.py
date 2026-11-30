@@ -1,0 +1,375 @@
+"""Minimal pure-stdlib Docker Engine API client over ``/var/run/docker.sock``.
+
+Controls sibling Compose containers (``worker``, ``reaper``, ``postgres``)
+without requiring the ``docker`` CLI binary or third-party SDK inside the
+runner container.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import socket
+import struct
+import time
+import urllib.parse
+from dataclasses import dataclass
+from typing import Any
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """``http.client.HTTPConnection`` bound to a local Unix domain socket."""
+
+    def __init__(self, socket_path: str, timeout: float = 30.0) -> None:
+        super().__init__('localhost', timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+@dataclass(frozen=True, slots=True)
+class ContainerState:
+    container_id: str
+    name: str
+    hostname: str
+    status: str
+    running: bool
+    paused: bool
+    exit_code: int
+    pid: int
+    started_at: str
+    finished_at: str
+
+
+class DockerCtl:
+    """Docker Engine Unix-socket controller scoped to one Compose project."""
+
+    def __init__(
+        self,
+        *,
+        socket_path: str = '/var/run/docker.sock',
+        project: str | None = None,
+    ) -> None:
+        self._socket_path = socket_path
+        self._api_prefix = self._discover_api_prefix()
+        self._project = project or self._discover_compose_project()
+
+    @property
+    def project(self) -> str:
+        return self._project
+
+    def _raw_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        timeout: float = 30.0,
+    ) -> tuple[int, bytes]:
+        conn = _UnixHTTPConnection(self._socket_path, timeout=timeout)
+        try:
+            headers: dict[str, str] = {}
+            payload: bytes | None = None
+            if body is not None:
+                payload = json.dumps(body).encode('utf-8')
+                headers['Content-Type'] = 'application/json'
+            conn.request(method, path, body=payload, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            return resp.status, data
+        finally:
+            conn.close()
+
+    def _discover_api_prefix(self) -> str:
+        status, data = self._raw_request('GET', '/version', timeout=10.0)
+        if status == 200:
+            info = json.loads(data.decode('utf-8'))
+            api_version = info.get('ApiVersion')
+            if isinstance(api_version, str) and api_version:
+                return f'/v{api_version}'
+        return ''
+
+    def _discover_compose_project(self) -> str:
+        env_project = os.environ.get('FAULT_COMPOSE_PROJECT', '').strip()
+        if env_project:
+            return env_project
+        hostname = socket.gethostname()
+        status, data = self._raw_request('GET', f'{self._api_prefix}/containers/{hostname}/json')
+        if status == 200:
+            info = json.loads(data.decode('utf-8'))
+            labels = info.get('Config', {}).get('Labels', {}) or {}
+            project = labels.get('com.docker.compose.project')
+            if isinstance(project, str) and project:
+                return project
+        raise RuntimeError(
+            'Could not determine Docker Compose project name; set FAULT_COMPOSE_PROJECT'
+        )
+
+    def _request_json(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        body: dict[str, Any] | None = None,
+        allowed_statuses: tuple[int, ...] = (200,),
+        timeout: float = 30.0,
+    ) -> Any:
+        status, data = self._raw_request(
+            method,
+            f'{self._api_prefix}{endpoint}',
+            body=body,
+            timeout=timeout,
+        )
+        if status not in allowed_statuses:
+            detail = data.decode('utf-8', errors='replace')
+            raise RuntimeError(
+                f'Docker API {method} {endpoint} returned HTTP {status}: {detail}'
+            )
+        if not data:
+            return None
+        return json.loads(data.decode('utf-8'))
+
+    def find_service(self, service: str) -> str:
+        """Return the container ID for Compose service ``service`` in this project."""
+        filters = json.dumps(
+            {
+                'label': [
+                    f'com.docker.compose.project={self._project}',
+                    f'com.docker.compose.service={service}',
+                ]
+            }
+        )
+        qs = urllib.parse.urlencode({'all': '1', 'filters': filters})
+        containers = self._request_json('GET', f'/containers/json?{qs}')
+        if not containers:
+            raise RuntimeError(
+                f'No container found for service={service!r} in project={self._project!r}'
+            )
+        # Prefer a non-oneoff container if multiple exist.
+        containers.sort(
+            key=lambda c: (
+                c.get('Labels', {}).get('com.docker.compose.oneoff', 'False') == 'True',
+                c.get('Created', 0),
+            )
+        )
+        return str(containers[0]['Id'])
+
+    def inspect(self, service: str) -> ContainerState:
+        cid = self.find_service(service)
+        info = self._request_json('GET', f'/containers/{cid}/json')
+        state = info.get('State', {})
+        config = info.get('Config', {})
+        return ContainerState(
+            container_id=cid,
+            name=str(info.get('Name', '')).lstrip('/'),
+            hostname=str(config.get('Hostname', cid[:12])),
+            status=str(state.get('Status', '')),
+            running=bool(state.get('Running', False)),
+            paused=bool(state.get('Paused', False)),
+            exit_code=int(state.get('ExitCode', 0)),
+            pid=int(state.get('Pid', 0)),
+            started_at=str(state.get('StartedAt', '')),
+            finished_at=str(state.get('FinishedAt', '')),
+        )
+
+    def start(self, service: str) -> None:
+        cid = self.find_service(service)
+        self._request_json('POST', f'/containers/{cid}/start', allowed_statuses=(204, 304))
+
+    def stop(self, service: str, *, timeout_s: int = 10) -> None:
+        cid = self.find_service(service)
+        state = self.inspect(service)
+        if state.paused:
+            self.unpause(service)
+        self._request_json(
+            'POST',
+            f'/containers/{cid}/stop?t={timeout_s}',
+            allowed_statuses=(204, 304),
+            timeout=float(timeout_s) + 15.0,
+        )
+
+    def kill(
+        self,
+        service: str,
+        *,
+        signal_name: str = 'SIGKILL',
+        allow_not_running: bool = False,
+    ) -> None:
+        cid = self.find_service(service)
+        qs = urllib.parse.urlencode({'signal': signal_name})
+        allowed = (204, 409) if allow_not_running else (204,)
+        self._request_json(
+            'POST',
+            f'/containers/{cid}/kill?{qs}',
+            allowed_statuses=allowed,
+        )
+
+    def pause(self, service: str) -> None:
+        cid = self.find_service(service)
+        self._request_json('POST', f'/containers/{cid}/pause', allowed_statuses=(204,))
+
+    def unpause(self, service: str) -> None:
+        cid = self.find_service(service)
+        self._request_json('POST', f'/containers/{cid}/unpause', allowed_statuses=(204,))
+
+    def restart(self, service: str, *, timeout_s: int = 3) -> None:
+        cid = self.find_service(service)
+        state = self.inspect(service)
+        if state.paused:
+            self.unpause(service)
+        self._request_json(
+            'POST',
+            f'/containers/{cid}/restart?t={timeout_s}',
+            allowed_statuses=(204,),
+            timeout=float(timeout_s) + 25.0,
+        )
+
+    def ensure_stopped(self, service: str) -> None:
+        state = self.inspect(service)
+        if state.paused:
+            self.unpause(service)
+        if state.running:
+            self.stop(service, timeout_s=5)
+
+    def ensure_running_fresh(self, service: str) -> None:
+        """Stop ``service`` if running/paused, then start it cleanly."""
+        self.ensure_stopped(service)
+        self.start(service)
+
+    def wait_exit(self, service: str, *, timeout_s: float, poll_s: float = 0.2) -> ContainerState | None:
+        """Wait until ``service`` is no longer running; returns ``None`` on timeout."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            state = self.inspect(service)
+            if not state.running:
+                return state
+            time.sleep(poll_s)
+        state = self.inspect(service)
+        return None if state.running else state
+
+    def logs(
+        self,
+        service: str,
+        *,
+        tail: int | str = 300,
+        since: int | None = None,
+    ) -> str:
+        """Fetch stdout+stderr logs for ``service``, demultiplexing Docker frames."""
+        cid = self.find_service(service)
+        params: dict[str, str] = {'stdout': '1', 'stderr': '1', 'tail': str(tail)}
+        if since is not None:
+            params['since'] = str(since)
+        qs = urllib.parse.urlencode(params)
+        status, raw = self._raw_request(
+            'GET',
+            f'{self._api_prefix}/containers/{cid}/logs?{qs}',
+            timeout=15.0,
+        )
+        if status != 200:
+            return f'<failed to fetch logs: HTTP {status}>'
+        return _demux_docker_logs(raw)
+
+    def exec_run(
+        self,
+        service: str,
+        cmd: list[str],
+        *,
+        timeout: float = 15.0,
+    ) -> tuple[int, str]:
+        """Run a short command inside a running ``service`` container via Docker Exec API."""
+        cid = self.find_service(service)
+        created = self._request_json(
+            'POST',
+            f'/containers/{cid}/exec',
+            body={
+                'AttachStdout': True,
+                'AttachStderr': True,
+                'Tty': False,
+                'Cmd': cmd,
+            },
+            allowed_statuses=(201,),
+            timeout=timeout,
+        )
+        exec_id = str(created['Id'])
+        status, raw = self._raw_request(
+            'POST',
+            f'{self._api_prefix}/exec/{exec_id}/start',
+            body={'Detach': False, 'Tty': False},
+            timeout=timeout,
+        )
+        if status != 200:
+            detail = raw.decode('utf-8', errors='replace')
+            raise RuntimeError(f'Docker exec start {exec_id} failed HTTP {status}: {detail}')
+        output = _demux_docker_logs(raw)
+        inspected = self._request_json(
+            'GET',
+            f'/exec/{exec_id}/json',
+            allowed_statuses=(200,),
+            timeout=timeout,
+        )
+        exit_code = int(inspected.get('ExitCode', 0))
+        return exit_code, output
+
+    def signal_pid(self, service: str, pid: int, signal_name: str) -> None:
+        """Send a POSIX signal (e.g. ``SIGSTOP``, ``SIGCONT``) to one PID inside ``service``."""
+        script = (
+            'import os, signal, sys; '
+            'os.kill(int(sys.argv[1]), getattr(signal, sys.argv[2]))'
+        )
+        rc, out = self.exec_run(
+            service,
+            ['/opt/venv/bin/python', '-c', script, str(pid), signal_name],
+        )
+        if rc != 0:
+            raise RuntimeError(
+                f'Failed to send {signal_name} to pid {pid} in {service!r} (rc={rc}): {out}'
+            )
+
+    def proc_state(self, service: str, pid: int) -> str | None:
+        """Read the Linux ``/proc/<pid>/status`` State code (e.g. 'R', 'S', 'T', 'Z') or None."""
+        script = (
+            'import pathlib, sys\n'
+            'p = pathlib.Path(f"/proc/{sys.argv[1]}/status")\n'
+            'if not p.exists():\n'
+            '    print("GONE")\n'
+            'else:\n'
+            '    for line in p.read_text().splitlines():\n'
+            '        if line.startswith("State:"):\n'
+            '            print(line.split()[1])\n'
+            '            break\n'
+        )
+        rc, out = self.exec_run(
+            service,
+            ['/opt/venv/bin/python', '-c', script, str(pid)],
+        )
+        if rc != 0:
+            return None
+        val = out.strip()
+        return None if (not val or val == 'GONE') else val
+
+
+def _demux_docker_logs(raw: bytes) -> str:
+    """Demultiplex Docker non-TTY multiplexed log stream (8-byte frame headers)."""
+    if not raw:
+        return ''
+    out: list[bytes] = []
+    pos = 0
+    total = len(raw)
+    while pos + 8 <= total:
+        stream_type = raw[pos]
+        if stream_type not in (0, 1, 2) or raw[pos + 1 : pos + 4] != b'\x00\x00\x00':
+            # Fallback: plain unframed stream
+            return raw.decode('utf-8', errors='replace')
+        size = struct.unpack('>I', raw[pos + 4 : pos + 8])[0]
+        pos += 8
+        if pos + size > total:
+            out.append(raw[pos:])
+            break
+        out.append(raw[pos : pos + size])
+        pos += size
+    return b''.join(out).decode('utf-8', errors='replace')

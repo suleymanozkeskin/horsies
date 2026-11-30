@@ -1,0 +1,139 @@
+# Tier 1 fault harness Compose topology.
+#
+# Rules:
+# - Private Compose bridge network only. ZERO host port bindings anywhere.
+# - Unprivileged fault injection via Toxiproxy (timeout=0 blackholes, reset_peer,
+#   latency, proxy disable) and Docker Engine container lifecycle operations
+#   (kill, pause/unpause, restart). No iptables or NET_ADMIN.
+# - Worker and reaper use restart: "no" so fail-closed exit codes (77, 79, 137)
+#   remain inspectable by the test runner.
+
+name: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier1}
+
+services:
+  postgres:
+    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    environment:
+      POSTGRES_USER: horsies
+      POSTGRES_PASSWORD: horsies
+      POSTGRES_DB: horsies_faults
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - log_min_messages=warning
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks:
+      - fault_net
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command:
+      - -host=0.0.0.0
+      - -port=8474
+      - -config=/etc/toxiproxy.json
+    volumes:
+      - ./toxiproxy.json:/etc/toxiproxy.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - fault_net
+
+  worker:
+    build:
+      context: ..
+      dockerfile: tier1/Dockerfile
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_writer
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier1.app.instance:app
+      - --profile
+      - fault-worker
+    networks:
+      - fault_net
+
+  reaper:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_reaper
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_reaper_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_reaper
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier1.app.instance:app
+      - --profile
+      - fault-reaper
+    networks:
+      - fault_net
+
+  runner:
+    image: horsies-fault-tier1:local
+    restart: "no"
+    environment:
+      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier1}
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_ASSERT_ALL_GREEN: ${FAULT_ASSERT_ALL_GREEN:-0}
+      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner_direct
+      FAULT_PRODUCER_PROXY_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_producer_proxy
+      FAULT_TOXIPROXY_URL: http://toxiproxy:8474
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_REPORT_DIR: /fault-out
+      FAULT_CI_RUN_URL: ${FAULT_CI_RUN_URL:-}
+      FAULT_GIT_SHA: ${FAULT_GIT_SHA:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - fault_shared:/fault-shared
+      - ./out:/fault-out
+    depends_on:
+      postgres:
+        condition: service_healthy
+      toxiproxy:
+        condition: service_started
+    networks:
+      - fault_net
+    command:
+      - python
+      - -m
+      - pytest
+      - -c
+      - /workspace/faults/tier1/pytest.ini
+      - -v
+      - --tb=short
+      - /workspace/faults/tier1/tests
+
+volumes:
+  fault_shared:
+
+networks:
+  fault_net:
+    driver: bridge

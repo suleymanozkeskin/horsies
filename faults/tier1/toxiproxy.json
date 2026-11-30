@@ -1,0 +1,20 @@
+[
+  {
+    "name": "worker-pg",
+    "listen": "0.0.0.0:15432",
+    "upstream": "postgres:5432",
+    "enabled": true
+  },
+  {
+    "name": "producer-pg",
+    "listen": "0.0.0.0:15433",
+    "upstream": "postgres:5432",
+    "enabled": true
+  },
+  {
+    "name": "worker-session-pg",
+    "listen": "0.0.0.0:15434",
+    "upstream": "postgres:5432",
+    "enabled": true
+  }
+]

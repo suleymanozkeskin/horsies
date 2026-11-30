@@ -1,0 +1,657 @@
+"""Horsies application and tasks for all 10 Tier 1 durability fault rows."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import time
+from pathlib import Path
+from typing import Final
+
+import psycopg
+from pydantic import BaseModel
+
+from horsies import (
+    CancelRequested,
+    Err,
+    Failed,
+    Horsies,
+    Ok,
+    OperationalCode,
+    Result,
+    RetryPolicy,
+    Succeeded,
+    TaskError,
+    TaskOutcome,
+    TaskRuntime,
+)
+
+from faults.tier1.app.config import build_app_config
+
+SHARED_DIR: Final = Path(os.environ.get('FAULT_SHARED_DIR', '/fault-shared'))
+DIRECT_DB_URL: Final = os.environ.get(
+    'FAULT_DIRECT_DB_URL',
+    os.environ.get(
+        'FAULT_DB_URL',
+        'postgresql://horsies:horsies@postgres:5432/horsies_faults',
+    ),
+)
+
+config = build_app_config()
+app = Horsies(config)
+
+
+class AttemptOutcomePayload(BaseModel):
+    """Structured JSON-safe return payload for multi-attempt fault tasks."""
+
+    task_id: str
+    attempt: int
+    fencing_token: int
+    fenced_committed: bool
+    case_id: str
+
+
+def _run_dir(run_id: str) -> Path:
+    d = SHARED_DIR / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _write_marker(run_id: str, filename: str, payload: dict[str, object]) -> None:
+    d = _run_dir(run_id)
+    target = d / filename
+    tmp = d / f'.{filename}.{os.getpid()}.tmp'
+    tmp.write_text(json.dumps(payload), encoding='utf-8')
+    os.replace(tmp, target)
+
+
+def _append_jsonl(run_id: str, filename: str, payload: dict[str, object]) -> None:
+    d = _run_dir(run_id)
+    target = d / filename
+    with target.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(payload) + '\n')
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _wait_for_gate(run_id: str, gate_name: str, timeout_s: float) -> bool:
+    gate = _run_dir(run_id) / gate_name
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if gate.exists():
+            return True
+        time.sleep(0.02)
+    return gate.exists()
+
+
+def _acquire_external_fence(task_id: str, attempt: int, token: int) -> bool:
+    """Monotonically acquire the external fence for ``task_id``."""
+    worker_host = socket.gethostname()
+    with psycopg.connect(DIRECT_DB_URL, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO fault_fenced_state (
+                    task_id, fencing_token, owner_attempt, owner_host,
+                    committed, committed_attempt, updated_at
+                )
+                VALUES (%s::uuid, %s, %s, %s, FALSE, NULL, NOW())
+                ON CONFLICT (task_id) DO UPDATE SET
+                    fencing_token = EXCLUDED.fencing_token,
+                    owner_attempt = EXCLUDED.owner_attempt,
+                    owner_host = EXCLUDED.owner_host,
+                    updated_at = NOW()
+                WHERE fault_fenced_state.fencing_token < EXCLUDED.fencing_token
+                """,
+                (task_id, token, attempt, worker_host),
+            )
+            return cur.rowcount == 1
+
+
+def _commit_external_fenced(
+    task_id: str,
+    attempt: int,
+    token: int,
+    case_id: str,
+) -> bool:
+    """Attempt a fenced external write guarded strictly by ``fencing_token``.
+
+    Commits into ``fault_fenced_committed`` only if ``fault_fenced_state`` still
+    holds this attempt's exact token and has not yet committed. Otherwise logs a
+    refusal into ``fault_fenced_refusals``.
+    """
+    worker_host = socket.gethostname()
+    with psycopg.connect(DIRECT_DB_URL, autocommit=False) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE fault_fenced_state
+                SET committed = TRUE,
+                    committed_attempt = %s,
+                    updated_at = NOW()
+                WHERE task_id = %s::uuid
+                  AND fencing_token = %s
+                  AND committed = FALSE
+                """,
+                (attempt, task_id, token),
+            )
+            if cur.rowcount == 1:
+                cur.execute(
+                    """
+                    INSERT INTO fault_fenced_committed (
+                        task_id, attempt, fencing_token, case_id, worker_host, written_at
+                    )
+                    VALUES (%s::uuid, %s, %s, %s, %s, NOW())
+                    """,
+                    (task_id, attempt, token, case_id, worker_host),
+                )
+                conn.commit()
+                return True
+            cur.execute(
+                """
+                INSERT INTO fault_fenced_refusals (
+                    task_id, attempt, fencing_token, case_id, worker_host, refused_at
+                )
+                VALUES (%s::uuid, %s, %s, %s, %s, NOW())
+                """,
+                (task_id, attempt, token, case_id, worker_host),
+            )
+            conn.commit()
+            return False
+
+
+def _record_unfenced_write(task_id: str, attempt: int, case_id: str, note: str) -> None:
+    """Record an unfenced side effect to expose at-least-once / zombie duplicates."""
+    worker_host = socket.gethostname()
+    with psycopg.connect(DIRECT_DB_URL, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO fault_unfenced_writes (
+                    task_id, attempt, case_id, note, worker_host, written_at
+                )
+                VALUES (%s::uuid, %s, %s, %s, %s, NOW())
+                """,
+                (task_id, attempt, case_id, note, worker_host),
+            )
+
+
+# ---------------------------------------------------------------------------
+# Basic & probe tasks (healthcheck, L3, L9)
+# ---------------------------------------------------------------------------
+
+
+@app.task(name='fault_healthcheck')
+def fault_healthcheck() -> Result[str, TaskError]:
+    return Ok('ready')
+
+
+@app.task(name='fault_echo')
+def fault_echo(*, label: str) -> Result[str, TaskError]:
+    return Ok(label)
+
+
+# ---------------------------------------------------------------------------
+# L1: DB outage during finalize (2s, 5s, 30s)
+# ---------------------------------------------------------------------------
+
+
+@app.task(name='fault_l1_finalize')
+def fault_l1_finalize(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 20.0,
+) -> Result[str, TaskError]:
+    """Signal ready, wait for outage gate, record external marker, return Ok."""
+    _write_marker(
+        run_id,
+        f'{case_id}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    _wait_for_gate(run_id, f'{case_id}_go', hold_timeout_s)
+    _write_marker(
+        run_id,
+        f'{case_id}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(f'l1_ok:{case_id}')
+
+
+# ---------------------------------------------------------------------------
+# L2: Worker SIGKILL during finalize (non-retryable and retryable variants)
+# ---------------------------------------------------------------------------
+
+
+def _run_l2_body(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    task_id = str(runtime.task_id)
+    attempt = runtime.attempt.value
+    token = runtime.fencing_token.value
+
+    _acquire_external_fence(task_id, attempt, token)
+    _write_marker(
+        run_id,
+        f'{case_id}_attempt_{attempt}_ready.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    if attempt == 1:
+        _wait_for_gate(run_id, f'{case_id}_go_1', hold_timeout_s)
+
+    committed = _commit_external_fenced(task_id, attempt, token, case_id)
+    _record_unfenced_write(task_id, attempt, case_id, f'l2_attempt_{attempt}')
+    _write_marker(
+        run_id,
+        f'{case_id}_attempt_{attempt}_returning.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'fenced_committed': committed,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(
+        AttemptOutcomePayload(
+            task_id=task_id,
+            attempt=attempt,
+            fencing_token=token,
+            fenced_committed=committed,
+            case_id=case_id,
+        )
+    )
+
+
+@app.task(name='fault_l2_finalize_once')
+def fault_l2_finalize_once(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 20.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    return _run_l2_body(
+        runtime,
+        run_id=run_id,
+        case_id=case_id,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+@app.task(
+    name='fault_l2_finalize_retryable',
+    retry_policy=RetryPolicy.fixed(
+        [1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l2_finalize_retryable(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 20.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    return _run_l2_body(
+        runtime,
+        run_id=run_id,
+        case_id=case_id,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+# ---------------------------------------------------------------------------
+# L4: Workflow phase 1 -> DB restart -> phase 2 recovery
+# ---------------------------------------------------------------------------
+
+
+@app.task(
+    name='fault_l4_step',
+    retry_policy=RetryPolicy.fixed(
+        [1, 1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l4_step(*, wf_label: str, step: str, sleep_ms: int = 250) -> Result[str, TaskError]:
+    time.sleep(sleep_ms / 1000.0)
+    return Ok(f'{wf_label}:{step}')
+
+
+@app.task(
+    name='fault_l4_join',
+    retry_policy=RetryPolicy.fixed(
+        [1, 1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l4_join(
+    *,
+    wf_label: str,
+    left: TaskOutcome[str, TaskError],
+    right: TaskOutcome[str, TaskError],
+) -> Result[str, TaskError]:
+    match left:
+        case Succeeded(left_val):
+            pass
+        case Failed(err):
+            return Err(err)
+    match right:
+        case Succeeded(right_val):
+            pass
+        case Failed(err):
+            return Err(err)
+    return Ok(f'{wf_label}:joined:{left_val}+{right_val}')
+
+
+# ---------------------------------------------------------------------------
+# L5: Worker SIGSTOP / docker pause past stale threshold, then resume
+# ---------------------------------------------------------------------------
+
+
+@app.task(
+    name='fault_l5_zombie',
+    retry_policy=RetryPolicy.fixed(
+        [1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l5_zombie(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    hold_timeout_s: float = 90.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    task_id = str(runtime.task_id)
+    attempt = runtime.attempt.value
+    token = runtime.fencing_token.value
+
+    _acquire_external_fence(task_id, attempt, token)
+    _write_marker(
+        run_id,
+        f'attempt_{attempt}_entered.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'host': socket.gethostname(),
+            'ts_wall': time.time(),
+        },
+    )
+
+    _wait_for_gate(run_id, f'go_attempt_{attempt}', hold_timeout_s)
+
+    _write_marker(
+        run_id,
+        f'attempt_{attempt}_resumed.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+
+    committed = _commit_external_fenced(task_id, attempt, token, 'l5')
+    _record_unfenced_write(task_id, attempt, 'l5', f'zombie_attempt_{attempt}')
+
+    _write_marker(
+        run_id,
+        f'attempt_{attempt}_finished.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'fenced_committed': committed,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(
+        AttemptOutcomePayload(
+            task_id=task_id,
+            attempt=attempt,
+            fencing_token=token,
+            fenced_committed=committed,
+            case_id='l5',
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# L7: Network blackhole (Toxiproxy timeout=0) between worker and DB
+# ---------------------------------------------------------------------------
+
+
+@app.task(
+    name='fault_l7_blackhole',
+    retry_policy=RetryPolicy.fixed(
+        [1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l7_blackhole(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    attempt1_max_s: float = 120.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    task_id = str(runtime.task_id)
+    attempt = runtime.attempt.value
+    token = runtime.fencing_token.value
+
+    _acquire_external_fence(task_id, attempt, token)
+    duration_s = attempt1_max_s if attempt == 1 else 1.0
+    deadline = time.monotonic() + duration_s
+    while time.monotonic() < deadline:
+        _append_jsonl(
+            run_id,
+            f'ticks_attempt_{attempt}.jsonl',
+            {
+                'task_id': task_id,
+                'attempt': attempt,
+                'fencing_token': token,
+                'pid': os.getpid(),
+                'host': socket.gethostname(),
+                'ts_wall': time.time(),
+            },
+        )
+        time.sleep(0.2)
+
+    committed = _commit_external_fenced(task_id, attempt, token, 'l7')
+    return Ok(
+        AttemptOutcomePayload(
+            task_id=task_id,
+            attempt=attempt,
+            fencing_token=token,
+            fenced_committed=committed,
+            case_id='l7',
+        )
+    )
+
+
+# ---------------------------------------------------------------------------
+# L10: Poison task (os._exit(1)) with max_retries=20
+# ---------------------------------------------------------------------------
+
+
+@app.task(
+    name='fault_l10_poison',
+    retry_policy=RetryPolicy.fixed(
+        [1] * 20,
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l10_poison(runtime: TaskRuntime, *, run_id: str) -> Result[str, TaskError]:
+    _append_jsonl(
+        run_id,
+        'poison_attempts.jsonl',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    os._exit(1)
+
+
+# ---------------------------------------------------------------------------
+# L16: Kill LISTEN backend, then cancel running task
+# ---------------------------------------------------------------------------
+
+
+@app.task(name='fault_l16_cancellable')
+def fault_l16_cancellable(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    max_duration_s: float = 90.0,
+) -> Result[str, TaskError]:
+    _write_marker(
+        run_id,
+        'started.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    deadline = time.monotonic() + max_duration_s
+    while time.monotonic() < deadline:
+        state = runtime.cancel_state()
+        if isinstance(state, CancelRequested):
+            _write_marker(
+                run_id,
+                'cancelled_seen.json',
+                {
+                    'task_id': str(runtime.task_id),
+                    'attempt': runtime.attempt.value,
+                    'cause': state.cause.value,
+                    'ts_wall': time.time(),
+                },
+            )
+            return Ok(f'cancelled:{state.cause.value}')
+        time.sleep(0.05)
+
+    _write_marker(
+        run_id,
+        'timed_out.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok('not_cancelled')
+
+
+# ---------------------------------------------------------------------------
+# L17: LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE
+# ---------------------------------------------------------------------------
+
+
+@app.task(
+    name='fault_l17_locked',
+    retry_policy=RetryPolicy.fixed(
+        [1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l17_locked(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    attempt1_max_s: float = 120.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    task_id = str(runtime.task_id)
+    attempt = runtime.attempt.value
+    token = runtime.fencing_token.value
+
+    _acquire_external_fence(task_id, attempt, token)
+    _write_marker(
+        run_id,
+        f'attempt_{attempt}_started.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    if attempt == 1:
+        deadline = time.monotonic() + attempt1_max_s
+        while time.monotonic() < deadline:
+            _append_jsonl(
+                run_id,
+                'ticks_attempt_1.jsonl',
+                {
+                    'task_id': task_id,
+                    'attempt': attempt,
+                    'pid': os.getpid(),
+                    'ts_wall': time.time(),
+                },
+            )
+            time.sleep(0.2)
+    else:
+        time.sleep(0.2)
+
+    committed = _commit_external_fenced(task_id, attempt, token, 'l17')
+    _write_marker(
+        run_id,
+        f'attempt_{attempt}_done.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'fenced_committed': committed,
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(
+        AttemptOutcomePayload(
+            task_id=task_id,
+            attempt=attempt,
+            fencing_token=token,
+            fenced_committed=committed,
+            case_id='l17',
+        )
+    )
+
+
+app.discover_tasks(['faults.tier1.app.instance'])

@@ -1,0 +1,158 @@
+name: Fault Suite (Tier 1)
+
+on:
+  push:
+    branches:
+      - 'fault/**'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Timing profile (fast or default-bounds)
+        type: choice
+        default: fast
+        options:
+          - fast
+          - default-bounds
+      rows:
+        description: Optional pytest -k filter (e.g. "l01" or "l05 or l07")
+        type: string
+        default: ''
+      assert_all_green:
+        description: Fail the job if any row verdict is not GREEN (RED, AMBER, INCONCLUSIVE, or SETUP_FAILED)
+        type: boolean
+        default: false
+
+concurrency:
+  group: fault-suite-${{ github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'fast' }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  UV_PROJECT: ${{ github.workspace }}/clients/python
+
+jobs:
+  python-wheel:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Build the dev wheel
+        env:
+          MATURIN_PEP517_ARGS: --profile dev
+        run: uv build clients/python --wheel --python 3.13 --out-dir dist
+
+      - name: Upload the dev wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horsies-fault-dev-wheel
+          path: dist/horsies-*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  fault-tier1:
+    needs: [python-wheel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the dev wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: horsies-fault-dev-wheel
+          path: faults/tier1/dist
+
+      - name: Guard zero host port bindings in Compose
+        run: |
+          if grep -Eq '^\s*ports\s*:' faults/tier1/compose.yaml; then
+            echo "ERROR: faults/tier1/compose.yaml must not declare host port bindings"
+            exit 1
+          fi
+
+      - name: Prepare output directory and build harness image
+        env:
+          FAULT_PROFILE: ${{ inputs.profile || 'fast' }}
+        run: |
+          mkdir -p faults/tier1/out/logs
+          chmod -R 0777 faults/tier1/out
+          docker compose -f faults/tier1/compose.yaml build worker
+          docker compose -f faults/tier1/compose.yaml up -d postgres toxiproxy
+          docker compose -f faults/tier1/compose.yaml create worker reaper
+
+      - name: Run Tier 1 fault suite
+        env:
+          FAULT_PROFILE: ${{ inputs.profile || 'fast' }}
+          FAULT_ASSERT_ALL_GREEN: ${{ inputs.assert_all_green && '1' || '0' }}
+          FAULT_CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAULT_GIT_SHA: ${{ github.sha }}
+          ROWS_FILTER: ${{ inputs.rows || '' }}
+        run: |
+          set -euo pipefail
+          cmd=(
+            python -m pytest
+            -c /workspace/faults/tier1/pytest.ini
+            -v --tb=short
+          )
+          if [ -n "${ROWS_FILTER}" ]; then
+            cmd+=(-k "${ROWS_FILTER}")
+          fi
+          cmd+=(/workspace/faults/tier1/tests)
+          docker compose -f faults/tier1/compose.yaml run --rm runner "${cmd[@]}"
+
+      - name: Publish baseline matrix to job summary
+        if: always()
+        run: |
+          if [ -f faults/tier1/out/report.md ]; then
+            cat faults/tier1/out/report.md >> "$GITHUB_STEP_SUMMARY"
+            echo "--- report.md ---"
+            cat faults/tier1/out/report.md
+          fi
+          if [ -f faults/tier1/out/report.json ]; then
+            echo "--- report.json ---"
+            cat faults/tier1/out/report.json
+          fi
+
+      - name: Capture infrastructure logs on failure
+        if: failure()
+        run: |
+          mkdir -p faults/tier1/out/logs
+          for svc in postgres toxiproxy worker reaper; do
+            docker compose -f faults/tier1/compose.yaml logs --tail=200 "${svc}" > "faults/tier1/out/logs/${svc}_final.log" 2>&1 || true
+            echo "=== ${svc} logs (tail 100) ==="
+            tail -n 100 "faults/tier1/out/logs/${svc}_final.log" || true
+          done
+
+      - name: Upload Tier 1 fault report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault-tier1-report-${{ inputs.profile || 'fast' }}
+          path: faults/tier1/out/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Tear down Compose stack
+        if: always()
+        run: docker compose -f faults/tier1/compose.yaml down -v --remove-orphans
