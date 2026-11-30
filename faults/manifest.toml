@@ -779,11 +779,10 @@ kind = "LINK"
 cell = "fencing-token/typescript"
 guarantee = "fencing-token"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/e2e/layers/layer1-tasks.ts"
-requires = []
-kind = "SUITE-GAP"
-note = "Add two-reads-in-one-attempt fencing-token equality test in layer1-tasks.ts"
+runner = "ts-e2e"
+id = "layer1-tasks::two reads in one attempt and a read in spawned work give the same token"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "fencing-token/not-in-a-run"
@@ -1726,11 +1725,10 @@ note = "Add lost-reply send resend test for Rust client"
 cell = "send-resend-same-task/clients"
 guarantee = "send-resend-same-task"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/"
-requires = []
-kind = "SUITE-GAP"
-note = "Add lost-reply send resend test for TypeScript client"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::the resend gives the first send's task, and horsies_tasks holds one row"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "send-resend-same-task/logic"
@@ -1792,11 +1790,10 @@ note = "Assert at most 4 broker calls and 200/400/800ms waits on Rust send retry
 cell = "send-resend-same-task/bound-rust-ts"
 guarantee = "send-resend-same-task"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/unit/"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/send/send.test.ts::on, with 3 resends: the error after 4 enqueues and waits of 200, 400 and 800 ms"
 requires = []
-kind = "SUITE-GAP"
-note = "Assert at most 4 broker calls and 200/400/800ms waits on TypeScript send retry"
+kind = "LINK"
 
 [[entry]]
 cell = "send-resend-same-task/async-failover"
@@ -1988,11 +1985,10 @@ note = "Assert invalid send arguments leave zero rows in horsies_tasks"
 cell = "send-refused-writes-nothing/kwargs"
 guarantee = "send-refused-writes-nothing"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/"
-requires = []
-kind = "SUITE-GAP"
-note = "Assert invalid send arguments leave zero rows in horsies_tasks"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::is refused with VALIDATION_FAILED and leaves zero rows in horsies_tasks"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 # === send-in ===
 
@@ -2084,11 +2080,37 @@ note = "Add commit-and-rollback caller transaction test in Python"
 cell = "rerun-in-caller-tx/typescript-db"
 guarantee = "rerun-in-caller-tx"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in clients/typescript/tests/"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::pg: a rolled-back caller transaction leaves no row of the new task"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::pg: a committed caller transaction leaves one row of the new task"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::postgres.js: a rolled-back caller transaction leaves no row of the new task"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "rerun-in-caller-tx/typescript-db"
+guarantee = "rerun-in-caller-tx"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/rerun-drivers.test.ts::postgres.js: a committed caller transaction leaves one row of the new task"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "rerun-in-caller-tx/lost-commit-reply"
@@ -2155,11 +2177,19 @@ kind = "LINK"
 cell = "workflow-start-once/concurrent"
 guarantee = "workflow-start-once"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/"
-requires = []
-kind = "SUITE-GAP"
-note = "Add concurrent workflow-start idempotency test for TypeScript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::with one command give the one workflow to every caller, and write one row"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
+
+[[entry]]
+cell = "workflow-start-once/concurrent"
+guarantee = "workflow-start-once"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::with two commands give one workflow, and the other command gets WORKFLOW_COMMAND_CONFLICT"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "workflow-start-once/lost-reply"
@@ -2185,11 +2215,10 @@ note = "Add lost-reply workflow resend_start test for Rust"
 cell = "workflow-start-once/lost-reply"
 guarantee = "workflow-start-once"
 client = "typescript"
-runner = "missing"
-id = "clients/typescript/tests/"
-requires = []
-kind = "SUITE-GAP"
-note = "Add lost-reply workflow resend_start test for TypeScript"
+runner = "ts-unit"
+id = "clients/typescript/tests/runtime/native/send-and-start-faults.test.ts::resendStart gives the first start's workflow, and horsies_workflows holds one row"
+requires = ["postgres-createdb", "native-addon"]
+kind = "LINK"
 
 [[entry]]
 cell = "workflow-start-once/after-retention"

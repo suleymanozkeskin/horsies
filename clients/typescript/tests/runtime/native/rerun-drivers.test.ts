@@ -354,6 +354,38 @@ function microsecondDeadline(): Temporal.Instant {
   return Temporal.Instant.from(`${String(Temporal.Now.plainDateISO().year + 1)}-03-04T05:06:07.123456Z`);
 }
 
+/** The number of rows of the task `taskId` in the live table and in history, read on a connection of its own. */
+async function rowsOfTask(taskId: string): Promise<number> {
+  const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
+
+  await client.connect();
+
+  try {
+    const result = await client.query({
+      text: `SELECT (SELECT count(*) FROM horsies_tasks WHERE id = $1::uuid)
+                  + (SELECT count(*) FROM horsies_task_history WHERE task_id = $1::uuid)`,
+      values: [taskId],
+      rowMode: "array",
+    });
+
+    const count = Number(result.rows[0]?.[0] ?? Number.NaN);
+
+    assert.ok(Number.isInteger(count), "the count is an integer cell");
+
+    return count;
+  } finally {
+    await client.end();
+  }
+}
+
+/** A keyed rerun of a new cancelled source in a transaction that ends as `ending` says; the id of its new task. */
+async function endedRerunTaskId(app: Horsies, run: EndedRun, ending: Ending, n: number): Promise<string> {
+  const source = await sendCancelled(app, n);
+  const command: RerunCommand = { sourceTaskId: source, goodUntil: { kind: "none" }, idempotencyKey: `${ending}-rows-${randomUUID()}` };
+
+  return enqueuedIdOf(await run(app, command, ending));
+}
+
 const ENDED_DRIVERS: readonly { readonly name: string; readonly run: EndedRun }[] = [
   { name: "pg", run: endedPgRun },
   { name: "postgres.js", run: endedPostgresRun },
@@ -411,4 +443,40 @@ describe("app.rerunTaskIn with a keyed rerun of a sent task", () => {
       assert.equal(detail.value.taskDetail.taskRow.goodUntil?.epochNanoseconds, goodUntil.epochNanoseconds);
     });
   }
+});
+
+describe("app.rerunTaskIn leaves rows as the caller's transaction ends", () => {
+  let app: Horsies;
+
+  before(() => {
+    app = sentApp(testDatabaseUrl(), "keep");
+  });
+
+  after(async () => {
+    await closeApp(app);
+  });
+
+  test("pg: a rolled-back caller transaction leaves no row of the new task", async () => {
+    const newTaskId = await endedRerunTaskId(app, endedPgRun, "rollback", 30);
+
+    assert.equal(await rowsOfTask(newTaskId), 0);
+  });
+
+  test("pg: a committed caller transaction leaves one row of the new task", async () => {
+    const newTaskId = await endedRerunTaskId(app, endedPgRun, "commit", 31);
+
+    assert.equal(await rowsOfTask(newTaskId), 1);
+  });
+
+  test("postgres.js: a rolled-back caller transaction leaves no row of the new task", async () => {
+    const newTaskId = await endedRerunTaskId(app, endedPostgresRun, "rollback", 32);
+
+    assert.equal(await rowsOfTask(newTaskId), 0);
+  });
+
+  test("postgres.js: a committed caller transaction leaves one row of the new task", async () => {
+    const newTaskId = await endedRerunTaskId(app, endedPostgresRun, "commit", 33);
+
+    assert.equal(await rowsOfTask(newTaskId), 1);
+  });
 });
