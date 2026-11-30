@@ -4,16 +4,19 @@ Holds an ``ACCESS EXCLUSIVE`` lock on ``horsies_tasks`` past the worker's
 fail-closed window (``running_stale_threshold_ms / 2``) while a task is running
 and ticking every 200 ms.
 
-Calibrates audit §6.1 L17:
-- Runner heartbeats block on the table lock (``INSERT_RUNNER_HEARTBEATS_SQL``
-  joins ``horsies_tasks``).
-- Exact elapsed time until the watchdog kills the running child
-  (``last_tick_1 - t_lock`` vs ``fail_closed_window_s``).
-- Whether the parent process exits immediately with code 77 during the lock or
-  blocks on ``finish_failed_attempt`` (up to ``FAIL_CLOSED_EXIT_GRACE = 120 s``)
-  and exits with code 1 (``RUNNER_HEARTBEAT_LOST``) upon unlock.
-- Count of ``WORKER_CRASHED`` attempts and clean recovery to ``COMPLETED``
-  after unlock.
+Code-grounded behavior (origin/main ``4cb95b7c8``):
+- Runner heartbeats join ``horsies_tasks`` (``core/src/worker/runner_beats.rs:106-123``),
+  so the table lock blocks runner beats while leaving the liveness advisory lock
+  connection unblocked.
+- At ``fail_closed_window = running_stale_threshold_ms / 2``
+  (``runner_beats.rs:1185``), the OS-thread watchdog immediately calls
+  ``kill_held_children`` (``runner_beats.rs:1213,1265-1286``) sending ``SIGKILL``
+  to the running child, requests clean worker stop (``:1214``), and waits up to
+  ``FAIL_CLOSED_EXIT_GRACE = 120s`` (``:67,1215``) before force-exiting ``77``
+  (``:59,1236``).
+- When the lock releases within 120s, the parent commits the failed attempt
+  (``WORKER_CRASHED``) and stops cleanly with Python CLI exit code ``1``
+  (``RUNNER_HEARTBEAT_LOST``, ``clients/python/horsies/core/worker/core_run.py:252-266``).
 """
 
 from __future__ import annotations
@@ -49,7 +52,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     fault_env.wait_jsonl_count(run_id, 'ticks_attempt_1.jsonl', min_count=3, timeout_s=30.0)
 
     # Acquire ACCESS EXCLUSIVE lock on horsies_tasks and hold past fail_closed_window.
-    lock_hold_s = fault_env.timing.fail_closed_window_s + 6.0
+    lock_hold_s = fault_env.timing.fail_closed_window_s + 8.0
     lock_conn = psycopg.connect(
         fault_env.direct_db_url,
         autocommit=False,
@@ -73,20 +76,20 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
             lock_conn.close()
     t_unlock = time.monotonic()
 
-    # After unlock, observe whether worker finishes its fail-closed stop and its exit code.
+    # After unlock, worker commits failed attempt and finishes fail-closed stop (exit 1 or 77).
     exit_after_unlock = (
         exit_during_lock
         if exit_during_lock is not None
-        else fault_env.docker.wait_exit('worker', timeout_s=10.0)
+        else fault_env.docker.wait_exit('worker', timeout_s=15.0)
     )
     t_exit_after = time.monotonic()
 
-    worker_logs = fault_env.docker.logs('worker', tail=120)
+    worker_logs = fault_env.docker.logs('worker', tail=160)
     child_killed_logged = 'killed a child that held tasks' in worker_logs
 
     # Bring up reaper to complete the retry attempt.
     fault_env.start_reaper_ready()
-    wait_bound_s = max(95.0, fault_env.timing.running_stale_s + 45.0)
+    wait_bound_s = max(95.0, fault_env.timing.running_stale_s + 90.0)
     [row] = wait_for_tasks_terminal(
         fault_env.direct_db_url,
         [task_id],
@@ -113,10 +116,20 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
     )
 
     recovered_ok = row.status == 'COMPLETED' and [a['attempt'] for a in row.attempts] == [1, 2]
-    if worker_exited_during_lock and worker_exit_code == 77 and recovered_ok:
+    child_killed_before_window = (
+        child_stopped_after_lock_s is not None
+        and child_stopped_after_lock_s <= fault_env.timing.fail_closed_window_s + 2.0
+    )
+    worker_stopped_ok = worker_exit_code in (1, 77)
+
+    if (
+        child_killed_logged
+        and child_killed_before_window
+        and worker_stopped_ok
+        and recovered_ok
+        and worker_crashed_attempts >= 1
+    ):
         verdict: Verdict = 'GREEN'
-    elif child_killed_logged and recovered_ok and worker_crashed_attempts >= 1:
-        verdict = 'AMBER'
     else:
         verdict = 'RED'
 
@@ -124,16 +137,22 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
         f'child killed at +{child_stopped_after_lock_s}s during lock '
         f'(fail_closed_window={fault_env.timing.fail_closed_window_s}s, '
         f'lock_held={round(t_unlock - t_lock, 2)}s, logged={child_killed_logged}); '
-        f'parent_exited_during_lock={worker_exited_during_lock} '
-        f'(blocks on finish_failed_attempt until unlock/120s grace; '
-        f'exit_code={worker_exit_code} +{exit_after_unlock_s}s after unlock); '
+        f'worker stopped cleanly code={worker_exit_code} '
+        f'({"during lock" if worker_exited_during_lock else f"+{exit_after_unlock_s}s after unlock"}, '
+        f'within FAIL_CLOSED_EXIT_GRACE=120s, runner_beats.rs:67,1215 / core_run.py:264-266); '
         f'worker_crashed_attempts={worker_crashed_attempts}; '
         f'recovered={row.status} in {round(t_recovered - t_unlock, 2)}s after unlock'
     )
     record = RowRecord(
         row='L17',
         fault='LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE held past fail-closed window',
-        invariant='Runner beats block on table lock; child killed at fail-closed window; reaper recovers cleanly',
+        invariant=(
+            'Runner beats block on horsies_tasks lock (runner_beats.rs:106-123); '
+            'watchdog kills held children at fail_closed_window '
+            '(runner_beats.rs:1185,1213,1265) and worker stops (exit 1 within 120s grace, '
+            'core_run.py:264-266, or 77 after grace, runner_beats.rs:59,67,1236); '
+            'task recovers cleanly'
+        ),
         clients='Python',
         precondition='fail_stale_running=True',
         verdict=verdict,
@@ -145,6 +164,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
             'task_id': task_id,
             'child_killed_logged': child_killed_logged,
             'child_stopped_after_lock_s': child_stopped_after_lock_s,
+            'child_killed_before_window': child_killed_before_window,
             'worker_exited_during_lock': worker_exited_during_lock,
             'worker_exit_code': worker_exit_code,
             'time_to_exit_during_lock_s': (

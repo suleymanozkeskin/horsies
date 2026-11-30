@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-Verdict = Literal['GREEN', 'AMBER', 'RED', 'SETUP_FAILED']
+Verdict = Literal['GREEN', 'AMBER', 'RED', 'INCONCLUSIVE', 'SETUP_FAILED']
 
 
 @dataclass(slots=True)

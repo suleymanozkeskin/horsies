@@ -54,6 +54,7 @@ services:
       context: ..
       dockerfile: tier1/Dockerfile
     image: horsies-fault-tier1:local
+    init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
@@ -74,6 +75,7 @@ services:
 
   reaper:
     image: horsies-fault-tier1:local
+    init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}

@@ -402,6 +402,7 @@ def fault_l5_zombie(
             'attempt': attempt,
             'fencing_token': token,
             'pid': os.getpid(),
+            'ppid': os.getppid(),
             'host': socket.gethostname(),
             'ts_wall': time.time(),
         },

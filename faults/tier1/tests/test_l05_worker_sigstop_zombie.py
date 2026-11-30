@@ -1,16 +1,24 @@
-"""Tier 1 Row L5: Worker pause (SIGSTOP / cgroup freeze) past stale threshold — CALIBRATED.
+"""Tier 1 Row L5: Worker parent SIGSTOP (child kept running) past stale threshold — CALIBRATED.
 
-Freezes the ``worker`` container (parent + isolated child) via ``docker pause``
-while attempt 1 is mid-body, past ``running_stale_threshold_ms``. Lets ``reaper``
-fail attempt 1 as ``WORKER_CRASHED`` and run attempt 2 to completion (advancing
-``fencing_token`` from 1 to 2 and committing to ``fault_fenced_committed``).
+Sends ``SIGSTOP`` strictly to the ``horsies worker`` parent PID (via Docker Exec
+API; ``compose.yaml`` uses ``init: true`` so the worker parent is not PID 1),
+keeping the isolated task child process unfrozen and running in its own session.
 
-Then resumes ``worker`` via ``docker unpause`` and empirically calibrates
-audit Risk 3:
-- Did Horsies reject late attempt 1's finalize write?
-- Did ``fault_fenced_committed`` reject attempt 1's stale token (1 commit total)?
-- Did zombie attempt 1 still execute post-resume and duplicate an unfenced write?
-- Did ``worker`` fail closed with exit code 77 after resuming?
+Sequence:
+1. Attempt 1 enters ``fault_l5_zombie`` on ``worker`` and records both child
+   ``pid`` and worker parent ``ppid``.
+2. ``reaper`` starts; harness sends ``SIGSTOP`` to ``parent_pid`` only and
+   verifies via ``/proc/<pid>/status`` that parent is ``T`` (stopped) while
+   child remains alive.
+3. Releases ``go_attempt_2`` only; waits for ``reaper`` to fail stale attempt 1
+   as ``WORKER_CRASHED`` and finish attempt 2 ``COMPLETED`` (committing
+   ``fencing_token=2`` to ``fault_fenced_committed``).
+4. **While ``parent_pid`` is still ``SIGSTOP``'d**, releases ``go_attempt_1``
+   and observes whether live zombie attempt 1 still executes after claim loss
+   (fenced write refused into ``fault_fenced_refusals``; unfenced write
+   duplicated into ``fault_unfenced_writes``).
+5. Sends ``SIGCONT`` to ``parent_pid`` and verifies the worker fails closed
+   without corrupting Horsies task history.
 """
 
 from __future__ import annotations
@@ -35,7 +43,7 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
     run_id = fault_env.new_run_id('l5')
     await fault_env.start_worker_ready()
 
-    hold_timeout_s = max(90.0, fault_env.timing.running_stale_s + 60.0)
+    hold_timeout_s = max(90.0, fault_env.timing.running_stale_s + 120.0)
     sent = await fault_l5_zombie.send_async(
         run_id=run_id,
         hold_timeout_s=hold_timeout_s,
@@ -43,41 +51,86 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
     assert is_ok(sent), sent
     task_id = str(sent.ok_value.task_id)
 
-    fault_env.wait_marker(run_id, 'attempt_1_entered.json', timeout_s=30.0)
+    entered = fault_env.wait_marker(run_id, 'attempt_1_entered.json', timeout_s=30.0)
+    child_pid = int(entered['pid'])
+    parent_pid = int(entered['ppid'])
+    assert parent_pid > 1 and parent_pid != child_pid, (
+        f'Expected non-PID-1 worker parent != child_pid, got parent_pid={parent_pid}, '
+        f'child_pid={child_pid}'
+    )
+
     fault_env.start_reaper_ready()
 
-    # Freeze entire worker container (parent + child) past running_stale_threshold_ms.
-    t_pause = time.monotonic()
-    fault_env.docker.pause('worker')
+    stopped_parent = False
+    t_sigstop = time.monotonic()
+    t_attempt2_done = t_sigstop
+    t_sigcont = t_sigstop
+    parent_state_stopped: str | None = None
+    child_state_while_parent_stopped: str | None = None
+    parent_state_before_child_release: str | None = None
+    attempt1_finished_while_parent_stopped = False
+    attempt1_resumed_while_parent_stopped = False
 
-    # Release gates so attempt 2 completes immediately on reaper, and attempt 1
-    # attempts to execute as soon as it is unpaused.
-    fault_env.write_gate(run_id, 'go_attempt_2')
-    fault_env.write_gate(run_id, 'go_attempt_1')
+    try:
+        # Freeze ONLY the worker parent PID; isolated child keeps running.
+        t_sigstop = time.monotonic()
+        fault_env.docker.signal_pid('worker', parent_pid, 'SIGSTOP')
+        stopped_parent = True
+        time.sleep(0.2)
 
-    wait_bound_s = max(60.0, fault_env.timing.running_stale_s + 45.0)
-    [row] = wait_for_tasks_terminal(
-        fault_env.direct_db_url,
-        [task_id],
-        timeout_s=wait_bound_s,
-    )
-    t_attempt2_done = time.monotonic()
+        parent_state_stopped = fault_env.docker.proc_state('worker', parent_pid)
+        child_state_while_parent_stopped = fault_env.docker.proc_state('worker', child_pid)
+        assert parent_state_stopped == 'T', (
+            f'Worker parent pid {parent_pid} not stopped after SIGSTOP: '
+            f'state={parent_state_stopped!r}'
+        )
+        assert child_state_while_parent_stopped not in (None, 'T'), (
+            f'Child pid {child_pid} should remain running while parent is SIGSTOPd: '
+            f'state={child_state_while_parent_stopped!r}'
+        )
 
-    # Resume frozen worker (SIGCONT equivalent) and observe zombie behavior.
-    t_unpause = time.monotonic()
-    fault_env.docker.unpause('worker')
+        # Allow attempt 2 on reaper to run and complete while attempt 1 waits at its gate.
+        fault_env.write_gate(run_id, 'go_attempt_2')
 
-    exit_wait_s = max(6.0, fault_env.timing.fail_closed_window_s + 3.0)
+        wait_bound_s = max(60.0, fault_env.timing.running_stale_s + 90.0)
+        [row] = wait_for_tasks_terminal(
+            fault_env.direct_db_url,
+            [task_id],
+            timeout_s=wait_bound_s,
+        )
+        t_attempt2_done = time.monotonic()
+
+        # Verify parent is still stopped, then release attempt 1 to calibrate Risk 3.
+        parent_state_before_child_release = fault_env.docker.proc_state('worker', parent_pid)
+        assert parent_state_before_child_release == 'T', (
+            f'Parent pid {parent_pid} was no longer stopped before attempt 1 release: '
+            f'state={parent_state_before_child_release!r}'
+        )
+
+        fault_env.write_gate(run_id, 'go_attempt_1')
+        try:
+            fault_env.wait_marker(run_id, 'attempt_1_finished.json', timeout_s=10.0)
+            attempt1_finished_while_parent_stopped = True
+        except TimeoutError:
+            attempt1_finished_while_parent_stopped = False
+        attempt1_resumed_while_parent_stopped = (
+            fault_env.read_marker_if_exists(run_id, 'attempt_1_resumed.json') is not None
+        )
+    finally:
+        if stopped_parent:
+            t_sigcont = time.monotonic()
+            try:
+                fault_env.docker.signal_pid('worker', parent_pid, 'SIGCONT')
+            except Exception:
+                pass
+
+    exit_wait_s = max(10.0, fault_env.timing.fail_closed_window_s + 5.0)
     worker_exit = fault_env.docker.wait_exit('worker', timeout_s=exit_wait_s)
     t_worker_exit = time.monotonic()
-    # Give any surviving child a brief window if worker exited quickly or stayed up.
-    await asyncio.sleep(1.5)
+    await asyncio.sleep(1.0)
     worker_state_final = fault_env.docker.inspect('worker')
 
     ext = fetch_external_write_summary(fault_env.direct_db_url, task_id)
-    attempt1_resumed = fault_env.read_marker_if_exists(run_id, 'attempt_1_resumed.json') is not None
-    attempt1_finished = fault_env.read_marker_if_exists(run_id, 'attempt_1_finished.json') is not None
-
     committed_attempts = [c['attempt'] for c in ext['committed']]
     refused_attempts = [r['attempt'] for r in ext['refusals']]
     unfenced_attempts = [u['attempt'] for u in ext['unfenced']]
@@ -88,26 +141,32 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
 
     if not (horsies_ok and fenced_ok):
         verdict: Verdict = 'RED'
-    elif unfenced_duplicated or attempt1_resumed:
+    elif (
+        unfenced_duplicated
+        or attempt1_finished_while_parent_stopped
+        or attempt1_resumed_while_parent_stopped
+    ):
         verdict = 'AMBER'
     else:
         verdict = 'GREEN'
 
     summary = (
+        f'parent_pid={parent_pid} (state={parent_state_stopped}) SIGSTOPd while '
+        f'child_pid={child_pid} (state={child_state_while_parent_stopped}) ran; '
         f'status={row.status} attempts={[a["attempt"] for a in row.attempts]}; '
-        f'fenced_commits={committed_attempts} refusals={refused_attempts}; '
-        f'unfenced_writes={unfenced_attempts} (zombie_resumed={attempt1_resumed}, '
-        f'zombie_finished={attempt1_finished}); '
-        f'worker_exited={not worker_state_final.running} '
+        f'zombie_child_ran_after_claim_loss={attempt1_finished_while_parent_stopped} '
+        f'(fenced_commits={committed_attempts}, fenced_refusals={refused_attempts}, '
+        f'unfenced_writes={unfenced_attempts}); '
+        f'post_SIGCONT worker_exited={not worker_state_final.running} '
         f'(code={worker_state_final.exit_code}, '
-        f'after_unpause={round(t_worker_exit - t_unpause, 2)}s)'
+        f'after_sigcont={round(t_worker_exit - t_sigcont, 2)}s)'
     )
     record = RowRecord(
         row='L5',
-        fault='Worker docker pause (SIGSTOP equivalent) past running_stale_threshold, then unpause',
-        invariant='Attempt 1 horsies/fenced writes refused; <= 1 fenced commit; calibrate Risk 3 zombie window',
+        fault='SIGSTOP worker parent PID only (isolated child kept running) past running_stale_threshold, then SIGCONT',
+        invariant='Horsies/fenced writes from stale attempt 1 refused (<= 1 fenced commit); calibrate Risk 3 zombie child execution',
         clients='Python',
-        precondition='External side effects fenced by runtime.fencing_token (unfenced effects can duplicate)',
+        precondition='External side effects fenced by runtime.fencing_token (unfenced effects duplicate while child lacks claim lease)',
         verdict=verdict,
         calibrated=True,
         summary=summary,
@@ -115,18 +174,23 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
         invariants_ok=True,
         metrics={
             'task_id': task_id,
+            'parent_pid': parent_pid,
+            'child_pid': child_pid,
+            'parent_state_stopped': parent_state_stopped,
+            'child_state_while_parent_stopped': child_state_while_parent_stopped,
+            'parent_state_before_child_release': parent_state_before_child_release,
             'status': row.status,
             'attempts': [a['attempt'] for a in row.attempts],
-            'pause_to_attempt2_s': round(t_attempt2_done - t_pause, 2),
+            'sigstop_to_attempt2_s': round(t_attempt2_done - t_sigstop, 2),
             'committed_attempts': committed_attempts,
             'refused_attempts': refused_attempts,
             'unfenced_attempts': unfenced_attempts,
-            'attempt1_resumed_post_unpause': attempt1_resumed,
-            'attempt1_finished_post_unpause': attempt1_finished,
-            'worker_exited_post_unpause': worker_exit is not None,
+            'attempt1_resumed_while_parent_stopped': attempt1_resumed_while_parent_stopped,
+            'attempt1_finished_while_parent_stopped': attempt1_finished_while_parent_stopped,
+            'worker_exited_post_sigcont': worker_exit is not None,
             'worker_exit_code': worker_state_final.exit_code,
-            'worker_exit_after_unpause_s': (
-                round(t_worker_exit - t_unpause, 2) if worker_exit is not None else None
+            'worker_exit_after_sigcont_s': (
+                round(t_worker_exit - t_sigcont, 2) if worker_exit is not None else None
             ),
         },
     )

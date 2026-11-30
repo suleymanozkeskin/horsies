@@ -75,7 +75,29 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
 
     completed = sum(1 for r in rows if r.status == 'COMPLETED')
     failed = [r for r in rows if r.status != 'COMPLETED']
+    worker_logs = fault_env.docker.logs('worker', tail=250)
+    claim_pass_unknown_logged = 'statement `claim_pass` has an unknown outcome' in worker_logs
+    start_attempt_unknown_logged = (
+        'statement `start_attempt` has an unknown outcome' in worker_logs
+    )
+    failed_details = [
+        {
+            'task_id': r.task_id,
+            'status': r.status,
+            'error_code': r.error_code,
+            'terminalization_kind': r.terminalization_kind,
+            'attempts': len(r.attempts),
+        }
+        for r in failed
+    ]
     verdict: Verdict = 'GREEN' if (completed == TASK_COUNT and worker_state.running) else 'RED'
+
+    fail_note = ''
+    if failed:
+        fail_note = (
+            f', start_attempt_unknown_logged={start_attempt_unknown_logged} '
+            '(outcome.rs:1277-1282 leaves post-commit start_attempt RST to stale-running recovery)'
+        )
 
     record = RowRecord(
         row='L3',
@@ -87,8 +109,8 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
         calibrated=False,
         summary=(
             f'{completed}/{TASK_COUNT} COMPLETED in {round(t_done - t_clear, 2)}s after toxic clear '
-            f'(max_claimed_observed={max_claimed_observed}, failed={len(failed)}, '
-            f'worker_running={worker_state.running})'
+            f'(max_claimed_observed={max_claimed_observed}, claim_pass_unknown={claim_pass_unknown_logged}, '
+            f'failed={len(failed)}{fail_note}, worker_running={worker_state.running})'
         ),
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
@@ -96,6 +118,9 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             'task_count': TASK_COUNT,
             'completed': completed,
             'failed': len(failed),
+            'failed_details': failed_details,
+            'claim_pass_unknown_logged': claim_pass_unknown_logged,
+            'start_attempt_unknown_logged': start_attempt_unknown_logged,
             'max_claimed_observed': max_claimed_observed,
             'drain_after_clear_s': round(t_done - t_clear, 2),
             'worker_running': worker_state.running,

@@ -4,17 +4,23 @@ Cuts the worker's path to PostgreSQL silently via Toxiproxy ``timeout=0``
 (unprivileged, zero ``iptables`` / ``NET_ADMIN``) while attempt 1 is running
 and writing timestamped ticks every 200 ms.
 
-Calibrates:
-- Exact elapsed time until the OS-thread heartbeat watchdog kills the running
-  child (``last_tick_1 - t_blackhole`` vs ``fail_closed_window_s``).
-- Exact elapsed time until ``reaper`` recovers and finishes attempt 2
-  (``time_to_recovery_s``) and inter-attempt gap (zero concurrent overlap).
-- Whether the worker parent process itself exits during the blackhole or blocks
-  in shutdown drain (up to ``FAIL_CLOSED_EXIT_GRACE = 120 s`` before exit 77),
-  and its exit code once connectivity restores (Python CLI maps clean
-  ``RUNNER_HEARTBEAT_LOST`` stop to exit code 1).
-- Documents the ``LIVENESS_REGAIN_BOUND`` (60 s) / ``OWNER_GONE_SPAN`` (75 s)
-  compiled constant gap in ``fast`` profile.
+Code-grounded fail-closed behavior (origin/main ``4cb95b7c8``):
+- Heartbeat watchdog (``core/src/worker/runner_beats.rs:1185,1205-1245,1265-1286``):
+  when no runner beat lands for ``fail_closed_window = running_stale_threshold_ms / 2``,
+  closes ``LiveDispatches``, immediately calls ``kill_held_children`` (``SIGKILL``),
+  requests clean worker stop, and waits up to ``FAIL_CLOSED_EXIT_GRACE = 120s``
+  (``runner_beats.rs:67,1215``) before force-exiting ``77`` (``:59,1236``). On clean
+  stop within 120s, Python CLI maps ``RUNNER_HEARTBEAT_LOST`` to exit ``1``
+  (``clients/python/horsies/core/worker/core_run.py:252-266``).
+- Liveness watchdog (``core/src/worker/liveness.rs:62,71,79,680-743``):
+  compiled ``pub const LIVENESS_REGAIN_BOUND = 60s`` and ``OWNER_GONE_SPAN = 75s``.
+  If the liveness lock is unconfirmed past 60s while ``LiveDispatches::holds_any()``
+  is true (reached in ``default-bounds``, where ``60s < fail_closed_window = 150s``),
+  it calls ``kill_held_children`` (``:736``) and immediately force-exits ``79`` with
+  no drain (``:742``). In ``fast`` (``fail_closed_window = 4s < 60s``), the heartbeat
+  watchdog closes ``LiveDispatches`` at 4s so liveness sees ``NoneHeld`` and logs
+  ``PastBoundRunOn`` (``:689-708``); the liveness exit-79 path is therefore
+  ``INCONCLUSIVE`` in ``fast`` and must be verified in ``default-bounds``.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     run_id = fault_env.new_run_id('l7')
     await fault_env.start_worker_ready()
 
+    liveness_path_reachable = fault_env.timing.fail_closed_window_s > LIVENESS_REGAIN_BOUND_S
     attempt1_max_s = max(120.0, fault_env.timing.running_stale_s + 60.0)
     sent = await fault_l7_blackhole.send_async(
         run_id=run_id,
@@ -56,10 +63,21 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     t_blackhole = time.monotonic()
     fault_env.toxiproxy.add_blackhole('worker-pg', prefix='l7')
 
-    # Wait for reaper to recover and finish attempt 2 while worker remains blackholed.
+    time_to_worker_exit_s: float | None = None
+    if liveness_path_reachable:
+        # In default-bounds (fail_closed_window=150s > LIVENESS_REGAIN_BOUND=60s),
+        # liveness watchdog kills held child and exits 79 immediately at ~60s.
+        exited = fault_env.docker.wait_exit(
+            'worker',
+            timeout_s=LIVENESS_REGAIN_BOUND_S + 30.0,
+        )
+        if exited is not None:
+            time_to_worker_exit_s = round(time.monotonic() - t_blackhole, 2)
+
+    # Wait for reaper to recover and finish attempt 2 while blackhole remains active.
     recovery_wait_s = max(
         110.0,
-        fault_env.timing.running_stale_s + OWNER_GONE_SPAN_S + 30.0,
+        fault_env.timing.running_stale_s + OWNER_GONE_SPAN_S + 60.0,
     )
     [row] = wait_for_tasks_terminal(
         fault_env.direct_db_url,
@@ -68,13 +86,12 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     )
     t_recovered = time.monotonic()
 
-    # Check whether the worker parent exited on its own during the blackhole.
     state_during_blackhole = fault_env.docker.inspect('worker')
     worker_exited_during_blackhole = not state_during_blackhole.running
-    worker_logs_during = fault_env.docker.logs('worker', tail=120)
+    worker_logs_during = fault_env.docker.logs('worker', tail=160)
     child_killed_logged = 'killed a child that held tasks' in worker_logs_during
 
-    # Clear blackhole and observe whether worker exits cleanly now (exit 1 / 77 / 79).
+    # Clear blackhole and observe clean worker exit if still draining.
     t_clear = time.monotonic()
     fault_env.toxiproxy.clear_toxics('worker-pg')
     post_clear_exit = (
@@ -104,34 +121,64 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     )
 
     recovered_ok = row.status == 'COMPLETED' and [a['attempt'] for a in row.attempts] == [1, 2]
-    # Child is killed immediately at fail_closed_window (zero overlap), while the parent
-    # stays in shutdown drain for up to FAIL_CLOSED_EXIT_GRACE (120s) under blackhole
-    # and exits 1 (RUNNER_HEARTBEAT_LOST) if connectivity returns before 120s.
-    if worker_exited_during_blackhole and exit_code_final in (77, 79) and recovered_ok and zero_overlap:
-        verdict: Verdict = 'GREEN'
-    elif child_killed_logged and recovered_ok and zero_overlap:
-        verdict = 'AMBER'
-    else:
-        verdict = 'RED'
 
-    summary = (
-        f'child killed at +{child_stopped_after_blackhole_s}s '
-        f'(fail_closed_window={fault_env.timing.fail_closed_window_s}s, logged={child_killed_logged}); '
-        f'recovered={row.status} in {time_to_recovery_s}s with attempt_gap={attempt_gap_s}s '
-        f'(zero_overlap={zero_overlap}); '
-        f'parent_exited_during_blackhole={worker_exited_during_blackhole} '
-        f'(blocks in shutdown drain up to FAIL_CLOSED_EXIT_GRACE=120s; '
-        f'exit_code={exit_code_final} +{exit_after_clear_s}s after clear; '
-        f'LIVENESS_REGAIN_BOUND={LIVENESS_REGAIN_BOUND_S}s const)'
-    )
+    if liveness_path_reachable:
+        invariant = (
+            'Liveness watchdog kills held children and exits 79 at '
+            'LIVENESS_REGAIN_BOUND=60s (liveness.rs:62,79,726-743); '
+            'peer recovers with zero concurrent overlap'
+        )
+        if (
+            worker_exited_during_blackhole
+            and exit_code_final == 79
+            and child_killed_logged
+            and recovered_ok
+            and zero_overlap
+        ):
+            verdict: Verdict = 'GREEN'
+        else:
+            verdict = 'RED'
+        summary = (
+            f'liveness fail-closed exited code={exit_code_final} at +{time_to_worker_exit_s}s '
+            f'(LIVENESS_REGAIN_BOUND={LIVENESS_REGAIN_BOUND_S}s); '
+            f'child killed at +{child_stopped_after_blackhole_s}s (logged={child_killed_logged}); '
+            f'recovered={row.status} in {time_to_recovery_s}s with attempt_gap={attempt_gap_s}s '
+            f'(zero_overlap={zero_overlap})'
+        )
+    else:
+        invariant = (
+            'Heartbeat watchdog kills held children at fail_closed_window '
+            '(runner_beats.rs:1185,1213,1265) with zero overlap; liveness exit-79 '
+            'path (liveness.rs:62,689-743) unreachable under fast profile'
+        )
+        if (
+            child_killed_logged
+            and recovered_ok
+            and zero_overlap
+            and exit_code_final in (1, 77, 79)
+        ):
+            verdict = 'INCONCLUSIVE'
+        else:
+            verdict = 'RED'
+        summary = (
+            f'fast profile inconclusive for liveness exit-79 '
+            f'(fail_closed_window={fault_env.timing.fail_closed_window_s}s < '
+            f'compiled LIVENESS_REGAIN_BOUND={LIVENESS_REGAIN_BOUND_S}s, liveness.rs:62,689-708): '
+            f'heartbeat watchdog killed child at +{child_stopped_after_blackhole_s}s '
+            f'(logged={child_killed_logged}); recovered={row.status} in {time_to_recovery_s}s '
+            f'(attempt_gap={attempt_gap_s}s, zero_overlap={zero_overlap}); '
+            f'parent drained within 120s grace and exited {exit_code_final} '
+            f'+{exit_after_clear_s}s after clear (core_run.py:264-266)'
+        )
+
     record = RowRecord(
         row='L7',
         fault='Network blackhole (Toxiproxy timeout=0) between worker and DB',
-        invariant='Worker fails closed before peer starts attempt 2; zero concurrent overlap',
+        invariant=invariant,
         clients='Python',
         precondition=(
             'fail_stale_running=True; LIVENESS_REGAIN_BOUND=60s / OWNER_GONE_SPAN=75s '
-            'are compiled consts (not shortened by fast profile)'
+            'are compiled consts (liveness.rs:62,71)'
         ),
         verdict=verdict,
         calibrated=True,
@@ -140,9 +187,11 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
         invariants_ok=True,
         metrics={
             'task_id': task_id,
+            'liveness_path_reachable': liveness_path_reachable,
             'child_killed_logged': child_killed_logged,
             'child_stopped_after_blackhole_s': child_stopped_after_blackhole_s,
             'worker_exited_during_blackhole': worker_exited_during_blackhole,
+            'time_to_worker_exit_s': time_to_worker_exit_s,
             'worker_exit_code': exit_code_final,
             'exit_after_clear_s': exit_after_clear_s,
             'time_to_recovery_s': time_to_recovery_s,

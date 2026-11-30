@@ -257,6 +257,84 @@ class DockerCtl:
             return f'<failed to fetch logs: HTTP {status}>'
         return _demux_docker_logs(raw)
 
+    def exec_run(
+        self,
+        service: str,
+        cmd: list[str],
+        *,
+        timeout: float = 15.0,
+    ) -> tuple[int, str]:
+        """Run a short command inside a running ``service`` container via Docker Exec API."""
+        cid = self.find_service(service)
+        created = self._request_json(
+            'POST',
+            f'/containers/{cid}/exec',
+            body={
+                'AttachStdout': True,
+                'AttachStderr': True,
+                'Tty': False,
+                'Cmd': cmd,
+            },
+            allowed_statuses=(201,),
+            timeout=timeout,
+        )
+        exec_id = str(created['Id'])
+        status, raw = self._raw_request(
+            'POST',
+            f'{self._api_prefix}/exec/{exec_id}/start',
+            body={'Detach': False, 'Tty': False},
+            timeout=timeout,
+        )
+        if status != 200:
+            detail = raw.decode('utf-8', errors='replace')
+            raise RuntimeError(f'Docker exec start {exec_id} failed HTTP {status}: {detail}')
+        output = _demux_docker_logs(raw)
+        inspected = self._request_json(
+            'GET',
+            f'/exec/{exec_id}/json',
+            allowed_statuses=(200,),
+            timeout=timeout,
+        )
+        exit_code = int(inspected.get('ExitCode', 0))
+        return exit_code, output
+
+    def signal_pid(self, service: str, pid: int, signal_name: str) -> None:
+        """Send a POSIX signal (e.g. ``SIGSTOP``, ``SIGCONT``) to one PID inside ``service``."""
+        script = (
+            'import os, signal, sys; '
+            'os.kill(int(sys.argv[1]), getattr(signal, sys.argv[2]))'
+        )
+        rc, out = self.exec_run(
+            service,
+            ['/opt/venv/bin/python', '-c', script, str(pid), signal_name],
+        )
+        if rc != 0:
+            raise RuntimeError(
+                f'Failed to send {signal_name} to pid {pid} in {service!r} (rc={rc}): {out}'
+            )
+
+    def proc_state(self, service: str, pid: int) -> str | None:
+        """Read the Linux ``/proc/<pid>/status`` State code (e.g. 'R', 'S', 'T', 'Z') or None."""
+        script = (
+            'import pathlib, sys\n'
+            'p = pathlib.Path(f"/proc/{sys.argv[1]}/status")\n'
+            'if not p.exists():\n'
+            '    print("GONE")\n'
+            'else:\n'
+            '    for line in p.read_text().splitlines():\n'
+            '        if line.startswith("State:"):\n'
+            '            print(line.split()[1])\n'
+            '            break\n'
+        )
+        rc, out = self.exec_run(
+            service,
+            ['/opt/venv/bin/python', '-c', script, str(pid)],
+        )
+        if rc != 0:
+            return None
+        val = out.strip()
+        return None if (not val or val == 'GONE') else val
+
 
 def _demux_docker_logs(raw: bytes) -> str:
     """Demultiplex Docker non-TTY multiplexed log stream (8-byte frame headers)."""
