@@ -183,7 +183,7 @@ and the worker writes its runner heartbeats.
 
 ## Task Expiry
 
-Tasks can have a `good_until` deadline, set at send time:
+Tasks can have a `good_until` deadline, set at send time. The client builds the absolute time from the clock of the producer host, and the database compares it with the clock of the database. A skew between these clocks moves the expiry by the same amount.
 
 - **PENDING expiry:** If the task isn't claimed before `good_until`, the claim SQL skips it. The reaper periodically transitions unclaimed expired tasks to `EXPIRED`.
 - **CLAIMED expiry:** If the task was claimed but `good_until` passes before execution starts, the worker marks it `EXPIRED` directly instead of proceeding to `RUNNING`.

@@ -83,7 +83,7 @@ How the worker gets the cancel:
   that it holds, with one statement. It also does this read when a runner
   heartbeat of a run that it holds does not land. So a lost notice reaches
   the task code at most one `runner_heartbeat_interval_ms` (default 30 s)
-  later, while the heartbeat connection of the worker works.
+  later, while the runner heartbeats of the worker land. When the heartbeats fail, the worker fails closed instead: see [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats).
 
 `finished_at` of the `CANCELLED` attempt is the time of the cancel: from then
 on, no write of the run lands. The time when the code stopped, and how it

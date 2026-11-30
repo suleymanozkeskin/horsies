@@ -183,8 +183,9 @@ Two rules follow from that table:
   verdict. `UNKNOWN` exists so that an unreachable database is never reported as
   an uninitialized one, which would tell an operator to initialize a database
   that is merely down.
-- A failed probe that has a prior verdict keeps that verdict until the cache
-  expires and a read succeeds.
+- A failed probe that has a prior verdict keeps that verdict until a read
+  succeeds. The cache expiry does not remove it. A verdict of `MATCH` keeps the
+  actions enabled for as long as the database stays unreachable.
 
 `ABSENT`, `ZERO_X` and `UNKNOWN` stop the SPA at a full-screen state, so no
 read is issued from the dashboard.

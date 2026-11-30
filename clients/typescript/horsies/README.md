@@ -3,7 +3,7 @@
 The TypeScript client of horsies, a task queue and workflow engine on PostgreSQL, for Node and Bun.
 
 The Python client, the Rust client and this package run on one core, written in Rust. This package loads the core as a
-prebuilt native addon. The behaviour and the guarantees of the core are the same in each client.
+prebuilt native addon. The behaviour and the guarantees of the core are the same in each client, with these client differences. Python ignores an unknown key when it reads a value, and TypeScript refuses it. `SHARED_THREAD` children are not available on Bun.
 
 A database belongs to one client. The core refuses a database that the Python client or the Rust client installed.
 

@@ -47,7 +47,7 @@ So the beats of a task end when the worker kills its child (for example at `time
 
 The worker stops only when the reaper would fail its tasks, so the rule follows its recovery config. The worker decides it once, at start.
 
-With `fail_stale_running=True` (the default), the worker fails closed, so the reaper does not fail a task that still runs. If the heartbeat thread dies, or no heartbeat lands for half of `running_stale_threshold_ms`, the worker:
+With `fail_stale_running=True` (the default), the worker fails closed, so the reaper does not fail a task that still runs inside a live worker. If the heartbeat thread dies, or no heartbeat lands for half of `running_stale_threshold_ms`, the worker:
 
 1. Logs the cause at critical level
 2. Kills every child that holds a task, with its session
@@ -139,6 +139,8 @@ When a CLAIMED task has no recent claimer heartbeat:
 - Task reset to PENDING
 - Another worker will claim it
 - No data corruption risk
+
+One exception: a start whose commit reached the database and whose reply was lost. The worker cannot confirm the start, and it does not release the claim. The task ends `FAILED` with `WORKER_CRASHED`, and the task body ran zero times.
 
 ### Stale RUNNING Recovery
 

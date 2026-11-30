@@ -19,7 +19,7 @@ The simplest configuration - all tasks go to a single "default" queue.
 Characteristics:
 
 - Single queue named "default"
-- All tasks processed in order ( priority=100 --> means lowest )
+- Tasks are claimed by priority (priority=100 --> means lowest), then by `enqueued_at`, within one execution class. Tasks with equal priority and equal `enqueued_at` have no fixed order
 - No per-queue concurrency limits
 - A task cannot name a queue
 - FIFO applies
@@ -47,13 +47,13 @@ Workers claim tasks in priority order:
 2. Then priority=2, priority=3, etc.
 3. Within same priority, FIFO by `enqueued_at`
 
-This means "critical" tasks (priority=1) are always processed before "low" tasks (priority=100) when both are pending.
+This means "critical" tasks (priority=1) are claimed before "low" tasks (priority=100) when both are pending, within one execution class. A cap on a queue (`max_concurrency`), or a queue with `max_concurrency=0`, can hold a "critical" row back while a "low" row runs. See [Operational Notes](/horsies/workers/concurrency/#operational-notes).
 
 ## Queue Concurrency
 
 `max_concurrency` limits how many tasks from a queue can be RUNNING simultaneously **across the entire cluster**:
 
-- If `critical` has `max_concurrency=10`, at most 10 critical tasks run at once
+- If `critical` has `max_concurrency=10`, at most 10 critical tasks run at once in hard cap mode (`prefetch_buffer=0`). In soft-cap mode (`prefetch_buffer > 0`), two workers that start rows in the same instant can pass the cap. A rolling deploy can overshoot it by one pass
 - This is checked during claiming, not just per-worker
 - Useful for rate-limiting external API calls or database-heavy operations
 - `max_concurrency=None` removes the per-queue limit entirely (worker and

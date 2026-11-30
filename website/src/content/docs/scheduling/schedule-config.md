@@ -63,7 +63,7 @@ TaskSchedule(
 | `queue` | `str` | `None` | Queue override (CUSTOM mode); `None` uses the task's queue |
 | `enabled` | `bool` | `True` | Enable/disable this schedule |
 | `timezone` | `str` | `"UTC"` | Timezone for schedule evaluation |
-| `catch_up_missed` | `bool` | `False` | `True`: replay missed runs on restart. `False`: drop missed runs, fire only the most recent due slot |
+| `catch_up_missed` | `bool` | `False` | `True`: replay missed runs on restart, except when the state row of the schedule was deleted: the scheduler then creates the row again and replays no backlog. `False`: drop missed runs, fire only the most recent due slot |
 | `max_catch_up_runs` | `int` | `100` | Maximum runs to enqueue per scheduler tick when `catch_up_missed=True` (range: 1–10000) |
 
 ### Name
