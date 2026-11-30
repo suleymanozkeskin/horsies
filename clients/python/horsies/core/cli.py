@@ -41,6 +41,7 @@ from horsies.core.errors import (
 )
 from horsies.core.fleet_metrics import listen_address, run_fleet_metrics
 from horsies.core.logging import TEXT_LOGS, get_logger
+from horsies.core.models.crash_rule import CrashRule, crash_rule_text
 from horsies.core.models.log_format import JsonLogs, TextLogs
 from horsies.core.models.resilience import WorkerResilienceConfig
 from horsies.core.models.schema_mode import AppRole, SchemaMode
@@ -741,6 +742,7 @@ def check_command(args: argparse.Namespace) -> None:
             check_passed_text(
                 task_count=len(app.registered_task_names()),
                 declared_error_codes=app.declared_error_codes(),
+                crash_rules=app.crash_rules(),
                 tracing=app.config.tracing,
             ),
         )
@@ -776,13 +778,15 @@ def check_passed_text(
     *,
     task_count: int,
     declared_error_codes: Mapping[str, tuple[str, ...]],
+    crash_rules: Mapping[str, CrashRule],
     tracing: OtelTracing | NoTracing,
 ) -> str:
     """The success text of `horsies check`: the task count, then the
     declared error codes of each task that declares some, in task name
-    order, or `none`, then the tracing setting (`tracing_label`). The Rust
-    client prints the same lines before the tracing line (`CheckPassed`'s
-    `Display`). Pure."""
+    order, or `none`, then, when a task is registered, the crash rule of
+    each task in task name order (`crash_rule_text`), then the tracing
+    setting (`tracing_label`). The Rust client prints the same lines before
+    the tracing line (`CheckPassed`'s `Display`). Pure."""
     lines = ['ok: all validations passed', f'  {task_count} task(s) registered']
     match len(declared_error_codes):
         case 0:
@@ -793,6 +797,12 @@ def check_passed_text(
                 f'    {task_name}: {", ".join(codes)}'
                 for task_name, codes in sorted(declared_error_codes.items())
             )
+    if crash_rules:
+        lines.append('  after a worker crash (WORKER_CRASHED):')
+        lines.extend(
+            f'    {task_name}: {crash_rule_text(rule)}'
+            for task_name, rule in sorted(crash_rules.items())
+        )
     lines.append(f'  tracing: {tracing_label(tracing)}')
     return '\n'.join(lines)
 

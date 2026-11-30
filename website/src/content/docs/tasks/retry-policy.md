@@ -59,6 +59,19 @@ A client refuses any other entry when the task is defined: the Python client at 
 
 `WORKFLOW_STOPPED` is reserved and is not a task code, so no task declares it and `retry_for` cannot name it.
 
+## After a Worker Crash
+
+A crash is the end of an attempt without its result: a process kill, an out-of-memory kill, a kill at the drain deadline, an owner judged gone, a beat that is too old, a lost task end, or a body stopped after its claim was lost. The attempt ends with `WORKER_CRASHED`. The retry policy of the task decides the rest.
+
+| `WORKER_CRASHED` in `retry_for` | Result of a crash | The body |
+|---|---|---|
+| No (or the task has no retry policy) | The task ends `FAILED` with `WORKER_CRASHED` | Started at most once. It may have run in part; the error does not tell which part. |
+| Yes | A new attempt starts, up to `max_retries + 1` attempts (at most 21) | Can run more than once. Each external effect needs its own idempotency. |
+
+- A claimed task whose body did not start goes back to `PENDING`. This is not a crash.
+- "At most once" holds when no commit of a claim or of an attempt start is lost. An asynchronous failover can lose such a commit (see [Deployment Topology](/horsies/operations/deployment-topology/)).
+- `horsies check` prints this rule for each task: `ends FAILED; the body ran at most once`, or `retried, at most N attempts; the body can run more than once`. It adds no refusal and no warning. See [horsies check](/horsies/cli/#horsies-check).
+
 ## How Retries Work
 
 1. A task attempt fails with a code in `retry_for`.

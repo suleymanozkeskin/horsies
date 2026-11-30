@@ -37,6 +37,7 @@ from horsies.core.models.tasks import (
     RetryPolicy,
     OperationalCode,
 )
+from horsies.core.models.crash_rule import CrashRule, crash_rule_of_stored_options
 from horsies.core.task_decorator import (
     create_task_wrapper,
     resolve_node_queue_and_priority,
@@ -1942,6 +1943,26 @@ class Horsies:
             for name in sorted(self.tasks.keys_list())
             if self.tasks[name].error_codes
         }
+
+    def crash_rules(self) -> dict[str, CrashRule]:
+        """What a worker crash does to each registered task, by task name in
+        name order (`crash_rule_of_stored_options`). Call it after the check
+        passed, which refuses a retry policy that has no crash rule. Pure.
+
+        Raises: `RuntimeError` naming the task when its stored options hold
+        no crash rule; the check refuses those first, so it is a defect.
+        """
+        rules: dict[str, CrashRule] = {}
+        for name in sorted(self.tasks.keys_list()):
+            match crash_rule_of_stored_options(self.tasks[name].task_options_json):
+                case Ok(rule):
+                    rules[name] = rule
+                case Err(unreadable):
+                    raise RuntimeError(
+                        f"task '{name}': no crash rule after the check passed: "
+                        f'{unreadable.cause}'
+                    )
+        return rules
 
     def send_telemetry(self) -> SendTelemetry:
         """The telemetry of the task sends and workflow starts of this app,

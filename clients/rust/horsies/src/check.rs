@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 
+use horsies_core::core::task::crash_rule::CrashRule;
 use horsies_core::core::task::error::check_error_code_text;
 use horsies_core::handle::{CoreConnection, HandleClose};
 use horsies_core::{
@@ -48,6 +49,7 @@ use horsies_core::manifest::producer_manifest;
 pub struct CheckPassed {
     task_count: usize,
     declared_error_codes: BTreeMap<String, &'static [&'static str]>,
+    crash_rules: BTreeMap<String, CrashRule>,
 }
 
 impl CheckPassed {
@@ -63,12 +65,21 @@ impl CheckPassed {
     pub fn declared_error_codes(&self) -> &BTreeMap<String, &'static [&'static str]> {
         &self.declared_error_codes
     }
+
+    /// What a worker crash does to each registered task, by task name: the
+    /// task ends `FAILED`, or it is retried up to a number of attempts. A
+    /// task with no retry policy, or one whose `retry_for` does not name
+    /// `WORKER_CRASHED`, ends `FAILED`.
+    pub fn crash_rules(&self) -> &BTreeMap<String, CrashRule> {
+        &self.crash_rules
+    }
 }
 
 impl std::fmt::Display for CheckPassed {
     /// Python's success text of `horsies check`: the task count, then the
     /// declared error codes of each task that declares some, in task name
-    /// order, or `none`.
+    /// order, or `none`, then, when a task is registered, the crash rule of
+    /// each task in task name order.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
@@ -84,7 +95,15 @@ impl std::fmt::Display for CheckPassed {
                 }
                 Ok(())
             }
+        }?;
+        if self.crash_rules.is_empty() {
+            return Ok(());
         }
+        write!(formatter, "\n  after a worker crash (WORKER_CRASHED):")?;
+        for (task_name, rule) in &self.crash_rules {
+            write!(formatter, "\n    {task_name}: {rule}")?;
+        }
+        Ok(())
     }
 }
 
@@ -171,6 +190,7 @@ impl Horsies {
             true => Ok(CheckPassed {
                 task_count: self.tasks().len(),
                 declared_error_codes: declared_error_codes(self.tasks().iter()),
+                crash_rules: crash_rules(self.tasks().iter()),
             }),
             false => Err(ValidationReport::of(phase, schedule_errors)),
         }
@@ -224,6 +244,30 @@ fn declared_error_codes<'a>(
     tasks
         .filter(|(_name, task)| !task.error_codes().is_empty())
         .map(|(name, task)| (name.to_owned(), task.error_codes()))
+        .collect()
+}
+
+/// The crash rule of each registered task, by task name. A task with no
+/// options ends `FAILED`. The option phase passed before, so each retry
+/// policy is in range. Pure.
+///
+/// # Panics
+///
+/// When a retry policy that lists `WORKER_CRASHED` has a `max_retries`
+/// outside its range, which the option phase refuses first.
+fn crash_rules<'a>(
+    tasks: impl Iterator<Item = (&'a str, &'a RegisteredTask)>,
+) -> BTreeMap<String, CrashRule> {
+    tasks
+        .map(|(name, task)| {
+            let rule = match task.task_options() {
+                None => CrashRule::EndsFailed,
+                Some(options) => CrashRule::of_options(options).unwrap_or_else(|refused| {
+                    panic!("task '{name}': retry policy passed the option phase: {refused}")
+                }),
+            };
+            (name.to_owned(), rule)
+        })
         .collect()
 }
 
@@ -397,7 +441,8 @@ mod tests {
 
     use horsies_core::core::task::fn_trait::{BlockingTaskFn, RawTaskResult, TaskMetadata};
     use horsies_core::{
-        CustomCode, RetryPolicy, TaskErrorCode, TaskResult, DEFAULT_CANCEL_GRACE_MS,
+        BuiltInTaskCode, CustomCode, OperationalCode, OutcomeCode, RetryPolicy, TaskErrorCode,
+        TaskResult, DEFAULT_CANCEL_GRACE_MS,
     };
 
     use super::*;
@@ -627,6 +672,7 @@ mod tests {
             passed.to_string(),
             "ok: all validations passed\n  0 task(s) registered\n  declared error codes: none"
         );
+        assert!(passed.crash_rules().is_empty());
     }
 
     #[test]
@@ -648,7 +694,60 @@ mod tests {
         assert_eq!(
             passed.to_string(),
             "ok: all validations passed\n  3 task(s) registered\n  declared error codes:\n    \
-             charge: RATE_LIMITED, CARD_DECLINED\n    send_mail: BOUNCED"
+             charge: RATE_LIMITED, CARD_DECLINED\n    send_mail: BOUNCED\n  \
+             after a worker crash (WORKER_CRASHED):\n    \
+             charge: ends FAILED; the body ran at most once\n    \
+             resize: ends FAILED; the body ran at most once\n    \
+             send_mail: ends FAILED; the body ran at most once"
+        );
+    }
+
+    #[test]
+    fn the_check_prints_the_crash_rule_of_each_task_in_name_order() {
+        let mut app = Horsies::new(AppConfig::from_database_url(
+            "postgresql://localhost/horsies",
+        ))
+        .unwrap();
+        let retrying = |codes: Vec<TaskErrorCode>, name: &str| {
+            let mut task_options = options(name);
+            task_options.retry_policy = Some(RetryPolicy::fixed(vec![1, 2, 3], false).unwrap());
+            task_options.retry_for = Some(codes);
+            task(task_options)
+        };
+        let crashed =
+            TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(OperationalCode::WorkerCrashed));
+        let timeout = TaskErrorCode::BuiltIn(BuiltInTaskCode::Outcome(OutcomeCode::TaskTimeout));
+        app.register("sync_ledger", task(options("sync_ledger")))
+            .unwrap();
+        app.register(
+            "send_receipt",
+            retrying(vec![timeout, crashed.clone()], "send_receipt"),
+        )
+        .unwrap();
+        app.register(
+            "charge_card",
+            retrying(vec![crashed.clone()], "charge_card"),
+        )
+        .unwrap();
+        app.register(
+            "refund",
+            retrying(
+                vec![TaskErrorCode::BuiltIn(BuiltInTaskCode::Outcome(
+                    OutcomeCode::TaskTimeout,
+                ))],
+                "refund",
+            ),
+        )
+        .unwrap();
+        let text = app.check().unwrap().to_string();
+        assert_eq!(
+            text,
+            "ok: all validations passed\n  4 task(s) registered\n  declared error codes: none\n  \
+             after a worker crash (WORKER_CRASHED):\n    \
+             charge_card: retried, at most 4 attempts; the body can run more than once\n    \
+             refund: ends FAILED; the body ran at most once\n    \
+             send_receipt: retried, at most 4 attempts; the body can run more than once\n    \
+             sync_ledger: ends FAILED; the body ran at most once"
         );
     }
 

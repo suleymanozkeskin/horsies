@@ -31,6 +31,9 @@ pub fn check_cancel_grace_ms(milliseconds: u32) -> Result<u32, CancelGraceOutOfR
     }
 }
 
+/// The largest `max_retries` of a retry policy.
+pub const MAX_RETRIES: u32 = 20;
+
 /// The class of a task whose options name none.
 fn isolated() -> Execution {
     Execution::Isolated

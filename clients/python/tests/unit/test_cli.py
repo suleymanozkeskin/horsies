@@ -42,6 +42,7 @@ from horsies.core.errors import (
     ValidationReport,
     WorkflowValidationError,
 )
+from horsies.core.models.crash_rule import EndsFailed, RetriedUpTo
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.cluster_cap import NoClusterCap
 from horsies.core.models.recovery import RecoveryConfig
@@ -619,6 +620,7 @@ def _make_mock_app() -> MagicMock:
     app.get_discovered_task_modules = MagicMock(return_value=['my.tasks'])
     app.import_task_modules = MagicMock()
     app.registered_task_names = MagicMock(return_value=[])
+    app.crash_rules = MagicMock(return_value={})
 
     # Config sub-objects
     queue_mode = MagicMock()
@@ -1298,6 +1300,40 @@ class TestCheckCommand:
         assert exc_info.value.code == 0
 
         assert capsys.readouterr().out.splitlines()[-1] == '  tracing: OpenTelemetry'
+
+    @patch('horsies.core.cli.setup_logging', autospec=True)
+    @patch('horsies.core.cli.discover_app', autospec=True)
+    def test_the_success_text_prints_the_crash_rule_of_each_task_in_name_order(
+        self,
+        mock_discover: MagicMock,
+        _mock_logging: MagicMock,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        app = _make_mock_app()
+        app.check.return_value = _check_report()
+        app.registered_task_names.return_value = ['sync_ledger', 'send_receipt', 'charge_card']
+        app.declared_error_codes.return_value = {}
+        app.crash_rules.return_value = {
+            'sync_ledger': EndsFailed(),
+            'send_receipt': RetriedUpTo(attempts=4),
+            'charge_card': EndsFailed(),
+        }
+        mock_discover.return_value = (app, 'app', 'my.mod', None)
+
+        with pytest.raises(SystemExit) as exc_info:
+            check_command(_make_check_namespace())
+        assert exc_info.value.code == 0
+
+        assert capsys.readouterr().out == (
+            'ok: all validations passed\n'
+            '  3 task(s) registered\n'
+            '  declared error codes: none\n'
+            '  after a worker crash (WORKER_CRASHED):\n'
+            '    charge_card: ends FAILED; the body ran at most once\n'
+            '    send_receipt: retried, at most 4 attempts; the body can run more than once\n'
+            '    sync_ledger: ends FAILED; the body ran at most once\n'
+            '  tracing: off\n'
+        )
 
 
 # ---------------------------------------------------------------------------
