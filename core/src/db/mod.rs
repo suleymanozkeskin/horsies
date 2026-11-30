@@ -12,7 +12,8 @@
 //!    idle ping and [`StatementProtocol`].
 //! 4. A [`TypedStatement`] is bound with [`TypedStatement::bind`] and run with
 //!    [`CorePool::query`] / [`CorePool::execute`], or on a checked-out
-//!    [`PooledConnection`].
+//!    [`PooledConnection`]. Each run takes a [`WorkDeadline`], built by the
+//!    constructor of its class.
 //! 5. A failure is one of the three outcomes of [`StatementFailure`], each
 //!    with a [`Transience`].
 //! 6. [`PooledConnection::begin`] opens a [`Transaction`]; its `COMMIT` has
@@ -29,6 +30,7 @@
 
 mod connect;
 mod ddl;
+mod deadline;
 mod environment;
 mod failure;
 mod listener;
@@ -46,6 +48,7 @@ pub use connect::{
     DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS, DEFAULT_TCP_USER_TIMEOUT,
 };
 pub use ddl::{PartitionDdl, SqlIdentifier, SqlIdentifierError, MAX_IDENTIFIER_BYTES};
+pub use deadline::{DeadlineClass, WorkDeadline, WORST_END_AFTER_DEADLINE};
 pub use environment::{
     lookup_password, parse_password_file, read_password_file, variable_rule, ConnectionEnvironment,
     EnvironmentError, EnvironmentPassword, HomeDirectory, PasswordFileEntry, PasswordFileError,
@@ -65,8 +68,8 @@ pub use listener::{
     MAX_SUBSCRIPTIONS,
 };
 pub use pool::{
-    CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
-    PoolSizingError, PoolStatus, PooledConnection, Reserve, DEFAULT_IDLE_PING_AFTER,
+    CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, LoopWork, PoolPlan, PoolRole,
+    PoolSizing, PoolSizingError, PoolStatus, PooledConnection, Reserve, DEFAULT_IDLE_PING_AFTER,
     IDLE_PING_BOUND, KEPT_OPEN_CHECK_INTERVAL, KEPT_SESSION_SETUP_SQL, POSTGRES_MAX_BACKENDS,
     WORKER_RESERVED_CONNECTIONS,
 };
@@ -76,8 +79,8 @@ pub use session_lock::{
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 pub use statement::{
-    BoundStatement, ParameterBinder, ParameterType, SqlScript, StatementBound, StatementProtocol,
-    TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    BoundStatement, ParameterBinder, ParameterType, SqlScript, StatementProtocol, TypedStatement,
+    CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 pub use tls::{
     plan_tls, probe_default_tls_files, AttemptOrder, ClientFile, ClientIdentity, DefaultFile,

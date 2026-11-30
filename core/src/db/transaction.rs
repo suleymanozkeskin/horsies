@@ -23,9 +23,11 @@
 
 use tokio_postgres::Row;
 
+use super::deadline::WorkDeadline;
 use super::failure::{NotSentCause, StatementFailure};
 use super::pool::PooledConnection;
-use super::statement::{BoundStatement, SqlScript, StatementBound};
+use super::statement::{BoundStatement, SqlScript};
+use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 
 /// The isolation level of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,14 +152,18 @@ pub enum DiscardReason {
 
 impl PooledConnection {
     /// Sends `BEGIN` with the isolation level and opens a transaction.
+    /// `BEGIN`, each statement, `COMMIT` and `ROLLBACK` take a deadline each:
+    /// a caller that keeps one unit deadline passes the same value to all.
     ///
     /// Errors: the three outcomes of the `BEGIN` statement. After an error
     /// no transaction is open; a discarded connection runs nothing more.
     pub async fn begin(
         &mut self,
         isolation: IsolationLevel,
+        deadline: WorkDeadline,
     ) -> Result<Transaction<'_>, StatementFailure> {
-        self.command(TransactionCommand::Begin(isolation)).await?;
+        self.command(TransactionCommand::Begin(isolation), deadline)
+            .await?;
         Ok(Transaction {
             connection: self,
             state: TransactionState::Open,
@@ -166,6 +172,19 @@ impl PooledConnection {
 }
 
 impl Transaction<'_> {
+    /// The deadline of a unit of work for a caller, from now: for a step that
+    /// follows a run with no deadline ([`Transaction::run_schema_change`]),
+    /// which has used up an earlier deadline.
+    pub fn caller_work_deadline(&self) -> WorkDeadline {
+        self.connection.caller_work_deadline()
+    }
+
+    /// The deadline of a unit of the worker parent, from now, as
+    /// [`PooledConnection::worker_parent_work_deadline`].
+    pub fn worker_parent_work_deadline(&self) -> WorkDeadline {
+        self.connection.worker_parent_work_deadline()
+    }
+
     /// Runs one statement in the transaction and reads every row.
     ///
     /// A failure aborts the transaction (`StatementRefused`) or breaks it
@@ -173,11 +192,11 @@ impl Transaction<'_> {
     pub async fn query(
         &mut self,
         statement: &BoundStatement<'_>,
-        bound: StatementBound,
+        deadline: WorkDeadline,
     ) -> Result<Vec<Row>, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_open(name)?;
-        let result = self.connection.query(statement, bound).await;
+        let result = self.connection.query(statement, deadline).await;
         self.observe(name, &result);
         result
     }
@@ -187,11 +206,11 @@ impl Transaction<'_> {
     pub async fn execute(
         &mut self,
         statement: &BoundStatement<'_>,
-        bound: StatementBound,
+        deadline: WorkDeadline,
     ) -> Result<u64, StatementFailure> {
         let name = statement.statement().name();
         self.ensure_open(name)?;
-        let result = self.connection.execute(statement, bound).await;
+        let result = self.connection.execute(statement, deadline).await;
         self.observe(name, &result);
         result
     }
@@ -202,29 +221,56 @@ impl Transaction<'_> {
     pub async fn run_script(
         &mut self,
         script: &SqlScript,
-        bound: StatementBound,
+        deadline: WorkDeadline,
     ) -> Result<(), StatementFailure> {
         let name = script.name();
         self.ensure_open(name)?;
-        let result = self.connection.run_script(script, bound).await;
+        let result = self.connection.run_script(script, deadline).await;
         self.observe(name, &result);
         result
     }
 
-    /// Commits the transaction. The outcomes are in the module documentation.
-    pub async fn commit(mut self) -> Result<(), StatementFailure> {
+    /// Runs a schema change in the transaction with no deadline, as
+    /// [`PooledConnection::run_schema_change`]. Failures as in
+    /// [`Transaction::query`].
+    pub(crate) async fn run_schema_change(
+        &mut self,
+        change: &SchemaChange<'_>,
+        lock: &InstallLockHeld,
+    ) -> Result<(), StatementFailure> {
+        let name = change.script().name();
+        self.ensure_open(name)?;
+        let result = self.connection.run_schema_change(change, lock).await;
+        self.observe(name, &result);
+        result
+    }
+
+    /// Commits the transaction within `deadline`. The outcomes are in the
+    /// module documentation; a `COMMIT` with no reply at its deadline and its
+    /// cancel grace is `OutcomeUnknown`.
+    pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = TransactionCommand::Commit.name();
         match self.state {
             TransactionState::Open => {
-                let result = self.connection.command(TransactionCommand::Commit).await;
+                let result = self
+                    .connection
+                    .command(TransactionCommand::Commit, deadline)
+                    .await;
                 self.state = TransactionState::Ended;
+                if let Err(StatementFailure::NotSent { .. }) = &result {
+                    // `COMMIT` was not sent (its deadline had passed), so the
+                    // transaction is still open on the server. The connection
+                    // runs nothing more; the server rolls the transaction
+                    // back when the socket closes.
+                    self.connection.discard();
+                }
                 result
             }
             TransactionState::Aborted { failed_statement } => {
                 // A failed ROLLBACK discards the connection, and the server
                 // ends the transaction when the socket closes; the answer to
                 // the caller is the same either way.
-                let _rollback = self.finish_with_rollback().await;
+                let _rollback = self.finish_with_rollback(deadline).await;
                 Err(StatementFailure::NotSent {
                     statement: name,
                     cause: NotSentCause::TransactionAborted { failed_statement },
@@ -240,11 +286,13 @@ impl Transaction<'_> {
         }
     }
 
-    /// Rolls the transaction back. Nothing of it commits in any outcome.
-    pub async fn rollback(mut self) -> RollbackOutcome {
+    /// Rolls the transaction back within `deadline`. Nothing of it commits in
+    /// any outcome. A `ROLLBACK` that was not sent or has no reply discards
+    /// the connection.
+    pub async fn rollback(mut self, deadline: WorkDeadline) -> RollbackOutcome {
         match self.state {
             TransactionState::Open | TransactionState::Aborted { .. } => {
-                self.finish_with_rollback().await
+                self.finish_with_rollback(deadline).await
             }
             TransactionState::Broken | TransactionState::Ended => {
                 self.state = TransactionState::Ended;
@@ -253,8 +301,11 @@ impl Transaction<'_> {
         }
     }
 
-    async fn finish_with_rollback(&mut self) -> RollbackOutcome {
-        let result = self.connection.command(TransactionCommand::Rollback).await;
+    async fn finish_with_rollback(&mut self, deadline: WorkDeadline) -> RollbackOutcome {
+        let result = self
+            .connection
+            .command(TransactionCommand::Rollback, deadline)
+            .await;
         self.state = TransactionState::Ended;
         match result {
             Ok(()) => RollbackOutcome::RolledBack,
@@ -289,7 +340,12 @@ impl Transaction<'_> {
                     failed_statement: statement,
                 };
             }
+            // The transaction is open on the server, or may be: a statement
+            // that was not sent (its deadline had passed) leaves it open. The
+            // connection runs nothing more; the server rolls the transaction
+            // back when the socket closes.
             Err(StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. }) => {
+                self.connection.discard();
                 self.state = TransactionState::Broken;
             }
         }

@@ -95,9 +95,10 @@ use crate::broker::core_rows::{
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
-    RefusalCause, RollbackOutcome, Row, SqlScript, StatementBound, StatementFailure, Transaction,
-    TypedStatement,
+    RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
 };
+pub(crate) mod proof;
+use proof::{InstallLockHeld, SchemaChange};
 
 /// Name of the horsies-owned migrations bookkeeping table.
 pub const MIGRATIONS_TABLE: &str = "horsies_migrations";
@@ -1384,10 +1385,12 @@ async fn index_holder_on(
     log: StatementLog,
 ) -> Result<IndexHolder, SchemaInstallError> {
     let statement = &READ_INDEX_HOLDER;
+    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
         &statement.bind().value(&name).value(&table).finish(),
+        deadline,
     )
     .await?;
     index_holder_of(&one_row(rows, statement)?)
@@ -1401,10 +1404,12 @@ async fn index_holder_in(
     log: StatementLog,
 ) -> Result<IndexHolder, SchemaInstallError> {
     let statement = &READ_INDEX_HOLDER;
+    let deadline = transaction.caller_work_deadline();
     let rows = query_in(
         transaction,
         log,
         &statement.bind().value(&name).value(&table).finish(),
+        deadline,
     )
     .await?;
     index_holder_of(&one_row(rows, statement)?)
@@ -1453,12 +1458,14 @@ fn name_held_elsewhere(
 /// fails leaves an invalid index, which the next install replaces or drops.
 async fn install_exact_indexes(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     migration: &EmbeddedMigration,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
     for index in migration.exact_indexes {
         drop_leftover(
             connection,
+            lock,
             migration.version,
             index.build_name,
             index.table,
@@ -1468,6 +1475,7 @@ async fn install_exact_indexes(
         .await?;
         drop_leftover(
             connection,
+            lock,
             migration.version,
             index.claim_name,
             index.table,
@@ -1475,7 +1483,7 @@ async fn install_exact_indexes(
             log,
         )
         .await?;
-        match inspect_exact_index(connection, migration.version, index, log).await? {
+        match inspect_exact_index(connection, lock, migration.version, index, log).await? {
             ExactIndexState::Matches => {}
             ExactIndexState::Absent => {
                 tracing::info!(
@@ -1483,7 +1491,7 @@ async fn install_exact_indexes(
                     "building an index of a schema migration"
                 );
                 connection
-                    .run_script(&index.create, StatementBound::ConnectionTimeouts)
+                    .run_schema_change(&SchemaChange::of(&index.create), lock)
                     .await?;
             }
             ExactIndexState::Differs => {
@@ -1491,7 +1499,7 @@ async fn install_exact_indexes(
                     index = index.name,
                     "replacing an index of a schema migration"
                 );
-                replace_exact_index(connection, migration.version, index, log).await?;
+                replace_exact_index(connection, lock, migration.version, index, log).await?;
             }
         }
     }
@@ -1505,6 +1513,7 @@ async fn install_exact_indexes(
 /// name; `Statement` or `RowDecode` when a step fails.
 async fn drop_leftover(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     version: i64,
     name: &'static str,
     table: &'static str,
@@ -1520,7 +1529,7 @@ async fn drop_leftover(
                 "dropping an index that an interrupted install left"
             );
             Ok(connection
-                .run_script(drop, StatementBound::ConnectionTimeouts)
+                .run_schema_change(&SchemaChange::of(drop), lock)
                 .await?)
         }
     }
@@ -1534,19 +1543,25 @@ async fn drop_leftover(
 /// name; `Statement` or `RowDecode` when a step fails.
 async fn inspect_exact_index(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     version: i64,
     index: &ExactIndex,
     log: StatementLog,
 ) -> Result<ExactIndexState, SchemaInstallError> {
-    let mut transaction = connection.begin(IsolationLevel::ReadCommitted).await?;
-    let state = inspect_in(&mut transaction, version, index, log).await;
+    let deadline = connection.caller_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+    let state = inspect_in(&mut transaction, lock, version, index, log).await;
     // The transaction read the catalog and built the temporary form only.
-    let _rolled_back: RollbackOutcome = transaction.rollback().await;
+    let deadline = transaction.caller_work_deadline();
+    let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
     state
 }
 
 async fn inspect_in(
     transaction: &mut Transaction<'_>,
+    lock: &InstallLockHeld,
     version: i64,
     index: &ExactIndex,
     log: StatementLog,
@@ -1557,9 +1572,10 @@ async fn inspect_in(
         IndexHolder::Table => {}
     }
     transaction
-        .run_script(&index.expected, StatementBound::ConnectionTimeouts)
+        .run_schema_change(&SchemaChange::of(&index.expected), lock)
         .await?;
     let statement = &READ_INDEX_FORM_MATCHES;
+    let deadline = transaction.caller_work_deadline();
     let rows = query_in(
         transaction,
         log,
@@ -1568,6 +1584,7 @@ async fn inspect_in(
             .value(&index.name)
             .value(&index.table)
             .finish(),
+        deadline,
     )
     .await?;
     let matches: bool = column(&one_row(rows, statement)?, statement, "matches")?;
@@ -1589,16 +1606,17 @@ async fn inspect_in(
 /// drops the leftover.
 async fn replace_exact_index(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     version: i64,
     index: &ExactIndex,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
     connection
-        .run_script(&index.build, StatementBound::ConnectionTimeouts)
+        .run_schema_change(&SchemaChange::of(&index.build), lock)
         .await?;
-    swap_in_built_index(connection, version, index, log).await?;
+    swap_in_built_index(connection, lock, version, index, log).await?;
     Ok(connection
-        .run_script(&index.drop_claim, StatementBound::ConnectionTimeouts)
+        .run_schema_change(&SchemaChange::of(&index.drop_claim), lock)
         .await?)
 }
 
@@ -1613,15 +1631,23 @@ async fn replace_exact_index(
 /// fails; the transaction is rolled back.
 async fn swap_in_built_index(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     version: i64,
     index: &ExactIndex,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    let mut transaction = connection.begin(IsolationLevel::ReadCommitted).await?;
-    match swap_in(&mut transaction, version, index, log).await {
-        Ok(()) => Ok(transaction.commit().await?),
+    let deadline = connection.caller_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+    match swap_in(&mut transaction, lock, version, index, log).await {
+        Ok(()) => {
+            let deadline = transaction.caller_work_deadline();
+            Ok(transaction.commit(deadline).await?)
+        }
         Err(failure) => {
-            let _rolled_back: RollbackOutcome = transaction.rollback().await;
+            let deadline = transaction.caller_work_deadline();
+            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             Err(failure)
         }
     }
@@ -1629,6 +1655,7 @@ async fn swap_in_built_index(
 
 async fn swap_in(
     transaction: &mut Transaction<'_>,
+    lock: &InstallLockHeld,
     version: i64,
     index: &ExactIndex,
     log: StatementLog,
@@ -1640,7 +1667,7 @@ async fn swap_in(
         }
     }
     transaction
-        .run_script(&index.claim, StatementBound::ConnectionTimeouts)
+        .run_schema_change(&SchemaChange::of(&index.claim), lock)
         .await?;
     match index_holder_in(transaction, index.claim_name, index.table, log).await? {
         IndexHolder::Table => {}
@@ -1649,7 +1676,7 @@ async fn swap_in(
         }
     }
     Ok(transaction
-        .run_script(&index.promote, StatementBound::ConnectionTimeouts)
+        .run_schema_change(&SchemaChange::of(&index.promote), lock)
         .await?)
 }
 
@@ -1666,6 +1693,7 @@ async fn swap_in(
 /// migration that an install applies.
 async fn remove_retired_indexes(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     migrations: &[EmbeddedMigration],
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
@@ -1673,6 +1701,7 @@ async fn remove_retired_indexes(
         for index in migration.retired_indexes {
             drop_leftover(
                 connection,
+                lock,
                 migration.version,
                 index.claim_name,
                 index.table,
@@ -1680,11 +1709,11 @@ async fn remove_retired_indexes(
                 log,
             )
             .await?;
-            match claim_retired_index(connection, migration.version, index, log).await? {
+            match claim_retired_index(connection, lock, migration.version, index, log).await? {
                 RetiredClaim::Claimed => {
                     tracing::info!(index = index.name, "dropping a retired index");
                     connection
-                        .run_script(&index.drop_claim, StatementBound::ConnectionTimeouts)
+                        .run_schema_change(&SchemaChange::of(&index.drop_claim), lock)
                         .await?;
                 }
                 RetiredClaim::Absent => {}
@@ -1711,18 +1740,24 @@ enum RetiredClaim {
 /// name, or the claim name after the rename; the transaction is rolled back.
 async fn claim_retired_index(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     version: i64,
     index: &RetiredIndex,
     log: StatementLog,
 ) -> Result<RetiredClaim, SchemaInstallError> {
-    let mut transaction = connection.begin(IsolationLevel::ReadCommitted).await?;
-    match claim_in(&mut transaction, version, index, log).await {
+    let deadline = connection.caller_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+    match claim_in(&mut transaction, lock, version, index, log).await {
         Ok(claim) => {
-            transaction.commit().await?;
+            let deadline = transaction.caller_work_deadline();
+            transaction.commit(deadline).await?;
             Ok(claim)
         }
         Err(failure) => {
-            let _rolled_back: RollbackOutcome = transaction.rollback().await;
+            let deadline = transaction.caller_work_deadline();
+            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             Err(failure)
         }
     }
@@ -1730,6 +1765,7 @@ async fn claim_retired_index(
 
 async fn claim_in(
     transaction: &mut Transaction<'_>,
+    lock: &InstallLockHeld,
     version: i64,
     index: &RetiredIndex,
     log: StatementLog,
@@ -1740,7 +1776,7 @@ async fn claim_in(
         IndexHolder::Table => {}
     }
     transaction
-        .run_script(&index.claim, StatementBound::ConnectionTimeouts)
+        .run_schema_change(&SchemaChange::of(&index.claim), lock)
         .await?;
     match index_holder_in(transaction, index.claim_name, index.table, log).await? {
         IndexHolder::Table => Ok(RetiredClaim::Claimed),
@@ -1821,7 +1857,8 @@ async fn install_once(
         InstallAction::ApplyFrom(_) | InstallAction::CompleteInstall => {}
     }
     let mut session = LockSession::acquire(pool, lock, log).await?;
-    let installed = install_under_lock(&mut session.connection, own, log).await;
+    let installed =
+        install_under_lock(&mut session.attempt.connection, &session.held, own, log).await;
     let released = session.release(lock.key, log).await;
     match (installed, released) {
         (Ok(()), released) => released,
@@ -1870,6 +1907,7 @@ async fn checkout(
 /// after them is current or refused.
 async fn install_under_lock(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     own: ClientFamily,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
@@ -1878,7 +1916,9 @@ async fn install_under_lock(
         match decide(&state, own) {
             InstallAction::Ready => return Ok(()),
             InstallAction::Refuse(refusal) => return Err(refusal.into()),
-            InstallAction::ApplyFrom(first) => apply_pending(connection, first, own, log).await?,
+            InstallAction::ApplyFrom(first) => {
+                apply_pending(connection, lock, first, own, log).await?;
+            }
             InstallAction::CompleteInstall => complete_install(connection, own, log).await?,
         }
         state = read_state(connection, log).await?;
@@ -1902,10 +1942,12 @@ async fn read_state(
     log: StatementLog,
 ) -> Result<DatabaseState, SchemaInstallError> {
     let limit = CATALOG_ROW_LIMIT;
+    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
         &READ_SCHEMA_CATALOG.bind().value(&limit).finish(),
+        deadline,
     )
     .await?;
     let catalog = catalog_row(&one_row(rows, &READ_SCHEMA_CATALOG)?)?;
@@ -1937,7 +1979,8 @@ async fn read_reader_presence(
     log: StatementLog,
 ) -> Result<ReaderPresence, SchemaInstallError> {
     let statement = &READ_READERS_PUBLISHED;
-    let rows = query_on(connection, log, &statement.bind().finish()).await?;
+    let deadline = connection.caller_work_deadline();
+    let rows = query_on(connection, log, &statement.bind().finish(), deadline).await?;
     let published: bool = column(&one_row(rows, statement)?, statement, "readers_published")?;
     Ok(match published {
         true => ReaderPresence::Published,
@@ -1963,7 +2006,14 @@ async fn read_bookkeeping(
     statement: &'static TypedStatement,
 ) -> Result<Bookkeeping, SchemaInstallError> {
     let limit = CATALOG_ROW_LIMIT;
-    let rows = query_on(connection, log, &statement.bind().value(&limit).finish()).await?;
+    let deadline = connection.caller_work_deadline();
+    let rows = query_on(
+        connection,
+        log,
+        &statement.bind().value(&limit).finish(),
+        deadline,
+    )
+    .await?;
     let mut applied = rows
         .iter()
         .map(|row| applied_migration(row, statement))
@@ -1997,11 +2047,12 @@ fn applied_migration(
 /// ([`apply_chain`]).
 async fn apply_pending(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     first: usize,
     own: ClientFamily,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    apply_chain(connection, embedded_migrations(), first, own, log).await
+    apply_chain(connection, lock, embedded_migrations(), first, own, log).await
 }
 
 /// Applies the migrations of `chain` from index `first` on, in order
@@ -2023,6 +2074,7 @@ async fn apply_pending(
 /// migration that admits `own` commits writes no family row.
 async fn apply_chain(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     chain: &[EmbeddedMigration],
     first: usize,
     own: ClientFamily,
@@ -2034,10 +2086,10 @@ async fn apply_chain(
             description = migration.description,
             "installing schema migration",
         );
-        install_exact_indexes(connection, migration, log).await?;
+        install_exact_indexes(connection, lock, migration, log).await?;
         let family_row = family_row_at(chain, position, own);
-        apply_migration(connection, migration, family_row, log).await?;
-        remove_retired_indexes(connection, &chain[..=position], log).await?;
+        apply_migration(connection, lock, migration, family_row, log).await?;
+        remove_retired_indexes(connection, lock, &chain[..=position], log).await?;
     }
     Ok(())
 }
@@ -2051,18 +2103,26 @@ async fn apply_chain(
 /// migration stays; the failure is returned.
 async fn apply_migration(
     connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
     migration: &EmbeddedMigration,
     family_row: FamilyRow,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    let mut transaction = connection.begin(IsolationLevel::ReadCommitted).await?;
-    match migration_statements(&mut transaction, migration, family_row, log).await {
-        Ok(()) => Ok(transaction.commit().await?),
+    let deadline = connection.caller_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+    match migration_statements(&mut transaction, lock, migration, family_row, log).await {
+        Ok(()) => {
+            let deadline = transaction.caller_work_deadline();
+            Ok(transaction.commit(deadline).await?)
+        }
         Err(failure) => {
             // The failure is the answer. A failed ROLLBACK discards the
             // connection, and the server rolls the transaction back when the
             // socket closes.
-            let _rolled_back: RollbackOutcome = transaction.rollback().await;
+            let deadline = transaction.caller_work_deadline();
+            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             Err(failure)
         }
     }
@@ -2070,13 +2130,14 @@ async fn apply_migration(
 
 async fn migration_statements(
     transaction: &mut Transaction<'_>,
+    lock: &InstallLockHeld,
     migration: &EmbeddedMigration,
     family_row: FamilyRow,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
     let started = Instant::now();
     transaction
-        .run_script(&migration.script, StatementBound::ConnectionTimeouts)
+        .run_schema_change(&SchemaChange::of(&migration.script), lock)
         .await?;
     let execution_time = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
     match migration.readers {
@@ -2091,6 +2152,9 @@ async fn migration_statements(
         ReaderPublication::NotPublished => {}
     }
     let checksum = migration.checksum.to_vec();
+    // The migration text ran with no deadline; the bookkeeping rows are
+    // ordinary statements with a fresh deadline.
+    let deadline = transaction.caller_work_deadline();
     let _recorded = execute_in(
         transaction,
         log,
@@ -2101,15 +2165,18 @@ async fn migration_statements(
             .value(&checksum)
             .value(&execution_time)
             .finish(),
+        deadline,
     )
     .await?;
     match family_row {
         FamilyRow::Written(own) => {
             let family = own.as_str();
+            let deadline = transaction.caller_work_deadline();
             let _recorded = execute_in(
                 transaction,
                 log,
                 &RECORD_CLIENT_FAMILY.bind().value(&family).finish(),
+                deadline,
             )
             .await?;
         }
@@ -2147,7 +2214,8 @@ async fn publish_history_readers(
     log: StatementLog,
 ) -> Result<PublishedReaders, SchemaInstallError> {
     let statement = &PUBLISH_HISTORY_READERS;
-    let rows = query_in(transaction, log, &statement.bind().finish()).await?;
+    let deadline = transaction.caller_work_deadline();
+    let rows = query_in(transaction, log, &statement.bind().finish(), deadline).await?;
     let outcome: String = column(&one_row(rows, statement)?, statement, "outcome")?;
     match outcome.as_str() {
         "PUBLISHED" => Ok(PublishedReaders::Published),
@@ -2174,10 +2242,14 @@ async fn complete_install(
     own: ClientFamily,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    let mut transaction = connection.begin(IsolationLevel::ReadCommitted).await?;
+    let deadline = connection.caller_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     match publish_history_readers(&mut transaction, log).await {
         Ok(published) => {
-            transaction.commit().await?;
+            let deadline = transaction.caller_work_deadline();
+            transaction.commit(deadline).await?;
             tracing::info!(
                 outcome = published.as_str(),
                 "history readers published by the install of a current schema",
@@ -2185,7 +2257,8 @@ async fn complete_install(
         }
         Err(failure) => {
             // The failure is the answer, as in `apply_migration`.
-            let _rolled_back: RollbackOutcome = transaction.rollback().await;
+            let deadline = transaction.caller_work_deadline();
+            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             return Err(failure);
         }
     }
@@ -2202,10 +2275,11 @@ async fn record_family(
 ) -> Result<(), StatementFailure> {
     let family = own.as_str();
     log.log(&RECORD_CLIENT_FAMILY);
+    let deadline = connection.caller_work_deadline();
     let _recorded = connection
         .execute(
             &RECORD_CLIENT_FAMILY.bind().value(&family).finish(),
-            StatementBound::ConnectionTimeouts,
+            deadline,
         )
         .await?;
     Ok(())
@@ -2215,18 +2289,35 @@ async fn record_family(
 /// release succeeds the session may hold the lock, so dropping it discards
 /// the connection: the server ends the session and its locks, and no
 /// connection that may hold the lock goes back to the pool.
-struct LockSession {
+struct LockAttempt {
     connection: PooledConnection,
     hold: LockHold,
 }
 
-/// Whether the session of a [`LockSession`] may hold the install lock.
+/// Whether the session of a [`LockAttempt`] may hold the install lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LockHold {
     /// A try was sent: the session may hold the lock.
     MayHold,
     /// The last try was refused, or the release succeeded.
     NotHeld,
+}
+
+impl Drop for LockAttempt {
+    fn drop(&mut self) {
+        match self.hold {
+            LockHold::MayHold => self.connection.discard(),
+            LockHold::NotHeld => {}
+        }
+    }
+}
+
+/// A session that holds the install lock. Its [`InstallLockHeld`] is the
+/// proof that the schema changes of the install need; [`LockSession::release`]
+/// consumes the session, and with it the proof.
+struct LockSession {
+    attempt: LockAttempt,
+    held: InstallLockHeld,
 }
 
 impl LockSession {
@@ -2245,16 +2336,18 @@ impl LockSession {
         log: StatementLog,
     ) -> Result<LockSession, SchemaInstallError> {
         let connection = checkout(pool, &TRY_INSTALL_LOCK).await?;
-        let mut session = LockSession {
+        let mut attempt = LockAttempt {
             connection,
             hold: LockHold::MayHold,
         };
         let started = Instant::now();
         loop {
+            let deadline = attempt.connection.caller_work_deadline();
             let rows = query_on(
-                &mut session.connection,
+                &mut attempt.connection,
                 log,
                 &TRY_INSTALL_LOCK.bind().value(&lock.key).finish(),
+                deadline,
             )
             .await?;
             let acquired: bool = column(
@@ -2263,9 +2356,14 @@ impl LockSession {
                 "acquired",
             )?;
             match (acquired, started.elapsed() >= lock.wait) {
-                (true, _) => return Ok(session),
+                (true, _) => {
+                    return Ok(LockSession {
+                        attempt,
+                        held: InstallLockHeld::acquired(),
+                    })
+                }
                 (false, true) => {
-                    session.hold = LockHold::NotHeld;
+                    attempt.hold = LockHold::NotHeld;
                     return Err(SchemaInstallError::Lock(
                         InstallLockFailure::WaitBoundReached { waited: lock.wait },
                     ));
@@ -2282,9 +2380,9 @@ impl LockSession {
     /// connection is discarded, which ends the session and any lock it still
     /// holds.
     async fn release(mut self, key: i64, log: StatementLog) -> Result<(), SchemaInstallError> {
-        match release_lock(&mut self.connection, key, log).await {
+        match release_lock(&mut self.attempt.connection, key, log).await {
             Ok(true) => {
-                self.hold = LockHold::NotHeld;
+                self.attempt.hold = LockHold::NotHeld;
                 Ok(())
             }
             Ok(false) => Err(SchemaInstallError::Lock(InstallLockFailure::OwnershipLost)),
@@ -2300,24 +2398,17 @@ impl LockSession {
     }
 }
 
-impl Drop for LockSession {
-    fn drop(&mut self) {
-        match self.hold {
-            LockHold::MayHold => self.connection.discard(),
-            LockHold::NotHeld => {}
-        }
-    }
-}
-
 async fn release_lock(
     connection: &mut PooledConnection,
     key: i64,
     log: StatementLog,
 ) -> Result<bool, SchemaInstallError> {
+    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
         &RELEASE_INSTALL_LOCK.bind().value(&key).finish(),
+        deadline,
     )
     .await?;
     column(

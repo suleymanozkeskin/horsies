@@ -14,7 +14,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
 
 use super::*;
-use crate::db::{CheckoutFailure, PoolRole};
+use crate::db::{CheckoutFailure, PoolRole, WorkDeadline};
 use crate::test_support::{core_handle, TestDatabase};
 
 /// An empty database of one test, with the install helpers.
@@ -86,6 +86,7 @@ impl MigrationTestDatabase {
             .expect("check out a connection");
         apply_chain(
             &mut connection,
+            &InstallLockHeld::acquired(),
             &embedded_migrations()[..end],
             first,
             own,
@@ -1858,6 +1859,67 @@ async fn a_failed_migration_rolls_back_and_releases_the_lock() {
     database.drop().await;
 }
 
+/// The text of a schema change that outlasts the deadline below.
+static SLOW_SCHEMA_CHANGE: SqlScript =
+    SqlScript::new("test_slow_schema_change", "SELECT pg_sleep(1.5)");
+
+/// A schema change runs with no deadline; the same text through
+/// `run_script` is cancelled at its deadline and its connection is
+/// discarded.
+#[tokio::test]
+async fn a_schema_change_runs_past_the_deadline_that_cancels_a_script() {
+    let database = MigrationTestDatabase::create().await;
+    let handle = core_handle(database.database.url());
+    let open = handle
+        .pools()
+        .expect("the statement layer accepts the test URL");
+    let mut connection = open
+        .pools()
+        .session_work()
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("check out a connection");
+    let held = InstallLockHeld::acquired();
+    connection
+        .run_schema_change(&SchemaChange::of(&SLOW_SCHEMA_CHANGE), &held)
+        .await
+        .expect("a schema change has no deadline");
+    let failure = connection
+        .run_script(
+            &SLOW_SCHEMA_CHANGE,
+            WorkDeadline::explicit_read(Duration::from_millis(300)),
+        )
+        .await
+        .expect_err("a script is cancelled at its deadline");
+    assert!(
+        matches!(
+            failure,
+            StatementFailure::StatementRefused {
+                cause: RefusalCause::CancelledAfterBound { .. },
+                ..
+            }
+        ),
+        "{failure:?}"
+    );
+    assert!(matches!(
+        connection
+            .run_script(
+                &SLOW_SCHEMA_CHANGE,
+                WorkDeadline::explicit_read(Duration::from_millis(300)),
+            )
+            .await
+            .expect_err("a discarded connection runs nothing"),
+        StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionDiscarded,
+            ..
+        }
+    ));
+    drop(connection);
+    drop(open);
+    let _closed = handle.close().await;
+    database.drop().await;
+}
+
 /// A release that frees no lock is reported as lost ownership.
 #[tokio::test]
 async fn a_release_that_frees_no_lock_is_ownership_lost() {
@@ -1873,8 +1935,11 @@ async fn a_release_that_frees_no_lock_is_ownership_lost() {
         .await
         .expect("check out a connection");
     let session = LockSession {
-        connection,
-        hold: LockHold::MayHold,
+        attempt: LockAttempt {
+            connection,
+            hold: LockHold::MayHold,
+        },
+        held: InstallLockHeld::acquired(),
     };
 
     let released = session.release(test_lock().key, StatementLog::Off).await;
@@ -2195,6 +2260,7 @@ impl MigrationTestDatabase {
             .expect("check out a connection");
         let applied = apply_chain(
             &mut connection,
+            &InstallLockHeld::acquired(),
             chain,
             1,
             ClientFamily::Rust,
