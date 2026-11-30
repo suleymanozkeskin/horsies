@@ -26,6 +26,11 @@ arbitrary-precision = ["serde_json/arbitrary_precision"]
 # tests/db_statement_layer.rs). The rust-pgbouncer job of
 # .github/workflows/tests-full.yml turns it on.
 pgbouncer-fixture-tests = []
+# Test code only; it adds nothing to the library. The tests of
+# tests/db_statement_layer.rs that need a server with a synchronous standby
+# that is not connected (HORSIES_TEST_DATABASE_URL_SYNC_STANDBY) run with it
+# on and are ignored with it off.
+sync-standby-fixture-tests = []
 # The HTTP server of a metrics endpoint: `horsies metrics` serves the fleet
 # collector's `GET /metrics` with it (`telemetry::endpoint`,
 # `monitoring::fleet::serve_fleet_metrics`). The server runs each connection

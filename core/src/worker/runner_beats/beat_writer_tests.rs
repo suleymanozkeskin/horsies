@@ -232,6 +232,7 @@ async fn a_running_row_of_this_claim_gets_a_beat() {
         &sender(),
         &[task_id],
         &[claimed_at],
+        crate::test_support::test_deadline(),
     )
     .await
     .expect("beat write");
@@ -316,6 +317,7 @@ async fn a_row_outside_the_fence_gets_no_beat() {
             &sender(),
             &[task_id],
             &[dispatch_generation],
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("beat write");
@@ -397,6 +399,7 @@ async fn one_statement_beats_every_fenced_row() {
         &sender(),
         &task_ids,
         &generations,
+        crate::test_support::test_deadline(),
     )
     .await
     .expect("beat write");
@@ -436,6 +439,7 @@ async fn the_reaper_leaves_a_beaten_row_and_fails_an_unbeaten_one() {
         &sender(),
         &[beaten],
         &[beaten_claim],
+        crate::test_support::test_deadline(),
     )
     .await
     .expect("beat write");

@@ -16,9 +16,16 @@ use horsies_core::db::{
     parse_connection_url, ChannelName, CheckoutClass, ConnectPlan, ConnectionAge,
     ConnectionEnvironment, CorePool, DatabasePassword, EnvironmentPassword, HomeDirectory,
     IdlePing, Listener, ListenerClose, ParameterType, PayloadEvent, PayloadSubscription, PoolPlan,
-    PoolRole, PoolSizing, QueueCapacity, Reserve, StatementBound, StatementProtocol,
-    TypedStatement, DEFAULT_SOCKET_SETTINGS,
+    PoolRole, PoolSizing, QueueCapacity, Reserve, StatementProtocol, TypedStatement, WorkDeadline,
+    DEFAULT_SOCKET_SETTINGS,
 };
+
+/// The time a test gives one unit of work on a healthy test database.
+const TEST_WORK_BOUND: Duration = Duration::from_secs(60);
+
+fn test_deadline() -> WorkDeadline {
+    WorkDeadline::caller_work(TEST_WORK_BOUND)
+}
 
 const NOTIFY: TypedStatement = TypedStatement::new(
     "listener_contract_notify",
@@ -137,7 +144,7 @@ impl ListenerDatabase {
             .query(
                 CheckoutClass::Reserved,
                 &NOTIFY.bind().value(&channel).value(&payload).finish(),
-                StatementBound::ConnectionTimeouts,
+                test_deadline(),
             )
             .await
             .expect("notify");

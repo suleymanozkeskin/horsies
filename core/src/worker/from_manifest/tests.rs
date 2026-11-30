@@ -148,7 +148,7 @@ fn transaction_mode_with_no_session_url_is_a_refused_connection_setting() {
 async fn the_worker_broker_is_of_the_family_of_its_caller() {
     let plan = batch_plan();
     for family in [ClientFamily::Python, ClientFamily::Rust] {
-        let broker = match worker_broker(&plan.broker_config, family).await {
+        let broker = match worker_broker(&plan.broker_config, LoopWork::NoLoops, family).await {
             Ok(broker) => broker,
             Err(refused) => panic!("the batch plan's broker config is valid: {refused}"),
         };
@@ -164,11 +164,16 @@ async fn the_worker_broker_is_of_the_family_of_its_caller() {
 async fn the_install_of_the_worker_broker_records_the_family_of_its_caller() {
     for family in [ClientFamily::Python, ClientFamily::Rust] {
         let database = TestDatabase::create_empty().await;
-        let broker =
-            match worker_broker(&PostgresConfig::from_database_url(database.url()), family).await {
-                Ok(broker) => broker,
-                Err(refused) => panic!("the config of a test database is valid: {refused}"),
-            };
+        let broker = match worker_broker(
+            &PostgresConfig::from_database_url(database.url()),
+            LoopWork::NoLoops,
+            family,
+        )
+        .await
+        {
+            Ok(broker) => broker,
+            Err(refused) => panic!("the config of a test database is valid: {refused}"),
+        };
         if let Err(error) = broker.migrate().await {
             panic!("the install on an empty database: {error}");
         }
@@ -299,6 +304,38 @@ async fn the_worker_of_a_plan_keeps_the_exit_of_its_client() {
             worker.process_exit()
         );
     }
+}
+
+/// The broker of a worker built from its plan carries the loops of the
+/// worker parent: a unit of the parent's work on its main pool ends within
+/// one runner heartbeat interval, and caller work keeps
+/// `pool_timeout_seconds`. Nothing connects.
+#[tokio::test]
+async fn the_worker_of_a_plan_bounds_parent_work_by_the_runner_heartbeat_interval() {
+    let plan = batch_plan();
+    let interval =
+        std::time::Duration::from_millis(plan.app_config.recovery.runner_heartbeat_interval_ms);
+    let pool_timeout =
+        std::time::Duration::from_secs(u64::from(plan.broker_config.pool_timeout_seconds));
+    assert_ne!(
+        interval, pool_timeout,
+        "the plan tells the two bounds apart"
+    );
+    let worker = Worker::from_plan(
+        plan,
+        crate::test_support::child_specs::no_child_specs(),
+        ClientFamily::Rust,
+        ProcessExit::Standard,
+    )
+    .await
+    .expect("the batch plan gives a worker");
+    let open = worker
+        .broker()
+        .core_pools_for_read()
+        .expect("the pools build without I/O");
+    assert_eq!(open.main().worker_parent_work_deadline().bound(), interval);
+    assert_eq!(open.main().end_write_deadline().bound(), interval);
+    assert_eq!(open.main().caller_work_deadline().bound(), pool_timeout);
 }
 
 /// Telemetry off: with no handler and no worker-ended span, the worker

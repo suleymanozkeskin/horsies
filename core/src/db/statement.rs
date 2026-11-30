@@ -307,18 +307,6 @@ pub enum StatementProtocol {
     UnnamedOnly,
 }
 
-/// The bound of one statement run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatementBound {
-    /// Only the connection's own bounds: the TCP user timeout and keepalives.
-    /// A statement that runs long on a live connection is not bounded.
-    ConnectionTimeouts,
-    /// After this time the core sends a cancel request on a separate
-    /// connection, within [`CANCEL_REQUEST_BOUND`], and waits
-    /// [`CANCEL_GRACE`] for the reply.
-    CancelAfter(Duration),
-}
-
 /// The step that failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {

@@ -16,11 +16,15 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use horsies::rerun::{
     rerun_task_in, AppRerunError, CallerRerunError, EnqueueRetention, RegisteredTaskCodes,
-    RerunCommand, RerunEnqueuePolicy, RerunOutcome, SqlxCaller, TaskAbsenceReason,
-    TokioPostgresCaller, UnknownStoredFamily,
+    RerunCommand, RerunEnqueuePolicy, RerunOutcome, SqlStateCode, SqlStateOf, SqlxCaller,
+    TaskAbsenceReason, TokioPostgresCaller, UnknownStoredFamily,
 };
 use horsies::{AppConfig, Horsies};
-use horsies_core::{BrokerError, DeclaredErrorCodes, OperationalCode, TaskError, TaskResult};
+use horsies_core::db::{ParameterType, TypedStatement};
+use horsies_core::{
+    BrokerError, CallerColumn, CallerStatement, CallerTransaction, CallerType, DeclaredErrorCodes,
+    OperationalCode, TaskError, TaskResult,
+};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -430,6 +434,91 @@ async fn a_stored_custom_retry_code_is_checked_against_the_app() {
     transaction.commit().await.unwrap();
     assert!(task_exists(&pool, rerun_id).await);
 
+    pool.close().await;
+    database.drop().await;
+}
+
+static VALUE_COLUMN: [CallerColumn; 1] = [CallerColumn {
+    name: "value",
+    value_type: CallerType::Int4,
+}];
+
+static MISSING_FUNCTION: TypedStatement = TypedStatement::new(
+    "missing_function",
+    "SELECT horsies_no_such_function() AS value",
+    &[],
+);
+
+static MISSING_TABLE: TypedStatement = TypedStatement::new(
+    "missing_table",
+    "SELECT count(*)::int4 AS value FROM horsies_no_such_table",
+    &[],
+);
+
+/// The server answers with a text where the statement declares an int4.
+static WRONG_COLUMN_TYPE: TypedStatement =
+    TypedStatement::new("wrong_column_type", "SELECT 'text'::text AS value", &[]);
+
+/// The statement parameter list that these statements declare.
+const NO_PARAMETERS: &[ParameterType] = &[];
+
+fn statement_of(statement: &'static TypedStatement) -> CallerStatement {
+    assert_eq!(statement.parameter_types(), NO_PARAMETERS);
+    CallerStatement::new(statement, Vec::new(), &VALUE_COLUMN).unwrap()
+}
+
+fn code(text: &str) -> SqlStateOf {
+    SqlStateOf::Database(SqlStateCode::parse(text).unwrap())
+}
+
+/// The classification of the failure of `statement` on `transaction`.
+async fn failure_state<T: CallerTransaction>(
+    transaction: &mut T,
+    statement: &'static TypedStatement,
+) -> SqlStateOf {
+    match transaction.query_one(&statement_of(statement)).await {
+        Ok(row) => panic!("`{}` must fail, it gave {row:?}", statement.name()),
+        Err(error) => T::sql_state(&error),
+    }
+}
+
+/// tokio-postgres: a missing function is 42883, a missing table 42P01; a
+/// column that does not decode is no server reply.
+#[tokio::test]
+async fn a_tokio_postgres_driver_error_is_classified_by_sqlstate() {
+    let database = TestDatabase::create().await;
+    let mut client = database.connect().await;
+    let cases = [
+        (&MISSING_FUNCTION, code("42883")),
+        (&MISSING_TABLE, code("42P01")),
+        (&WRONG_COLUMN_TYPE, SqlStateOf::NotADatabaseError),
+    ];
+    for (statement, expected) in cases {
+        let mut transaction = client.transaction().await.unwrap();
+        let state = failure_state(&mut TokioPostgresCaller::new(&mut transaction), statement).await;
+        assert_eq!(state, expected, "{}", statement.name());
+        transaction.rollback().await.unwrap();
+    }
+    drop(client);
+    database.drop().await;
+}
+
+/// sqlx: the same three cases.
+#[tokio::test]
+async fn a_sqlx_driver_error_is_classified_by_sqlstate() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(&database).await;
+    let cases = [
+        (&MISSING_FUNCTION, code("42883")),
+        (&MISSING_TABLE, code("42P01")),
+        (&WRONG_COLUMN_TYPE, SqlStateOf::NotADatabaseError),
+    ];
+    for (statement, expected) in cases {
+        let mut transaction = pool.begin().await.unwrap();
+        let state = failure_state(&mut SqlxCaller::new(&mut transaction), statement).await;
+        assert_eq!(state, expected, "{}", statement.name());
+        transaction.rollback().await.unwrap();
+    }
     pool.close().await;
     database.drop().await;
 }

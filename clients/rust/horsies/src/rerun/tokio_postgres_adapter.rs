@@ -153,10 +153,12 @@ mod tests {
 
         assert_eq!(
             state_of_code(Some(&DriverState::UNDEFINED_TABLE)),
-            SqlStateOf::Database(horsies_core::SqlState::parse("42P01").unwrap())
+            SqlStateOf::Database(horsies_core::SqlStateCode::parse("42P01").unwrap())
         );
         assert_eq!(state_of_code(None), SqlStateOf::NotADatabaseError);
         assert_eq!(
+            // `__private_api_timeout` is doc-hidden: it exists in the
+            // `=0.7.18` pin of this crate; a bump must re-check it.
             TokioPostgresCaller::sql_state(&tokio_postgres::Error::__private_api_timeout()),
             SqlStateOf::NotADatabaseError
         );

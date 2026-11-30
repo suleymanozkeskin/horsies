@@ -18,7 +18,6 @@ use serial_test::serial;
 use uuid::Uuid;
 
 use super::support::*;
-use crate::broker::child_writes::WriteDeadline;
 use crate::broker::claims::{
     ClaimPassRequest, StartAttempt, StartMiss, StartOutcome, StartWindow, WindowedStart,
 };
@@ -26,6 +25,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::listener::notify_task_queue;
 use crate::broker::pools::unpinged_single_connection_core_pool_for_url;
 use crate::broker::{OrphanSelfHeal, PostgresBroker, StopBeforeStart, StopMove};
+use crate::db::WorkDeadline;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::execution::FinalizingMark;
 
@@ -83,7 +83,7 @@ fn start(task_id: Uuid) -> StartAttempt {
 
 async fn start_on(broker: &PostgresBroker, task_id: Uuid, window: StartWindow) -> WindowedStart {
     broker
-        .start_attempt(&start(task_id), window, WriteDeadline::start_attempt())
+        .start_attempt(&start(task_id), window, WorkDeadline::start_attempt())
         .await
         .expect("the start statement")
 }
@@ -177,7 +177,7 @@ async fn a_stop_before_start_is_one_statement_after_the_start() {
             warm_up_task,
             &owned_claim(),
             OrphanSelfHeal::On,
-            WriteDeadline::start_attempt(),
+            WorkDeadline::start_attempt(),
         )
         .await
         .expect("warm up the stop");
@@ -190,7 +190,7 @@ async fn a_stop_before_start_is_one_statement_after_the_start() {
             task_id,
             &owned_claim(),
             OrphanSelfHeal::On,
-            WriteDeadline::start_attempt(),
+            WorkDeadline::start_attempt(),
         )
         .await
         .expect("the stop before start");

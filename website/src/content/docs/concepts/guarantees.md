@@ -1,0 +1,199 @@
+---
+title: Guarantees
+section: shared
+summary: Each guarantee that horsies claims, the precondition that it needs, and the proof of it today - the tests and fault rows that you can run, what they prove, and what they do not prove.
+related: [../operations/deployment-topology, ../configuration/remote-postgres, fencing-token, task-lifecycle, ../workers/heartbeats-recovery]
+tags: [guarantees, proof, fault tests, durability, preconditions, replication, fault harness, faults/run]
+---
+
+# Guarantees
+
+This page lists each guarantee that horsies claims. Each row gives the precondition of the guarantee and its proof today. The proof is a test or a fault row that you can run.
+
+## Why and When
+
+Read this page before you depend on a guarantee. Read it again before a change to your replication, failover or worker stop settings.
+
+A guarantee holds only under its precondition. A row that says "Not proven" means that no test or fault row proves the claim today. The claim is still the behaviour that the documentation states. It has no proof.
+
+## How to Read the Tables
+
+Each row has these columns:
+
+- **Id**: the name of the guarantee. It is the argument of `faults/run --guarantee`.
+- **Guarantee**: what horsies claims.
+- **Precondition**: what must be true for the claim to hold.
+- **Proven today**: what the runnable proof shows.
+- **Not proven today**: what has no runnable proof, and the limit that a fault row showed.
+
+Words for proof status:
+
+| Status | Meaning |
+| ------ | ------- |
+| Proven | Every proof of the guarantee runs and passes |
+| Partly proven | Some proofs run and pass. The column "Not proven today" lists the others |
+| Not proven | No proof runs today |
+| Limit shown | A fault row ran with verdict `AMBER` (the limit holds as the documentation states it) or `RED` (the documentation does not state it, or an invariant failed). The limit is in the row and in [Limits That Fault Rows Show](#limits-that-fault-rows-show) |
+
+A proof is one of these:
+
+- A **test**: a test of the core, of the Python client, of the Rust client or of the TypeScript client. It needs a disposable PostgreSQL server.
+- A **fault row** (`L1`, `L5` and so on): a run of the fault harness in `faults/tier1/`. It injects a fault into real processes in Docker: a kill, a pause, a blackhole, a reset or a restart. It needs Docker.
+
+## Run a Proof
+
+The file `faults/manifest.toml` maps each guarantee to its proofs. Run the proofs of one guarantee:
+
+```bash
+export HORSIES_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/postgres
+faults/run --guarantee task-end-once --i-understand-this-drops-databases
+```
+
+Rules:
+
+- Use a disposable PostgreSQL server. The runner creates and drops databases with the prefix `horsies_test_`. It refuses a server that holds any other database, and exits with code 2.
+- The runner reads the server URL from `HORSIES_TEST_DATABASE_URL` only.
+- A proof that injects a fault into a process or a network needs Docker and Toxiproxy. A proof that cannot run on your host reports `NOT_EXERCISED`.
+- Give a comma list or repeat `--guarantee` to select more than one guarantee.
+- Check that every proof resolves, with no database and no execution: `faults/run --resolve-only`.
+- Choose the timing of the fault rows with `--profile fast` (the default) or `--profile default-bounds`. The `default-bounds` profile uses the production defaults of `RecoveryConfig`. Rows `L1`, `L5`, `L7` and `L17` are calibrated for `default-bounds`. Row `L7` is `INCONCLUSIVE` in `fast`: its 60 s liveness bound is longer than the 4 s window of that profile.
+- The runner writes `report.json` and `report.md` to `faults/out/<run id>`.
+
+Each run gives one verdict for each proof:
+
+| Verdict | Meaning |
+| ------- | ------- |
+| `GREEN` | The fault hit its window. The invariants hold. The property holds |
+| `AMBER` | The fault hit its window. The invariants hold. The property holds only with a limit that the documentation states |
+| `RED` | An invariant fails after the fault, or the guarantee shows a limit that the documentation does not state |
+| `INCONCLUSIVE` | The fault was injected, but the run cannot prove that it hit the required window |
+| `SETUP_FAILED` | The run failed before the fault |
+| `NOT_EXERCISED` | No run reached the fault. The proof is not built, or the host cannot run it |
+
+Only `GREEN` and `AMBER` count as proof. An `AMBER` verdict proves the guarantee with its stated limit only.
+
+Every fault row also checks these invariants after the fault:
+
+1. Each sent task has no live row and exactly one terminal history row.
+2. A task has at most `max_retries + 1` attempts, numbered without a gap.
+3. No two attempts of a task both commit to the fenced external table.
+4. No workflow node stays unfinished after its workflow ended, and no pending record of a workflow advance remains.
+5. Each worker exit code is one that its lifecycle allows.
+6. Each keyed send has at most one task, and each schedule points to an existing task.
+
+## Task Execution
+
+| Id | Guarantee | Precondition | Proven today | Not proven today |
+| -- | --------- | ------------ | ------------ | ---------------- |
+| `task-end-once` | A task has one terminal record. A late write of an older attempt to a horsies table is refused | No lost commit: synchronous replication, or no failover | Partly proven. Row `L5`: the writes of attempt 1 are refused and the history has one record. Fence logic: three core tests and one Python test. Invariant 1 in every row | The classification of a stale end (no test). A failover under asynchronous replication |
+| `task-end-survives-outage` | A result that the task body returned is stored once across a database outage or a lost reply | The outage is shorter than the retry span of the result write: 3 retries with 3.5 s of waits | Limit shown. Row `L1`: an outage of 2 s ends `COMPLETED`. Row `L2`: after a kill during the end, recovery ends the attempt with one history record. Replay logic: three core tests and one Python test | An outage of 5 s or 30 s drops the result (row `L1`, `RED`); the task ends `FAILED` with `WORKER_CRASHED` after `finalizing_stale_threshold_ms`. See [the limit](#a-result-is-lost-when-the-database-is-unreachable-longer-than-the-end-write-retry-span). No row for a lock on the table, a pause, a lost reply, a stop during an outage, a lost standby or a kill in the Rust and TypeScript clients |
+| `crash-at-most-once` | Without `WORKER_CRASHED` in `retry_for`, a crash during the body ends the task `FAILED` with `WORKER_CRASHED`. The body started at most once | No lost commit of a claim or of a start | Partly proven. A task of a killed worker ends `WORKER_CRASHED` (Python, Rust, TypeScript). A drain past its timeout records the crash at once (Python, Rust, TypeScript) | That the body started exactly once after the crash (no test in any client). A memory-limit kill. A stalled worker parent. A failover under asynchronous replication |
+| `crash-retry-bounded` | With `WORKER_CRASHED` in `retry_for`, a crash starts a new attempt, at most `max_retries + 1` attempts | As for `crash-at-most-once` | Partly proven. Core: a retry by policy, and a retry at or after `good_until` that fails the task (two tests). Python: stale cleanup with a retry policy | The bound of a task that crashes at each attempt, end to end (row `L10` exists and is `GREEN` in the baseline, and is not yet mapped as a proof). The Rust and TypeScript clients |
+| `unstarted-is-not-a-crash` | A claimed task whose code never ran goes back to `PENDING` and runs later | None | Limit shown. A stale claim is requeued and completed (Python, Rust, TypeScript). Core and Python: a start refused or not reported puts the task back with no attempt. Row `L3` (`GREEN`), lost claim reply: the orphan `CLAIMED` rows are claimed again and all 20 tasks complete | Limit by design, no row shows it: a start that committed and whose reply was lost ends `FAILED` with `WORKER_CRASHED` with zero body runs, after stale recovery. See [the limit](#a-start-whose-reply-was-lost-ends-as-a-crash). The Rust and TypeScript clients |
+| `no-overlapping-attempts` | A retry never starts while the earlier attempt still runs, inside one live worker | The parent of the worker runs its threads. No lost claim commit | Limit shown. Row `L7`, network blackhole: `GREEN` in `default-bounds`. Row `L17`, lock on `horsies_tasks` past the fail-closed window: `GREEN` in `default-bounds`. A timed-out thread task does not overlap its retry (Python, Rust) | A stalled worker parent: attempt 2 completes while attempt 1 runs (row `L5`, `AMBER`). See [the limit](#a-stalled-worker-parent-can-leave-its-child-running). A network cut, a peer threshold, a clock step, a suspended host, a power loss, a failover under asynchronous replication. The TypeScript client |
+| `fencing-token` | Two reads in one attempt give the same value. A later attempt gives a strictly greater value. The value depends on no clock | You compare the values of one task id only | Partly proven. Python: three tests. Rust: two tests. TypeScript: one test. Row `L5`: a fenced store commits `[2]` and refuses `[1]` | The second TypeScript suite. A read outside a run in the Rust client |
+| `crash-detected` | A child crash is seen at once. A killed worker process is recovered within the detection time of [Recovery Time After a Worker Stops](/horsies/workers/heartbeats-recovery/#recovery-time-after-a-worker-stops) | The default `RecoveryConfig`. For the case of a network that does not end the session: a server TCP keepalive or `tcp_user_timeout` | Partly proven. A child crash leaves its siblings running (Python, Rust). A killed worker process is recovered within the detection time (core test) | A network loss that ends no session. A power loss. A child that does not exit |
+| `worker-fails-closed` | A worker with no landed heartbeat for half of `running_stale_threshold_ms` kills its children and exits 1 (77 after 120 s). A worker that holds a task and has no lock for 60 s kills its children and exits 79 | `fail_stale_running=True` | Partly proven. Row `L7` (exit 79 at 60 s) and row `L17` (children killed, exit 1) are `GREEN` in `default-bounds`. Three core tests of the exit codes | A frozen server, connection exhaustion, a full disk, a lapse of partitions, a lock that waits behind a reader |
+| `owner-gone-rule` | An owner is gone only after two reaper passes at least 75 s apart find its lock free at one generation. A worker that takes its lock again is not judged gone | A recorded generation | Partly proven. Three core tests of the rule | A real session loss. A failover |
+| `child-containment` | A crash, a timeout or an exit in one isolated child affects only its task. A crash of a shared child ends every task in it | None | Partly proven. Isolated children: Python, Rust and core tests. A child stops when its parent dies (Python) | The "every task in it" case of a shared child. A memory-limit kill. The TypeScript client for isolated children. The parent-death case in Rust and TypeScript |
+| `timeout-per-mode` | `ISOLATED`: killed at `timeout_ms` with its session. `SHARED_ASYNC`: cancelled at the next `await`. `SHARED_THREAD`: runs on, and the child takes no new task | None | Proven. Core, Python and Rust tests for each mode. Parity tests of the Rust and TypeScript clients against the Python client | None |
+| `cancel` | A cancel of a `PENDING` or `CLAIMED` task writes `CANCELLED` and no attempt. A cancel of a running task records the attempt and moves the task in one statement. A lost notice reaches the code within one `runner_heartbeat_interval_ms` | The worker heartbeats land (for the bound of the lost notice) | Partly proven. Row `L16` (`pg_terminate_backend` of the `LISTEN` backend, then a cut of the session proxy; sub-case 16B): the cancel reaches the body within one heartbeat interval. The code of each mode sees the cancel (Python, Rust, TypeScript). A grace kill (three clients). Three core tests of the cancel SQL | A cancel against a task end that lands late. A lost cancel reply. A kill of the listener backend as a mapped proof (row `L16` exists and is `GREEN` in the baseline; sub-case 16A is not yet mapped) |
+| `expiry` | A task that did not start before `good_until` never runs. A retry at or after `good_until` is refused | The clock of the producer agrees with the clock of the database, because the client builds `good_until` | Partly proven. Python, Rust and TypeScript tests | A producer clock that differs from the database clock |
+| `db-clock` | Times of schedules come from the database clock, so host skew does not move them | One database clock that does not step back | Partly proven. A core test for the scheduler | Stale, lease and retry times under a worker clock skew, a clock step, a failover. The source of `next_retry_at` |
+| `beats-independent-of-task-code` | Task code cannot stop the runner heartbeats. A CPU-bound task needs no extra margin | The worker process gets CPU time | Partly proven. Python: a task that holds the GIL is not failed as stale | A host with no CPU time for the worker |
+| `drain-on-stop` | After `SIGTERM`, claims stop and running tasks drain up to `drain_timeout`. Then the worker kills the children, and each task takes the crash path | The grace time of the supervisor is longer than `drain_timeout` | Partly proven. Python (two tests), Rust and TypeScript | A rolling deploy with long tasks |
+| `retry-schedule` | The delay follows the policy. Jitter adds 0 to 25 %. The cap applies last. The delay is at least 1 s | None | Partly proven. Three core unit tests | That `next_retry_at` uses the database clock |
+
+## Send, Start and Rerun
+
+| Id | Guarantee | Precondition | Proven today | Not proven today |
+| -- | --------- | ------------ | ------------ | ---------------- |
+| `send-resend-same-task` | A resend uses the same task id. A resend of an enqueue that committed returns the same task, also after it finished. `resend_on_transient_error` makes at most 4 broker calls | The resend is in the same process | Partly proven. A core test: a repeat send of a finished task answers from history. Python: the resend gives up after its bound. Parity tests of the Rust and TypeScript clients | A lost reply of a send, end to end (row `L9` exists and is `GREEN` in the baseline, and is not yet mapped as a proof). The bound in the Rust and TypeScript clients. A failover under asynchronous replication |
+| `send-key-once` | For a task name and a key, the same command returns the first task and another command is a conflict. This holds while the task is live and for the reservation window after its end | The commit that reserved the key is not lost | Partly proven. Concurrent sends of one key commit one task (core, Python). The key window (core, Python). A conflict names the owner (Rust, Python; parity for Rust and TypeScript) | A lost reply of the send. A producer clock skew |
+| `send-refused-writes-nothing` | A wrong value is refused at send, before anything is stored | None | Partly proven. Core: two tests of a refusal before any row. Python: an unregistered period is refused with no row | Invalid arguments of a task in the three clients |
+| `rerun-in-caller-tx` | The rerun runs in the transaction of the caller. It commits or rolls back with it. A refusal writes nothing | A transaction on the horsies database | Partly proven. A core test. Rust: sqlx and tokio-postgres | The Python client. The TypeScript client (only mocked). A lost commit reply |
+| `workflow-start-once` | With a fixed `workflow_id`, the same command returns the existing workflow and another command is `WORKFLOW_COMMAND_CONFLICT`. Two concurrent starts write one workflow | The workflow row is not deleted by retention. The start commit is not lost | Partly proven. Concurrent starts: core (two tests), Python (two tests), Rust | The TypeScript client. A lost start reply. A start after retention. A failover under asynchronous replication |
+
+## Workflows
+
+| Id | Guarantee | Precondition | Proven today | Not proven today |
+| -- | --------- | ------------ | ------------ | ---------------- |
+| `node-advance-once` | Each finished node is written once and enqueues each dependent once | No lost commit | Partly proven. Row `L4`: after a restart of PostgreSQL, eight diamond workflows complete, each node once. The row does not always show that a workflow advance was in flight at the restart. Core: two tests. Python: a workflow recovers after a worker crash | A worker kill between the result write and the workflow advance. A lost reply. A large workflow. A failover under asynchronous replication |
+| `workflow-terminates` | Recovery completes a node whose task is terminal. A workflow is `FAILED` once all its nodes are terminal after a failure. A recovery limit ends a workflow that keeps raising | None | Partly proven. Core: five tests of the limit and of the reconcile | A long real database outage. Synthesized results |
+| `pause-resume` | A pause blocks new enqueues. A claimed task that did not start is abandoned. A resume enqueues new rows | None | Proven. Python and core tests. Parity tests of the Rust and TypeScript clients | None |
+| `workflow-cancel` | A cancel moves `PENDING` and `READY` nodes to `SKIPPED`. Executing nodes run to completion and do not advance the workflow | None | Partly proven. Parity tests of the Rust and TypeScript clients | A worker crash while a node drains. [Action Semantics](/horsies/monitoring/action-semantics/) states that such a node can persist |
+| `workflow-limits` | At most 10,000 nodes. A child depth of at most 32 | None | Proven. Core, Python, Rust and TypeScript tests | None |
+
+## Schedules
+
+| Id | Guarantee | Precondition | Proven today | Not proven today |
+| -- | --------- | ------------ | ------------ | ---------------- |
+| `schedule-slot-once` | A committed slot never fires again. A repeat of a committed slot writes no second task | The earlier task of the slot is live | Partly proven. A core test: concurrent fires of one slot write one task | Schedulers under a kill or a network fault. A lost fire reply. A slot whose task is in history. A clock step |
+| `schedule-catch-up` | With catch-up off, only the latest due slot fires. With catch-up on, missed slots fire, at most `max_catch_up_runs` per tick | The scheduler state row exists | Partly proven. Core: two tests. Python and Rust tests. Parity tests of the Rust and TypeScript clients | A long scheduler outage |
+
+## Topology and Operations
+
+| Id | Guarantee | Precondition | Proven today | Not proven today |
+| -- | --------- | ------------ | ------------ | ---------------- |
+| `sync-replication-no-loss` | A failover loses no commit | A named synchronous standby, `synchronous_commit` `on` or `remote_apply`, promotion of a synchronous standby only, and a fenced old primary. See [Settings That Lose No Commit](/horsies/operations/deployment-topology/#settings-that-lose-no-commit) | Not proven | A short failover, a long failover, a frozen old primary, a lost standby, a failover under load |
+| `async-failover-loss-bounded` | Under asynchronous replication, a failover loses only the transactions of the table in [What an Asynchronous Failover Can Lose](/horsies/operations/deployment-topology/#what-an-asynchronous-failover-can-lose), with the effects that it states | An asynchronous standby | Not proven | A fault row that fails over with an asynchronous standby |
+| `liveness-after-failover` | After a failover each worker takes its lock again with a new generation. A worker that does so within 60 s is not judged gone. Else it exits 79 and its tasks recover as after a crash | `fail_stale_running=True` | Not proven | A failover with a regain within 60 s, and one past 60 s |
+| `pooler-support` | Transaction-mode PgBouncer works with `pgbouncer_transaction_mode=True` and a session-mode `session_database`. A worker refuses a session URL that is not session-capable | Separate URLs for the pool and the session | Partly proven. A Python test and a TypeScript test through PgBouncer. Two core tests, one of them for the refusal | A restart of PgBouncer. A cancel through the pooler |
+| `connection-bounds` | The core bounds its connections. A dropped idle socket is found within about 40 s (60 s if `tcp_user_timeout` is off). A write that stays unacknowledged fails within 30 s | Linux. The default settings | Not proven. Unit tests check that the settings reach each pool. No test measures the times | The two times. Connection exhaustion. Refusal of a wrong setting in the Python client |
+| `schema-version-gate` | A process of an earlier build that starts after a migration is refused. A newer database is refused and is not changed. Migrations run under an advisory lock | You drain and stop all processes before an upgrade | Partly proven. Two core tests | A running older process during a migration |
+| `partition-coverage` | Workers create partitions ahead. A detach never blocks readers and is retried | The role can `CREATE` on the partition parents, or an external job does it | Partly proven. Two core tests of a bounded detach and a prune | The coverage alarm. A lapse of partitions |
+| `retention-horizons` | A guarantee that reads a record holds only while the record exists | None | Partly proven. A core test: a key replays its task after the history record is gone | A workflow start after retention |
+| `caps-and-priority` | A hard cap bounds the in-flight tasks across the cluster. A per-queue `max_concurrency` is checked during the claim | Hard cap mode. One release on the fleet | Partly proven. A cap race (Python, core, TypeScript) | A saturated queue. Priority has no proof, and its wording is scoped in [Concurrency](/horsies/workers/concurrency/) |
+| `web-under-db-failure` | A database failure that may clear answers 503. A failed request is not proof that nothing happened. The monitoring layer never runs DDL | None | Partly proven. A core test and a TypeScript test of the mapping | A real database stop. The Python client |
+| `telemetry-never-affects-tasks` | Telemetry never changes a task outcome. Events are best effort and at most once | None | Not proven | A crash of a handler. A full event queue |
+| `config-refused-at-boot` | An invalid configuration is refused at boot. `horsies check` runs the same validation | None | Not proven | All clients |
+| `type-contract` | A type that cannot survive the trip is refused at definition. A wrong value is refused at send | None | Not proven | All clients |
+
+## Limits That Fault Rows Show
+
+Each limit below is a result of a fault row on the current code. The result stays until the product changes.
+
+### A Result Is Lost When the Database Is Unreachable Longer Than the End-Write Retry Span
+
+The end of a task has two writes. The first write stores the result. The worker repeats it up to 3 times after a failure, with waits of 0.5 s, 1 s and 2 s: 3.5 s of waits, and each failed attempt also takes its own time. The second write advances the workflow of the task (the workflow advance). The worker repeats it up to 5 times.
+
+When the retries of the result write end, the worker drops the result. The task stays `FINALIZING` until the reaper ends it, after `finalizing_stale_threshold_ms` (default 300 s), as `FAILED` with `WORKER_CRASHED`. Row `L1` ran with these results:
+
+| Outage | Result |
+| ------ | ------ |
+| Refused connections for 2 s | The task is `COMPLETED` |
+| Refused connections for 5 s | The task is `FAILED` with `WORKER_CRASHED`. The result is lost |
+| Refused connections for 30 s | The task is `FAILED` with `WORKER_CRASHED`. The result is lost |
+| Blackhole for 5 s, profile `default-bounds` | The task is `COMPLETED`. One statement waits for the blackhole to clear |
+| Blackhole for 5 s, profile `fast` | The worker exits with code 1. The window of that profile is 4 s |
+
+The attempt takes the crash path: the retry policy applies, and `WORKER_CRASHED` in `retry_for` retries the task. A supervisor must restart a worker that exited. See [Deployment Topology](/horsies/operations/deployment-topology/).
+
+### A Start Whose Reply Was Lost Ends as a Crash
+
+The worker sends the start of an attempt and waits for the reply. When the commit lands and the reply is lost, the worker cannot tell that the start happened. The worker does not release a row that is no longer `CLAIMED`. Stale recovery ends the task `FAILED` with `WORKER_CRASHED`, although its body never ran. No fault row exercises this case today. A lost claim reply has no such effect: row `L3` shows the orphan `CLAIMED` rows claimed again.
+
+### A Stalled Worker Parent Can Leave Its Child Running
+
+A paused worker parent (for example `SIGSTOP`) keeps its connection and its lock. Its isolated child runs on. Past the stale threshold, the reaper retries the task. Row `L5` (verdict `AMBER` in both profiles) shows attempt 2 completing while attempt 1 runs. The late writes of attempt 1 to horsies tables are refused. Its unfenced writes to other systems happen: the row recorded `[2, 1]`. A store that follows the [Fencing Token](/horsies/concepts/fencing-token/) recipe committed `[2]` and refused `[1]`.
+
+### A Kill During the End Can Repeat an External Write
+
+Row `L2` kills the worker during the end commit, after the task wrote to an external store. Recovery ends the attempt with one history record. With `WORKER_CRASHED` in `retry_for`, the body runs again. An unfenced external write then happens twice. Delivery of the effects of a task is at least once. Key each external write, or fence it with the token.
+
+### Fault Rows With No Result Today
+
+- Row `L7` is `INCONCLUSIVE` in `fast`. Run it with `--profile default-bounds`.
+- Rows that the manifest lists and that are not built report `NOT_EXERCISED`. A guarantee whose only proofs are such rows is "Not proven" in the tables.
+
+## Stated Limit: A Send Does Not Join Your Transaction
+
+A send and a workflow start take a connection from the broker pool and commit alone. This is a limit, not a guarantee. It has no proof yet: all its cells are missing. Commit your write, then send. See [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/).
+
+## Things to Avoid
+
+**Don't treat "Not proven" as "false".** It means that no test proves the claim.
+
+**Don't depend on a guarantee without its precondition.** Check the precondition column. For replication, read [Replication Preconditions](/horsies/operations/deployment-topology/#replication-preconditions).
+
+**Don't read an `AMBER` verdict as `GREEN`.** It proves the guarantee with its limit only.

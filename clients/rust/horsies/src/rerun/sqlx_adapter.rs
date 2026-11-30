@@ -55,8 +55,10 @@ impl CallerTransaction for SqlxCaller<'_, '_> {
             sqlx::Error::Database(database_error) => {
                 SqlStateOf::of_database_error_code(database_error.code().as_deref())
             }
+            // `sqlx::Error` is non_exhaustive, so a wildcard is required.
             // Every other variant (I/O, protocol, decode, pool, ...) is not
-            // a server reply.
+            // a server reply; `BeginFailed` and `Migrate` cannot occur on
+            // `query_one` inside the caller's open transaction.
             _ => SqlStateOf::NotADatabaseError,
         }
     }
@@ -192,18 +194,18 @@ mod tests {
     /// code and an error that is no server reply are distinct answers.
     #[test]
     fn sql_state_classifies_each_kind_of_error() {
-        let missing = horsies_core::SqlState::parse("42P01").unwrap();
+        let missing = horsies_core::SqlStateCode::parse("42P01").unwrap();
         assert_eq!(
             SqlxCaller::sql_state(&database_error(Some("42P01"))),
             SqlStateOf::Database(missing)
         );
         assert_eq!(
             SqlxCaller::sql_state(&database_error(None)),
-            SqlStateOf::DatabaseWithoutValidCode
+            SqlStateOf::DatabaseCodeAbsent
         );
         assert_eq!(
             SqlxCaller::sql_state(&database_error(Some("not a code"))),
-            SqlStateOf::DatabaseWithoutValidCode
+            SqlStateOf::DatabaseCodeMalformed
         );
         assert_eq!(
             SqlxCaller::sql_state(&sqlx::Error::PoolClosed),

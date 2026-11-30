@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{one_row, RowDecodeError};
 use crate::db::{
-    NotSentCause, ParameterBinder, ParameterType, Row, StatementBound, StatementFailure,
-    Transaction, TypedStatement, UnknownOutcomeCause,
+    NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
+    TypedStatement, UnknownOutcomeCause, WorkDeadline,
 };
 
 /// The types a caller statement binds and reads: built-in PostgreSQL types
@@ -471,10 +471,15 @@ pub trait CallerTransaction: Send {
 }
 
 /// Why a text is not a SQLSTATE.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("`{given}` is not a SQLSTATE: it must be {SQL_STATE_LENGTH} characters, each an ASCII digit or an uppercase letter")]
-pub struct SqlStateRefused {
-    pub given: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SqlStateCodeRefused {
+    /// The text is not five bytes long.
+    #[error("a SQLSTATE has {SQL_STATE_LENGTH} bytes; the text has {given_bytes}")]
+    WrongLength { given_bytes: usize },
+    /// The byte at `position` (from 0) is not an ASCII digit or an
+    /// uppercase letter.
+    #[error("byte {position} of a SQLSTATE must be an ASCII digit or an uppercase letter")]
+    InvalidByte { position: usize },
 }
 
 /// The length of a SQLSTATE.
@@ -485,33 +490,33 @@ const SQL_STATE_CLASS_LENGTH: usize = 2;
 
 /// A five-character PostgreSQL SQLSTATE, such as `42P01`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SqlState([u8; SQL_STATE_LENGTH]);
+pub struct SqlStateCode([u8; SQL_STATE_LENGTH]);
 
-impl SqlState {
+impl SqlStateCode {
     /// Parse `text`.
     ///
-    /// Errors: [`SqlStateRefused`] when `text` is not five ASCII digits or
-    /// uppercase letters.
-    pub fn parse(text: &str) -> Result<Self, SqlStateRefused> {
+    /// Errors: [`SqlStateCodeRefused`] when `text` is not five ASCII digits
+    /// or uppercase letters.
+    pub fn parse(text: &str) -> Result<Self, SqlStateCodeRefused> {
         let bytes: [u8; SQL_STATE_LENGTH] =
-            text.as_bytes().try_into().map_err(|_| SqlStateRefused {
-                given: text.to_owned(),
-            })?;
+            text.as_bytes()
+                .try_into()
+                .map_err(|_| SqlStateCodeRefused::WrongLength {
+                    given_bytes: text.len(),
+                })?;
         match bytes
             .iter()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+            .position(|byte| !(byte.is_ascii_digit() || byte.is_ascii_uppercase()))
         {
-            true => Ok(Self(bytes)),
-            false => Err(SqlStateRefused {
-                given: text.to_owned(),
-            }),
+            None => Ok(Self(bytes)),
+            Some(position) => Err(SqlStateCodeRefused::InvalidByte { position }),
         }
     }
 
     /// The five characters.
     pub fn as_str(&self) -> &str {
         // Every byte is ASCII, checked by `parse`, the only constructor.
-        std::str::from_utf8(&self.0).expect("a SqlState holds ASCII bytes only")
+        std::str::from_utf8(&self.0).expect("a SqlStateCode holds ASCII bytes only")
     }
 
     /// The class: the first two characters (`40` is a serialization failure
@@ -521,7 +526,7 @@ impl SqlState {
     }
 }
 
-impl std::fmt::Display for SqlState {
+impl std::fmt::Display for SqlStateCode {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -531,10 +536,13 @@ impl std::fmt::Display for SqlState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlStateOf {
     /// The server refused the statement with this SQLSTATE.
-    Database(SqlState),
-    /// The server refused the statement, and the driver gave no SQLSTATE or
-    /// one that is not five valid characters.
-    DatabaseWithoutValidCode,
+    Database(SqlStateCode),
+    /// The server refused the statement, and the driver gave no SQLSTATE.
+    DatabaseCodeAbsent,
+    /// The server refused the statement, and the driver's code is not five
+    /// ASCII digits or uppercase letters. The caller still holds the driver
+    /// error with the text.
+    DatabaseCodeMalformed,
     /// The error did not come from a server reply (connection, encoding,
     /// decoding).
     NotADatabaseError,
@@ -544,9 +552,10 @@ impl SqlStateOf {
     /// The classification of a server error whose driver code text is
     /// `code`. Pure.
     pub fn of_database_error_code(code: Option<&str>) -> Self {
-        match code.map(SqlState::parse) {
+        match code.map(SqlStateCode::parse) {
             Some(Ok(state)) => Self::Database(state),
-            Some(Err(_)) | None => Self::DatabaseWithoutValidCode,
+            Some(Err(_)) => Self::DatabaseCodeMalformed,
+            None => Self::DatabaseCodeAbsent,
         }
     }
 }
@@ -560,10 +569,31 @@ pub enum OwnTransactionError {
     RowDecode(#[from] RowDecodeError),
 }
 
+/// The core's own transaction with the deadline of its unit of work: every
+/// statement of the rerun runs within that one deadline.
+pub(crate) struct OwnTransaction<'t, 'c> {
+    transaction: &'t mut Transaction<'c>,
+    deadline: WorkDeadline,
+}
+
+impl<'t, 'c> OwnTransaction<'t, 'c> {
+    /// `transaction`, whose statements run within `deadline`, the deadline
+    /// that its unit built before its checkout.
+    pub(crate) fn new(
+        transaction: &'t mut Transaction<'c>,
+        deadline: WorkDeadline,
+    ) -> OwnTransaction<'t, 'c> {
+        OwnTransaction {
+            transaction,
+            deadline,
+        }
+    }
+}
+
 /// The core's own path: its transaction runs the statement with the core's
 /// typed parameters (the frozen text, not the cast text: the core's driver
-/// sends the types).
-impl CallerTransaction for Transaction<'_> {
+/// sends the types), within the deadline of its unit.
+impl CallerTransaction for OwnTransaction<'_, '_> {
     type Error = OwnTransactionError;
 
     async fn query_one(
@@ -575,9 +605,7 @@ impl CallerTransaction for Transaction<'_> {
             binder = bind_value(binder, value);
         }
         let bound = binder.finish();
-        let rows = self
-            .query(&bound, StatementBound::ConnectionTimeouts)
-            .await?;
+        let rows = self.transaction.query(&bound, self.deadline).await?;
         let row = one_row(rows, statement.statement)?;
         Ok(decode_row(&row, statement)?)
     }
@@ -590,7 +618,11 @@ impl CallerTransaction for Transaction<'_> {
     }
 }
 
-/// The SQLSTATE of a statement failure that carries a server error.
+/// The SQLSTATE of a statement failure that carries a server error. The
+/// `NotSentCause::TransactionAborted` and `NotSentCause::Checkout` arms are
+/// `NotADatabaseError` by design: a transaction that is open and running
+/// this statement has passed its checkout and is not yet aborted, so they
+/// do not occur mid-transaction.
 fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
     let database = |code: &str| SqlStateOf::of_database_error_code(Some(code));
     match failure {
@@ -612,7 +644,8 @@ fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
             cause:
                 UnknownOutcomeCause::ConnectionLost(_)
                 | UnknownOutcomeCause::DriverFailed(_)
-                | UnknownOutcomeCause::NoReplyWithinBound { .. },
+                | UnknownOutcomeCause::NoReplyWithinBound { .. }
+                | UnknownOutcomeCause::ReplicationWaitCancelled,
             ..
         }
         | StatementFailure::NotSent {
@@ -725,16 +758,25 @@ mod tests {
     /// refused, and the class is the first two characters.
     #[test]
     fn sql_state_parses_five_valid_characters_only() {
-        let state = SqlState::parse("40001").unwrap();
+        let state = SqlStateCode::parse("40001").unwrap();
         assert_eq!((state.as_str(), state.class()), ("40001", "40"));
-        for text in ["", "4000", "400011", "4000a", "40 01", "4000\u{e9}"] {
-            assert_eq!(
-                SqlState::parse(text),
-                Err(SqlStateRefused {
-                    given: text.to_owned()
-                })
-            );
+        for text in ["", "4000", "400011", "4000a", "40 01", "abcde", "400\u{e9}"] {
+            assert!(SqlStateCode::parse(text).is_err(), "{text:?}");
         }
+        // Four characters, five bytes: the length check passes, the byte check
+        // refuses the first byte of the two-byte character.
+        assert_eq!(
+            SqlStateCode::parse("400\u{e9}"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 3 })
+        );
+        assert_eq!(
+            SqlStateCode::parse("abcde"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 0 })
+        );
+        assert_eq!(
+            SqlStateCode::parse("4000a"),
+            Err(SqlStateCodeRefused::InvalidByte { position: 4 })
+        );
     }
 
     /// Each outcome of the code text has its own variant.
@@ -742,15 +784,15 @@ mod tests {
     fn database_error_code_text_maps_to_its_variant() {
         assert_eq!(
             SqlStateOf::of_database_error_code(Some("42883")),
-            SqlStateOf::Database(SqlState::parse("42883").unwrap())
+            SqlStateOf::Database(SqlStateCode::parse("42883").unwrap())
         );
         assert_eq!(
             SqlStateOf::of_database_error_code(Some("bad")),
-            SqlStateOf::DatabaseWithoutValidCode
+            SqlStateOf::DatabaseCodeMalformed
         );
         assert_eq!(
             SqlStateOf::of_database_error_code(None),
-            SqlStateOf::DatabaseWithoutValidCode
+            SqlStateOf::DatabaseCodeAbsent
         );
     }
 
@@ -759,7 +801,7 @@ mod tests {
     fn own_transaction_row_decode_failure_is_not_a_database_error() {
         let error = OwnTransactionError::RowDecode(RowDecodeError::NoRow { statement: "s" });
         assert_eq!(
-            <Transaction<'_> as CallerTransaction>::sql_state(&error),
+            <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
             SqlStateOf::NotADatabaseError
         );
     }

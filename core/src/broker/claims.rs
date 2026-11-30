@@ -34,7 +34,7 @@ use std::num::NonZeroU32;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::child_writes::{connection_for, query_within, WriteDeadline};
+use crate::broker::child_writes::{connection_for, query_within};
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::config::bounded::BoundedU32;
@@ -42,7 +42,7 @@ use crate::core::lifecycle::OwnedClaim;
 use crate::core::task::Execution;
 use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
 use crate::db::{
-    CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementBound, TypedStatement,
+    CheckoutClass, CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline,
 };
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
@@ -372,7 +372,7 @@ pub(crate) async fn claim_pass(
         .query(
             CheckoutClass::Batch,
             &bound,
-            StatementBound::ConnectionTimeouts,
+            pool.worker_parent_work_deadline(),
         )
         .await?;
     let wire = rows
@@ -760,11 +760,10 @@ pub(crate) async fn start_attempt(
     pool: &CorePool,
     log: StatementLog,
     command: &StartAttempt,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> Result<StartOutcome, BrokerError> {
-    let (mut connection, statement_bound) =
-        connection_for(pool, START_ATTEMPT.name(), deadline).await?;
-    start_on(&mut connection, log, command, statement_bound).await
+    let mut connection = connection_for(pool, START_ATTEMPT.name(), deadline).await?;
+    start_on(&mut connection, log, command, deadline).await
 }
 
 /// [`start_attempt`] with a window: after the pool gave the connection, a
@@ -777,29 +776,29 @@ pub(crate) async fn start_attempt_within(
     log: StatementLog,
     command: &StartAttempt,
     window: StartWindow,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> Result<WindowedStart, BrokerError> {
-    let (mut connection, statement_bound) =
-        connection_for(pool, START_ATTEMPT.name(), deadline).await?;
+    let mut connection = connection_for(pool, START_ATTEMPT.name(), deadline).await?;
     match window {
         StartWindow::Until(run_deadline) if std::time::Instant::now() >= run_deadline => {
             Ok(WindowedStart::WindowClosed)
         }
         StartWindow::Until(_) | StartWindow::Open => {
-            start_on(&mut connection, log, command, statement_bound)
+            start_on(&mut connection, log, command, deadline)
                 .await
                 .map(WindowedStart::Ran)
         }
     }
 }
 
-/// Run `horsies_start_attempt` on a checked-out connection with
-/// `statement_bound` and decode its row. Errors: as [`start_attempt`].
+/// Run `horsies_start_attempt` on a checked-out connection within the
+/// deadline of its start attempt and decode its row. Errors: as
+/// [`start_attempt`].
 async fn start_on(
     connection: &mut PooledConnection,
     log: StatementLog,
     command: &StartAttempt,
-    statement_bound: StatementBound,
+    deadline: WorkDeadline,
 ) -> Result<StartOutcome, BrokerError> {
     let statement = &START_ATTEMPT;
     let bound = statement
@@ -812,7 +811,7 @@ async fn start_on(
         .value(&command.worker_process_name)
         .finish();
     log.log(statement);
-    let rows = connection.query(&bound, statement_bound).await?;
+    let rows = connection.query(&bound, deadline).await?;
     let [row] = rows.as_slice() else {
         return Err(BrokerError::ClaimContract(format!(
             "horsies_start_attempt returned {} rows for task {}; it returns one",
@@ -986,7 +985,7 @@ pub(crate) async fn count_queue_starts(
         .query(
             CheckoutClass::Batch,
             &bound,
-            StatementBound::ConnectionTimeouts,
+            pool.worker_parent_work_deadline(),
         )
         .await?;
     let wire = rows
@@ -1152,7 +1151,7 @@ pub(crate) async fn release_claims_within(
     pool: &CorePool,
     log: StatementLog,
     command: &ReleaseClaims,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
     release_on(pool, log, command, ReleaseRun::ChildWrite(deadline)).await
 }
@@ -1163,7 +1162,7 @@ enum ReleaseRun {
     /// The checkout wait of the pool and the connection's own timeouts.
     PoolBounds,
     /// A child write within this deadline.
-    ChildWrite(WriteDeadline),
+    ChildWrite(WorkDeadline),
 }
 
 /// Run one release with the bounds of `run` and decode its rows. Errors:
@@ -1186,12 +1185,8 @@ async fn release_on(
     log.log(statement);
     let rows = match run {
         ReleaseRun::PoolBounds => {
-            pool.query(
-                CheckoutClass::Reserved,
-                &bound,
-                StatementBound::ConnectionTimeouts,
-            )
-            .await?
+            pool.query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
+                .await?
         }
         ReleaseRun::ChildWrite(deadline) => query_within(pool, &bound, deadline).await?,
     };

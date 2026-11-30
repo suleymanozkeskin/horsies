@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::db::{CheckoutClass, CorePool, ParameterType, StatementBound, TypedStatement};
+use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 
 /// The most claims one settle statement takes (the bound of
 /// `horsies_workflow_claimed_tasks_settle`).
@@ -95,7 +95,7 @@ async fn settle_chunk(
         .query(
             CheckoutClass::Reserved,
             &bound,
-            StatementBound::ConnectionTimeouts,
+            pool.worker_parent_work_deadline(),
         )
         .await?;
     let wire = rows

@@ -22,8 +22,8 @@ use crate::core::history::reads::publisher::StagedLoaderPublisher;
 use crate::core::lifecycle::{TerminalizationCommand, TerminalizationOutcome, WorkerOwned};
 use crate::core::{OperationalCode, TaskError, TaskResult, TaskStatus};
 use crate::db::{
-    CheckoutClass, IsolationLevel, ParameterType, RollbackOutcome, SqlScript, StatementBound,
-    StatementFailure, TypedStatement,
+    CheckoutClass, IsolationLevel, ParameterType, RollbackOutcome, SqlScript, StatementFailure,
+    TypedStatement,
 };
 use crate::test_support::history::register_period_class;
 use crate::test_support::sql::{self, TestPool};
@@ -592,27 +592,34 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
     let core = core_pool_for_test_url(pool.url());
     let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
     let mut corrupt_eligibility = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(
+            IsolationLevel::ServerDefault,
+            crate::test_support::test_deadline(),
+        )
         .await
         .unwrap();
     // The baseline keeps the eligibility rule (no INLINE input on a completed
     // or workflow row) in the shape check (0001_tables.sql,
     // horsies_task_history_rerun_input_shape).
     corrupt_eligibility
-        .run_script(&DROP_RERUN_INPUT_SHAPE, StatementBound::ConnectionTimeouts)
+        .run_script(
+            &DROP_RERUN_INPUT_SHAPE,
+            crate::test_support::test_deadline(),
+        )
         .await
         .unwrap();
     let corrupted = vec![completed, workflow_task];
     corrupt_eligibility
         .execute(
             &STORE_CORRUPT_INLINE_INPUT.bind().value(&corrupted).finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .unwrap();
     assert_eq!(
         rerun_task_in_transaction(
             &mut corrupt_eligibility,
+            crate::test_support::test_deadline(),
             StatementLog::Off,
             &RerunCommand::new(completed, None, None),
             &policy(SOURCE_CLASS, true),
@@ -629,6 +636,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
     assert_eq!(
         rerun_task_in_transaction(
             &mut corrupt_eligibility,
+            crate::test_support::test_deadline(),
             StatementLog::Off,
             &RerunCommand::new(workflow_task, None, None),
             &policy(SOURCE_CLASS, true),
@@ -642,7 +650,8 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
             reason: NotEligibleReason::WorkflowTask,
         }
     );
-    assert!(rolled_back(&corrupt_eligibility.rollback().await));
+    let deadline = crate::test_support::test_deadline();
+    assert!(rolled_back(&corrupt_eligibility.rollback(deadline).await));
     let live = Uuid::new_v4();
     sql::query(
         "INSERT INTO horsies_tasks (
@@ -758,15 +767,19 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
     // Retention removed a period-class leaf that ended after the id's birth:
     // the record of that removal is a detached catalog row.
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(
+            IsolationLevel::ServerDefault,
+            crate::test_support::test_deadline(),
+        )
         .await
         .unwrap();
     transaction
-        .run_script(&RECORD_REMOVED_LEAF, StatementBound::ConnectionTimeouts)
+        .run_script(&RECORD_REMOVED_LEAF, crate::test_support::test_deadline())
         .await
         .unwrap();
     let outcome = rerun_task_in_transaction(
         &mut transaction,
+        crate::test_support::test_deadline(),
         StatementLog::Off,
         &RerunCommand::new(old_absent, None, None),
         &policy(SOURCE_CLASS, true),
@@ -782,7 +795,8 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
             reason: TaskAbsenceReason::PredatesRetainedHistory,
         }
     );
-    assert!(rolled_back(&transaction.rollback().await));
+    let deadline = crate::test_support::test_deadline();
+    assert!(rolled_back(&transaction.rollback(deadline).await));
     drop(connection);
     core.close();
 
@@ -836,11 +850,17 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
     let core = core_pool_for_test_url(pool.url());
     let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
     let mut incomplete = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(
+            IsolationLevel::ServerDefault,
+            crate::test_support::test_deadline(),
+        )
         .await
         .unwrap();
     incomplete
-        .run_script(&DROP_RERUN_INPUT_SHAPE, StatementBound::ConnectionTimeouts)
+        .run_script(
+            &DROP_RERUN_INPUT_SHAPE,
+            crate::test_support::test_deadline(),
+        )
         .await
         .unwrap();
     incomplete
@@ -851,13 +871,14 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
                 .value(&valid_digest)
                 .value(&valid_payload)
                 .finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .unwrap();
     assert!(matches!(
         rerun_task_in_transaction(
             &mut incomplete,
+            crate::test_support::test_deadline(),
             StatementLog::Off,
             &RerunCommand::new(source, None, None),
             &policy(SOURCE_CLASS, true),
@@ -869,7 +890,8 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
         RerunOutcome::InputCorrupt { task_id, ref detail }
             if task_id == source && detail.contains("incomplete")
     ));
-    assert!(rolled_back(&incomplete.rollback().await));
+    let deadline = crate::test_support::test_deadline();
+    assert!(rolled_back(&incomplete.rollback(deadline).await));
     drop(connection);
     core.close();
 
@@ -1340,15 +1362,19 @@ async fn unregistered_class_refuses_before_source_or_reservation_writes() {
     let core = core_pool_for_test_url(pool.url());
     let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
     let mut missing_reader = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(
+            IsolationLevel::ServerDefault,
+            crate::test_support::test_deadline(),
+        )
         .await
         .unwrap();
     missing_reader
-        .run_script(&DROP_DETAIL_READER, StatementBound::ConnectionTimeouts)
+        .run_script(&DROP_DETAIL_READER, crate::test_support::test_deadline())
         .await
         .unwrap();
     let error = rerun_task_in_transaction(
         &mut missing_reader,
+        crate::test_support::test_deadline(),
         StatementLog::Off,
         &RerunCommand::new(source, None, None),
         &policy(UNREGISTERED_CLASS, true),
@@ -1365,7 +1391,8 @@ async fn unregistered_class_refuses_before_source_or_reservation_writes() {
         ),
         "{error:?}"
     );
-    assert!(rolled_back(&missing_reader.rollback().await));
+    let deadline = crate::test_support::test_deadline();
+    assert!(rolled_back(&missing_reader.rollback(deadline).await));
     drop(connection);
     core.close();
     cleanup(&pool, &[source], &[]).await;
@@ -1659,7 +1686,10 @@ async fn prepared_write(
     use super::steps::{prepare_rerun_write, rerun_read, RerunPreparation};
 
     let read = rerun_read(command, policy);
-    let row = transaction.query_one(&read).await.unwrap();
+    let row = super::caller::OwnTransaction::new(transaction, crate::test_support::test_deadline())
+        .query_one(&read)
+        .await
+        .unwrap();
     match prepare_rerun_write(
         &read,
         &row,
@@ -1688,20 +1718,30 @@ async fn the_same_prepared_rerun_write_run_twice_gives_one_task() {
     let core = core_pool_for_test_url(pool.url());
     let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(
+            IsolationLevel::ServerDefault,
+            crate::test_support::test_deadline(),
+        )
         .await
         .unwrap();
     let command = RerunCommand::new(source, None, None);
     let policy = policy(SOURCE_CLASS, true);
     let write = prepared_write(&mut transaction, &command, &policy).await;
     for _ in 0..2 {
-        let row = transaction.query_one(write.statement()).await.unwrap();
+        let row = super::caller::OwnTransaction::new(
+            &mut transaction,
+            crate::test_support::test_deadline(),
+        )
+        .query_one(write.statement())
+        .await
+        .unwrap();
         assert!(matches!(
             decode_rerun_write(&write, &row).unwrap(),
             RerunWriteOutcome::Enqueued { new_task_id, .. } if new_task_id == write.new_task_id()
         ));
     }
-    transaction.commit().await.unwrap();
+    let deadline = crate::test_support::test_deadline();
+    transaction.commit(deadline).await.unwrap();
     drop(connection);
     let tasks: i64 = sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE id = $1")
         .bind(write.new_task_id())
@@ -1725,18 +1765,26 @@ async fn a_rerun_rolls_back_with_the_callers_transaction() {
     let core = core_pool_for_test_url(pool.url());
     let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(
+            IsolationLevel::ServerDefault,
+            crate::test_support::test_deadline(),
+        )
         .await
         .unwrap();
     let command = RerunCommand::new(source, None, Some("p8-rollback-key".to_owned()));
     let policy = policy(SOURCE_CLASS, true);
     let write = prepared_write(&mut transaction, &command, &policy).await;
-    let row = transaction.query_one(write.statement()).await.unwrap();
+    let row =
+        super::caller::OwnTransaction::new(&mut transaction, crate::test_support::test_deadline())
+            .query_one(write.statement())
+            .await
+            .unwrap();
     assert!(matches!(
         decode_rerun_write(&write, &row).unwrap(),
         RerunWriteOutcome::Enqueued { .. }
     ));
-    assert!(rolled_back(&transaction.rollback().await));
+    let deadline = crate::test_support::test_deadline();
+    assert!(rolled_back(&transaction.rollback(deadline).await));
     drop(connection);
     let (tasks, reservations): (i64, i64) = sql::query_as(
         "SELECT (SELECT count(*) FROM horsies_tasks WHERE id = $1),
@@ -1749,4 +1797,63 @@ async fn a_rerun_rolls_back_with_the_callers_transaction() {
     assert_eq!((tasks, reservations), (0, 0));
     core.close();
     cleanup(&pool, &[source], &[]).await;
+}
+
+/// The core's own transaction: a missing function is 42883, a missing table
+/// 42P01, and a row that does not decode is no server reply.
+#[tokio::test]
+async fn own_transaction_driver_errors_are_classified_by_sqlstate() {
+    use super::caller::{CallerTransaction, OwnTransaction};
+    use super::{CallerColumn, CallerStatement, CallerType, SqlStateCode, SqlStateOf};
+    use crate::db::TypedStatement;
+
+    static COLUMNS: [CallerColumn; 1] = [CallerColumn {
+        name: "value",
+        value_type: CallerType::Int4,
+    }];
+    static MISSING_FUNCTION: TypedStatement = TypedStatement::new(
+        "missing_function",
+        "SELECT horsies_no_such_function() AS value",
+        &[],
+    );
+    static MISSING_TABLE: TypedStatement = TypedStatement::new(
+        "missing_table",
+        "SELECT count(*)::int4 AS value FROM horsies_no_such_table",
+        &[],
+    );
+    static WRONG_COLUMN_TYPE: TypedStatement =
+        TypedStatement::new("wrong_column_type", "SELECT 'text'::text AS value", &[]);
+    let database = |text: &str| SqlStateOf::Database(SqlStateCode::parse(text).unwrap());
+
+    let pool = crate::test_support::migrated_pool().await;
+    let core = core_pool_for_test_url(pool.url());
+    let cases = [
+        (&MISSING_FUNCTION, database("42883")),
+        (&MISSING_TABLE, database("42P01")),
+        (&WRONG_COLUMN_TYPE, SqlStateOf::NotADatabaseError),
+    ];
+    for (statement, expected) in cases {
+        let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
+        let mut transaction = connection
+            .begin(
+                IsolationLevel::ServerDefault,
+                crate::test_support::test_deadline(),
+            )
+            .await
+            .unwrap();
+        let caller_statement = CallerStatement::new(statement, Vec::new(), &COLUMNS).unwrap();
+        let error = OwnTransaction::new(&mut transaction, crate::test_support::test_deadline())
+            .query_one(&caller_statement)
+            .await
+            .expect_err("the statement must fail");
+        assert_eq!(
+            <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+            expected,
+            "{}",
+            statement.name()
+        );
+        drop(transaction);
+        drop(connection);
+    }
+    core.close();
 }

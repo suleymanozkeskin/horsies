@@ -48,8 +48,8 @@ use crate::Horsies;
 pub use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, EnqueueRetention,
     IdempotencyKeyError, NotEligibleReason, RecordedFamily, RegisteredTaskCodes, RerunCommand,
-    RerunEnqueuePolicy, RerunError, RerunOutcome, RerunRowError, SqlState, SqlStateOf,
-    SqlStateRefused, StatementValue, TaskAbsenceReason, UnknownStoredFamily, Uuid7Error,
+    RerunEnqueuePolicy, RerunError, RerunOutcome, RerunRowError, SqlStateCode, SqlStateCodeRefused,
+    SqlStateOf, StatementValue, TaskAbsenceReason, UnknownStoredFamily, Uuid7Error,
 };
 #[cfg(feature = "sqlx")]
 pub use sqlx_adapter::SqlxCaller;
