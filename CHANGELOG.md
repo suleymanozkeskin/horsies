@@ -8,6 +8,14 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Rust: `CallerTransaction` has a second required method, `sql_state`
+  (breaking for a user-written adapter).** `fn sql_state(error: &Self::Error)
+  -> SqlStateOf` classifies a driver error by SQLSTATE: `Database(SqlStateCode)`,
+  `DatabaseCodeAbsent`, `DatabaseCodeMalformed` or `NotADatabaseError`.
+  `SqlStateCode` is a validated five-character code with `as_str()` and `class()`. `SqlxCaller` and
+  `TokioPostgresCaller` implement it. An adapter of your own must add the
+  method; there is no default.
+
 - **Python and Rust: `check` prints the crash rule of each task.** After the
   declared error codes, the success text has the section `after a worker crash
   (WORKER_CRASHED):` with one line per task in name order: `ends FAILED on a crash; a crash is

@@ -1798,3 +1798,62 @@ async fn a_rerun_rolls_back_with_the_callers_transaction() {
     core.close();
     cleanup(&pool, &[source], &[]).await;
 }
+
+/// The core's own transaction: a missing function is 42883, a missing table
+/// 42P01, and a row that does not decode is no server reply.
+#[tokio::test]
+async fn own_transaction_driver_errors_are_classified_by_sqlstate() {
+    use super::caller::{CallerTransaction, OwnTransaction};
+    use super::{CallerColumn, CallerStatement, CallerType, SqlStateCode, SqlStateOf};
+    use crate::db::TypedStatement;
+
+    static COLUMNS: [CallerColumn; 1] = [CallerColumn {
+        name: "value",
+        value_type: CallerType::Int4,
+    }];
+    static MISSING_FUNCTION: TypedStatement = TypedStatement::new(
+        "missing_function",
+        "SELECT horsies_no_such_function() AS value",
+        &[],
+    );
+    static MISSING_TABLE: TypedStatement = TypedStatement::new(
+        "missing_table",
+        "SELECT count(*)::int4 AS value FROM horsies_no_such_table",
+        &[],
+    );
+    static WRONG_COLUMN_TYPE: TypedStatement =
+        TypedStatement::new("wrong_column_type", "SELECT 'text'::text AS value", &[]);
+    let database = |text: &str| SqlStateOf::Database(SqlStateCode::parse(text).unwrap());
+
+    let pool = crate::test_support::migrated_pool().await;
+    let core = core_pool_for_test_url(pool.url());
+    let cases = [
+        (&MISSING_FUNCTION, database("42883")),
+        (&MISSING_TABLE, database("42P01")),
+        (&WRONG_COLUMN_TYPE, SqlStateOf::NotADatabaseError),
+    ];
+    for (statement, expected) in cases {
+        let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
+        let mut transaction = connection
+            .begin(
+                IsolationLevel::ServerDefault,
+                crate::test_support::test_deadline(),
+            )
+            .await
+            .unwrap();
+        let caller_statement = CallerStatement::new(statement, Vec::new(), &COLUMNS).unwrap();
+        let error = OwnTransaction::new(&mut transaction, crate::test_support::test_deadline())
+            .query_one(&caller_statement)
+            .await
+            .expect_err("the statement must fail");
+        assert_eq!(
+            <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+            expected,
+            "{}",
+            statement.name()
+        );
+        drop(transaction);
+        drop(connection);
+    }
+    core.close();
+}

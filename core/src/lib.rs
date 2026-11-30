@@ -277,7 +277,7 @@ pub use crate::core::history::rerun::{
 pub use crate::core::history::rerun::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerRow, CallerRowRefused,
     CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,
-    StatementValue,
+    SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
 };
 // The rerun as three pure steps for a transaction that the caller owns
 // (the Python bridge's `rerun_read`, `prepare_rerun_write`,
