@@ -603,6 +603,13 @@ jobs:
       - name: Package and verify the crates
         run: cargo publish --dry-run -p horsies-core-derive -p horsies-core -p horsies-macros -p horsies
 
+      # The dry run above does not leave the .crate files in target/package/
+      # (Cargo 1.95). The checks below and the artifact read them there, and
+      # each publish job compares its own `cargo package --no-verify` with
+      # them, so they are made here the same way.
+      - name: Write the crate files to target/package
+        run: cargo package --no-verify -p horsies-core-derive -p horsies-core -p horsies-macros -p horsies
+
       # horsies-core compiles in the SQL files of the migration chain
       # (core/baseline/ and core/migrations/, include_str!) and, with the
       # `web` feature, the web UI build (include_dir!). A package without them

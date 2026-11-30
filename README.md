@@ -40,4 +40,4 @@ You can run as many schedulers as you want for high availability, without worryi
 
 The feature set of this library is a way to judge how many sharp edges have already been thought through and solved for you.
 
-Horsies is pre-1.0. Breaking API changes can come in minor releases, and the [changelog](https://suleymanozkeskin.github.io/horsies/changelog/) documents each one.
+Horsies is pre-1.0. Breaking API changes can come in any release before 1.0, and the [changelog](https://suleymanozkeskin.github.io/horsies/changelog/) documents each one.
