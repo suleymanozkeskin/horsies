@@ -263,7 +263,7 @@ pub enum ConnectionAge {
 /// parent's own work ([`WorkDeadline::worker_parent_work`] and
 /// [`WorkDeadline::end_write`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoopWork {
+pub(crate) enum LoopWork {
     /// The pool serves a handle without a worker parent (a producer, a tool,
     /// a child): its statements are bounded by `checkout_wait` (the declared
     /// `pool_timeout_seconds`) and are caller work.
@@ -281,18 +281,25 @@ pub struct PoolPlan {
     /// The longest a checkout waits for a free connection (gate included).
     /// It is the declared `pool_timeout_seconds`.
     pub checkout_wait: Duration,
-    pub loop_work: LoopWork,
     pub idle_ping: IdlePing,
     pub max_age: ConnectionAge,
     pub protocol: StatementProtocol,
 }
 
-impl PoolPlan {
-    pub fn caller_work_deadline(&self) -> WorkDeadline {
+/// The declared values that the deadlines of a pool come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PoolDeadlines {
+    /// The declared `pool_timeout_seconds` of the pool.
+    pub(crate) checkout_wait: Duration,
+    pub(crate) loop_work: LoopWork,
+}
+
+impl PoolDeadlines {
+    pub(crate) fn caller_work_deadline(&self) -> WorkDeadline {
         WorkDeadline::caller_work(self.checkout_wait)
     }
 
-    pub fn worker_parent_work_deadline(&self) -> WorkDeadline {
+    pub(crate) fn worker_parent_work_deadline(&self) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => self.caller_work_deadline(),
             LoopWork::WorkerParent {
@@ -301,7 +308,7 @@ impl PoolPlan {
         }
     }
 
-    pub fn end_write_deadline(&self) -> WorkDeadline {
+    pub(crate) fn end_write_deadline(&self) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => self.caller_work_deadline(),
             LoopWork::WorkerParent {
@@ -594,6 +601,7 @@ pub struct PoolStatus {
 pub struct CorePool {
     pool: Pool<CoreManager>,
     plan: PoolPlan,
+    deadlines: PoolDeadlines,
     connect: Arc<ConnectPlan>,
     gate: ReserveGate,
     /// Set once the statement-pooling check passed on this pool; a failure
@@ -662,6 +670,10 @@ impl CorePool {
         }
         CorePool {
             pool,
+            deadlines: PoolDeadlines {
+                checkout_wait: plan.checkout_wait,
+                loop_work: LoopWork::NoLoops,
+            },
             plan,
             connect,
             gate,
@@ -673,23 +685,30 @@ impl CorePool {
         self.plan.role
     }
 
+    /// The pool with the loop work that it serves ([`LoopWork`]). Builds
+    /// nothing: no connection has opened for the loop work to matter.
+    pub(crate) fn with_loop_work(mut self, loop_work: LoopWork) -> CorePool {
+        self.deadlines.loop_work = loop_work;
+        self
+    }
+
     /// The deadline of a unit of work for a caller, from now.
-    pub fn caller_work_deadline(&self) -> WorkDeadline {
-        self.plan.caller_work_deadline()
+    pub(crate) fn caller_work_deadline(&self) -> WorkDeadline {
+        self.deadlines.caller_work_deadline()
     }
 
     /// The deadline of a unit of the worker parent, from now: one runner
     /// heartbeat interval on a worker pool, the caller-work deadline on a
     /// pool without worker loops ([`LoopWork::NoLoops`]).
-    pub fn worker_parent_work_deadline(&self) -> WorkDeadline {
-        self.plan.worker_parent_work_deadline()
+    pub(crate) fn worker_parent_work_deadline(&self) -> WorkDeadline {
+        self.deadlines.worker_parent_work_deadline()
     }
 
     /// The deadline of one send of the durable end path, from now: one runner
     /// heartbeat interval on a worker pool, the caller-work deadline on a pool
     /// without worker loops.
-    pub fn end_write_deadline(&self) -> WorkDeadline {
-        self.plan.end_write_deadline()
+    pub(crate) fn end_write_deadline(&self) -> WorkDeadline {
+        self.deadlines.end_write_deadline()
     }
 
     /// The size of the pool and its reserve.
@@ -744,6 +763,7 @@ impl CorePool {
             protocol: self.plan.protocol,
             connect: Arc::clone(&self.connect),
             plan: self.plan,
+            deadlines: self.deadlines,
             _permit: permit,
         };
         let role = self.plan.role;
@@ -764,7 +784,7 @@ impl CorePool {
     /// Errors: [`CheckoutFailure`]; `TimedOut` also when `deadline` had
     /// passed before the call. After an error nothing was sent and no
     /// connection is held.
-    pub async fn checkout_before(
+    pub(crate) async fn checkout_before(
         &self,
         class: CheckoutClass,
         deadline: WorkDeadline,
@@ -920,6 +940,7 @@ pub struct PooledConnection {
     protocol: StatementProtocol,
     connect: Arc<ConnectPlan>,
     plan: PoolPlan,
+    deadlines: PoolDeadlines,
     /// Released after the connection went back to the pool (fields drop in
     /// order).
     _permit: GatePermit,
@@ -928,14 +949,14 @@ pub struct PooledConnection {
 impl PooledConnection {
     /// The deadline of a unit of work for a caller, from now (the
     /// `pool_timeout_seconds` of this connection's pool).
-    pub fn caller_work_deadline(&self) -> WorkDeadline {
-        self.plan.caller_work_deadline()
+    pub(crate) fn caller_work_deadline(&self) -> WorkDeadline {
+        self.deadlines.caller_work_deadline()
     }
 
     /// The deadline of a unit of the worker parent, from now, as
     /// [`CorePool::worker_parent_work_deadline`].
-    pub fn worker_parent_work_deadline(&self) -> WorkDeadline {
-        self.plan.worker_parent_work_deadline()
+    pub(crate) fn worker_parent_work_deadline(&self) -> WorkDeadline {
+        self.deadlines.worker_parent_work_deadline()
     }
 
     /// Runs one statement and reads every row, within `deadline`.
@@ -1307,15 +1328,10 @@ mod tests {
     const POOL_TIMEOUT: Duration = Duration::from_secs(30);
     const RUNNER_INTERVAL: Duration = Duration::from_secs(2);
 
-    fn plan_with(loop_work: LoopWork) -> PoolPlan {
-        PoolPlan {
-            role: PoolRole::WorkerProfile,
-            sizing: PoolSizing::new(10, Reserve::NoReserve).expect("valid sizing"),
+    fn plan_with(loop_work: LoopWork) -> PoolDeadlines {
+        PoolDeadlines {
             checkout_wait: POOL_TIMEOUT,
             loop_work,
-            idle_ping: IdlePing::Off,
-            max_age: ConnectionAge::Unlimited,
-            protocol: StatementProtocol::PreparedPerConnection,
         }
     }
 

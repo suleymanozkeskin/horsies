@@ -43,7 +43,7 @@ use crate::core::config::recovery::{RecoveryConfig, FAIL_CLOSED_WINDOW_DIVISOR};
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectionAge, ConnectionEnvironment,
-    CorePool, IdlePing, LoopWork, ParameterType, PoolPlan, PoolRole, PoolSizing, Reserve, Row,
+    CorePool, IdlePing, ParameterType, PoolPlan, PoolRole, PoolSizing, Reserve, Row,
     SocketSettings, StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
 };
 use crate::process_exit::ProcessExit;
@@ -741,7 +741,6 @@ pub(crate) fn runner_beat_pool_on(
         sizing: PoolSizing::new(1, Reserve::NoReserve)
             .expect("one connection with no reserve is a valid size"),
         checkout_wait: BEAT_CONNECT_TIMEOUT,
-        loop_work: LoopWork::NoLoops,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
         protocol,

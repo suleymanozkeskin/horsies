@@ -1111,7 +1111,7 @@ impl PostgresBroker {
     /// free from batch checkouts for the reaper and the per-task writes.
     ///
     /// The worker parent's own statements are bounded by `pool_timeout_seconds`
-    /// as caller work ([`LoopWork::NoLoops`]); a worker process builds its
+    /// as caller work; a worker process builds its
     /// broker with [`PostgresBroker::connect_worker_with_loops`].
     pub async fn connect_worker_with(
         config: &PostgresConfig,
@@ -1122,9 +1122,9 @@ impl PostgresBroker {
 
     /// Connect a worker's broker of `family` as
     /// [`PostgresBroker::connect_worker_with`], whose main pool carries
-    /// `loops`: with [`LoopWork::WorkerParent`], each unit of the worker
+    /// `loops`: with `LoopWork::WorkerParent`, each unit of the worker
     /// parent's work ends within one runner heartbeat interval.
-    pub async fn connect_worker_with_loops(
+    pub(crate) async fn connect_worker_with_loops(
         config: &PostgresConfig,
         loops: LoopWork,
         family: ClientFamily,

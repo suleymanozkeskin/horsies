@@ -19,11 +19,12 @@ use super::statement::{CANCEL_GRACE, CANCEL_REQUEST_BOUND};
 /// The longest end of a statement after its deadline: the cancel request and
 /// the wait for its reply. When the reply does not come, the connection is
 /// discarded and the outcome is unknown.
-pub const WORST_END_AFTER_DEADLINE: Duration = CANCEL_REQUEST_BOUND.saturating_add(CANCEL_GRACE);
+pub(crate) const WORST_END_AFTER_DEADLINE: Duration =
+    CANCEL_REQUEST_BOUND.saturating_add(CANCEL_GRACE);
 
 /// The class of the work that a [`WorkDeadline`] bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DeadlineClass {
+pub(crate) enum DeadlineClass {
     /// The fenced runner heartbeat: one runner heartbeat interval from the
     /// start of the attempt.
     RunnerBeat,
@@ -45,9 +46,6 @@ pub enum DeadlineClass {
     /// A read with its own declared bound (cancelled runs, a task workflow
     /// node, the fleet read).
     ExplicitRead,
-    /// A statement of a session connection (the liveness lock, the listener,
-    /// the advance holder lock).
-    SessionStatement,
     /// A partition DDL command: its server `statement_timeout`, then the end
     /// of a cancelled statement.
     PartitionDdl,
@@ -58,6 +56,7 @@ pub enum DeadlineClass {
 pub struct WorkDeadline {
     at: Instant,
     bound: Duration,
+    #[cfg_attr(not(test), allow(dead_code))]
     class: DeadlineClass,
 }
 
@@ -73,24 +72,27 @@ impl WorkDeadline {
 
     /// The runner heartbeat attempt that starts now: one runner heartbeat
     /// interval.
-    pub fn runner_beat(runner_heartbeat_interval: Duration) -> WorkDeadline {
+    pub(crate) fn runner_beat(runner_heartbeat_interval: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::RunnerBeat, runner_heartbeat_interval)
     }
 
     /// The claimer heartbeat that starts now: one claimer heartbeat interval.
-    pub fn claimer_beat(claimer_heartbeat_interval: Duration) -> WorkDeadline {
+    pub(crate) fn claimer_beat(claimer_heartbeat_interval: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::ClaimerBeat, claimer_heartbeat_interval)
     }
 
     /// A unit of the worker parent that starts now: one runner heartbeat
     /// interval.
-    pub fn worker_parent_work(runner_heartbeat_interval: Duration) -> WorkDeadline {
+    pub(crate) fn worker_parent_work(runner_heartbeat_interval: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::WorkerParentWork, runner_heartbeat_interval)
     }
 
     /// One send of the durable end path that starts now: the runner heartbeat
     /// interval, or `span_left` when that is shorter.
-    pub fn end_write(runner_heartbeat_interval: Duration, span_left: Duration) -> WorkDeadline {
+    pub(crate) fn end_write(
+        runner_heartbeat_interval: Duration,
+        span_left: Duration,
+    ) -> WorkDeadline {
         WorkDeadline::after(
             DeadlineClass::EndWrite,
             runner_heartbeat_interval.min(span_left),
@@ -98,7 +100,7 @@ impl WorkDeadline {
     }
 
     /// One statement of a child write that starts now, within `bound`.
-    pub fn child_write(bound: Duration) -> WorkDeadline {
+    pub(crate) fn child_write(bound: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::ChildWrite, bound)
     }
 
@@ -109,38 +111,35 @@ impl WorkDeadline {
     }
 
     /// A read with its own declared `bound`, from now.
-    pub fn explicit_read(bound: Duration) -> WorkDeadline {
+    pub(crate) fn explicit_read(bound: Duration) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::ExplicitRead, bound)
-    }
-
-    /// A statement of a session connection, within `bound` from now.
-    pub fn session_statement(bound: Duration) -> WorkDeadline {
-        WorkDeadline::after(DeadlineClass::SessionStatement, bound)
     }
 
     /// A partition DDL command whose server `statement_timeout` is
     /// `server_statement_timeout`: that time plus
     /// [`WORST_END_AFTER_DEADLINE`], so the server ends the command first and
     /// the client deadline only catches a frozen server.
-    pub fn partition_ddl(server_statement_timeout: Duration) -> WorkDeadline {
+    pub(crate) fn partition_ddl(server_statement_timeout: Duration) -> WorkDeadline {
         WorkDeadline::after(
             DeadlineClass::PartitionDdl,
             server_statement_timeout.saturating_add(WORST_END_AFTER_DEADLINE),
         )
     }
 
-    pub fn class(self) -> DeadlineClass {
+    /// The class of the work, for tests that pin which constructor a site uses.
+    #[cfg(test)]
+    pub(crate) fn class(self) -> DeadlineClass {
         self.class
     }
 
     /// The time the unit had when the deadline was built.
-    pub fn bound(self) -> Duration {
+    pub(crate) fn bound(self) -> Duration {
         self.bound
     }
 
     /// The time left, or `None` once the deadline passed. Reads the monotonic
     /// clock.
-    pub fn left(self) -> Option<Duration> {
+    pub(crate) fn left(self) -> Option<Duration> {
         self.at
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
@@ -190,11 +189,6 @@ mod tests {
                 WorkDeadline::explicit_read(Duration::from_secs(2)),
                 DeadlineClass::ExplicitRead,
                 Duration::from_secs(2),
-            ),
-            (
-                WorkDeadline::session_statement(Duration::from_secs(5)),
-                DeadlineClass::SessionStatement,
-                Duration::from_secs(5),
             ),
             (
                 WorkDeadline::partition_ddl(Duration::from_secs(60)),

@@ -138,15 +138,17 @@ impl BrokerPools {
         let main_shape = main_pool_shape(profile);
         let main = open_pool(
             &config.database_url,
-            main_pool_plan_with_loops(config, profile, loops).map_err(|cause| {
-                PoolSettingsError::Sizing {
-                    role: main_shape.role,
-                    cause,
-                }
+            main_pool_plan(config, profile).map_err(|cause| PoolSettingsError::Sizing {
+                role: main_shape.role,
+                cause,
             })?,
             environment,
             &socket,
-        )?;
+        )?
+        .with_loop_work(match profile {
+            PoolProfile::Worker => loops,
+            PoolProfile::Producer | PoolProfile::Child { .. } => LoopWork::NoLoops,
+        });
         let session_url = config.effective_session_database_url();
         let session = match session_url == config.database_url {
             true => SessionPool::SameAsMain,
@@ -423,29 +425,14 @@ fn main_pool_shape(profile: PoolProfile) -> MainPoolShape {
 /// Errors: [`PoolSizingError`] as [`pool_plan`], and
 /// [`PoolSizingError::KeptOpenAboveSize`] for a child that keeps more
 /// connections open than its pool holds.
-#[cfg(test)]
 fn main_pool_plan(
     config: &PostgresConfig,
     profile: PoolProfile,
 ) -> Result<PoolPlan, PoolSizingError> {
-    main_pool_plan_with_loops(config, profile, LoopWork::NoLoops)
-}
-
-/// [`main_pool_plan`] with the loop work of a worker's main pool: `loops`
-/// applies to [`PoolProfile::Worker`] only.
-fn main_pool_plan_with_loops(
-    config: &PostgresConfig,
-    profile: PoolProfile,
-    loops: LoopWork,
-) -> Result<PoolPlan, PoolSizingError> {
     let shape = main_pool_shape(profile);
     let plan = pool_plan(config, shape.role, shape.reserve, runtime_protocol(config))?;
     match profile {
-        PoolProfile::Producer => Ok(plan),
-        PoolProfile::Worker => Ok(PoolPlan {
-            loop_work: loops,
-            ..plan
-        }),
+        PoolProfile::Producer | PoolProfile::Worker => Ok(plan),
         PoolProfile::Child { kept_open, check } => Ok(PoolPlan {
             sizing: plan.sizing.keeping_open(kept_open)?,
             idle_ping: match check {
@@ -481,7 +468,6 @@ pub(crate) fn pool_plan(
         role,
         sizing: PoolSizing::new(size, reserve)?,
         checkout_wait: Duration::from_secs(u64::from(config.pool_timeout_seconds)),
-        loop_work: LoopWork::NoLoops,
         idle_ping: match config.pool_pre_ping {
             true => IdlePing::AfterIdle(DEFAULT_IDLE_PING_AFTER),
             false => IdlePing::Off,
@@ -619,7 +605,6 @@ pub(crate) fn unpinged_single_connection_core_pool_for_url(url: &str) -> CorePoo
         sizing: PoolSizing::new(1, Reserve::NoReserve)
             .expect("one connection with no reserve is a valid size"),
         checkout_wait: TEST_CHECKOUT_WAIT,
-        loop_work: LoopWork::NoLoops,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
         protocol: StatementProtocol::PreparedPerConnection,

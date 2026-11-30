@@ -48,7 +48,7 @@ pub use connect::{
     DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS, DEFAULT_TCP_USER_TIMEOUT,
 };
 pub use ddl::{PartitionDdl, SqlIdentifier, SqlIdentifierError, MAX_IDENTIFIER_BYTES};
-pub use deadline::{DeadlineClass, WorkDeadline, WORST_END_AFTER_DEADLINE};
+pub use deadline::WorkDeadline;
 pub use environment::{
     lookup_password, parse_password_file, read_password_file, variable_rule, ConnectionEnvironment,
     EnvironmentError, EnvironmentPassword, HomeDirectory, PasswordFileEntry, PasswordFileError,
@@ -67,9 +67,10 @@ pub use listener::{
     WakeEvent, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY, MAX_CHANNEL_NAME_BYTES,
     MAX_SUBSCRIPTIONS,
 };
+pub(crate) use pool::LoopWork;
 pub use pool::{
-    CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, LoopWork, PoolPlan, PoolRole,
-    PoolSizing, PoolSizingError, PoolStatus, PooledConnection, Reserve, DEFAULT_IDLE_PING_AFTER,
+    CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
+    PoolSizingError, PoolStatus, PooledConnection, Reserve, DEFAULT_IDLE_PING_AFTER,
     IDLE_PING_BOUND, KEPT_OPEN_CHECK_INTERVAL, KEPT_SESSION_SETUP_SQL, POSTGRES_MAX_BACKENDS,
     WORKER_RESERVED_CONNECTIONS,
 };

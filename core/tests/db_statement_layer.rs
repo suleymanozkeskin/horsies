@@ -22,7 +22,7 @@ use horsies_core::db::{
     open_connection, parse_connection_url, ChannelName, CheckoutClass, CheckoutFailure,
     ConnectFailure, ConnectPlan, ConnectionAge, ConnectionEnvironment, CorePool, DatabasePassword,
     DiscardReason, EnvironmentPassword, FailedTransactionOutcome, HomeDirectory, IdlePing,
-    IsolationLevel, Listener, ListenerClose, LoopWork, NotSentCause, ParameterType, PayloadEvent,
+    IsolationLevel, Listener, ListenerClose, NotSentCause, ParameterType, PayloadEvent,
     PayloadFilter, PoolPlan, PoolRole, PoolSizing, PooledConnection, QueueCapacity, RefusalCause,
     Reserve, RollbackOutcome, StatementFailure, StatementProtocol, Transience, TypedStatement,
     UnknownOutcomeCause, WakeEvent, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
@@ -235,7 +235,6 @@ impl TestDatabase {
                 role,
                 sizing: PoolSizing::new(size, reserve).expect("valid sizing"),
                 checkout_wait: Duration::from_millis(500),
-                loop_work: LoopWork::NoLoops,
                 idle_ping: IdlePing::AfterIdle(Duration::ZERO),
                 max_age: ConnectionAge::Unlimited,
                 protocol,
@@ -513,7 +512,7 @@ async fn a_statement_past_its_bound_is_cancelled_and_refused() {
     let failure = connection
         .query(
             &SLEEP.bind().value(&seconds).finish(),
-            WorkDeadline::explicit_read(Duration::from_millis(300)),
+            WorkDeadline::caller_work(Duration::from_millis(300)),
         )
         .await
         .expect_err("the sleep is cancelled");
@@ -562,7 +561,7 @@ async fn a_unit_whose_deadline_passed_sends_nothing_and_keeps_its_connection() {
         .await
         .expect("checkout");
     let pid = backend_pid(&mut connection).await;
-    let passed = WorkDeadline::explicit_read(Duration::ZERO);
+    let passed = WorkDeadline::caller_work(Duration::ZERO);
     for outcome in [
         connection
             .query(&PID.bind().finish(), passed)
@@ -589,10 +588,15 @@ async fn a_unit_whose_deadline_passed_sends_nothing_and_keeps_its_connection() {
         Err(other) => panic!("expected NotSent, got {other:?}"),
         Ok(_) => panic!("BEGIN was sent after its deadline"),
     }
-    match pool.checkout_before(CheckoutClass::Reserved, passed).await {
-        Err(CheckoutFailure::TimedOut { role, .. }) => assert_eq!(role, PoolRole::Main),
-        Err(other) => panic!("expected TimedOut, got {other}"),
-        Ok(_) => panic!("a checkout passed a deadline that had passed"),
+    match pool
+        .query(CheckoutClass::Reserved, &PID.bind().finish(), passed)
+        .await
+    {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { role, .. }),
+            ..
+        }) => assert_eq!(role, PoolRole::Main),
+        other => panic!("expected NotSent with a TimedOut checkout, got {other:?}"),
     }
     assert_eq!(backend_pid(&mut connection).await, pid);
     drop(connection);
@@ -609,7 +613,7 @@ async fn a_commit_and_a_rollback_past_their_deadline_discard_the_connection() {
         Reserve::NoReserve,
         StatementProtocol::PreparedPerConnection,
     );
-    let passed = WorkDeadline::explicit_read(Duration::ZERO);
+    let passed = WorkDeadline::caller_work(Duration::ZERO);
     let mut connection = pool
         .checkout(CheckoutClass::Reserved)
         .await
@@ -675,7 +679,7 @@ async fn a_commit_still_running_at_its_deadline_is_cancelled_and_commits_nothing
         .await
         .expect("insert a row whose deferred trigger sleeps at COMMIT");
     let failure = transaction
-        .commit(WorkDeadline::explicit_read(Duration::from_millis(300)))
+        .commit(WorkDeadline::caller_work(Duration::from_millis(300)))
         .await
         .expect_err("the COMMIT is cancelled");
     match &failure {
@@ -724,7 +728,6 @@ async fn a_checkout_that_opens_a_connection_ends_by_its_deadline() {
             role: PoolRole::Main,
             sizing: PoolSizing::new(1, Reserve::NoReserve).expect("valid sizing"),
             checkout_wait: Duration::from_secs(60),
-            loop_work: LoopWork::NoLoops,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
             protocol: StatementProtocol::PreparedPerConnection,
@@ -734,15 +737,18 @@ async fn a_checkout_that_opens_a_connection_ends_by_its_deadline() {
     let started = std::time::Instant::now();
     let deadline_bound = Duration::from_millis(400);
     let outcome = pool
-        .checkout_before(
+        .query(
             CheckoutClass::Reserved,
-            WorkDeadline::explicit_read(deadline_bound),
+            &PID.bind().finish(),
+            WorkDeadline::caller_work(deadline_bound),
         )
         .await;
     match outcome {
-        Err(CheckoutFailure::TimedOut { role, .. }) => assert_eq!(role, PoolRole::Main),
-        Err(other) => panic!("expected TimedOut, got {other}"),
-        Ok(_) => panic!("a silent server gave a connection"),
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { role, .. }),
+            ..
+        }) => assert_eq!(role, PoolRole::Main),
+        other => panic!("expected NotSent with a TimedOut checkout, got {other:?}"),
     }
     assert!(
         started.elapsed() < deadline_bound + Duration::from_secs(5),
@@ -888,7 +894,6 @@ async fn an_unreachable_server_is_not_sent_and_transient() {
             role: PoolRole::Main,
             sizing: PoolSizing::new(1, Reserve::NoReserve).expect("valid sizing"),
             checkout_wait: Duration::from_secs(5),
-            loop_work: LoopWork::NoLoops,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
             protocol: StatementProtocol::UnnamedOnly,
@@ -1329,7 +1334,6 @@ async fn a_statement_pooled_url_is_refused_at_every_first_checkout() {
             role: PoolRole::Main,
             sizing: PoolSizing::new(2, Reserve::NoReserve).expect("valid sizing"),
             checkout_wait: Duration::from_secs(5),
-            loop_work: LoopWork::NoLoops,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
             protocol: StatementProtocol::UnnamedOnly,
@@ -1354,7 +1358,6 @@ async fn a_statement_pooled_url_is_refused_at_every_first_checkout() {
             role: PoolRole::Session,
             sizing: PoolSizing::new(1, Reserve::NoReserve).expect("valid sizing"),
             checkout_wait: Duration::from_secs(5),
-            loop_work: LoopWork::NoLoops,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
             protocol: StatementProtocol::PreparedPerConnection,
@@ -1381,7 +1384,6 @@ async fn unnamed_statements_stay_correct_under_transaction_pooling() {
             role: PoolRole::Main,
             sizing: PoolSizing::new(16, Reserve::NoReserve).expect("valid sizing"),
             checkout_wait: Duration::from_secs(30),
-            loop_work: LoopWork::NoLoops,
             idle_ping: IdlePing::AfterIdle(Duration::from_secs(1)),
             max_age: ConnectionAge::Unlimited,
             protocol: StatementProtocol::UnnamedOnly,
