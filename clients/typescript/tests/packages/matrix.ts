@@ -1,6 +1,9 @@
 // The matrices of `typescript-packages.yml`, from the platform list. Run from `clients/typescript/`:
 //
-//   bun tests/packages/matrix.ts --node-version <version> --bun-version <version> >> "$GITHUB_OUTPUT"
+//   bun tests/packages/matrix.ts --node-version <version> --bun-version <version> [--only-release <publish|hold>] >> "$GITHUB_OUTPUT"
+//
+// With `--only-release`, the matrices and the selection list hold the rows of that release state only
+// (`typescript-registry-check.yml` checks the published rows).
 //
 // It writes three output lines: `version` (the version of `horsies`, the one version of the release), `build_matrix`
 // (one entry per platform) and `install_matrix` (one entry per platform and installer). Exit status: 0 when the lines
@@ -121,21 +124,68 @@ export function installEntriesOf(
   }
 }
 
+/** The rows of the matrices: every row, or the rows of one release state. */
+export type ReleaseFilter = ReleaseState | "all";
+
+/** The arguments that every reader of the argument list accepts. */
+const ARGUMENT_OPTIONS = {
+  "node-version": { type: "string" },
+  "bun-version": { type: "string" },
+  "only-release": { type: "string" },
+} as const;
+
+type ArgumentValues = { readonly [K in keyof typeof ARGUMENT_OPTIONS]?: string | undefined };
+
+/** The values of the arguments, or the text of the refusal. Pure. */
+function argumentValuesOf(args: readonly string[]): ArgumentValues | { readonly refused: string } {
+  try {
+    return parseArgs({ args: [...args], options: ARGUMENT_OPTIONS, strict: true }).values;
+  } catch (cause) {
+    return { refused: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
+/** The rows of a release filter. Pure. */
+export function rowsOfRelease(rows: readonly ReleasePlatform[], filter: ReleaseFilter): readonly ReleasePlatform[] {
+  switch (filter) {
+    case "all":
+      return rows;
+    case "publish":
+    case "hold":
+      return rows.filter((row) => row.release === filter);
+  }
+}
+
+/** The release filter of the arguments (`all` when `--only-release` is absent), or the text of the refusal. Pure. */
+export function releaseFilterOf(args: readonly string[]): { readonly filter: ReleaseFilter } | { readonly refused: string } {
+  const values = argumentValuesOf(args);
+
+  if ("refused" in values) {
+    return values;
+  }
+
+  const filter = values["only-release"];
+
+  switch (filter) {
+    case undefined:
+      return { filter: "all" };
+    case "publish":
+    case "hold":
+      return { filter };
+    default:
+      return { refused: "give --only-release publish|hold" };
+  }
+}
+
 /** A runtime version of the exact form `<major>.<minor>.<patch>`. */
 const EXACT_VERSION = /^\d+\.\d+\.\d+$/u;
 
 /** The runtime versions of the arguments, or the text of the refusal. Pure. */
 export function runtimeVersionsOf(args: readonly string[]): RuntimeVersions | { readonly refused: string } {
-  let values: { readonly "node-version"?: string | undefined; readonly "bun-version"?: string | undefined };
+  const values = argumentValuesOf(args);
 
-  try {
-    values = parseArgs({
-      args: [...args],
-      options: { "node-version": { type: "string" }, "bun-version": { type: "string" } },
-      strict: true,
-    }).values;
-  } catch (cause) {
-    return { refused: cause instanceof Error ? cause.message : String(cause) };
+  if ("refused" in values) {
+    return values;
   }
 
   const node = values["node-version"];
@@ -158,6 +208,14 @@ function main(args: readonly string[]): number {
     return 2;
   }
 
+  const filter = releaseFilterOf(args);
+
+  if ("refused" in filter) {
+    console.error(filter.refused);
+
+    return 2;
+  }
+
   const rows = readPlatformList();
 
   if (!rows.ok) {
@@ -174,9 +232,10 @@ function main(args: readonly string[]): number {
     return 2;
   }
 
-  const allPackages = rows.value.map((row) => platformPackageOf(row)).join(",");
-  const build = rows.value.map((row) => buildEntryOf(row, versions));
-  const install = rows.value.flatMap((row) => installEntriesOf(row, versions, allPackages));
+  const selected = rowsOfRelease(rows.value, filter.filter);
+  const allPackages = selected.map((row) => platformPackageOf(row)).join(",");
+  const build = selected.map((row) => buildEntryOf(row, versions));
+  const install = selected.flatMap((row) => installEntriesOf(row, versions, allPackages));
 
   console.log(`version=${manifest.value.version}`);
   console.log(`build_matrix=${JSON.stringify({ include: build })}`);

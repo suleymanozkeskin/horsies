@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { buildEntryOf, installEntriesOf, runtimeVersionsOf, webPageOf } from "./matrix.ts";
+import { buildEntryOf, installEntriesOf, releaseFilterOf, rowsOfRelease, runtimeVersionsOf, webPageOf } from "./matrix.ts";
 import type { ReleasePlatform } from "./platforms.ts";
 
 const VERSIONS = { node: "26.13.1", bun: "1.4.4" };
@@ -137,5 +137,26 @@ describe("the selection list of the install entries", () => {
     const entries = installEntriesOf(MUSL_ROW, VERSIONS, "@horsies/native-a,@horsies/native-b");
 
     assert.deepEqual(entries.map((entry) => entry.all_packages), ["@horsies/native-a,@horsies/native-b", "@horsies/native-a,@horsies/native-b"]);
+  });
+});
+
+describe("the release filter", () => {
+  test("publish keeps the published rows; hold keeps the held rows; all keeps every row", () => {
+    const rows = [GLIBC_ROW, MUSL_ROW, MACOS_ROW];
+
+    assert.deepEqual(rowsOfRelease(rows, "publish").map((row) => row.name), ["linux-x86_64", "macos-arm64"]);
+    assert.deepEqual(rowsOfRelease(rows, "hold").map((row) => row.name), ["linux-musl-x86_64"]);
+    assert.equal(rowsOfRelease(rows, "all").length, 3);
+  });
+
+  test("the argument --only-release gives the filter; no argument gives all", () => {
+    assert.deepEqual(releaseFilterOf(["--only-release", "publish"]), { filter: "publish" });
+    assert.deepEqual(releaseFilterOf(["--only-release", "hold"]), { filter: "hold" });
+    assert.deepEqual(releaseFilterOf(["--node-version", "26.13.1"]), { filter: "all" });
+  });
+
+  test("refuses another value; the version reader accepts the argument", () => {
+    assert.ok("refused" in releaseFilterOf(["--only-release", "some"]));
+    assert.deepEqual(runtimeVersionsOf(["--node-version", "26.13.1", "--bun-version", "1.4.4", "--only-release", "publish"]), VERSIONS);
   });
 });
