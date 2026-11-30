@@ -651,7 +651,7 @@ fn describe_outage_tolerance(tolerance: OutageTolerance) -> String {
         } => format!(
             "tolerate (duration={}ms, held_results_budget={} bytes)",
             duration.millis(),
-            held_results_budget.size().bytes(),
+            held_results_budget.size().size_bytes(),
         ),
     }
 }
