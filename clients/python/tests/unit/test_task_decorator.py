@@ -17,6 +17,7 @@ import pytest
 from pydantic import BaseModel, field_validator
 from pydantic_core import PydanticCustomError
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.telemetry.send_telemetry import NO_SEND_TELEMETRY
 from horsies.core.brokers.enqueue_task import SendKind
 from horsies.core.codec.error_payload import FALLBACK_ERROR_JSON, serialize_error_payload
@@ -3010,7 +3011,7 @@ def _real_app() -> Any:
     from horsies.core.models.app import AppConfig
     from horsies.core.models.broker import PostgresConfig
 
-    return Horsies(AppConfig(database=PostgresConfig(
+    return Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(
         database_url=SecretStr('postgresql://u:p@localhost:5432/db'),
     )))
 

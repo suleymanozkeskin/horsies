@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -29,6 +30,7 @@ from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 DB_URL = e2e_database_url()
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     prefetch_buffer=2,
     claim_lease_ms=2_000,           # 2s lease — expires fast after renewal stops

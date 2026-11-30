@@ -12,6 +12,7 @@ from typing import Any, get_args
 import pytest
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.recovery import RecoveryConfig
@@ -74,6 +75,7 @@ class TestConfigModelsForbidExtra:
         """A misspelled key inside a nested config raises extra_forbidden, not a silent drop."""
         with pytest.raises(ValidationError) as exc_info:
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr(
                         'postgresql://user:pass@localhost/db'

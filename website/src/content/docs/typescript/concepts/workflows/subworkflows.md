@@ -12,7 +12,7 @@ A sub-workflow node runs a child workflow. The node names the child by its workf
 ## Add a Sub-Workflow Node
 
 ```ts
-import { defineTask, defineWorkflow, h, Horsies, WorkflowId } from "horsies";
+import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, WorkflowId } from "horsies";
 
 const fetchReport = defineTask({
   name: "fetch_report",
@@ -131,6 +131,7 @@ List each child workflow in `Horsies.create({ workflows })`, next to its parents
 ```ts
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [fetchReport, countReports, countFetched, listRegions],
   workflows: [regionReport, allRegions, regionFanOut, dailyRegions],
 });

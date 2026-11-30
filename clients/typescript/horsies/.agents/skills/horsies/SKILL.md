@@ -89,10 +89,11 @@ command. It builds the app, implements every listed contract, and hands the
 process to `cli.run`:
 
 ```ts
-import { cli, Horsies } from "horsies";
+import { cli, Horsies, OutageTolerance } from "horsies";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 4 } } },
   tasks: [addNumbers],
 });

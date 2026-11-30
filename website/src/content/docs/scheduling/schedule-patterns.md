@@ -420,6 +420,7 @@ run matters.
 
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
+from horsies import OutageTolerance
 from datetime import time, timedelta
 from horsies.core.models.schedule import (
     ScheduleConfig,
@@ -430,6 +431,7 @@ from horsies.core.models.schedule import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(...),
     schedule=ScheduleConfig(
         enabled=True,

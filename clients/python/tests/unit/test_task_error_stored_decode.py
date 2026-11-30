@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.result_types import (
     DatabaseInvalidJsonPayload,
@@ -124,6 +125,7 @@ def _envelope(err_slot: Json) -> dict[str, Json]:
 def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://u:p@localhost/db'),
             ),

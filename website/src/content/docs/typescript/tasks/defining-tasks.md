@@ -56,10 +56,11 @@ const validateOrder = defineTask({
 ## Implement the Task
 
 ```ts
-import { Horsies } from "horsies";
+import { Horsies, OutageTolerance } from "horsies";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [validateOrder],
 });
 
@@ -106,7 +107,7 @@ The static types hold these rules: a shared class without `timeoutMs`, `cancelGr
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const fetchQuote = defineTask({
   name: "fetch_quote",
@@ -120,6 +121,7 @@ const fetchQuote = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [fetchQuote],
 });
 
@@ -152,7 +154,7 @@ In the custom queue mode, every contract names one of `customQueues`. A contract
 
 <!-- ts-check: alone -->
 ```ts
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const chargeCard = defineTask({
   name: "charge_card",
@@ -170,6 +172,7 @@ const sendReceipt = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   queueMode: "custom",
   customQueues: [{ name: "payments" }, { name: "email" }],
   tasks: [chargeCard, sendReceipt],
@@ -256,7 +259,7 @@ A stalled attempt can run on after the worker retries its task. horsies refuses 
 <!-- ts-check: alone -->
 ```ts
 import pg from "pg";
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const recordPayment = defineTask({
   name: "record_payment",
@@ -267,6 +270,7 @@ const recordPayment = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [recordPayment],
 });
 

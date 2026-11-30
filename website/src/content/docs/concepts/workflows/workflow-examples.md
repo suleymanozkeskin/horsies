@@ -41,7 +41,7 @@ WORKFLOW_NODE_TERMINAL_STATES  # frozenset({COMPLETED, FAILED, SKIPPED})
 from pydantic import SecretStr
 from horsies import (
     Horsies,
-    AppConfig,
+    AppConfig, OutageTolerance,
     PostgresConfig,
     TaskNode,
     Err,
@@ -54,6 +54,7 @@ from horsies import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),
@@ -477,7 +478,7 @@ For dynamic workflows where node references are not available inside the task fu
 ```python
 from horsies import (
     Horsies,
-    AppConfig,
+    AppConfig, OutageTolerance,
     PostgresConfig,
     WorkflowContext,
     NodeKey,
@@ -490,6 +491,7 @@ from horsies import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),
@@ -560,7 +562,7 @@ def my_task(*, workflow_meta: WorkflowMetadata | None = None) -> Result[str, Tas
 ```python
 from horsies import (
     Horsies,
-    AppConfig,
+    AppConfig, OutageTolerance,
     PostgresConfig,
     TaskNode,
     Err,
@@ -573,6 +575,7 @@ from horsies import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

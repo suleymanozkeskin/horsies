@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::core::config::child_sizing::parent_pool_connections;
+use crate::core::config::{
+    ByteSize, HeldResultsBudget, HeldResultsBudgetOverride, OutageTolerance,
+};
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
 
 /// A profile with every setting of every kind of child.
@@ -42,7 +45,8 @@ pub(crate) fn full_profile() -> Value {
         },
         "drain_timeout_ms": 1500,
         "preload": "NO_PRELOAD",
-        "parent_cpu": "SHARED"
+        "parent_cpu": "SHARED",
+        "held_results_budget": {"kind": "NO_OVERRIDE"}
     })
 }
 
@@ -110,6 +114,11 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
         "payload": {
             "warn_bytes": {"kind": "BYTES", "bytes": 1_048_576},
             "reject_bytes": {"kind": "NO_LIMIT"}
+        },
+        "outage_tolerance": {
+            "kind": "TOLERATE",
+            "duration_ms": 60_000,
+            "held_results_budget_bytes": 268_435_456
         },
         "tasks": {
             "app.tasks.add": {"execution": "ISOLATED", "error_codes": []},
@@ -283,6 +292,7 @@ fn a_profile_maps_to_the_config_profile_field_by_field() {
             .expect("1.5 s is a drain timeout"),
         preload: ChildPreload::NoPreload,
         parent_cpu: ParentCpu::Shared,
+        held_results_budget: HeldResultsBudgetOverride::NoOverride,
     };
     assert_eq!(profile, expected);
 }
@@ -965,7 +975,13 @@ fn the_payload_section_maps_to_the_config_and_refuses_zero_bytes() {
 /// A missing section is refused with its name: no section has a default.
 #[test]
 fn a_missing_section_is_refused() {
-    for section in ["recovery", "retention", "resilience", "payload"] {
+    for section in [
+        "recovery",
+        "retention",
+        "resilience",
+        "payload",
+        "outage_tolerance",
+    ] {
         let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
         let removed = document
             .as_object_mut()
@@ -1040,4 +1056,65 @@ fn a_profile_set_with_an_unknown_field_is_refused() {
         .expect_err("an unknown field is refused");
 
     assert!(refused.field_path.starts_with("small"), "{refused}");
+}
+
+/// The outage tolerance section maps to the config in both variants, and
+/// each value outside its bound is refused with its path.
+#[test]
+fn the_outage_tolerance_section_maps_to_the_config_and_refuses_each_bound() {
+    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+    assert_eq!(
+        parsed(&document).outage_tolerance.to_config(),
+        OutageTolerance::tolerate(Duration::from_secs(60), ByteSize::from_mebibytes(256))
+            .expect("60 s and 256 MiB are inside their bounds"),
+    );
+    document["outage_tolerance"] = json!({"kind": "NO_TOLERANCE"});
+    assert_eq!(
+        parsed(&document).outage_tolerance.to_config(),
+        OutageTolerance::None
+    );
+    document["outage_tolerance"] = json!({"kind": "NO_TOLERANCE", "duration_ms": 1});
+    assert!(parse_worker_manifest(&document.to_string()).is_err());
+    for (duration_ms, budget_bytes, field) in [
+        (0, 1, "duration_ms"),
+        (3_600_001, 1, "duration_ms"),
+        (1, 0, "held_results_budget_bytes"),
+        (1, 17_179_869_185_u64, "held_results_budget_bytes"),
+    ] {
+        document["outage_tolerance"] = json!({
+            "kind": "TOLERATE",
+            "duration_ms": duration_ms,
+            "held_results_budget_bytes": budget_bytes
+        });
+        let path = refused_path(&document);
+        assert!(path.starts_with("outage_tolerance"), "{path} ({field})");
+    }
+}
+
+/// A profile's budget override maps to the config, and a budget outside its
+/// bound is refused with its path.
+#[test]
+fn a_profile_budget_override_maps_to_the_config_and_refuses_each_bound() {
+    let mut profile = full_profile();
+    profile["held_results_budget"] = json!({"kind": "BUDGET", "bytes": 67_108_864});
+    let document = manifest(&json!({"batch": profile}), &named("batch"));
+    assert_eq!(
+        parsed(&document).profiles["batch"]
+            .to_profile()
+            .held_results_budget,
+        HeldResultsBudgetOverride::Budget {
+            bytes: HeldResultsBudget::new(ByteSize::from_mebibytes(64))
+                .expect("64 MiB is inside the bound"),
+        },
+    );
+    for bytes in [0_u64, 17_179_869_185] {
+        let mut profile = full_profile();
+        profile["held_results_budget"] = json!({"kind": "BUDGET", "bytes": bytes});
+        let document = manifest(&json!({"batch": profile}), &named("batch"));
+        assert!(
+            refused_path(&document).starts_with("profiles.batch.held_results_budget"),
+            "{}",
+            refused_path(&document)
+        );
+    }
 }

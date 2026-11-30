@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import JsonValue
 from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
@@ -2163,6 +2164,7 @@ class TestWorkflowDefinition:
         # Create minimal app (no broker connection needed for build)
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2193,6 +2195,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2221,6 +2224,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2251,6 +2255,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2280,6 +2285,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2306,6 +2312,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2330,6 +2337,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2355,6 +2363,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2383,6 +2392,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2427,6 +2437,7 @@ class TestWorkflowDefinition:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2456,6 +2467,7 @@ class TestWorkflowOutputTypeMismatch:
 
         return Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test',
                 ),
@@ -2658,6 +2670,7 @@ class TestWorkflowDefinitionConfig:
 
         return Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://test:test@localhost/test'),
                 ),
@@ -3695,6 +3708,7 @@ def _minimal_app() -> Any:
 
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://test:test@localhost/test'),
             ),

@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.result_types import (
     DatabaseErrorCode,
@@ -49,6 +50,7 @@ def _make_app() -> Horsies:
     """Build a minimal Horsies (no real broker connection used in tests)."""
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://u:p@localhost/db',
             ),

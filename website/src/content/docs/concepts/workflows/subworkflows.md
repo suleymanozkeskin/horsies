@@ -28,9 +28,10 @@ Workflows provide:
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, WorkflowDefinition, WorkflowDefinitionConfig, TaskNode, Err, Failed, Ok, Result, Succeeded, TaskError, TaskOutcome, JsonValue
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, WorkflowDefinition, WorkflowDefinitionConfig, TaskNode, Err, Failed, Ok, Result, Succeeded, TaskError, TaskOutcome, JsonValue
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb")),
 ))
 
@@ -1054,7 +1055,7 @@ from pydantic import BaseModel
 
 from horsies import (
     Horsies,
-    AppConfig,
+    AppConfig, OutageTolerance,
     PostgresConfig,
     WorkflowDefinition,
     WorkflowDefinitionConfig,
@@ -1074,6 +1075,7 @@ from horsies import (
 )
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb")),
 ))
 

@@ -32,7 +32,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use horsies::{
-    task, AppConfig, Horsies, IsolatedChildren, TaskError, TaskOutcome, WaitLimit,
+    task, AppConfig, OutageTolerance, Horsies, IsolatedChildren, TaskError, TaskOutcome, WaitLimit,
     WorkerProfile,
 };
 
@@ -51,7 +51,7 @@ fn build_app() -> Result<Horsies, Box<dyn std::error::Error>> {
     };
     let config = AppConfig {
         worker_profiles: BTreeMap::from([("default".to_owned(), profile)]),
-        ..AppConfig::from_database_url(DATABASE_URL)
+        ..AppConfig::from_database_url(DATABASE_URL, OutageTolerance::none())
     };
     let mut app = Horsies::new(config)?;
     let _greet = greet::register(&mut app)?;

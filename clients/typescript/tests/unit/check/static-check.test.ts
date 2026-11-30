@@ -16,6 +16,7 @@ import type { AnyWorkflowContract } from "../../../horsies/src/workflow/define.t
 import { defineWorkflow, type NodeRef } from "../../../horsies/src/workflow/public.ts";
 import { catalogRefusal, DATABASE_URL, fakeChecks, fakeEnvironment } from "../app/support.ts";
 import { charge, contextOf, implementedApp, ping, testApp, unlisted } from "../worker/support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 class RateLimited extends Error {}
 
@@ -52,6 +53,7 @@ function workflowApp(): Horsies {
   const created = createHorsies(
     {
       database: { databaseUrl: DATABASE_URL },
+      databaseOutageTolerance: OutageTolerance.none(),
       tasks: [ping, charge],
       // SAFETY: `selfNesting` is the workflow contract of `defineWorkflow`, typed `object` for its self reference.
       workflows: [throwingCase, selfNesting as AnyWorkflowContract],

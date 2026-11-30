@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -23,6 +24,7 @@ from tests.e2e.tasks.loop_creation_budget import fail_loop_creation_on_demand
 DB_URL = e2e_database_url()
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=SecretStr(DB_URL),

@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.codec.json_io import loads_json
@@ -92,6 +93,7 @@ of a run frame. The core codec refuses a smaller one, as the stored
 
 APP = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://u:p@localhost/unused'),
         ),

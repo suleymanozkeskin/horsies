@@ -3,7 +3,7 @@
 //   node examples/quick-start.ts worker --profile default
 //   node examples/quick-start.ts demo
 
-import { defineTask, h, Horsies, type Result } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance, type Result } from "horsies";
 
 import {
   DATABASE_URL,
@@ -25,6 +25,7 @@ const greet = defineTask({ name: "greet", input: { name: h.string() }, output: h
 // Every process builds the same app: the demo, the worker and each child.
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [greet],
 });

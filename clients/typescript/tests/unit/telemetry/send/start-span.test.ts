@@ -23,6 +23,7 @@ import type { StartCallResult, StartObserver } from "../../../../horsies/src/wor
 import { DATABASE_URL, fakeEnvironment, fakeProducer } from "../../app/support.ts";
 import { fakeCore, type FakeCore, rawStartEnqueueFailed, WORKFLOW_ID } from "../../workflow/core-support.ts";
 import { API, installSdk, loadedApi, onlySpan, recordedNotMade, type TestSdk } from "../support.ts";
+import { OutageTolerance } from "../../../../horsies/src/config/outage-tolerance.ts";
 
 const FACTS = { workflowName: "nightly", workflowId: WORKFLOW_ID };
 const STARTED: StartCallResult = ok("the handle");
@@ -214,7 +215,7 @@ const hello = defineWorkflow(
 /** The app of `hello` on `core`, with the tracing `tracing`. A refused create fails the test. */
 function workflowApp(core: FakeCore, tracing: { readonly kind: "otelTracing" } | { readonly kind: "noTracing" }): Horsies {
   const created = createHorsies(
-    { database: { databaseUrl: DATABASE_URL }, tracing, tasks: [greet], workflows: [hello] },
+    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tracing, tasks: [greet], workflows: [hello] },
     fakeEnvironment({ otelApi: () => ({ kind: "loaded", api: API }), producer: { ...fakeProducer(), workflows: core } }),
   );
 

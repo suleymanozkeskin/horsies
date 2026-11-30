@@ -22,9 +22,10 @@ uv add horsies
 
 ```python
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, IsolatedChildren, PostgresConfig, WorkerProfile
+from horsies import Horsies, AppConfig, OutageTolerance, IsolatedChildren, PostgresConfig, WorkerProfile
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),
@@ -45,9 +46,10 @@ traffic on that pooled URL and give Horsies a second direct/session-capable URL
 for schema setup and `LISTEN`/`NOTIFY`.
 
 ```python
-from horsies import Horsies, AppConfig, PostgresConfig, SessionDatabaseSeparate
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, SessionDatabaseSeparate
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr(os.environ["DATABASE_URL_POOLED"]),
         session_database=SessionDatabaseSeparate(
@@ -71,9 +73,10 @@ Different operations have different urgency levels can be defined with priority 
 1-100 where 1 is priority numero uno.
 
 ```python
-from horsies import Horsies, AppConfig, PostgresConfig, QueueMode, CustomQueueConfig
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, QueueMode, CustomQueueConfig
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="urgent", priority=1, max_concurrency=10),

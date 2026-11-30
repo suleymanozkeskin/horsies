@@ -507,6 +507,7 @@ jobs:
           from horsies.core.app import Horsies
           from horsies.core.models.app import AppConfig
           from horsies.core.models.broker import PostgresConfig
+          from horsies.core.models.outage_tolerance import OutageTolerance
           from horsies.web import AllowAll, create_monitoring_app
 
 
@@ -516,6 +517,7 @@ jobs:
                       database=PostgresConfig(
                           database_url=SecretStr('postgresql://check:none@127.0.0.1:1/none'),
                       ),
+                      database_outage_tolerance=OutageTolerance.none(),
                   ),
               )
               web = create_monitoring_app(app, authorization_policy=AllowAll())

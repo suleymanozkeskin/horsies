@@ -17,7 +17,15 @@ import { type AnyTaskContract, type AnyWorkflowContract, Horsies, type TaskHandl
 import { appInternals } from "#horsies";
 import { buildApp } from "../src/app.ts";
 import { connectionEnv } from "../src/connection.ts";
-import { type Instance, INSTANCE_ENV, instanceConfig, type Profile, readyClass, type ReadyClass, type ThreadProfile } from "../src/instances.ts";
+import {
+  type Instance,
+  INSTANCE_ENV,
+  instanceConfig,
+  type Profile,
+  readyClass,
+  type ReadyClass,
+  type ThreadProfile,
+} from "../src/instances.ts";
 import { MARKER_DIR_ENV, MarkerDir } from "../src/markers.ts";
 import { customHealthcheck } from "../src/tasks/custom.ts";
 import { recoveryHealthcheck } from "../src/tasks/recovery-queues.ts";
@@ -144,7 +152,11 @@ export class Suite {
 
   /** The environment of a process of the worker entry. */
   processEnv(): Readonly<Record<string, string>> {
-    return { ...connectionEnv(this.db.connection), [INSTANCE_ENV]: this.instance, [MARKER_DIR_ENV]: this.markers.path };
+    return {
+      ...connectionEnv(this.db.connection),
+      [INSTANCE_ENV]: this.instance,
+      [MARKER_DIR_ENV]: this.markers.path,
+    };
   }
 
   /** Start the worker entry with `args` and the extra environment `env`. Not waited for. */

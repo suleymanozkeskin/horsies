@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import (
     ContractCode,
     Err,
@@ -62,6 +63,7 @@ class OtherCode(Enum):
 
 def _app(mapper: dict[type[BaseException], str] | None = None) -> Horsies:
     return Horsies(AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)),
         exception_mapper=mapper or {},
     ))

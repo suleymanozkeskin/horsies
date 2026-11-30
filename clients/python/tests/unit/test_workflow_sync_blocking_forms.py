@@ -23,6 +23,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.codec.json_io import SerializationError
@@ -73,6 +74,7 @@ CORE_REFUSAL: Final = core.TooManyPendingCalls('CoreHandle.call', 65_536)
 
 APP: Final = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)),
     ),

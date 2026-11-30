@@ -15,6 +15,7 @@ from unittest import mock
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -36,6 +37,7 @@ class TestEngineKwargsHideParameters:
         connectivity step and the worker connection step build no engine."""
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url=RUNTIME_URL),
                 worker_profiles={
                     'small': WorkerProfile(isolated=IsolatedChildren(count=1)),

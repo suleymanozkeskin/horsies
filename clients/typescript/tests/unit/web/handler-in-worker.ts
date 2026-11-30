@@ -4,7 +4,7 @@
 
 import { parentPort } from "node:worker_threads";
 
-import { allowAll, createMonitoringHandler, Horsies } from "../../../horsies/src/index.ts";
+import { allowAll, createMonitoringHandler, Horsies, OutageTolerance } from "../../../horsies/src/index.ts";
 
 /** A database URL that no test connects to: the handler call throws before any connect. */
 const DATABASE_URL = "postgresql://horsies@127.0.0.1:1/none";
@@ -20,6 +20,6 @@ function handlerCallOutcome(app: Horsies): string {
   }
 }
 
-const created = Horsies.create({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, tasks: [] });
+const created = Horsies.create({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] });
 
 parentPort?.postMessage(created.ok ? handlerCallOutcome(created.value) : "createRefused");

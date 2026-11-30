@@ -24,7 +24,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::Router;
-use horsies::{task, AppConfig, Horsies, HorsiesError, TaskError, TaskFunction, TaskSendError};
+use horsies::{task, AppConfig, OutageTolerance, Horsies, HorsiesError, TaskError, TaskFunction, TaskSendError};
 
 #[task("send_receipt")]
 async fn send_receipt(order_id: String) -> Result<(), TaskError<Infallible>> {
@@ -38,7 +38,7 @@ type Receipt = TaskFunction<send_receipt::Input, (), Infallible>;
 fn build_app() -> Result<(Horsies, Receipt), HorsiesError> {
     let mut app = Horsies::new(AppConfig::from_database_url(
         "postgresql://app:secret@db.example.com:5432/horsies",
-    ))?;
+     OutageTolerance::none(),))?;
     let receipt = send_receipt::register(&mut app)?;
     Ok((app, receipt))
 }

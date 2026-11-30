@@ -18,6 +18,7 @@ from typing import Final
 import psutil
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.worker_manifest import CHILD_MAIN_MODULE
 from tests.fixtures.core_frames import framed, init_meta, shared_async_kind
 from tests.fixtures.preload_worker import read_frame
@@ -32,6 +33,7 @@ IDLE_CPU_LIMIT_S: Final = 0.3
 ``IDLE_CPU_PROBE_S``: a loop that spins uses the whole probe."""
 
 IDLE_APP: Final = """
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -39,6 +41,7 @@ from horsies.core.models.queues import QueueMode
 
 app = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url='postgresql://u:p@localhost/none'),
     ),

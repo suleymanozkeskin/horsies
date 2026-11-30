@@ -341,6 +341,21 @@ pub enum HorsiesErrorCode {
     /// A payload size bound (`warn_bytes` or `reject_bytes`) is not valid.
     #[code_catalog(value = "HRS-227")]
     ConfigInvalidPayload,
+    /// The declared outage duration is above the largest value that the
+    /// worker's heartbeat window and liveness regain bound allow.
+    #[code_catalog(value = "HRS-228")]
+    OutageToleranceAboveMaximum,
+    /// The fail-closed window (half of `running_stale_threshold_ms`) is below
+    /// the regain overhead of the worker: no outage tolerance is valid.
+    #[code_catalog(value = "HRS-229")]
+    WindowBelowRegainFloor,
+    /// An outage duration or a held results budget is outside its bound.
+    #[code_catalog(value = "HRS-230")]
+    OutageToleranceInvalid,
+    /// A worker profile sets `held_results_budget` while the app declares no
+    /// outage tolerance.
+    #[code_catalog(value = "HRS-231")]
+    HeldResultsBudgetWithoutTolerance,
 
     // Registry (HRS-300-HRS-399)
     /// The task is not registered.
@@ -450,7 +465,11 @@ impl HorsiesErrorCode {
             | Self::EventHandlerDuplicateName
             | Self::EventHandlerInvalidName
             | Self::EventHandlerLimit
-            | Self::ConfigInvalidPayload => HorsiesErrorCategory::Config,
+            | Self::ConfigInvalidPayload
+            | Self::OutageToleranceAboveMaximum
+            | Self::WindowBelowRegainFloor
+            | Self::OutageToleranceInvalid
+            | Self::HeldResultsBudgetWithoutTolerance => HorsiesErrorCategory::Config,
 
             Self::TaskNotRegistered | Self::TaskDuplicateName | Self::WorkflowUnregisteredTask => {
                 HorsiesErrorCategory::Registry

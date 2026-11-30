@@ -32,7 +32,7 @@ The second argument of a body holds the members of the runtime (`signal`, `cance
 
 ```ts
 import { setTimeout as sleep } from "node:timers/promises";
-import { defineTask, h, Horsies } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 const syncFeed = defineTask({
   name: "sync_feed",
@@ -62,6 +62,7 @@ const warmCaches = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   tasks: [syncFeed, importBatches, warmCaches],
 });
 

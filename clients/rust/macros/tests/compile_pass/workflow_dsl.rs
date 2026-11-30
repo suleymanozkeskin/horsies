@@ -63,7 +63,7 @@ impl WorkflowDefinition for Pipeline {
 fn main() {
     let Ok(mut app) = Horsies::new(AppConfig::from_database_url(
         "postgresql://localhost/horsies",
-    )) else {
+     horsies::OutageTolerance::none(),)) else {
         return;
     };
     let _produce = produce::register(&mut app);

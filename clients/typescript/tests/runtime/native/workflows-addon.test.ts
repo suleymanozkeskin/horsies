@@ -11,6 +11,7 @@ import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parseAppConfig } from "../../../horsies/src/config/app-config.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 import type { QueueConfigInput } from "../../../horsies/src/config/queues.ts";
 import { envelopeValue } from "../../../horsies/src/native/call/envelope.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
@@ -98,7 +99,7 @@ describe("the spec data parse of the addon", () => {
 /** The send rules of the accepted config of `queues` with a database URL. */
 function sendRulesOf(queues: QueueConfigInput): NativeSendRules {
   const broker = { databaseUrl: { kind: "value", value: UNUSED_DATABASE_URL } } as const;
-  const config = parseAppConfig({ ...queues, database: broker }, () => undefined);
+  const config = parseAppConfig({ ...queues, database: broker, databaseOutageTolerance: OutageTolerance.none() }, () => undefined);
 
   if (!config.ok) {
     assert.fail(`the config is refused: ${JSON.stringify(config.error)}`);

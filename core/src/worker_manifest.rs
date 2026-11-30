@@ -156,13 +156,14 @@ pub use config_sections::{
 };
 pub use sections::{
     AuditIntervalMs, CheckIntervalMs, ClaimedStaleThresholdMs, DeleteBatchSize,
-    HeartbeatIntervalMs, HeartbeatLeafHorizonHours, HistoryLeafHorizonDays,
-    MaintenanceIntervalSeconds, PausedAgeMicros, PausedWorkflowExpiry, PayloadBytes, PayloadLimit,
-    PayloadManifest, PollIntervalMs, QueueRetention, RecoveryGraceMs, RecoveryManifest,
-    RecoveryPassLimit, ResilienceManifest, RetentionManifest, RetentionPeriodDays,
-    RetryAttemptCount, RetryAttemptLimit, RetryInitialMs, RetryMaxMs, SnapshotIntervalMs,
-    StaleThresholdMs, SweepIntervalSeconds, TerminalRecordRetention, TerminalRecordRetentionHours,
-    WorkerStateRetention, WorkerStateRetentionHours, MAX_PAUSED_AGE_MICROS, MAX_PAYLOAD_BYTES,
+    HeartbeatIntervalMs, HeartbeatLeafHorizonHours, HeldResultsBudgetChoice,
+    HistoryLeafHorizonDays, MaintenanceIntervalSeconds, OutageToleranceManifest, PausedAgeMicros,
+    PausedWorkflowExpiry, PayloadBytes, PayloadLimit, PayloadManifest, PollIntervalMs,
+    QueueRetention, RecoveryGraceMs, RecoveryManifest, RecoveryPassLimit, ResilienceManifest,
+    RetentionManifest, RetentionPeriodDays, RetryAttemptCount, RetryAttemptLimit, RetryInitialMs,
+    RetryMaxMs, SnapshotIntervalMs, StaleThresholdMs, SweepIntervalSeconds,
+    TerminalRecordRetention, TerminalRecordRetentionHours, WorkerStateRetention,
+    WorkerStateRetentionHours, MAX_PAUSED_AGE_MICROS, MAX_PAYLOAD_BYTES,
 };
 
 /// The manifest version. Only the parser constructs it, and it accepts only
@@ -284,6 +285,8 @@ pub struct WorkerManifest {
     pub retention: RetentionManifest,
     pub resilience: ResilienceManifest,
     pub payload: PayloadManifest,
+    /// What the workers do while the database is away.
+    pub outage_tolerance: OutageToleranceManifest,
     /// The facts of each task that the worker registered, by task name.
     pub tasks: BTreeMap<String, TaskManifest>,
     /// The event handlers of the app. The worker starts its handler child
@@ -728,6 +731,9 @@ pub struct WorkerProfileManifest {
     pub drain_timeout_ms: DrainTimeoutMs,
     pub preload: Preload,
     pub parent_cpu: ParentCpu,
+    /// The held results budget of this profile's workers: a replacement of
+    /// the app's budget, or none.
+    pub held_results_budget: HeldResultsBudgetChoice,
 }
 
 /// The most RUNNING tasks of one custom queue.
@@ -1141,6 +1147,7 @@ impl WorkerProfileManifest {
             drain_timeout: self.drain_timeout_ms.drain_timeout(),
             preload: self.preload.setting(),
             parent_cpu: self.parent_cpu,
+            held_results_budget: self.held_results_budget.to_config(),
         }
     }
 }

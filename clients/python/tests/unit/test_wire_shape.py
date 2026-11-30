@@ -48,6 +48,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 from pydantic_core import core_schema
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import (
     AppConfig,
     Err,
@@ -1298,6 +1299,7 @@ class TestDefaultOnASchedule:
 def _real_app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://user:password@localhost/unused',
             ),

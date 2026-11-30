@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use clap::{Args, ValueEnum};
 
 use crate::cli::LogLevel;
-use crate::{AppConfig, SessionDatabase, ValidationReport};
+use crate::{AppConfig, OutageTolerance, SessionDatabase, ValidationReport};
 
 /// The largest TOML config file that `web` reads.
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -377,7 +377,9 @@ fn resolve_config(source: &ConfigSource<'_>) -> Result<AppConfig, WebError> {
             session_url,
             pgbouncer_transaction_mode,
         } => {
-            let mut config = AppConfig::from_database_url(*url);
+            // The web server runs no worker, so no result is held through an
+            // outage: it declares no tolerance.
+            let mut config = AppConfig::from_database_url(*url, OutageTolerance::none());
             config.database.session_database = match session_url {
                 None => SessionDatabase::SameAsDatabaseUrl,
                 Some(url) => SessionDatabase::Separate {
@@ -483,7 +485,7 @@ mod tests {
     fn a_toml_config_keeps_its_broker_section() {
         let config = parse_config(
             Path::new("horsies.toml"),
-            "[database]\ndatabase_url = \"postgresql://pool/horsies\"\npgbouncer_transaction_mode = \
+            "[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://pool/horsies\"\npgbouncer_transaction_mode = \
              true\n[database.session_database]\nkind = \"SEPARATE\"\nurl = \
              \"postgresql://direct/horsies\"\n",
         )
@@ -501,11 +503,11 @@ mod tests {
     fn an_unknown_toml_key_is_refused_by_name() {
         for (text, key) in [
             (
-                "databse_url = \"x\"\n[database]\ndatabase_url = \"postgresql://h/d\"\n",
+                "databse_url = \"x\"\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\n",
                 "databse_url",
             ),
             (
-                "[database]\ndatabase_url = \"postgresql://h/d\"\npool_sise = 3\n",
+                "[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\npool_sise = 3\n",
                 "pool_sise",
             ),
         ] {

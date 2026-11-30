@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import time
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -19,6 +20,7 @@ from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES, preload_profiles
 DB_URL = e2e_database_url()
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     prefetch_buffer=3,
     claim_lease_ms=60_000,

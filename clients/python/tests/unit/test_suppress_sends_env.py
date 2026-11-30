@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.queues import QueueMode
@@ -22,6 +23,7 @@ from horsies.core.brokers.postgres import PostgresConfig
 def _build_app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@localhost:5432/db'),

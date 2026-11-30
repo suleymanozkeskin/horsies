@@ -28,7 +28,10 @@ fn fixture() -> wire::WorkerManifest {
 }
 
 fn config() -> AppConfig {
-    AppConfig::from_database_url("postgresql://app@db.example/horsies")
+    AppConfig::from_database_url(
+        "postgresql://app@db.example/horsies",
+        crate::OutageTolerance::none(),
+    )
 }
 
 fn sections(config: &AppConfig) -> ConfigSections {
@@ -664,5 +667,69 @@ fn a_position_and_a_map_key_are_segments_of_their_own() {
             FieldSegment::Member("queue_retention"),
             FieldSegment::Key("a.b"),
         ]
+    );
+}
+
+/// The outage tolerance of the config is the manifest section in both
+/// variants, and the section reads back as the same config value.
+#[test]
+fn the_outage_tolerance_of_the_config_is_its_manifest_section() {
+    let mut config = config();
+    assert_eq!(
+        sections(&config).outage_tolerance,
+        wire::OutageToleranceManifest::NoTolerance
+    );
+
+    config.database_outage_tolerance = crate::OutageTolerance::tolerate(
+        std::time::Duration::from_secs(60),
+        crate::ByteSize::from_mebibytes(256),
+    )
+    .expect("60 s and 256 MiB are inside their bounds");
+    let section = sections(&config).outage_tolerance;
+    assert!(matches!(
+        section,
+        wire::OutageToleranceManifest::Tolerate { .. }
+    ));
+    assert_eq!(section.to_config(), config.database_outage_tolerance);
+}
+
+/// A profile budget of the config is the manifest choice, and one outside
+/// its bound is refused with the bound of the manifest field.
+#[test]
+fn a_profile_budget_is_its_manifest_choice_or_refused_with_its_bound() {
+    use crate::core::config::worker_profile::input::WorkerProfile as InputProfile;
+
+    let mut config = config();
+    config.worker_profiles.insert(
+        "web".to_owned(),
+        InputProfile {
+            isolated: crate::core::config::worker_profile::input::IsolatedChildren::new(1).into(),
+            held_results_budget: Some(crate::ByteSize::from_mebibytes(64)),
+            ..InputProfile::default()
+        },
+    );
+    assert_eq!(
+        sections(&config).profiles["web"].held_results_budget,
+        wire::HeldResultsBudgetChoice::Budget {
+            bytes: crate::HeldResultsBudget::new(crate::ByteSize::from_mebibytes(64))
+                .expect("64 MiB is inside the bound"),
+        },
+    );
+
+    config
+        .worker_profiles
+        .get_mut("web")
+        .expect("the profile was inserted")
+        .held_results_budget = Some(crate::ByteSize::from_bytes(0));
+    assert_eq!(
+        config_sections(&config).expect_err("0 bytes is outside the bound"),
+        ManifestBoundRefused {
+            field: ConfigField::WorkerProfile {
+                name: "web".to_owned(),
+                field: "held_results_budget".to_owned(),
+            },
+            min: 1,
+            max: crate::core::config::outage_tolerance::HELD_RESULTS_BUDGET_MAX_BYTES,
+        },
     );
 }

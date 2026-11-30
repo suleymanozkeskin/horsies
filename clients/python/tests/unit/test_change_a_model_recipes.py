@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from pydantic import AliasChoices, BaseModel, Field
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import AppConfig, Horsies, Ok, PostgresConfig, Result, TaskError
 from horsies.core.codec.typed import decode_value, encode_value
 from horsies.core.codec.validation_errors import ValueValidationError
@@ -52,6 +53,7 @@ class _AliasWithoutNewName(BaseModel):
 def _app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url='postgresql://u:p@localhost/x'),
         ),
     )

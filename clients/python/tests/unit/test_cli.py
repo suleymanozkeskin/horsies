@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog import worker_manifest as wire
 from horsies.core.app import Horsies
 from horsies.core.cli import (
@@ -2002,8 +2003,8 @@ class TestCheckCommandReportsEveryProfile:
         module = tmp_path / 'profiles_app.py'
         module.write_text(
             'from horsies import (AppConfig, ClaimLimits, Horsies, IsolatedChildren,\n'
-            '    PostgresConfig, TaskLimit, WorkerProfile)\n'
-            'app = Horsies(AppConfig(\n'
+            '    OutageTolerance, PostgresConfig, TaskLimit, WorkerProfile)\n'
+            'app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), \n'
             "    database=PostgresConfig(database_url='postgresql://u:p@h/db'),\n"
             '    worker_profiles={\n'
             "        'empty': WorkerProfile(),\n"
@@ -2035,9 +2036,9 @@ class TestCheckCommandReportsEveryProfile:
 
 
 SMALL_PARENT_POOL_APP: Final = (
-    'from horsies import (AppConfig, Horsies, IsolatedChildren, ParentPool,\n'
-    '    PoolSize, PostgresConfig, WorkerProfile)\n'
-    'app = Horsies(AppConfig(\n'
+    'from horsies import (AppConfig, Horsies, IsolatedChildren, OutageTolerance,\n'
+    '    ParentPool, PoolSize, PostgresConfig, WorkerProfile)\n'
+    'app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), \n'
     "    database=PostgresConfig(database_url='postgresql://u:p@h/db'),\n"
     '    worker_profiles={\n'
     "        'small': WorkerProfile(\n"

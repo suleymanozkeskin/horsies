@@ -322,9 +322,10 @@ If the module contains exactly one `Horsies` instance, the `:name` suffix can be
 # instance.py
 from pydantic import SecretStr
 
-from horsies import Horsies, AppConfig, PostgresConfig, Ok, Result, TaskError
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb")),
 ))  # Auto-discovered
 
@@ -359,7 +360,7 @@ Workers wait up to the `drain_timeout` of their profile for running tasks. See [
 | 1 | Error (check logs), including a missing or unknown `--profile` |
 | 2 | Invalid `horsies web` arguments, a removed worker flag, or an argparse error |
 | 77 | `horsies worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
-| 79 | `horsies worker`: the worker held a task, and its liveness lock was not held for 60 seconds. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| 79 | `horsies worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
 
 A worker child exits with one of these codes; the worker reads it to name how the child ended.
 
@@ -386,10 +387,12 @@ DATABASE_URL=postgresql://... horsies worker myapp.instance:app --profile defaul
 Use in config:
 
 ```python
+from horsies import OutageTolerance
 from pydantic import SecretStr
 import os
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr(os.environ["DATABASE_URL"])),
 )
 ```

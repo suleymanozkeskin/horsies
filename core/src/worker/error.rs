@@ -1,4 +1,5 @@
 use crate::broker::{BrokerError, ListenError, SessionCheckFailure};
+use crate::core::config::RecoveryConfigError;
 use crate::worker::executor::placement::PlacementRefused;
 use crate::worker::executor::slots::{BaselineOverLimit, ChildrenStartFailed, PoolFailure};
 use crate::worker::executor::supervisor::SpawnerStartError;
@@ -113,6 +114,14 @@ pub enum WorkerError {
     /// ([`crate::worker::liveness`]). Retryable when the failure can clear.
     #[error("worker liveness lock failed: {0}")]
     LivenessLock(LivenessStartError),
+
+    /// The declared outage tolerance does not fit this worker: the held
+    /// results budget of its profile has no tolerance to replace, the
+    /// fail-closed window is below the regain overhead, or the declared
+    /// duration is above its maximum for this worker. Never retried: the
+    /// config must change. The worker started nothing.
+    #[error("outage tolerance refused: {0}")]
+    OutageTolerance(RecoveryConfigError),
 }
 
 impl From<crate::broker::CoveragePassError> for WorkerError {
@@ -145,6 +154,7 @@ impl WorkerError {
             Self::SessionCheck(failure) => failure.is_retryable(),
             Self::Listener(refused) => refused.is_retryable(),
             Self::LivenessLock(failed) => failed.is_retryable(),
+            Self::OutageTolerance(_) => false,
         }
     }
 }

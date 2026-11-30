@@ -711,10 +711,11 @@ task outcome or delay a claim.
 
 <!-- ts-check: alone -->
 ```ts
-import { cli, Horsies } from "horsies";
+import { cli, Horsies, OutageTolerance } from "horsies";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [],
 });

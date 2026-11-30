@@ -12,6 +12,7 @@ from datetime import timedelta
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import _core
 from horsies._catalog import worker_manifest as wire
 from horsies.core.models.app import AppConfig
@@ -54,6 +55,7 @@ class _HostWithoutChildSpecSource:
 
 def _manifest_json(profile: str | None) -> str:
     config = AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:secret@localhost:5432/db'),
         ),

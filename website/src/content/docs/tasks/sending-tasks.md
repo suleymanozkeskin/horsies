@@ -346,12 +346,13 @@ The resend methods take a `TaskSendResendable`: `TaskSendEnqueueFailed` or `Task
 Set `resend_on_transient_error=True` in `AppConfig` to resend a transient enqueue failure before the send returns the error. The default is `False`. The resend rules are on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#resend-transient-failures).
 
 ```python
-from horsies import AppConfig, Horsies, QueueMode
+from horsies import AppConfig, OutageTolerance, Horsies, QueueMode
 
 from myapp.config import database_config
 
 app = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=database_config,
         resend_on_transient_error=True,

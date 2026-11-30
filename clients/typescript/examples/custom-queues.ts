@@ -4,7 +4,7 @@
 //   node examples/custom-queues.ts worker --profile default
 //   node examples/custom-queues.ts demo
 
-import { defineTask, h, Horsies, type Result, type TaskHandle } from "horsies";
+import { defineTask, h, Horsies, OutageTolerance, type Result, type TaskHandle } from "horsies";
 
 import {
   DATABASE_URL,
@@ -39,6 +39,7 @@ const rebuildIndex = defineTask({
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   queueMode: "custom",
   customQueues: [
     { name: "critical", priority: 1 },

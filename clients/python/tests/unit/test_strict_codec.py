@@ -28,6 +28,7 @@ from pydantic import (
     model_serializer,
 )
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import (
     AppConfig,
     Failed,
@@ -549,6 +550,7 @@ class TestEntryPoints:
     def test_a_schedule_refuses_a_value_the_worker_cannot_read(self) -> None:
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://user:password@localhost/unused',
                 ),
@@ -1010,6 +1012,7 @@ class TestJsonInput:
 
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url='postgresql://u:p@localhost/x'),
             ),
         )
