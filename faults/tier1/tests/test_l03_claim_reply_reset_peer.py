@@ -1,12 +1,15 @@
 """Tier 1 Row L3: DB connection drop (``reset_peer``) during claim reply.
 
-Injects downstream ``reset_peer`` on ``worker-pg`` while bursting 20 tasks so
-``horsies_claim`` commits on PostgreSQL but replies are severed before reaching
-the worker (creating orphaned ``CLAIMED`` rows). Verifies:
-- Fault trigger was empirically observed (``claim_pass`` unknown outcome or
-  orphaned ``CLAIMED`` rows; otherwise ``INCONCLUSIVE``).
+Injects downstream ``reset_peer`` (``toxicity=1.0``) on ``worker-pg`` while
+bursting 20 tasks so ``claim_pass`` commits on PostgreSQL and its reply socket
+is severed before reaching the worker (creating genuine orphaned ``CLAIMED``
+rows). Clears the toxic as soon as ``claim_pass`` unknown-outcome + orphaned
+``CLAIMED`` rows are observed, then verifies:
+- Both ``statement `claim_pass` has an unknown outcome`` AND
+  ``reaper requeued stale CLAIMED tasks`` (``core/src/worker/recovery.rs:1275``)
+  occurred (otherwise ``INCONCLUSIVE``).
 - Every orphaned claim is reclaimed within lease+renew bound and all 20 tasks
-  complete once (surfaces any ``start_attempt`` post-commit RST failures as ``RED``).
+  complete once with the worker staying healthy.
 """
 
 from __future__ import annotations
@@ -24,9 +27,9 @@ from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 TASK_COUNT = 20
-RESET_PEER_TOXICITY = 0.45
+RESET_PEER_TOXICITY = 1.0
 BURST_WINDOW_S = 4.0
-BURST_POLL_S = 0.2
+BURST_POLL_S = 0.15
 WAIT_MIN_S = 60.0
 WAIT_MARGIN_S = 30.0
 
@@ -48,22 +51,29 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     )
 
     task_ids: list[str] = []
-    for i in range(TASK_COUNT):
-        sent = await fault_echo.send_async(label=f'l3_item_{i}')
-        assert is_ok(sent), sent
-        task_ids.append(str(sent.ok_value.task_id))
-
-    # Let the worker attempt claims under downstream RSTs and observe CLAIMED rows.
     max_claimed_observed = 0
-    burst_deadline = time.monotonic() + BURST_WINDOW_S
-    while time.monotonic() < burst_deadline:
-        live = fetch_live_tasks(fault_env.direct_db_url, task_ids=task_ids)
-        claimed = sum(1 for r in live if r['status'] == 'CLAIMED')
-        max_claimed_observed = max(max_claimed_observed, claimed)
-        await asyncio.sleep(BURST_POLL_S)
+    try:
+        for i in range(TASK_COUNT):
+            sent = await fault_echo.send_async(label=f'l3_item_{i}')
+            assert is_ok(sent), sent
+            task_ids.append(str(sent.ok_value.task_id))
 
-    t_clear = time.monotonic()
-    fault_env.toxiproxy.clear_toxics('worker-pg')
+        # Wait until claim_pass hits downstream RST and leaves orphaned CLAIMED rows.
+        burst_deadline = time.monotonic() + BURST_WINDOW_S
+        while time.monotonic() < burst_deadline:
+            live = fetch_live_tasks(fault_env.direct_db_url, task_ids=task_ids)
+            claimed = sum(1 for r in live if r['status'] == 'CLAIMED')
+            max_claimed_observed = max(max_claimed_observed, claimed)
+            logs_so_far = fault_env.docker.logs('worker', since=t_since, tail='all')
+            if (
+                'statement `claim_pass` has an unknown outcome' in logs_so_far
+                and max_claimed_observed > 0
+            ):
+                break
+            await asyncio.sleep(BURST_POLL_S)
+    finally:
+        t_clear = time.monotonic()
+        fault_env.toxiproxy.clear_toxics('worker-pg')
 
     worker_state = fault_env.docker.inspect('worker')
 
@@ -85,10 +95,15 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     failed = [r for r in rows if r.status != 'COMPLETED']
     worker_logs = fault_env.docker.logs('worker', since=t_since, tail='all')
     claim_pass_unknown_logged = 'statement `claim_pass` has an unknown outcome' in worker_logs
+    stale_claimed_requeued_logged = 'reaper requeued stale CLAIMED tasks' in worker_logs
     start_attempt_unknown_logged = (
         'statement `start_attempt` has an unknown outcome' in worker_logs
     )
-    claim_fault_proven = claim_pass_unknown_logged or max_claimed_observed > 0
+    claim_fault_proven = (
+        claim_pass_unknown_logged
+        and stale_claimed_requeued_logged
+        and max_claimed_observed > 0
+    )
     failed_details = [
         {
             'task_id': r.task_id,
@@ -116,7 +131,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
 
     record = RowRecord(
         row='L3',
-        fault=f'Downstream reset_peer (toxicity={RESET_PEER_TOXICITY}) during {TASK_COUNT}-task claim burst',
+        fault=f'Downstream reset_peer (toxicity={RESET_PEER_TOXICITY}) on claim_pass reply during {TASK_COUNT}-task burst',
         invariant='Orphaned CLAIMED rows reclaimed within lease+renew bound; all tasks complete once',
         clients='Python',
         precondition='claim_lease_ms and stale claim recovery enabled',
@@ -124,8 +139,9 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
         calibrated=False,
         summary=(
             f'{completed}/{TASK_COUNT} COMPLETED in {round(t_done - t_clear, 2)}s after toxic clear '
-            f'(claim_fault_proven={claim_fault_proven}, max_claimed_observed={max_claimed_observed}, '
-            f'claim_pass_unknown={claim_pass_unknown_logged}, failed={len(failed)}{fail_note}, '
+            f'(claim_pass_unknown={claim_pass_unknown_logged}, '
+            f'requeued_stale_claimed={stale_claimed_requeued_logged}, '
+            f'max_claimed_observed={max_claimed_observed}, failed={len(failed)}{fail_note}, '
             f'worker_running={worker_state.running})'
         ),
         duration_s=round(time.monotonic() - started, 2),
@@ -137,6 +153,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             'failed_details': failed_details,
             'claim_fault_proven': claim_fault_proven,
             'claim_pass_unknown_logged': claim_pass_unknown_logged,
+            'stale_claimed_requeued_logged': stale_claimed_requeued_logged,
             'start_attempt_unknown_logged': start_attempt_unknown_logged,
             'max_claimed_observed': max_claimed_observed,
             'drain_after_clear_s': round(t_done - t_clear, 2),

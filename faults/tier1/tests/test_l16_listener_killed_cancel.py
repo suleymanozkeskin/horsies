@@ -42,7 +42,9 @@ TASK_TERMINAL_TIMEOUT_S = 20.0
 CANCEL_READ_MARGIN_S = 2.5
 LISTENER_LOSS_MARKERS = (
     'the listener lost its connection',
+    'the listener connection failed',
     'the listener connection closed',
+    'the listener probe failed',
 )
 LISTENER_RECONNECT_MARKER = 'the listener reconnected'
 
