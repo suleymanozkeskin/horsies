@@ -115,8 +115,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 81
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 50
-    assert kind_counts[CellKind.SUITE_GAP] == 34
+    assert kind_counts[CellKind.LINK] == 51
+    assert kind_counts[CellKind.SUITE_GAP] == 33
     assert kind_counts[CellKind.UNMAPPED] == 3
 
 
