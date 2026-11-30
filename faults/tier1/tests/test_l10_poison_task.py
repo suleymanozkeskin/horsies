@@ -1,4 +1,4 @@
-"""Tier 1 Row L10: Poison task (``os._exit(1)``) with ``max_retries=20``.
+"""Fault Row L10: Poison task (``os._exit(1)``) with ``max_retries=20``.
 
 Verifies that a task whose body kills its child process on every attempt ends
 ``FAILED`` (``WORKER_CRASHED``) after exactly 21 dense attempts (``1..=21``),
@@ -9,19 +9,21 @@ healthcheck task immediately afterward.
 from __future__ import annotations
 
 import time
+from typing import Final
 
 import pytest
 
 from horsies import is_ok
 
+from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l10_poison
-from faults.tier1.harness.db import wait_for_tasks_terminal
+from faults.tier1.harness.public_api import wait_task_handle_detail
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.tests.conftest import FaultEnv
 
-EXPECTED_ATTEMPTS = 21
-POISON_TERMINAL_TIMEOUT_S = 180.0
-FOLLOWUP_HEALTHCHECK_TIMEOUT_S = 20.0
+EXPECTED_ATTEMPTS: Final = 21
+POISON_TERMINAL_TIMEOUT_S: Final = 180.0
+FOLLOWUP_HEALTHCHECK_TIMEOUT_S: Final = 20.0
 
 
 @pytest.mark.fault_row('L10')
@@ -34,11 +36,12 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
     fault_env.mark_fault_injected('L10 poison task calling os._exit(1) x21')
     sent = await fault_l10_poison.send_async(run_id=run_id)
     assert is_ok(sent), sent
-    poison_id = str(sent.ok_value.task_id)
+    handle = sent.ok_value
+    poison_id = str(handle.task_id)
 
-    [row] = wait_for_tasks_terminal(
-        fault_env.direct_db_url,
-        [poison_id],
+    _, detail = await wait_task_handle_detail(
+        instance.app,
+        handle,
         timeout_s=POISON_TERMINAL_TIMEOUT_S,
     )
     worker_state = fault_env.docker.inspect('worker')
@@ -47,17 +50,18 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
     # Verify the same worker stays alive and serves subsequent tasks.
     followup_id = await fault_env.wait_healthcheck(timeout_s=FOLLOWUP_HEALTHCHECK_TIMEOUT_S)
 
-    attempt_nums = [int(a['attempt']) for a in row.attempts]
+    attempt_nums = [a.attempt for a in detail.attempts]
     ok = (
-        row.status == 'FAILED'
-        and row.error_code == 'WORKER_CRASHED'
+        detail.task_row.status == 'FAILED'
+        and detail.task_row.error_code == 'WORKER_CRASHED'
         and attempt_nums == list(range(1, EXPECTED_ATTEMPTS + 1))
         and worker_state.running
     )
-    verdict: Verdict = 'GREEN' if ok else 'RED'
+    verdict = Verdict.GREEN if ok else Verdict.RED
 
     summary = (
-        f'status={row.status} ({row.error_code}), attempts={len(attempt_nums)} '
+        f'status={detail.task_row.status} ({detail.task_row.error_code}), '
+        f'attempts={len(attempt_nums)} '
         f'(dense 1..{EXPECTED_ATTEMPTS}={attempt_nums == list(range(1, EXPECTED_ATTEMPTS + 1))}), '
         f'body_runs={len(marker_rows)}, worker_alive={worker_state.running}, '
         f'followup_healthcheck=OK'
@@ -76,11 +80,11 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
         metrics={
             'poison_task_id': poison_id,
             'followup_task_id': followup_id,
-            'status': row.status,
-            'error_code': row.error_code,
+            'status': detail.task_row.status,
+            'error_code': detail.task_row.error_code,
             'attempt_count': len(attempt_nums),
             'marker_body_runs': len(marker_rows),
             'worker_running': worker_state.running,
         },
     )
-    fault_env.verify_and_record(record, expected_task_ids=[poison_id, followup_id])
+    await fault_env.verify_and_record(record, expected_task_ids=[poison_id, followup_id])

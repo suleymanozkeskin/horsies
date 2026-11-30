@@ -490,6 +490,18 @@ def fault_l7_blackhole(
         time.sleep(0.2)
 
     committed = _commit_external_fenced(task_id, attempt, token, 'l7')
+    _write_marker(
+        run_id,
+        f'attempt_{attempt}_finished.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'fenced_committed': committed,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
     return Ok(
         AttemptOutcomePayload(
             task_id=task_id,

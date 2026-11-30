@@ -1,4 +1,4 @@
-"""Tier 1 Row L9: Network drop (``reset_peer``) on producer ``send()``.
+"""Fault Row L9: Network drop (``reset_peer``) on producer ``send()``.
 
 Routes a dedicated producer ``Horsies`` instance (``pool_pre_ping=False``,
 ``pool_size=1, max_overflow=0``) through Toxiproxy ``producer-pg`` (:15433).
@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import time
 import uuid
+from typing import Final
+from uuid import UUID
 
 import psycopg
 import pytest
@@ -32,12 +34,13 @@ from horsies import (
     is_ok,
 )
 
+from faults.tier1.app import instance
 from faults.tier1.app.config import build_app_config
-from faults.tier1.harness.db import wait_for_tasks_terminal
+from faults.tier1.harness.public_api import wait_tasks_detail
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.tests.conftest import FaultEnv
 
-TASK_TERMINAL_TIMEOUT_S = 30.0
+TASK_TERMINAL_TIMEOUT_S: Final = 30.0
 
 
 def _find_echo_task_ids_for_label(db_url: str, label: str) -> list[str]:
@@ -84,10 +87,10 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         fault_env.toxiproxy.clear_toxics('producer-pg')
         w = await l9_echo.send_async(label=f'l9_warmup_{tag}')
         assert is_ok(w), f'Warmup send failed: {w}'
-        tid = str(w.ok_value.task_id)
-        tracked_task_ids.append(tid)
-        wait_for_tasks_terminal(
-            fault_env.direct_db_url,
+        tid = w.ok_value.task_id
+        tracked_task_ids.append(str(tid))
+        await wait_tasks_detail(
+            instance.app,
             [tid],
             timeout_s=TASK_TERMINAL_TIMEOUT_S,
         )
@@ -122,13 +125,17 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         same_id_9a = res_9a_2.ok_value.task_id == res_9a_3.ok_value.task_id
 
         ids_9a = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9a)
-        wait_for_tasks_terminal(
-            fault_env.direct_db_url,
-            ids_9a,
+        await wait_tasks_detail(
+            instance.app,
+            [UUID(tid) for tid in ids_9a],
             timeout_s=TASK_TERMINAL_TIMEOUT_S,
         )
         ids_9a_after = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9a)
         tracked_task_ids.extend(ids_9a_after)
+        fault_env.register_keyed_send(
+            key_9a,
+            [str(res_9a_2.ok_value.task_id), str(res_9a_3.ok_value.task_id), *ids_9a_after],
+        )
 
         # --- 9B: Unkeyed send + exact-id resend_async ---
         await _warmup('9b')
@@ -154,9 +161,9 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         assert is_ok(res_9b_2), f'9B resend_async failed: {res_9b_2!r}'
 
         ids_9b = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9b)
-        wait_for_tasks_terminal(
-            fault_env.direct_db_url,
-            ids_9b,
+        await wait_tasks_detail(
+            instance.app,
+            [UUID(tid) for tid in ids_9b],
             timeout_s=TASK_TERMINAL_TIMEOUT_S,
         )
         ids_9b_after = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9b)
@@ -186,9 +193,9 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         assert is_ok(res_9c_2), f'9C fresh unkeyed send failed: {res_9c_2!r}'
 
         ids_9c = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9c)
-        wait_for_tasks_terminal(
-            fault_env.direct_db_url,
-            ids_9c,
+        await wait_tasks_detail(
+            instance.app,
+            [UUID(tid) for tid in ids_9c],
             timeout_s=TASK_TERMINAL_TIMEOUT_S,
         )
         ids_9c_after = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9c)
@@ -206,14 +213,11 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
     ok_9c_control = len(ids_9c_after) == 2
 
     if not all_committed_before_rst:
-        verdict: Verdict = 'INCONCLUSIVE'
+        verdict = Verdict.INCONCLUSIVE
     elif ok_9a and ok_9b and ok_9c_control:
-        # Under the unified verdict rubric, safe API paths (9A keyed + 9B resend)
-        # hold with 0 duplicates; 9C is a negative control confirming why the
-        # precondition (idempotency_key or resend(err)) is required.
-        verdict = 'GREEN'
+        verdict = Verdict.GREEN
     else:
-        verdict = 'RED'
+        verdict = Verdict.RED
 
     summary = (
         f'keyed+resend={len(ids_9a_after)} task (same_id={same_id_9a}, pre_rst={committed_before_rst_9a}); '
@@ -242,4 +246,4 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
             'unkeyed_fresh_committed_before_rst': committed_before_rst_9c,
         },
     )
-    fault_env.verify_and_record(record, expected_task_ids=sorted(set(tracked_task_ids)))
+    await fault_env.verify_and_record(record, expected_task_ids=sorted(set(tracked_task_ids)))

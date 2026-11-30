@@ -8,9 +8,11 @@ import os
 import shutil
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, AsyncGenerator
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -23,13 +25,29 @@ from faults.tier1.harness.db import (
     ensure_external_tables,
     truncate_all,
     wait_for_app_connection,
-    wait_for_worker_hostname_in_states,
     wait_postgres,
 )
-from faults.tier1.harness.docker_ctl import DockerCtl
-from faults.tier1.harness.invariants import InvariantReport, check_all_invariants
-from faults.tier1.harness.report import BaselineReporter, RowRecord
+from faults.tier1.harness.docker_ctl import ContainerState, DockerCtl
+from faults.tier1.harness.invariants import (
+    ExitExpectation,
+    InvariantReport,
+    KeyedSendCheck,
+    ScheduleSlotCheck,
+    WorkerExitObservation,
+    check_all_invariants,
+)
+from faults.tier1.harness.public_api import wait_worker_state_published
+from faults.tier1.harness.report import BaselineReporter, RowRecord, Verdict
 from faults.tier1.harness.toxiproxy import ToxiproxyClient
+
+HEALTHCHECK_SLICE_MS = 5_000
+HEALTHCHECK_MIN_SLICE_MS = 1_000
+HEALTHCHECK_RETRY_SLEEP_S = 0.5
+SERVICE_CONNECT_SLICE_S = 1.0
+DEFAULT_KILL_EXIT_TIMEOUT_S = 15.0
+READY_CLOCK_SKEW_S = 1.0
+DIAGNOSTIC_LOG_TAIL_LINES = 400
+SETUP_LOG_TAIL_LINES = 120
 
 
 @dataclass
@@ -44,6 +62,11 @@ class FaultEnv:
     assert_all_green: bool
     fault_injected: bool = False
     fault_injection_label: str = ''
+    started_services: set[str] = field(default_factory=set)
+    worker_exits: list[WorkerExitObservation] = field(default_factory=list)
+    recorded_finish_stamps: set[tuple[str, str]] = field(default_factory=set)
+    keyed_send_checks: list[KeyedSendCheck] = field(default_factory=list)
+    schedule_slot_checks: list[ScheduleSlotCheck] = field(default_factory=list)
 
     def mark_fault_injected(self, label: str = '') -> None:
         """Mark that the test has entered fault injection (post-injection errors -> RED)."""
@@ -54,6 +77,65 @@ class FaultEnv:
     def reset_fault_state(self) -> None:
         self.fault_injected = False
         self.fault_injection_label = ''
+        self.started_services.clear()
+        self.worker_exits.clear()
+        self.recorded_finish_stamps.clear()
+        self.keyed_send_checks.clear()
+        self.schedule_slot_checks.clear()
+
+    def record_worker_exit(
+        self,
+        service: str,
+        state: ContainerState,
+        *,
+        expectation: ExitExpectation = ExitExpectation.DOCUMENTED,
+    ) -> None:
+        """Record a container exit once per ``(service, finished_at)`` for invariant 5."""
+        key = (service, state.finished_at)
+        if key in self.recorded_finish_stamps:
+            return
+        self.recorded_finish_stamps.add(key)
+        self.worker_exits.append(
+            WorkerExitObservation(
+                service=service,
+                exit_code=state.exit_code,
+                expectation=expectation,
+            ),
+        )
+
+    def kill_service(
+        self,
+        service: str,
+        *,
+        signal_name: str = 'SIGKILL',
+        timeout_s: float = DEFAULT_KILL_EXIT_TIMEOUT_S,
+    ) -> ContainerState:
+        """Send ``signal_name`` to ``service`` (must be running), wait for exit, and record it."""
+        self.docker.kill(service, signal_name=signal_name, allow_not_running=False)
+        exit_state = self.docker.wait_exit(service, timeout_s=timeout_s)
+        if exit_state is None:
+            raise TimeoutError(
+                f'Service {service!r} did not exit within {timeout_s}s after {signal_name}',
+            )
+        expectation = (
+            ExitExpectation.INJECTED_SIGKILL
+            if signal_name == 'SIGKILL'
+            else ExitExpectation.DOCUMENTED
+        )
+        self.record_worker_exit(service, exit_state, expectation=expectation)
+        return exit_state
+
+    def register_keyed_send(self, key_label: str, task_ids: Sequence[str]) -> None:
+        """Register observed task IDs for one idempotency key for invariant 6."""
+        self.keyed_send_checks.append(
+            KeyedSendCheck(key_label=key_label, observed_task_ids=tuple(task_ids)),
+        )
+
+    def register_schedule_slots(self, schedule_name: str, task_name: str) -> None:
+        """Register a schedule and task name for invariant 6 slot uniqueness checks."""
+        self.schedule_slot_checks.append(
+            ScheduleSlotCheck(schedule_name=schedule_name, task_name=task_name),
+        )
 
     def new_run_id(self, prefix: str) -> str:
         run_id = f'{prefix}_{uuid.uuid4().hex[:10]}'
@@ -125,7 +207,7 @@ class FaultEnv:
         rows = self.read_jsonl(run_id, filename)
         raise TimeoutError(
             f'JSONL {run_id}/{filename} reached {len(rows)} rows (wanted >= {min_count}) '
-            f'within {timeout_s}s'
+            f'within {timeout_s}s',
         )
 
     async def wait_healthcheck(self, *, timeout_s: float = 45.0) -> str:
@@ -136,15 +218,18 @@ class FaultEnv:
             sent = await instance.fault_healthcheck.send_async()
             if not is_ok(sent):
                 last_err = sent.err_value
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
                 continue
             handle = sent.ok_value
-            remaining_ms = max(1_000, int((deadline - time.monotonic()) * 1000))
-            read = await handle.get_async(wait_ms=min(5_000, remaining_ms))
+            remaining_ms = max(
+                HEALTHCHECK_MIN_SLICE_MS,
+                int((deadline - time.monotonic()) * 1_000),
+            )
+            read = await handle.get_async(wait_ms=min(HEALTHCHECK_SLICE_MS, remaining_ms))
             if is_ok(read) and isinstance(read.ok_value, Succeeded):
                 return str(handle.task_id)
             last_err = read
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
         raise TimeoutError(f'Worker did not complete healthcheck within {timeout_s}s: {last_err}')
 
     def _wait_service_connected(
@@ -160,33 +245,39 @@ class FaultEnv:
         while time.monotonic() < deadline:
             state = self.docker.inspect(service)
             if not state.running:
-                logs = self.docker.logs(service, tail=120)
+                logs = self.docker.logs(service, tail=SETUP_LOG_TAIL_LINES)
                 raise RuntimeError(
                     f'Container {service!r} exited early with code {state.exit_code} '
-                    f'before connecting with application_name={application_name!r}:\n{logs}'
+                    f'before connecting with application_name={application_name!r}:\n{logs}',
                 )
             try:
                 return wait_for_app_connection(
                     self.direct_db_url,
                     application_name=application_name,
                     since_epoch=since_epoch,
-                    timeout_s=1.0,
+                    timeout_s=SERVICE_CONNECT_SLICE_S,
                 )
             except RuntimeError:
                 pass
-        logs = self.docker.logs(service, tail=120)
+        logs = self.docker.logs(service, tail=SETUP_LOG_TAIL_LINES)
         raise RuntimeError(
             f'No PostgreSQL connection with application_name={application_name!r} '
-            f'from {service!r} within {timeout_s}s.\nRecent {service} logs:\n{logs}'
+            f'from {service!r} within {timeout_s}s.\nRecent {service} logs:\n{logs}',
         )
 
     async def start_worker_ready(self) -> None:
         """Start ``worker`` fresh (with ``reaper`` stopped) and prove readiness."""
+        for svc in ('worker', 'reaper'):
+            if svc in self.started_services:
+                prev = self.docker.inspect(svc)
+                if not prev.running:
+                    self.record_worker_exit(svc, prev, expectation=ExitExpectation.DOCUMENTED)
         self.docker.ensure_stopped('reaper')
         self.toxiproxy.reset_all()
         wait_postgres(self.direct_db_url)
-        since_epoch = time.time() - 1.0
+        since_epoch = time.time() - READY_CLOCK_SKEW_S
         self.docker.ensure_running_fresh('worker')
+        self.started_services.add('worker')
         self._wait_service_connected(
             'worker',
             application_name='fault_worker',
@@ -201,10 +292,16 @@ class FaultEnv:
         )
         await self.wait_healthcheck(timeout_s=45.0)
 
-    def start_reaper_ready(self) -> str:
-        """Start ``reaper`` fresh and wait until it connects and publishes state."""
-        since_epoch = time.time() - 1.0
+    async def start_reaper_ready(self) -> str:
+        """Start ``reaper`` fresh and wait until it connects and publishes worker state."""
+        if 'reaper' in self.started_services:
+            prev = self.docker.inspect('reaper')
+            if not prev.running:
+                self.record_worker_exit('reaper', prev, expectation=ExitExpectation.DOCUMENTED)
+        since_epoch = time.time() - READY_CLOCK_SKEW_S
+        since_utc = datetime.now(timezone.utc) - timedelta(seconds=READY_CLOCK_SKEW_S)
         self.docker.ensure_running_fresh('reaper')
+        self.started_services.add('reaper')
         reaper_state = self.docker.inspect('reaper')
         self._wait_service_connected(
             'reaper',
@@ -218,40 +315,53 @@ class FaultEnv:
             since_epoch=since_epoch,
             timeout_s=30.0,
         )
-        return wait_for_worker_hostname_in_states(
-            self.direct_db_url,
+        return await wait_worker_state_published(
+            instance.app,
             hostname=reaper_state.hostname,
-            since_epoch=since_epoch,
+            since_utc=since_utc,
             timeout_s=max(35.0, self.timing.worker_state_snapshot_interval_ms / 1000.0 + 15.0),
         )
 
     def capture_logs(self, row_id: str) -> None:
+        """Save container logs as diagnostic artifacts only (never used for verdicts)."""
         for svc in ('worker', 'reaper'):
             try:
-                text = self.docker.logs(svc, tail=400)
+                text = self.docker.logs(svc, tail=DIAGNOSTIC_LOG_TAIL_LINES)
             except Exception as exc:
                 text = f'<log capture error for {svc}: {exc}>'
             self.reporter.write_log(f'{row_id.lower()}_{svc}.log', text)
 
-    def verify_and_record(
+    def _collect_final_worker_exits(self) -> None:
+        """Inspect started worker/reaper containers for any exit not yet recorded."""
+        for svc in sorted(self.started_services):
+            state = self.docker.inspect(svc)
+            if not state.running:
+                self.record_worker_exit(svc, state, expectation=ExitExpectation.DOCUMENTED)
+
+    async def verify_and_record(
         self,
         record: RowRecord,
         *,
-        expected_task_ids: list[str] | None = None,
-        expected_workflow_ids: list[str] | None = None,
+        expected_task_ids: Sequence[str] | None = None,
+        expected_workflow_ids: Sequence[str] | None = None,
         reaper_settle_s: float = 0.0,
     ) -> InvariantReport:
-        """Run shared SQL invariants, record baseline entry, and enforce gates."""
-        inv = check_all_invariants(
+        """Run all shared invariants, record the row verdict, and enforce gates."""
+        self._collect_final_worker_exits()
+        inv = await check_all_invariants(
+            instance.app,
             self.direct_db_url,
             expected_task_ids=expected_task_ids,
             expected_workflow_ids=expected_workflow_ids,
+            worker_exits=self.worker_exits,
+            keyed_send_checks=self.keyed_send_checks,
+            schedule_slot_checks=self.schedule_slot_checks,
             reaper_settle_s=reaper_settle_s,
         )
         record.invariants_ok = inv.ok
         record.invariant_violations = list(inv.violations)
         if not inv.ok:
-            record.verdict = 'RED'
+            record.verdict = Verdict.RED
             record.summary = f'{record.summary} | INVARIANT VIOLATIONS: {"; ".join(inv.violations)}'
 
         self.capture_logs(record.row)
@@ -259,8 +369,8 @@ class FaultEnv:
 
         assert inv.ok, f'{record.row} violated shared invariants: {inv.violations}'
         if self.assert_all_green:
-            assert record.verdict == 'GREEN', (
-                f'{record.row} verdict is {record.verdict} under FAULT_ASSERT_ALL_GREEN=1: '
+            assert record.verdict is Verdict.GREEN, (
+                f'{record.row} verdict is {record.verdict.value} under FAULT_ASSERT_ALL_GREEN=1: '
                 f'{record.summary}'
             )
         return inv
@@ -296,13 +406,13 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
                 invariant='Post-fault recovery / completion check failed',
                 clients='Python',
                 precondition='Fault injected successfully; product recovery failed',
-                verdict='RED',
+                verdict=Verdict.RED,
                 calibrated=False,
                 summary=f'POST-FAULT FAILURE ({label}): {reason[:240]}',
                 duration_s=round(float(getattr(rep, 'duration', 0.0)), 2),
                 invariants_ok=False,
                 invariant_violations=[f'POST-FAULT FAILURE: {reason[:240]}'],
-            )
+            ),
         )
     else:
         env.reporter.record(
@@ -312,13 +422,13 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
                 invariant='Fault injection did not start (pre-injection setup failure)',
                 clients='Python',
                 precondition='Harness setup succeeded before fault injection',
-                verdict='SETUP_FAILED',
+                verdict=Verdict.SETUP_FAILED,
                 calibrated=False,
                 summary=f'SETUP_FAILED ({rep.when}, pre-fault): {reason[:240]}',
                 duration_s=round(float(getattr(rep, 'duration', 0.0)), 2),
                 invariants_ok=False,
                 invariant_violations=[f'SETUP_FAILED during {rep.when} (pre-fault)'],
-            )
+            ),
         )
 
 
@@ -398,23 +508,7 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         for child in fault_env.shared_dir.iterdir():
             if child.is_dir():
                 shutil.rmtree(child, ignore_errors=True)
-            else:
-                try:
-                    child.unlink()
-                except OSError:
-                    pass
-    try:
-        yield
-    finally:
-        fault_env.toxiproxy.reset_all()
-        for svc in ('worker', 'reaper'):
-            try:
-                state = fault_env.docker.inspect(svc)
-                if state.paused:
-                    fault_env.docker.unpause(svc)
-            except Exception:
-                pass
-        fault_env.docker.ensure_stopped('worker')
-        fault_env.docker.ensure_stopped('reaper')
-        wait_postgres(fault_env.direct_db_url, timeout_s=45.0)
-        fault_env.reset_fault_state()
+    yield
+    fault_env.toxiproxy.reset_all()
+    fault_env.docker.ensure_stopped('worker')
+    fault_env.docker.ensure_stopped('reaper')

@@ -1,10 +1,10 @@
-"""Tier 1 Row L2: Worker SIGKILL during finalize (after external write, before commit).
+"""Fault Row L2: Worker SIGKILL during finalize (after external write, before commit).
 
 Holds the worker's finalize write in flight using a Toxiproxy ``latency`` toxic,
-waits for the task body to commit external state and return, verifies the task
-row is still live (not yet moved to history), then sends ``SIGKILL`` to the
-``worker`` container (asserting exit code 137) and drops buffered proxy traffic
-before clearing the toxic. Exercises both:
+waits for the task body to commit external state and return, verifies via public
+``horsies.monitoring.get_task_detail`` that the task is still ``RUNNING``, then
+sends ``SIGKILL`` to the ``worker`` container (asserting exit code 137) and
+drops buffered proxy traffic before clearing the toxic. Exercises both:
 
 - Non-retryable task (``max_retries=0``): verifies ``reaper`` transitions the
   orphaned task to ``FAILED`` (``WORKER_CRASHED``) and records recovery latency.
@@ -17,28 +17,31 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
 from horsies import is_ok
+from horsies.monitoring import AttemptFinalizingMarkedInfo, AttemptPhasesCapturedInfo
 
+from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l2_finalize_once, fault_l2_finalize_retryable
 from faults.tier1.harness.db import (
     fetch_external_write_summary,
-    fetch_live_tasks,
-    wait_for_tasks_terminal,
+    fetch_live_finalizing_at_set,
 )
+from faults.tier1.harness.public_api import read_task_detail, wait_task_handle_detail
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.tests.conftest import FaultEnv
 
-FINALIZE_LATENCY_MS = 5_000
-MARKER_READY_TIMEOUT_S = 30.0
-MARKER_RETURNING_TIMEOUT_S = 20.0
-POST_RETURNING_HOLD_S = 0.35
-KILL_EXIT_TIMEOUT_S = 15.0
-RECOVERY_WAIT_MIN_S = 95.0
-RECOVERY_WAIT_MARGIN_S = 30.0
+FINALIZE_LATENCY_MS: Final = 5_000
+MARKER_READY_TIMEOUT_S: Final = 30.0
+MARKER_RETURNING_TIMEOUT_S: Final = 20.0
+POST_RETURNING_HOLD_S: Final = 0.35
+KILL_EXIT_TIMEOUT_S: Final = 15.0
+RECOVERY_WAIT_MIN_S: Final = 95.0
+RECOVERY_WAIT_MARGIN_S: Final = 30.0
+DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
 
 
 async def _run_kill9_case(
@@ -58,10 +61,11 @@ async def _run_kill9_case(
         hold_timeout_s=hold_timeout_s,
     )
     assert is_ok(sent), sent
-    task_id = str(sent.ok_value.task_id)
+    handle = sent.ok_value
+    task_id = str(handle.task_id)
 
     env.wait_marker(run_id, f'{case_id}_attempt_1_ready.json', timeout_s=MARKER_READY_TIMEOUT_S)
-    env.start_reaper_ready()
+    await env.start_reaper_ready()
 
     # Delay finalize traffic from worker -> Postgres so SIGKILL hits before commit.
     env.mark_fault_injected(f'L2 {case_id} SIGKILL during finalize')
@@ -79,17 +83,14 @@ async def _run_kill9_case(
     )
     await asyncio.sleep(POST_RETURNING_HOLD_S)
 
-    # Confirm the row is still live in horsies_tasks right before SIGKILL.
-    live_at_kill = fetch_live_tasks(env.direct_db_url, task_ids=[task_id])
-    live_status_at_kill = str(live_at_kill[0]['status']) if live_at_kill else None
-    finalizing_at_set_at_kill = (
-        live_at_kill[0]['finalizing_at'] is not None if live_at_kill else False
-    )
+    # Confirm via public monitoring that the task is still RUNNING right before SIGKILL.
+    live_detail = await read_task_detail(instance.app, handle.task_id)
+    live_status_at_kill = live_detail.task_row.status if live_detail is not None else None
+    finalizing_at_set_at_kill = fetch_live_finalizing_at_set(env.direct_db_url, task_id=task_id)
     hit_before_commit = live_status_at_kill == 'RUNNING'
 
     t_kill = time.monotonic()
-    env.docker.kill('worker', signal_name='SIGKILL', allow_not_running=False)
-    exit_state = env.docker.wait_exit('worker', timeout_s=KILL_EXIT_TIMEOUT_S)
+    exit_state = env.kill_service('worker', signal_name='SIGKILL', timeout_s=KILL_EXIT_TIMEOUT_S)
 
     # Toggle proxy down briefly while clearing toxics so any delayed upstream
     # bytes buffered in Toxiproxy from the dead worker are dropped, not flushed.
@@ -101,13 +102,15 @@ async def _run_kill9_case(
         RECOVERY_WAIT_MIN_S,
         env.timing.running_stale_s + env.timing.finalizing_stale_s + RECOVERY_WAIT_MARGIN_S,
     )
-    [row] = wait_for_tasks_terminal(
-        env.direct_db_url,
-        [task_id],
-        timeout_s=wait_bound_s,
-    )
+    _, detail = await wait_task_handle_detail(instance.app, handle, timeout_s=wait_bound_s)
     t_recovered = time.monotonic()
     ext = fetch_external_write_summary(env.direct_db_url, task_id)
+
+    attempt1_finalizing_marked = False
+    if detail.attempts:
+        phases = detail.attempts[0].phases
+        if isinstance(phases, AttemptPhasesCapturedInfo):
+            attempt1_finalizing_marked = isinstance(phases.finalizing, AttemptFinalizingMarkedInfo)
 
     return {
         'case_id': case_id,
@@ -116,11 +119,11 @@ async def _run_kill9_case(
         'hit_before_commit': hit_before_commit,
         'live_status_at_kill': live_status_at_kill,
         'finalizing_at_set_at_kill': finalizing_at_set_at_kill,
-        'kill_exit_code': exit_state.exit_code if exit_state else None,
-        'status': row.status,
-        'terminalization_kind': row.terminalization_kind,
-        'error_code': row.error_code,
-        'attempts': [a['attempt'] for a in row.attempts],
+        'attempt1_finalizing_marked': attempt1_finalizing_marked,
+        'kill_exit_code': exit_state.exit_code,
+        'status': detail.task_row.status,
+        'error_code': detail.task_row.error_code,
+        'attempts': [a.attempt for a in detail.attempts],
         'recovery_s': round(t_recovered - t_kill, 2),
         'fenced_commits': len(ext['committed']),
         'fenced_refusals': len(ext['refusals']),
@@ -144,14 +147,14 @@ async def test_l02_worker_kill9_during_finalize(fault_env: FaultEnv) -> None:
         and retry_res['fenced_commits'] == 1
     )
 
+    doc_limit_ref: str | None = None
     if not both_hit_before_commit:
-        verdict: Verdict = 'INCONCLUSIVE'
+        verdict = Verdict.INCONCLUSIVE
     elif both_killed_137 and once_expected and retry_expected:
-        # Documented at-least-once limit under SIGKILL: finalized result lost on
-        # non-retryable; unfenced side effects duplicate on retryable.
-        verdict = 'AMBER'
+        verdict = Verdict.AMBER
+        doc_limit_ref = DOC_LIMIT_REF
     else:
-        verdict = 'RED'
+        verdict = Verdict.RED
 
     summary = (
         f"once: status={once_res['status']} ({once_res['error_code']}) in {once_res['recovery_s']}s "
@@ -173,9 +176,10 @@ async def test_l02_worker_kill9_during_finalize(fault_env: FaultEnv) -> None:
         summary=summary,
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
+        doc_limit_ref=doc_limit_ref,
         metrics={'once': once_res, 'retryable': retry_res},
     )
-    fault_env.verify_and_record(
+    await fault_env.verify_and_record(
         record,
         expected_task_ids=[once_res['task_id'], retry_res['task_id']],
     )
