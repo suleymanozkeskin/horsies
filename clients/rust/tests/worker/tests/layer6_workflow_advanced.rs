@@ -32,7 +32,8 @@ const WORKFLOW_WAIT: Duration = Duration::from_secs(30);
 const RETRY_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest wait for the reaper of a worker to finalize a workflow
-/// again: one recovery pass each second.
+/// again, or to recover the tasks of a worker that died: the running stale
+/// threshold of the recovery instances is 34 s.
 const RECOVERY_WAIT: Duration = Duration::from_secs(120);
 
 /// How long a paused workflow must stay paused.
@@ -759,7 +760,7 @@ async fn test_workflow_recovers_after_worker_crash() {
     crashed.kill_group();
     let _exit = crashed.wait_exit(Duration::from_secs(5)).await;
     let _recovering = suite.worker(Profile::Isolated2).await;
-    let nodes = ended_nodes(&suite, &handle, "FAILED").await;
+    let nodes = ended_nodes_within(&suite, &handle, "FAILED", RECOVERY_WAIT).await;
     assert_eq!(
         statuses(&nodes),
         vec![
