@@ -12,9 +12,14 @@ import { entryEnvironment, entryOf, fileCommand, runPlan } from "../run.ts";
 import { connectionEnv, connectionFromEnv, DATABASE_URL_ENV, SESSION_DATABASE_URL_ENV } from "../src/connection.ts";
 import { instanceConfig, parseInstance, readyClass, readyQueue } from "../src/instances.ts";
 import { appendLine, createOnce, MARKER_DIR_ENV, MAX_ATTEMPTS, nextAttempt } from "../src/markers.ts";
+import { err, ok, type Result } from "../../../horsies/src/wire/result.ts";
+import type { PostgresError } from "../support/postgres/client.ts";
 import {
   databaseName,
+  DROP_ATTEMPTS,
+  dropUntilFree,
   isRunDatabase,
+  OBJECT_IN_USE,
   RUN_ID_VARIABLE,
   serverSettings,
   SERVER_URL_VARIABLE,
@@ -90,6 +95,56 @@ describe("the server settings", () => {
       ok: true,
       value: "postgresql://postgres:secret@127.0.0.1:55432/horsies_test_ts_00?sslmode=disable",
     });
+  });
+});
+
+/** A drop that gives the results of `outcomes` in order, and counts its runs. */
+function scriptedDrop(outcomes: readonly Result<undefined, PostgresError>[]): { readonly drop: () => Promise<Result<undefined, PostgresError>>; readonly runs: () => number } {
+  let runs = 0;
+
+  return {
+    drop: async () => {
+      const outcome = outcomes[Math.min(runs, outcomes.length - 1)];
+
+      runs += 1;
+      assert.ok(outcome !== undefined, "a scripted drop has at least one outcome");
+
+      return outcome;
+    },
+    runs: () => runs,
+  };
+}
+
+const IN_USE: PostgresError = { kind: "serverRefused", code: OBJECT_IN_USE, message: "database is being accessed by other users" };
+
+describe("the drop of a test database", () => {
+  test("a drop that succeeds at once runs once", async () => {
+    const scripted = scriptedDrop([ok(undefined)]);
+
+    assert.deepEqual(await dropUntilFree(scripted.drop), { kind: "dropped", inUseRefusals: 0 });
+    assert.equal(scripted.runs(), 1);
+  });
+
+  test("a drop that a session not yet ended refuses runs again until it succeeds", async () => {
+    const scripted = scriptedDrop([err(IN_USE), err(IN_USE), ok(undefined)]);
+
+    assert.deepEqual(await dropUntilFree(scripted.drop), { kind: "dropped", inUseRefusals: 2 });
+    assert.equal(scripted.runs(), 3);
+  });
+
+  test("another error ends the drop at once", async () => {
+    const refused: PostgresError = { kind: "serverRefused", code: "42501", message: "must be owner of database" };
+    const scripted = scriptedDrop([err(refused), ok(undefined)]);
+
+    assert.deepEqual(await dropUntilFree(scripted.drop), { kind: "failed", error: refused });
+    assert.equal(scripted.runs(), 1);
+  });
+
+  test("a session that never ends stops the drop after DROP_ATTEMPTS refusals", async () => {
+    const scripted = scriptedDrop([err(IN_USE)]);
+
+    assert.deepEqual(await dropUntilFree(scripted.drop), { kind: "inUse", last: IN_USE });
+    assert.equal(scripted.runs(), DROP_ATTEMPTS);
   });
 });
 

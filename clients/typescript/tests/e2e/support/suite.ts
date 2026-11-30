@@ -27,6 +27,7 @@ import { threadHealthcheck } from "../src/tasks/threads.ts";
 import {
   createDatabase,
   dropDatabase,
+  dropRefusedText,
   openDatabaseSession,
   type ServerSettings,
   serverSettings,
@@ -229,7 +230,9 @@ export class Suite {
     const dropped = await dropDatabase(this.#settings, this.db.name);
 
     if (!dropped.ok) {
-      process.stderr.write(`suite end: the database ${this.db.name} was not dropped: ${postgresErrorText(dropped.error)}\n`);
+      process.stderr.write(`suite end: the database ${this.db.name} was not dropped: ${dropRefusedText(dropped.error)}\n`);
+    } else if (dropped.value.inUseRefusals > 0) {
+      process.stderr.write(`suite end: the database ${this.db.name} was dropped after ${String(dropped.value.inUseRefusals)} drops that a session not yet ended refused\n`);
     }
 
     this.markers.remove();

@@ -1530,6 +1530,15 @@ date of the prepare step and moves to the release date when the owner approves.
 
 ### Fixed
 
+- **The process listener confirms a subscription after the LISTEN of its
+  channel.** A subscription that registered while a turn of the listener ran
+  was confirmed at the end of that turn, before the next turn ran its LISTEN.
+  A NOTIFY that committed in that gap was lost: `ping_workers` could return
+  fewer pongs than live workers, and the first NOTIFY of a result wait, a
+  workflow wait or the worker boot session check could be missed. The
+  listener now confirms only the subscribers whose channel the connection has
+  LISTENed. The other subscribers stay waiting, and the next turn LISTENs
+  their channels and then confirms them.
 - **`WorkflowHandle.result_for`, `results` and `tasks` (Python) read the
   stored error of a node whose source is not registered in the reading
   process.** An err-only envelope needs no ok type: `decode_task_error` reads

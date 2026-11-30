@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 
 import { err, ok, type Result } from "../../../horsies/src/wire/result.ts";
 import type { Connection } from "../src/connection.ts";
-import { openSession, parseTarget, type PostgresError, type PostgresSession } from "./postgres/client.ts";
+import { openSession, parseTarget, type PostgresError, postgresErrorText, type PostgresSession } from "./postgres/client.ts";
 
 /** The variable that names the test server. */
 export const SERVER_URL_VARIABLE = "HORSIES_TEST_DATABASE_URL";
@@ -146,15 +146,121 @@ export async function createDatabase(settings: ServerSettings): Promise<Result<T
   return connection.ok ? ok({ name, url: url.value, connection: connection.value }) : connection;
 }
 
-/** Drop the database `name` with its open sessions. A name outside the run is refused. */
-export async function dropDatabase(settings: ServerSettings, name: string): Promise<Result<undefined, PostgresError>> {
+/**
+ * The SQLSTATE `object_in_use`. `DROP DATABASE ... WITH (FORCE)` terminates the sessions of the database, then waits
+ * for them to end. PostgreSQL fixes that wait at 5 s; a session that has not ended then refuses the drop with this code.
+ */
+export const OBJECT_IN_USE = "55006";
+
+/**
+ * The most `DROP DATABASE ... WITH (FORCE)` statements of one drop. Each statement terminates the sessions again and
+ * waits up to the server's 5 s, so a drop waits up to about 30 s for a session that is slow to end (a slow host).
+ */
+export const DROP_ATTEMPTS = 6;
+
+/** A drop that ended: how many statements a session that had not ended refused first. */
+export type Dropped = { readonly inUseRefusals: number };
+
+/** Why a drop did not end. */
+export type DropRefused =
+  /** The name is not a database of this run, or a statement failed for a reason other than `OBJECT_IN_USE`. */
+  | { readonly kind: "failed"; readonly error: PostgresError }
+  /** Each of `attempts` statements was refused with `OBJECT_IN_USE`; `sessions` are the sessions after the last. */
+  | { readonly kind: "sessionsRemained"; readonly attempts: number; readonly last: PostgresError; readonly sessions: SessionsRead };
+
+/** The sessions of a database: one text per session, or why the read failed. */
+export type SessionsRead = { readonly kind: "read"; readonly sessions: readonly string[] } | { readonly kind: "readFailed"; readonly error: PostgresError };
+
+/** The text of a refused drop, for a message. Pure. */
+export function dropRefusedText(refused: DropRefused): string {
+  switch (refused.kind) {
+    case "failed":
+      return postgresErrorText(refused.error);
+    case "sessionsRemained":
+      return `${String(refused.attempts)} drops were refused (${postgresErrorText(refused.last)}); the sessions then: ${sessionsText(refused.sessions)}`;
+  }
+}
+
+function sessionsText(read: SessionsRead): string {
+  switch (read.kind) {
+    case "read":
+      return read.sessions.length === 0 ? "none" : read.sessions.join("; ");
+    case "readFailed":
+      return `not read: ${postgresErrorText(read.error)}`;
+  }
+}
+
+/**
+ * Drop the database `name` with its open sessions: `DROP DATABASE IF EXISTS ... WITH (FORCE)`, again while the server
+ * refuses with `OBJECT_IN_USE`, at most `DROP_ATTEMPTS` statements. A name outside the run is refused before any
+ * statement. Effects: statements on the admin database. After a refusal the database can still exist.
+ */
+export async function dropDatabase(settings: ServerSettings, name: string): Promise<Result<Dropped, DropRefused>> {
   if (!isRunDatabase(settings, name)) {
-    return err({ kind: "urlRefused", detail: `${name} is not a database of this run` });
+    return err({ kind: "failed", error: { kind: "urlRefused", detail: `${name} is not a database of this run` } });
   }
 
-  const dropped = await onAdminDatabase(settings, async (session) => session.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+  const dropped = await dropUntilFree(async () => onAdminDatabase(settings, async (session) => session.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`)));
 
-  return dropped.ok ? ok(undefined) : dropped;
+  switch (dropped.kind) {
+    case "dropped":
+      return ok({ inUseRefusals: dropped.inUseRefusals });
+    case "failed":
+      return err({ kind: "failed", error: dropped.error });
+    case "inUse":
+      return err({ kind: "sessionsRemained", attempts: DROP_ATTEMPTS, last: dropped.last, sessions: await databaseSessions(settings, name) });
+  }
+}
+
+/** How the drop statements of `dropUntilFree` ended. */
+export type DropRun =
+  | { readonly kind: "dropped"; readonly inUseRefusals: number }
+  | { readonly kind: "failed"; readonly error: PostgresError }
+  | { readonly kind: "inUse"; readonly last: PostgresError };
+
+/**
+ * Run `drop` until it succeeds, fails with an error other than `OBJECT_IN_USE`, or `DROP_ATTEMPTS` runs were refused
+ * with `OBJECT_IN_USE`. Effects: only those of `drop`.
+ */
+export async function dropUntilFree(drop: () => Promise<Result<unknown, PostgresError>>): Promise<DropRun> {
+  let refusals = 0;
+
+  for (;;) {
+    const ran = await drop();
+
+    if (ran.ok) {
+      return { kind: "dropped", inUseRefusals: refusals };
+    }
+
+    if (!isObjectInUse(ran.error)) {
+      return { kind: "failed", error: ran.error };
+    }
+
+    refusals += 1;
+
+    if (refusals >= DROP_ATTEMPTS) {
+      return { kind: "inUse", last: ran.error };
+    }
+  }
+}
+
+function isObjectInUse(error: PostgresError): boolean {
+  return error.kind === "serverRefused" && error.code === OBJECT_IN_USE;
+}
+
+/** The sessions of the database `name`: pid, backend type, state and wait event. Effects: a query on the admin database. */
+async function databaseSessions(settings: ServerSettings, name: string): Promise<SessionsRead> {
+  const listed = await onAdminDatabase(settings, async (session) =>
+    session.query(
+      `SELECT format('pid %s %s %s %s:%s %s', pid, backend_type, coalesce(state, '-'), coalesce(wait_event_type, '-'), coalesce(wait_event, '-'), application_name) FROM pg_stat_activity WHERE datname = '${name}'`,
+    ),
+  );
+
+  if (!listed.ok) {
+    return { kind: "readFailed", error: listed.error };
+  }
+
+  return { kind: "read", sessions: listed.value.rows.flatMap(([text]) => (text === null || text === undefined ? [] : [text])) };
 }
 
 /** The databases of the run that still exist, by name. */
