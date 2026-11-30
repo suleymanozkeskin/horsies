@@ -59,14 +59,20 @@ SETUP_LOG_TAIL_LINES: Final = 120
 HOOK_REASON_MAX_CHARS: Final = 240
 
 
-def _ensure_postgres_unpaused(docker: DockerCtl) -> None:
-    """Best-effort unpause of ``postgres`` so a failed pause subcase cannot poison later runs."""
+class PostgresUnpauseError(RuntimeError):
+    """Raised when inspecting or unpausing the ``postgres`` container fails."""
+
+
+def _ensure_postgres_unpaused(docker: DockerCtl, *, phase: str) -> None:
+    """Ensure ``postgres`` is not paused; fail closed with subject and cause."""
     try:
         state = docker.inspect('postgres')
         if state.paused:
             docker.unpause('postgres')
-    except Exception:
-        pass
+    except Exception as exc:
+        raise PostgresUnpauseError(
+            f"Failed to ensure container 'postgres' is unpaused during {phase}: {exc}",
+        ) from exc
 
 
 @dataclass
@@ -361,7 +367,7 @@ class FaultEnv:
             spontaneous_expectation=prior_worker_expectation,
         )
         self.toxiproxy.reset_all()
-        _ensure_postgres_unpaused(self.docker)
+        _ensure_postgres_unpaused(self.docker, phase='start_worker_ready')
         wait_postgres(self.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
         since_epoch = time.time() - READY_CLOCK_SKEW_S
         self.docker.ensure_running_fresh('worker')
@@ -630,7 +636,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy = ToxiproxyClient(toxiproxy_url)
     reporter = BaselineReporter(out_dir=report_dir, profile=timing.name)
 
-    _ensure_postgres_unpaused(docker)
+    _ensure_postgres_unpaused(docker, phase='session_setup')
     wait_postgres(direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
     toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
     toxiproxy.reset_all()
@@ -664,7 +670,11 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         yield env
     finally:
         _ACTIVE_ENV = None
-        _ensure_postgres_unpaused(docker)
+        unpause_err: PostgresUnpauseError | None = None
+        try:
+            _ensure_postgres_unpaused(docker, phase='session_teardown')
+        except PostgresUnpauseError as exc:
+            unpause_err = exc
         for svc in ('worker', 'reaper'):
             try:
                 docker.ensure_stopped(svc)
@@ -679,13 +689,15 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         except Exception:
             pass
         reporter.flush()
+        if unpause_err is not None:
+            raise unpause_err
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope='session')
 async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]:
     """Ensure clean containers, Toxiproxy, database, and marker volume around each test."""
     fault_env.reset_fault_state()
-    _ensure_postgres_unpaused(fault_env.docker)
+    _ensure_postgres_unpaused(fault_env.docker, phase='test_setup')
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
@@ -698,7 +710,13 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
     try:
         yield
     finally:
-        _ensure_postgres_unpaused(fault_env.docker)
+        unpause_err: PostgresUnpauseError | None = None
+        try:
+            _ensure_postgres_unpaused(fault_env.docker, phase='test_teardown')
+        except PostgresUnpauseError as exc:
+            unpause_err = exc
         fault_env.toxiproxy.reset_all()
         fault_env.docker.ensure_stopped('worker')
         fault_env.docker.ensure_stopped('reaper')
+        if unpause_err is not None:
+            raise unpause_err

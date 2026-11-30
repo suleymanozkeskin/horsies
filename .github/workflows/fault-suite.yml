@@ -70,6 +70,7 @@ jobs:
   fault-tier1:
     needs: [python-wheel]
     runs-on: ubuntu-latest
+    # 90m gives headroom for full default-bounds runs across extended L1, L5, and L7 subcases.
     timeout-minutes: 90
     permissions:
       contents: read

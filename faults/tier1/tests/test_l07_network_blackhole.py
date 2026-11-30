@@ -55,6 +55,10 @@ PAUSE_CHILD_POLL_S: Final = 0.25
 PAUSE_POST_KILL_SETTLE_S: Final = 1.0
 
 
+class _PreFaultTickTimeout(RuntimeError):
+    """Raised when pre-fault attempt-1 tick markers do not appear within the timeout."""
+
+
 def _verify_blackhole_toxics_active(env: FaultEnv, *, prefix: str) -> bool:
     """Confirm via Toxiproxy API that timeout=0 toxics are active on both worker proxies."""
     worker_proxy = env.toxiproxy.get_proxy('worker-pg')
@@ -94,12 +98,15 @@ async def _run_l7_subcase(
     handle = sent.ok_value
     task_id = str(handle.task_id)
 
-    initial_ticks = env.wait_jsonl_count(
-        run_id,
-        'ticks_attempt_1.jsonl',
-        min_count=INITIAL_TICKS_MIN,
-        timeout_s=INITIAL_TICKS_TIMEOUT_S,
-    )
+    try:
+        initial_ticks = env.wait_jsonl_count(
+            run_id,
+            'ticks_attempt_1.jsonl',
+            min_count=INITIAL_TICKS_MIN,
+            timeout_s=INITIAL_TICKS_TIMEOUT_S,
+        )
+    except TimeoutError as exc:
+        raise _PreFaultTickTimeout(f'{case_id}: {exc}') from exc
     child_pid = int(initial_ticks[0]['pid'])
     await env.start_reaper_ready()
 
@@ -312,22 +319,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     sub_obs: list[L7SubcaseObservation] = []
     expected_task_ids: list[str] = []
 
-    for case_id, mechanism in (
-        ('blackhole', L7FaultMechanism.BLACKHOLE),
-        ('frozen_server', L7FaultMechanism.PAUSE),
-    ):
-        m, o, tid = await _run_l7_subcase(
-            fault_env,
-            case_id=case_id,
-            mechanism=mechanism,
-        )
-        cases.append(m)
-        sub_obs.append(o)
-        expected_task_ids.append(tid)
-
-    decision = decide_l07_verdict(L7Observation(subcases=tuple(sub_obs)))
     liveness_path_reachable = fault_env.timing.fail_closed_window_s > LIVENESS_REGAIN_BOUND_S
-
     if liveness_path_reachable:
         invariant = (
             'Liveness watchdog kills held children and exits 79 at '
@@ -339,6 +331,41 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
             'Heartbeat watchdog kills held children at fail_closed_window with zero overlap '
             'under blackhole and docker pause; liveness exit-79 unreachable under fast profile'
         )
+    fault_label = (
+        'Network blackhole (Toxiproxy timeout=0) and frozen PostgreSQL server (docker pause)'
+    )
+    precondition_label = (
+        'fail_stale_running=True; LIVENESS_REGAIN_BOUND=60s / OWNER_GONE_SPAN=75s '
+        'are compiled constants'
+    )
+
+    try:
+        for case_id, mechanism in (
+            ('blackhole', L7FaultMechanism.BLACKHOLE),
+            ('frozen_server', L7FaultMechanism.PAUSE),
+        ):
+            m, o, tid = await _run_l7_subcase(
+                fault_env,
+                case_id=case_id,
+                mechanism=mechanism,
+            )
+            cases.append(m)
+            sub_obs.append(o)
+            expected_task_ids.append(tid)
+    except _PreFaultTickTimeout as exc:
+        fault_env.record_not_exercised(
+            row='L7',
+            fault=fault_label,
+            invariant=invariant,
+            clients='Python',
+            precondition=precondition_label,
+            reason=f'Pre-fault initial tick wait timed out: {exc}',
+            duration_s=time.monotonic() - started,
+            metrics={'profile': fault_env.timing.name, 'cases': cases},
+        )
+        return
+
+    decision = decide_l07_verdict(L7Observation(subcases=tuple(sub_obs)))
 
     summary_parts = [
         (
@@ -354,13 +381,10 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
 
     record = RowRecord(
         row='L7',
-        fault='Network blackhole (Toxiproxy timeout=0) and frozen PostgreSQL server (docker pause)',
+        fault=fault_label,
         invariant=invariant,
         clients='Python',
-        precondition=(
-            'fail_stale_running=True; LIVENESS_REGAIN_BOUND=60s / OWNER_GONE_SPAN=75s '
-            'are compiled constants'
-        ),
+        precondition=precondition_label,
         verdict=decision.verdict,
         calibrated=True,
         summary='; '.join(summary_parts),

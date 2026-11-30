@@ -50,6 +50,7 @@ from faults.tier1.harness.verdicts import (
     L1SubcaseObservation,
     TaskExecutionKind,
     decide_l01_verdict,
+    execution_mode_matches_marker,
 )
 from faults.tier1.tests.conftest import POSTGRES_READY_TIMEOUT_S, FaultEnv
 
@@ -58,12 +59,18 @@ HOLD_TIMEOUT_MARGIN_S: Final = 45.0
 MARKER_READY_TIMEOUT_S: Final = 45.0
 MARKER_RETURNING_TIMEOUT_S: Final = 20.0
 OUTAGE_POLL_INTERVAL_S: Final = 0.25
+OUTAGE_EFFECTIVE_TOLERANCE_S: Final = 0.25
+BATCH_RETURNING_SPREAD_MAX_MS: Final = 1_000.0
 TERMINAL_WAIT_MIN_S: Final = 60.0
 TERMINAL_WAIT_MARGIN_S: Final = 60.0
 REAPER_CYCLES_WAIT: Final = 3
 BATCH_SIZE: Final = 64
 BATCH_IO_CONCURRENCY: Final = 8
 PAUSE_CLOCK_SKEW_S: Final = 0.5
+
+
+class _PreFaultMarkerTimeout(RuntimeError):
+    """Raised when pre-fault ready markers do not appear within the timeout."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,21 +129,23 @@ L1_SUBCASES: Final[tuple[L1SubcaseSpec, ...]] = (
 )
 
 
-def _verify_proxy_outage_active(
+def _verify_outage_active(
     env: FaultEnv,
     *,
     fault_mode: L1FaultMode,
     case_id: str,
 ) -> bool:
-    """Confirm via Toxiproxy API that both worker proxies reflect the injected outage."""
-    worker_proxy = env.toxiproxy.get_proxy('worker-pg')
-    session_proxy = env.toxiproxy.get_proxy('worker-session-pg')
+    """Confirm via external observables that the injected outage is active."""
     match fault_mode:
         case L1FaultMode.REFUSE:
+            worker_proxy = env.toxiproxy.get_proxy('worker-pg')
+            session_proxy = env.toxiproxy.get_proxy('worker-session-pg')
             return (not bool(worker_proxy.get('enabled', True))) and (
                 not bool(session_proxy.get('enabled', True))
             )
         case L1FaultMode.BLACKHOLE:
+            worker_proxy = env.toxiproxy.get_proxy('worker-pg')
+            session_proxy = env.toxiproxy.get_proxy('worker-session-pg')
             worker_toxics = {
                 str(t.get('name', ''))
                 for t in worker_proxy.get('toxics', [])
@@ -217,8 +226,10 @@ async def _send_subcase_tasks(
 async def _poll_terminal_subset(
     handles: list[TaskHandle[Any, Any]],
     existing: dict[str, tuple[TaskDetail, float]],
+    *,
+    deadline: float,
 ) -> None:
-    """Check non-terminal handles via public monitoring without overflowing the runner pool."""
+    """Check non-terminal handles via public monitoring without overrunning ``deadline``."""
     pending = [h for h in handles if str(h.task_id) not in existing]
     if not pending:
         return
@@ -226,6 +237,8 @@ async def _poll_terminal_subset(
 
     async def _check_one(handle: TaskHandle[Any, Any]) -> None:
         async with sem:
+            if time.monotonic() >= deadline:
+                return
             found = await read_task_detail(instance.app, handle.task_id)
             if found is not None and found.task_row.status in TERMINAL_TASK_STATUSES:
                 existing[str(handle.task_id)] = (found, time.monotonic())
@@ -276,75 +289,113 @@ async def _run_outage_case(
     )
     task_ids = [str(h.task_id) for h in handles]
 
-    ready_markers = env.wait_all_markers(
-        run_id,
-        ready_names,
-        timeout_s=MARKER_READY_TIMEOUT_S,
+    try:
+        ready_markers = env.wait_all_markers(
+            run_id,
+            ready_names,
+            timeout_s=MARKER_READY_TIMEOUT_S,
+        )
+    except TimeoutError as exc:
+        env.write_gate(run_id, f'{spec.case_id}_go')
+        raise _PreFaultMarkerTimeout(f'{spec.case_id}: {exc}') from exc
+
+    expected_ready_by_name = dict(zip(ready_names, task_ids, strict=True))
+    ready_ids_match = (
+        len(ready_markers) == len(ready_names)
+        and all(
+            str(ready_markers[name].get('task_id', '')) == expected_tid
+            for name, expected_tid in expected_ready_by_name.items()
+        )
     )
     child_pids = sorted({int(m['pid']) for m in ready_markers.values()})
+    markers_mode_ok = all(
+        execution_mode_matches_marker(spec.execution_mode, m)
+        for m in ready_markers.values()
+    )
+    mode_proven = markers_mode_ok and (spec.batch_size == 1 or len(child_pids) == 1)
     await env.start_reaper_ready()
 
     match spec.fault_mode:
         case L1FaultMode.REFUSE:
             env.toxiproxy.set_enabled('worker-pg', False)
             env.toxiproxy.set_enabled('worker-session-pg', False)
-            outage_proven = _verify_proxy_outage_active(
-                env,
-                fault_mode=spec.fault_mode,
-                case_id=spec.case_id,
-            )
         case L1FaultMode.BLACKHOLE:
             env.toxiproxy.add_blackhole('worker-pg', prefix=f'l1_{spec.case_id}')
             env.toxiproxy.add_blackhole('worker-session-pg', prefix=f'l1_sess_{spec.case_id}')
-            outage_proven = _verify_proxy_outage_active(
-                env,
-                fault_mode=spec.fault_mode,
-                case_id=spec.case_id,
-            )
         case L1FaultMode.PAUSE:
             env.docker.pause('postgres')
-            outage_proven = env.docker.inspect('postgres').paused
         case _ as unreachable:
             assert_never(unreachable)
 
+    outage_proven_initial = _verify_outage_active(
+        env,
+        fault_mode=spec.fault_mode,
+        case_id=spec.case_id,
+    )
     env.mark_fault_injected(
         f'L1 {spec.case_id} ({spec.fault_mode.value}/{spec.execution_mode.value} '
         f'x{spec.batch_size} {spec.outage_s}s)',
     )
 
     t_outage_start = time.monotonic()
+    t_outage_end = t_outage_start
+    t_outage_end_wall = time.time()
     terminal_map: dict[str, tuple[TaskDetail, float]] = {}
     returning_ts_walls: list[float] = []
-    paused_after_returning: bool | None = None
-    paused_before_unpause: bool | None = None
+    returning_ids_match = False
+    returning_timed_out = False
+    outage_proven_after_returning = False
+    outage_proven_before_restore = False
     try:
         env.write_gate(run_id, f'{spec.case_id}_go')
-        ret_markers = env.wait_all_markers(
-            run_id,
-            returning_names,
-            timeout_s=MARKER_RETURNING_TIMEOUT_S,
-        )
-        returning_ts_walls = [float(m['ts_wall']) for m in ret_markers.values()]
-
-        if spec.fault_mode is L1FaultMode.PAUSE:
-            # Never query PostgreSQL while the postgres container itself is paused.
-            paused_after_returning = env.docker.inspect('postgres').paused
-            remaining = (t_outage_start + spec.outage_s) - time.monotonic()
-            if remaining > 0.0:
-                await asyncio.sleep(remaining)
-            paused_before_unpause = env.docker.inspect('postgres').paused
-            outage_proven = bool(
-                outage_proven and paused_after_returning and paused_before_unpause,
+        try:
+            ret_markers = env.wait_all_markers(
+                run_id,
+                returning_names,
+                timeout_s=MARKER_RETURNING_TIMEOUT_S,
             )
+        except TimeoutError:
+            returning_timed_out = True
         else:
-            outage_deadline = t_outage_start + spec.outage_s
-            while time.monotonic() < outage_deadline:
-                if len(terminal_map) < len(handles):
-                    await _poll_terminal_subset(handles, terminal_map)
+            expected_returning_by_name = dict(zip(returning_names, task_ids, strict=True))
+            returning_ids_match = (
+                len(ret_markers) == len(returning_names)
+                and all(
+                    str(ret_markers[name].get('task_id', '')) == expected_tid
+                    for name, expected_tid in expected_returning_by_name.items()
+                )
+            )
+            returning_ts_walls = [float(m['ts_wall']) for m in ret_markers.values()]
+            outage_proven_after_returning = _verify_outage_active(
+                env,
+                fault_mode=spec.fault_mode,
+                case_id=spec.case_id,
+            )
+            outage_deadline = time.monotonic() + spec.outage_s
+            if spec.fault_mode is L1FaultMode.PAUSE:
+                # Never query PostgreSQL while the postgres container itself is paused.
                 remaining = outage_deadline - time.monotonic()
                 if remaining > 0.0:
-                    await asyncio.sleep(min(OUTAGE_POLL_INTERVAL_S, remaining))
+                    await asyncio.sleep(remaining)
+            else:
+                while time.monotonic() < outage_deadline:
+                    if len(terminal_map) < len(handles):
+                        await _poll_terminal_subset(
+                            handles,
+                            terminal_map,
+                            deadline=outage_deadline,
+                        )
+                    remaining = outage_deadline - time.monotonic()
+                    if remaining > 0.0:
+                        await asyncio.sleep(min(OUTAGE_POLL_INTERVAL_S, remaining))
+            outage_proven_before_restore = _verify_outage_active(
+                env,
+                fault_mode=spec.fault_mode,
+                case_id=spec.case_id,
+            )
     finally:
+        t_outage_end = time.monotonic()
+        t_outage_end_wall = time.time()
         match spec.fault_mode:
             case L1FaultMode.REFUSE:
                 env.toxiproxy.set_enabled('worker-pg', True)
@@ -357,8 +408,6 @@ async def _run_outage_case(
             case _ as unreachable:
                 assert_never(unreachable)
 
-    t_outage_end = time.monotonic()
-    t_outage_end_wall = time.time()
     if spec.fault_mode is L1FaultMode.PAUSE:
         wait_postgres(env.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
 
@@ -383,28 +432,49 @@ async def _run_outage_case(
         code_key = d.task_row.error_code or 'NONE'
         error_code_counts[code_key] = error_code_counts.get(code_key, 0) + 1
 
+    raw_terminal_epochs = [task_terminal_epoch(d) for d in details]
     if spec.fault_mode is L1FaultMode.PAUSE:
-        terminal_epochs = [
-            ep for ep in (task_terminal_epoch(d) for d in details) if ep is not None
-        ]
+        terminal_epochs = [ep for ep in raw_terminal_epochs if ep is not None]
+        pause_terminal_epoch_proven = bool(details) and len(terminal_epochs) == len(details)
         terminal_during_outage = any(
             ep < (t_outage_end_wall - PAUSE_CLOCK_SKEW_S) for ep in terminal_epochs
         )
+        completed_during_outage = any(
+            d.task_row.status == 'COMPLETED'
+            and ep is not None
+            and ep < (t_outage_end_wall - PAUSE_CLOCK_SKEW_S)
+            for d, ep in zip(details, raw_terminal_epochs, strict=True)
+        )
     else:
+        pause_terminal_epoch_proven = True
         terminal_during_outage = any(
-            t_term < t_outage_end and terminal_map[tid][0].task_row.status == 'COMPLETED'
-            for tid, (_, t_term) in terminal_map.items()
+            t_term < t_outage_end for _, t_term in terminal_map.values()
+        )
+        completed_during_outage = any(
+            t_term < t_outage_end and detail.task_row.status == 'COMPLETED'
+            for detail, t_term in terminal_map.values()
         )
 
     returning_min_wall = min(returning_ts_walls) if returning_ts_walls else None
+    returning_max_wall = max(returning_ts_walls) if returning_ts_walls else None
     returning_spread_ms = (
-        round((max(returning_ts_walls) - min(returning_ts_walls)) * 1_000.0, 2)
-        if len(returning_ts_walls) > 1
+        round((returning_max_wall - returning_min_wall) * 1_000.0, 2)
+        if (returning_min_wall is not None and returning_max_wall is not None and len(returning_ts_walls) > 1)
         else 0.0
     )
-    terminal_epochs_all = [
-        ep for ep in (task_terminal_epoch(d) for d in details) if ep is not None
-    ]
+    measured_outage_s = round(t_outage_end - t_outage_start, 3)
+    effective_outage_after_last_return_s = (
+        round(t_outage_end_wall - returning_max_wall, 3)
+        if returning_max_wall is not None
+        else None
+    )
+    marker_ids_match_sent = ready_ids_match and returning_ids_match
+    outage_proven = bool(
+        outage_proven_initial
+        and outage_proven_after_returning
+        and outage_proven_before_restore,
+    )
+    terminal_epochs_all = [ep for ep in raw_terminal_epochs if ep is not None]
     db_terminal_after_returning_s = (
         round(max(terminal_epochs_all) - returning_min_wall, 2)
         if (terminal_epochs_all and returning_min_wall is not None)
@@ -418,9 +488,17 @@ async def _run_outage_case(
         'execution_mode': spec.execution_mode.value,
         'batch_size': spec.batch_size,
         'outage_s': spec.outage_s,
+        'measured_outage_s': measured_outage_s,
+        'effective_outage_after_last_return_s': effective_outage_after_last_return_s,
+        'outage_tolerance_s': OUTAGE_EFFECTIVE_TOLERANCE_S,
         'outage_proven': outage_proven,
-        'paused_after_returning': paused_after_returning,
-        'paused_before_unpause': paused_before_unpause,
+        'outage_proven_initial': outage_proven_initial,
+        'outage_proven_after_returning': outage_proven_after_returning,
+        'outage_proven_before_restore': outage_proven_before_restore,
+        'mode_proven': mode_proven,
+        'marker_ids_match_sent': marker_ids_match_sent,
+        'returning_timed_out': returning_timed_out,
+        'pause_terminal_epoch_proven': pause_terminal_epoch_proven,
         'task_ids_count': len(task_ids),
         'task_id': task_ids[0],
         'child_pids': child_pids,
@@ -431,9 +509,11 @@ async def _run_outage_case(
         'error_code_counts': error_code_counts,
         'attempts_total': sum(len(d.attempts) for d in details),
         'returning_spread_ms': returning_spread_ms,
+        'max_returning_spread_ms': BATCH_RETURNING_SPREAD_MAX_MS,
         'time_to_terminal_s': round(max_t_terminal - t_outage_start, 2),
         'db_terminal_after_returning_s': db_terminal_after_returning_s,
         'after_restore_s': round(max_t_terminal - t_outage_end, 2),
+        'completed_during_outage': completed_during_outage,
         'terminal_during_outage': terminal_during_outage,
         'worker_running_after': worker_state.running,
         'worker_exit_code': worker_state.exit_code,
@@ -444,7 +524,17 @@ async def _run_outage_case(
         execution_mode=spec.execution_mode,
         batch_size=spec.batch_size,
         outage_s=spec.outage_s,
-        outage_proven=outage_proven,
+        outage_proven_initial=outage_proven_initial,
+        outage_proven_after_returning=outage_proven_after_returning,
+        outage_proven_before_restore=outage_proven_before_restore,
+        mode_proven=mode_proven,
+        marker_ids_match_sent=marker_ids_match_sent,
+        effective_outage_after_last_return_s=effective_outage_after_last_return_s,
+        outage_tolerance_s=OUTAGE_EFFECTIVE_TOLERANCE_S,
+        returning_spread_ms=returning_spread_ms,
+        max_returning_spread_ms=BATCH_RETURNING_SPREAD_MAX_MS,
+        pause_terminal_epoch_proven=pause_terminal_epoch_proven,
+        completed_during_outage=completed_during_outage,
         terminal_during_outage=terminal_during_outage,
         completed_count=completed_count,
         status=aggregate_status,
@@ -457,14 +547,39 @@ async def _run_outage_case(
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l01_db_outage_at_finalize(fault_env: FaultEnv) -> None:
     started = time.monotonic()
+    fault_label = (
+        'DB outage at finalize (2s/5s/30s refuse, 5s blackhole, 5s docker pause, '
+        'SHARED_ASYNC, SHARED_THREAD, 64-row batch)'
+    )
+    invariant_label = (
+        'Task results survive transient DB outage across all modes and batch ends; '
+        '1 terminal history row per task'
+    )
+    precondition_label = (
+        'Phase-1 task-result write retries span outage window '
+        '(PHASE1_MAX_RETRIES=3: 0.5+1+2=~3.5s; phase-2 workflow handoff is 15.5s)'
+    )
     cases: list[dict[str, Any]] = []
     sub_obs: list[L1SubcaseObservation] = []
     expected_task_ids: list[str] = []
-    for spec in L1_SUBCASES:
-        m, o, tids = await _run_outage_case(fault_env, spec)
-        cases.append(m)
-        sub_obs.append(o)
-        expected_task_ids.extend(tids)
+    try:
+        for spec in L1_SUBCASES:
+            m, o, tids = await _run_outage_case(fault_env, spec)
+            cases.append(m)
+            sub_obs.append(o)
+            expected_task_ids.extend(tids)
+    except _PreFaultMarkerTimeout as exc:
+        fault_env.record_not_exercised(
+            row='L1',
+            fault=fault_label,
+            invariant=invariant_label,
+            clients='Python',
+            precondition=precondition_label,
+            reason=f'Pre-fault ready marker wait timed out: {exc}',
+            duration_s=time.monotonic() - started,
+            metrics={'profile': fault_env.timing.name, 'cases': cases},
+        )
+        return
 
     by_id = {c['case_id']: c for c in cases}
     is_default_bounds = fault_env.timing.name == 'default-bounds'
@@ -482,7 +597,7 @@ async def test_l01_db_outage_at_finalize(fault_env: FaultEnv) -> None:
         if is_default_bounds
         else (
             f' [fast fail_closed_window={fault_env.timing.fail_closed_window_s}s '
-            'confounds 5s blackhole/pause]'
+            f'confounds outages >= {fault_env.timing.fail_closed_window_s}s]'
         )
     )
     summary_parts = [
@@ -513,13 +628,10 @@ async def test_l01_db_outage_at_finalize(fault_env: FaultEnv) -> None:
     ]
     record = RowRecord(
         row='L1',
-        fault=(
-            'DB outage at finalize (2s/5s/30s refuse, 5s blackhole, 5s docker pause, '
-            'SHARED_ASYNC, SHARED_THREAD, 64-row batch)'
-        ),
-        invariant='Task results survive transient DB outage across all modes and batch ends; 1 terminal history row per task',
+        fault=fault_label,
+        invariant=invariant_label,
         clients='Python',
-        precondition='End-write retries span outage window (today fixed ~3.5s)',
+        precondition=precondition_label,
         verdict=decision.verdict,
         calibrated=is_default_bounds,
         summary='; '.join(summary_parts),

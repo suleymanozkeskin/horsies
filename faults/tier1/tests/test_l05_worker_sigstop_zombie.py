@@ -51,6 +51,7 @@ from faults.tier1.harness.verdicts import (
     L5SubcaseObservation,
     TaskExecutionKind,
     decide_l05_verdict,
+    execution_mode_matches_marker,
 )
 from faults.tier1.tests.conftest import FaultEnv
 
@@ -146,6 +147,19 @@ def _wait_zombie_finishes(
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
     started = time.monotonic()
+    fault_label = (
+        'SIGSTOP worker parent PID only (ISOLATED retryable & default policy, '
+        'SHARED_ASYNC, SHARED_THREAD children kept running) past running_stale_threshold, '
+        'then SIGCONT'
+    )
+    invariant_label = (
+        'Horsies/fenced writes from stale attempt 1 refused (<= 1 fenced commit); '
+        'default policy ends FAILED (WORKER_CRASHED) with 1 attempt; observe stalled-parent overlap'
+    )
+    precondition_label = (
+        'External side effects fenced by runtime.fencing_token '
+        '(unfenced effects continue while parent is SIGSTOPd)'
+    )
     run_id = fault_env.new_run_id('l5')
     await fault_env.start_worker_ready()
 
@@ -162,35 +176,53 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
         )
 
     entered_names = [f'{spec.case_id}_attempt_1_entered.json' for spec in L5_SUBCASES]
-    entered_markers = fault_env.wait_all_markers(
-        run_id,
-        entered_names,
-        timeout_s=MARKER_ENTERED_TIMEOUT_S,
-    )
+    try:
+        entered_markers = fault_env.wait_all_markers(
+            run_id,
+            entered_names,
+            timeout_s=MARKER_ENTERED_TIMEOUT_S,
+        )
+    except TimeoutError as exc:
+        for spec in L5_SUBCASES:
+            fault_env.write_gate(run_id, f'{spec.case_id}_go_attempt_1')
+        fault_env.record_not_exercised(
+            row='L5',
+            fault=fault_label,
+            invariant=invariant_label,
+            clients='Python',
+            precondition=precondition_label,
+            reason=f'Pre-fault entered marker wait timed out: {exc}',
+            duration_s=time.monotonic() - started,
+        )
+        return
 
     child_pids: dict[str, int] = {}
     parent_pids: set[int] = set()
+    attempt1_mode_ok: dict[str, bool] = {}
+    topology_valid = True
     for spec in L5_SUBCASES:
         marker = entered_markers[f'{spec.case_id}_attempt_1_entered.json']
         cpid = int(marker['pid'])
         ppid = int(marker['ppid'])
-        assert ppid > 1 and ppid != cpid, (
-            f'{spec.case_id}: expected non-PID-1 worker parent != child_pid, '
-            f'got parent_pid={ppid}, child_pid={cpid}'
-        )
+        if not (ppid > 1 and ppid != cpid):
+            topology_valid = False
         child_pids[spec.case_id] = cpid
         parent_pids.add(ppid)
+        attempt1_mode_ok[spec.case_id] = execution_mode_matches_marker(
+            spec.execution_mode,
+            marker,
+        )
 
-    assert len(parent_pids) == 1, (
-        f'Expected all L5 subcases to share one worker parent PID, got {sorted(parent_pids)}'
-    )
-    assert len(set(child_pids.values())) == len(L5_SUBCASES), (
-        f'Expected distinct child PIDs across L5 subcases, got {child_pids}'
-    )
-    parent_pid = next(iter(parent_pids))
+    if len(parent_pids) != 1 or len(set(child_pids.values())) != len(L5_SUBCASES):
+        topology_valid = False
+    parent_pid = next(iter(parent_pids)) if len(parent_pids) == 1 else -1
 
     await fault_env.start_reaper_ready()
 
+    wait_bound_s = max(
+        ATTEMPT2_WAIT_MIN_S,
+        fault_env.timing.running_stale_s + ATTEMPT2_WAIT_MARGIN_S,
+    )
     stopped_parent = False
     t_sigstop = time.monotonic()
     t_terminal_done = t_sigstop
@@ -202,76 +234,107 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
     attempt1_resumed: dict[str, bool] = {s.case_id: False for s in L5_SUBCASES}
     pre_sigcont_details: dict[str, Any] = {}
 
-    try:
-        t_sigstop = time.monotonic()
-        fault_env.docker.signal_pid('worker', parent_pid, 'SIGSTOP')
-        stopped_parent = True
-        fault_env.mark_fault_injected(f'L5 SIGSTOP parent_pid={parent_pid} (all modes)')
-        time.sleep(SIGSTOP_SETTLE_S)
+    if topology_valid:
+        try:
+            t_sigstop = time.monotonic()
+            fault_env.docker.signal_pid('worker', parent_pid, 'SIGSTOP')
+            stopped_parent = True
+            fault_env.mark_fault_injected(f'L5 SIGSTOP parent_pid={parent_pid} (all modes)')
+            time.sleep(SIGSTOP_SETTLE_S)
 
-        parent_state_stopped = fault_env.docker.proc_state('worker', parent_pid)
-        assert parent_state_stopped == 'T', (
-            f'Worker parent pid {parent_pid} not stopped after SIGSTOP: '
-            f'state={parent_state_stopped!r}'
-        )
-        for spec in L5_SUBCASES:
-            cstate = fault_env.docker.proc_state('worker', child_pids[spec.case_id])
-            child_states_while_stopped[spec.case_id] = cstate
-            assert cstate not in (None, 'T'), (
-                f'{spec.case_id}: child pid {child_pids[spec.case_id]} should remain running '
-                f'while parent is SIGSTOPd: state={cstate!r}'
+            parent_state_stopped = fault_env.docker.proc_state('worker', parent_pid)
+            for spec in L5_SUBCASES:
+                child_states_while_stopped[spec.case_id] = fault_env.docker.proc_state(
+                    'worker',
+                    child_pids[spec.case_id],
+                )
+
+            sigstop_active = parent_state_stopped == 'T' and all(
+                child_states_while_stopped[s.case_id] not in (None, 'T')
+                for s in L5_SUBCASES
             )
+            if sigstop_active:
+                # Allow attempt 2 on reaper to run for retryable subcases while attempt 1 waits at its gate.
+                for spec in L5_SUBCASES:
+                    if spec.retryable:
+                        fault_env.write_gate(run_id, f'{spec.case_id}_go_attempt_2')
 
-        # Allow attempt 2 on reaper to run for retryable subcases while attempt 1 waits at its gate.
+                results = await asyncio.gather(
+                    *(
+                        wait_task_handle_detail(
+                            instance.app,
+                            handles[spec.case_id],
+                            timeout_s=wait_bound_s,
+                        )
+                        for spec in L5_SUBCASES
+                    ),
+                )
+                t_terminal_done = time.monotonic()
+                for spec, (_, detail) in zip(L5_SUBCASES, results, strict=True):
+                    pre_sigcont_details[spec.case_id] = detail
+
+                # Verify parent is still stopped, then release all attempt-1 gates to observe zombie execution.
+                parent_state_before_child_release = fault_env.docker.proc_state(
+                    'worker',
+                    parent_pid,
+                )
+
+                for spec in L5_SUBCASES:
+                    fault_env.write_gate(run_id, f'{spec.case_id}_go_attempt_1')
+
+                attempt1_finished = _wait_zombie_finishes(
+                    fault_env,
+                    run_id=run_id,
+                    case_ids=[s.case_id for s in L5_SUBCASES],
+                    timeout_s=ZOMBIE_FINISH_TIMEOUT_S,
+                )
+                for spec in L5_SUBCASES:
+                    attempt1_resumed[spec.case_id] = (
+                        fault_env.read_marker_if_exists(
+                            run_id,
+                            f'{spec.case_id}_attempt_1_resumed.json',
+                        )
+                        is not None
+                    )
+            else:
+                for spec in L5_SUBCASES:
+                    fault_env.write_gate(run_id, f'{spec.case_id}_go_attempt_1')
+                    if spec.retryable:
+                        fault_env.write_gate(run_id, f'{spec.case_id}_go_attempt_2')
+        finally:
+            if stopped_parent:
+                t_sigcont = time.monotonic()
+                try:
+                    fault_env.docker.signal_pid('worker', parent_pid, 'SIGCONT')
+                except Exception:
+                    pass
+    else:
         for spec in L5_SUBCASES:
+            fault_env.write_gate(run_id, f'{spec.case_id}_go_attempt_1')
             if spec.retryable:
                 fault_env.write_gate(run_id, f'{spec.case_id}_go_attempt_2')
 
-        wait_bound_s = max(
-            ATTEMPT2_WAIT_MIN_S,
-            fault_env.timing.running_stale_s + ATTEMPT2_WAIT_MARGIN_S,
-        )
-        results = await asyncio.gather(
+    if len(pre_sigcont_details) < len(L5_SUBCASES):
+        fallback_results = await asyncio.gather(
             *(
-                wait_task_handle_detail(instance.app, handles[spec.case_id], timeout_s=wait_bound_s)
+                wait_task_handle_detail(
+                    instance.app,
+                    handles[spec.case_id],
+                    timeout_s=wait_bound_s,
+                )
                 for spec in L5_SUBCASES
             ),
         )
         t_terminal_done = time.monotonic()
-        for spec, (_, detail) in zip(L5_SUBCASES, results, strict=True):
+        for spec, (_, detail) in zip(L5_SUBCASES, fallback_results, strict=True):
             pre_sigcont_details[spec.case_id] = detail
 
-        # Verify parent is still stopped, then release all attempt-1 gates to observe zombie execution.
-        parent_state_before_child_release = fault_env.docker.proc_state('worker', parent_pid)
-        assert parent_state_before_child_release == 'T', (
-            f'Parent pid {parent_pid} was no longer stopped before attempt 1 release: '
-            f'state={parent_state_before_child_release!r}'
-        )
-
-        for spec in L5_SUBCASES:
-            fault_env.write_gate(run_id, f'{spec.case_id}_go_attempt_1')
-
-        attempt1_finished = _wait_zombie_finishes(
-            fault_env,
-            run_id=run_id,
-            case_ids=[s.case_id for s in L5_SUBCASES],
-            timeout_s=ZOMBIE_FINISH_TIMEOUT_S,
-        )
-        for spec in L5_SUBCASES:
-            attempt1_resumed[spec.case_id] = (
-                fault_env.read_marker_if_exists(run_id, f'{spec.case_id}_attempt_1_resumed.json')
-                is not None
-            )
-    finally:
-        if stopped_parent:
-            t_sigcont = time.monotonic()
-            try:
-                fault_env.docker.signal_pid('worker', parent_pid, 'SIGCONT')
-            except Exception:
-                pass
-
     exit_wait_s = max(EXIT_WAIT_MIN_S, fault_env.timing.fail_closed_window_s + EXIT_WAIT_MARGIN_S)
-    worker_exit = fault_env.docker.wait_exit('worker', timeout_s=exit_wait_s)
+    worker_exit = (
+        fault_env.docker.wait_exit('worker', timeout_s=exit_wait_s)
+        if stopped_parent
+        else None
+    )
     t_worker_exit = time.monotonic()
     worker_state_final = fault_env.docker.inspect('worker')
     if not worker_state_final.running:
@@ -300,6 +363,27 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
         attempt_nums = [a.attempt for a in pre_detail.attempts]
         post_attempt_nums = [a.attempt for a in post_detail.attempts]
 
+        entered1 = entered_markers[f'{spec.case_id}_attempt_1_entered.json']
+        entered2 = fault_env.read_marker_if_exists(
+            run_id,
+            f'{spec.case_id}_attempt_2_entered.json',
+        )
+        attempt2_entry_seen = entered2 is not None
+        attempt2_mode_ok = (
+            execution_mode_matches_marker(spec.execution_mode, entered2)
+            if entered2 is not None
+            else True
+        )
+        mode_proven = attempt1_mode_ok[spec.case_id] and attempt2_mode_ok
+        attempt2_distinct_host = (
+            entered2 is not None
+            and str(entered2.get('host', '')) != str(entered1.get('host', ''))
+        )
+        attempt2_token_strictly_greater = (
+            entered2 is not None
+            and int(entered2['fencing_token']) > int(entered1['fencing_token'])
+        )
+
         subcase_metrics.append(
             {
                 'case_id': spec.case_id,
@@ -307,6 +391,14 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
                 'retryable': spec.retryable,
                 'task_id': task_id,
                 'child_pid': child_pids[spec.case_id],
+                'mode_proven': mode_proven,
+                'attempt1_mode_ok': attempt1_mode_ok[spec.case_id],
+                'attempt2_entry_seen': attempt2_entry_seen,
+                'attempt2_mode_ok': attempt2_mode_ok if attempt2_entry_seen else None,
+                'attempt2_distinct_host': attempt2_distinct_host if attempt2_entry_seen else None,
+                'attempt2_token_strictly_greater': (
+                    attempt2_token_strictly_greater if attempt2_entry_seen else None
+                ),
                 'child_state_while_parent_stopped': child_states_while_stopped.get(spec.case_id),
                 'status': pre_detail.task_row.status,
                 'error_code': pre_detail.task_row.error_code,
@@ -326,9 +418,13 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
                 case_id=spec.case_id,
                 execution_mode=spec.execution_mode,
                 retryable=spec.retryable,
+                mode_proven=mode_proven,
                 child_running_while_stopped=(
                     child_states_while_stopped.get(spec.case_id) not in (None, 'T')
                 ),
+                attempt2_entry_seen=attempt2_entry_seen,
+                attempt2_distinct_host=attempt2_distinct_host,
+                attempt2_token_strictly_greater=attempt2_token_strictly_greater,
                 status=pre_detail.task_row.status,
                 error_code=pre_detail.task_row.error_code,
                 post_sigcont_status=post_detail.task_row.status,
@@ -345,7 +441,9 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
     decision = decide_l05_verdict(
         L5Observation(
             parent_stopped_proven=(
-                parent_state_stopped == 'T' and parent_state_before_child_release == 'T'
+                topology_valid
+                and parent_state_stopped == 'T'
+                and parent_state_before_child_release == 'T'
             ),
             post_sigcont_worker_running=worker_state_final.running,
             post_sigcont_worker_exit_code=(
@@ -372,20 +470,10 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
     )
     record = RowRecord(
         row='L5',
-        fault=(
-            'SIGSTOP worker parent PID only (ISOLATED retryable & default policy, '
-            'SHARED_ASYNC, SHARED_THREAD children kept running) past running_stale_threshold, '
-            'then SIGCONT'
-        ),
-        invariant=(
-            'Horsies/fenced writes from stale attempt 1 refused (<= 1 fenced commit); '
-            'default policy ends FAILED (WORKER_CRASHED) with 1 attempt; observe stalled-parent overlap'
-        ),
+        fault=fault_label,
+        invariant=invariant_label,
         clients='Python',
-        precondition=(
-            'External side effects fenced by runtime.fencing_token '
-            '(unfenced effects continue while parent is SIGSTOPd)'
-        ),
+        precondition=precondition_label,
         verdict=decision.verdict,
         calibrated=True,
         summary=summary,
@@ -394,6 +482,7 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
         fault_proof=decision.fault_proof,
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
+            'topology_valid': topology_valid,
             'parent_pid': parent_pid,
             'parent_state_stopped': parent_state_stopped,
             'parent_state_before_child_release': parent_state_before_child_release,

@@ -61,8 +61,9 @@ Select with `FAULT_PROFILE`:
     `OWNER_GONE_SPAN` (`75s`) in `core/src/worker/liveness.rs:62,71` are compiled
     constants with no runtime override. Product code is untouched in these
     runs, so `L7` marks `INCONCLUSIVE` in `fast` (`4.0s < 60.0s`) and `L1`
-    notes that `fast`'s `4.0s` fail-closed window confounds `blackhole_5s`
-    and `pause_5s`.
+    marks `INCONCLUSIVE` in `fast` whenever any `>= 4.0s` outage (`5s`/`30s`
+    refuse, blackhole, or pause) fails because `fast`'s `4.0s` fail-closed
+    window confounds finalize retries (calibrated in `default-bounds`).
 - `default-bounds`: production defaults (`RecoveryConfig()`:
   `runner_heartbeat_interval_ms=30000`, `running_stale_threshold_ms=300000` ->
   `fail_closed_window=150.0s`, `finalizing_stale_threshold_ms=300000`,

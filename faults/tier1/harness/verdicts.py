@@ -7,6 +7,7 @@ directly unit-testable without Docker or PostgreSQL.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Final, assert_never
@@ -36,6 +37,39 @@ class TaskExecutionKind(str, Enum):
     SHARED_ASYNC = 'SHARED_ASYNC'
     SHARED_THREAD = 'SHARED_THREAD'
 
+
+def execution_mode_matches_marker(
+    mode: TaskExecutionKind,
+    marker: Mapping[str, object],
+) -> bool:
+    """Verify runtime loop and thread observables in a task marker match ``mode``. Pure."""
+    has_running_loop = marker.get('has_running_loop')
+    thread_name = marker.get('thread_name')
+    is_main_thread = marker.get('is_main_thread')
+    if not isinstance(has_running_loop, bool):
+        return False
+    if not isinstance(thread_name, str) or not thread_name:
+        return False
+    if not isinstance(is_main_thread, bool):
+        return False
+    match mode:
+        case TaskExecutionKind.ISOLATED:
+            return (
+                not has_running_loop
+                and is_main_thread
+                and thread_name == 'MainThread'
+            )
+        case TaskExecutionKind.SHARED_ASYNC:
+            return has_running_loop
+        case TaskExecutionKind.SHARED_THREAD:
+            return (
+                not has_running_loop
+                and not is_main_thread
+                and thread_name != 'MainThread'
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
 L2_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
 L4_FAIL_CLOSED_DOC_REF: Final = 'website/src/content/docs/workers/worker-architecture.md:416'
 L5_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:78'
@@ -64,7 +98,17 @@ class L1SubcaseObservation:
     execution_mode: TaskExecutionKind
     batch_size: int
     outage_s: float
-    outage_proven: bool
+    outage_proven_initial: bool
+    outage_proven_after_returning: bool
+    outage_proven_before_restore: bool
+    mode_proven: bool
+    marker_ids_match_sent: bool
+    effective_outage_after_last_return_s: float | None
+    outage_tolerance_s: float
+    returning_spread_ms: float
+    max_returning_spread_ms: float
+    pause_terminal_epoch_proven: bool
+    completed_during_outage: bool
     terminal_during_outage: bool
     completed_count: int
     status: str
@@ -96,12 +140,30 @@ def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
     if not obs.cases:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
-    if any(not c.outage_proven for c in obs.cases):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    # Any task that already reached COMPLETED before the outage lifted missed the outage window.
-    if any(c.terminal_during_outage and c.completed_count > 0 for c in obs.cases):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    for case in obs.cases:
+        outage_proven = (
+            case.outage_proven_initial
+            and case.outage_proven_after_returning
+            and case.outage_proven_before_restore
+        )
+        if not outage_proven:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if not case.mode_proven or not case.marker_ids_match_sent:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if (
+            case.effective_outage_after_last_return_s is None
+            or case.effective_outage_after_last_return_s
+            < (case.outage_s - case.outage_tolerance_s)
+        ):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.fault_mode is L1FaultMode.PAUSE and not case.pause_terminal_epoch_proven:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        # Any task that already reached COMPLETED before the outage lifted missed the outage window.
+        # A task reaching FAILED during the outage is not a missed window and is evaluated below.
+        if case.completed_during_outage:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     proof = 'outage_verified:' + ','.join(_l1_subcase_proof_label(c) for c in obs.cases)
 
@@ -111,9 +173,7 @@ def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
         if succeeded:
             continue
         match case.fault_mode:
-            case L1FaultMode.REFUSE:
-                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-            case L1FaultMode.BLACKHOLE | L1FaultMode.PAUSE:
+            case L1FaultMode.REFUSE | L1FaultMode.BLACKHOLE | L1FaultMode.PAUSE:
                 if obs.is_default_bounds or case.outage_s < obs.fail_closed_window_s:
                     return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
                 saw_confounded = True
@@ -285,7 +345,11 @@ class L5SubcaseObservation:
     case_id: str
     execution_mode: TaskExecutionKind
     retryable: bool
+    mode_proven: bool
     child_running_while_stopped: bool
+    attempt2_entry_seen: bool
+    attempt2_distinct_host: bool
+    attempt2_token_strictly_greater: bool
     status: str
     error_code: str | None
     post_sigcont_status: str
@@ -307,12 +371,23 @@ class L5Observation:
 
 
 def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
-    """Decide L5 verdict across execution modes, default policy, and post-SIGCONT exit. Pure."""
+    """Decide L5 verdict across execution modes, default policy, and post-SIGCONT exit. Pure.
+
+    Note:
+        Under current worker behavior, the ``GREEN`` branch is unreachable for
+        retryable subcases because the unfrozen child process resumes attempt 1
+        and executes its unfenced write while the worker parent is ``SIGSTOP``d
+        (producing two ``unfenced_attempts`` and
+        ``attempt1_resumed_while_parent_stopped=True``). ``GREEN`` is retained
+        for completeness in case a future child-side lease prevents attempt 1
+        from resuming while its parent is stopped.
+    """
     if not obs.subcases:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
     if not obs.parent_stopped_proven or any(
-        not s.child_running_while_stopped for s in obs.subcases
+        not s.child_running_while_stopped or not s.mode_proven
+        for s in obs.subcases
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
@@ -330,6 +405,7 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
 
     overlap_or_zombie_observed = False
+    saw_missing_attempt2_entry = False
     for sub in obs.subcases:
         if sub.retryable:
             horsies_ok = (
@@ -343,6 +419,11 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
                 sub.refused_attempts == (1,)
             )
             if not (horsies_ok and fenced_ok and refusal_ok):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            if not sub.attempt2_entry_seen:
+                saw_missing_attempt2_entry = True
+                continue
+            if not (sub.attempt2_distinct_host and sub.attempt2_token_strictly_greater):
                 return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
             if (
                 len(sub.unfenced_attempts) > 1
@@ -364,13 +445,21 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
             no_second_attempt_unfenced = all(
                 attempt == 1 for attempt in sub.unfenced_attempts
             )
-            if not (horsies_ok and fenced_ok and no_second_attempt_unfenced):
+            if not (
+                horsies_ok
+                and fenced_ok
+                and no_second_attempt_unfenced
+                and not sub.attempt2_entry_seen
+            ):
                 return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
             if (
                 sub.attempt1_finished_while_parent_stopped
                 or sub.attempt1_resumed_while_parent_stopped
             ):
                 overlap_or_zombie_observed = True
+
+    if saw_missing_attempt2_entry:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     if overlap_or_zombie_observed:
         return VerdictDecision(

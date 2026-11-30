@@ -78,6 +78,21 @@ def _append_jsonl(run_id: str, filename: str, payload: dict[str, object]) -> Non
         os.fsync(fh.fileno())
 
 
+def _runtime_execution_observables() -> dict[str, object]:
+    """Capture observable event-loop and thread identity from the executing task body."""
+    try:
+        asyncio.get_running_loop()
+        has_running_loop = True
+    except RuntimeError:
+        has_running_loop = False
+    current = threading.current_thread()
+    return {
+        'has_running_loop': has_running_loop,
+        'thread_name': current.name,
+        'is_main_thread': current is threading.main_thread(),
+    }
+
+
 GATE_POLL_INTERVAL_S: Final = 0.02
 L1_SHARED_TIMEOUT_MS: Final = 180_000
 L5_SHARED_TIMEOUT_MS: Final = 600_000
@@ -246,7 +261,7 @@ def _run_l1_sync_body(
             'attempt': runtime.attempt.value,
             'pid': os.getpid(),
             'ppid': os.getppid(),
-            'thread': threading.current_thread().name,
+            **_runtime_execution_observables(),
             'ts_wall': time.time(),
         },
     )
@@ -293,6 +308,7 @@ async def fault_l1_finalize_shared_async(
     hold_timeout_s: float = 20.0,
 ) -> Result[str, TaskError]:
     """Shared-async L1 task: non-blocking gate poll on the shared event loop."""
+    exec_obs = _runtime_execution_observables()
     await asyncio.to_thread(
         _write_marker,
         run_id,
@@ -302,6 +318,7 @@ async def fault_l1_finalize_shared_async(
             'attempt': runtime.attempt.value,
             'pid': os.getpid(),
             'ppid': os.getppid(),
+            **exec_obs,
             'ts_wall': time.time(),
         },
     )
@@ -354,6 +371,7 @@ async def fault_l1_batch_finalize(
     hold_timeout_s: float = 60.0,
 ) -> Result[str, TaskError]:
     """64-row batch-end L1 task: all seats release together on one shared gate."""
+    exec_obs = _runtime_execution_observables()
     await asyncio.to_thread(
         _write_marker,
         run_id,
@@ -364,6 +382,7 @@ async def fault_l1_batch_finalize(
             'item_idx': item_idx,
             'pid': os.getpid(),
             'ppid': os.getppid(),
+            **exec_obs,
             'ts_wall': time.time(),
         },
     )
@@ -550,7 +569,7 @@ def _run_l5_sync_body(
             'fencing_token': token,
             'pid': os.getpid(),
             'ppid': os.getppid(),
-            'thread': threading.current_thread().name,
+            **_runtime_execution_observables(),
             'host': socket.gethostname(),
             'ts_wall': time.time(),
         },
@@ -661,6 +680,7 @@ async def fault_l5_zombie_shared_async(
     token = runtime.fencing_token.value
 
     await asyncio.to_thread(_acquire_external_fence, task_id, attempt, token)
+    exec_obs = _runtime_execution_observables()
     await asyncio.to_thread(
         _write_marker,
         run_id,
@@ -672,6 +692,7 @@ async def fault_l5_zombie_shared_async(
             'fencing_token': token,
             'pid': os.getpid(),
             'ppid': os.getppid(),
+            **exec_obs,
             'host': socket.gethostname(),
             'ts_wall': time.time(),
         },
