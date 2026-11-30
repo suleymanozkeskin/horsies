@@ -59,7 +59,7 @@ services:
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker_session
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_ext_writer
       FAULT_SHARED_DIR: /fault-shared
     volumes:

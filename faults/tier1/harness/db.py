@@ -70,6 +70,7 @@ class HistoryTaskRow:
     error_code: str | None
     final_failed_reason: str | None
     attempts: list[dict[str, Any]]
+    terminal_at_epoch: float | None = None
 
 
 def wait_postgres(db_url: str, *, timeout_s: float = 45.0) -> None:
@@ -174,7 +175,8 @@ def fetch_history_rows(
                         max_retries,
                         error_code,
                         final_failed_reason,
-                        attempt_snapshot
+                        attempt_snapshot,
+                        EXTRACT(EPOCH FROM terminal_at)::double precision AS terminal_at_epoch
                     FROM horsies_task_history
                     WHERE task_id = ANY(%s::uuid[])
                     ORDER BY terminal_at, task_id
@@ -193,7 +195,8 @@ def fetch_history_rows(
                         max_retries,
                         error_code,
                         final_failed_reason,
-                        attempt_snapshot
+                        attempt_snapshot,
+                        EXTRACT(EPOCH FROM terminal_at)::double precision AS terminal_at_epoch
                     FROM horsies_task_history
                     ORDER BY terminal_at, task_id
                     """
@@ -210,6 +213,9 @@ def fetch_history_rows(
             error_code=r['error_code'],
             final_failed_reason=r['final_failed_reason'],
             attempts=decode_attempt_snapshot(r['attempt_snapshot']),
+            terminal_at_epoch=(
+                float(r['terminal_at_epoch']) if r['terminal_at_epoch'] is not None else None
+            ),
         )
         for r in rows
     ]
@@ -364,6 +370,7 @@ def wait_for_app_connection(
     db_url: str,
     *,
     application_name: str,
+    since_epoch: float | None = None,
     timeout_s: float = 30.0,
 ) -> list[int]:
     """Wait until at least one Postgres backend with ``application_name`` is connected."""
@@ -371,14 +378,26 @@ def wait_for_app_connection(
     while time.monotonic() < deadline:
         with psycopg.connect(db_url, autocommit=True) as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT pid
-                    FROM pg_stat_activity
-                    WHERE application_name = %s AND pid <> pg_backend_pid()
-                    """,
-                    (application_name,),
-                )
+                if since_epoch is not None:
+                    cur.execute(
+                        """
+                        SELECT pid
+                        FROM pg_stat_activity
+                        WHERE application_name = %s
+                          AND pid <> pg_backend_pid()
+                          AND backend_start >= to_timestamp(%s)
+                        """,
+                        (application_name, since_epoch),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT pid
+                        FROM pg_stat_activity
+                        WHERE application_name = %s AND pid <> pg_backend_pid()
+                        """,
+                        (application_name,),
+                    )
                 pids = [int(r[0]) for r in cur.fetchall()]
         if pids:
             return pids
@@ -392,16 +411,19 @@ def find_worker_listen_backends(
     db_url: str,
     *,
     session_app_name: str = 'fault_worker_session',
+    require_listen_query: bool = False,
 ) -> list[dict[str, Any]]:
-    """Find the worker's non-advisory-lock session backends (includes LISTEN)."""
+    """Find the worker's non-advisory-lock session backends (optionally strictly LISTEN)."""
+    listen_clause = "AND a.query ILIKE 'LISTEN %%'" if require_listen_query else ''
     with psycopg.connect(db_url, row_factory=dict_row, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT a.pid, a.state, a.query, a.application_name
                 FROM pg_stat_activity a
                 WHERE a.application_name = %s
                   AND a.pid <> pg_backend_pid()
+                  {listen_clause}
                   AND NOT EXISTS (
                       SELECT 1
                       FROM pg_locks l
@@ -412,6 +434,49 @@ def find_worker_listen_backends(
                 (session_app_name,),
             )
             return [dict(r) for r in cur.fetchall()]
+
+
+def fetch_workflow_progress(db_url: str, workflow_ids: list[str]) -> dict[str, int]:
+    """Snapshot mid-flight workflow/node/phase-2 state across ``workflow_ids``."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM horsies_workflows
+                WHERE id = ANY(%s::uuid[]) AND status = 'RUNNING'
+                """,
+                (workflow_ids,),
+            )
+            running_wfs = int(cur.fetchone()[0])
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed_nodes,
+                    COUNT(*) FILTER (
+                        WHERE status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')
+                    ) AS incomplete_nodes
+                FROM horsies_workflow_tasks
+                WHERE workflow_id = ANY(%s::uuid[])
+                """,
+                (workflow_ids,),
+            )
+            completed_nodes, incomplete_nodes = cur.fetchone()
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM horsies_workflow_phase2_pending
+                WHERE workflow_id = ANY(%s::uuid[])
+                """,
+                (workflow_ids,),
+            )
+            phase2_pending = int(cur.fetchone()[0])
+    return {
+        'running_workflows': running_wfs,
+        'completed_nodes': int(completed_nodes),
+        'incomplete_nodes': int(incomplete_nodes),
+        'phase2_pending': phase2_pending,
+    }
 
 
 def terminate_backends(db_url: str, pids: list[int]) -> list[tuple[int, bool]]:

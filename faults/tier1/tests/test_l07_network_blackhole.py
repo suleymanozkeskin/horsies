@@ -1,8 +1,8 @@
 """Tier 1 Row L7: Network blackhole (Toxiproxy ``timeout=0``) between worker and DB — CALIBRATED.
 
-Cuts the worker's path to PostgreSQL silently via Toxiproxy ``timeout=0``
-(unprivileged, zero ``iptables`` / ``NET_ADMIN``) while attempt 1 is running
-and writing timestamped ticks every 200 ms.
+Cuts both worker PostgreSQL proxies (``worker-pg`` and ``worker-session-pg``)
+silently via Toxiproxy ``timeout=0`` (unprivileged, zero ``iptables`` /
+``NET_ADMIN``) while attempt 1 is running and writing timestamped ticks every 200 ms.
 
 Code-grounded fail-closed behavior (origin/main ``4cb95b7c8``):
 - Heartbeat watchdog (``core/src/worker/runner_beats.rs:1185,1205-1245,1265-1286``):
@@ -20,7 +20,7 @@ Code-grounded fail-closed behavior (origin/main ``4cb95b7c8``):
   no drain (``:742``). In ``fast`` (``fail_closed_window = 4s < 60s``), the heartbeat
   watchdog closes ``LiveDispatches`` at 4s so liveness sees ``NoneHeld`` and logs
   ``PastBoundRunOn`` (``:689-708``); the liveness exit-79 path is therefore
-  ``INCONCLUSIVE`` in ``fast`` and must be verified in ``default-bounds``.
+  ``INCONCLUSIVE`` in ``fast`` and verified in ``default-bounds``.
 """
 
 from __future__ import annotations
@@ -37,6 +37,15 @@ from faults.tier1.harness.db import fetch_external_write_summary, wait_for_tasks
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.tests.conftest import FaultEnv
 
+ATTEMPT1_MIN_S = 120.0
+ATTEMPT1_MARGIN_S = 60.0
+INITIAL_TICKS_MIN = 3
+INITIAL_TICKS_TIMEOUT_S = 30.0
+LIVENESS_EXIT_MARGIN_S = 30.0
+RECOVERY_WAIT_MIN_S = 110.0
+RECOVERY_WAIT_MARGIN_S = 60.0
+POST_CLEAR_EXIT_TIMEOUT_S = 20.0
+
 
 @pytest.mark.fault_row('L7')
 @pytest.mark.asyncio(loop_scope='session')
@@ -46,7 +55,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     await fault_env.start_worker_ready()
 
     liveness_path_reachable = fault_env.timing.fail_closed_window_s > LIVENESS_REGAIN_BOUND_S
-    attempt1_max_s = max(120.0, fault_env.timing.running_stale_s + 60.0)
+    attempt1_max_s = max(ATTEMPT1_MIN_S, fault_env.timing.running_stale_s + ATTEMPT1_MARGIN_S)
     sent = await fault_l7_blackhole.send_async(
         run_id=run_id,
         attempt1_max_s=attempt1_max_s,
@@ -55,49 +64,59 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     task_id = str(sent.ok_value.task_id)
 
     # Confirm attempt 1 is actively ticking on worker before starting reaper.
-    fault_env.wait_jsonl_count(run_id, 'ticks_attempt_1.jsonl', min_count=3, timeout_s=30.0)
+    fault_env.wait_jsonl_count(
+        run_id,
+        'ticks_attempt_1.jsonl',
+        min_count=INITIAL_TICKS_MIN,
+        timeout_s=INITIAL_TICKS_TIMEOUT_S,
+    )
     fault_env.start_reaper_ready()
 
-    # Inject unprivileged Toxiproxy timeout=0 blackhole on both directions.
+    # Inject unprivileged Toxiproxy timeout=0 blackhole on both worker proxies.
+    t_since = int(time.time()) - 1
+    fault_env.mark_fault_injected('L7 Toxiproxy timeout=0 blackhole')
     t_blackhole_wall = time.time()
     t_blackhole = time.monotonic()
     fault_env.toxiproxy.add_blackhole('worker-pg', prefix='l7')
+    fault_env.toxiproxy.add_blackhole('worker-session-pg', prefix='l7_sess')
 
     time_to_worker_exit_s: float | None = None
-    if liveness_path_reachable:
-        # In default-bounds (fail_closed_window=150s > LIVENESS_REGAIN_BOUND=60s),
-        # liveness watchdog kills held child and exits 79 immediately at ~60s.
-        exited = fault_env.docker.wait_exit(
-            'worker',
-            timeout_s=LIVENESS_REGAIN_BOUND_S + 30.0,
+    try:
+        if liveness_path_reachable:
+            # In default-bounds (fail_closed_window=150s > LIVENESS_REGAIN_BOUND=60s),
+            # liveness watchdog kills held child and exits 79 immediately at ~60s.
+            exited = fault_env.docker.wait_exit(
+                'worker',
+                timeout_s=LIVENESS_REGAIN_BOUND_S + LIVENESS_EXIT_MARGIN_S,
+            )
+            if exited is not None:
+                time_to_worker_exit_s = round(time.monotonic() - t_blackhole, 2)
+
+        # Wait for reaper to recover and finish attempt 2 while blackhole remains active.
+        recovery_wait_s = max(
+            RECOVERY_WAIT_MIN_S,
+            fault_env.timing.running_stale_s + OWNER_GONE_SPAN_S + RECOVERY_WAIT_MARGIN_S,
         )
-        if exited is not None:
-            time_to_worker_exit_s = round(time.monotonic() - t_blackhole, 2)
+        [row] = wait_for_tasks_terminal(
+            fault_env.direct_db_url,
+            [task_id],
+            timeout_s=recovery_wait_s,
+        )
+        t_recovered = time.monotonic()
 
-    # Wait for reaper to recover and finish attempt 2 while blackhole remains active.
-    recovery_wait_s = max(
-        110.0,
-        fault_env.timing.running_stale_s + OWNER_GONE_SPAN_S + 60.0,
-    )
-    [row] = wait_for_tasks_terminal(
-        fault_env.direct_db_url,
-        [task_id],
-        timeout_s=recovery_wait_s,
-    )
-    t_recovered = time.monotonic()
+        state_during_blackhole = fault_env.docker.inspect('worker')
+        worker_exited_during_blackhole = not state_during_blackhole.running
+        worker_logs_during = fault_env.docker.logs('worker', since=t_since, tail='all')
+        child_killed_logged = 'killed a child that held tasks' in worker_logs_during
+    finally:
+        t_clear = time.monotonic()
+        fault_env.toxiproxy.clear_toxics('worker-pg')
+        fault_env.toxiproxy.clear_toxics('worker-session-pg')
 
-    state_during_blackhole = fault_env.docker.inspect('worker')
-    worker_exited_during_blackhole = not state_during_blackhole.running
-    worker_logs_during = fault_env.docker.logs('worker', tail=160)
-    child_killed_logged = 'killed a child that held tasks' in worker_logs_during
-
-    # Clear blackhole and observe clean worker exit if still draining.
-    t_clear = time.monotonic()
-    fault_env.toxiproxy.clear_toxics('worker-pg')
     post_clear_exit = (
         state_during_blackhole
         if worker_exited_during_blackhole
-        else fault_env.docker.wait_exit('worker', timeout_s=20.0)
+        else fault_env.docker.wait_exit('worker', timeout_s=POST_CLEAR_EXIT_TIMEOUT_S)
     )
     t_exit_after_clear = time.monotonic()
 
@@ -110,6 +129,9 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     )
     attempt_gap_s = round(first_tick_2 - last_tick_1, 3) if (ticks_1 and ticks_2) else None
     zero_overlap = attempt_gap_s is not None and attempt_gap_s > 0.0
+    child_killed_during_blackhole = (
+        child_stopped_after_blackhole_s is not None and child_stopped_after_blackhole_s >= 0.0
+    )
 
     ext = fetch_external_write_summary(fault_env.direct_db_url, task_id)
     exit_code_final = post_clear_exit.exit_code if post_clear_exit is not None else None
@@ -132,6 +154,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
             worker_exited_during_blackhole
             and exit_code_final == 79
             and child_killed_logged
+            and child_killed_during_blackhole
             and recovered_ok
             and zero_overlap
         ):
@@ -153,6 +176,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
         )
         if (
             child_killed_logged
+            and child_killed_during_blackhole
             and recovered_ok
             and zero_overlap
             and exit_code_final in (1, 77, 79)
@@ -189,6 +213,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
             'task_id': task_id,
             'liveness_path_reachable': liveness_path_reachable,
             'child_killed_logged': child_killed_logged,
+            'child_killed_during_blackhole': child_killed_during_blackhole,
             'child_stopped_after_blackhole_s': child_stopped_after_blackhole_s,
             'worker_exited_during_blackhole': worker_exited_during_blackhole,
             'time_to_worker_exit_s': time_to_worker_exit_s,

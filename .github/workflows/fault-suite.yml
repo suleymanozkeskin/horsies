@@ -18,12 +18,12 @@ on:
         type: string
         default: ''
       assert_all_green:
-        description: Fail the job if any row verdict is RED or AMBER
+        description: Fail the job if any row verdict is not GREEN (RED, AMBER, INCONCLUSIVE, or SETUP_FAILED)
         type: boolean
         default: false
 
 concurrency:
-  group: fault-suite-${{ github.ref }}-${{ inputs.profile || 'fast' }}
+  group: fault-suite-${{ github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'fast' }}
   cancel-in-progress: true
 
 permissions: {}

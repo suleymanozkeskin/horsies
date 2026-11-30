@@ -193,13 +193,20 @@ class DockerCtl:
             timeout=float(timeout_s) + 15.0,
         )
 
-    def kill(self, service: str, *, signal_name: str = 'SIGKILL') -> None:
+    def kill(
+        self,
+        service: str,
+        *,
+        signal_name: str = 'SIGKILL',
+        allow_not_running: bool = False,
+    ) -> None:
         cid = self.find_service(service)
         qs = urllib.parse.urlencode({'signal': signal_name})
+        allowed = (204, 409) if allow_not_running else (204,)
         self._request_json(
             'POST',
             f'/containers/{cid}/kill?{qs}',
-            allowed_statuses=(204, 409),
+            allowed_statuses=allowed,
         )
 
     def pause(self, service: str) -> None:
@@ -245,12 +252,22 @@ class DockerCtl:
         state = self.inspect(service)
         return None if state.running else state
 
-    def logs(self, service: str, *, tail: int = 300) -> str:
-        """Fetch recent stdout+stderr logs for ``service``, demultiplexing Docker frames."""
+    def logs(
+        self,
+        service: str,
+        *,
+        tail: int | str = 300,
+        since: int | None = None,
+    ) -> str:
+        """Fetch stdout+stderr logs for ``service``, demultiplexing Docker frames."""
         cid = self.find_service(service)
+        params: dict[str, str] = {'stdout': '1', 'stderr': '1', 'tail': str(tail)}
+        if since is not None:
+            params['since'] = str(since)
+        qs = urllib.parse.urlencode(params)
         status, raw = self._raw_request(
             'GET',
-            f'{self._api_prefix}/containers/{cid}/logs?stdout=1&stderr=1&tail={tail}',
+            f'{self._api_prefix}/containers/{cid}/logs?{qs}',
             timeout=15.0,
         )
         if status != 200:

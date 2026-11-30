@@ -42,6 +42,18 @@ class FaultEnv:
     reporter: BaselineReporter
     shared_dir: Path
     assert_all_green: bool
+    fault_injected: bool = False
+    fault_injection_label: str = ''
+
+    def mark_fault_injected(self, label: str = '') -> None:
+        """Mark that the test has entered fault injection (post-injection errors -> RED)."""
+        self.fault_injected = True
+        if label:
+            self.fault_injection_label = label
+
+    def reset_fault_state(self) -> None:
+        self.fault_injected = False
+        self.fault_injection_label = ''
 
     def new_run_id(self, prefix: str) -> str:
         run_id = f'{prefix}_{uuid.uuid4().hex[:10]}'
@@ -140,6 +152,7 @@ class FaultEnv:
         service: str,
         *,
         application_name: str,
+        since_epoch: float | None = None,
         timeout_s: float = 30.0,
     ) -> list[int]:
         """Wait for ``service`` to connect to Postgres, failing fast if the container exits."""
@@ -156,6 +169,7 @@ class FaultEnv:
                 return wait_for_app_connection(
                     self.direct_db_url,
                     application_name=application_name,
+                    since_epoch=since_epoch,
                     timeout_s=1.0,
                 )
             except RuntimeError:
@@ -171,10 +185,18 @@ class FaultEnv:
         self.docker.ensure_stopped('reaper')
         self.toxiproxy.reset_all()
         wait_postgres(self.direct_db_url)
+        since_epoch = time.time() - 1.0
         self.docker.ensure_running_fresh('worker')
         self._wait_service_connected(
             'worker',
             application_name='fault_worker',
+            since_epoch=since_epoch,
+            timeout_s=30.0,
+        )
+        self._wait_service_connected(
+            'worker',
+            application_name='fault_worker_session',
+            since_epoch=since_epoch,
             timeout_s=30.0,
         )
         await self.wait_healthcheck(timeout_s=45.0)
@@ -187,11 +209,13 @@ class FaultEnv:
         self._wait_service_connected(
             'reaper',
             application_name='fault_reaper',
+            since_epoch=since_epoch,
             timeout_s=30.0,
         )
         self._wait_service_connected(
             'reaper',
             application_name='fault_reaper_session',
+            since_epoch=since_epoch,
             timeout_s=30.0,
         )
         return wait_for_worker_hostname_in_states(
@@ -247,7 +271,7 @@ _ACTIVE_ENV: FaultEnv | None = None
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
-    """Record SETUP_FAILED if a fault row fails before completing fault injection."""
+    """Record SETUP_FAILED pre-injection and RED for uncaught post-injection failures."""
     outcome = yield
     rep = outcome.get_result()
     if not rep.failed or rep.when not in ('setup', 'call'):
@@ -262,22 +286,40 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
     if env.reporter.has_row(row_id):
         return
     env.capture_logs(row_id)
-    reason = str(rep.longrepr).splitlines()[-1] if rep.longrepr else 'setup failed'
-    env.reporter.record(
-        RowRecord(
-            row=row_id,
-            fault=item.name,
-            invariant='Fault injection did not complete',
-            clients='Python',
-            precondition='Harness setup succeeded before fault injection',
-            verdict='SETUP_FAILED',
-            calibrated=False,
-            summary=f'SETUP_FAILED ({rep.when}): {reason[:240]}',
-            duration_s=round(float(getattr(rep, 'duration', 0.0)), 2),
-            invariants_ok=False,
-            invariant_violations=[f'SETUP_FAILED during {rep.when}'],
+    reason = str(rep.longrepr).splitlines()[-1] if rep.longrepr else 'failure'
+    if rep.when == 'call' and env.fault_injected:
+        label = env.fault_injection_label or item.name
+        env.reporter.record(
+            RowRecord(
+                row=row_id,
+                fault=label,
+                invariant='Post-fault recovery / completion check failed',
+                clients='Python',
+                precondition='Fault injected successfully; product recovery failed',
+                verdict='RED',
+                calibrated=False,
+                summary=f'POST-FAULT FAILURE ({label}): {reason[:240]}',
+                duration_s=round(float(getattr(rep, 'duration', 0.0)), 2),
+                invariants_ok=False,
+                invariant_violations=[f'POST-FAULT FAILURE: {reason[:240]}'],
+            )
         )
-    )
+    else:
+        env.reporter.record(
+            RowRecord(
+                row=row_id,
+                fault=item.name,
+                invariant='Fault injection did not start (pre-injection setup failure)',
+                clients='Python',
+                precondition='Harness setup succeeded before fault injection',
+                verdict='SETUP_FAILED',
+                calibrated=False,
+                summary=f'SETUP_FAILED ({rep.when}, pre-fault): {reason[:240]}',
+                duration_s=round(float(getattr(rep, 'duration', 0.0)), 2),
+                invariants_ok=False,
+                invariant_violations=[f'SETUP_FAILED during {rep.when} (pre-fault)'],
+            )
+        )
 
 
 @pytest_asyncio.fixture(scope='session', loop_scope='session')
@@ -299,6 +341,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy.reset_all()
     toxiproxy.ensure_proxy('worker-pg', listen='0.0.0.0:15432', upstream='postgres:5432')
     toxiproxy.ensure_proxy('producer-pg', listen='0.0.0.0:15433', upstream='postgres:5432')
+    toxiproxy.ensure_proxy('worker-session-pg', listen='0.0.0.0:15434', upstream='postgres:5432')
 
     check_report = instance.app.check(live=False)
     assert not check_report.refusals, (
@@ -345,6 +388,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
 @pytest_asyncio.fixture(autouse=True, loop_scope='session')
 async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]:
     """Ensure clean containers, Toxiproxy, database, and marker volume around each test."""
+    fault_env.reset_fault_state()
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
@@ -373,3 +417,4 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         fault_env.docker.ensure_stopped('worker')
         fault_env.docker.ensure_stopped('reaper')
         wait_postgres(fault_env.direct_db_url, timeout_s=45.0)
+        fault_env.reset_fault_state()

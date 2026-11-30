@@ -6,10 +6,12 @@ After warming up the TCP connection, injects a downstream ``reset_peer(timeout=0
 toxic so PostgreSQL receives and commits ``horsies_enqueue_task`` before
 Toxiproxy resets the reply socket.
 
-Tests all three producer retry modes:
+Tests all three producer retry modes (requiring empirical proof that every case
+actually committed pre-RST; otherwise records ``INCONCLUSIVE``):
 - 9A: keyed send (``idempotency_key``) + ``resend_async()`` + repeat keyed send -> 1 task.
 - 9B: unkeyed send + exact-id ``resend_async()`` -> 1 task.
-- 9C: unkeyed send + brand-new unkeyed ``send_async()`` -> 2 tasks (documented limit).
+- 9C (negative control): unkeyed send + fresh unkeyed ``send_async()`` -> 2 tasks
+  (verifies why the ``idempotency_key`` / ``resend(err)`` precondition is required).
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ from faults.tier1.app.config import build_app_config
 from faults.tier1.harness.db import wait_for_tasks_terminal
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.tests.conftest import FaultEnv
+
+TASK_TERMINAL_TIMEOUT_S = 30.0
 
 
 def _find_echo_task_ids_for_label(db_url: str, label: str) -> list[str]:
@@ -82,13 +86,18 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         assert is_ok(w), f'Warmup send failed: {w}'
         tid = str(w.ok_value.task_id)
         tracked_task_ids.append(tid)
-        wait_for_tasks_terminal(fault_env.direct_db_url, [tid], timeout_s=30.0)
+        wait_for_tasks_terminal(
+            fault_env.direct_db_url,
+            [tid],
+            timeout_s=TASK_TERMINAL_TIMEOUT_S,
+        )
 
     try:
         # --- 9A: Keyed send + resend_async + repeat keyed send ---
         await _warmup('9a')
         label_9a = f'l9a_{uuid.uuid4().hex[:8]}'
         key_9a = f'idem_{uuid.uuid4().hex[:12]}'
+        fault_env.mark_fault_injected('L9 downstream reset_peer on producer send()')
         fault_env.toxiproxy.add_reset_peer(
             'producer-pg',
             timeout_ms=0,
@@ -102,7 +111,9 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         assert is_err(res_9a_1) and isinstance(res_9a_1.err_value, TaskSendEnqueueFailed), (
             f'Expected TaskSendEnqueueFailed on downstream RST (9A), got {res_9a_1!r}'
         )
-        committed_before_rst_9a = len(_find_echo_task_ids_for_label(fault_env.direct_db_url, label_9a)) > 0
+        committed_before_rst_9a = (
+            len(_find_echo_task_ids_for_label(fault_env.direct_db_url, label_9a)) > 0
+        )
 
         res_9a_2 = await l9_echo.resend_async(res_9a_1.err_value)
         assert is_ok(res_9a_2), f'9A resend_async failed: {res_9a_2!r}'
@@ -111,7 +122,11 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         same_id_9a = res_9a_2.ok_value.task_id == res_9a_3.ok_value.task_id
 
         ids_9a = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9a)
-        wait_for_tasks_terminal(fault_env.direct_db_url, ids_9a, timeout_s=30.0)
+        wait_for_tasks_terminal(
+            fault_env.direct_db_url,
+            ids_9a,
+            timeout_s=TASK_TERMINAL_TIMEOUT_S,
+        )
         ids_9a_after = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9a)
         tracked_task_ids.extend(ids_9a_after)
 
@@ -131,17 +146,23 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         assert is_err(res_9b_1) and isinstance(res_9b_1.err_value, TaskSendEnqueueFailed), (
             f'Expected TaskSendEnqueueFailed on downstream RST (9B), got {res_9b_1!r}'
         )
-        committed_before_rst_9b = len(_find_echo_task_ids_for_label(fault_env.direct_db_url, label_9b)) > 0
+        committed_before_rst_9b = (
+            len(_find_echo_task_ids_for_label(fault_env.direct_db_url, label_9b)) > 0
+        )
 
         res_9b_2 = await l9_echo.resend_async(res_9b_1.err_value)
         assert is_ok(res_9b_2), f'9B resend_async failed: {res_9b_2!r}'
 
         ids_9b = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9b)
-        wait_for_tasks_terminal(fault_env.direct_db_url, ids_9b, timeout_s=30.0)
+        wait_for_tasks_terminal(
+            fault_env.direct_db_url,
+            ids_9b,
+            timeout_s=TASK_TERMINAL_TIMEOUT_S,
+        )
         ids_9b_after = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9b)
         tracked_task_ids.extend(ids_9b_after)
 
-        # --- 9C: Unkeyed send + brand-new unkeyed send_async (documented limit -> 2 tasks) ---
+        # --- 9C: Negative control — fresh unkeyed send_async after post-commit RST -> 2 tasks ---
         await _warmup('9c')
         label_9c = f'l9c_{uuid.uuid4().hex[:8]}'
         fault_env.toxiproxy.add_reset_peer(
@@ -157,13 +178,19 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         assert is_err(res_9c_1) and isinstance(res_9c_1.err_value, TaskSendEnqueueFailed), (
             f'Expected TaskSendEnqueueFailed on downstream RST (9C), got {res_9c_1!r}'
         )
-        committed_before_rst_9c = len(_find_echo_task_ids_for_label(fault_env.direct_db_url, label_9c)) > 0
+        committed_before_rst_9c = (
+            len(_find_echo_task_ids_for_label(fault_env.direct_db_url, label_9c)) > 0
+        )
 
         res_9c_2 = await l9_echo.send_async(label=label_9c)
         assert is_ok(res_9c_2), f'9C fresh unkeyed send failed: {res_9c_2!r}'
 
         ids_9c = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9c)
-        wait_for_tasks_terminal(fault_env.direct_db_url, ids_9c, timeout_s=30.0)
+        wait_for_tasks_terminal(
+            fault_env.direct_db_url,
+            ids_9c,
+            timeout_s=TASK_TERMINAL_TIMEOUT_S,
+        )
         ids_9c_after = _find_echo_task_ids_for_label(fault_env.direct_db_url, label_9c)
         tracked_task_ids.extend(ids_9c_after)
 
@@ -171,21 +198,32 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         fault_env.toxiproxy.clear_toxics('producer-pg')
         await l9_app.get_broker().close_async()
 
+    all_committed_before_rst = (
+        committed_before_rst_9a and committed_before_rst_9b and committed_before_rst_9c
+    )
     ok_9a = len(ids_9a_after) == 1 and same_id_9a
     ok_9b = len(ids_9b_after) == 1
-    expected_9c_dup = (len(ids_9c_after) == 2) if committed_before_rst_9c else (len(ids_9c_after) == 1)
+    ok_9c_control = len(ids_9c_after) == 2
 
-    verdict: Verdict = 'GREEN' if (ok_9a and ok_9b and expected_9c_dup) else 'RED'
+    if not all_committed_before_rst:
+        verdict: Verdict = 'INCONCLUSIVE'
+    elif ok_9a and ok_9b and ok_9c_control:
+        # Under the unified verdict rubric, safe API paths (9A keyed + 9B resend)
+        # hold with 0 duplicates; 9C is a negative control confirming why the
+        # precondition (idempotency_key or resend(err)) is required.
+        verdict = 'GREEN'
+    else:
+        verdict = 'RED'
 
     summary = (
         f'keyed+resend={len(ids_9a_after)} task (same_id={same_id_9a}, pre_rst={committed_before_rst_9a}); '
         f'unkeyed+resend={len(ids_9b_after)} task (pre_rst={committed_before_rst_9b}); '
-        f'unkeyed+fresh_send={len(ids_9c_after)} tasks (pre_rst={committed_before_rst_9c}, documented limit)'
+        f'negative-control unkeyed+fresh_send={len(ids_9c_after)} tasks (pre_rst={committed_before_rst_9c})'
     )
     record = RowRecord(
         row='L9',
         fault='Downstream reset_peer on producer send() after commit',
-        invariant='Keyed send and exact-id resend() produce 1 task; fresh unkeyed send documents 2 tasks',
+        invariant='Keyed send and exact-id resend() produce 1 task after post-commit RST; fresh unkeyed negative control produces 2 tasks',
         clients='Python',
         precondition='Caller uses idempotency_key or resend(err) on retryable TaskSendEnqueueFailed',
         verdict=verdict,
@@ -194,6 +232,7 @@ async def test_l09_send_reset_peer(fault_env: FaultEnv) -> None:
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
         metrics={
+            'all_committed_before_rst': all_committed_before_rst,
             'keyed_task_count': len(ids_9a_after),
             'keyed_same_id': same_id_9a,
             'keyed_committed_before_rst': committed_before_rst_9a,

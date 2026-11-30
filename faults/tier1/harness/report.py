@@ -1,4 +1,28 @@
-"""Structured JSON + Markdown baseline matrix recorder for Tier 1 fault runs."""
+"""Structured JSON + Markdown baseline matrix recorder for Tier 1 fault runs.
+
+Verdict rubric (shared across all Tier 1 rows):
+- ``GREEN``: Fault trigger was empirically verified, shared SQL invariants
+  passed (0 violations), and the row's durability property held under its
+  documented precondition (including when a negative control exercises a
+  precondition violation to prove why the safe API is required, as in L9 9C).
+- ``AMBER``: Fault trigger was empirically verified and Horsies internal SQL
+  invariants held (0 violations), but the safe Horsies API still exhibits an
+  inherent at-least-once limit or an open phase gap (e.g., L2 lost finalize /
+  unfenced duplicate on SIGKILL; L5 zombie child executing unfenced writes
+  after claim loss while parent is SIGSTOPd; L4 worker/reaper requiring
+  supervisor restart on a brief DB restart).
+- ``RED``: A durability invariant, shared SQL invariant, or post-fault check
+  failed (e.g., L1 result lost past 3.5s fixed retries; L3 task failed
+  WORKER_CRASHED with zero body execution on start_attempt reply RST; or an
+  uncaught timeout/failure occurring after fault injection).
+- ``INCONCLUSIVE``: Fault injection or its required timing/trigger precondition
+  could not be proved in this profile or run (e.g., L7 under ``fast`` where
+  compiled ``LIVENESS_REGAIN_BOUND=60s`` is unreachable; L3/L4/L9/L16 if the
+  target fault window was missed). Never recorded as ``GREEN``.
+- ``SETUP_FAILED``: Harness setup failed *before* fault injection started
+  (pytest setup phase or pre-injection test body failure). Never recorded for
+  post-injection failures.
+"""
 
 from __future__ import annotations
 

@@ -1,8 +1,10 @@
 """Tier 1 Row L2: Worker SIGKILL during finalize (after external write, before commit).
 
 Holds the worker's finalize write in flight using a Toxiproxy ``latency`` toxic,
-waits for the task body to commit external state and return, then sends
-``SIGKILL`` to the ``worker`` container. Exercises both:
+waits for the task body to commit external state and return, verifies the task
+row is still live (not yet moved to history), then sends ``SIGKILL`` to the
+``worker`` container (asserting exit code 137) and drops buffered proxy traffic
+before clearing the toxic. Exercises both:
 
 - Non-retryable task (``max_retries=0``): verifies ``reaper`` transitions the
   orphaned task to ``FAILED`` (``WORKER_CRASHED``) and records recovery latency.
@@ -22,9 +24,21 @@ import pytest
 from horsies import is_ok
 
 from faults.tier1.app.instance import fault_l2_finalize_once, fault_l2_finalize_retryable
-from faults.tier1.harness.db import fetch_external_write_summary, wait_for_tasks_terminal
+from faults.tier1.harness.db import (
+    fetch_external_write_summary,
+    fetch_live_tasks,
+    wait_for_tasks_terminal,
+)
 from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.tests.conftest import FaultEnv
+
+FINALIZE_LATENCY_MS = 5_000
+MARKER_READY_TIMEOUT_S = 30.0
+MARKER_RETURNING_TIMEOUT_S = 20.0
+POST_RETURNING_HOLD_S = 0.35
+KILL_EXIT_TIMEOUT_S = 15.0
+RECOVERY_WAIT_MIN_S = 95.0
+RECOVERY_WAIT_MARGIN_S = 30.0
 
 
 async def _run_kill9_case(
@@ -36,37 +50,56 @@ async def _run_kill9_case(
     run_id = env.new_run_id(f'l2_{case_id}')
     await env.start_worker_ready()
 
+    hold_timeout_s = max(35.0, env.timing.worker_state_snapshot_interval_ms / 1000.0 + 25.0)
     task_fn = fault_l2_finalize_retryable if retryable else fault_l2_finalize_once
     sent = await task_fn.send_async(
         run_id=run_id,
         case_id=case_id,
-        hold_timeout_s=25.0,
+        hold_timeout_s=hold_timeout_s,
     )
     assert is_ok(sent), sent
     task_id = str(sent.ok_value.task_id)
 
-    env.wait_marker(run_id, f'{case_id}_attempt_1_ready.json', timeout_s=30.0)
+    env.wait_marker(run_id, f'{case_id}_attempt_1_ready.json', timeout_s=MARKER_READY_TIMEOUT_S)
     env.start_reaper_ready()
 
-    # Delay finalize traffic from worker -> Postgres so SIGKILL hits mid-finalize.
+    # Delay finalize traffic from worker -> Postgres so SIGKILL hits before commit.
+    env.mark_fault_injected(f'L2 {case_id} SIGKILL during finalize')
     env.toxiproxy.add_latency(
         'worker-pg',
-        latency_ms=5_000,
+        latency_ms=FINALIZE_LATENCY_MS,
         stream='upstream',
         name=f'l2_latency_{case_id}',
     )
     env.write_gate(run_id, f'{case_id}_go_1')
-    env.wait_marker(run_id, f'{case_id}_attempt_1_returning.json', timeout_s=20.0)
-    await asyncio.sleep(0.35)
+    env.wait_marker(
+        run_id,
+        f'{case_id}_attempt_1_returning.json',
+        timeout_s=MARKER_RETURNING_TIMEOUT_S,
+    )
+    await asyncio.sleep(POST_RETURNING_HOLD_S)
+
+    # Confirm the row is still live in horsies_tasks right before SIGKILL.
+    live_at_kill = fetch_live_tasks(env.direct_db_url, task_ids=[task_id])
+    live_status_at_kill = str(live_at_kill[0]['status']) if live_at_kill else None
+    finalizing_at_set_at_kill = (
+        live_at_kill[0]['finalizing_at'] is not None if live_at_kill else False
+    )
+    hit_before_commit = live_status_at_kill == 'RUNNING'
 
     t_kill = time.monotonic()
-    env.docker.kill('worker', signal_name='SIGKILL')
-    exit_state = env.docker.wait_exit('worker', timeout_s=15.0)
+    env.docker.kill('worker', signal_name='SIGKILL', allow_not_running=False)
+    exit_state = env.docker.wait_exit('worker', timeout_s=KILL_EXIT_TIMEOUT_S)
+
+    # Toggle proxy down briefly while clearing toxics so any delayed upstream
+    # bytes buffered in Toxiproxy from the dead worker are dropped, not flushed.
+    env.toxiproxy.set_enabled('worker-pg', False)
     env.toxiproxy.clear_toxics('worker-pg')
+    env.toxiproxy.set_enabled('worker-pg', True)
 
     wait_bound_s = max(
-        95.0,
-        env.timing.running_stale_s + env.timing.finalizing_stale_s + 30.0,
+        RECOVERY_WAIT_MIN_S,
+        env.timing.running_stale_s + env.timing.finalizing_stale_s + RECOVERY_WAIT_MARGIN_S,
     )
     [row] = wait_for_tasks_terminal(
         env.direct_db_url,
@@ -80,6 +113,9 @@ async def _run_kill9_case(
         'case_id': case_id,
         'retryable': retryable,
         'task_id': task_id,
+        'hit_before_commit': hit_before_commit,
+        'live_status_at_kill': live_status_at_kill,
+        'finalizing_at_set_at_kill': finalizing_at_set_at_kill,
         'kill_exit_code': exit_state.exit_code if exit_state else None,
         'status': row.status,
         'terminalization_kind': row.terminalization_kind,
@@ -99,8 +135,8 @@ async def test_l02_worker_kill9_during_finalize(fault_env: FaultEnv) -> None:
     once_res = await _run_kill9_case(fault_env, case_id='once', retryable=False)
     retry_res = await _run_kill9_case(fault_env, case_id='retryable', retryable=True)
 
-    # Non-retryable ends WORKER_CRASHED (result lost after external write = documented
-    # at-least-once limit); retryable recovers on attempt 2 with 1 fenced commit.
+    both_hit_before_commit = once_res['hit_before_commit'] and retry_res['hit_before_commit']
+    both_killed_137 = once_res['kill_exit_code'] == 137 and retry_res['kill_exit_code'] == 137
     once_expected = once_res['status'] == 'FAILED' and once_res['error_code'] == 'WORKER_CRASHED'
     retry_expected = (
         retry_res['status'] == 'COMPLETED'
@@ -108,17 +144,23 @@ async def test_l02_worker_kill9_during_finalize(fault_env: FaultEnv) -> None:
         and retry_res['fenced_commits'] == 1
     )
 
-    if once_expected and retry_expected:
-        verdict: Verdict = 'AMBER'
+    if not both_hit_before_commit:
+        verdict: Verdict = 'INCONCLUSIVE'
+    elif both_killed_137 and once_expected and retry_expected:
+        # Documented at-least-once limit under SIGKILL: finalized result lost on
+        # non-retryable; unfenced side effects duplicate on retryable.
+        verdict = 'AMBER'
     else:
         verdict = 'RED'
 
     summary = (
         f"once: status={once_res['status']} ({once_res['error_code']}) in {once_res['recovery_s']}s "
-        f"(fenced={once_res['fenced_commits']}, unfenced={once_res['unfenced_writes']}); "
+        f"(pre_commit={once_res['hit_before_commit']}, finalizing_at={once_res['finalizing_at_set_at_kill']}, "
+        f"exit={once_res['kill_exit_code']}, fenced={once_res['fenced_commits']}, unfenced={once_res['unfenced_writes']}); "
         f"retryable: status={retry_res['status']} attempts={retry_res['attempts']} in "
-        f"{retry_res['recovery_s']}s (fenced={retry_res['fenced_commits']}, "
-        f"unfenced={retry_res['unfenced_writes']})"
+        f"{retry_res['recovery_s']}s (pre_commit={retry_res['hit_before_commit']}, "
+        f"finalizing_at={retry_res['finalizing_at_set_at_kill']}, exit={retry_res['kill_exit_code']}, "
+        f"fenced={retry_res['fenced_commits']}, unfenced={retry_res['unfenced_writes']})"
     )
     record = RowRecord(
         row='L2',
