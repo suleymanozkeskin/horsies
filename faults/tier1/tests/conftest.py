@@ -135,14 +135,45 @@ class FaultEnv:
             await asyncio.sleep(0.5)
         raise TimeoutError(f'Worker did not complete healthcheck within {timeout_s}s: {last_err}')
 
+    def _wait_service_connected(
+        self,
+        service: str,
+        *,
+        application_name: str,
+        timeout_s: float = 30.0,
+    ) -> list[int]:
+        """Wait for ``service`` to connect to Postgres, failing fast if the container exits."""
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            state = self.docker.inspect(service)
+            if not state.running:
+                logs = self.docker.logs(service, tail=120)
+                raise RuntimeError(
+                    f'Container {service!r} exited early with code {state.exit_code} '
+                    f'before connecting with application_name={application_name!r}:\n{logs}'
+                )
+            try:
+                return wait_for_app_connection(
+                    self.direct_db_url,
+                    application_name=application_name,
+                    timeout_s=1.0,
+                )
+            except RuntimeError:
+                pass
+        logs = self.docker.logs(service, tail=120)
+        raise RuntimeError(
+            f'No PostgreSQL connection with application_name={application_name!r} '
+            f'from {service!r} within {timeout_s}s.\nRecent {service} logs:\n{logs}'
+        )
+
     async def start_worker_ready(self) -> None:
         """Start ``worker`` fresh (with ``reaper`` stopped) and prove readiness."""
         self.docker.ensure_stopped('reaper')
         self.toxiproxy.reset_all()
         wait_postgres(self.direct_db_url)
         self.docker.ensure_running_fresh('worker')
-        wait_for_app_connection(
-            self.direct_db_url,
+        self._wait_service_connected(
+            'worker',
             application_name='fault_worker',
             timeout_s=30.0,
         )
@@ -153,13 +184,13 @@ class FaultEnv:
         since_epoch = time.time() - 1.0
         self.docker.ensure_running_fresh('reaper')
         reaper_state = self.docker.inspect('reaper')
-        wait_for_app_connection(
-            self.direct_db_url,
+        self._wait_service_connected(
+            'reaper',
             application_name='fault_reaper',
             timeout_s=30.0,
         )
-        wait_for_app_connection(
-            self.direct_db_url,
+        self._wait_service_connected(
+            'reaper',
             application_name='fault_reaper_session',
             timeout_s=30.0,
         )
@@ -230,6 +261,11 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy.reset_all()
     toxiproxy.ensure_proxy('worker-pg', listen='0.0.0.0:15432', upstream='postgres:5432')
     toxiproxy.ensure_proxy('producer-pg', listen='0.0.0.0:15433', upstream='postgres:5432')
+
+    check_report = instance.app.check(live=False)
+    assert not check_report.refusals, (
+        f'App failed static check(live=False):\n{check_report.format_diagnostic()}'
+    )
 
     broker = instance.app.get_broker()
     schema = await broker.ensure_schema_initialized()

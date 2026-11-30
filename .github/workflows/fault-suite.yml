@@ -95,8 +95,8 @@ jobs:
         env:
           FAULT_PROFILE: ${{ inputs.profile || 'fast' }}
         run: |
-          mkdir -p faults/tier1/out
-          chmod 0777 faults/tier1/out
+          mkdir -p faults/tier1/out/logs
+          chmod -R 0777 faults/tier1/out
           docker compose -f faults/tier1/compose.yaml build worker
           docker compose -f faults/tier1/compose.yaml up -d postgres toxiproxy
           docker compose -f faults/tier1/compose.yaml create worker reaper
@@ -140,6 +140,8 @@ jobs:
           mkdir -p faults/tier1/out/logs
           docker compose -f faults/tier1/compose.yaml logs --tail=200 postgres > faults/tier1/out/logs/postgres.log 2>&1 || true
           docker compose -f faults/tier1/compose.yaml logs --tail=200 toxiproxy > faults/tier1/out/logs/toxiproxy.log 2>&1 || true
+          docker compose -f faults/tier1/compose.yaml logs --tail=200 worker > faults/tier1/out/logs/worker_final.log 2>&1 || true
+          docker compose -f faults/tier1/compose.yaml logs --tail=200 reaper > faults/tier1/out/logs/reaper_final.log 2>&1 || true
 
       - name: Upload Tier 1 fault report and logs
         if: always()

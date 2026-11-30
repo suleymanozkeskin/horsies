@@ -14,9 +14,9 @@ import time
 import psycopg
 import pytest
 
-from horsies import Succeeded, is_ok
+from horsies import OnError, Succeeded, TaskNode, WorkflowSpec, is_ok
 
-from faults.tier1.app.instance import build_l4_diamond_workflow
+from faults.tier1.app.instance import app, fault_l4_join, fault_l4_step
 from faults.tier1.harness.db import (
     fetch_task_ids_by_name,
     wait_for_workflows_terminal,
@@ -26,6 +26,45 @@ from faults.tier1.harness.report import RowRecord, Verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 WORKFLOW_COUNT = 8
+
+
+def build_l4_diamond_workflow(
+    *,
+    wf_label: str,
+    sleep_ms: int = 300,
+) -> WorkflowSpec[str]:
+    """Build a 4-node diamond DAG (A -> B, A -> C, B+C -> D)."""
+    node_a = TaskNode(
+        function=fault_l4_step,
+        kwargs={'wf_label': wf_label, 'step': 'A', 'sleep_ms': sleep_ms},
+        node_id='step_a',
+    )
+    node_b = TaskNode(
+        function=fault_l4_step,
+        kwargs={'wf_label': wf_label, 'step': 'B', 'sleep_ms': sleep_ms},
+        waits_for=[node_a],
+        node_id='step_b',
+    )
+    node_c = TaskNode(
+        function=fault_l4_step,
+        kwargs={'wf_label': wf_label, 'step': 'C', 'sleep_ms': sleep_ms},
+        waits_for=[node_a],
+        node_id='step_c',
+    )
+    node_d = TaskNode(
+        function=fault_l4_join,
+        kwargs={'wf_label': wf_label},
+        waits_for=[node_b, node_c],
+        args_from={'left': node_b, 'right': node_c},
+        node_id='step_d',
+    )
+    return app.workflow(
+        name=f'fault_l4_{wf_label}',
+        nodes=[node_a, node_b, node_c, node_d],
+        on_error=OnError.FAIL,
+        output=node_d,
+        definition_key='faults.tier1.l4.diamond.v1',
+    )
 
 
 def _completed_step_a_count(db_url: str) -> int:

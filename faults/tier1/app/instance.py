@@ -18,16 +18,13 @@ from horsies import (
     Failed,
     Horsies,
     Ok,
-    OnError,
     OperationalCode,
     Result,
     RetryPolicy,
     Succeeded,
     TaskError,
-    TaskNode,
     TaskOutcome,
     TaskRuntime,
-    WorkflowSpec,
 )
 
 from faults.tier1.app.config import build_app_config
@@ -371,45 +368,6 @@ def fault_l4_join(
         case Failed(err):
             return Err(err)
     return Ok(f'{wf_label}:joined:{left_val}+{right_val}')
-
-
-def build_l4_diamond_workflow(
-    *,
-    wf_label: str,
-    sleep_ms: int = 300,
-) -> WorkflowSpec[str]:
-    """Build a 4-node diamond DAG (A -> B, A -> C, B+C -> D)."""
-    node_a = TaskNode(
-        function=fault_l4_step,
-        kwargs={'wf_label': wf_label, 'step': 'A', 'sleep_ms': sleep_ms},
-        node_id='step_a',
-    )
-    node_b = TaskNode(
-        function=fault_l4_step,
-        kwargs={'wf_label': wf_label, 'step': 'B', 'sleep_ms': sleep_ms},
-        waits_for=[node_a],
-        node_id='step_b',
-    )
-    node_c = TaskNode(
-        function=fault_l4_step,
-        kwargs={'wf_label': wf_label, 'step': 'C', 'sleep_ms': sleep_ms},
-        waits_for=[node_a],
-        node_id='step_c',
-    )
-    node_d = TaskNode(
-        function=fault_l4_join,
-        kwargs={'wf_label': wf_label},
-        waits_for=[node_b, node_c],
-        args_from={'left': node_b, 'right': node_c},
-        node_id='step_d',
-    )
-    return app.workflow(
-        name=f'fault_l4_{wf_label}',
-        nodes=[node_a, node_b, node_c, node_d],
-        on_error=OnError.FAIL,
-        output=node_d,
-        definition_key='faults.tier1.l4.diamond.v1',
-    )
 
 
 # ---------------------------------------------------------------------------
