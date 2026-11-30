@@ -12,6 +12,7 @@ extern crate self as horsies_core;
 // its items by module path (`horsies_core::core::…`).
 pub(crate) mod broker;
 pub mod catalog;
+pub mod contract;
 #[doc(hidden)]
 pub mod core;
 pub mod db;

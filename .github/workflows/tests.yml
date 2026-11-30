@@ -487,6 +487,82 @@ jobs:
             echo 'run_python=true' >> "$GITHUB_OUTPUT"
           fi
 
+  # The contract check (core/src/contract.rs): the snapshot of the migration
+  # chain and the cross-build protocol, and the release line, against the files
+  # of the merge base. It fails when the committed snapshot is stale, when a
+  # contract change does not set the line to the merge-base line + 1, and when
+  # the line changes without a contract change. It has no `scope` dependency
+  # and no `if`: no change skips it. It is a required check of main (a
+  # branch-protection setting of the owner).
+  contract-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: contract
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-retries 5
+          --health-timeout 5s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The merge base on main. A pull request is checked on its merge
+      # result: HEAD is the merge commit, and its first parent is the tip of
+      # main. A push to main is compared with the tip before the push. A
+      # manual run is compared with origin/main. Any other event fails.
+      - name: Find the merge base
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request)
+              git rev-parse --verify --quiet 'HEAD^2' > /dev/null \
+                || { echo "::error::the checkout of the pull request is not a merge commit"; exit 1; }
+              base="$(git rev-parse --verify 'HEAD^1')"
+              ;;
+            push)
+              base="$(git merge-base "$BEFORE_SHA" HEAD)"
+              ;;
+            workflow_dispatch)
+              base="$(git merge-base origin/main HEAD)"
+              ;;
+            *)
+              echo "::error::the contract check does not know the event $EVENT_NAME"
+              exit 1
+              ;;
+          esac
+          [ -n "$base" ] || { echo "::error::no merge base found"; exit 1; }
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Check the contract
+        env:
+          BASE_COMMIT: ${{ steps.base.outputs.base }}
+          HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+        run: .github/scripts/contract-check.sh "$BASE_COMMIT"
+
   rust-fmt:
     runs-on: ubuntu-latest
     permissions:
