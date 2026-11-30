@@ -9,6 +9,12 @@
 //! mode with `max_prepared_statements = 0`). The `rust-pgbouncer` job of
 //! `.github/workflows/tests-full.yml` runs them on the fixture of
 //! `clients/python/tests/fixtures/pgbouncer/`.
+//!
+//! The synchronous-standby tests are ignored unless the feature
+//! `sync-standby-fixture-tests` is on; they read their URL from
+//! `HORSIES_TEST_DATABASE_URL_SYNC_STANDBY`: a server whose
+//! `synchronous_standby_names` names a standby that is not connected, so
+//! every commit with `synchronous_commit = on` waits for it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -109,6 +115,8 @@ const COUNT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
     "SELECT count(*) AS total FROM stmt_slow_commit WHERE id = $1",
     &[ParameterType::Int4],
 );
+
+const WARN: TypedStatement = TypedStatement::new("stmt_test_warn", "SELECT stmt_warn()", &[]);
 
 const EVENT_BOUND: Duration = Duration::from_secs(15);
 
@@ -211,6 +219,8 @@ impl TestDatabase {
                 "CREATE TABLE stmt_items (id int4 PRIMARY KEY, label text NOT NULL); \
                  CREATE FUNCTION stmt_raise(code text) RETURNS int4 LANGUAGE plpgsql AS \
                  $$ BEGIN RAISE EXCEPTION 'raised %', code USING ERRCODE = code; END $$; \
+                 CREATE FUNCTION stmt_warn() RETURNS int4 LANGUAGE plpgsql AS \
+                 $$ BEGIN RAISE WARNING 'a warning of the statement'; RETURN 1; END $$; \
                  CREATE TABLE stmt_deferred (id int4 PRIMARY KEY DEFERRABLE INITIALLY DEFERRED); \
                  CREATE TABLE stmt_slow_commit (id int4 PRIMARY KEY); \
                  CREATE FUNCTION stmt_sleep_at_commit() RETURNS trigger LANGUAGE plpgsql AS \
@@ -451,6 +461,38 @@ async fn a_server_error_is_refused_with_its_class_and_the_connection_stays() {
             assert_eq!(failure.transience(), expected, "{code}");
         }
         assert_eq!(backend_pid(&mut connection).await, pid_before);
+        drop(connection);
+        pool.close();
+    }
+    database.remove().await;
+}
+
+/// A warning that is not the replication-wait warning leaves the reply a
+/// confirmed success and the connection usable: the driver reads the notice
+/// and goes on driving the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warning_other_than_the_replication_wait_keeps_the_reply_and_the_connection() {
+    let database = TestDatabase::create().await;
+    for protocol in [
+        StatementProtocol::PreparedPerConnection,
+        StatementProtocol::UnnamedOnly,
+    ] {
+        let pool = database.pool(PoolRole::Main, 1, Reserve::NoReserve, protocol);
+        let mut connection = pool
+            .checkout(CheckoutClass::Reserved)
+            .await
+            .expect("checkout");
+        let first = backend_pid(&mut connection).await;
+        let rows = connection
+            .query(&WARN.bind().finish(), test_deadline())
+            .await
+            .unwrap_or_else(|failure| panic!("{protocol:?}: the warning failed: {failure}"));
+        assert_eq!(rows.len(), 1, "{protocol:?}");
+        assert_eq!(
+            backend_pid(&mut connection).await,
+            first,
+            "{protocol:?}: the same connection runs the next statement",
+        );
         drop(connection);
         pool.close();
     }
@@ -1675,4 +1717,184 @@ async fn unnamed_statements_stay_correct_under_transaction_pooling() {
     for client in clients {
         client.await.expect("client task");
     }
+}
+
+const SYNC_STANDBY_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL_SYNC_STANDBY";
+
+/// The table of the synchronous-standby tests. Each test writes rows with
+/// its own ids, so runs do not meet.
+const SYNC_STANDBY_TABLE_SQL: &str = "SET synchronous_commit = local; \
+     CREATE TABLE IF NOT EXISTS stmt_sync_standby_items (id uuid PRIMARY KEY)";
+
+const INSERT_SYNC_STANDBY_ITEM: TypedStatement = TypedStatement::new(
+    "stmt_test_insert_sync_standby_item",
+    "INSERT INTO stmt_sync_standby_items (id) VALUES ($1)",
+    &[ParameterType::Uuid],
+);
+
+/// The deadline of a write whose commit waits for the absent standby: the
+/// core cancels the wait at this deadline.
+const SYNC_STANDBY_WRITE_BOUND: Duration = Duration::from_millis(300);
+
+fn required_sync_standby_url() -> String {
+    match std::env::var(SYNC_STANDBY_URL_VARIABLE) {
+        Ok(url) if !url.trim().is_empty() => url,
+        Ok(_) | Err(_) => panic!(
+            "{SYNC_STANDBY_URL_VARIABLE} is not set: set it to a server whose \
+             synchronous_standby_names names a standby that is not connected"
+        ),
+    }
+}
+
+/// A direct session that commits locally, for the setup and the reads of
+/// the synchronous-standby tests.
+async fn local_commit_session(url: &str) -> (Client, JoinHandle<()>) {
+    let (client, driver) = connect_direct(url).await;
+    client
+        .batch_execute(SYNC_STANDBY_TABLE_SQL)
+        .await
+        .expect("create the synchronous-standby table");
+    (client, driver)
+}
+
+async fn sync_standby_rows(client: &Client, id: Uuid) -> i64 {
+    let row = client
+        .query_one(
+            "SELECT count(*) FROM stmt_sync_standby_items WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .expect("count the rows of the write");
+    row.try_get(0).expect("count column")
+}
+
+fn assert_replication_wait_cancelled(failure: &StatementFailure, statement: &str) {
+    match failure {
+        StatementFailure::OutcomeUnknown {
+            statement: failed,
+            cause: UnknownOutcomeCause::ReplicationWaitCancelled,
+        } => assert_eq!(*failed, statement),
+        other => panic!("expected OutcomeUnknown ReplicationWaitCancelled, got {other:?}"),
+    }
+    assert_eq!(failure.transience(), Transience::Transient);
+}
+
+async fn assert_discarded(connection: &mut PooledConnection) {
+    match connection
+        .query(&PID.bind().finish(), test_deadline())
+        .await
+    {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionDiscarded,
+            ..
+        }) => {}
+        other => panic!("expected NotSent ConnectionDiscarded, got {other:?}"),
+    }
+}
+
+fn sync_standby_pool(url: &str, protocol: StatementProtocol) -> CorePool {
+    CorePool::new(
+        PoolPlan {
+            role: PoolRole::Main,
+            sizing: PoolSizing::new(1, Reserve::NoReserve).expect("valid sizing"),
+            checkout_wait: Duration::from_secs(5),
+            idle_ping: IdlePing::Off,
+            max_age: ConnectionAge::Unlimited,
+            protocol,
+        },
+        load_plan(url),
+    )
+}
+
+/// An autocommit write whose commit waits for the absent standby: the core
+/// cancels the wait at the deadline, the server answers success after the
+/// replication-wait warning, and the core reports the outcome as unknown.
+/// The row is on the primary. Under the extended protocol the commit runs at
+/// `Sync`, after `CommandComplete`, so the warning comes between the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    not(feature = "sync-standby-fixture-tests"),
+    ignore = "needs a server with an absent synchronous standby, HORSIES_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
+)]
+async fn an_autocommit_write_whose_replication_wait_is_cancelled_is_unknown() {
+    let url = required_sync_standby_url();
+    let (reader, reader_driver) = local_commit_session(&url).await;
+    for protocol in [
+        StatementProtocol::PreparedPerConnection,
+        StatementProtocol::UnnamedOnly,
+    ] {
+        let pool = sync_standby_pool(&url, protocol);
+        let mut connection = pool
+            .checkout(CheckoutClass::Reserved)
+            .await
+            .expect("checkout");
+        let id = Uuid::new_v4();
+        let failure = connection
+            .execute(
+                &INSERT_SYNC_STANDBY_ITEM.bind().value(&id).finish(),
+                WorkDeadline::caller_work(SYNC_STANDBY_WRITE_BOUND),
+            )
+            .await
+            .expect_err("the write is not a confirmed commit");
+        assert_replication_wait_cancelled(&failure, "stmt_test_insert_sync_standby_item");
+        assert_discarded(&mut connection).await;
+        assert_eq!(
+            sync_standby_rows(&reader, id).await,
+            1,
+            "{protocol:?}: the write committed on the primary",
+        );
+        drop(connection);
+        pool.close();
+    }
+    drop(reader);
+    reader_driver.abort();
+}
+
+/// A `COMMIT` that waits for the absent standby: the core cancels the wait
+/// at the deadline, the server answers `COMMIT` after the warning, and the
+/// transaction outcome is unknown, not committed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg_attr(
+    not(feature = "sync-standby-fixture-tests"),
+    ignore = "needs a server with an absent synchronous standby, HORSIES_TEST_DATABASE_URL_SYNC_STANDBY and the feature sync-standby-fixture-tests"
+)]
+async fn a_commit_whose_replication_wait_is_cancelled_is_unknown() {
+    let url = required_sync_standby_url();
+    let (reader, reader_driver) = local_commit_session(&url).await;
+    let pool = sync_standby_pool(&url, StatementProtocol::PreparedPerConnection);
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .expect("begin");
+    let id = Uuid::new_v4();
+    let _inserted = transaction
+        .execute(
+            &INSERT_SYNC_STANDBY_ITEM.bind().value(&id).finish(),
+            test_deadline(),
+        )
+        .await
+        .expect("the insert runs inside the transaction");
+    let failure = transaction
+        .commit(WorkDeadline::caller_work(SYNC_STANDBY_WRITE_BOUND))
+        .await
+        .expect_err("the COMMIT is not confirmed");
+    assert_replication_wait_cancelled(&failure, horsies_core::db::COMMIT_STATEMENT_NAME);
+    assert_eq!(
+        FailedTransactionOutcome::of(&failure),
+        FailedTransactionOutcome::Unknown
+    );
+    assert_discarded(&mut connection).await;
+    assert_eq!(
+        sync_standby_rows(&reader, id).await,
+        1,
+        "the transaction committed on the primary",
+    );
+    drop(connection);
+    pool.close();
+    drop(reader);
+    reader_driver.abort();
 }

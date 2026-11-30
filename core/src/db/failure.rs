@@ -476,6 +476,15 @@ pub enum UnknownOutcomeCause {
         grace: Duration,
         cancel: CancelRequestOutcome,
     },
+    /// The reply was success, and before it the server warned that it
+    /// cancelled the wait for synchronous replication (a cancel request
+    /// reached the statement during that wait). The statement committed on
+    /// the primary and may not be on a standby; a failover can lose it.
+    #[error(
+        "the server cancelled the wait for synchronous replication: the statement committed \
+         on the primary and may not be on a standby"
+    )]
+    ReplicationWaitCancelled,
 }
 
 /// What happened to the cancel request sent after a statement bound.
