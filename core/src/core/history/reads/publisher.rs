@@ -20,7 +20,7 @@ use crate::core::history::names::{
     TASK_RESULT_FUNCTION,
 };
 use crate::core::history::partitions::publication::LoaderRepublished;
-use crate::db::{Transaction, TypedStatement};
+use crate::db::{Transaction, TypedStatement, WorkDeadline};
 #[cfg(test)]
 use crate::test_support::sql::{self, CallError, TestConnection};
 
@@ -121,7 +121,8 @@ impl StagedLoaderPublisher {
 }
 
 /// Publishes the readers for the attached history leaves in the caller's
-/// core transaction: one statement, the core form of
+/// core transaction, within the `deadline` of the caller's unit: one
+/// statement, the core form of
 /// [`StagedLoaderPublisher::republish`], with the same outcomes and errors.
 /// A database error aborts the caller's transaction (`25000` when it is not
 /// READ COMMITTED, `42P01` when no attached leaf resolves its parent).
@@ -131,9 +132,9 @@ impl StagedLoaderPublisher {
 pub(crate) async fn publish_readers_in(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<LoaderRepublished, HistoryError> {
     let statement = &PUBLISH_READERS;
-    let deadline = transaction.worker_parent_work_deadline();
     let rows = query_in(transaction, log, &statement.bind().finish(), deadline).await?;
     let row = one_row(rows, statement)?;
     let outcome: String = column(&row, statement, "outcome")?;

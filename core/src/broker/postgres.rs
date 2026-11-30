@@ -1121,8 +1121,8 @@ impl PostgresBroker {
     }
 
     /// Connect a worker's broker of `family` as
-    /// [`PostgresBroker::connect_worker_with`], whose main pool carries
-    /// `loops`: with `LoopWork::WorkerParent`, each unit of the worker
+    /// [`PostgresBroker::connect_worker_with`], whose pools (the main pool and
+    /// a separate session pool) carry `loops`: with `LoopWork::WorkerParent`, each unit of the worker
     /// parent's work ends within one runner heartbeat interval.
     pub(crate) async fn connect_worker_with_loops(
         config: &PostgresConfig,
@@ -1518,20 +1518,23 @@ impl PostgresBroker {
             .await
             .map_err(rerun_family_error)?;
         let (open, _write) = self.core.pools_for_write()?;
+        // One deadline for the unit: the checkout, BEGIN, the read, the
+        // write and COMMIT.
+        let deadline = open.main().caller_work_deadline();
         let mut connection = open
             .main()
-            .checkout(CheckoutClass::Batch)
+            .checkout_before(CheckoutClass::Batch, deadline)
             .await
             .map_err(|cause| StatementFailure::NotSent {
                 statement: rerun_first_statement().name(),
                 cause: NotSentCause::Checkout(cause),
             })?;
-        let deadline = connection.caller_work_deadline();
         let mut transaction = connection
             .begin(IsolationLevel::ServerDefault, deadline)
             .await?;
         let outcome = rerun_task_in_transaction(
             &mut transaction,
+            deadline,
             self.statement_log,
             &command,
             &policy,
@@ -1539,7 +1542,6 @@ impl PostgresBroker {
             self.client_family,
         )
         .await?;
-        let deadline = transaction.caller_work_deadline();
         transaction.commit(deadline).await?;
         Ok(outcome)
     }
@@ -1779,7 +1781,7 @@ impl PostgresBroker {
         &self,
         task_id: Uuid,
         worker_id: &str,
-        deadline: crate::broker::child_writes::WriteDeadline,
+        deadline: crate::db::WorkDeadline,
     ) -> Result<PrestartExpiry, BrokerError> {
         let (open, _write) = self.core_pools_for_write()?;
         let end = crate::broker::expiry_and_orphans::expire_owned_claim(
@@ -3722,7 +3724,7 @@ mod prestart_expiry_tests {
             .expire_claimed_task_before_start(
                 Uuid::parse_str(&id).unwrap(),
                 "w1",
-                crate::broker::child_writes::WriteDeadline::start_attempt(),
+                crate::db::WorkDeadline::start_attempt(),
             )
             .await
             .expect("expire");
@@ -3742,7 +3744,7 @@ mod prestart_expiry_tests {
             .expire_claimed_task_before_start(
                 Uuid::parse_str(&id).unwrap(),
                 "w1",
-                crate::broker::child_writes::WriteDeadline::start_attempt(),
+                crate::db::WorkDeadline::start_attempt(),
             )
             .await
             .expect("expire");
@@ -3756,7 +3758,7 @@ mod prestart_expiry_tests {
             .expire_claimed_task_before_start(
                 Uuid::parse_str(&id).unwrap(),
                 "w1",
-                crate::broker::child_writes::WriteDeadline::start_attempt(),
+                crate::db::WorkDeadline::start_attempt(),
             )
             .await
             .expect("expire replay");
@@ -4284,7 +4286,7 @@ mod terminal_at_stamp_tests {
             .expire_claimed_task_before_start(
                 Uuid::parse_str(&id).unwrap(),
                 "w1",
-                crate::broker::child_writes::WriteDeadline::start_attempt(),
+                crate::db::WorkDeadline::start_attempt(),
             )
             .await
             .expect("expire");

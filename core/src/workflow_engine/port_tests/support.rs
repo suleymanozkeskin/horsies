@@ -652,7 +652,7 @@ pub(super) async fn start_claimed_task(
             worker_hostname: SEEDED_WORKER_HOSTNAME.to_owned(),
             worker_process_name: SEEDED_WORKER_PROCESS_NAME.to_owned(),
         },
-        crate::broker::child_writes::WriteDeadline::start_attempt(),
+        crate::db::WorkDeadline::start_attempt(),
     )
     .await
     .expect("the start statement")

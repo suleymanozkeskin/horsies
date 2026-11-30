@@ -1596,9 +1596,14 @@ pub(crate) async fn complete_in_tree(
     workflow_id: Uuid,
 ) -> Result<TreeCompletion, WorkflowError> {
     let (open, _write) = broker.core_pools_for_write()?;
-    let mut connection =
-        checkout(open.main(), CheckoutClass::Reserved, &LOCK_TREE_CANDIDATE).await?;
-    let deadline = connection.worker_parent_work_deadline();
+    let deadline = open.main().worker_parent_work_deadline();
+    let mut connection = checkout(
+        open.main(),
+        CheckoutClass::Reserved,
+        &LOCK_TREE_CANDIDATE,
+        deadline,
+    )
+    .await?;
     let mut transaction = connection
         .begin(IsolationLevel::ServerDefault, deadline)
         .await
@@ -1612,19 +1617,16 @@ pub(crate) async fn complete_in_tree(
     .await
     .map_err(BrokerError::from)?;
     let Some(locked) = first_row(locked) else {
-        let deadline = transaction.worker_parent_work_deadline();
         roll_back(transaction, deadline).await?;
         return Ok(TreeCompletion::Unchanged);
     };
     let parent: Option<Uuid> = match column(&locked, &LOCK_TREE_CANDIDATE, "parent_workflow_id") {
         Ok(parent) => parent,
         Err(error) => {
-            let deadline = transaction.worker_parent_work_deadline();
             roll_back(transaction, deadline).await?;
             return Err(StepContractError::from(error).into());
         }
     };
-    let deadline = transaction.worker_parent_work_deadline();
     let checked = query_in(
         &mut transaction,
         broker.statement_log(),
@@ -1638,12 +1640,10 @@ pub(crate) async fn complete_in_tree(
     {
         Ok(written) => written,
         Err(error) => {
-            let deadline = transaction.worker_parent_work_deadline();
             roll_back(transaction, deadline).await?;
             return Err(StepContractError::from(error).into());
         }
     };
-    let deadline = transaction.worker_parent_work_deadline();
     transaction
         .commit(deadline)
         .await

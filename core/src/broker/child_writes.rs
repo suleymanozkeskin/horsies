@@ -11,8 +11,9 @@
 //! Within the bound of its write, each checkout waits at most
 //! [`CHILD_WRITE_CHECKOUT_WAIT`] and each statement runs at most
 //! [`CHILD_STATEMENT_BOUND`]; neither runs past the bound
-//! ([`WriteDeadline`]). A statement past its time gets a cancel request
-//! ([`WorkDeadline::child_write`]): the server ends the statement, so it
+//! ([`WorkDeadline::start_attempt`], [`WorkDeadline::finalizing_marker`]:
+//! one deadline per write, built before its first checkout). A statement
+//! past its time gets a cancel request: the server ends the statement, so it
 //! does not commit after the bound, or it committed before the request
 //! reached the server. Such a statement ends within
 //! [`CANCELLED_WRITE_END`]. When the cancel request fails and no reply
@@ -20,12 +21,12 @@
 //! outcome is unknown (`OutcomeUnknown`), as after a lost reply. A write
 //! whose bound passed before its statement sends nothing.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::broker::error::BrokerError;
 use crate::db::{
-    BoundStatement, CheckoutClass, CheckoutFailure, CorePool, NotSentCause, PoolRole,
-    PooledConnection, Row, StatementFailure, WorkDeadline, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    BoundStatement, CheckoutClass, CorePool, NotSentCause, PooledConnection, Row, StatementFailure,
+    WorkDeadline, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 
 /// The longest wait of one checkout of a child write for a pooled
@@ -112,100 +113,30 @@ pub(crate) const fn longer(first: Duration, second: Duration) -> Duration {
     }
 }
 
-/// The end of the time of one child write: its checkouts and its
-/// statements end by it. Each constructor takes a bound of at most
-/// [`START_ATTEMPT_BOUND`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WriteDeadline {
-    at: Instant,
-    bound: Duration,
-}
-
-impl WriteDeadline {
-    /// The deadline of a start attempt that begins now:
-    /// [`START_ATTEMPT_BOUND`] from now. Reads the monotonic clock.
-    pub fn start_attempt() -> WriteDeadline {
-        WriteDeadline::after(START_ATTEMPT_BOUND)
-    }
-
-    /// The deadline of the rest of a start attempt that began `elapsed`
-    /// ago, as its caller measured it: the miss path of a start through a
-    /// child handle. An attempt older than [`START_ATTEMPT_BOUND`] has no
-    /// time left. Reads the monotonic clock.
-    pub fn rest_of_start_attempt(elapsed: Duration) -> WriteDeadline {
-        WriteDeadline::after(START_ATTEMPT_BOUND.saturating_sub(elapsed))
-    }
-
-    /// The deadline of a finalizing marker that begins now:
-    /// [`FINALIZING_MARKER_BOUND`] from now. Reads the monotonic clock.
-    pub fn finalizing_marker() -> WriteDeadline {
-        WriteDeadline::after(FINALIZING_MARKER_BOUND)
-    }
-
-    /// `bound` from now. Every caller passes at most
-    /// [`START_ATTEMPT_BOUND`], which no monotonic clock overflows on.
-    fn after(bound: Duration) -> WriteDeadline {
-        WriteDeadline {
-            at: Instant::now() + bound,
-            bound,
-        }
-    }
-
-    /// The time left, or `None` once the deadline passed. Reads the
-    /// monotonic clock.
-    pub fn left(self) -> Option<Duration> {
-        self.at
-            .checked_duration_since(Instant::now())
-            .filter(|left| !left.is_zero())
-    }
-
-    /// The failure of `statement` when the deadline passed before it was
-    /// sent: a checkout that got no usable connection within the bound of
-    /// the write. Nothing was sent; the failure is transient.
-    fn passed(self, role: PoolRole, statement: &'static str) -> BrokerError {
-        BrokerError::Statement(StatementFailure::NotSent {
-            statement,
-            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
-                role,
-                waited: self.bound,
-            }),
-        })
-    }
-}
-
-/// A connection of `pool` for `statement` of a child write, checked out as
-/// reserved work, and the bound of that statement. The checkout waits at
-/// most [`CHILD_WRITE_CHECKOUT_WAIT`] and the time left of `deadline`; the
-/// statement gets its cancel request after [`CHILD_STATEMENT_BOUND`] or at
-/// `deadline`, whichever comes first.
+/// A connection of `pool` for `statement` of a child write whose deadline
+/// is `deadline` ([`WorkDeadline::start_attempt`],
+/// [`WorkDeadline::rest_of_start_attempt`], [`WorkDeadline::finalizing_marker`]),
+/// checked out as reserved work. The checkout waits at most
+/// [`CHILD_WRITE_CHECKOUT_WAIT`] and the time left of `deadline`; each
+/// statement on it gets its cancel request after [`CHILD_STATEMENT_BOUND`] or
+/// at `deadline`, whichever comes first.
 ///
 /// Errors: [`BrokerError::Statement`] with nothing sent: the checkout
-/// failed, or `deadline` passed before the statement (a checkout
-/// `TimedOut`, transient).
+/// failed, or `deadline` passed before the checkout (a checkout `TimedOut`,
+/// transient).
 pub(crate) async fn connection_for(
     pool: &CorePool,
     statement: &'static str,
-    deadline: WriteDeadline,
-) -> Result<(PooledConnection, WorkDeadline), BrokerError> {
-    let Some(left) = deadline.left() else {
-        return Err(deadline.passed(pool.role(), statement));
-    };
-    let connection = pool
-        .checkout_within(CheckoutClass::Reserved, left.min(CHILD_WRITE_CHECKOUT_WAIT))
+    deadline: WorkDeadline,
+) -> Result<PooledConnection, BrokerError> {
+    pool.checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {
             BrokerError::Statement(StatementFailure::NotSent {
                 statement,
                 cause: NotSentCause::Checkout(cause),
             })
-        })?;
-    match deadline.left() {
-        Some(left) => Ok((
-            connection,
-            WorkDeadline::child_write(left.min(CHILD_STATEMENT_BOUND)),
-        )),
-        None => Err(deadline.passed(pool.role(), statement)),
-    }
+        })
 }
 
 /// Run `statement` as a child write on `pool` within `deadline`
@@ -218,11 +149,10 @@ pub(crate) async fn connection_for(
 pub(crate) async fn query_within(
     pool: &CorePool,
     statement: &BoundStatement<'_>,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> Result<Vec<Row>, BrokerError> {
-    let (mut connection, bound) =
-        connection_for(pool, statement.statement().name(), deadline).await?;
-    Ok(connection.query(statement, bound).await?)
+    let mut connection = connection_for(pool, statement.statement().name(), deadline).await?;
+    Ok(connection.query(statement, deadline).await?)
 }
 
 #[cfg(test)]
@@ -262,54 +192,5 @@ mod tests {
             longer(Duration::from_secs(3), Duration::from_secs(2)),
             Duration::from_secs(3)
         );
-    }
-
-    #[test]
-    fn a_new_deadline_has_time_left_up_to_its_bound() {
-        for (deadline, bound) in [
-            (WriteDeadline::start_attempt(), START_ATTEMPT_BOUND),
-            (WriteDeadline::finalizing_marker(), FINALIZING_MARKER_BOUND),
-        ] {
-            let left = deadline.left().expect("a new deadline has time left");
-            assert!(left <= bound, "{left:?} > {bound:?}");
-        }
-    }
-
-    #[test]
-    fn the_rest_of_an_attempt_is_its_bound_less_what_elapsed() {
-        let left = WriteDeadline::rest_of_start_attempt(Duration::from_secs(25))
-            .left()
-            .expect("15 s are left");
-        assert!(left <= Duration::from_secs(15), "{left:?}");
-        assert!(left > Duration::from_secs(14), "{left:?}");
-    }
-
-    #[test]
-    fn an_attempt_past_its_bound_has_no_time_left() {
-        assert_eq!(
-            WriteDeadline::rest_of_start_attempt(START_ATTEMPT_BOUND).left(),
-            None
-        );
-        assert_eq!(
-            WriteDeadline::rest_of_start_attempt(START_ATTEMPT_BOUND * 2).left(),
-            None
-        );
-    }
-
-    #[test]
-    fn a_passed_deadline_sends_nothing_and_may_clear() {
-        let error = WriteDeadline::rest_of_start_attempt(START_ATTEMPT_BOUND)
-            .passed(PoolRole::Main, "start_attempt");
-        assert!(matches!(
-            &error,
-            BrokerError::Statement(StatementFailure::NotSent {
-                statement: "start_attempt",
-                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
-                    role: PoolRole::Main,
-                    ..
-                }),
-            })
-        ));
-        assert!(error.is_retryable());
     }
 }

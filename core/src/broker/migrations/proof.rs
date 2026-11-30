@@ -7,7 +7,9 @@
 //! visible only inside [`crate::broker::migrations`], so no other code can
 //! build one.
 
-use crate::db::SqlScript;
+use std::time::Duration;
+
+use crate::db::{SqlScript, WorkDeadline};
 
 /// A statement text of the embedded migration chain or of an exact-index
 /// step. Built by the installer only.
@@ -28,13 +30,26 @@ impl<'a> SchemaChange<'a> {
 
 /// Proof that this session holds the schema install lock. Built by the
 /// install lock acquire only; its release consumes it.
+///
+/// It is also the only source of a deadline after a run with no deadline:
+/// a schema change can outlast any deadline built before it, so the step of
+/// the install that follows it starts a new unit of caller work
+/// ([`InstallLockHeld::step_deadline`]).
 #[derive(Debug)]
 pub(crate) struct InstallLockHeld {
-    _private: (),
+    caller_work_bound: Duration,
 }
 
 impl InstallLockHeld {
-    pub(super) fn acquired() -> InstallLockHeld {
-        InstallLockHeld { _private: () }
+    /// The proof of a lock taken on a connection of a pool whose
+    /// `pool_timeout_seconds` is `caller_work_bound`.
+    pub(super) fn acquired(caller_work_bound: Duration) -> InstallLockHeld {
+        InstallLockHeld { caller_work_bound }
+    }
+
+    /// The deadline of the next step of the install under the lock, from
+    /// now: one unit of caller work. Reads the monotonic clock.
+    pub(super) fn step_deadline(&self) -> WorkDeadline {
+        WorkDeadline::caller_work(self.caller_work_bound)
     }
 }

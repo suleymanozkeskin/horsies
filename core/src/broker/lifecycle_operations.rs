@@ -49,7 +49,6 @@
 use uuid::Uuid;
 
 use crate::broker::attempt_writes::{self, FinishFailedAttempt, FinishWorkflowSuccess};
-use crate::broker::child_writes::WriteDeadline;
 use crate::broker::claims::{
     claim_pass, count_queue_starts, release_claims, start_attempt_within, ClaimPass,
     ClaimPassRequest, QueueStartCheck, QueueStarts, ReleaseClaims, ReleaseOutcome, StartAttempt,
@@ -71,6 +70,7 @@ use crate::core::lifecycle::{
     UnreportedAttemptOutcome, WorkflowSuccessOutcome,
 };
 use crate::core::types::status::TaskStatus;
+use crate::db::WorkDeadline;
 use crate::db::{CheckoutClass, ParameterType, StatementFailure, Transience, TypedStatement};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::execution::{mark_task_finalizing, FinalizingMark};
@@ -376,7 +376,7 @@ impl PostgresBroker {
     /// the same start attempt.
     ///
     /// The start is a child write within `deadline`, the deadline of its
-    /// start attempt ([`WriteDeadline::start_attempt`],
+    /// start attempt ([`WorkDeadline::start_attempt`],
     /// [`crate::broker::child_writes`]): the checkout waits at most 30 s, and
     /// the statement gets a cancel request after 10 s or at the deadline.
     /// A start cancelled at its bound does not commit later.
@@ -392,7 +392,7 @@ impl PostgresBroker {
         &self,
         command: &StartAttempt,
         window: StartWindow,
-        deadline: WriteDeadline,
+        deadline: WorkDeadline,
     ) -> Result<WindowedStart, BrokerError> {
         self.ensure_client_family_for_write().await?;
         let (open, _write) = self.core_pools_for_write()?;
@@ -537,7 +537,7 @@ impl PostgresBroker {
     /// `horsies_expire_owned_claim`, one statement in autocommit on the main
     /// core pool, checked out as reserved work, within `deadline`, the rest
     /// of the start attempt whose miss path it is
-    /// ([`WriteDeadline::rest_of_start_attempt`]). The row moves to history as
+    /// ([`WorkDeadline::rest_of_start_attempt`]). The row moves to history as
     /// EXPIRED (`EXPIRE_CLAIMED`) with Python's stored error
     /// ([`TaskRowEnd::Ended`]); a row whose deadline has not passed, or that
     /// this worker does not hold, is refused with no write.
@@ -553,7 +553,7 @@ impl PostgresBroker {
         &self,
         task_id: Uuid,
         worker_id: &str,
-        deadline: WriteDeadline,
+        deadline: WorkDeadline,
     ) -> Result<TaskRowEnd, BrokerError> {
         self.ensure_client_family_for_write().await?;
         let (open, _write) = self.core_pools_for_write()?;

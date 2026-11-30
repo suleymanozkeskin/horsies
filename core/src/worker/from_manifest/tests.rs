@@ -306,6 +306,38 @@ async fn the_worker_of_a_plan_keeps_the_exit_of_its_client() {
     }
 }
 
+/// The broker of a worker built from its plan carries the loops of the
+/// worker parent: a unit of the parent's work on its main pool ends within
+/// one runner heartbeat interval, and caller work keeps
+/// `pool_timeout_seconds`. Nothing connects.
+#[tokio::test]
+async fn the_worker_of_a_plan_bounds_parent_work_by_the_runner_heartbeat_interval() {
+    let plan = batch_plan();
+    let interval =
+        std::time::Duration::from_millis(plan.app_config.recovery.runner_heartbeat_interval_ms);
+    let pool_timeout =
+        std::time::Duration::from_secs(u64::from(plan.broker_config.pool_timeout_seconds));
+    assert_ne!(
+        interval, pool_timeout,
+        "the plan tells the two bounds apart"
+    );
+    let worker = Worker::from_plan(
+        plan,
+        crate::test_support::child_specs::no_child_specs(),
+        ClientFamily::Rust,
+        ProcessExit::Standard,
+    )
+    .await
+    .expect("the batch plan gives a worker");
+    let open = worker
+        .broker()
+        .core_pools_for_read()
+        .expect("the pools build without I/O");
+    assert_eq!(open.main().worker_parent_work_deadline().bound(), interval);
+    assert_eq!(open.main().end_write_deadline().bound(), interval);
+    assert_eq!(open.main().caller_work_deadline().bound(), pool_timeout);
+}
+
 /// Telemetry off: with no handler and no worker-ended span, the worker
 /// has no telemetry value, so no event queue, and no handler child.
 #[tokio::test]

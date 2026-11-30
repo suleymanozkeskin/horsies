@@ -619,6 +619,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
     assert_eq!(
         rerun_task_in_transaction(
             &mut corrupt_eligibility,
+            crate::test_support::test_deadline(),
             StatementLog::Off,
             &RerunCommand::new(completed, None, None),
             &policy(SOURCE_CLASS, true),
@@ -635,6 +636,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
     assert_eq!(
         rerun_task_in_transaction(
             &mut corrupt_eligibility,
+            crate::test_support::test_deadline(),
             StatementLog::Off,
             &RerunCommand::new(workflow_task, None, None),
             &policy(SOURCE_CLASS, true),
@@ -777,6 +779,7 @@ async fn eligibility_live_absence_and_purged_floor_are_typed_before_input() {
         .unwrap();
     let outcome = rerun_task_in_transaction(
         &mut transaction,
+        crate::test_support::test_deadline(),
         StatementLog::Off,
         &RerunCommand::new(old_absent, None, None),
         &policy(SOURCE_CLASS, true),
@@ -875,6 +878,7 @@ async fn non_inline_and_corrupt_input_shapes_fail_without_writes() {
     assert!(matches!(
         rerun_task_in_transaction(
             &mut incomplete,
+            crate::test_support::test_deadline(),
             StatementLog::Off,
             &RerunCommand::new(source, None, None),
             &policy(SOURCE_CLASS, true),
@@ -1370,6 +1374,7 @@ async fn unregistered_class_refuses_before_source_or_reservation_writes() {
         .unwrap();
     let error = rerun_task_in_transaction(
         &mut missing_reader,
+        crate::test_support::test_deadline(),
         StatementLog::Off,
         &RerunCommand::new(source, None, None),
         &policy(UNREGISTERED_CLASS, true),
@@ -1681,7 +1686,10 @@ async fn prepared_write(
     use super::steps::{prepare_rerun_write, rerun_read, RerunPreparation};
 
     let read = rerun_read(command, policy);
-    let row = transaction.query_one(&read).await.unwrap();
+    let row = super::caller::OwnTransaction::new(transaction, crate::test_support::test_deadline())
+        .query_one(&read)
+        .await
+        .unwrap();
     match prepare_rerun_write(
         &read,
         &row,
@@ -1720,7 +1728,13 @@ async fn the_same_prepared_rerun_write_run_twice_gives_one_task() {
     let policy = policy(SOURCE_CLASS, true);
     let write = prepared_write(&mut transaction, &command, &policy).await;
     for _ in 0..2 {
-        let row = transaction.query_one(write.statement()).await.unwrap();
+        let row = super::caller::OwnTransaction::new(
+            &mut transaction,
+            crate::test_support::test_deadline(),
+        )
+        .query_one(write.statement())
+        .await
+        .unwrap();
         assert!(matches!(
             decode_rerun_write(&write, &row).unwrap(),
             RerunWriteOutcome::Enqueued { new_task_id, .. } if new_task_id == write.new_task_id()
@@ -1760,7 +1774,11 @@ async fn a_rerun_rolls_back_with_the_callers_transaction() {
     let command = RerunCommand::new(source, None, Some("p8-rollback-key".to_owned()));
     let policy = policy(SOURCE_CLASS, true);
     let write = prepared_write(&mut transaction, &command, &policy).await;
-    let row = transaction.query_one(write.statement()).await.unwrap();
+    let row =
+        super::caller::OwnTransaction::new(&mut transaction, crate::test_support::test_deadline())
+            .query_one(write.statement())
+            .await
+            .unwrap();
     assert!(matches!(
         decode_rerun_write(&write, &row).unwrap(),
         RerunWriteOutcome::Enqueued { .. }

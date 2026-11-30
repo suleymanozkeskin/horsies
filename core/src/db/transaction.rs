@@ -152,8 +152,8 @@ pub enum DiscardReason {
 
 impl PooledConnection {
     /// Sends `BEGIN` with the isolation level and opens a transaction.
-    /// `BEGIN`, each statement, `COMMIT` and `ROLLBACK` take a deadline each:
-    /// a caller that keeps one unit deadline passes the same value to all.
+    /// `BEGIN`, each statement, `COMMIT` and `ROLLBACK` take the deadline of
+    /// the unit of work: the caller passes the same value to all of them.
     ///
     /// Errors: the three outcomes of the `BEGIN` statement. After an error
     /// no transaction is open; a discarded connection runs nothing more.
@@ -172,19 +172,6 @@ impl PooledConnection {
 }
 
 impl Transaction<'_> {
-    /// The deadline of a unit of work for a caller, from now: for a step that
-    /// follows a run with no deadline ([`Transaction::run_schema_change`]),
-    /// which has used up an earlier deadline.
-    pub fn caller_work_deadline(&self) -> WorkDeadline {
-        self.connection.caller_work_deadline()
-    }
-
-    /// The deadline of a unit of the worker parent, from now, as
-    /// [`PooledConnection::worker_parent_work_deadline`].
-    pub fn worker_parent_work_deadline(&self) -> WorkDeadline {
-        self.connection.worker_parent_work_deadline()
-    }
-
     /// Runs one statement in the transaction and reads every row.
     ///
     /// A failure aborts the transaction (`StatementRefused`) or breaks it
@@ -230,9 +217,10 @@ impl Transaction<'_> {
         result
     }
 
-    /// Runs a schema change in the transaction with no deadline, as
-    /// [`PooledConnection::run_schema_change`]. Failures as in
-    /// [`Transaction::query`].
+    /// Runs a schema change in the transaction with no deadline, after
+    /// setting `statement_timeout` to 0 for the rest of the transaction
+    /// ([`PooledConnection::run_schema_change_in_transaction`]). Failures as
+    /// in [`Transaction::query`].
     pub(crate) async fn run_schema_change(
         &mut self,
         change: &SchemaChange<'_>,
@@ -240,7 +228,10 @@ impl Transaction<'_> {
     ) -> Result<(), StatementFailure> {
         let name = change.script().name();
         self.ensure_open(name)?;
-        let result = self.connection.run_schema_change(change, lock).await;
+        let result = self
+            .connection
+            .run_schema_change_in_transaction(change, lock)
+            .await;
         self.observe(name, &result);
         result
     }

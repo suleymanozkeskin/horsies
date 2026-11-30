@@ -56,21 +56,25 @@ impl StatementLog {
     }
 }
 
-/// Checks out a connection of `pool` for broker work whose first statement
-/// is `first`. Broker work is never reserved work, so the checkout passes the
-/// reserve gate ([`CheckoutClass::Batch`]).
+/// Checks out a connection of `pool` for a unit of broker work whose first
+/// statement is `first` and whose deadline is `deadline`, built by the
+/// caller before this checkout. Broker work is never reserved work, so the
+/// checkout passes the reserve gate ([`CheckoutClass::Batch`]).
 ///
 /// Errors: the failed checkout as `first`'s `NotSent`.
 pub(crate) async fn checkout_batch(
     pool: &CorePool,
     first: &TypedStatement,
+    deadline: WorkDeadline,
 ) -> Result<PooledConnection, BrokerError> {
-    pool.checkout(CheckoutClass::Batch).await.map_err(|cause| {
-        BrokerError::Statement(StatementFailure::NotSent {
-            statement: first.name(),
-            cause: NotSentCause::Checkout(cause),
+    pool.checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            BrokerError::Statement(StatementFailure::NotSent {
+                statement: first.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
         })
-    })
 }
 
 /// Runs one statement on a checked-out connection and reads every row,

@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{one_row, query_on, scalar, StatementLog};
 use crate::core::history::errors::HistoryError;
-use crate::db::{ParameterType, PooledConnection, TypedStatement};
+use crate::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 
 fn validate(class_key: &str) -> Result<(), HistoryError> {
     if class_key.is_empty() {
@@ -34,10 +34,10 @@ pub(crate) async fn unlock_leaf_in_session(
     log: StatementLog,
     class_key: &str,
     anchor: DateTime<Utc>,
+    deadline: WorkDeadline,
 ) -> Result<(), HistoryError> {
     validate(class_key)?;
     let statement = &UNLOCK_LEAF_SESSION_LOCK;
-    let deadline = connection.worker_parent_work_deadline();
     let rows = query_on(
         connection,
         log,

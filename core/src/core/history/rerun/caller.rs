@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::{one_row, RowDecodeError};
 use crate::db::{
     ParameterBinder, ParameterType, Row, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline,
 };
 
 /// The types a caller statement binds and reads: built-in PostgreSQL types
@@ -473,10 +474,31 @@ pub enum OwnTransactionError {
     RowDecode(#[from] RowDecodeError),
 }
 
+/// The core's own transaction with the deadline of its unit of work: every
+/// statement of the rerun runs within that one deadline.
+pub(crate) struct OwnTransaction<'t, 'c> {
+    transaction: &'t mut Transaction<'c>,
+    deadline: WorkDeadline,
+}
+
+impl<'t, 'c> OwnTransaction<'t, 'c> {
+    /// `transaction`, whose statements run within `deadline`, the deadline
+    /// that its unit built before its checkout.
+    pub(crate) fn new(
+        transaction: &'t mut Transaction<'c>,
+        deadline: WorkDeadline,
+    ) -> OwnTransaction<'t, 'c> {
+        OwnTransaction {
+            transaction,
+            deadline,
+        }
+    }
+}
+
 /// The core's own path: its transaction runs the statement with the core's
 /// typed parameters (the frozen text, not the cast text: the core's driver
-/// sends the types).
-impl CallerTransaction for Transaction<'_> {
+/// sends the types), within the deadline of its unit.
+impl CallerTransaction for OwnTransaction<'_, '_> {
     type Error = OwnTransactionError;
 
     async fn query_one(
@@ -488,8 +510,7 @@ impl CallerTransaction for Transaction<'_> {
             binder = bind_value(binder, value);
         }
         let bound = binder.finish();
-        let deadline = self.caller_work_deadline();
-        let rows = self.query(&bound, deadline).await?;
+        let rows = self.transaction.query(&bound, self.deadline).await?;
         let row = one_row(rows, statement.statement)?;
         Ok(decode_row(&row, statement)?)
     }

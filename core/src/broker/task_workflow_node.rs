@@ -9,11 +9,12 @@
 //! node with this one statement, only for an attempt of a workflow task
 //! that the worker ended. The claim and the start pay nothing for it.
 //!
-//! The read is bounded: the wait for a pooled connection is at most
-//! [`TASK_WORKFLOW_NODE_CHECKOUT_WAIT`], and the statement gets its cancel
-//! request after [`TASK_WORKFLOW_NODE_STATEMENT_BOUND`]. A statement that is
-//! cancelled ends within the cancel request bound and the cancel grace of
-//! the statement layer ([`TASK_WORKFLOW_NODE_READ_END`]).
+//! The read is bounded by one deadline from before the checkout: the wait
+//! for a pooled connection is at most [`TASK_WORKFLOW_NODE_CHECKOUT_WAIT`],
+//! and the statement gets its cancel request at the end of the read, at
+//! least [`TASK_WORKFLOW_NODE_STATEMENT_BOUND`] after the checkout. A
+//! statement that is cancelled ends within the cancel request bound and the
+//! cancel grace of the statement layer ([`TASK_WORKFLOW_NODE_READ_END`]).
 
 use std::time::Duration;
 
@@ -24,15 +25,22 @@ use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
 use crate::db::{
-    CheckoutClass, CorePool, NotSentCause, ParameterType, Row, StatementFailure, TypedStatement,
-    WorkDeadline, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    CheckoutClass, CorePool, ExplicitReadBound, NotSentCause, ParameterType, Row, StatementFailure,
+    TypedStatement, WorkDeadline, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 
 /// The longest wait of the read for a pooled connection.
 pub const TASK_WORKFLOW_NODE_CHECKOUT_WAIT: Duration = Duration::from_secs(1);
 
-/// The longest run of the statement of the read before its cancel request.
+/// The shortest run of the statement of the read before its cancel request:
+/// the statement gets the time of the read that the checkout left.
 pub const TASK_WORKFLOW_NODE_STATEMENT_BOUND: Duration = Duration::from_secs(1);
+
+/// The bound of the whole read, its checkout included.
+const TASK_WORKFLOW_NODE_READ_BOUND: ExplicitReadBound = ExplicitReadBound::checkout_then_statement(
+    TASK_WORKFLOW_NODE_CHECKOUT_WAIT,
+    TASK_WORKFLOW_NODE_STATEMENT_BOUND,
+);
 
 /// The longest time of the read: the wait for a connection, the statement,
 /// and the end of a statement cancelled at its bound (the cancel request and
@@ -81,7 +89,7 @@ impl PostgresBroker {
     /// Errors: [`BrokerError::PoolSettings`] (nothing sent);
     /// [`BrokerError::Statement`]: no connection within
     /// [`TASK_WORKFLOW_NODE_CHECKOUT_WAIT`] (nothing sent), a refusal or a
-    /// cancel at [`TASK_WORKFLOW_NODE_STATEMENT_BOUND`]; transient when its
+    /// cancel at the end of the read; transient when its
     /// cause may clear. [`BrokerError::RowDecode`] and
     /// [`BrokerError::ClaimContract`] for rows outside the statement's
     /// contract (two rows, a node index outside 0 to
@@ -104,8 +112,9 @@ pub(crate) async fn read_task_workflow_node(
     let statement = &TASK_WORKFLOW_NODE;
     let bound = statement.bind().value(&task_id).finish();
     log.log(statement);
+    let deadline = WorkDeadline::explicit_read(TASK_WORKFLOW_NODE_READ_BOUND);
     let mut connection = pool
-        .checkout_within(CheckoutClass::Batch, TASK_WORKFLOW_NODE_CHECKOUT_WAIT)
+        .checkout_before(CheckoutClass::Batch, deadline)
         .await
         .map_err(|cause| {
             BrokerError::Statement(StatementFailure::NotSent {
@@ -113,12 +122,7 @@ pub(crate) async fn read_task_workflow_node(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let rows = connection
-        .query(
-            &bound,
-            WorkDeadline::explicit_read(TASK_WORKFLOW_NODE_STATEMENT_BOUND),
-        )
-        .await?;
+    let rows = connection.query(&bound, deadline).await?;
     let wire = rows
         .iter()
         .map(node_columns)

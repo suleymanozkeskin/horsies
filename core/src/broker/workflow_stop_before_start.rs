@@ -33,12 +33,13 @@
 
 use uuid::Uuid;
 
-use crate::broker::child_writes::{query_within, WriteDeadline};
+use crate::broker::child_writes::query_within;
 use crate::broker::core_rows::{column, one_row, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::expiry_and_orphans::prestart_expiry_result;
 use crate::broker::postgres::PostgresBroker;
 use crate::core::lifecycle::OwnedClaim;
+use crate::db::WorkDeadline;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
 /// `horsies_workflow_task_stop_before_start`. Parameters in order: the task,
@@ -229,7 +230,7 @@ pub(crate) async fn stop_before_start(
     task_id: Uuid,
     fence: &OwnedClaim,
     orphan_self_heal: OrphanSelfHeal,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> Result<StopBeforeStart, BrokerError> {
     let expiry_result = prestart_expiry_result(task_id, &fence.worker_id)?;
     let self_heal = orphan_self_heal.as_argument();
@@ -260,7 +261,7 @@ impl PostgresBroker {
     /// autocommit on the main core pool, checked out as reserved work, fenced
     /// to `fence` (this worker, the claim generation of the start), within
     /// `deadline`, the rest of the start attempt whose miss path it is
-    /// ([`WriteDeadline::rest_of_start_attempt`]). The function judges the
+    /// ([`WorkDeadline::rest_of_start_attempt`]). The function judges the
     /// task again under its own locks; see the module documentation for the
     /// steps and [`StopBeforeStart`] for the outcomes.
     ///
@@ -276,7 +277,7 @@ impl PostgresBroker {
         task_id: Uuid,
         fence: &OwnedClaim,
         orphan_self_heal: OrphanSelfHeal,
-        deadline: WriteDeadline,
+        deadline: WorkDeadline,
     ) -> Result<StopBeforeStart, BrokerError> {
         self.ensure_client_family_for_write().await?;
         let (open, _write) = self.core_pools_for_write()?;

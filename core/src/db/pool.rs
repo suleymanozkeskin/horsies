@@ -42,7 +42,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
-use super::deadline::WorkDeadline;
+use super::deadline::{PartitionDdlBound, WorkDeadline};
 use super::failure::{
     error_scope, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure, ErrorScope,
     NotSentCause, RefusalCause, StatementFailure, UnknownOutcomeCause,
@@ -88,6 +88,11 @@ pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 pub const KEPT_SESSION_SETUP_SQL: &str = "SET jit = off";
 
 const PING_SQL: &str = "SELECT 1";
+
+/// The setting that a schema change in a transaction runs first: no
+/// statement timeout for the rest of the transaction. A role or database
+/// default `statement_timeout` would otherwise cancel a migration.
+pub(crate) const SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = 0;";
 
 const LOG_TARGET: &str = "horsies.db";
 
@@ -260,8 +265,8 @@ pub enum ConnectionAge {
 }
 
 /// The loop work that a pool carries. It decides the deadline of the worker
-/// parent's own work ([`WorkDeadline::worker_parent_work`] and
-/// [`WorkDeadline::end_write`]).
+/// parent's own work ([`WorkDeadline::worker_parent_work`],
+/// [`WorkDeadline::end_write`] and the work of a leaf creation).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LoopWork {
     /// The pool serves a handle without a worker parent (a producer, a tool,
@@ -295,11 +300,11 @@ pub(crate) struct PoolDeadlines {
 }
 
 impl PoolDeadlines {
-    pub(crate) fn caller_work_deadline(&self) -> WorkDeadline {
+    fn caller_work_deadline(&self) -> WorkDeadline {
         WorkDeadline::caller_work(self.checkout_wait)
     }
 
-    pub(crate) fn worker_parent_work_deadline(&self) -> WorkDeadline {
+    fn worker_parent_work_deadline(&self) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => self.caller_work_deadline(),
             LoopWork::WorkerParent {
@@ -308,13 +313,23 @@ impl PoolDeadlines {
         }
     }
 
-    pub(crate) fn end_write_deadline(&self) -> WorkDeadline {
+    fn end_write_deadline(&self) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => self.caller_work_deadline(),
             LoopWork::WorkerParent {
                 runner_heartbeat_interval,
             } => WorkDeadline::end_write(runner_heartbeat_interval, runner_heartbeat_interval),
         }
+    }
+
+    fn leaf_creation_deadline(&self, lock_wait: Duration) -> WorkDeadline {
+        let work = match self.loop_work {
+            LoopWork::NoLoops => self.checkout_wait,
+            LoopWork::WorkerParent {
+                runner_heartbeat_interval,
+            } => runner_heartbeat_interval,
+        };
+        WorkDeadline::partition_ddl(PartitionDdlBound::LeafCreation { lock_wait, work })
     }
 }
 
@@ -692,23 +707,41 @@ impl CorePool {
         self
     }
 
-    /// The deadline of a unit of work for a caller, from now.
+    /// The deadline of a unit of work for a caller that starts now, before
+    /// its checkout. The unit passes the same value to its checkout
+    /// ([`CorePool::checkout_before`]) and to each of its statements.
     pub(crate) fn caller_work_deadline(&self) -> WorkDeadline {
         self.deadlines.caller_work_deadline()
     }
 
-    /// The deadline of a unit of the worker parent, from now: one runner
-    /// heartbeat interval on a worker pool, the caller-work deadline on a
-    /// pool without worker loops ([`LoopWork::NoLoops`]).
+    /// The deadline of a unit of the worker parent that starts now, before
+    /// its checkout: one runner heartbeat interval on a worker pool, the
+    /// caller-work deadline on a pool without worker loops
+    /// ([`LoopWork::NoLoops`]).
     pub(crate) fn worker_parent_work_deadline(&self) -> WorkDeadline {
         self.deadlines.worker_parent_work_deadline()
     }
 
-    /// The deadline of one send of the durable end path, from now: one runner
-    /// heartbeat interval on a worker pool, the caller-work deadline on a pool
-    /// without worker loops.
+    /// The deadline of one send of the durable end path that starts now,
+    /// before its checkout: one runner heartbeat interval on a worker pool,
+    /// the caller-work deadline on a pool without worker loops.
     pub(crate) fn end_write_deadline(&self) -> WorkDeadline {
         self.deadlines.end_write_deadline()
+    }
+
+    /// The deadline of the creation of one partition leaf that starts now,
+    /// before its checkout: `lock_wait` (the lock wait of the leaf function,
+    /// which answers `BUSY` after it), then the work of a unit of the worker
+    /// parent on a worker pool, or `pool_timeout_seconds` on a pool without
+    /// worker loops.
+    pub(crate) fn leaf_creation_deadline(&self, lock_wait: Duration) -> WorkDeadline {
+        self.deadlines.leaf_creation_deadline(lock_wait)
+    }
+
+    /// The declared `pool_timeout_seconds` of the pool: the bound of a unit
+    /// of caller work ([`CorePool::caller_work_deadline`]).
+    pub(crate) fn caller_work_bound(&self) -> Duration {
+        self.deadlines.checkout_wait
     }
 
     /// The size of the pool and its reserve.
@@ -750,7 +783,31 @@ impl CorePool {
     ) -> Result<PooledConnection, CheckoutFailure> {
         let wait = wait.min(self.plan.checkout_wait);
         let started = Instant::now();
-        let permit = self.pass_gate(class, started, wait).await?;
+        // One bound over every step: the gate, deadpool's slot wait, the
+        // recycle of each idle connection it tries, the create of a new one,
+        // and the statement-pooling check. deadpool runs them one after
+        // another, each with its own timeout, so their sum could pass
+        // `wait`. A step cut here drops its connection, which is discarded
+        // (see `checkout_steps`).
+        match tokio::time::timeout(wait, self.checkout_steps(class, started, wait)).await {
+            Ok(checked_out) => checked_out,
+            Err(_elapsed) => Err(CheckoutFailure::TimedOut {
+                role: self.plan.role,
+                waited: started.elapsed(),
+            }),
+        }
+    }
+
+    /// The steps of [`CorePool::checkout_within`]. The connection is
+    /// discarded when it is dropped before the statement-pooling check
+    /// passed: a check cut by the bound may leave a transaction open.
+    async fn checkout_steps(
+        &self,
+        class: CheckoutClass,
+        started: Instant,
+        wait: Duration,
+    ) -> Result<PooledConnection, CheckoutFailure> {
+        let permit = self.pass_gate(class).await?;
         let remaining = wait.saturating_sub(started.elapsed());
         let object = self
             .pool
@@ -759,11 +816,10 @@ impl CorePool {
             .map_err(|error| self.checkout_failure(error, started))?;
         let mut connection = PooledConnection {
             object,
-            disposition: Disposition::Reusable,
+            disposition: Disposition::Discard,
             protocol: self.plan.protocol,
             connect: Arc::clone(&self.connect),
             plan: self.plan,
-            deadlines: self.deadlines,
             _permit: permit,
         };
         let role = self.plan.role;
@@ -773,13 +829,15 @@ impl CorePool {
             .pooling_check_passed
             .get_or_try_init(move || run_pooling_check(checked, role, connect))
             .await?;
+        connection.disposition = Disposition::Reusable;
         Ok(connection)
     }
 
-    /// Checks out a connection as [`CorePool::checkout`] does, waiting at
-    /// most the time left of `deadline` or the pool's `checkout_wait`,
-    /// whichever is shorter. A connection that has to be opened is opened
-    /// within the same time.
+    /// Checks out the connection of a unit of work whose deadline is
+    /// `deadline`, as [`CorePool::checkout`] does. The checkout waits at most
+    /// the time left of `deadline` (or the checkout cap of its class), and
+    /// the pool's `checkout_wait`, whichever is shortest; a connection that
+    /// has to be opened is opened within the same time.
     ///
     /// Errors: [`CheckoutFailure`]; `TimedOut` also when `deadline` had
     /// passed before the call. After an error nothing was sent and no
@@ -789,8 +847,8 @@ impl CorePool {
         class: CheckoutClass,
         deadline: WorkDeadline,
     ) -> Result<PooledConnection, CheckoutFailure> {
-        match deadline.left() {
-            Some(left) => self.checkout_within(class, left).await,
+        match deadline.checkout_left() {
+            Some(wait) => self.checkout_within(class, wait).await,
             None => Err(CheckoutFailure::TimedOut {
                 role: self.plan.role,
                 waited: deadline.bound(),
@@ -848,12 +906,9 @@ impl CorePool {
         }
     }
 
-    async fn pass_gate(
-        &self,
-        class: CheckoutClass,
-        started: Instant,
-        wait: Duration,
-    ) -> Result<GatePermit, CheckoutFailure> {
+    /// The permit of the reserve gate. Waits as long as the caller lets it:
+    /// [`CorePool::checkout_within`] bounds the wait.
+    async fn pass_gate(&self, class: CheckoutClass) -> Result<GatePermit, CheckoutFailure> {
         let batch_permits = match (&self.gate, class) {
             (ReserveGate::Ungated, _) | (ReserveGate::KeepFree { .. }, CheckoutClass::Reserved) => {
                 return Ok(GatePermit::NotGated)
@@ -862,14 +917,10 @@ impl CorePool {
                 Arc::clone(batch_permits)
             }
         };
-        match tokio::time::timeout(wait, batch_permits.acquire_owned()).await {
-            Ok(Ok(permit)) => Ok(GatePermit::Held { _permit: permit }),
-            Ok(Err(_closed)) => Err(CheckoutFailure::PoolClosed {
+        match batch_permits.acquire_owned().await {
+            Ok(permit) => Ok(GatePermit::Held { _permit: permit }),
+            Err(_closed) => Err(CheckoutFailure::PoolClosed {
                 role: self.plan.role,
-            }),
-            Err(_elapsed) => Err(CheckoutFailure::TimedOut {
-                role: self.plan.role,
-                waited: started.elapsed(),
             }),
         }
     }
@@ -903,10 +954,10 @@ impl CorePool {
 }
 
 /// deadpool's timeouts for one checkout: the wait for a free slot and the
-/// create of a new connection each get `wait`, so a checkout that opens a
-/// connection ends within `wait` of its start as well. (The slot wait and the
-/// create run one after the other; the checkout passes the time left to the
-/// create.)
+/// create of a new connection each get `wait`, and the recycle of each idle
+/// connection gets [`IDLE_PING_BOUND`]. deadpool runs them one after another,
+/// so [`CorePool::checkout_within`] bounds the whole checkout by `wait` on
+/// top of them.
 fn checkout_timeouts(wait: Duration) -> Timeouts {
     Timeouts {
         wait: Some(wait),
@@ -923,12 +974,17 @@ fn not_sent(statement: &BoundStatement<'_>, cause: CheckoutFailure) -> Statement
 }
 
 /// What happens to a connection when its guard drops.
+///
+/// A run marks the connection `Discard` before it sends, and only its
+/// settle marks it `Reusable` again. So a run whose future is dropped (a
+/// caller's timeout, a cancelled task) leaves the connection out of the
+/// pool: its statement may still run, or carry a cancel request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Disposition {
     /// Back to the pool, with the check-in time recorded.
     Reusable,
     /// Out of the pool: the state is unknown (a lost reply, a statement that
-    /// may still run, a broken session).
+    /// may still run, a broken session, a run whose future was dropped).
     Discard,
 }
 
@@ -940,25 +996,12 @@ pub struct PooledConnection {
     protocol: StatementProtocol,
     connect: Arc<ConnectPlan>,
     plan: PoolPlan,
-    deadlines: PoolDeadlines,
     /// Released after the connection went back to the pool (fields drop in
     /// order).
     _permit: GatePermit,
 }
 
 impl PooledConnection {
-    /// The deadline of a unit of work for a caller, from now (the
-    /// `pool_timeout_seconds` of this connection's pool).
-    pub(crate) fn caller_work_deadline(&self) -> WorkDeadline {
-        self.deadlines.caller_work_deadline()
-    }
-
-    /// The deadline of a unit of the worker parent, from now, as
-    /// [`CorePool::worker_parent_work_deadline`].
-    pub(crate) fn worker_parent_work_deadline(&self) -> WorkDeadline {
-        self.deadlines.worker_parent_work_deadline()
-    }
-
     /// Runs one statement and reads every row, within `deadline`.
     pub async fn query(
         &mut self,
@@ -968,6 +1011,7 @@ impl PooledConnection {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
+        self.disposition = Disposition::Discard;
         let outcome = run_bounded(
             query_rows(&self.object.client, self.protocol, statement),
             bounding,
@@ -986,6 +1030,7 @@ impl PooledConnection {
         let name = statement.statement().name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
+        self.disposition = Disposition::Discard;
         let outcome = run_bounded(
             execute_count(&self.object.client, self.protocol, statement),
             bounding,
@@ -1036,6 +1081,7 @@ impl PooledConnection {
         let name = command.name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
+        self.disposition = Disposition::Discard;
         let outcome = run_bounded(run_command(&self.object.client, command.sql()), bounding).await;
         self.settle(name, outcome)
     }
@@ -1051,16 +1097,23 @@ impl PooledConnection {
         let name = script.name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
+        self.disposition = Disposition::Discard;
         let outcome = run_bounded(run_command(&self.object.client, script.sql()), bounding).await;
         self.settle(name, outcome)
     }
 
-    /// Runs one schema change (simple query protocol, no parameters) with no
-    /// deadline: the only run of the core that has none. A migration text or
-    /// an index build runs as long as the table needs. The lock proof means
-    /// that the install lock is held, so no other installer waits on it
-    /// unbounded. Only the connection's own bounds (TCP user timeout and
-    /// keepalives) end a lost connection.
+    /// Runs one schema change in autocommit (simple query protocol, no
+    /// parameters) with no deadline: with
+    /// [`PooledConnection::run_schema_change_in_transaction`], the only run of
+    /// the core that has none. An index build (`CREATE INDEX CONCURRENTLY`,
+    /// which no transaction block may hold) runs as long as the table needs.
+    /// The lock proof means that the install lock is held, so no other
+    /// installer waits on it unbounded. Only the connection's own bounds (TCP
+    /// user timeout and keepalives) end a lost connection.
+    ///
+    /// The session `statement_timeout` applies: the installer sets it to 0
+    /// around the run and restores it after, so that a role or database
+    /// default does not cancel the build.
     ///
     /// Errors: the three outcomes of a statement.
     pub(crate) async fn run_schema_change(
@@ -1069,13 +1122,39 @@ impl PooledConnection {
         _lock: &InstallLockHeld,
     ) -> Result<(), StatementFailure> {
         let script = change.script();
-        let name = script.name();
+        self.run_unbounded(script.name(), script.sql()).await
+    }
+
+    /// Runs one schema change inside the open transaction of this connection
+    /// (a migration text, a step of an index swap), as
+    /// [`PooledConnection::run_schema_change`]. The same simple query first
+    /// sets `statement_timeout` to 0 for the rest of the transaction
+    /// ([`SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL`]), so a role or database
+    /// default does not cancel the change. PostgreSQL 13 and later time each
+    /// statement of a simple query on its own, so the setting applies to the
+    /// statements after it. [`crate::db::Transaction::run_schema_change`] is
+    /// the form that callers use.
+    ///
+    /// Errors: the three outcomes of a statement.
+    pub(crate) async fn run_schema_change_in_transaction(
+        &mut self,
+        change: &SchemaChange<'_>,
+        _lock: &InstallLockHeld,
+    ) -> Result<(), StatementFailure> {
+        let script = change.script();
+        let sql = format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{}", script.sql());
+        self.run_unbounded(script.name(), &sql).await
+    }
+
+    /// Runs `sql` with no deadline.
+    async fn run_unbounded(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+    ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
-        let outcome = run_bounded(
-            run_command(&self.object.client, script.sql()),
-            Bounding::Unbounded,
-        )
-        .await;
+        self.disposition = Disposition::Discard;
+        let outcome = run_bounded(run_command(&self.object.client, sql), Bounding::Unbounded).await;
         self.settle(name, outcome)
     }
 
@@ -1096,6 +1175,7 @@ impl PooledConnection {
         let name = ddl.name();
         self.ensure_usable(name)?;
         let bounding = self.bounding(name, deadline)?;
+        self.disposition = Disposition::Discard;
         let sql = ddl.sql();
         let outcome = run_bounded(run_command(&self.object.client, &sql), bounding).await;
         self.settle(name, outcome)
@@ -1110,7 +1190,7 @@ impl PooledConnection {
         statement: &'static str,
         deadline: WorkDeadline,
     ) -> Result<Bounding, StatementFailure> {
-        let Some(left) = deadline.left() else {
+        let Some(left) = deadline.statement_left() else {
             return Err(StatementFailure::NotSent {
                 statement,
                 cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
@@ -1121,7 +1201,7 @@ impl PooledConnection {
         };
         Ok(Bounding::CancelAfter {
             left,
-            bound: deadline.bound(),
+            bound: deadline.statement_bound(),
             target: Box::new(CancelTarget {
                 token: self.object.client.cancel_token(),
                 tls: self.connect.tls().clone(),
@@ -1130,14 +1210,21 @@ impl PooledConnection {
         })
     }
 
+    /// The answer of a run that ended. Only a run that ended without a
+    /// cancel request gives the connection back to the pool; [`Self::classify`]
+    /// discards it again after a failure that leaves its state unknown.
     fn settle<T>(
         &mut self,
         statement: &'static str,
         outcome: BoundedOutcome<T>,
     ) -> Result<T, StatementFailure> {
         match outcome {
-            BoundedOutcome::Completed(Ok(value)) => Ok(value),
+            BoundedOutcome::Completed(Ok(value)) => {
+                self.disposition = Disposition::Reusable;
+                Ok(value)
+            }
             BoundedOutcome::Completed(Err(attempt)) => {
+                self.disposition = Disposition::Reusable;
                 Err(self.classify(statement, attempt, CancelContext::NotCancelled))
             }
             // A cancel names the backend, not the statement: a stale cancel
@@ -1366,6 +1453,29 @@ mod tests {
         let caller = plan.caller_work_deadline();
         assert_eq!(caller.class(), DeadlineClass::CallerWork);
         assert_eq!(caller.bound(), POOL_TIMEOUT);
+    }
+
+    /// A leaf creation waits at most the lock wait of the leaf function and
+    /// then has the work bound of the pool's units, so the server answers
+    /// `BUSY` before the client deadline.
+    #[test]
+    fn a_leaf_creation_gets_the_lock_wait_and_the_work_bound_of_the_pool() {
+        use super::super::deadline::DeadlineClass;
+
+        let lock_wait = Duration::from_secs(2);
+        for (loop_work, work) in [
+            (LoopWork::NoLoops, POOL_TIMEOUT),
+            (
+                LoopWork::WorkerParent {
+                    runner_heartbeat_interval: RUNNER_INTERVAL,
+                },
+                RUNNER_INTERVAL,
+            ),
+        ] {
+            let deadline = plan_with(loop_work).leaf_creation_deadline(lock_wait);
+            assert_eq!(deadline.class(), DeadlineClass::PartitionDdl);
+            assert_eq!(deadline.bound(), lock_wait + work, "{loop_work:?}");
+        }
     }
 
     fn keep(count: u32) -> Reserve {

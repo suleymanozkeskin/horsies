@@ -36,7 +36,7 @@ use crate::core::python_text::python_isoformat_utc;
 use crate::core::{OperationalCode, TaskError, TaskErrorKind, TaskResult};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, ParameterType, RollbackOutcome, Transaction,
-    TypedStatement,
+    TypedStatement, WorkDeadline,
 };
 use crate::log_targets::STALE_RUNNING_PASS;
 use crate::telemetry::labels::{RecoveryAction, RecoveryStep};
@@ -1127,7 +1127,13 @@ async fn run_under_gate(
         pass.await;
         return GatedPass::Ungated;
     }
-    let mut connection = match pool.checkout(CheckoutClass::Reserved).await {
+    // One unit takes the gate: the checkout, BEGIN, the try-lock, and the
+    // rollback when the gate is busy.
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = match pool
+        .checkout_before(CheckoutClass::Reserved, deadline)
+        .await
+    {
         Ok(connection) => connection,
         Err(error) => {
             tracing::warn!(
@@ -1137,7 +1143,6 @@ async fn run_under_gate(
             return GatedPass::Unavailable;
         }
     };
-    let deadline = connection.worker_parent_work_deadline();
     let mut gate = match connection
         .begin(IsolationLevel::ServerDefault, deadline)
         .await
@@ -1151,10 +1156,10 @@ async fn run_under_gate(
             return GatedPass::Unavailable;
         }
     };
-    match try_gate_lock(&mut gate, log, key).await {
+    match try_gate_lock(&mut gate, log, key, deadline).await {
         Ok(true) => {}
         Ok(false) => {
-            end_gate(gate).await;
+            end_gate(gate, deadline).await;
             return GatedPass::Busy;
         }
         Err(error) => {
@@ -1162,13 +1167,14 @@ async fn run_under_gate(
                 %error,
                 "periodic-pass advisory gate failed: {error}; skipping interval",
             );
-            end_gate(gate).await;
+            end_gate(gate, deadline).await;
             return GatedPass::Unavailable;
         }
     }
     pass.await;
-    // The pass held the gate for as long as it ran: its deadline starts now.
-    let deadline = gate.worker_parent_work_deadline();
+    // The pass held the gate for as long as it ran. The release is a unit of
+    // its own on the held connection: its deadline starts now.
+    let deadline = pool.worker_parent_work_deadline();
     if let Err(error) = gate.commit(deadline).await {
         tracing::warn!(
             %error,
@@ -1178,8 +1184,9 @@ async fn run_under_gate(
     GatedPass::Held
 }
 
-/// One `pg_try_advisory_xact_lock` on `key` in the gate transaction: whether
-/// this transaction now holds the gate.
+/// One `pg_try_advisory_xact_lock` on `key` in the gate transaction, within
+/// the `deadline` of the unit that takes the gate: whether this transaction
+/// now holds the gate.
 ///
 /// Errors: the statement's [`BrokerError::Statement`], or
 /// [`BrokerError::RowDecode`] for a reply that is not one boolean.
@@ -1187,19 +1194,19 @@ async fn try_gate_lock(
     gate: &mut Transaction<'_>,
     log: StatementLog,
     key: i64,
+    deadline: WorkDeadline,
 ) -> Result<bool, BrokerError> {
     let statement = &GATE_TRY_LOCK;
-    let deadline = gate.worker_parent_work_deadline();
     let rows = query_in(gate, log, &statement.bind().value(&key).finish(), deadline).await?;
     let acquired: bool = scalar(&one_row(rows, statement)?, statement)?;
     Ok(acquired)
 }
 
 /// Ends a gate transaction that does not hold the gate, or whose lock
-/// statement failed. A failed rollback discards the connection; the server
-/// ends the transaction when the socket closes.
-async fn end_gate(gate: Transaction<'_>) {
-    let deadline = gate.worker_parent_work_deadline();
+/// statement failed, within the `deadline` of the unit that took it. A
+/// failed rollback discards the connection; the server ends the transaction
+/// when the socket closes.
+async fn end_gate(gate: Transaction<'_>, deadline: WorkDeadline) {
     let _ended: RollbackOutcome = gate.rollback(deadline).await;
 }
 

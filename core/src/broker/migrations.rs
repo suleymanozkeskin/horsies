@@ -96,6 +96,7 @@ use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
     RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline,
 };
 pub(crate) mod proof;
 use proof::{InstallLockHeld, SchemaChange};
@@ -1377,15 +1378,16 @@ enum ExactIndexState {
     Differs,
 }
 
-/// Reads who holds `name`, against `table` ([`READ_INDEX_HOLDER`]).
+/// Reads who holds `name`, against `table` ([`READ_INDEX_HOLDER`]), within
+/// `deadline`.
 async fn index_holder_on(
     connection: &mut PooledConnection,
     name: &'static str,
     table: &'static str,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<IndexHolder, SchemaInstallError> {
     let statement = &READ_INDEX_HOLDER;
-    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
@@ -1402,9 +1404,9 @@ async fn index_holder_in(
     name: &'static str,
     table: &'static str,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<IndexHolder, SchemaInstallError> {
     let statement = &READ_INDEX_HOLDER;
-    let deadline = transaction.caller_work_deadline();
     let rows = query_in(
         transaction,
         log,
@@ -1490,9 +1492,7 @@ async fn install_exact_indexes(
                     index = index.name,
                     "building an index of a schema migration"
                 );
-                connection
-                    .run_schema_change(&SchemaChange::of(&index.create), lock)
-                    .await?;
+                run_concurrent_change(connection, lock, &index.create, log).await?;
             }
             ExactIndexState::Differs => {
                 tracing::info!(
@@ -1520,7 +1520,7 @@ async fn drop_leftover(
     drop: &SqlScript,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    match index_holder_on(connection, name, table, log).await? {
+    match index_holder_on(connection, name, table, log, lock.step_deadline()).await? {
         IndexHolder::Absent => Ok(()),
         IndexHolder::Other => Err(name_held_elsewhere(version, name, table)),
         IndexHolder::Table => {
@@ -1528,11 +1528,94 @@ async fn drop_leftover(
                 index = name,
                 "dropping an index that an interrupted install left"
             );
-            Ok(connection
-                .run_schema_change(&SchemaChange::of(drop), lock)
-                .await?)
+            run_concurrent_change(connection, lock, drop, log).await
         }
     }
+}
+
+/// The session `statement_timeout` before a schema change in autocommit.
+static READ_SESSION_STATEMENT_TIMEOUT: TypedStatement = TypedStatement::new(
+    "read_session_statement_timeout",
+    "SELECT current_setting('statement_timeout') AS statement_timeout",
+    &[],
+);
+
+/// `set_config('statement_timeout', $1, false)`: the session statement
+/// timeout, as text (`0`, or the value read before the change).
+static SET_SESSION_STATEMENT_TIMEOUT: TypedStatement = TypedStatement::new(
+    "set_session_statement_timeout",
+    "SELECT set_config('statement_timeout', $1, false)",
+    &[ParameterType::Text],
+);
+
+/// The session `statement_timeout` with which a schema change in autocommit
+/// runs: none.
+const NO_STATEMENT_TIMEOUT: &str = "0";
+
+/// Runs one schema change in autocommit (an index build or drop that no
+/// transaction block may hold) with no statement timeout: the session
+/// `statement_timeout` is set to 0 before it and set back to the value read
+/// before it after, so that a role or database default does not cancel it.
+/// The read and the setting are one step; the setting back is another,
+/// after the change ran with no deadline.
+///
+/// Errors: `Statement` or `RowDecode` from the read or a setting, or the
+/// change's own `Statement`; the change's failure wins. A failed setting
+/// back discards the connection, so no pooled connection keeps the
+/// timeout of 0.
+async fn run_concurrent_change(
+    connection: &mut PooledConnection,
+    lock: &InstallLockHeld,
+    script: &SqlScript,
+    log: StatementLog,
+) -> Result<(), SchemaInstallError> {
+    let deadline = lock.step_deadline();
+    let rows = query_on(
+        connection,
+        log,
+        &READ_SESSION_STATEMENT_TIMEOUT.bind().finish(),
+        deadline,
+    )
+    .await?;
+    let prior: String = column(
+        &one_row(rows, &READ_SESSION_STATEMENT_TIMEOUT)?,
+        &READ_SESSION_STATEMENT_TIMEOUT,
+        "statement_timeout",
+    )?;
+    set_session_statement_timeout(connection, NO_STATEMENT_TIMEOUT, log, deadline).await?;
+    let changed = connection
+        .run_schema_change(&SchemaChange::of(script), lock)
+        .await;
+    let restored =
+        set_session_statement_timeout(connection, &prior, log, lock.step_deadline()).await;
+    match (changed, restored) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(failure), Ok(())) => Err(failure.into()),
+        (changed, Err(failure)) => {
+            connection.discard();
+            match changed {
+                Ok(()) => Err(failure.into()),
+                Err(change_failure) => Err(change_failure.into()),
+            }
+        }
+    }
+}
+
+/// Sets the session `statement_timeout` to `value` within `deadline`.
+async fn set_session_statement_timeout(
+    connection: &mut PooledConnection,
+    value: &str,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), StatementFailure> {
+    let _set = query_on(
+        connection,
+        log,
+        &SET_SESSION_STATEMENT_TIMEOUT.bind().value(&value).finish(),
+        deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Reads the state of `index` in a transaction that is rolled back: the
@@ -1548,14 +1631,14 @@ async fn inspect_exact_index(
     index: &ExactIndex,
     log: StatementLog,
 ) -> Result<ExactIndexState, SchemaInstallError> {
-    let deadline = connection.caller_work_deadline();
+    let deadline = lock.step_deadline();
     let mut transaction = connection
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await?;
-    let state = inspect_in(&mut transaction, lock, version, index, log).await;
+    let state = inspect_in(&mut transaction, lock, version, index, log, deadline).await;
     // The transaction read the catalog and built the temporary form only.
-    let deadline = transaction.caller_work_deadline();
-    let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
+    // The build ran with no deadline: the rollback is a new step.
+    let _rolled_back: RollbackOutcome = transaction.rollback(lock.step_deadline()).await;
     state
 }
 
@@ -1565,8 +1648,9 @@ async fn inspect_in(
     version: i64,
     index: &ExactIndex,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<ExactIndexState, SchemaInstallError> {
-    match index_holder_in(transaction, index.name, index.table, log).await? {
+    match index_holder_in(transaction, index.name, index.table, log, deadline).await? {
         IndexHolder::Absent => return Ok(ExactIndexState::Absent),
         IndexHolder::Other => return Err(name_held_elsewhere(version, index.name, index.table)),
         IndexHolder::Table => {}
@@ -1575,7 +1659,8 @@ async fn inspect_in(
         .run_schema_change(&SchemaChange::of(&index.expected), lock)
         .await?;
     let statement = &READ_INDEX_FORM_MATCHES;
-    let deadline = transaction.caller_work_deadline();
+    // The build ran with no deadline: the read after it is a new step.
+    let deadline = lock.step_deadline();
     let rows = query_in(
         transaction,
         log,
@@ -1611,13 +1696,9 @@ async fn replace_exact_index(
     index: &ExactIndex,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    connection
-        .run_schema_change(&SchemaChange::of(&index.build), lock)
-        .await?;
+    run_concurrent_change(connection, lock, &index.build, log).await?;
     swap_in_built_index(connection, lock, version, index, log).await?;
-    Ok(connection
-        .run_schema_change(&SchemaChange::of(&index.drop_claim), lock)
-        .await?)
+    run_concurrent_change(connection, lock, &index.drop_claim, log).await
 }
 
 /// The rename pair of [`replace_exact_index`], in one READ COMMITTED
@@ -1636,18 +1717,16 @@ async fn swap_in_built_index(
     index: &ExactIndex,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    let deadline = connection.caller_work_deadline();
+    let deadline = lock.step_deadline();
     let mut transaction = connection
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await?;
-    match swap_in(&mut transaction, lock, version, index, log).await {
-        Ok(()) => {
-            let deadline = transaction.caller_work_deadline();
-            Ok(transaction.commit(deadline).await?)
-        }
+    // The renames ran with no deadline: the end of the transaction is a new
+    // step.
+    match swap_in(&mut transaction, lock, version, index, log, deadline).await {
+        Ok(()) => Ok(transaction.commit(lock.step_deadline()).await?),
         Err(failure) => {
-            let deadline = transaction.caller_work_deadline();
-            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
+            let _rolled_back: RollbackOutcome = transaction.rollback(lock.step_deadline()).await;
             Err(failure)
         }
     }
@@ -1659,8 +1738,9 @@ async fn swap_in(
     version: i64,
     index: &ExactIndex,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<(), SchemaInstallError> {
-    match index_holder_in(transaction, index.name, index.table, log).await? {
+    match index_holder_in(transaction, index.name, index.table, log, deadline).await? {
         IndexHolder::Table => {}
         IndexHolder::Absent | IndexHolder::Other => {
             return Err(name_held_elsewhere(version, index.name, index.table))
@@ -1669,7 +1749,9 @@ async fn swap_in(
     transaction
         .run_schema_change(&SchemaChange::of(&index.claim), lock)
         .await?;
-    match index_holder_in(transaction, index.claim_name, index.table, log).await? {
+    // The rename ran with no deadline: the read after it is a new step.
+    let after = lock.step_deadline();
+    match index_holder_in(transaction, index.claim_name, index.table, log, after).await? {
         IndexHolder::Table => {}
         IndexHolder::Absent | IndexHolder::Other => {
             return Err(name_held_elsewhere(version, index.name, index.table))
@@ -1712,9 +1794,7 @@ async fn remove_retired_indexes(
             match claim_retired_index(connection, lock, migration.version, index, log).await? {
                 RetiredClaim::Claimed => {
                     tracing::info!(index = index.name, "dropping a retired index");
-                    connection
-                        .run_schema_change(&SchemaChange::of(&index.drop_claim), lock)
-                        .await?;
+                    run_concurrent_change(connection, lock, &index.drop_claim, log).await?;
                 }
                 RetiredClaim::Absent => {}
             }
@@ -1745,19 +1825,19 @@ async fn claim_retired_index(
     index: &RetiredIndex,
     log: StatementLog,
 ) -> Result<RetiredClaim, SchemaInstallError> {
-    let deadline = connection.caller_work_deadline();
+    let deadline = lock.step_deadline();
     let mut transaction = connection
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await?;
-    match claim_in(&mut transaction, lock, version, index, log).await {
+    // The rename ran with no deadline: the end of the transaction is a new
+    // step.
+    match claim_in(&mut transaction, lock, version, index, log, deadline).await {
         Ok(claim) => {
-            let deadline = transaction.caller_work_deadline();
-            transaction.commit(deadline).await?;
+            transaction.commit(lock.step_deadline()).await?;
             Ok(claim)
         }
         Err(failure) => {
-            let deadline = transaction.caller_work_deadline();
-            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
+            let _rolled_back: RollbackOutcome = transaction.rollback(lock.step_deadline()).await;
             Err(failure)
         }
     }
@@ -1769,8 +1849,9 @@ async fn claim_in(
     version: i64,
     index: &RetiredIndex,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<RetiredClaim, SchemaInstallError> {
-    match index_holder_in(transaction, index.name, index.table, log).await? {
+    match index_holder_in(transaction, index.name, index.table, log, deadline).await? {
         IndexHolder::Absent => return Ok(RetiredClaim::Absent),
         IndexHolder::Other => return Err(name_held_elsewhere(version, index.name, index.table)),
         IndexHolder::Table => {}
@@ -1778,7 +1859,9 @@ async fn claim_in(
     transaction
         .run_schema_change(&SchemaChange::of(&index.claim), lock)
         .await?;
-    match index_holder_in(transaction, index.claim_name, index.table, log).await? {
+    // The rename ran with no deadline: the read after it is a new step.
+    let after = lock.step_deadline();
+    match index_holder_in(transaction, index.claim_name, index.table, log, after).await? {
         IndexHolder::Table => Ok(RetiredClaim::Claimed),
         IndexHolder::Absent | IndexHolder::Other => {
             Err(name_held_elsewhere(version, index.name, index.table))
@@ -1879,22 +1962,27 @@ async fn read_state_unlocked(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<DatabaseState, SchemaInstallError> {
-    let mut connection = checkout(pool, &READ_SCHEMA_CATALOG).await?;
-    read_state(&mut connection, log).await
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout(pool, &READ_SCHEMA_CATALOG, deadline).await?;
+    read_state(&mut connection, log, deadline).await
 }
 
-/// Checks out a session-work connection whose first statement is `first`.
-/// Install work passes the reserve gate ([`CheckoutClass::Batch`]).
+/// Checks out a session-work connection whose first statement is `first`,
+/// for a unit whose deadline is `deadline`. Install work passes the reserve
+/// gate ([`CheckoutClass::Batch`]).
 async fn checkout(
     pool: &CorePool,
     first: &TypedStatement,
+    deadline: WorkDeadline,
 ) -> Result<PooledConnection, SchemaInstallError> {
-    pool.checkout(CheckoutClass::Batch).await.map_err(|cause| {
-        SchemaInstallError::Statement(StatementFailure::NotSent {
-            statement: first.name(),
-            cause: NotSentCause::Checkout(cause),
+    pool.checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            SchemaInstallError::Statement(StatementFailure::NotSent {
+                statement: first.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
         })
-    })
 }
 
 /// Reads the state on the connection that holds the lock and acts until the
@@ -1911,7 +1999,7 @@ async fn install_under_lock(
     own: ClientFamily,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    let mut state = read_state(connection, log).await?;
+    let mut state = read_state(connection, log, lock.step_deadline()).await?;
     for _action in 0..LOCKED_ACTION_BOUND {
         match decide(&state, own) {
             InstallAction::Ready => return Ok(()),
@@ -1919,9 +2007,11 @@ async fn install_under_lock(
             InstallAction::ApplyFrom(first) => {
                 apply_pending(connection, lock, first, own, log).await?;
             }
-            InstallAction::CompleteInstall => complete_install(connection, own, log).await?,
+            InstallAction::CompleteInstall => {
+                complete_install(connection, own, log, lock.step_deadline()).await?;
+            }
         }
-        state = read_state(connection, log).await?;
+        state = read_state(connection, log, lock.step_deadline()).await?;
     }
     match decide(&state, own) {
         InstallAction::Ready => Ok(()),
@@ -1940,9 +2030,9 @@ async fn install_under_lock(
 async fn read_state(
     connection: &mut PooledConnection,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<DatabaseState, SchemaInstallError> {
     let limit = CATALOG_ROW_LIMIT;
-    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
@@ -1957,17 +2047,17 @@ async fn read_state(
             horsies_tables: catalog.horsies_tables,
         },
         (true, true) => SchemaFacts::Ledger(
-            read_bookkeeping(connection, log, &READ_BOOKKEEPING_WITH_FAMILY).await?,
+            read_bookkeeping(connection, log, &READ_BOOKKEEPING_WITH_FAMILY, deadline).await?,
         ),
-        (true, false) => {
-            SchemaFacts::Ledger(read_bookkeeping(connection, log, &READ_BOOKKEEPING).await?)
-        }
+        (true, false) => SchemaFacts::Ledger(
+            read_bookkeeping(connection, log, &READ_BOOKKEEPING, deadline).await?,
+        ),
     };
     match classify(facts, embedded_migrations()) {
         Classification::Settled(state) => Ok(state),
         Classification::ChainCurrent { family } => Ok(DatabaseState::Current {
             family,
-            readers: read_reader_presence(connection, log).await?,
+            readers: read_reader_presence(connection, log, deadline).await?,
         }),
     }
 }
@@ -1977,9 +2067,9 @@ async fn read_state(
 async fn read_reader_presence(
     connection: &mut PooledConnection,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<ReaderPresence, SchemaInstallError> {
     let statement = &READ_READERS_PUBLISHED;
-    let deadline = connection.caller_work_deadline();
     let rows = query_on(connection, log, &statement.bind().finish(), deadline).await?;
     let published: bool = column(&one_row(rows, statement)?, statement, "readers_published")?;
     Ok(match published {
@@ -2004,9 +2094,9 @@ async fn read_bookkeeping(
     connection: &mut PooledConnection,
     log: StatementLog,
     statement: &'static TypedStatement,
+    deadline: WorkDeadline,
 ) -> Result<Bookkeeping, SchemaInstallError> {
     let limit = CATALOG_ROW_LIMIT;
-    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
@@ -2108,41 +2198,47 @@ async fn apply_migration(
     family_row: FamilyRow,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    let deadline = connection.caller_work_deadline();
+    let deadline = lock.step_deadline();
     let mut transaction = connection
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await?;
     match migration_statements(&mut transaction, lock, migration, family_row, log).await {
-        Ok(()) => {
-            let deadline = transaction.caller_work_deadline();
-            Ok(transaction.commit(deadline).await?)
-        }
+        // The bookkeeping after the migration text and the COMMIT share one
+        // deadline.
+        Ok(bookkeeping) => Ok(transaction.commit(bookkeeping).await?),
         Err(failure) => {
             // The failure is the answer. A failed ROLLBACK discards the
             // connection, and the server rolls the transaction back when the
-            // socket closes.
-            let deadline = transaction.caller_work_deadline();
-            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
+            // socket closes. The failure may come from the migration text,
+            // which ran with no deadline: the rollback is a new step.
+            let _rolled_back: RollbackOutcome = transaction.rollback(lock.step_deadline()).await;
             Err(failure)
         }
     }
 }
 
+/// The statements of one migration in its transaction: the migration text
+/// (no deadline), then the reader publication when the migration carries
+/// it, the bookkeeping row and the family row, all within one new deadline.
+/// Returns that deadline, for the `COMMIT` of the transaction.
 async fn migration_statements(
     transaction: &mut Transaction<'_>,
     lock: &InstallLockHeld,
     migration: &EmbeddedMigration,
     family_row: FamilyRow,
     log: StatementLog,
-) -> Result<(), SchemaInstallError> {
+) -> Result<WorkDeadline, SchemaInstallError> {
     let started = Instant::now();
     transaction
         .run_schema_change(&SchemaChange::of(&migration.script), lock)
         .await?;
     let execution_time = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
+    // The migration text ran with no deadline; the statements after it are
+    // ordinary statements of one new step.
+    let deadline = lock.step_deadline();
     match migration.readers {
         ReaderPublication::PublishedWithMigration => {
-            let published = publish_history_readers(transaction, log).await?;
+            let published = publish_history_readers(transaction, log, deadline).await?;
             tracing::info!(
                 version = migration.version,
                 outcome = published.as_str(),
@@ -2152,9 +2248,6 @@ async fn migration_statements(
         ReaderPublication::NotPublished => {}
     }
     let checksum = migration.checksum.to_vec();
-    // The migration text ran with no deadline; the bookkeeping rows are
-    // ordinary statements with a fresh deadline.
-    let deadline = transaction.caller_work_deadline();
     let _recorded = execute_in(
         transaction,
         log,
@@ -2171,7 +2264,6 @@ async fn migration_statements(
     match family_row {
         FamilyRow::Written(own) => {
             let family = own.as_str();
-            let deadline = transaction.caller_work_deadline();
             let _recorded = execute_in(
                 transaction,
                 log,
@@ -2182,7 +2274,7 @@ async fn migration_statements(
         }
         FamilyRow::NotWritten => {}
     }
-    Ok(())
+    Ok(deadline)
 }
 
 /// What one reader publication did.
@@ -2212,9 +2304,9 @@ impl PublishedReaders {
 async fn publish_history_readers(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<PublishedReaders, SchemaInstallError> {
     let statement = &PUBLISH_HISTORY_READERS;
-    let deadline = transaction.caller_work_deadline();
     let rows = query_in(transaction, log, &statement.bind().finish(), deadline).await?;
     let outcome: String = column(&one_row(rows, statement)?, statement, "outcome")?;
     match outcome.as_str() {
@@ -2241,14 +2333,13 @@ async fn complete_install(
     connection: &mut PooledConnection,
     own: ClientFamily,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<(), SchemaInstallError> {
-    let deadline = connection.caller_work_deadline();
     let mut transaction = connection
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await?;
-    match publish_history_readers(&mut transaction, log).await {
+    match publish_history_readers(&mut transaction, log, deadline).await {
         Ok(published) => {
-            let deadline = transaction.caller_work_deadline();
             transaction.commit(deadline).await?;
             tracing::info!(
                 outcome = published.as_str(),
@@ -2257,12 +2348,11 @@ async fn complete_install(
         }
         Err(failure) => {
             // The failure is the answer, as in `apply_migration`.
-            let deadline = transaction.caller_work_deadline();
             let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             return Err(failure);
         }
     }
-    record_family(connection, own, log).await?;
+    record_family(connection, own, log, deadline).await?;
     Ok(())
 }
 
@@ -2272,10 +2362,10 @@ async fn record_family(
     connection: &mut PooledConnection,
     own: ClientFamily,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<(), StatementFailure> {
     let family = own.as_str();
     log.log(&RECORD_CLIENT_FAMILY);
-    let deadline = connection.caller_work_deadline();
     let _recorded = connection
         .execute(
             &RECORD_CLIENT_FAMILY.bind().value(&family).finish(),
@@ -2327,6 +2417,10 @@ impl LockSession {
     /// of the core). The loop ends when the lock is taken or the wait has
     /// passed.
     ///
+    /// Each try is one unit of caller work: the first shares its deadline
+    /// with the checkout, and each later try takes a new one at its start
+    /// (the wait between tries is bounded by `lock.wait`, not by a unit).
+    ///
     /// Errors: `Lock(WaitBoundReached)` when another session held the lock
     /// for the whole wait; `Statement` or `RowDecode` when a try failed (the
     /// connection is then discarded).
@@ -2335,14 +2429,14 @@ impl LockSession {
         lock: InstallLockPlan,
         log: StatementLog,
     ) -> Result<LockSession, SchemaInstallError> {
-        let connection = checkout(pool, &TRY_INSTALL_LOCK).await?;
+        let mut deadline = pool.caller_work_deadline();
+        let connection = checkout(pool, &TRY_INSTALL_LOCK, deadline).await?;
         let mut attempt = LockAttempt {
             connection,
             hold: LockHold::MayHold,
         };
         let started = Instant::now();
         loop {
-            let deadline = attempt.connection.caller_work_deadline();
             let rows = query_on(
                 &mut attempt.connection,
                 log,
@@ -2359,7 +2453,7 @@ impl LockSession {
                 (true, _) => {
                     return Ok(LockSession {
                         attempt,
-                        held: InstallLockHeld::acquired(),
+                        held: InstallLockHeld::acquired(pool.caller_work_bound()),
                     })
                 }
                 (false, true) => {
@@ -2368,7 +2462,10 @@ impl LockSession {
                         InstallLockFailure::WaitBoundReached { waited: lock.wait },
                     ));
                 }
-                (false, false) => sleep(INSTALL_LOCK_POLL).await,
+                (false, false) => {
+                    sleep(INSTALL_LOCK_POLL).await;
+                    deadline = pool.caller_work_deadline();
+                }
             }
         }
     }
@@ -2380,7 +2477,8 @@ impl LockSession {
     /// connection is discarded, which ends the session and any lock it still
     /// holds.
     async fn release(mut self, key: i64, log: StatementLog) -> Result<(), SchemaInstallError> {
-        match release_lock(&mut self.attempt.connection, key, log).await {
+        let deadline = self.held.step_deadline();
+        match release_lock(&mut self.attempt.connection, key, log, deadline).await {
             Ok(true) => {
                 self.attempt.hold = LockHold::NotHeld;
                 Ok(())
@@ -2402,8 +2500,8 @@ async fn release_lock(
     connection: &mut PooledConnection,
     key: i64,
     log: StatementLog,
+    deadline: WorkDeadline,
 ) -> Result<bool, SchemaInstallError> {
-    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,

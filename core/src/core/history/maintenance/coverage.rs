@@ -1,5 +1,7 @@
 //! Startup and periodic owner for coverage plus reader publication.
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{one_row, query_in, scalar, StatementLog};
@@ -12,7 +14,7 @@ use crate::core::history::periods::RetentionDays;
 use crate::core::history::reads::publisher::publish_readers_in;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, PooledConnection, RollbackOutcome,
-    StatementFailure, Transaction, TypedStatement,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
 pub use super::coverage_functions::CoverageRequest;
@@ -130,6 +132,13 @@ pub(crate) fn registered_periods(declared_periods: &[RetentionDays]) -> Vec<Rete
 const LEAF_BUSY_ATTEMPTS: u32 = 3;
 const LEAF_BUSY_BACKOFF_MS: u64 = 25;
 
+/// The longest lock wait of one leaf creation: `horsies_create_partition_leaf`
+/// runs with `SET lock_timeout TO '2s'` (0008_history_maintenance_functions.sql)
+/// and answers `BUSY` when a lock is not granted by then. The deadline of a
+/// leaf creation adds the work bound of the pool to it
+/// ([`CorePool::leaf_creation_deadline`]), so the server answers first.
+const LEAF_CREATE_LOCK_WAIT: Duration = Duration::from_secs(2);
+
 /// The fewest connections of the session-work pool with which a gated pass
 /// takes the coverage gate: the gate transaction holds one connection, and
 /// the repair needs another (Python `coverage_gate_enabled`).
@@ -149,17 +158,20 @@ async fn retry_busy_leaf(attempt: u32) {
     tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
 }
 
-/// Checks out a session-work connection for maintenance work (coverage and
-/// pruning) whose first statement is `first`. The reaper's maintenance runs
-/// on the reserve ([`CheckoutClass::Reserved`]), as the reaper's recovery
-/// statements do; on a pool with no reserve the class changes nothing.
+/// Checks out a session-work connection for a unit of maintenance work
+/// (coverage and pruning) whose first statement is `first` and whose
+/// deadline is `deadline`, built by the caller before this checkout. The
+/// reaper's maintenance runs on the reserve ([`CheckoutClass::Reserved`]),
+/// as the reaper's recovery statements do; on a pool with no reserve the
+/// class changes nothing.
 ///
 /// Errors: the failed checkout as `first`'s `NotSent`.
 pub(crate) async fn maintenance_connection(
     pool: &CorePool,
     first: &TypedStatement,
+    deadline: WorkDeadline,
 ) -> Result<PooledConnection, HistoryError> {
-    pool.checkout(CheckoutClass::Reserved)
+    pool.checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {
             HistoryError::Statement(StatementFailure::NotSent {
@@ -180,7 +192,10 @@ enum DamagedLeaf<'a> {
 /// `horsies_create_history_leaf` or `horsies_create_heartbeat_leaf` (Python
 /// `_maintain_history_leaf`, `_maintain_heartbeat_leaf`). `Busy` is retried
 /// [`LEAF_BUSY_ATTEMPTS`] times; the transaction ends and the connection
-/// goes back to the pool before each retry delay.
+/// goes back to the pool before each retry delay. Each attempt is one unit
+/// of partition DDL: its checkout, `BEGIN`, the call and `COMMIT` share the
+/// deadline of a leaf creation ([`LEAF_CREATE_LOCK_WAIT`] and the work bound
+/// of the pool).
 ///
 /// Errors: the checkout, `BEGIN`, the call or `COMMIT` failed
 /// ([`HistoryError::Statement`]; nothing of this leaf committed, except
@@ -198,20 +213,19 @@ async fn maintain_leaf(
     let mut attempt: u32 = 1;
     loop {
         let outcome = {
-            let mut connection = maintenance_connection(pool, first).await?;
-            let deadline = connection.worker_parent_work_deadline();
+            let deadline = pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT);
+            let mut connection = maintenance_connection(pool, first, deadline).await?;
             let mut transaction = connection
                 .begin(IsolationLevel::ServerDefault, deadline)
                 .await?;
             let outcome = match leaf {
                 DamagedLeaf::History(leaf) => {
-                    create_history_leaf(&mut transaction, log, leaf).await?
+                    create_history_leaf(&mut transaction, log, leaf, deadline).await?
                 }
                 DamagedLeaf::Heartbeat(leaf) => {
-                    create_heartbeat_leaf(&mut transaction, log, leaf).await?
+                    create_heartbeat_leaf(&mut transaction, log, leaf, deadline).await?
                 }
             };
-            let deadline = transaction.worker_parent_work_deadline();
             transaction.commit(deadline).await?;
             outcome
         };
@@ -231,8 +245,9 @@ async fn probe_in_pool(
     log: StatementLog,
     request: &CoverageRequest,
 ) -> Result<CoverageProbe, HistoryError> {
-    let mut connection = maintenance_connection(pool, &COVERAGE_PROBE).await?;
-    probe_coverage(&mut connection, log, request).await
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = maintenance_connection(pool, &COVERAGE_PROBE, deadline).await?;
+    probe_coverage(&mut connection, log, request, deadline).await
 }
 
 /// A healthy probe as the outcome of a pass that changed nothing.
@@ -357,17 +372,19 @@ async fn repair_under_coverage_gate(
     log: StatementLog,
     request: &CoverageRequest,
 ) -> Result<CoverageOutcome, HistoryError> {
-    let mut gate_connection = maintenance_connection(pool, &COVERAGE_GATE_TRY_LOCK).await?;
-    let deadline = gate_connection.worker_parent_work_deadline();
+    // One unit takes the gate: the checkout, BEGIN, the try-lock, and the
+    // rollback when the gate is busy.
+    let deadline = pool.worker_parent_work_deadline();
+    let mut gate_connection =
+        maintenance_connection(pool, &COVERAGE_GATE_TRY_LOCK, deadline).await?;
     let mut gate = gate_connection
         .begin(IsolationLevel::ServerDefault, deadline)
         .await?;
     let statement = &COVERAGE_GATE_TRY_LOCK;
-    let deadline = gate.worker_parent_work_deadline();
     let rows = query_in(&mut gate, log, &statement.bind().finish(), deadline).await?;
     let acquired: bool = scalar(&one_row(rows, statement)?, statement)?;
     if !acquired {
-        end_gate(gate).await;
+        end_gate(gate, deadline).await;
         drop(gate_connection);
         let busy_probe = probe_in_pool(pool, log, request).await?;
         if busy_probe.is_healthy() {
@@ -388,16 +405,17 @@ async fn repair_under_coverage_gate(
         Ok(locked_probe) => repair_partition_coverage(pool, log, request, locked_probe).await,
         Err(error) => Err(error),
     };
-    end_gate(gate).await;
+    // The repair held the gate for as long as it ran. The release is a unit
+    // of its own on the held connection: its deadline starts now.
+    end_gate(gate, pool.worker_parent_work_deadline()).await;
     outcome
 }
 
-/// Ends the gate transaction, which releases the gate. A failed `ROLLBACK`
-/// discards the connection, and the server ends the transaction and its
-/// lock when the socket closes, so either way the gate is released and the
-/// outcome is discarded.
-async fn end_gate(gate: Transaction<'_>) {
-    let deadline = gate.worker_parent_work_deadline();
+/// Ends the gate transaction within `deadline`, which releases the gate. A
+/// failed `ROLLBACK` discards the connection, and the server ends the
+/// transaction and its lock when the socket closes, so either way the gate
+/// is released and the outcome is discarded.
+async fn end_gate(gate: Transaction<'_>, deadline: WorkDeadline) {
     let _released: RollbackOutcome = gate.rollback(deadline).await;
 }
 
@@ -525,13 +543,12 @@ async fn repair_registration(
         return Ok(RegistrationStep::Healthy(probe));
     }
     {
-        let mut connection = maintenance_connection(pool, &REGISTER_CLASSES).await?;
-        let deadline = connection.worker_parent_work_deadline();
+        let deadline = pool.worker_parent_work_deadline();
+        let mut connection = maintenance_connection(pool, &REGISTER_CLASSES, deadline).await?;
         let mut transaction = connection
             .begin(IsolationLevel::ServerDefault, deadline)
             .await?;
-        register_retention_classes(&mut transaction, log, request).await?;
-        let deadline = transaction.worker_parent_work_deadline();
+        register_retention_classes(&mut transaction, log, request, deadline).await?;
         transaction.commit(deadline).await?;
     }
     let probe = probe_in_pool(pool, log, request).await?;
@@ -620,8 +637,8 @@ fn failed_repair(final_probe: CoverageProbe, failures: &[String]) -> CoverageEns
     }
 }
 
-/// The last step of a repair, on one connection: a probe, and when it
-/// finds the readers stale, one publication transaction
+/// The last step of a repair, on one connection and in one unit of work: a
+/// probe, and when it finds the readers stale, one publication transaction
 /// (`horsies_publish_history_readers`) and a second probe. Returns the last
 /// probe and whether the readers were published.
 async fn final_coverage_probe(
@@ -629,21 +646,20 @@ async fn final_coverage_probe(
     log: StatementLog,
     request: &CoverageRequest,
 ) -> Result<(CoverageProbe, bool), HistoryError> {
-    let mut connection = maintenance_connection(pool, &COVERAGE_PROBE).await?;
-    let probe = probe_coverage(&mut connection, log, request).await?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = maintenance_connection(pool, &COVERAGE_PROBE, deadline).await?;
+    let probe = probe_coverage(&mut connection, log, request, deadline).await?;
     if probe.publication_healthy {
         return Ok((probe, false));
     }
     {
-        let deadline = connection.worker_parent_work_deadline();
         let mut transaction = connection
             .begin(IsolationLevel::ServerDefault, deadline)
             .await?;
-        let _republished = publish_readers_in(&mut transaction, log).await?;
-        let deadline = transaction.worker_parent_work_deadline();
+        let _republished = publish_readers_in(&mut transaction, log, deadline).await?;
         transaction.commit(deadline).await?;
     }
-    let probe = probe_coverage(&mut connection, log, request).await?;
+    let probe = probe_coverage(&mut connection, log, request, deadline).await?;
     Ok((probe, true))
 }
 
@@ -686,6 +702,29 @@ pub(crate) async fn ensure_startup_coverage_in_pool(
     )
     .await?;
     Ok(startup_verdict(outcome))
+}
+
+#[cfg(test)]
+mod leaf_creation_bound_tests {
+    use super::*;
+    use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
+
+    /// The lock wait of a leaf creation is the `lock_timeout` that the leaf
+    /// function sets on itself: the deadline of the unit is derived from it.
+    #[test]
+    fn the_lock_wait_is_the_lock_timeout_of_the_leaf_function() {
+        let header = "CREATE FUNCTION horsies_create_partition_leaf(";
+        let function = BASELINE_SQL_FILE_TEXTS
+            .iter()
+            .find_map(|(_name, text)| text.find(header).map(|start| &text[start..]))
+            .expect("the baseline defines horsies_create_partition_leaf");
+        let body = function
+            .find("AS $$")
+            .map(|end| &function[..end])
+            .expect("the function has a body");
+        let setting = format!("SET lock_timeout TO '{}s'", LEAF_CREATE_LOCK_WAIT.as_secs());
+        assert!(body.contains(&setting), "{body}");
+    }
 }
 
 #[cfg(test)]

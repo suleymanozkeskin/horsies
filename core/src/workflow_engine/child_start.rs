@@ -28,7 +28,7 @@ use crate::broker::core_rows::{query_in, StatementLog};
 use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
 use crate::db::{
     BoundStatement, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
-    TypedStatement,
+    TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::error::WorkflowError;
@@ -172,7 +172,8 @@ pub(crate) enum ChildStartsFailure {
 ///
 /// Returns the parent advances that the child starts owe after the commit
 /// (a child start whose node failure or child ended its parent workflow).
-/// Does not commit.
+/// Does not commit. Every child start runs within `deadline`, the deadline of
+/// the step's unit: the loop shares it, and no child start gets a new one.
 ///
 /// Errors: [`ChildStartsFailure`]. After an error, the child starts before
 /// it are written in the open transaction; nothing is committed.
@@ -181,6 +182,7 @@ pub(crate) async fn run_child_starts(
     log: StatementLog,
     owed: Vec<OwedChildStart>,
     build: &dyn ChildSpecSource,
+    deadline: WorkDeadline,
 ) -> Result<OwedParentAdvances, ChildStartsFailure> {
     let mut pending = OwedChildStarts::new(owed);
     let mut advances = OwedParentAdvances::default();
@@ -191,7 +193,7 @@ pub(crate) async fn run_child_starts(
         let kind = child_start_kind(&owed_start, build)
             .await
             .map_err(ChildStartsFailure::Refused)?;
-        let rows = start_one_child(transaction, log, &owed_start, &kind)
+        let rows = start_one_child(transaction, log, &owed_start, &kind, deadline)
             .await
             .map_err(ChildStartsFailure::Statement)?;
         let step = step_rows::<ChildStartDisposition>(&rows, &CHILD_START)
@@ -317,20 +319,20 @@ pub(crate) async fn child_start_kind(
 }
 
 /// Runs `horsies_workflow_child_start` for one owed child start in the
-/// transaction and reads its rows. `sent_at` of a `TREE` call is the call
-/// time.
+/// transaction, within the unit's `deadline`, and reads its rows. `sent_at`
+/// of a `TREE` call is the call time.
 async fn start_one_child(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     owed: &OwedChildStart,
     kind: &ChildStartKind,
+    deadline: WorkDeadline,
 ) -> Result<Vec<Row>, StatementFailure> {
     let sent_at = Utc::now();
     let statement = match kind {
         ChildStartKind::Tree(arguments) => tree_statement(owed, arguments, &sent_at),
         ChildStartKind::Failure { failure_result } => failure_statement(owed, failure_result),
     };
-    let deadline = transaction.worker_parent_work_deadline();
     query_in(transaction, log, &statement, deadline).await
 }
 

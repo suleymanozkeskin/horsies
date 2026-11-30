@@ -10,7 +10,7 @@ use crate::broker::core_rows::{column, one_row, query_on, StatementLog};
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, PooledConnection, StatementFailure,
-    TypedStatement,
+    TypedStatement, WorkDeadline,
 };
 
 use crate::core::config::app::AppConfig;
@@ -364,9 +364,9 @@ static INSERT_WORKER_STATE: TypedStatement = TypedStatement::new(
 );
 
 /// Count the RUNNING and the CLAIMED rows of this worker, and its rows in
-/// flight per class, in one statement on `connection` (Python
-/// `_count_only_running_for_worker` and `_count_claimed_for_worker`, two
-/// statements on one session).
+/// flight per class, in one statement on `connection` within the unit's
+/// `deadline` (Python `_count_only_running_for_worker` and
+/// `_count_claimed_for_worker`, two statements on one session).
 ///
 /// Errors: [`BrokerError::Statement`] for a failed statement;
 /// [`BrokerError::RowDecode`] when the row does not read.
@@ -374,10 +374,10 @@ async fn query_held_rows(
     connection: &mut PooledConnection,
     log: StatementLog,
     worker_id: &str,
+    deadline: WorkDeadline,
 ) -> Result<HeldRows, BrokerError> {
     let statement = &HELD_ROWS;
     let bound = statement.bind().value(&worker_id).finish();
-    let deadline = connection.worker_parent_work_deadline();
     let rows = query_on(connection, log, &bound, deadline).await?;
     let row = one_row(rows, statement)?;
     let running: i64 = column(&row, statement, "running")?;
@@ -581,7 +581,7 @@ struct CountedRows {
 
 /// Check out one connection of `pool` that passes the reserve gate
 /// ([`CheckoutClass::Batch`]) and count the rows that `worker_id` holds on
-/// it.
+/// it, within the snapshot's `deadline`.
 ///
 /// Errors: [`BrokerError::Statement`] for a failed checkout or statement;
 /// [`BrokerError::RowDecode`] when the row does not read.
@@ -589,14 +589,18 @@ async fn count_held_rows(
     pool: &CorePool,
     log: StatementLog,
     worker_id: &str,
+    deadline: WorkDeadline,
 ) -> Result<CountedRows, BrokerError> {
-    let mut connection = pool.checkout(CheckoutClass::Batch).await.map_err(|cause| {
-        BrokerError::Statement(StatementFailure::NotSent {
-            statement: HELD_ROWS.name(),
-            cause: NotSentCause::Checkout(cause),
-        })
-    })?;
-    let held = query_held_rows(&mut connection, log, worker_id).await?;
+    let mut connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            BrokerError::Statement(StatementFailure::NotSent {
+                statement: HELD_ROWS.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
+        })?;
+    let held = query_held_rows(&mut connection, log, worker_id, deadline).await?;
     Ok(CountedRows { connection, held })
 }
 
@@ -620,7 +624,9 @@ pub(crate) async fn write_snapshot(
 ) -> Result<(), SnapshotFailure> {
     let read = source.read_process();
     source.record_process(&read);
-    let counted = count_held_rows(pool, log, &source.worker_id).await;
+    // One deadline for the snapshot: the checkout, the count and the insert.
+    let deadline = pool.worker_parent_work_deadline();
+    let counted = count_held_rows(pool, log, &source.worker_id, deadline).await;
     source.telemetry.held_rows_read(match &counted {
         Ok(counted) => SeatsInUse::Counted(seats_in_use_of(&read.budgets, counted.held.in_flight)),
         Err(_) => SeatsInUse::NotCounted,
@@ -680,7 +686,6 @@ pub(crate) async fn write_snapshot(
         .value(&source.profile_name)
         .finish();
     log.log(&INSERT_WORKER_STATE);
-    let deadline = connection.worker_parent_work_deadline();
     let _inserted = connection
         .execute(&bound, deadline)
         .await

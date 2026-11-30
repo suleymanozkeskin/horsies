@@ -30,11 +30,12 @@
 //! - [`terminalize_moved_in_core_transaction`] runs a discovery batch in the
 //!   caller's open transaction.
 
-use crate::broker::child_writes::{query_within, WriteDeadline};
+use crate::broker::child_writes::query_within;
 use crate::broker::core_rows::{roll_back, StatementLog};
 use crate::core::lifecycle::operations::function_name_of;
 use crate::core::lifecycle::outcomes::{decode_moved_row, decode_outcome_row, MovedRow};
 use crate::core::lifecycle::{TerminalizationCommand, TerminalizationOutcome};
+use crate::db::WorkDeadline;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, Row,
     StatementFailure, TypedStatement,
@@ -241,16 +242,18 @@ enum StatementTarget<'t, 'c> {
     Pool(&'t CorePool),
     /// Alone on the pool, in autocommit, as a child write within the
     /// deadline ([`crate::broker::child_writes::query_within`]).
-    PoolWithin(&'t CorePool, WriteDeadline),
-    /// In an open transaction on a core connection; the owner of the
-    /// transaction commits or rolls it back.
-    Transaction(&'t mut crate::db::Transaction<'c>),
+    PoolWithin(&'t CorePool, WorkDeadline),
+    /// In an open transaction on a core connection, within the deadline of
+    /// the transaction's unit; the owner of the transaction commits or rolls
+    /// it back.
+    Transaction(&'t mut crate::db::Transaction<'c>, WorkDeadline),
 }
 
 /// Bind the command's arguments to its statement and run it on `target`.
 ///
-/// Bounded by the connection's own timeouts, or by the deadline of a
-/// [`StatementTarget::PoolWithin`]. Errors: [`BrokerError::Statement`].
+/// Bounded by the deadline of the target: a unit of the worker parent for
+/// [`StatementTarget::Pool`], the deadline of a [`StatementTarget::PoolWithin`]
+/// or of a [`StatementTarget::Transaction`]. Errors: [`BrokerError::Statement`].
 async fn run_command(
     target: &mut StatementTarget<'_, '_>,
     log: StatementLog,
@@ -327,8 +330,8 @@ async fn run_command(
     }
 }
 
-/// Run one bound statement on `target`, bounded by the connection's own
-/// timeouts, or by the deadline of a [`StatementTarget::PoolWithin`].
+/// Run one bound statement on `target`, bounded by the deadline of the
+/// target ([`run_command`]).
 async fn run_bound(
     target: &mut StatementTarget<'_, '_>,
     log: StatementLog,
@@ -347,9 +350,8 @@ async fn run_bound(
         StatementTarget::PoolWithin(pool, deadline) => {
             query_within(pool, &bound, *deadline).await?
         }
-        StatementTarget::Transaction(transaction) => {
-            let deadline = transaction.worker_parent_work_deadline();
-            transaction.query(&bound, deadline).await?
+        StatementTarget::Transaction(transaction, deadline) => {
+            transaction.query(&bound, *deadline).await?
         }
     };
     Ok(rows)
@@ -562,8 +564,9 @@ pub fn log_terminalization_outcome(operation: &str, outcome: &TerminalizationOut
 /// reports.
 ///
 /// The statement is its own transaction: it commits when it returns, and its
-/// locks end with it. The checkout is reserved work; the bound is the
-/// connection's own timeouts. Each outcome is logged
+/// locks end with it. The checkout is reserved work; the checkout and the
+/// statement share one deadline of a unit of the worker parent
+/// ([`CorePool::worker_parent_work_deadline`]). Each outcome is logged
 /// ([`log_terminalization_outcome`]).
 ///
 /// Errors: [`BrokerError::Statement`] (nothing sent, refused by the server,
@@ -592,7 +595,7 @@ pub(crate) async fn terminalize_within(
     pool: &CorePool,
     log: StatementLog,
     command: &TerminalizationCommand,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> Result<Vec<TerminalizationOutcome>, BrokerError> {
     let rows = run_command(
         &mut StatementTarget::PoolWithin(pool, deadline),
@@ -608,9 +611,9 @@ pub(crate) async fn terminalize_within(
 /// and the queue of the row that it moved ([`MovedRow`]). Returns what
 /// `accept` returns.
 ///
-/// `BEGIN`, the statement and `COMMIT` run on one connection checked out as
-/// reserved work, each bound by the connection's own timeouts: two round
-/// trips more than [`terminalize`]. Each outcome is logged
+/// The checkout (reserved work), `BEGIN`, the statement and `COMMIT` share
+/// one deadline of a unit of the worker parent: two round trips more than
+/// [`terminalize`]. Each outcome is logged
 /// ([`log_terminalization_outcome`]) before `accept` reads it.
 ///
 /// Errors (nothing committed, except after a `COMMIT` whose reply was lost):
@@ -628,8 +631,9 @@ pub(crate) async fn terminalize_moved_and_commit_if<T>(
     command: &TerminalizationCommand,
     accept: impl FnOnce(&[MovedRow]) -> Result<T, BrokerError>,
 ) -> Result<T, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
     let mut connection = pool
-        .checkout(CheckoutClass::Reserved)
+        .checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {
             BrokerError::Statement(StatementFailure::NotSent {
@@ -637,26 +641,23 @@ pub(crate) async fn terminalize_moved_and_commit_if<T>(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let deadline = connection.worker_parent_work_deadline();
     let mut transaction = connection
         .begin(IsolationLevel::ServerDefault, deadline)
         .await?;
     // A failed statement leaves the transaction aborted or its connection
     // discarded: the transaction drops at the return, and nothing commits.
     let rows = run_command(
-        &mut StatementTarget::Transaction(&mut transaction),
+        &mut StatementTarget::Transaction(&mut transaction, deadline),
         log,
         command,
     )
     .await?;
     match decode_moved_outcomes(&rows, command).and_then(|moved| accept(&moved)) {
         Ok(accepted) => {
-            let deadline = transaction.worker_parent_work_deadline();
             transaction.commit(deadline).await?;
             Ok(accepted)
         }
         Err(refused) => {
-            let deadline = transaction.worker_parent_work_deadline();
             roll_back(transaction, deadline).await?;
             Err(refused)
         }
@@ -664,11 +665,11 @@ pub(crate) async fn terminalize_moved_and_commit_if<T>(
 }
 
 /// Run a discovery batch in the caller's open transaction on a core
-/// connection and read every row it reports, each with the task name and
-/// the queue of the row that it moved ([`MovedRow`]). The caller commits or
-/// rolls back; a statement that fails leaves the transaction aborted, so
-/// nothing of it commits. Each outcome is logged
-/// ([`log_terminalization_outcome`]).
+/// connection, within `deadline`, the deadline of the caller's unit, and read
+/// every row it reports, each with the task name and the queue of the row
+/// that it moved ([`MovedRow`]). The caller commits or rolls back; a
+/// statement that fails leaves the transaction aborted, so nothing of it
+/// commits. Each outcome is logged ([`log_terminalization_outcome`]).
 ///
 /// Errors: [`BrokerError::Statement`]; [`BrokerError::TerminalizationContract`]
 /// when a row breaks the wire contract of a discovery batch, or `command` is
@@ -677,8 +678,14 @@ pub(crate) async fn terminalize_moved_in_core_transaction(
     transaction: &mut crate::db::Transaction<'_>,
     log: StatementLog,
     command: &TerminalizationCommand,
+    deadline: WorkDeadline,
 ) -> Result<Vec<MovedRow>, BrokerError> {
-    let rows = run_command(&mut StatementTarget::Transaction(transaction), log, command).await?;
+    let rows = run_command(
+        &mut StatementTarget::Transaction(transaction, deadline),
+        log,
+        command,
+    )
+    .await?;
     decode_moved_outcomes(&rows, command)
 }
 

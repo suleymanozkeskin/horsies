@@ -28,7 +28,7 @@ use crate::broker::attempt_writes::{
     finish_failed_attempt, finish_unreported_attempt, finish_workflow_success, AttemptFailure,
     AttemptFailureKind, FinishFailedAttempt, FinishWorkflowSuccess, RetryRequest,
 };
-use crate::broker::child_writes::{query_within, WriteDeadline};
+use crate::broker::child_writes::query_within;
 use crate::broker::core_rows::{column, one_row, scalar, StatementLog};
 use crate::broker::listener::notify_task_queue;
 use crate::broker::terminalization::terminalize;
@@ -48,6 +48,7 @@ use crate::core::task::error::{OperationalCode, TaskError, TaskErrorCode};
 use crate::core::task::result::{read_task_result_text, TaskResult, TaskResultText};
 use crate::core::workflow::context::{WORKFLOW_CTX_KWARG, WORKFLOW_META_KWARG};
 use crate::core::TaskRegistry;
+use crate::db::WorkDeadline;
 use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 use crate::workflow_engine::args_merge::{
     args_from_inner_text, args_from_source, object_members, object_text, ArgsFromSource,
@@ -1261,7 +1262,7 @@ pub(crate) async fn mark_task_finalizing(
         .value(&claimed_at)
         .finish();
     broker.statement_log().log(statement);
-    let rows = query_within(open.main(), &bound, WriteDeadline::finalizing_marker()).await?;
+    let rows = query_within(open.main(), &bound, WorkDeadline::finalizing_marker()).await?;
     let [row] = rows.as_slice() else {
         return Err(crate::broker::BrokerError::ClaimContract(format!(
             "horsies_mark_finalizing returned {} rows for task {task_id}; it returns one",

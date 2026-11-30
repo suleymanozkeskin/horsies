@@ -38,7 +38,7 @@ use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::workflow::node::SubWorkflowParameters;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType,
-    PooledConnection, Row, StatementFailure, TypedStatement,
+    PooledConnection, Row, StatementFailure, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::child_spec::ChildSpecSource;
 use crate::workflow_engine::child_start::{run_child_starts, ChildStartsFailure};
@@ -825,26 +825,30 @@ pub(crate) async fn run_alone(
     statement: &BoundStatement<'_>,
 ) -> Result<Vec<Row>, BrokerError> {
     let (open, _write) = broker.core_pools_for_write()?;
-    let mut connection = checkout(open.main(), class, statement.statement()).await?;
-    let deadline = connection.worker_parent_work_deadline();
+    let deadline = open.main().worker_parent_work_deadline();
+    let mut connection = checkout(open.main(), class, statement.statement(), deadline).await?;
     Ok(query_on(&mut connection, broker.statement_log(), statement, deadline).await?)
 }
 
 /// Checks out a connection of `pool` with `class` for a step whose first
-/// statement is `first`.
+/// statement is `first` and whose unit has `deadline`, built by the caller
+/// before this checkout.
 ///
 /// Errors: the failed checkout as `first`'s `NotSent`; nothing was sent.
 pub(crate) async fn checkout(
     pool: &CorePool,
     class: CheckoutClass,
     first: &TypedStatement,
+    deadline: WorkDeadline,
 ) -> Result<PooledConnection, BrokerError> {
-    pool.checkout(class).await.map_err(|cause| {
-        BrokerError::Statement(StatementFailure::NotSent {
-            statement: first.name(),
-            cause: NotSentCause::Checkout(cause),
+    pool.checkout_before(class, deadline)
+        .await
+        .map_err(|cause| {
+            BrokerError::Statement(StatementFailure::NotSent {
+                statement: first.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
         })
-    })
 }
 
 /// Runs one step statement in a transaction on the broker's main core pool:
@@ -868,8 +872,10 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
     build: &dyn ChildSpecSource,
 ) -> Result<CommittedStep<D>, WorkflowError> {
     let (open, _write) = broker.core_pools_for_write()?;
-    let mut connection = checkout(open.main(), class, statement.statement()).await?;
-    let deadline = connection.worker_parent_work_deadline();
+    // One deadline for the unit: the checkout, BEGIN, the step, every owed
+    // child start and COMMIT.
+    let deadline = open.main().worker_parent_work_deadline();
+    let mut connection = checkout(open.main(), class, statement.statement(), deadline).await?;
     let mut transaction = connection
         .begin(IsolationLevel::ServerDefault, deadline)
         .await
@@ -885,7 +891,6 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
     let step = match step_rows::<D>(&rows, statement.statement()) {
         Ok(step) => step,
         Err(contract) => {
-            let deadline = transaction.worker_parent_work_deadline();
             roll_back(transaction, deadline).await?;
             return Err(contract.into());
         }
@@ -896,6 +901,7 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
         broker.statement_log(),
         step.owed_child_starts,
         build,
+        deadline,
     ))
     .await;
     match child_starts {
@@ -906,12 +912,10 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
             return Err(BrokerError::from(failure).into())
         }
         Err(ChildStartsFailure::Refused(error)) => {
-            let deadline = transaction.worker_parent_work_deadline();
             roll_back(transaction, deadline).await?;
             return Err(error);
         }
     }
-    let deadline = transaction.worker_parent_work_deadline();
     transaction
         .commit(deadline)
         .await

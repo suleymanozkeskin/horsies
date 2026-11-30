@@ -10,9 +10,11 @@
 //! generation (`horsies_cancelled_runs`).
 //!
 //! The read is bounded: at most [`MAX_CANCELLED_RUNS_READ`] runs per
-//! statement, the wait for a pooled connection is at most
-//! [`CANCELLED_RUNS_CHECKOUT_WAIT`], and the statement gets its cancel
-//! request after [`CANCELLED_RUNS_STATEMENT_BOUND`].
+//! statement, and one deadline from before the checkout
+//! ([`CANCELLED_RUNS_READ_BOUND`]): the wait for a pooled connection is at
+//! most [`CANCELLED_RUNS_CHECKOUT_WAIT`], and the statement gets its cancel
+//! request at the end of the read, at least
+//! [`CANCELLED_RUNS_STATEMENT_BOUND`] after the checkout.
 
 use std::time::Duration;
 
@@ -23,8 +25,8 @@ use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
 use crate::db::{
-    CheckoutClass, CorePool, NotSentCause, ParameterType, Row, StatementFailure, TypedStatement,
-    WorkDeadline,
+    CheckoutClass, CorePool, ExplicitReadBound, NotSentCause, ParameterType, Row, StatementFailure,
+    TypedStatement, WorkDeadline,
 };
 
 /// The most runs of one read statement. A caller with more runs reads them
@@ -34,8 +36,15 @@ pub const MAX_CANCELLED_RUNS_READ: usize = 1_000;
 /// The longest wait of the read for a pooled connection.
 pub const CANCELLED_RUNS_CHECKOUT_WAIT: Duration = Duration::from_secs(2);
 
-/// The longest run of the statement of the read before its cancel request.
+/// The shortest run of the statement of the read before its cancel request:
+/// the statement gets the time of the read that the checkout left.
 pub const CANCELLED_RUNS_STATEMENT_BOUND: Duration = Duration::from_secs(5);
+
+/// The bound of the whole read, its checkout included.
+const CANCELLED_RUNS_READ_BOUND: ExplicitReadBound = ExplicitReadBound::checkout_then_statement(
+    CANCELLED_RUNS_CHECKOUT_WAIT,
+    CANCELLED_RUNS_STATEMENT_BOUND,
+);
 
 /// One run of a task: the task id and the claim generation (`claimed_at`)
 /// of the claim that runs it.
@@ -79,7 +88,7 @@ impl PostgresBroker {
     /// [`CancelledRunsReadError::Broker`]: [`BrokerError::PoolSettings`]
     /// (nothing sent); [`BrokerError::Statement`]: no connection within
     /// [`CANCELLED_RUNS_CHECKOUT_WAIT`] (nothing sent), a refusal or a cancel
-    /// at [`CANCELLED_RUNS_STATEMENT_BOUND`], transient when its cause may
+    /// at the end of the read, transient when its cause may
     /// clear; [`BrokerError::RowDecode`] for a row outside the statement's
     /// columns.
     pub async fn read_cancelled_runs(
@@ -113,8 +122,9 @@ pub(crate) async fn read_cancelled_runs(
         .value(&claim_generations)
         .finish();
     log.log(statement);
+    let deadline = WorkDeadline::explicit_read(CANCELLED_RUNS_READ_BOUND);
     let mut connection = pool
-        .checkout_within(CheckoutClass::Reserved, CANCELLED_RUNS_CHECKOUT_WAIT)
+        .checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {
             BrokerError::Statement(StatementFailure::NotSent {
@@ -123,10 +133,7 @@ pub(crate) async fn read_cancelled_runs(
             })
         })?;
     let rows = connection
-        .query(
-            &bound,
-            WorkDeadline::explicit_read(CANCELLED_RUNS_STATEMENT_BOUND),
-        )
+        .query(&bound, deadline)
         .await
         .map_err(BrokerError::from)?;
     rows.iter()

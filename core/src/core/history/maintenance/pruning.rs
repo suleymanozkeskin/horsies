@@ -141,8 +141,15 @@ pub(crate) async fn pass_candidates(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<PruneCandidates, HistoryError> {
-    let mut connection = maintenance_connection(pool, &PRUNE_CANDIDATES).await?;
-    read_prune_candidates(&mut connection, log, MAX_PRUNE_CANDIDATES_PER_PASS).await
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = maintenance_connection(pool, &PRUNE_CANDIDATES, deadline).await?;
+    read_prune_candidates(
+        &mut connection,
+        log,
+        MAX_PRUNE_CANDIDATES_PER_PASS,
+        deadline,
+    )
+    .await
 }
 
 /// `Truncated` when any part of a pass was truncated.

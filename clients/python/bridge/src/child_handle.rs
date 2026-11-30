@@ -18,7 +18,7 @@ use std::num::NonZeroU32;
 use chrono::{DateTime, Utc};
 use horsies_core::db::KeptOpen;
 use horsies_core::manifest::parse_producer_manifest;
-use horsies_core::{child_handle_setup, PoolProfile, WriteDeadline};
+use horsies_core::{child_handle_setup, PoolProfile, WorkDeadline};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use uuid::Uuid;
@@ -127,7 +127,7 @@ impl CoreChildHandle {
     ) -> PyResult<Py<PyAny>> {
         let claimed_at: DateTime<Utc> = utc_instant(claimed_at)?;
         let window = start_window(deadline_in_ms);
-        let deadline = WriteDeadline::start_attempt();
+        let deadline = WorkDeadline::start_attempt();
         let command = start_command(task_id, worker_id, claimed_at, worker_pid, worker_hostname);
         let core = checked_core(py)?;
         call_blocking(
@@ -162,7 +162,7 @@ impl CoreChildHandle {
     ) -> PyResult<Bound<'py, PyAny>> {
         let claimed_at: DateTime<Utc> = utc_instant(claimed_at)?;
         let window = start_window(deadline_in_ms);
-        let deadline = WriteDeadline::start_attempt();
+        let deadline = WorkDeadline::start_attempt();
         let command = start_command(task_id, worker_id, claimed_at, worker_pid, worker_hostname);
         let core = checked_core(py)?;
         call_async(

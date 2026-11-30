@@ -1,5 +1,6 @@
 //! The fleet read against PostgreSQL: one statement per part, run one after
-//! another on the main core pool, each bounded by [`FLEET_QUERY_TIMEOUT`].
+//! another on the main core pool, each bounded, with its checkout, by
+//! [`FLEET_QUERY_TIMEOUT`].
 
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -10,8 +11,8 @@ use tokio_postgres::types::Json;
 use crate::broker::class_coverage_reads::{class_coverage_statement, coverage_row_from};
 use crate::broker::core_rows::{column, first_row, one_row, scalar, RowDecodeError};
 use crate::db::{
-    BoundStatement, CheckoutClass, RefusalCause, Row, StatementFailure, Transience,
-    UnknownOutcomeCause, WorkDeadline,
+    BoundStatement, CheckoutClass, CheckoutFailure, ExplicitReadBound, NotSentCause, RefusalCause,
+    Row, StatementFailure, Transience, UnknownOutcomeCause, WorkDeadline,
 };
 use crate::handle::CoreConnection;
 use crate::telemetry::labels::FleetQuery;
@@ -36,8 +37,8 @@ use super::{
 ///
 /// Each statement checks out one connection of the main core pool
 /// ([`CheckoutClass::Batch`]), so the read holds at most one connection at a
-/// time. Each statement only reads, in autocommit, and is bounded by
-/// [`FLEET_QUERY_TIMEOUT`].
+/// time. Each statement only reads, in autocommit, and is bounded with its
+/// checkout by [`FLEET_QUERY_TIMEOUT`].
 ///
 /// The read itself does not fail: a part whose statement fails holds its
 /// [`FleetQueryError`], and the other parts still answer. It does not log;
@@ -180,12 +181,17 @@ async fn read_schema_version(broker: &PostgresBroker) -> Result<SchemaVersion, F
     schema_version(newest).map_err(refused)
 }
 
+/// The bound of one part of the fleet read: its checkout and its statement
+/// share [`FLEET_QUERY_TIMEOUT`].
+const FLEET_PART_BOUND: ExplicitReadBound = ExplicitReadBound::shared(FLEET_QUERY_TIMEOUT);
+
 /// Runs one statement of the fleet read on the main core pool and reads
-/// every row. The statement is bounded by [`FLEET_QUERY_TIMEOUT`]. It only
-/// reads, so nothing changed after any failure.
+/// every row. The checkout and the statement are bounded together by
+/// [`FLEET_QUERY_TIMEOUT`], from before the checkout. It only reads, so
+/// nothing changed after any failure.
 ///
 /// Errors:
-/// - `TimedOut`: the statement ran past the bound;
+/// - `TimedOut`: the checkout or the statement ran past the bound;
 /// - `DatabaseFailed`: the pools could not open, the checkout or the
 ///   connection failed, or the server refused the statement.
 async fn fleet_rows(
@@ -200,7 +206,7 @@ async fn fleet_rows(
         .query(
             CheckoutClass::Batch,
             statement,
-            WorkDeadline::explicit_read(FLEET_QUERY_TIMEOUT),
+            WorkDeadline::explicit_read(FLEET_PART_BOUND),
         )
         .await
         .map_err(|failure| statement_failed(&failure))
@@ -218,7 +224,8 @@ fn pools_failed(error: &BrokerError) -> FleetQueryFailure {
     }
 }
 
-/// A failed statement: past its bound, or not answered by the database.
+/// A failed statement: past its bound (a checkout that waited out the
+/// bound included), or not answered by the database.
 fn statement_failed(failure: &StatementFailure) -> FleetQueryFailure {
     match failure {
         StatementFailure::StatementRefused {
@@ -229,6 +236,12 @@ fn statement_failed(failure: &StatementFailure) -> FleetQueryFailure {
             cause: UnknownOutcomeCause::NoReplyWithinBound { bound, .. },
             ..
         } => FleetQueryFailure::TimedOut { bound: *bound },
+        StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { .. }),
+            ..
+        } => FleetQueryFailure::TimedOut {
+            bound: FLEET_PART_BOUND.read(),
+        },
         StatementFailure::NotSent { .. }
         | StatementFailure::StatementRefused {
             cause: RefusalCause::Server(_),
@@ -257,5 +270,45 @@ fn row_refused(error: &RowDecodeError) -> FleetQueryFailure {
 fn refused(refusal: ReadRefused) -> FleetQueryFailure {
     FleetQueryFailure::Refused {
         reason: refusal.reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::PoolRole;
+
+    fn checkout_failed(cause: CheckoutFailure) -> StatementFailure {
+        StatementFailure::NotSent {
+            statement: "fleet_part",
+            cause: NotSentCause::Checkout(cause),
+        }
+    }
+
+    /// The checkout counts in the bound of a part: a checkout that waited
+    /// out the bound is the part's timeout, as a statement past it is.
+    #[test]
+    fn a_checkout_past_the_bound_is_a_timed_out_part() {
+        let failure = checkout_failed(CheckoutFailure::TimedOut {
+            role: PoolRole::Main,
+            waited: FLEET_QUERY_TIMEOUT,
+        });
+        assert_eq!(
+            statement_failed(&failure),
+            FleetQueryFailure::TimedOut {
+                bound: FLEET_QUERY_TIMEOUT
+            }
+        );
+    }
+
+    #[test]
+    fn a_closed_pool_is_a_database_failure() {
+        let failure = checkout_failed(CheckoutFailure::PoolClosed {
+            role: PoolRole::Main,
+        });
+        assert!(matches!(
+            statement_failed(&failure),
+            FleetQueryFailure::DatabaseFailed { .. }
+        ));
     }
 }

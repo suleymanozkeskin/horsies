@@ -115,7 +115,7 @@ pub use crate::broker::attempt_writes::{
     RetryRequest,
 };
 pub use crate::broker::child_writes::{
-    WriteDeadline, CANCELLED_WRITE_END, CHILD_REFUSAL_WRITES_BOUND, CHILD_STATEMENT_BOUND,
+    CANCELLED_WRITE_END, CHILD_REFUSAL_WRITES_BOUND, CHILD_STATEMENT_BOUND,
     CHILD_WRITE_CHECKOUT_WAIT, FINALIZING_MARKER_BOUND, FINALIZING_MARKER_END,
     PRE_START_CONFIRM_ATTEMPTS, START_ATTEMPT_BOUND, START_ATTEMPT_END,
 };
@@ -138,6 +138,7 @@ pub use crate::broker::{
     StopBeforeStart, StopMove, WorkflowRetentionFailed, WorkflowRetentionPass,
 };
 pub use crate::core::history::enqueue::SendPart;
+pub use crate::db::WorkDeadline;
 pub use crate::worker::execution::FinalizingMark;
 pub use crate::worker::finalize_batch::{
     BatchOutcomes, BatchWriteError, PlainSuccess, SuccessBatch, SuccessBatchError,
