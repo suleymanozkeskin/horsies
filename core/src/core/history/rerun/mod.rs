@@ -8,7 +8,7 @@ pub mod steps;
 pub use caller::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerRow, CallerRowRefused,
     CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,
-    StatementValue,
+    SqlState, SqlStateOf, SqlStateRefused, StatementValue,
 };
 pub use codes::RerunErrorCode;
 pub use operations::{

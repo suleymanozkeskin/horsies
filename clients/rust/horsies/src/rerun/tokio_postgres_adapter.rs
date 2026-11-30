@@ -1,7 +1,8 @@
 //! A `tokio_postgres::Transaction` as the caller's transaction of a rerun.
 
 use horsies_core::{
-    CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, StatementValue,
+    CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, SqlStateOf,
+    StatementValue,
 };
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_postgres::{Row, Transaction};
@@ -43,6 +44,19 @@ impl CallerTransaction for TokioPostgresCaller<'_, '_> {
             .map(|(index, column)| column_value(&row, index, column))
             .collect::<Result<Vec<StatementValue>, tokio_postgres::Error>>()
             .map(CallerRow::new)
+    }
+
+    fn sql_state(error: &tokio_postgres::Error) -> SqlStateOf {
+        state_of_code(error.code())
+    }
+}
+
+/// The classification of the code that `tokio_postgres` gives for an
+/// error: a code only when the server replied with an error. Pure.
+fn state_of_code(code: Option<&tokio_postgres::error::SqlState>) -> SqlStateOf {
+    match code {
+        Some(code) => SqlStateOf::of_database_error_code(Some(code.code())),
+        None => SqlStateOf::NotADatabaseError,
     }
 }
 
@@ -129,6 +143,24 @@ mod tests {
     use tokio_postgres::types::{IsNull, Type};
 
     use super::*;
+
+    /// A server code gives its SQLSTATE; an error that is no server reply
+    /// gives none. (`tokio_postgres` builds a server error only from a
+    /// server reply, so the code path takes the driver's own constants.)
+    #[test]
+    fn sql_state_classifies_each_kind_of_error() {
+        use tokio_postgres::error::SqlState as DriverState;
+
+        assert_eq!(
+            state_of_code(Some(&DriverState::UNDEFINED_TABLE)),
+            SqlStateOf::Database(horsies_core::SqlState::parse("42P01").unwrap())
+        );
+        assert_eq!(state_of_code(None), SqlStateOf::NotADatabaseError);
+        assert_eq!(
+            TokioPostgresCaller::sql_state(&tokio_postgres::Error::__private_api_timeout()),
+            SqlStateOf::NotADatabaseError
+        );
+    }
 
     /// The text of an encode answer for an assertion message: `IsNull` has
     /// no `Debug`.
