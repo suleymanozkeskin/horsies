@@ -1,0 +1,675 @@
+"""Host capability detection and execution dispatcher for ``faults/run``."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, assert_never
+
+from faults.runner.model import (
+    EntryResult,
+    ManifestEntry,
+    Requirement,
+    RunnerKind,
+    Verdict,
+)
+from faults.runner.resolve import (
+    _extract_fault_row_markers,
+    parse_cargo_entry_id,
+    python_executable,
+)
+from faults.runner.safety import (
+    NATIVE_ADDON_PATH_ENV,
+    PARITY_RUST_BIN_ENV,
+    SafetyConfig,
+    sanitized_subprocess_env,
+)
+
+PYTEST_EXEC_TIMEOUT_S: Final = 900
+CARGO_EXEC_TIMEOUT_S: Final = 900
+TS_E2E_EXEC_TIMEOUT_S: Final = 1800
+TS_UNIT_EXEC_TIMEOUT_S: Final = 300
+HARNESS_EXEC_TIMEOUT_S: Final = 2400
+
+_CARGO_RESULT_RE: Final = re.compile(
+    r'test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored',
+)
+_PYTEST_SUMMARY_RE: Final = re.compile(r'(\d+)\s+(passed|failed|skipped|error|errors)')
+
+
+@dataclass(frozen=True, slots=True)
+class HostCapabilities:
+    """Capabilities detected on the current host for deciding runnable vs NOT_EXERCISED."""
+
+    has_postgres_createdb: bool
+    has_pgbouncer: bool
+    has_docker_toxiproxy: bool
+    profile: str
+    has_virt: bool
+    has_scale: bool
+    has_native_addon: bool
+    has_parity_rust_bin: bool
+    has_bun: bool
+    has_cargo: bool
+
+
+def _docker_stack_available(repo_root: Path, env: Mapping[str, str]) -> bool:
+    if env.get('HORSIES_FAULTS_DOCKER_AVAILABLE') == '1':
+        return True
+    if shutil.which('docker') is None:
+        return False
+    if not (Path('/var/run/docker.sock').exists() or bool(env.get('DOCKER_HOST', '').strip())):
+        return False
+    dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
+    if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+        return True
+    probe = subprocess.run(
+        ['docker', 'image', 'inspect', 'horsies-fault-tier1:local'],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    return probe.returncode == 0
+
+
+def detect_host_capabilities(
+    repo_root: Path,
+    *,
+    env: Mapping[str, str],
+    safety: SafetyConfig,
+    profile: str,
+) -> HostCapabilities:
+    """Probe the current host's environment and binaries."""
+    addon_path = env.get(NATIVE_ADDON_PATH_ENV, '').strip()
+    has_addon = (bool(addon_path) and Path(addon_path).is_file()) or (
+        env.get('HORSIES_E2E_ENTRY', '').strip() == 'package'
+    )
+    parity_bin_env = env.get(PARITY_RUST_BIN_ENV, '').strip()
+    default_parity_bin = repo_root / 'target' / 'debug' / 'horsies-parity-tests'
+    has_parity_bin = (bool(parity_bin_env) and Path(parity_bin_env).is_file()) or default_parity_bin.is_file()
+
+    return HostCapabilities(
+        has_postgres_createdb=safety.test_database_url is not None,
+        has_pgbouncer=safety.pgbouncer_transaction_url is not None,
+        has_docker_toxiproxy=_docker_stack_available(repo_root, env),
+        profile=profile,
+        has_virt=env.get('HORSIES_FAULTS_VIRT', '').strip() == '1',
+        has_scale=env.get('HORSIES_FAULTS_SCALE', '').strip() == '1',
+        has_native_addon=has_addon,
+        has_parity_rust_bin=has_parity_bin,
+        has_bun=shutil.which('bun') is not None,
+        has_cargo=shutil.which('cargo') is not None,
+    )
+
+
+def missing_requirements_for(
+    entry: ManifestEntry,
+    caps: HostCapabilities,
+) -> tuple[str, ...]:
+    """Return missing requirement names for ``entry`` on ``caps`` (empty if runnable). Pure."""
+    if entry.runner is RunnerKind.MISSING:
+        return ('unbuilt',)
+
+    missing: list[str] = []
+    for req in entry.requires:
+        match req:
+            case Requirement.POSTGRES_CREATEDB:
+                if not caps.has_postgres_createdb:
+                    missing.append(req.value)
+            case Requirement.PGBOUNCER:
+                if not caps.has_pgbouncer:
+                    missing.append(req.value)
+            case Requirement.DOCKER_TOXIPROXY:
+                if not caps.has_docker_toxiproxy:
+                    missing.append(req.value)
+            case Requirement.PROFILE_DEFAULT_BOUNDS:
+                if caps.profile != 'default-bounds':
+                    missing.append(req.value)
+            case Requirement.VIRT:
+                if not caps.has_virt:
+                    missing.append(req.value)
+            case Requirement.SCALE:
+                if not caps.has_scale:
+                    missing.append(req.value)
+            case Requirement.NATIVE_ADDON:
+                if not caps.has_native_addon:
+                    missing.append(req.value)
+            case Requirement.PARITY_RUST_BIN:
+                if not caps.has_parity_rust_bin:
+                    missing.append(req.value)
+            case _ as unreachable:
+                assert_never(unreachable)
+
+    match entry.runner:
+        case RunnerKind.CARGO:
+            if not caps.has_cargo:
+                missing.append('cargo-bin')
+        case RunnerKind.TS_E2E | RunnerKind.TS_UNIT:
+            if not caps.has_bun:
+                missing.append('bun-bin')
+        case RunnerKind.PYTEST | RunnerKind.HARNESS_ROW | RunnerKind.MISSING:
+            pass
+        case _ as unreachable:
+            assert_never(unreachable)
+
+    return tuple(missing)
+
+
+def _tail(text: str, limit: int = 400) -> str:
+    compact = ' '.join(text.strip().split())
+    if len(compact) <= limit:
+        return compact
+    return f'...{compact[-limit:]}'
+
+
+def _classify_pytest_output(returncode: int, output: str) -> tuple[Verdict, str]:
+    counts: dict[str, int] = {}
+    for num_s, kind in _PYTEST_SUMMARY_RE.findall(output):
+        key = 'error' if kind == 'errors' else kind
+        counts[key] = counts.get(key, 0) + int(num_s)
+
+    passed = counts.get('passed', 0)
+    failed = counts.get('failed', 0)
+    skipped = counts.get('skipped', 0)
+    errors = counts.get('error', 0)
+
+    if returncode == 0:
+        if passed == 0 and skipped > 0:
+            return Verdict.NOT_EXERCISED, f'pytest skipped ({skipped} skipped, 0 passed): {_tail(output)}'
+        return Verdict.GREEN, f'pytest passed ({passed} passed)'
+    if returncode in (2, 3, 4, 5) or (errors > 0 and failed == 0):
+        return Verdict.SETUP_FAILED, f'pytest setup/collection error (exit {returncode}): {_tail(output)}'
+    return Verdict.RED, f'pytest failed (exit {returncode}, failed={failed}, errors={errors}): {_tail(output)}'
+
+
+def _classify_cargo_output(returncode: int, output: str) -> tuple[Verdict, str]:
+    matches = list(_CARGO_RESULT_RE.finditer(output))
+    if not matches:
+        return Verdict.SETUP_FAILED, f'cargo exited {returncode} before running test: {_tail(output)}'
+    passed = sum(int(m.group(2)) for m in matches)
+    failed = sum(int(m.group(3)) for m in matches)
+    ignored = sum(int(m.group(4)) for m in matches)
+    if returncode == 0:
+        if passed == 0 and ignored > 0:
+            return Verdict.NOT_EXERCISED, f'cargo test ignored ({ignored} ignored, 0 passed)'
+        if passed == 0:
+            return Verdict.SETUP_FAILED, f'cargo ran 0 tests: {_tail(output)}'
+        return Verdict.GREEN, f'cargo test passed ({passed} passed)'
+    if failed > 0:
+        return Verdict.RED, f'cargo test failed (failed={failed}, passed={passed}): {_tail(output)}'
+    return Verdict.SETUP_FAILED, f'cargo exited {returncode}: {_tail(output)}'
+
+
+def _run_pytest_entry(
+    repo_root: Path,
+    entry: ManifestEntry,
+    *,
+    env: dict[str, str],
+) -> EntryResult:
+    py = python_executable(repo_root)
+    rel_file = entry.id.split('::', 1)[0]
+    if rel_file.startswith('clients/python/'):
+        cwd = repo_root / 'clients' / 'python'
+        node = entry.id.removeprefix('clients/python/')
+        cmd = [py, '-m', 'pytest', node, '-q', '--tb=short']
+    else:
+        cwd = repo_root
+        cmd = [py, '-m', 'pytest', '-c', 'clients/python/pyproject.toml', '--rootdir', '.', entry.id, '-q', '--tb=short']
+
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=PYTEST_EXEC_TIMEOUT_S,
+            check=False,
+        )
+        verdict, detail = _classify_pytest_output(proc.returncode, proc.stdout + '\n' + proc.stderr)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        verdict = Verdict.SETUP_FAILED
+        detail = f'pytest failed to finish: {exc}'
+    elapsed = time.monotonic() - started
+
+    return EntryResult(
+        cell=entry.cell,
+        guarantee=entry.guarantee,
+        client=entry.client,
+        runner=entry.runner,
+        id=entry.id,
+        kind=entry.kind,
+        verdict=verdict,
+        duration_s=round(elapsed, 3),
+        detail=detail,
+    )
+
+
+def _run_cargo_entry(
+    repo_root: Path,
+    entry: ManifestEntry,
+    *,
+    env: dict[str, str],
+) -> EntryResult:
+    crate, test_path = parse_cargo_entry_id(entry.id)
+    cmd: list[str] = ['cargo', 'test', '-p', crate]
+    if entry.cargo_features:
+        cmd.extend(['--features', ','.join(entry.cargo_features)])
+    if entry.cargo_target == 'lib':
+        cmd.append('--lib')
+    elif entry.cargo_target is not None:
+        cmd.extend(['--test', entry.cargo_target])
+    cmd.extend(['--', '--exact', test_path])
+
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(repo_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=CARGO_EXEC_TIMEOUT_S,
+            check=False,
+        )
+        verdict, detail = _classify_cargo_output(proc.returncode, proc.stdout + '\n' + proc.stderr)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        verdict = Verdict.SETUP_FAILED
+        detail = f'cargo test failed to finish: {exc}'
+    elapsed = time.monotonic() - started
+
+    return EntryResult(
+        cell=entry.cell,
+        guarantee=entry.guarantee,
+        client=entry.client,
+        runner=entry.runner,
+        id=entry.id,
+        kind=entry.kind,
+        verdict=verdict,
+        duration_s=round(elapsed, 3),
+        detail=detail,
+    )
+
+
+def _run_ts_e2e_layer(
+    repo_root: Path,
+    *,
+    runtime: str,
+    layer: str,
+    env: dict[str, str],
+) -> tuple[Verdict, float, str]:
+    cmd = ['bun', 'tests/e2e/run.ts', runtime, layer]
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(repo_root / 'clients' / 'typescript'),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=TS_E2E_EXEC_TIMEOUT_S,
+            check=False,
+        )
+        output = proc.stdout + '\n' + proc.stderr
+        if proc.returncode == 0:
+            verdict = Verdict.GREEN
+            detail = f'ts-e2e layer {layer!r} ({runtime}) passed'
+        elif proc.returncode == 2:
+            verdict = Verdict.SETUP_FAILED
+            detail = f'ts-e2e layer {layer!r} ({runtime}) setup/usage error: {_tail(output)}'
+        else:
+            verdict = Verdict.RED
+            detail = f'ts-e2e layer {layer!r} ({runtime}) failed (exit {proc.returncode}): {_tail(output)}'
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        verdict = Verdict.SETUP_FAILED
+        detail = f'ts-e2e layer {layer!r} ({runtime}) failed to finish: {exc}'
+    elapsed = time.monotonic() - started
+    return verdict, round(elapsed, 3), detail
+
+
+def _run_ts_unit_entry(
+    repo_root: Path,
+    entry: ManifestEntry,
+    *,
+    env: dict[str, str],
+) -> EntryResult:
+    rel_file, title = entry.id.split('::', 1)
+    ts_rel = rel_file.removeprefix('clients/typescript/')
+    pattern = f'^{re.escape(title)}$'
+    cmd = ['bun', 'test', ts_rel, '-t', pattern]
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(repo_root / 'clients' / 'typescript'),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=TS_UNIT_EXEC_TIMEOUT_S,
+            check=False,
+        )
+        output = proc.stdout + '\n' + proc.stderr
+        if proc.returncode == 0:
+            verdict = Verdict.GREEN
+            detail = f'bun test passed ({ts_rel})'
+        else:
+            verdict = Verdict.RED
+            detail = f'bun test failed (exit {proc.returncode}): {_tail(output)}'
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        verdict = Verdict.SETUP_FAILED
+        detail = f'bun test failed to finish: {exc}'
+    elapsed = time.monotonic() - started
+
+    return EntryResult(
+        cell=entry.cell,
+        guarantee=entry.guarantee,
+        client=entry.client,
+        runner=entry.runner,
+        id=entry.id,
+        kind=entry.kind,
+        verdict=verdict,
+        duration_s=round(elapsed, 3),
+        detail=detail,
+    )
+
+
+def parse_harness_report_rows(
+    payload: Mapping[str, object],
+) -> dict[str, tuple[Verdict, float, str, str | None]]:
+    """Parse ``faults/tier1/out/report.json`` rows into ``row_id -> (verdict, dur, summary, doc_ref)``. Pure."""
+    parsed: dict[str, tuple[Verdict, float, str, str | None]] = {}
+    rows = payload.get('rows')
+    if not isinstance(rows, list):
+        return parsed
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        rid = str(row.get('row', '')).strip()
+        if not rid:
+            continue
+        try:
+            verdict = Verdict(str(row.get('verdict', 'SETUP_FAILED')))
+        except ValueError:
+            verdict = Verdict.SETUP_FAILED
+        raw_dur = row.get('duration_s', 0.0)
+        dur = float(raw_dur) if isinstance(raw_dur, (int, float)) else 0.0
+        summary = str(row.get('summary', ''))
+        doc_ref = row.get('doc_limit_ref')
+        parsed[rid] = (verdict, dur, summary, str(doc_ref) if doc_ref else None)
+    return parsed
+
+
+def _run_harness_rows_batch(
+    repo_root: Path,
+    entries: Sequence[ManifestEntry],
+    *,
+    env: dict[str, str],
+    profile: str,
+    run_id: str,
+) -> dict[str, tuple[Verdict, float, str, str | None]]:
+    """Run all selected Tier 1 harness rows in one isolated Compose lifecycle."""
+    row_markers = _extract_fault_row_markers(repo_root)
+    unique_rows = sorted({e.id for e in entries})
+    test_files: list[str] = []
+    missing_rows: set[str] = set()
+    for row_id in unique_rows:
+        nodes = row_markers.get(row_id)
+        if not nodes:
+            missing_rows.add(row_id)
+            continue
+        for node in sorted(nodes):
+            rel_file = node.split('::', 1)[0]
+            container_path = f'/workspace/{rel_file}'
+            if container_path not in test_files:
+                test_files.append(container_path)
+
+    outcomes: dict[str, tuple[Verdict, float, str, str | None]] = {
+        row_id: (Verdict.SETUP_FAILED, 0.0, f'row {row_id!r} has no @pytest.mark.fault_row test', None)
+        for row_id in missing_rows
+    }
+    if not test_files:
+        return outcomes
+
+    compose_file = repo_root / 'faults' / 'tier1' / 'compose.yaml'
+    host_out_dir = repo_root / 'faults' / 'tier1' / 'out' / run_id
+    host_out_dir.mkdir(parents=True, exist_ok=True)
+
+    compose_env = dict(env)
+    compose_env['FAULT_COMPOSE_PROJECT'] = f'horsies-faults-{run_id}'
+    compose_env['FAULT_PROFILE'] = profile
+
+    base_cmd = ['docker', 'compose', '-f', str(compose_file)]
+    started = time.monotonic()
+    setup_error: str | None = None
+    try:
+        dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
+        if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+            build = subprocess.run(
+                [*base_cmd, 'build', 'worker'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
+            if build.returncode != 0:
+                setup_error = f'compose build failed: {_tail(build.stdout + build.stderr)}'
+
+        if setup_error is None:
+            up = subprocess.run(
+                [*base_cmd, 'up', '-d', 'postgres', 'toxiproxy'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            if up.returncode != 0:
+                setup_error = f'compose up failed: {_tail(up.stdout + up.stderr)}'
+
+        if setup_error is None:
+            create = subprocess.run(
+                [*base_cmd, 'create', 'worker', 'reaper'],
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if create.returncode != 0:
+                setup_error = f'compose create failed: {_tail(create.stdout + create.stderr)}'
+
+        if setup_error is None:
+            run_cmd = [
+                *base_cmd,
+                'run',
+                '--rm',
+                '-e',
+                f'FAULT_REPORT_DIR=/fault-out/{run_id}',
+                '-e',
+                f'FAULT_PROFILE={profile}',
+                'runner',
+                'python',
+                '-m',
+                'pytest',
+                '-c',
+                '/workspace/faults/tier1/pytest.ini',
+                '-v',
+                '--tb=short',
+                *test_files,
+            ]
+            run_proc = subprocess.run(
+                run_cmd,
+                cwd=str(repo_root),
+                env=compose_env,
+                capture_output=True,
+                text=True,
+                timeout=HARNESS_EXEC_TIMEOUT_S,
+                check=False,
+            )
+            report_json = host_out_dir / 'report.json'
+            if report_json.is_file():
+                data = json.loads(report_json.read_text(encoding='utf-8'))
+                if isinstance(data, dict):
+                    outcomes.update(parse_harness_report_rows(data))
+            elif run_proc.returncode != 0:
+                setup_error = f'harness runner exited {run_proc.returncode} with no report.json: {_tail(run_proc.stdout + run_proc.stderr)}'
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        setup_error = f'harness execution error: {exc}'
+    finally:
+        subprocess.run(
+            [*base_cmd, 'down', '-v', '--remove-orphans'],
+            cwd=str(repo_root),
+            env=compose_env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+    elapsed = round(time.monotonic() - started, 3)
+    for row_id in unique_rows:
+        if row_id not in outcomes:
+            reason = setup_error or 'row produced no record in harness report.json'
+            outcomes[row_id] = (Verdict.SETUP_FAILED, elapsed, reason, None)
+    return outcomes
+
+
+def execute_entries(
+    repo_root: Path,
+    entries: Sequence[ManifestEntry],
+    *,
+    env: Mapping[str, str],
+    safety: SafetyConfig,
+    profile: str,
+    run_id: str,
+    ts_runtime: str = 'node',
+) -> list[EntryResult]:
+    """Execute runnable entries and report ``NOT_EXERCISED`` for entries with unmet requirements."""
+    caps = detect_host_capabilities(repo_root, env=env, safety=safety, profile=profile)
+    child_env = sanitized_subprocess_env(env, safety)
+    existing_pp = child_env.get('PYTHONPATH', '')
+    child_env['PYTHONPATH'] = f'{repo_root}:{existing_pp}' if existing_pp else str(repo_root)
+
+    runnable_harness: list[ManifestEntry] = []
+    pre_missing: dict[int, tuple[str, ...]] = {}
+    for idx, entry in enumerate(entries):
+        missing = missing_requirements_for(entry, caps)
+        if missing:
+            pre_missing[idx] = missing
+        elif entry.runner is RunnerKind.HARNESS_ROW:
+            runnable_harness.append(entry)
+
+    harness_outcomes: dict[str, tuple[Verdict, float, str, str | None]] = {}
+    if runnable_harness:
+        harness_outcomes = _run_harness_rows_batch(
+            repo_root,
+            runnable_harness,
+            env=child_env,
+            profile=profile,
+            run_id=run_id,
+        )
+
+    ts_layer_cache: dict[tuple[str, str], tuple[Verdict, float, str]] = {}
+    results: list[EntryResult] = []
+
+    for idx, entry in enumerate(entries):
+        missing = pre_missing.get(idx)
+        if missing:
+            detail = (
+                entry.note or 'unbuilt proof or suite gap'
+                if entry.runner is RunnerKind.MISSING
+                else f'host missing requirements: {", ".join(missing)}'
+            )
+            results.append(
+                EntryResult(
+                    cell=entry.cell,
+                    guarantee=entry.guarantee,
+                    client=entry.client,
+                    runner=entry.runner,
+                    id=entry.id,
+                    kind=entry.kind,
+                    verdict=Verdict.NOT_EXERCISED,
+                    duration_s=0.0,
+                    detail=detail,
+                    missing_requirements=missing,
+                ),
+            )
+            continue
+
+        match entry.runner:
+            case RunnerKind.HARNESS_ROW:
+                verdict, dur, summary, doc_ref = harness_outcomes[entry.id]
+                results.append(
+                    EntryResult(
+                        cell=entry.cell,
+                        guarantee=entry.guarantee,
+                        client=entry.client,
+                        runner=entry.runner,
+                        id=entry.id,
+                        kind=entry.kind,
+                        verdict=verdict,
+                        duration_s=dur,
+                        detail=summary,
+                        doc_limit_ref=doc_ref,
+                    ),
+                )
+            case RunnerKind.PYTEST:
+                results.append(_run_pytest_entry(repo_root, entry, env=child_env))
+            case RunnerKind.CARGO:
+                results.append(_run_cargo_entry(repo_root, entry, env=child_env))
+            case RunnerKind.TS_E2E:
+                layer = entry.id.split('::', 1)[0]
+                cache_key = (ts_runtime, layer)
+                if cache_key not in ts_layer_cache:
+                    ts_layer_cache[cache_key] = _run_ts_e2e_layer(
+                        repo_root,
+                        runtime=ts_runtime,
+                        layer=layer,
+                        env=child_env,
+                    )
+                verdict, dur, detail = ts_layer_cache[cache_key]
+                results.append(
+                    EntryResult(
+                        cell=entry.cell,
+                        guarantee=entry.guarantee,
+                        client=entry.client,
+                        runner=entry.runner,
+                        id=entry.id,
+                        kind=entry.kind,
+                        verdict=verdict,
+                        duration_s=dur,
+                        detail=detail,
+                    ),
+                )
+            case RunnerKind.TS_UNIT:
+                results.append(_run_ts_unit_entry(repo_root, entry, env=child_env))
+            case RunnerKind.MISSING:
+                results.append(
+                    EntryResult(
+                        cell=entry.cell,
+                        guarantee=entry.guarantee,
+                        client=entry.client,
+                        runner=entry.runner,
+                        id=entry.id,
+                        kind=entry.kind,
+                        verdict=Verdict.NOT_EXERCISED,
+                        duration_s=0.0,
+                        detail=entry.note or 'unbuilt proof or suite gap',
+                        missing_requirements=('unbuilt',),
+                    ),
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
+
+    return results

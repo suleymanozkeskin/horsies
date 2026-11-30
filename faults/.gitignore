@@ -1,6 +1,7 @@
 # Prebuilt wheel downloaded by CI before docker compose build
 tier1/dist/
 # Generated baseline reports and container logs
+out/
 tier1/out/
 __pycache__/
 *.pyc

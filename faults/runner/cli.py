@@ -1,0 +1,281 @@
+"""CLI entry point for ``faults/run``."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import uuid
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Final, assert_never
+
+from faults.runner.execute import execute_entries
+from faults.runner.manifest import load_manifest, select_entries
+from faults.runner.model import (
+    ClientKind,
+    EntrySelector,
+    Err,
+    SelectAll,
+    SelectClient,
+    SelectGuarantee,
+    Verdict,
+)
+from faults.runner.report import (
+    RunReportMetadata,
+    build_rollups,
+    utc_now_iso,
+    write_run_report,
+)
+from faults.runner.resolve import resolve_entries
+from faults.runner.safety import OPT_IN_FLAG, validate_execution_safety
+
+EXIT_OK: Final = 0
+EXIT_FAILED: Final = 1
+EXIT_USAGE_OR_REFUSED: Final = 2
+
+
+def repo_root_from_here() -> Path:
+    """Locate the repository root from ``faults/runner/cli.py``."""
+    return Path(__file__).resolve().parents[2]
+
+
+def _git_sha(repo_root: Path) -> str:
+    try:
+        proc = subprocess.run(
+            ['git', 'rev-parse', '--short=12', 'HEAD'],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return 'unknown'
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog='faults/run',
+        description=(
+            'Run or resolve Horsies durability proof manifest entries across '
+            'core, Python, Rust, TypeScript, and Tier 1 fault rows.'
+        ),
+    )
+    selector = parser.add_mutually_exclusive_group()
+    selector.add_argument(
+        '--guarantee',
+        action='append',
+        default=[],
+        metavar='ID',
+        help='Guarantee id to select (repeatable or comma-separated).',
+    )
+    selector.add_argument(
+        '--client',
+        choices=(ClientKind.PYTHON.value, ClientKind.RUST.value, ClientKind.TYPESCRIPT.value),
+        help='Select proofs for one client family plus its shared core dependencies.',
+    )
+    selector.add_argument(
+        '--all',
+        action='store_true',
+        help='Select every manifest entry; entries whose host requirements are unmet report NOT_EXERCISED.',
+    )
+
+    parser.add_argument(
+        '--resolve-only',
+        action='store_true',
+        help=(
+            'Resolve every runnable entry via pytest --collect-only, cargo test -- --list, '
+            'TypeScript test titles, and harness fault_row markers without executing anything '
+            'or connecting to any database.'
+        ),
+    )
+    parser.add_argument(
+        OPT_IN_FLAG,
+        dest='opt_in_drops_databases',
+        action='store_true',
+        help='Required safety opt-in to execute proofs (alternative: HORSIES_FAULTS_OPT_IN=1).',
+    )
+    parser.add_argument(
+        '--profile',
+        choices=('fast', 'default-bounds'),
+        default='fast',
+        help='Fault harness timing profile (default: fast).',
+    )
+    parser.add_argument(
+        '--ts-runtime',
+        choices=('node', 'bun'),
+        default='node',
+        help='TypeScript e2e runtime when running ts-e2e entries (default: node).',
+    )
+    parser.add_argument(
+        '--manifest',
+        type=Path,
+        default=None,
+        help='Path to manifest TOML (default: <repo>/faults/manifest.toml).',
+    )
+    parser.add_argument(
+        '--out-dir',
+        type=Path,
+        default=None,
+        help='Directory to write report.json and report.md (default: <repo>/faults/out/<run_id>).',
+    )
+    parser.add_argument(
+        '--assert-all-green',
+        action='store_true',
+        help='Exit non-zero if any selected entry finishes with a verdict other than GREEN.',
+    )
+    parser.add_argument(
+        '--baseline',
+        action='store_true',
+        help='Record RED/AMBER/INCONCLUSIVE/NOT_EXERCISED without failing; fail only on SETUP_FAILED.',
+    )
+    return parser
+
+
+def _parse_selector(args: argparse.Namespace) -> tuple[EntrySelector | None, str]:
+    raw_guarantees: list[str] = []
+    for item in args.guarantee:
+        for part in item.split(','):
+            cleaned = part.strip()
+            if cleaned:
+                raw_guarantees.append(cleaned)
+    if raw_guarantees:
+        return SelectGuarantee(guarantees=tuple(raw_guarantees)), f'--guarantee {",".join(raw_guarantees)}'
+    if args.client is not None:
+        client = ClientKind(args.client)
+        return SelectClient(client=client), f'--client {client.value}'
+    if args.all:
+        return SelectAll(), '--all'
+    if args.resolve_only:
+        return SelectAll(), '--resolve-only (all)'
+    return None, ''
+
+
+def run_cli(
+    argv: Sequence[str] | None = None,
+    *,
+    repo_root: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Execute ``faults/run`` with explicit ``argv``, ``repo_root``, and ``env``."""
+    parser = _build_parser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    root = repo_root if repo_root is not None else repo_root_from_here()
+    runtime_env = os.environ if env is None else env
+
+    selector, selector_label = _parse_selector(args)
+    if selector is None:
+        print(
+            'error: choose one of --guarantee <id>, --client <python|rust|typescript>, --all, or --resolve-only',
+            file=sys.stderr,
+        )
+        return EXIT_USAGE_OR_REFUSED
+
+    manifest_path = args.manifest if args.manifest is not None else (root / 'faults' / 'manifest.toml')
+    manifest_res = load_manifest(manifest_path)
+    if isinstance(manifest_res, Err):
+        print(f'error: {manifest_res.error.message}', file=sys.stderr)
+        return EXIT_USAGE_OR_REFUSED
+    manifest = manifest_res.value
+
+    selected_res = select_entries(manifest, selector)
+    if isinstance(selected_res, Err):
+        print(f'error: {selected_res.error.message}', file=sys.stderr)
+        return EXIT_USAGE_OR_REFUSED
+    selected = selected_res.value
+
+    if args.resolve_only:
+        report = resolve_entries(root, selected)
+        print(
+            f'resolve-only: checked={report.checked_count} '
+            f'missing_placeholders={report.skipped_missing_count} '
+            f'unresolved={len(report.unresolved)} '
+            f'by_runner={report.by_runner_counts}',
+        )
+        if not report.ok:
+            for item in report.unresolved:
+                print(
+                    f'UNRESOLVED [{item.runner}] cell={item.cell} client={item.client} '
+                    f'id={item.id!r}: {item.reason}',
+                    file=sys.stderr,
+                )
+            return EXIT_FAILED
+        return EXIT_OK
+
+    require_pooler = isinstance(selector, SelectGuarantee)
+    safety_res = validate_execution_safety(
+        selected,
+        env=runtime_env,
+        opt_in_flag=bool(args.opt_in_drops_databases),
+        require_pooler_if_selected=require_pooler,
+    )
+    if isinstance(safety_res, Err):
+        err = safety_res.error
+        print(f'error ({type(err).__name__}): {err.message}', file=sys.stderr)
+        return EXIT_USAGE_OR_REFUSED
+    safety = safety_res.value
+
+    run_id = uuid.uuid4().hex[:12]
+    started_at = utc_now_iso()
+    results = execute_entries(
+        root,
+        selected,
+        env=runtime_env,
+        safety=safety,
+        profile=args.profile,
+        run_id=run_id,
+        ts_runtime=args.ts_runtime,
+    )
+    finished_at = utc_now_iso()
+
+    out_dir = args.out_dir if args.out_dir is not None else (root / 'faults' / 'out' / run_id)
+    metadata = RunReportMetadata(
+        run_id=run_id,
+        git_sha=_git_sha(root),
+        selector=selector_label,
+        profile=args.profile,
+        started_at=started_at,
+        finished_at=finished_at,
+    )
+    json_path, md_path = write_run_report(out_dir, metadata=metadata, results=results)
+    cell_rollups, guarantee_rollups = build_rollups(results)
+
+    print(
+        f'faults/run complete: run_id={run_id} guarantees={len(guarantee_rollups)} '
+        f'cells={len(cell_rollups)} entries={len(results)}',
+    )
+    print(f'report json: {json_path}')
+    print(f'report md:   {md_path}')
+
+    if args.assert_all_green:
+        if any(r.verdict is not Verdict.GREEN for r in results):
+            return EXIT_FAILED
+        return EXIT_OK
+
+    if args.baseline:
+        if any(r.verdict is Verdict.SETUP_FAILED for r in results):
+            return EXIT_FAILED
+        return EXIT_OK
+
+    for res in results:
+        match res.verdict:
+            case Verdict.RED | Verdict.SETUP_FAILED:
+                return EXIT_FAILED
+            case Verdict.GREEN | Verdict.AMBER | Verdict.INCONCLUSIVE | Verdict.NOT_EXERCISED:
+                pass
+            case _ as unreachable:
+                assert_never(unreachable)
+    return EXIT_OK
+
+
+def main() -> None:
+    raise SystemExit(run_cli())
+
+
+if __name__ == '__main__':
+    main()

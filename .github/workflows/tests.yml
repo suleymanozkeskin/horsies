@@ -1315,3 +1315,49 @@ jobs:
       - name: Run the type tests
         working-directory: clients/typescript
         run: bun tests/types/run.ts
+
+  # Validates faults/manifest.toml and resolves every runnable proof entry across
+  # pytest, cargo, TypeScript test titles, and Tier 1 fault rows without
+  # executing any test or connecting to a database.
+  fault-manifest-resolve:
+    needs: [scope, python-wheel]
+    if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: 0.11.14
+          enable-cache: true
+
+      - name: Download the dev wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: horsies-dev-wheel
+          path: dist
+
+      - name: Install dependencies and the dev wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - name: Run fault runner and harness unit tests
+        run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ -v --tb=short
+
+      - name: Resolve every proof manifest entry
+        run: uv run --no-sync python faults/run --resolve-only
