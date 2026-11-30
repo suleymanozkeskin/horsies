@@ -52,6 +52,7 @@ from uuid import UUID
 from typing import Final, Protocol, assert_never, runtime_checkable
 
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import ResourceClosedError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from horsies._core import (
@@ -286,6 +287,47 @@ def _autocommit_state(driver_connection: object) -> AutocommitState:
             return AutocommitState.OFF
         case _:
             return AutocommitState.NOT_READABLE
+
+
+@dataclass(frozen=True, slots=True)
+class _ConnectionReading:
+    """What the caller's connection reports before the rerun runs."""
+
+    autocommit: AutocommitState
+    in_transaction: bool
+
+
+_CLOSED_CONNECTION: Final = _ConnectionReading(
+    autocommit=AutocommitState.NOT_CONNECTED, in_transaction=False,
+)
+
+
+def _read_connection_blocking(connection: Connection) -> _ConnectionReading:
+    """The reading of ``connection``. A closed connection
+    (``ResourceClosedError``) reads as ``NOT_CONNECTED``; no other exception
+    is caught."""
+    try:
+        in_transaction = connection.in_transaction()
+        driver_connection = connection.connection.dbapi_connection
+    except ResourceClosedError:
+        return _CLOSED_CONNECTION
+    return _ConnectionReading(
+        autocommit=_autocommit_state(driver_connection),
+        in_transaction=in_transaction,
+    )
+
+
+async def _read_connection_async(connection: AsyncConnection) -> _ConnectionReading:
+    """``_read_connection_blocking`` of an ``AsyncConnection``."""
+    try:
+        in_transaction = connection.in_transaction()
+        raw_connection = await connection.get_raw_connection()
+    except ResourceClosedError:
+        return _CLOSED_CONNECTION
+    return _ConnectionReading(
+        autocommit=_autocommit_state(raw_connection.dbapi_connection),
+        in_transaction=in_transaction,
+    )
 
 
 def _connection_refusal(
@@ -567,10 +609,8 @@ async def rerun_with_trace_async(
     or the ``TraceCarrier`` of the caller's current context. The core checks
     the bounds of the carrier: a carrier that breaks one is not stored and
     never refuses the rerun. Raises as ``rerun_task_in_async``."""
-    in_transaction = connection.in_transaction()
-    raw_connection = await connection.get_raw_connection()
-    autocommit = _autocommit_state(raw_connection.dbapi_connection)
-    match _check_connection_state(autocommit, in_transaction):
+    reading = await _read_connection_async(connection)
+    match _check_connection_state(reading.autocommit, reading.in_transaction):
         case Err(err_value=refusal):
             return refusal
         case Ok():
@@ -596,9 +636,8 @@ def rerun_with_trace(
 ) -> RerunOutcome:
     """``rerun_with_trace_async`` on a blocking connection of the caller:
     the same statements, outcomes and errors."""
-    in_transaction = connection.in_transaction()
-    autocommit = _autocommit_state(connection.connection.dbapi_connection)
-    match _check_connection_state(autocommit, in_transaction):
+    reading = _read_connection_blocking(connection)
+    match _check_connection_state(reading.autocommit, reading.in_transaction):
         case Err(err_value=refusal):
             return refusal
         case Ok():

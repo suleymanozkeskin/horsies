@@ -181,3 +181,32 @@ class TestBlockingRerunBoundary:
             engine.dispose()
         assert_refused(outcome, TransactionNotUsableReason.AUTOCOMMIT)
         assert await task_count(terminalization_schema) == 0
+
+
+@pytest.mark.asyncio
+class TestClosedConnection:
+    async def test_async_closed_connection(
+        self, terminalization_schema: HistorySchema, source: str, app: Horsies
+    ) -> None:
+        engine = async_engine_of(terminalization_schema, isolation_level=None)
+        try:
+            connection = await engine.connect()
+            await connection.close()
+            outcome = await app.rerun_task_in_async(connection, command(source), policy())
+        finally:
+            await engine.dispose()
+        assert_refused(outcome, TransactionNotUsableReason.NOT_CONNECTED)
+        assert await task_count(terminalization_schema) == 0
+
+    async def test_blocking_closed_connection(
+        self, terminalization_schema: HistorySchema, source: str, app: Horsies
+    ) -> None:
+        engine = blocking_engine_of(terminalization_schema, isolation_level=None)
+        try:
+            connection = engine.connect()
+            connection.close()
+            outcome = app.rerun_task_in(connection, command(source), policy())
+        finally:
+            engine.dispose()
+        assert_refused(outcome, TransactionNotUsableReason.NOT_CONNECTED)
+        assert await task_count(terminalization_schema) == 0

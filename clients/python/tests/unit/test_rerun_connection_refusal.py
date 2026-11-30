@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import ResourceClosedError
 
 from horsies.core.history.rerun.operations import (
     AutocommitState,
@@ -126,3 +127,52 @@ def test_the_blocking_rerun_runs_no_statement_on_a_refused_connection() -> None:
     assert isinstance(outcome, TransactionNotUsable)
     assert outcome.reason is TransactionNotUsableReason.AUTOCOMMIT
     assert connection.execute.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_the_async_rerun_refuses_a_closed_connection_as_not_connected() -> None:
+    connection = AsyncMock()
+    connection.in_transaction = MagicMock(side_effect=ResourceClosedError('This AsyncConnection is closed.'))
+    connection.get_raw_connection = AsyncMock(
+        side_effect=ResourceClosedError('This Connection is closed'),
+    )
+
+    outcome = await rerun_task_in_async(
+        connection, _command(), _policy(), registered_task_codes={},
+    )
+
+    assert isinstance(outcome, TransactionNotUsable)
+    assert outcome.reason is TransactionNotUsableReason.NOT_CONNECTED
+    assert connection.execute.await_count == 0
+
+
+def test_the_blocking_rerun_refuses_a_closed_connection_as_not_connected() -> None:
+    connection = MagicMock()
+    connection.in_transaction.return_value = True
+    type(connection).connection = property(
+        lambda _self: (_ for _ in ()).throw(ResourceClosedError('This Connection is closed')),
+    )
+
+    outcome = rerun_with_trace(
+        connection, _command(), _policy(), NO_TRACE_CARRIER, registered_task_codes={},
+    )
+
+    assert isinstance(outcome, TransactionNotUsable)
+    assert outcome.reason is TransactionNotUsableReason.NOT_CONNECTED
+    assert connection.execute.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_the_async_rerun_refuses_a_connection_whose_raw_read_is_closed() -> None:
+    connection = AsyncMock()
+    connection.in_transaction = MagicMock(return_value=True)
+    connection.get_raw_connection = AsyncMock(
+        side_effect=ResourceClosedError('This Connection is closed'),
+    )
+
+    outcome = await rerun_task_in_async(
+        connection, _command(), _policy(), registered_task_codes={},
+    )
+
+    assert isinstance(outcome, TransactionNotUsable)
+    assert outcome.reason is TransactionNotUsableReason.NOT_CONNECTED
