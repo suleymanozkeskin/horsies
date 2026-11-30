@@ -44,8 +44,16 @@ ProfileName = Literal['fast', 'default-bounds']
 DEFAULT_DB_URL: Final = (
     'postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_default'
 )
-LIVENESS_REGAIN_BOUND_S: Final = 60.0
-OWNER_GONE_SPAN_S: Final = 75.0
+# Mirror core/src/worker/liveness.rs, ride_through.rs, core/src/db/listener.rs, and url.rs.
+LIVENESS_PROBE_INTERVAL_S: Final = 5.0
+SESSION_CONNECTS_PER_REGAIN: Final = 2
+DEFAULT_CONNECT_TIMEOUT_S: Final = 10.0
+SESSION_LOCK_RECONNECT_LIMIT_S: Final = 5.0
+SESSION_LOCK_STATEMENT_BOUND_S: Final = 5.0
+OWNER_GONE_MARGIN_S: Final = 15.0
+# Reaper-side compiled constant until the liveness row records each worker's regain bound
+# (core/src/worker/liveness.rs:71,80; core/src/worker/recovery.rs:1241).
+REAPER_OWNER_GONE_SPAN_S: Final = 75.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +116,64 @@ class ProfileTiming:
     @property
     def check_interval_s(self) -> float:
         return self.check_interval_ms / 1000.0
+
+    @property
+    def effective_connect_timeout_s(self) -> float:
+        """Single-host session connect timeout (defaults to 10s in core/src/db/url.rs)."""
+        return (
+            float(self.connect_timeout_s)
+            if self.connect_timeout_s is not None
+            else DEFAULT_CONNECT_TIMEOUT_S
+        )
+
+    @property
+    def regain_overhead_s(self) -> float:
+        """Single-host regain overhead ``O`` (``core/src/worker/liveness/ride_through.rs``)."""
+        return (
+            LIVENESS_PROBE_INTERVAL_S
+            + SESSION_CONNECTS_PER_REGAIN * self.effective_connect_timeout_s
+            + SESSION_LOCK_RECONNECT_LIMIT_S
+            + SESSION_LOCK_STATEMENT_BOUND_S
+        )
+
+    @property
+    def liveness_regain_bound_s(self) -> float:
+        """Derived worker liveness regain bound ``RB = T + O`` (``RideThrough::regain_bound``)."""
+        return (self.outage_tolerance_ms / 1000.0) + self.regain_overhead_s
+
+    @property
+    def owner_gone_span_s(self) -> float:
+        """Derived worker owner-gone span ``RB + OWNER_GONE_MARGIN`` (``RideThrough::owner_gone_span``)."""
+        return self.liveness_regain_bound_s + OWNER_GONE_MARGIN_S
+
+    @property
+    def liveness_fail_closed_isolated(self) -> bool:
+        """Whether liveness exit-79 is deterministically isolated from runner-heartbeat fail-closed.
+
+        Liveness probes every 5s (firing at ``[RB - 5, RB]``) while runner heartbeats beat every
+        ``I`` (firing at ``[W - I, W]``). When ``W == RB`` (as in ``fast``: 25s == 25s), a probe
+        that confirmed more recently than the last beat lets the heartbeat watchdog fire first,
+        empty ``LiveDispatches``, and exit 1/77 instead of 79. Requiring ``W - I > RB`` (strictly
+        stronger than ``W > RB``) isolates exit 79 without phase-alignment races.
+        """
+        return (self.fail_closed_window_s - self.runner_heartbeat_s) > self.liveness_regain_bound_s
+
+    def liveness_bounds_note(self) -> str:
+        """Human-readable summary of derived worker bounds and the reaper owner-gone constant."""
+        isolation = (
+            'isolated'
+            if self.liveness_fail_closed_isolated
+            else 'not isolated from runner-heartbeat fail-closed (W - I <= RB)'
+        )
+        return (
+            f'Profile {self.name}: derived worker regain_bound={self.liveness_regain_bound_s:g}s, '
+            f'worker owner_gone_span={self.owner_gone_span_s:g}s, '
+            f'fail_closed_window={self.fail_closed_window_s:g}s, '
+            f'runner_heartbeat={self.runner_heartbeat_s:g}s '
+            f'(liveness exit-79 {isolation}); reaper compiled '
+            f'OWNER_GONE_SPAN={REAPER_OWNER_GONE_SPAN_S:g}s '
+            '(core/src/worker/liveness.rs:71,80; core/src/worker/recovery.rs:1241).'
+        )
 
 
 FAST_TIMING: Final = ProfileTiming(

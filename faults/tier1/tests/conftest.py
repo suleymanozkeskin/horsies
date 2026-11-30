@@ -634,7 +634,11 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     timing = load_profile_timing()
     docker = DockerCtl()
     toxiproxy = ToxiproxyClient(toxiproxy_url)
-    reporter = BaselineReporter(out_dir=report_dir, profile=timing.name)
+    reporter = BaselineReporter(
+        out_dir=report_dir,
+        profile=timing.name,
+        liveness_bounds_note=timing.liveness_bounds_note(),
+    )
 
     _ensure_postgres_unpaused(docker, phase='session_setup')
     wait_postgres(direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
