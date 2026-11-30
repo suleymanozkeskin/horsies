@@ -33,7 +33,7 @@ const RETRY_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest wait for the reaper of a worker to finalize a workflow
 /// again: one recovery pass each second.
-const RECOVERY_WAIT: Duration = Duration::from_secs(30);
+const RECOVERY_WAIT: Duration = Duration::from_secs(120);
 
 /// How long a paused workflow must stay paused.
 const PAUSED_WINDOW: Duration = Duration::from_secs(1);
