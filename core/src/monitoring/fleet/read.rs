@@ -251,7 +251,8 @@ fn statement_failed(failure: &StatementFailure) -> FleetQueryFailure {
             cause:
                 UnknownOutcomeCause::ConnectionLost(_)
                 | UnknownOutcomeCause::SessionTerminated(_)
-                | UnknownOutcomeCause::DriverFailed(_),
+                | UnknownOutcomeCause::DriverFailed(_)
+                | UnknownOutcomeCause::ReplicationWaitCancelled,
             ..
         } => FleetQueryFailure::DatabaseFailed {
             transience: failure.transience(),
