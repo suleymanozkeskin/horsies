@@ -14,7 +14,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
 
 use super::*;
-use crate::db::{CheckoutFailure, PoolRole};
+use crate::db::{CheckoutFailure, PoolRole, WorkDeadline, SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL};
 use crate::test_support::{core_handle, TestDatabase};
 
 /// An empty database of one test, with the install helpers.
@@ -86,6 +86,7 @@ impl MigrationTestDatabase {
             .expect("check out a connection");
         apply_chain(
             &mut connection,
+            &InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND),
             &embedded_migrations()[..end],
             first,
             own,
@@ -1858,6 +1859,67 @@ async fn a_failed_migration_rolls_back_and_releases_the_lock() {
     database.drop().await;
 }
 
+/// The text of a schema change that outlasts the deadline below.
+static SLOW_SCHEMA_CHANGE: SqlScript =
+    SqlScript::new("test_slow_schema_change", "SELECT pg_sleep(1.5)");
+
+/// A schema change runs with no deadline; the same text through
+/// `run_script` is cancelled at its deadline and its connection is
+/// discarded.
+#[tokio::test]
+async fn a_schema_change_runs_past_the_deadline_that_cancels_a_script() {
+    let database = MigrationTestDatabase::create().await;
+    let handle = core_handle(database.database.url());
+    let open = handle
+        .pools()
+        .expect("the statement layer accepts the test URL");
+    let mut connection = open
+        .pools()
+        .session_work()
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("check out a connection");
+    let held = InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND);
+    connection
+        .run_schema_change(&SchemaChange::of(&SLOW_SCHEMA_CHANGE), &held)
+        .await
+        .expect("a schema change has no deadline");
+    let failure = connection
+        .run_script(
+            &SLOW_SCHEMA_CHANGE,
+            WorkDeadline::caller_work(Duration::from_millis(300)),
+        )
+        .await
+        .expect_err("a script is cancelled at its deadline");
+    assert!(
+        matches!(
+            failure,
+            StatementFailure::StatementRefused {
+                cause: RefusalCause::CancelledAfterBound { .. },
+                ..
+            }
+        ),
+        "{failure:?}"
+    );
+    assert!(matches!(
+        connection
+            .run_script(
+                &SLOW_SCHEMA_CHANGE,
+                WorkDeadline::caller_work(Duration::from_millis(300)),
+            )
+            .await
+            .expect_err("a discarded connection runs nothing"),
+        StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionDiscarded,
+            ..
+        }
+    ));
+    drop(connection);
+    drop(open);
+    let _closed = handle.close().await;
+    database.drop().await;
+}
+
 /// A release that frees no lock is reported as lost ownership.
 #[tokio::test]
 async fn a_release_that_frees_no_lock_is_ownership_lost() {
@@ -1873,8 +1935,11 @@ async fn a_release_that_frees_no_lock_is_ownership_lost() {
         .await
         .expect("check out a connection");
     let session = LockSession {
-        connection,
-        hold: LockHold::MayHold,
+        attempt: LockAttempt {
+            connection,
+            hold: LockHold::MayHold,
+        },
+        held: InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND),
     };
 
     let released = session.release(test_lock().key, StatementLog::Off).await;
@@ -2195,6 +2260,7 @@ impl MigrationTestDatabase {
             .expect("check out a connection");
         let applied = apply_chain(
             &mut connection,
+            &InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND),
             chain,
             1,
             ClientFamily::Rust,
@@ -4568,7 +4634,9 @@ async fn a_database_installed_by_a_family_keeps_refusing_another_family() {
 /// stops at that migration, and its transaction rolls back. The text of
 /// each migration starts with a line of its own (`-- horsies schema
 /// migration <version>: ...`), and the install sends the whole text as one
-/// query, so `current_query()` starts with that line.
+/// query after the setting of a schema change
+/// ([`SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL`]), so `current_query()` starts
+/// with the setting and that line.
 async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize) {
     let first_line = embedded_migrations()[position]
         .script
@@ -4576,6 +4644,7 @@ async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize
         .lines()
         .next()
         .expect("the text of a migration has a first line");
+    let first_line = format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{first_line}");
     database
         .execute(&format!(
             "CREATE FUNCTION install_migration_probe() RETURNS event_trigger
@@ -4586,7 +4655,7 @@ async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize
                  END IF;
              END
              $$",
-            first_line = sql_literal(first_line),
+            first_line = sql_literal(&first_line),
         ))
         .await;
     database
@@ -4769,5 +4838,98 @@ async fn the_admitted_families_of_the_chain_are_the_family_check() {
             );
         }
     }
+    database.drop().await;
+}
+
+/// The database default `statement_timeout` of
+/// [`a_default_statement_timeout_does_not_cancel_a_schema_change`]: shorter
+/// than [`SCHEMA_CHANGE_SLEEP`].
+const DEFAULT_STATEMENT_TIMEOUT_MS: u64 = 200;
+
+/// A schema change that runs longer than [`DEFAULT_STATEMENT_TIMEOUT_MS`].
+static SCHEMA_CHANGE_SLEEP: SqlScript =
+    SqlScript::new("schema_change_sleep", "SELECT pg_sleep(0.6)");
+
+/// The session `statement_timeout`, as `SHOW` renders it.
+static SHOW_STATEMENT_TIMEOUT: TypedStatement = TypedStatement::new(
+    "show_statement_timeout",
+    "SELECT current_setting('statement_timeout') AS statement_timeout",
+    &[],
+);
+
+/// A role or database default `statement_timeout` does not cancel a schema
+/// change: in a transaction the change sets it to 0 for the transaction; in
+/// autocommit the install sets the session value to 0 and sets it back
+/// after. The same text run as an ordinary statement is cancelled, so the
+/// default is in force on the connection.
+#[tokio::test]
+async fn a_default_statement_timeout_does_not_cancel_a_schema_change() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .execute(&format!(
+            "ALTER DATABASE \"{}\" SET statement_timeout = '{DEFAULT_STATEMENT_TIMEOUT_MS}ms'",
+            database.database.name(),
+        ))
+        .await;
+    let pool = crate::broker::pools::core_pool_for_test_url(database.url());
+    let mut connection = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a connection with the database default");
+    let lock = InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND);
+
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, lock.step_deadline())
+        .await
+        .expect("begin");
+    transaction
+        .run_schema_change(&SchemaChange::of(&SCHEMA_CHANGE_SLEEP), &lock)
+        .await
+        .expect("the default does not cancel a change in a transaction");
+    transaction
+        .commit(lock.step_deadline())
+        .await
+        .expect("commit");
+
+    run_concurrent_change(
+        &mut connection,
+        &lock,
+        &SCHEMA_CHANGE_SLEEP,
+        StatementLog::Off,
+    )
+    .await
+    .expect("the default does not cancel a change in autocommit");
+    let rows = connection
+        .query(
+            &SHOW_STATEMENT_TIMEOUT.bind().finish(),
+            lock.step_deadline(),
+        )
+        .await
+        .expect("read the session statement timeout");
+    let restored: String = column(
+        &one_row(rows, &SHOW_STATEMENT_TIMEOUT).expect("one row"),
+        &SHOW_STATEMENT_TIMEOUT,
+        "statement_timeout",
+    )
+    .expect("a text value");
+    assert_eq!(restored, format!("{DEFAULT_STATEMENT_TIMEOUT_MS}ms"));
+
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, lock.step_deadline())
+        .await
+        .expect("begin");
+    match transaction
+        .run_script(&SCHEMA_CHANGE_SLEEP, lock.step_deadline())
+        .await
+    {
+        Err(StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(error),
+            ..
+        }) => assert_eq!(error.code(), &SqlState::QUERY_CANCELED),
+        other => panic!("expected the default to cancel an ordinary script, got {other:?}"),
+    }
+    drop(transaction);
+    drop(connection);
+    pool.close();
     database.drop().await;
 }

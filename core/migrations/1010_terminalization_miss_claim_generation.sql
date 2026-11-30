@@ -7,14 +7,19 @@
 --
 -- Changes:
 -- - horsies_terminalization_miss: with the fence OWNER_AND_GENERATION, a history row of the caller's class whose
---   claim generation (claimed_at) differs from p_claimed_at answers LOST_CLAIM. Such a row is the end of another claim
---   of the task, so the caller's claim is lost and its own end was not written. The function answered ALREADY_APPLIED
---   for it. A history row of the caller's class at p_claimed_at stays ALREADY_APPLIED: it is the caller's own
---   committed end (a send repeated after a lost reply). The fences NONE and OWNER do not change: they hold no claim
---   generation.
+--   claim generation (claimed_at) differs from p_claimed_at, or whose last claimed worker differs from p_worker_id,
+--   answers LOST_CLAIM. Such a row is the end of another claim of the task, so the caller's claim is lost and its own
+--   end was not written. The function answered ALREADY_APPLIED for it. A history row of the caller's class at
+--   p_claimed_at and p_worker_id stays ALREADY_APPLIED: it is the caller's own committed end (a send repeated after
+--   a lost reply). A history row with a NULL claimed_at is the end of a task that was requeued to PENDING (the owned
+--   cancel with p_accepts_requeued_pending moves such a row): it holds no claim, neither a generation nor a worker,
+--   so it carries no other claim than the caller's, and the same stop sent again after a lost reply stays
+--   ALREADY_APPLIED. The fences
+--   NONE and OWNER do not change: they hold no claim generation.
 --
 -- The callers with the fence OWNER_AND_GENERATION get the new answer with no change of their own:
--- horsies_complete_task_fused, horsies_finish_workflow_success and horsies_finish_failed_attempt (the ends of a
+-- horsies_complete_task_fused, horsies_complete_tasks_fused (one call of the single function per row),
+-- horsies_finish_workflow_success and horsies_finish_failed_attempt (the ends of a
 -- worker), horsies_finish_stale_attempt (evidence OWNER_GONE), horsies_cancel_owned_orphan,
 -- horsies_workflow_task_stop_before_start, horsies_abandon_owned_node, horsies_abandon_owned_nodes,
 -- horsies_cancel_owned_node and horsies_cancel_owned_nodes. Each one returns a LOST_CLAIM of the miss as it returns
@@ -46,14 +51,15 @@
 -- Outcomes (horsies_terminalization_outcome rows, one row), in the order they are decided:
 -- - TASK_ABSENT: no live row and no history row (published provenance reader). Also when the fence is
 --   OWNER_AND_GENERATION and the history row that the provenance reader found is gone at the read of its claim
---   generation (its leaf dropped between the two reads): the second read finds no row either.
+--   generation (a DETACH CONCURRENTLY of its leaf, then a republish of the readers, between the two reads): the second read finds no
+--   row either.
 -- - LOST_CLAIM (history): the fence is OWNER_AND_GENERATION, history holds the task with a kind of p_kind's class
---   (horsies_terminalization_family), and the history row's claimed_at differs from p_claimed_at: another claim ended
---   the task. The row carries the history status, last_claimed_worker_id and claimed_at as the observed status,
---   worker and claim generation; terminal_at, terminalization_kind, guard_kind and observed_guard are NULL, as for a
+--   (horsies_terminalization_family), and the history row holds a claim (claimed_at is not NULL) whose claimed_at
+--   differs from p_claimed_at or whose last_claimed_worker_id differs from p_worker_id: another claim ended the task. The row carries the history
+--   status, last_claimed_worker_id and claimed_at as the observed status, worker and claim generation; terminal_at, terminalization_kind, guard_kind and observed_guard are NULL, as for a
 --   live LOST_CLAIM.
 -- - ALREADY_APPLIED: history holds the task with a kind of p_kind's class, and the fence is NONE, OWNER, or
---   OWNER_AND_GENERATION at the history row's claimed_at; the row carries its terminal time, kind and status.
+--   OWNER_AND_GENERATION at the history row's claimed_at and worker (or a NULL claimed_at); the row carries its terminal time, kind and status.
 -- - SOURCE_STATE_CONFLICT with guard_kind FOREIGN_TERMINALIZATION: history holds the task with a kind of another
 --   class, whatever its claim generation.
 -- - LOST_CLAIM (live): the live row exists and the fence does not hold: OWNER, the row's claim owner differs from
@@ -136,7 +142,9 @@ BEGIN
                         NULL::text, NULL::jsonb;
                     RETURN;
                 END IF;
-                IF v_history_claimed_at IS DISTINCT FROM p_claimed_at THEN
+                IF v_history_claimed_at IS NOT NULL
+                   AND (v_history_claimed_at <> p_claimed_at
+                        OR v_history_worker_id IS DISTINCT FROM p_worker_id::varchar) THEN
                     RETURN QUERY SELECT
                         p_task_id, NULL::bigint, 'LOST_CLAIM'::text,
                         NULL::timestamptz, NULL::text,

@@ -24816,7 +24816,7 @@
    "defined_as": "horsies.core.history.rerun.operations.RerunOutcome",
    "kind": "type alias",
    "type_params": [],
-   "value": "horsies.RerunEnqueued | horsies.RerunInputCorrupt | horsies.RerunInputUnavailable | horsies.RerunKeyConflict | horsies.RerunKeyReplay | horsies.RerunNotEligible | horsies.RerunSourceAbsent | horsies.RerunSourceCorrupt | horsies.RerunSourceLive"
+   "value": "horsies.RerunEnqueued | horsies.RerunInputCorrupt | horsies.RerunInputUnavailable | horsies.RerunKeyConflict | horsies.RerunKeyReplay | horsies.RerunNotEligible | horsies.RerunSourceAbsent | horsies.RerunSourceCorrupt | horsies.RerunSourceLive | horsies.TransactionNotUsable"
   },
   "horsies:RerunSourceAbsent": {
    "abstract": false,
@@ -30771,6 +30771,108 @@
    "shape": {
     "attributes": {},
     "kind": "plain"
+   },
+   "type_params": []
+  },
+  "horsies:TransactionNotUsable": {
+   "abstract": false,
+   "bases": [
+    "object"
+   ],
+   "constructor": {
+    "async": "sync",
+    "parameters": [
+     {
+      "annotation": "horsies.TransactionNotUsableReason",
+      "default": "required",
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "reason"
+     },
+     {
+      "annotation": "str",
+      "default": "required",
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "subject"
+     },
+     {
+      "annotation": "str",
+      "default": "required",
+      "kind": "POSITIONAL_OR_KEYWORD",
+      "name": "cause"
+     }
+    ],
+    "returns": "None"
+   },
+   "defined_as": "horsies.core.history.rerun.operations.TransactionNotUsable",
+   "kind": "class",
+   "members": {},
+   "mro": [
+    "object"
+   ],
+   "protocol": false,
+   "shape": {
+    "fields": [
+     {
+      "default": "required",
+      "init": true,
+      "kw_only": false,
+      "name": "reason",
+      "type": "horsies.TransactionNotUsableReason"
+     },
+     {
+      "default": "required",
+      "init": true,
+      "kw_only": false,
+      "name": "subject",
+      "type": "str"
+     },
+     {
+      "default": "required",
+      "init": true,
+      "kw_only": false,
+      "name": "cause",
+      "type": "str"
+     }
+    ],
+    "frozen": true,
+    "kind": "dataclass",
+    "slots": true
+   },
+   "type_params": []
+  },
+  "horsies:TransactionNotUsableReason": {
+   "abstract": false,
+   "bases": [
+    "enum.Enum"
+   ],
+   "constructor": {
+    "async": "sync",
+    "parameters": [
+     {
+      "annotation": "unannotated",
+      "default": "required",
+      "kind": "VAR_POSITIONAL",
+      "name": "values"
+     }
+    ],
+    "returns": "unannotated"
+   },
+   "defined_as": "horsies.core.history.rerun.operations.TransactionNotUsableReason",
+   "kind": "class",
+   "members": {},
+   "mro": [
+    "enum.Enum",
+    "object"
+   ],
+   "protocol": false,
+   "shape": {
+    "kind": "enum",
+    "members": {
+     "AUTOCOMMIT": "'AUTOCOMMIT'",
+     "AUTOCOMMIT_NOT_READABLE": "'AUTOCOMMIT_NOT_READABLE'",
+     "NOT_CONNECTED": "'NOT_CONNECTED'",
+     "NO_OPEN_TRANSACTION": "'NO_OPEN_TRANSACTION'"
+    }
    },
    "type_params": []
   },
@@ -42196,6 +42298,7 @@
    "horsies:TaskSendValidationFailed",
    "horsies:TaskStatus",
    "horsies:TextLogs",
+   "horsies:TransactionNotUsable",
    "horsies:WORKFLOW_NODE_TERMINAL_STATES",
    "horsies:WORKFLOW_TASK_TERMINAL_STATES",
    "horsies:WORKFLOW_TERMINAL_STATES",

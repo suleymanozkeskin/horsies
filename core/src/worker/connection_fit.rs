@@ -51,7 +51,7 @@ use crate::core::config::worker_profile::{
 };
 use crate::core::config::{AppConfig, PostgresConfig};
 use crate::core::error::{HorsiesError, HorsiesErrorCode};
-use crate::db::{CheckoutClass, CorePool, StatementBound, TypedStatement};
+use crate::db::{CheckoutClass, CorePool, TypedStatement};
 use crate::handle::CoreConnection;
 
 /// Connections of the process listener of a worker: one connection carries
@@ -185,7 +185,7 @@ pub(crate) async fn read_connection_limit_on(
     let read = pool.query(
         CheckoutClass::Batch,
         &bound,
-        StatementBound::ConnectionTimeouts,
+        pool.worker_parent_work_deadline(),
     );
     let rows = match tokio::time::timeout(CONNECTION_LIMIT_READ_TIMEOUT, read).await {
         Err(_elapsed) => {

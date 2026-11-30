@@ -11,12 +11,12 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 
 | Row | Fault | Client(s) | Calibrated |
 | --- | --- | --- | --- |
-| L1 | DB outage during task finalize (2s, 5s, 30s active refuse + 5s blackhole) | Python | Yes (`default-bounds`) |
+| L1 | DB outage during task finalize (2s/5s/30s active refuse, 5s blackhole, 5s `docker pause postgres`, `SHARED_ASYNC`, `SHARED_THREAD`, and 64-row batch end) | Python | Yes (`default-bounds`) |
 | L2 | Worker `SIGKILL` during finalize commit (verified live row pre-kill, exit `137`) | Python | No |
 | L3 | Downstream `reset_peer` during 20-task claim burst | Python | No |
 | L4 | PostgreSQL container restart mid-flight across 8 diamond workflows | Python | No |
-| L5 | `SIGSTOP` worker parent PID only (`init: true` + Exec API; isolated child kept running) past stale threshold, then `SIGCONT` | Python | Yes |
-| L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) | Python | Yes (`default-bounds`) |
+| L5 | `SIGSTOP` worker parent PID only (`init: true` + Exec API; `ISOLATED` retryable & default policy, `SHARED_ASYNC`, and `SHARED_THREAD` children kept running) past stale threshold, then `SIGCONT` | Python | Yes |
+| L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) and frozen PostgreSQL server (`docker pause postgres`) | Python | Yes (`default-bounds`) |
 | L9 | Downstream `reset_peer` on producer `send()` (9A keyed+resend, 9B unkeyed+resend, 9C negative control) | Python | No |
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
@@ -61,7 +61,9 @@ Select with `FAULT_PROFILE`:
     `OWNER_GONE_SPAN` (`75s`) in `core/src/worker/liveness.rs:62,71` are compiled
     constants with no runtime override. Product code is untouched in these
     runs, so `L7` marks `INCONCLUSIVE` in `fast` (`4.0s < 60.0s`) and `L1`
-    notes that `fast`'s `4.0s` fail-closed window confounds `blackhole_5s`.
+    marks `INCONCLUSIVE` in `fast` whenever any `>= 4.0s` outage (`5s`/`30s`
+    refuse, blackhole, or pause) fails because `fast`'s `4.0s` fail-closed
+    window confounds finalize retries (calibrated in `default-bounds`).
 - `default-bounds`: production defaults (`RecoveryConfig()`:
   `runner_heartbeat_interval_ms=30000`, `running_stale_threshold_ms=300000` ->
   `fail_closed_window=150.0s`, `finalizing_stale_threshold_ms=300000`,
@@ -122,3 +124,27 @@ Artifacts written to `faults/tier1/out/`:
 - `report.json` — structured per-row observations, timings, and verdicts
 - `report.md` — Markdown run matrix table
 - `logs/` — per-row `worker` and `reaper` container diagnostic logs
+
+## Unified Dispatcher (`faults/run`)
+
+`faults/run` resolves and executes durability proofs defined in `faults/manifest.toml` across Rust core, Python, Rust, TypeScript, and Tier 1 fault rows:
+
+```bash
+faults/run --resolve-only
+faults/run --guarantee <id> --i-understand-this-drops-databases
+faults/run --client <python|rust|typescript> --i-understand-this-drops-databases
+faults/run --all --i-understand-this-drops-databases
+```
+
+### Safety Rules
+
+- Executing proofs requires explicit opt-in (`--i-understand-this-drops-databases` or `HORSIES_FAULTS_OPT_IN=1`).
+- The disposable PostgreSQL server URL is read strictly from `HORSIES_TEST_DATABASE_URL`, and the transaction-mode pooler URL strictly from `HORSIES_TEST_DATABASE_URL_TRANSACTION`. Legacy or fallback variables (`DATABASE_URL`, `DB_PASSWORD`, `HORSES_E2E_DB_URL`, `.env`, `localhost`) are never used and are stripped from every child environment.
+- `HORSIES_PGBOUNCER_TEST=1` and `HORSIES_TEST_DATABASE_URL_TRANSACTION` are passed ONLY to entries that declare `requires = ["pgbouncer"]` and are always stripped for all other entries so non-PgBouncer suites run in fresh per-session `horsies_test_*` databases.
+- Before executing any proof that requires PostgreSQL, `faults/run` connects to `HORSIES_TEST_DATABASE_URL` and refuses (exit `2`, `NonDisposableServerError`) if the server holds any database other than `postgres`, `template0`, `template1`, and `<prefix>*` (default `horsies_test_`, configurable only via `HORSIES_TEST_DATABASE_PREFIX`).
+
+### Exit-Code Policy
+
+- **`0`**: Default mode when every selected entry finishes `GREEN`, `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`; `--baseline` when no entry is `SETUP_FAILED`; `--resolve-only` when all runnable entries resolve.
+- **`1`**: Default mode when any entry is `RED` or `SETUP_FAILED`; `--assert-all-green` when any entry is not `GREEN` (including `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`); `--baseline` when any entry is `SETUP_FAILED`; `--resolve-only` when any entry fails resolution.
+- **`2`**: Usage error, invalid manifest (including `kind="LINK"` paired with `runner="missing"`), unknown guarantee, missing opt-in, missing required database/pooler URL, invalid `HORSIES_TEST_DATABASE_PREFIX`, or server disposability refusal.

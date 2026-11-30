@@ -1,6 +1,7 @@
 //! Typed lifecycle for one task-history leaf.
 
 use std::ops::{Deref, DerefMut};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use tokio_postgres::error::SqlState;
@@ -15,8 +16,8 @@ use crate::core::history::maintenance::coverage::maintenance_connection;
 use crate::core::history::outcomes::{LeafDrop, LeafInspection};
 use crate::core::history::reads::publisher::publish_readers_in;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PartitionDdl, PooledConnection, RollbackOutcome,
-    SqlIdentifier, StatementBound, StatementFailure, Transaction, TypedStatement,
+    CorePool, IsolationLevel, ParameterType, PartitionDdl, PartitionDdlBound, PooledConnection,
+    RollbackOutcome, SqlIdentifier, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
 use super::locks::unlock_leaf_in_session;
@@ -158,14 +159,17 @@ pub(crate) async fn detach_expired_leaf(
     command: &DetachExpiredHistoryLeaf,
 ) -> Result<DetachExpiredLeafOutcome, HistoryError> {
     let leaf = command.leaf();
+    let deadline = pool.worker_parent_work_deadline();
     let mut connection =
-        SessionConnection::new(maintenance_connection(pool, &BEGIN_LEAF_DETACH).await?);
+        SessionConnection::new(maintenance_connection(pool, &BEGIN_LEAF_DETACH, deadline).await?);
     let detach = detach_retention_leaf(
+        pool,
         &mut connection,
         log,
         leaf,
         DetachStep::Concurrently,
         command.statement_timeout_ms(),
+        deadline,
     )
     .await?;
     Ok(match detach {
@@ -196,14 +200,17 @@ pub(crate) async fn finalize_interrupted_detach(
     command: &FinalizeInterruptedLeafDetach,
 ) -> Result<FinalizeInterruptedLeafOutcome, HistoryError> {
     let leaf = command.leaf();
+    let deadline = pool.worker_parent_work_deadline();
     let mut connection =
-        SessionConnection::new(maintenance_connection(pool, &BEGIN_LEAF_DETACH).await?);
+        SessionConnection::new(maintenance_connection(pool, &BEGIN_LEAF_DETACH, deadline).await?);
     let finalize = detach_retention_leaf(
+        pool,
         &mut connection,
         log,
         leaf,
         DetachStep::Finalize,
         command.statement_timeout_ms(),
+        deadline,
     )
     .await?;
     Ok(match finalize {
@@ -232,8 +239,9 @@ pub(crate) async fn inspect_leaf_in_pool(
     log: StatementLog,
     command: &InspectHistoryLeaf,
 ) -> Result<LeafInspection, HistoryError> {
-    let mut connection = maintenance_connection(pool, &INSPECT_LEAF).await?;
-    inspect_retention_leaf(&mut connection, log, command.leaf()).await
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = maintenance_connection(pool, &INSPECT_LEAF, deadline).await?;
+    inspect_retention_leaf(&mut connection, log, command.leaf(), deadline).await
 }
 
 /// Drop one already-detached PERIOD or HEARTBEAT leaf in its own transaction
@@ -250,19 +258,22 @@ pub(crate) async fn drop_detached_leaf_in_pool(
     log: StatementLog,
     command: &DropDetachedHistoryLeaf,
 ) -> Result<LeafDrop, HistoryError> {
-    let mut connection = maintenance_connection(pool, &DROP_DETACHED_LEAF).await?;
-    let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
-    let dropped = drop_detached_leaf_in(&mut transaction, log, command.leaf()).await;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = maintenance_connection(pool, &DROP_DETACHED_LEAF, deadline).await?;
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
+    let dropped = drop_detached_leaf_in(&mut transaction, log, command.leaf(), deadline).await;
     match dropped {
         Ok(outcome) => {
-            transaction.commit().await?;
+            transaction.commit(deadline).await?;
             Ok(outcome)
         }
         Err(error) => {
             // The first error is the one to report; a failed ROLLBACK
             // discards the connection, and nothing of the transaction
             // commits either way.
-            let _rolled_back: RollbackOutcome = transaction.rollback().await;
+            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             Err(error)
         }
     }
@@ -296,14 +307,24 @@ enum RetentionDetach {
 /// failure after which that is not known, leaves it unmarked: it is
 /// discarded, and PostgreSQL releases the session lock when the socket
 /// closes.
+///
+/// The call is three units of work on the one connection of `pool`: the
+/// lock, the read of the prior timeouts and their setting run within
+/// `deadline` (built before the checkout); the detach statement has the
+/// deadline of a partition DDL command ([`run_detach_statement`]); the
+/// record, the restore and the unlock after it get a new deadline of the
+/// pool, built when the detach statement ended.
 async fn detach_retention_leaf(
+    pool: &CorePool,
     connection: &mut SessionConnection,
     log: StatementLog,
     leaf: &LeafRef,
     step: DetachStep,
     statement_timeout_ms: Option<u64>,
+    deadline: WorkDeadline,
 ) -> Result<RetentionDetach, HistoryError> {
-    let (parent_name, inspection) = match begin_leaf_detach(connection, log, leaf).await? {
+    let (parent_name, inspection) = match begin_leaf_detach(connection, log, leaf, deadline).await?
+    {
         BeginDetach::Locked {
             parent_name,
             inspection,
@@ -326,7 +347,7 @@ async fn detach_retention_leaf(
             *eligible_at
         }
         _ => {
-            let released = restore_timeouts_and_unlock(connection, log, leaf, None).await;
+            let released = restore_timeouts_and_unlock(connection, log, leaf, None, deadline).await;
             return release_outcome(
                 connection,
                 Ok(RetentionDetach::Inspection(inspection)),
@@ -334,28 +355,37 @@ async fn detach_retention_leaf(
             );
         }
     };
-    let prior = match read_prior_timeouts(connection, log, statement_timeout_ms).await {
+    let prior = match read_prior_timeouts(connection, log, statement_timeout_ms, deadline).await {
         Ok(prior) => prior,
         Err(error) => {
-            let released = restore_timeouts_and_unlock(connection, log, leaf, None).await;
+            let released = restore_timeouts_and_unlock(connection, log, leaf, None, deadline).await;
             return release_outcome(connection, Err(error), released);
         }
     };
-    let outcome = match run_detach_statement(
+    let detached = run_detach_statement(
+        pool,
         connection,
         log,
-        leaf,
-        &parent_name,
-        step,
-        statement_timeout_ms,
+        DetachRun {
+            leaf,
+            parent_name: &parent_name,
+            step,
+            statement_timeout_ms,
+        },
+        deadline,
     )
-    .await
-    {
+    .await;
+    // The detach statement had its own deadline. The steps after it are a
+    // unit of their own on the held connection: their deadline starts now.
+    let after = pool.worker_parent_work_deadline();
+    let outcome = match detached {
         Ok(PhysicalDetach::Busy) => Ok(RetentionDetach::Busy),
-        Ok(PhysicalDetach::Detached) => record_detach(connection, log, leaf, eligible_at).await,
+        Ok(PhysicalDetach::Detached) => {
+            record_detach(connection, log, leaf, eligible_at, after).await
+        }
         Err(error) => Err(error),
     };
-    let released = restore_timeouts_and_unlock(connection, log, leaf, Some(&prior)).await;
+    let released = restore_timeouts_and_unlock(connection, log, leaf, Some(&prior), after).await;
     release_outcome(connection, outcome, released)
 }
 
@@ -418,25 +448,40 @@ fn refused_with(failure: &StatementFailure, code: &SqlState) -> bool {
     }
 }
 
+/// What one detach statement detaches, and under which statement timeout.
+struct DetachRun<'a> {
+    leaf: &'a LeafRef,
+    parent_name: &'a str,
+    step: DetachStep,
+    statement_timeout_ms: Option<u64>,
+}
+
 /// `ALTER TABLE <parent> DETACH PARTITION <leaf> CONCURRENTLY | FINALIZE`
 /// under the statement timeout and the DDL lock timeout, in autocommit. The
 /// caller holds the leaf's session lock and restores the timeouts. A held
 /// relation lock (`55P03`) is `Busy`.
+///
+/// The settings run within `setup`, the deadline of the caller's unit. The
+/// detach statement is a unit of its own: with a statement timeout, the
+/// deadline of a partition DDL command under it (the server ends the
+/// command first); with none, a unit of the worker parent of `pool`.
 async fn run_detach_statement(
+    pool: &CorePool,
     connection: &mut PooledConnection,
     log: StatementLog,
-    leaf: &LeafRef,
-    parent_name: &str,
-    step: DetachStep,
-    statement_timeout_ms: Option<u64>,
+    run: DetachRun<'_>,
+    setup: WorkDeadline,
 ) -> Result<PhysicalDetach, HistoryError> {
-    let ddl = detach_ddl(leaf, parent_name, step)?;
-    set_ddl_timeouts(connection, log, statement_timeout_ms).await?;
+    let ddl = detach_ddl(run.leaf, run.parent_name, run.step)?;
+    set_ddl_timeouts(connection, log, run.statement_timeout_ms, setup).await?;
     log.log_ddl(&ddl);
-    match connection
-        .run_partition_ddl(&ddl, StatementBound::ConnectionTimeouts)
-        .await
-    {
+    let deadline = match run.statement_timeout_ms {
+        Some(timeout_ms) => WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(
+            Duration::from_millis(timeout_ms),
+        )),
+        None => pool.worker_parent_work_deadline(),
+    };
+    match connection.run_partition_ddl(&ddl, deadline).await {
         Ok(()) => Ok(PhysicalDetach::Detached),
         Err(failure) if refused_with(&failure, &SqlState::LOCK_NOT_AVAILABLE) => {
             Ok(PhysicalDetach::Busy)
@@ -458,19 +503,23 @@ async fn record_detach(
     log: StatementLog,
     leaf: &LeafRef,
     eligible_at: DateTime<Utc>,
+    deadline: WorkDeadline,
 ) -> Result<RetentionDetach, HistoryError> {
-    let mut transaction = connection.begin(IsolationLevel::ReadCommitted).await?;
-    let recorded = match record_and_publish(&mut transaction, log, leaf.leaf_name()).await {
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await?;
+    let recorded = match record_and_publish(&mut transaction, log, leaf.leaf_name(), deadline).await
+    {
         Ok(recorded) => recorded,
         Err(error) => {
             // The first error is the one to report. A rollback that fails
             // discards the connection, so the release that follows is not
             // sent and the connection is closed.
-            let _rolled_back: RollbackOutcome = transaction.rollback().await;
+            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             return Err(error);
         }
     };
-    transaction.commit().await?;
+    transaction.commit(deadline).await?;
     match recorded_detach(leaf.leaf_name(), recorded)? {
         RecordedDetach::Detached => Ok(RetentionDetach::Recorded { eligible_at }),
         RecordedDetach::Missing => Ok(RetentionDetach::Inspection(LeafInspection::Missing {
@@ -487,11 +536,12 @@ async fn record_and_publish(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     leaf_name: &str,
+    deadline: WorkDeadline,
 ) -> Result<DetachRecord, HistoryError> {
-    let recorded = record_leaf_detached(transaction, log, leaf_name).await?;
+    let recorded = record_leaf_detached(transaction, log, leaf_name, deadline).await?;
     match recorded.manifest_names_leaf {
         true => {
-            let _republished = publish_readers_in(transaction, log).await?;
+            let _republished = publish_readers_in(transaction, log, deadline).await?;
         }
         false => {}
     }
@@ -522,14 +572,21 @@ static READ_SESSION_TIMEOUTS: TypedStatement = TypedStatement::new(
 );
 
 /// Sets one session setting through `statement` (one of the two `set_config`
-/// statements above).
+/// statements above), within the caller's `deadline`.
 async fn set_session_setting(
     connection: &mut PooledConnection,
     log: StatementLog,
     statement: &TypedStatement,
     value: &str,
+    deadline: WorkDeadline,
 ) -> Result<(), HistoryError> {
-    let _set = query_on(connection, log, &statement.bind().value(&value).finish()).await?;
+    let _set = query_on(
+        connection,
+        log,
+        &statement.bind().value(&value).finish(),
+        deadline,
+    )
+    .await?;
     Ok(())
 }
 
@@ -537,6 +594,7 @@ async fn set_ddl_timeouts(
     connection: &mut PooledConnection,
     log: StatementLog,
     timeout_ms: Option<u64>,
+    deadline: WorkDeadline,
 ) -> Result<(), HistoryError> {
     match timeout_ms {
         Some(timeout_ms) => {
@@ -545,6 +603,7 @@ async fn set_ddl_timeouts(
                 log,
                 &SET_STATEMENT_TIMEOUT,
                 &format!("{timeout_ms}ms"),
+                deadline,
             )
             .await?;
         }
@@ -555,6 +614,7 @@ async fn set_ddl_timeouts(
         log,
         &SET_LOCK_TIMEOUT,
         &format!("{LEAF_DDL_LOCK_TIMEOUT_MS}ms"),
+        deadline,
     )
     .await
 }
@@ -570,9 +630,10 @@ async fn read_prior_timeouts(
     connection: &mut PooledConnection,
     log: StatementLog,
     timeout_ms: Option<u64>,
+    deadline: WorkDeadline,
 ) -> Result<PriorTimeouts, HistoryError> {
     let statement = &READ_SESSION_TIMEOUTS;
-    let rows = query_on(connection, log, &statement.bind().finish()).await?;
+    let rows = query_on(connection, log, &statement.bind().finish(), deadline).await?;
     let row = one_row(rows, statement)?;
     let statement_timeout: String = column(&row, statement, "statement_timeout")?;
     let lock: String = column(&row, statement, "lock_timeout")?;
@@ -590,18 +651,34 @@ async fn restore_timeouts_and_unlock(
     log: StatementLog,
     leaf: &LeafRef,
     prior: Option<&PriorTimeouts>,
+    deadline: WorkDeadline,
 ) -> Result<(), HistoryError> {
     let restore_statement = match prior.and_then(|prior| prior.statement.as_deref()) {
         Some(prior_timeout) => {
-            set_session_setting(connection, log, &SET_STATEMENT_TIMEOUT, prior_timeout).await
+            set_session_setting(
+                connection,
+                log,
+                &SET_STATEMENT_TIMEOUT,
+                prior_timeout,
+                deadline,
+            )
+            .await
         }
         None => Ok(()),
     };
     let restore_lock = match prior {
-        Some(prior) => set_session_setting(connection, log, &SET_LOCK_TIMEOUT, &prior.lock).await,
+        Some(prior) => {
+            set_session_setting(connection, log, &SET_LOCK_TIMEOUT, &prior.lock, deadline).await
+        }
         None => Ok(()),
     };
-    let unlock =
-        unlock_leaf_in_session(connection, log, leaf.class_key(), leaf.bounds().lower()).await;
+    let unlock = unlock_leaf_in_session(
+        connection,
+        log,
+        leaf.class_key(),
+        leaf.bounds().lower(),
+        deadline,
+    )
+    .await;
     restore_statement.and(restore_lock).and(unlock)
 }

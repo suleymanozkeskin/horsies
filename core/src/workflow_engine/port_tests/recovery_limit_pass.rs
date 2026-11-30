@@ -484,7 +484,7 @@ async fn the_real_raise_after_a_connection_loss_is_transient() {
     let rows = connection
         .query(
             &BACKEND_PID.bind().finish(),
-            crate::db::StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("read the backend pid");
@@ -499,7 +499,7 @@ async fn the_real_raise_after_a_connection_loss_is_transient() {
     let error = connection
         .query(
             &BACKEND_PID.bind().finish(),
-            crate::db::StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect_err("a statement on a terminated backend fails");

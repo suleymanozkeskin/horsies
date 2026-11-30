@@ -35,7 +35,7 @@ use crate::core::lifecycle::{
     BatchSize, FailedAttemptOutcome, OwnedClaim, TerminalizationCommand, TerminalizationOutcome,
     UnreportedAttemptOutcome, WorkflowSuccessOutcome,
 };
-use crate::db::{CheckoutClass, CorePool, StatementBound, StatementFailure, TypedStatement};
+use crate::db::{CheckoutClass, CorePool, StatementFailure, TypedStatement};
 use crate::test_support::history::{covered_beat_instant, SeedInstant};
 use crate::test_support::sql::{self, TestConnection, TestListener, TestPool, TestPoolOptions};
 
@@ -804,7 +804,7 @@ pub(super) async fn core_pool_backend_pid(pool: &CorePool) -> i32 {
         .query(
             CheckoutClass::Reserved,
             &BACKEND_PID.bind().finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("read the pooled backend pid");

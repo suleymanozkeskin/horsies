@@ -33,7 +33,7 @@ use crate::core::history::maintenance::coverage::{
 };
 use crate::db::{
     ChannelName, CheckoutClass, ParameterType, PayloadEvent, PayloadFilter, PayloadSubscription,
-    Reserve, StatementBound, TypedStatement, WakeEvent, WakeSubscription,
+    Reserve, TypedStatement, WakeEvent, WakeSubscription,
 };
 use crate::process_exit::ProcessExit;
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
@@ -348,7 +348,7 @@ async fn handle_worker_ping(
         .execute(
             CheckoutClass::Batch,
             &bound,
-            StatementBound::ConnectionTimeouts,
+            open.main().worker_parent_work_deadline(),
         )
         .await?;
     Ok(())
@@ -1183,6 +1183,12 @@ impl Worker {
         &self.process_exit
     }
 
+    /// The broker of this worker, for the tests of the plan that built it.
+    #[cfg(test)]
+    pub(crate) fn broker(&self) -> &PostgresBroker {
+        &self.broker
+    }
+
     /// Start the handler child of this worker on `spawner`, on the CPUs of
     /// the children of `placement`: nothing when the worker has none.
     fn start_handler_child(
@@ -1538,8 +1544,8 @@ impl Worker {
     ///
     /// Errors: [`WorkerError::Broker`] when the broker's core pools cannot
     /// be built; [`WorkerError::Config`] when its main pool keeps no reserve
-    /// (a broker not built with `connect_worker_with`), or leaves no
-    /// connection for a flusher.
+    /// (a broker not built with the worker pool, as [`Worker::from_plan`]
+    /// builds it), or leaves no connection for a flusher.
     fn finalize_batcher(&self) -> Result<FinalizeBatcher<WorkerPoolSuccessWrite>, WorkerError> {
         // The core handle gives its main pool with a write token only; the
         // token ends with this function and no statement runs under it.
@@ -1550,7 +1556,9 @@ impl Worker {
             Reserve::NoReserve => {
                 return Err(WorkerError::Config(
                     "the broker of a worker needs the worker pool, which keeps connections free \
-                     for the per-task writes; connect it with PostgresBroker::connect_worker_with"
+                     for the per-task writes, and the loops of the worker parent, which bound \
+                     its work by the runner heartbeat interval; build the worker with \
+                     Worker::from_plan, which connects its broker with both"
                         .to_owned(),
                 ))
             }

@@ -115,7 +115,7 @@ pub use crate::broker::attempt_writes::{
     RetryRequest,
 };
 pub use crate::broker::child_writes::{
-    WriteDeadline, CANCELLED_WRITE_END, CHILD_REFUSAL_WRITES_BOUND, CHILD_STATEMENT_BOUND,
+    CANCELLED_WRITE_END, CHILD_REFUSAL_WRITES_BOUND, CHILD_STATEMENT_BOUND,
     CHILD_WRITE_CHECKOUT_WAIT, FINALIZING_MARKER_BOUND, FINALIZING_MARKER_END,
     PRE_START_CONFIRM_ATTEMPTS, START_ATTEMPT_BOUND, START_ATTEMPT_END,
 };
@@ -271,8 +271,7 @@ pub use crate::core::history::rerun::{
     RerunError, RerunErrorCode, RerunOutcome,
 };
 // One core statement in a transaction that the caller owns: the Rust
-// client's adapters implement `CallerTransaction`; the core's own
-// `db::Transaction` implements it too.
+// client's adapters implement `CallerTransaction`.
 pub use crate::core::history::rerun::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerRow, CallerRowRefused,
     CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,

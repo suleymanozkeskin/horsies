@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Final
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
@@ -52,6 +53,10 @@ def _connection_with_row(row: tuple[object, ...]) -> AsyncMock:
     result = MagicMock()
     result.one.return_value = row
     connection = AsyncMock()
+    connection.in_transaction = MagicMock(return_value=True)
+    connection.get_raw_connection = AsyncMock(
+        return_value=SimpleNamespace(dbapi_connection=SimpleNamespace(autocommit=False)),
+    )
     connection.execute = AsyncMock(return_value=result)
     return connection
 

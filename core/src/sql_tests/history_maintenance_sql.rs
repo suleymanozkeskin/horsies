@@ -17,7 +17,7 @@ const CONCURRENCY_SQL: &str = include_str!("cases/history_maintenance_concurrenc
 
 /// The checks of `history_maintenance_cases.sql`. A check added to the file
 /// changes it.
-const PASSED_CASES: usize = 122;
+const PASSED_CASES: usize = 124;
 
 /// The checks of `history_maintenance_concurrency.sql`. A check added to the
 /// file changes it.

@@ -10,6 +10,7 @@
 //! `.github/workflows/tests-full.yml` runs them on the fixture of
 //! `clients/python/tests/fixtures/pgbouncer/`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,12 +22,20 @@ use uuid::Uuid;
 use horsies_core::db::{
     open_connection, parse_connection_url, ChannelName, CheckoutClass, CheckoutFailure,
     ConnectFailure, ConnectPlan, ConnectionAge, ConnectionEnvironment, CorePool, DatabasePassword,
-    EnvironmentPassword, HomeDirectory, IdlePing, IsolationLevel, Listener, ListenerClose,
-    NotSentCause, ParameterType, PayloadEvent, PayloadFilter, PoolPlan, PoolRole, PoolSizing,
-    PooledConnection, QueueCapacity, RefusalCause, Reserve, RollbackOutcome, StatementBound,
-    StatementFailure, StatementProtocol, Transience, TypedStatement, UnknownOutcomeCause,
-    WakeEvent, DEFAULT_SOCKET_SETTINGS, WORKER_RESERVED_CONNECTIONS,
+    DiscardReason, EnvironmentPassword, FailedTransactionOutcome, HomeDirectory, IdlePing,
+    IsolationLevel, Listener, ListenerClose, NotSentCause, ParameterType, PayloadEvent,
+    PayloadFilter, PoolPlan, PoolRole, PoolSizing, PooledConnection, QueueCapacity, RefusalCause,
+    Reserve, RollbackOutcome, StatementFailure, StatementProtocol, Transience, TypedStatement,
+    UnknownOutcomeCause, WakeEvent, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
+    WORKER_RESERVED_CONNECTIONS,
 };
+
+/// The time a test gives one unit of work on a healthy test database.
+const TEST_WORK_BOUND: Duration = Duration::from_secs(60);
+
+fn test_deadline() -> WorkDeadline {
+    WorkDeadline::caller_work(TEST_WORK_BOUND)
+}
 
 const PID: TypedStatement =
     TypedStatement::new("stmt_test_pid", "SELECT pg_backend_pid() AS pid", &[]);
@@ -92,6 +101,12 @@ const INSERT_DEFERRED: TypedStatement = TypedStatement::new(
 const INSERT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
     "stmt_test_insert_slow_commit",
     "INSERT INTO stmt_slow_commit (id) VALUES ($1)",
+    &[ParameterType::Int4],
+);
+
+const COUNT_SLOW_COMMIT: TypedStatement = TypedStatement::new(
+    "stmt_test_count_slow_commit",
+    "SELECT count(*) AS total FROM stmt_slow_commit WHERE id = $1",
     &[ParameterType::Int4],
 );
 
@@ -271,7 +286,7 @@ async fn notify(pool: &CorePool, channel: &str, payload: &str) {
         .query(
             CheckoutClass::Reserved,
             &NOTIFY.bind().value(&channel).value(&payload).finish(),
-            StatementBound::ConnectionTimeouts,
+            test_deadline(),
         )
         .await
         .expect("notify");
@@ -282,7 +297,7 @@ async fn item_count(pool: &CorePool, id: i32) -> i64 {
         .query(
             CheckoutClass::Reserved,
             &COUNT_ITEMS.bind().value(&id).finish(),
-            StatementBound::ConnectionTimeouts,
+            test_deadline(),
         )
         .await
         .expect("count query");
@@ -300,14 +315,14 @@ async fn insert_item(
     transaction
         .execute(
             &INSERT_ITEM.bind().value(&id).value(&label).finish(),
-            StatementBound::ConnectionTimeouts,
+            test_deadline(),
         )
         .await
 }
 
 async fn backend_pid(connection: &mut PooledConnection) -> i32 {
     let rows = connection
-        .query(&PID.bind().finish(), StatementBound::ConnectionTimeouts)
+        .query(&PID.bind().finish(), test_deadline())
         .await
         .expect("pid query");
     let [row] = rows.as_slice() else {
@@ -347,11 +362,7 @@ async fn both_protocols_return_the_same_typed_row() {
                 .value(&bytes)
                 .finish();
             let rows = pool
-                .query(
-                    CheckoutClass::Reserved,
-                    &statement,
-                    StatementBound::ConnectionTimeouts,
-                )
+                .query(CheckoutClass::Reserved, &statement, test_deadline())
                 .await
                 .expect("echo runs");
             let [row] = rows.as_slice() else {
@@ -397,7 +408,7 @@ async fn execute_returns_the_affected_row_count() {
         .execute(
             CheckoutClass::Reserved,
             &INSERT_ITEM.bind().value(&id).value(&label).finish(),
-            StatementBound::ConnectionTimeouts,
+            test_deadline(),
         )
         .await
         .expect("insert runs");
@@ -427,10 +438,7 @@ async fn a_server_error_is_refused_with_its_class_and_the_connection_stays() {
         ] {
             let code_text = code.to_owned();
             let failure = connection
-                .query(
-                    &RAISE.bind().value(&code_text).finish(),
-                    StatementBound::ConnectionTimeouts,
-                )
+                .query(&RAISE.bind().value(&code_text).finish(), test_deadline())
                 .await
                 .expect_err("the function raises");
             match &failure {
@@ -469,10 +477,7 @@ async fn a_backend_killed_during_a_statement_leaves_the_outcome_unknown() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         database.terminate(pid).await;
     };
-    let (outcome, ()) = tokio::join!(
-        connection.query(&sleep, StatementBound::ConnectionTimeouts),
-        killer
-    );
+    let (outcome, ()) = tokio::join!(connection.query(&sleep, test_deadline()), killer);
     match outcome {
         Err(StatementFailure::OutcomeUnknown {
             cause: UnknownOutcomeCause::SessionTerminated(error),
@@ -514,7 +519,7 @@ async fn a_statement_past_its_bound_is_cancelled_and_refused() {
     let failure = connection
         .query(
             &SLEEP.bind().value(&seconds).finish(),
-            StatementBound::CancelAfter(Duration::from_millis(300)),
+            WorkDeadline::caller_work(Duration::from_millis(300)),
         )
         .await
         .expect_err("the sleep is cancelled");
@@ -526,10 +531,491 @@ async fn a_statement_past_its_bound_is_cancelled_and_refused() {
         other => panic!("expected CancelledAfterBound, got {other}"),
     }
     assert_eq!(failure.transience(), Transience::Transient);
+    // A cancel names the backend, not the statement: the connection that
+    // carried a cancel request runs nothing more, whatever the reply was.
+    match connection
+        .query(&PID.bind().finish(), test_deadline())
+        .await
+    {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionDiscarded,
+            ..
+        }) => {}
+        other => panic!("expected NotSent ConnectionDiscarded, got {other:?}"),
+    }
+    drop(connection);
+    let mut replacement = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("a new connection replaces the discarded one");
+    assert_ne!(backend_pid(&mut replacement).await, pid);
+    drop(replacement);
+    pool.close();
+    database.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_unit_whose_deadline_passed_sends_nothing_and_keeps_its_connection() {
+    let database = TestDatabase::create().await;
+    let pool = database.pool(
+        PoolRole::Main,
+        1,
+        Reserve::NoReserve,
+        StatementProtocol::PreparedPerConnection,
+    );
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    let pid = backend_pid(&mut connection).await;
+    let passed = WorkDeadline::caller_work(Duration::ZERO);
+    for outcome in [
+        connection
+            .query(&PID.bind().finish(), passed)
+            .await
+            .map(|_rows| ()),
+        connection
+            .execute(&PID.bind().finish(), passed)
+            .await
+            .map(|_count| ()),
+    ] {
+        match outcome {
+            Err(StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { role, .. }),
+                ..
+            }) => assert_eq!(role, PoolRole::Main),
+            other => panic!("expected NotSent with a TimedOut checkout, got {other:?}"),
+        }
+    }
+    match connection
+        .begin(IsolationLevel::ServerDefault, passed)
+        .await
+    {
+        Err(StatementFailure::NotSent { statement, .. }) => assert_eq!(statement, "begin"),
+        Err(other) => panic!("expected NotSent, got {other:?}"),
+        Ok(_) => panic!("BEGIN was sent after its deadline"),
+    }
+    match pool
+        .query(CheckoutClass::Reserved, &PID.bind().finish(), passed)
+        .await
+    {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { role, .. }),
+            ..
+        }) => assert_eq!(role, PoolRole::Main),
+        other => panic!("expected NotSent with a TimedOut checkout, got {other:?}"),
+    }
     assert_eq!(backend_pid(&mut connection).await, pid);
     drop(connection);
     pool.close();
     database.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_and_a_rollback_past_their_deadline_discard_the_connection() {
+    let database = TestDatabase::create().await;
+    let pool = database.pool(
+        PoolRole::Main,
+        1,
+        Reserve::NoReserve,
+        StatementProtocol::PreparedPerConnection,
+    );
+    let passed = WorkDeadline::caller_work(Duration::ZERO);
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    let pid = backend_pid(&mut connection).await;
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .expect("begin");
+    assert_eq!(insert_item(&mut transaction, 20).await.expect("insert"), 1);
+    match transaction.commit(passed).await {
+        Err(StatementFailure::NotSent { statement, .. }) => assert_eq!(statement, "commit"),
+        other => panic!("expected NotSent for COMMIT, got {other:?}"),
+    }
+    drop(connection);
+    assert_eq!(item_count(&pool, 20).await, 0, "the transaction committed");
+
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("a new connection replaces the discarded one");
+    assert_ne!(backend_pid(&mut connection).await, pid);
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .expect("begin");
+    assert_eq!(insert_item(&mut transaction, 21).await.expect("insert"), 1);
+    match transaction.rollback(passed).await {
+        RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(
+            StatementFailure::NotSent { statement, .. },
+        )) => assert_eq!(statement, "rollback"),
+        other => panic!("expected a discarded connection after a ROLLBACK not sent, got {other:?}"),
+    }
+    drop(connection);
+    assert_eq!(item_count(&pool, 21).await, 0, "the transaction committed");
+    pool.close();
+    database.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_still_running_at_its_deadline_is_cancelled_and_commits_nothing() {
+    let database = TestDatabase::create().await;
+    let pool = database.pool(
+        PoolRole::Main,
+        1,
+        Reserve::NoReserve,
+        StatementProtocol::PreparedPerConnection,
+    );
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .expect("begin");
+    let id: i32 = 1;
+    let _inserted = transaction
+        .execute(
+            &INSERT_SLOW_COMMIT.bind().value(&id).finish(),
+            test_deadline(),
+        )
+        .await
+        .expect("insert a row whose deferred trigger sleeps at COMMIT");
+    let failure = transaction
+        .commit(WorkDeadline::caller_work(Duration::from_millis(300)))
+        .await
+        .expect_err("the COMMIT is cancelled");
+    match &failure {
+        StatementFailure::StatementRefused {
+            cause: RefusalCause::CancelledAfterBound { error, .. },
+            ..
+        } => assert_eq!(error.code(), &SqlState::QUERY_CANCELED),
+        other => panic!("expected CancelledAfterBound, got {other}"),
+    }
+    assert_eq!(
+        FailedTransactionOutcome::of(&failure),
+        FailedTransactionOutcome::NotCommitted
+    );
+    match connection
+        .query(&PID.bind().finish(), test_deadline())
+        .await
+    {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionDiscarded,
+            ..
+        }) => {}
+        other => panic!("expected NotSent ConnectionDiscarded, got {other:?}"),
+    }
+    drop(connection);
+    // The table shows it: the row of the cancelled COMMIT is not there.
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &COUNT_SLOW_COMMIT.bind().value(&id).finish(),
+            test_deadline(),
+        )
+        .await
+        .expect("count the rows of the cancelled COMMIT");
+    let [row] = rows.as_slice() else {
+        panic!("expected one row, got {}", rows.len());
+    };
+    let committed: i64 = row.try_get("total").expect("total column");
+    assert_eq!(committed, 0, "the cancelled COMMIT committed its row");
+    pool.close();
+    database.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_statement_not_sent_in_a_transaction_discards_the_connection() {
+    let database = TestDatabase::create().await;
+    let pool = database.pool(
+        PoolRole::Main,
+        1,
+        Reserve::NoReserve,
+        StatementProtocol::PreparedPerConnection,
+    );
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    let pid = backend_pid(&mut connection).await;
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .expect("begin");
+    assert_eq!(insert_item(&mut transaction, 40).await.expect("insert"), 1);
+    let late: i32 = 41;
+    let label = "late".to_owned();
+    match transaction
+        .execute(
+            &INSERT_ITEM.bind().value(&late).value(&label).finish(),
+            WorkDeadline::caller_work(Duration::ZERO),
+        )
+        .await
+    {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { .. }),
+            ..
+        }) => {}
+        other => panic!("expected NotSent with a TimedOut checkout, got {other:?}"),
+    }
+    // The transaction is still open on the server: the connection runs
+    // nothing more, COMMIT included.
+    match transaction.commit(test_deadline()).await {
+        Err(StatementFailure::NotSent {
+            statement,
+            cause: NotSentCause::ConnectionDiscarded,
+        }) => assert_eq!(statement, "commit"),
+        other => panic!("expected NotSent ConnectionDiscarded for COMMIT, got {other:?}"),
+    }
+    drop(connection);
+    assert_eq!(item_count(&pool, 40).await, 0, "the transaction committed");
+    let mut replacement = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("a new connection replaces the discarded one");
+    assert_ne!(backend_pid(&mut replacement).await, pid);
+    drop(replacement);
+    pool.close();
+    database.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_future_is_dropped_discards_its_connection() {
+    let database = TestDatabase::create().await;
+    let pool = database.pool(
+        PoolRole::Main,
+        1,
+        Reserve::NoReserve,
+        StatementProtocol::PreparedPerConnection,
+    );
+    let mut connection = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("checkout");
+    let pid = backend_pid(&mut connection).await;
+    let seconds: f64 = 5.0;
+    let caller_bound = Duration::from_millis(200);
+    let dropped = tokio::time::timeout(
+        caller_bound,
+        connection.query(&SLEEP.bind().value(&seconds).finish(), test_deadline()),
+    )
+    .await;
+    assert!(dropped.is_err(), "the caller's timeout drops the run");
+    // The statement may still run on the server: the connection runs
+    // nothing more and does not go back to the pool.
+    match connection
+        .query(&PID.bind().finish(), test_deadline())
+        .await
+    {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionDiscarded,
+            ..
+        }) => {}
+        other => panic!("expected NotSent ConnectionDiscarded, got {other:?}"),
+    }
+    drop(connection);
+    let mut replacement = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("a new connection replaces the discarded one");
+    assert_ne!(backend_pid(&mut replacement).await, pid);
+    drop(replacement);
+    pool.close();
+    database.remove().await;
+}
+
+/// A TCP proxy to the test server. A connection accepted while `silent` is
+/// set is held and never forwarded: the server never answers its startup.
+struct HoldingProxy {
+    port: u16,
+    silent: Arc<AtomicBool>,
+    accepting: JoinHandle<()>,
+}
+
+impl HoldingProxy {
+    /// The most connections that the proxy holds silent; more are closed.
+    const MAX_HELD: usize = 16;
+
+    async fn start(target: String) -> HoldingProxy {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the proxy");
+        let port = listener.local_addr().expect("local address").port();
+        let silent = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&silent);
+        let accepting = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((mut inbound, _peer)) = listener.accept().await {
+                match (flag.load(Ordering::SeqCst), held.len() < Self::MAX_HELD) {
+                    (true, true) => held.push(inbound),
+                    (true, false) => drop(inbound),
+                    (false, _) => {
+                        let target = target.clone();
+                        let _forwarding = tokio::spawn(async move {
+                            if let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await {
+                                let _copied =
+                                    tokio::io::copy_bidirectional(&mut inbound, &mut outbound)
+                                        .await;
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        HoldingProxy {
+            port,
+            silent,
+            accepting,
+        }
+    }
+
+    fn hold_new_connections(&self) {
+        self.silent.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The `host:port` of `url` and the URL with that address replaced by
+/// `127.0.0.1:<port>`.
+fn through_proxy(url: &str, port: u16) -> (String, String) {
+    let (scheme, rest) = url.split_once("://").expect("URL has a scheme");
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, remainder) = rest.split_at(authority_end);
+    let (user_info, address) = match authority.rsplit_once('@') {
+        Some((user_info, address)) => (format!("{user_info}@"), address),
+        None => (String::new(), authority),
+    };
+    let target = match address.rsplit_once(':') {
+        Some(_) => address.to_owned(),
+        None => format!("{address}:5432"),
+    };
+    (
+        target,
+        format!("{scheme}://{user_info}127.0.0.1:{port}{remainder}"),
+    )
+}
+
+/// The checkout of a unit ends by its deadline also when the only slot is
+/// given back just before it and the connection must then be replaced:
+/// deadpool's slot wait, its recycle and its create run one after another,
+/// and the checkout bounds them together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_checkout_that_waits_for_the_only_slot_ends_by_its_deadline() {
+    let database = TestDatabase::create().await;
+    let (target, _direct) = through_proxy(&database.url(""), 0);
+    let proxy = HoldingProxy::start(target).await;
+    let (_target, proxied_url) = through_proxy(&database.url(""), proxy.port);
+    let pool = CorePool::new(
+        PoolPlan {
+            role: PoolRole::Main,
+            sizing: PoolSizing::new(1, Reserve::NoReserve).expect("valid sizing"),
+            checkout_wait: Duration::from_secs(60),
+            idle_ping: IdlePing::Off,
+            max_age: ConnectionAge::Unlimited,
+            protocol: StatementProtocol::PreparedPerConnection,
+        },
+        load_plan(&proxied_url),
+    );
+    let mut holder = pool
+        .checkout(CheckoutClass::Reserved)
+        .await
+        .expect("the only connection opens through the proxy");
+    // A run whose future is dropped discards the connection: the slot that
+    // the holder gives back holds a connection that must be replaced.
+    let seconds: f64 = 5.0;
+    let dropped = tokio::time::timeout(
+        Duration::from_millis(100),
+        holder.query(&SLEEP.bind().value(&seconds).finish(), test_deadline()),
+    )
+    .await;
+    assert!(dropped.is_err(), "the caller's timeout drops the run");
+    proxy.hold_new_connections();
+
+    let deadline_bound = Duration::from_secs(2);
+    let released_at = Duration::from_millis(1_800);
+    let started = std::time::Instant::now();
+    let release = async move {
+        tokio::time::sleep(released_at).await;
+        drop(holder);
+    };
+    let pid = PID.bind().finish();
+    let (outcome, ()) = tokio::join!(
+        pool.query(
+            CheckoutClass::Reserved,
+            &pid,
+            WorkDeadline::caller_work(deadline_bound),
+        ),
+        release
+    );
+    let elapsed = started.elapsed();
+    match outcome {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { role, .. }),
+            ..
+        }) => assert_eq!(role, PoolRole::Main),
+        other => panic!("expected NotSent with a TimedOut checkout, got {other:?}"),
+    }
+    assert!(
+        elapsed < deadline_bound + Duration::from_millis(500),
+        "the checkout outlived its deadline: {elapsed:?}"
+    );
+    pool.close();
+    proxy.accepting.abort();
+    database.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_checkout_that_opens_a_connection_ends_by_its_deadline() {
+    // A server that accepts the TCP connection and never answers the
+    // startup: only the create timeout ends the checkout.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a silent server");
+    let port = silent.local_addr().expect("local address").port();
+    let _accepting = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _peer)) = silent.accept().await {
+            held.push(socket);
+        }
+    });
+    let url = format!("postgresql://horsies@127.0.0.1:{port}/horsies");
+    let pool = CorePool::new(
+        PoolPlan {
+            role: PoolRole::Main,
+            sizing: PoolSizing::new(1, Reserve::NoReserve).expect("valid sizing"),
+            checkout_wait: Duration::from_secs(60),
+            idle_ping: IdlePing::Off,
+            max_age: ConnectionAge::Unlimited,
+            protocol: StatementProtocol::PreparedPerConnection,
+        },
+        load_plan(&url),
+    );
+    let started = std::time::Instant::now();
+    let deadline_bound = Duration::from_millis(400);
+    let outcome = pool
+        .query(
+            CheckoutClass::Reserved,
+            &PID.bind().finish(),
+            WorkDeadline::caller_work(deadline_bound),
+        )
+        .await;
+    match outcome {
+        Err(StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { role, .. }),
+            ..
+        }) => assert_eq!(role, PoolRole::Main),
+        other => panic!("expected NotSent with a TimedOut checkout, got {other:?}"),
+    }
+    assert!(
+        started.elapsed() < deadline_bound + Duration::from_millis(500),
+        "the checkout outlived its deadline: {:?}",
+        started.elapsed()
+    );
+    pool.close();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -680,7 +1166,7 @@ async fn an_unreachable_server_is_not_sent_and_transient() {
         .query(
             CheckoutClass::Reserved,
             &PID.bind().finish(),
-            StatementBound::ConnectionTimeouts,
+            test_deadline(),
         )
         .await
         .expect_err("nothing listens on port 1");
@@ -799,18 +1285,19 @@ async fn a_committed_transaction_persists_and_a_rolled_back_one_does_not() {
         .await
         .expect("checkout");
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(IsolationLevel::ServerDefault, test_deadline())
         .await
         .expect("begin");
     assert_eq!(insert_item(&mut transaction, 10).await.expect("insert"), 1);
-    transaction.commit().await.expect("commit");
+    let deadline = test_deadline();
+    transaction.commit(deadline).await.expect("commit");
     let mut transaction = connection
-        .begin(IsolationLevel::Serializable)
+        .begin(IsolationLevel::Serializable, test_deadline())
         .await
         .expect("begin");
     assert_eq!(insert_item(&mut transaction, 11).await.expect("insert"), 1);
     assert!(matches!(
-        transaction.rollback().await,
+        transaction.rollback(test_deadline()).await,
         RollbackOutcome::RolledBack
     ));
     drop(connection);
@@ -835,7 +1322,7 @@ async fn a_failed_statement_aborts_the_transaction_and_commit_is_not_sent() {
         .expect("checkout");
     let pid = backend_pid(&mut connection).await;
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(IsolationLevel::ServerDefault, test_deadline())
         .await
         .expect("begin");
     assert_eq!(insert_item(&mut transaction, 20).await.expect("insert"), 1);
@@ -853,7 +1340,8 @@ async fn a_failed_statement_aborts_the_transaction_and_commit_is_not_sent() {
         }) => assert_eq!(failed_statement, INSERT_ITEM.name()),
         other => panic!("expected TransactionAborted, got {other:?}"),
     }
-    match transaction.commit().await {
+    let deadline = test_deadline();
+    match transaction.commit(deadline).await {
         Err(StatementFailure::NotSent {
             cause: NotSentCause::TransactionAborted { failed_statement },
             statement,
@@ -885,20 +1373,18 @@ async fn a_deferred_constraint_refuses_the_commit() {
         .expect("checkout");
     let pid = backend_pid(&mut connection).await;
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(IsolationLevel::ServerDefault, test_deadline())
         .await
         .expect("begin");
     let id: i32 = 30;
     for _copy in 0..2 {
         let _inserted = transaction
-            .execute(
-                &INSERT_DEFERRED.bind().value(&id).finish(),
-                StatementBound::ConnectionTimeouts,
-            )
+            .execute(&INSERT_DEFERRED.bind().value(&id).finish(), test_deadline())
             .await
             .expect("a deferred constraint does not check the insert");
     }
-    match transaction.commit().await {
+    let deadline = test_deadline();
+    match transaction.commit(deadline).await {
         Err(failure @ StatementFailure::StatementRefused { .. }) => {
             assert_eq!(failure.transience(), Transience::Permanent);
             match failure {
@@ -935,14 +1421,14 @@ async fn a_lost_commit_reply_leaves_the_outcome_unknown() {
         .expect("checkout");
     let pid = backend_pid(&mut connection).await;
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(IsolationLevel::ServerDefault, test_deadline())
         .await
         .expect("begin");
     let id: i32 = 1;
     let _inserted = transaction
         .execute(
             &INSERT_SLOW_COMMIT.bind().value(&id).finish(),
-            StatementBound::ConnectionTimeouts,
+            test_deadline(),
         )
         .await
         .expect("insert");
@@ -950,7 +1436,8 @@ async fn a_lost_commit_reply_leaves_the_outcome_unknown() {
         tokio::time::sleep(Duration::from_millis(500)).await;
         database.terminate(pid).await;
     };
-    let (outcome, ()) = tokio::join!(transaction.commit(), killer);
+    let deadline = test_deadline();
+    let (outcome, ()) = tokio::join!(transaction.commit(deadline), killer);
     match outcome {
         Err(StatementFailure::OutcomeUnknown { statement, .. }) => assert_eq!(statement, "commit"),
         other => panic!("expected OutcomeUnknown at commit, got {other:?}"),
@@ -975,13 +1462,13 @@ async fn a_dropped_open_transaction_discards_its_connection() {
         .expect("checkout");
     {
         let mut transaction = connection
-            .begin(IsolationLevel::ServerDefault)
+            .begin(IsolationLevel::ServerDefault, test_deadline())
             .await
             .expect("begin");
         assert_eq!(insert_item(&mut transaction, 40).await.expect("insert"), 1);
     }
     match connection
-        .query(&PID.bind().finish(), StatementBound::ConnectionTimeouts)
+        .query(&PID.bind().finish(), test_deadline())
         .await
     {
         Err(StatementFailure::NotSent {
@@ -1173,7 +1660,7 @@ async fn unnamed_statements_stay_correct_under_transaction_pooling() {
                     .query(
                         CheckoutClass::Reserved,
                         &ADD.bind().value(&base).value(&client).finish(),
-                        StatementBound::ConnectionTimeouts,
+                        test_deadline(),
                     )
                     .await
                     .expect("query through PgBouncer");

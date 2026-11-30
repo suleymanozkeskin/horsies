@@ -1,5 +1,8 @@
 //! Startup and periodic owner for coverage plus reader publication.
 
+use std::num::NonZeroU32;
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{one_row, query_in, scalar, StatementLog};
@@ -12,7 +15,7 @@ use crate::core::history::periods::RetentionDays;
 use crate::core::history::reads::publisher::publish_readers_in;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, PooledConnection, RollbackOutcome,
-    StatementFailure, Transaction, TypedStatement,
+    StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
 pub use super::coverage_functions::CoverageRequest;
@@ -130,6 +133,24 @@ pub(crate) fn registered_periods(declared_periods: &[RetentionDays]) -> Vec<Rete
 const LEAF_BUSY_ATTEMPTS: u32 = 3;
 const LEAF_BUSY_BACKOFF_MS: u64 = 25;
 
+/// The longest wait for one lock in a leaf creation:
+/// `horsies_create_partition_leaf` runs with `SET lock_timeout TO '2s'`
+/// (0008_history_maintenance_functions.sql), which applies to each lock it
+/// waits for, and answers `BUSY` at the first one that is not granted.
+const LEAF_CREATE_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// The most locks that one call of `horsies_create_partition_leaf` waits for
+/// in sequence. The create path waits for three: `CREATE TABLE ... PARTITION
+/// OF`, the catalog `INSERT` (KEY SHARE on the class row) and
+/// `horsies_publish_history_readers`. The repair path waits for two per
+/// damaged index (the `ALTER INDEX ... RENAME` and the `DROP INDEX`), and a
+/// history leaf has two indexes: four, the larger count. The unit tests pin
+/// each number to the SQL text.
+const LEAF_CREATE_LOCK_STEPS: NonZeroU32 = match NonZeroU32::new(4) {
+    Some(steps) => steps,
+    None => panic!("the lock steps of a leaf creation are non-zero"),
+};
+
 /// The fewest connections of the session-work pool with which a gated pass
 /// takes the coverage gate: the gate transaction holds one connection, and
 /// the repair needs another (Python `coverage_gate_enabled`).
@@ -149,17 +170,20 @@ async fn retry_busy_leaf(attempt: u32) {
     tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
 }
 
-/// Checks out a session-work connection for maintenance work (coverage and
-/// pruning) whose first statement is `first`. The reaper's maintenance runs
-/// on the reserve ([`CheckoutClass::Reserved`]), as the reaper's recovery
-/// statements do; on a pool with no reserve the class changes nothing.
+/// Checks out a session-work connection for a unit of maintenance work
+/// (coverage and pruning) whose first statement is `first` and whose
+/// deadline is `deadline`, built by the caller before this checkout. The
+/// reaper's maintenance runs on the reserve ([`CheckoutClass::Reserved`]),
+/// as the reaper's recovery statements do; on a pool with no reserve the
+/// class changes nothing.
 ///
 /// Errors: the failed checkout as `first`'s `NotSent`.
 pub(crate) async fn maintenance_connection(
     pool: &CorePool,
     first: &TypedStatement,
+    deadline: WorkDeadline,
 ) -> Result<PooledConnection, HistoryError> {
-    pool.checkout(CheckoutClass::Reserved)
+    pool.checkout_before(CheckoutClass::Reserved, deadline)
         .await
         .map_err(|cause| {
             HistoryError::Statement(StatementFailure::NotSent {
@@ -180,7 +204,11 @@ enum DamagedLeaf<'a> {
 /// `horsies_create_history_leaf` or `horsies_create_heartbeat_leaf` (Python
 /// `_maintain_history_leaf`, `_maintain_heartbeat_leaf`). `Busy` is retried
 /// [`LEAF_BUSY_ATTEMPTS`] times; the transaction ends and the connection
-/// goes back to the pool before each retry delay.
+/// goes back to the pool before each retry delay. Each attempt is one unit
+/// of partition DDL: its checkout, `BEGIN`, the call and `COMMIT` share the
+/// deadline of a leaf creation ([`LEAF_CREATE_LOCK_STEPS`] lock waits of
+/// [`LEAF_CREATE_LOCK_WAIT`] each, and the work bound of the pool), so the
+/// server answers `BUSY` before the client deadline.
 ///
 /// Errors: the checkout, `BEGIN`, the call or `COMMIT` failed
 /// ([`HistoryError::Statement`]; nothing of this leaf committed, except
@@ -198,17 +226,21 @@ async fn maintain_leaf(
     let mut attempt: u32 = 1;
     loop {
         let outcome = {
-            let mut connection = maintenance_connection(pool, first).await?;
-            let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+            let deadline =
+                pool.leaf_creation_deadline(LEAF_CREATE_LOCK_WAIT, LEAF_CREATE_LOCK_STEPS);
+            let mut connection = maintenance_connection(pool, first, deadline).await?;
+            let mut transaction = connection
+                .begin(IsolationLevel::ServerDefault, deadline)
+                .await?;
             let outcome = match leaf {
                 DamagedLeaf::History(leaf) => {
-                    create_history_leaf(&mut transaction, log, leaf).await?
+                    create_history_leaf(&mut transaction, log, leaf, deadline).await?
                 }
                 DamagedLeaf::Heartbeat(leaf) => {
-                    create_heartbeat_leaf(&mut transaction, log, leaf).await?
+                    create_heartbeat_leaf(&mut transaction, log, leaf, deadline).await?
                 }
             };
-            transaction.commit().await?;
+            transaction.commit(deadline).await?;
             outcome
         };
         match outcome {
@@ -227,8 +259,9 @@ async fn probe_in_pool(
     log: StatementLog,
     request: &CoverageRequest,
 ) -> Result<CoverageProbe, HistoryError> {
-    let mut connection = maintenance_connection(pool, &COVERAGE_PROBE).await?;
-    probe_coverage(&mut connection, log, request).await
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = maintenance_connection(pool, &COVERAGE_PROBE, deadline).await?;
+    probe_coverage(&mut connection, log, request, deadline).await
 }
 
 /// A healthy probe as the outcome of a pass that changed nothing.
@@ -353,13 +386,19 @@ async fn repair_under_coverage_gate(
     log: StatementLog,
     request: &CoverageRequest,
 ) -> Result<CoverageOutcome, HistoryError> {
-    let mut gate_connection = maintenance_connection(pool, &COVERAGE_GATE_TRY_LOCK).await?;
-    let mut gate = gate_connection.begin(IsolationLevel::ServerDefault).await?;
+    // One unit takes the gate: the checkout, BEGIN, the try-lock, and the
+    // rollback when the gate is busy.
+    let deadline = pool.worker_parent_work_deadline();
+    let mut gate_connection =
+        maintenance_connection(pool, &COVERAGE_GATE_TRY_LOCK, deadline).await?;
+    let mut gate = gate_connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
     let statement = &COVERAGE_GATE_TRY_LOCK;
-    let rows = query_in(&mut gate, log, &statement.bind().finish()).await?;
+    let rows = query_in(&mut gate, log, &statement.bind().finish(), deadline).await?;
     let acquired: bool = scalar(&one_row(rows, statement)?, statement)?;
     if !acquired {
-        end_gate(gate).await;
+        end_gate(gate, deadline).await;
         drop(gate_connection);
         let busy_probe = probe_in_pool(pool, log, request).await?;
         if busy_probe.is_healthy() {
@@ -380,16 +419,18 @@ async fn repair_under_coverage_gate(
         Ok(locked_probe) => repair_partition_coverage(pool, log, request, locked_probe).await,
         Err(error) => Err(error),
     };
-    end_gate(gate).await;
+    // The repair held the gate for as long as it ran. The release is a unit
+    // of its own on the held connection: its deadline starts now.
+    end_gate(gate, pool.worker_parent_work_deadline()).await;
     outcome
 }
 
-/// Ends the gate transaction, which releases the gate. A failed `ROLLBACK`
-/// discards the connection, and the server ends the transaction and its
-/// lock when the socket closes, so either way the gate is released and the
-/// outcome is discarded.
-async fn end_gate(gate: Transaction<'_>) {
-    let _released: RollbackOutcome = gate.rollback().await;
+/// Ends the gate transaction within `deadline`, which releases the gate. A
+/// failed `ROLLBACK` discards the connection, and the server ends the
+/// transaction and its lock when the socket closes, so either way the gate
+/// is released and the outcome is discarded.
+async fn end_gate(gate: Transaction<'_>, deadline: WorkDeadline) {
+    let _released: RollbackOutcome = gate.rollback(deadline).await;
 }
 
 /// The rounds of leaf repair of one pass. A probe expects the leaves of its
@@ -516,10 +557,13 @@ async fn repair_registration(
         return Ok(RegistrationStep::Healthy(probe));
     }
     {
-        let mut connection = maintenance_connection(pool, &REGISTER_CLASSES).await?;
-        let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
-        register_retention_classes(&mut transaction, log, request).await?;
-        transaction.commit().await?;
+        let deadline = pool.worker_parent_work_deadline();
+        let mut connection = maintenance_connection(pool, &REGISTER_CLASSES, deadline).await?;
+        let mut transaction = connection
+            .begin(IsolationLevel::ServerDefault, deadline)
+            .await?;
+        register_retention_classes(&mut transaction, log, request, deadline).await?;
+        transaction.commit(deadline).await?;
     }
     let probe = probe_in_pool(pool, log, request).await?;
     if probe.registration_healthy {
@@ -607,8 +651,8 @@ fn failed_repair(final_probe: CoverageProbe, failures: &[String]) -> CoverageEns
     }
 }
 
-/// The last step of a repair, on one connection: a probe, and when it
-/// finds the readers stale, one publication transaction
+/// The last step of a repair, on one connection and in one unit of work: a
+/// probe, and when it finds the readers stale, one publication transaction
 /// (`horsies_publish_history_readers`) and a second probe. Returns the last
 /// probe and whether the readers were published.
 async fn final_coverage_probe(
@@ -616,17 +660,20 @@ async fn final_coverage_probe(
     log: StatementLog,
     request: &CoverageRequest,
 ) -> Result<(CoverageProbe, bool), HistoryError> {
-    let mut connection = maintenance_connection(pool, &COVERAGE_PROBE).await?;
-    let probe = probe_coverage(&mut connection, log, request).await?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut connection = maintenance_connection(pool, &COVERAGE_PROBE, deadline).await?;
+    let probe = probe_coverage(&mut connection, log, request, deadline).await?;
     if probe.publication_healthy {
         return Ok((probe, false));
     }
     {
-        let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
-        let _republished = publish_readers_in(&mut transaction, log).await?;
-        transaction.commit().await?;
+        let mut transaction = connection
+            .begin(IsolationLevel::ServerDefault, deadline)
+            .await?;
+        let _republished = publish_readers_in(&mut transaction, log, deadline).await?;
+        transaction.commit(deadline).await?;
     }
-    let probe = probe_coverage(&mut connection, log, request).await?;
+    let probe = probe_coverage(&mut connection, log, request, deadline).await?;
     Ok((probe, true))
 }
 
@@ -669,6 +716,79 @@ pub(crate) async fn ensure_startup_coverage_in_pool(
     )
     .await?;
     Ok(startup_verdict(outcome))
+}
+
+#[cfg(test)]
+mod leaf_creation_bound_tests {
+    use super::*;
+    use crate::broker::migrations::BASELINE_SQL_FILE_TEXTS;
+
+    /// The text of `horsies_create_partition_leaf` from its header to the end
+    /// of the function.
+    fn leaf_function_text() -> &'static str {
+        let header = "CREATE FUNCTION horsies_create_partition_leaf(";
+        let function = BASELINE_SQL_FILE_TEXTS
+            .iter()
+            .find_map(|(_name, text)| text.find(header).map(|start| &text[start..]))
+            .expect("the baseline defines horsies_create_partition_leaf");
+        let end = function.find("\n$$;").expect("the function ends with $$;");
+        &function[..end]
+    }
+
+    /// The text of the function before its body.
+    fn leaf_function_head() -> &'static str {
+        let function = leaf_function_text();
+        let end = function.find("AS $$").expect("the function has a body");
+        &function[..end]
+    }
+
+    /// The lock wait of a leaf creation is the `lock_timeout` that the leaf
+    /// function sets on itself: the deadline of the unit is derived from it.
+    #[test]
+    fn the_lock_wait_is_the_lock_timeout_of_the_leaf_function() {
+        let body = leaf_function_head();
+        let setting = format!("SET lock_timeout TO '{}s'", LEAF_CREATE_LOCK_WAIT.as_secs());
+        assert!(body.contains(&setting), "{body}");
+    }
+
+    /// The number of locks that one call waits for in sequence follows from
+    /// the statements of the function: each statement that takes a lock
+    /// without NOWAIT occurs once, the repair statements inside the loop over
+    /// the damaged indexes, and a history leaf has two indexes.
+    #[test]
+    fn the_lock_steps_are_the_waiting_statements_of_the_leaf_function() {
+        let function = leaf_function_text();
+        let once = |needle: &str| {
+            assert_eq!(function.matches(needle).count(), 1, "{needle}");
+        };
+        let create_path = [
+            "CREATE TABLE %I PARTITION OF",
+            "INSERT INTO horsies_task_history_leaf_catalog",
+            "PERFORM 1 FROM horsies_publish_history_readers()",
+        ];
+        for statement in create_path {
+            once(statement);
+        }
+        let repair_per_index = ["ALTER INDEX %I RENAME TO %I", "DROP INDEX %I"];
+        for statement in repair_per_index {
+            once(statement);
+        }
+        let history_indexes = BASELINE_SQL_FILE_TEXTS
+            .iter()
+            .find_map(|(_name, text)| {
+                let header = "CREATE FUNCTION horsies_history_leaf_indexes(";
+                text.find(header).map(|start| &text[start..])
+            })
+            .expect("the baseline defines horsies_history_leaf_indexes")
+            .lines()
+            .take_while(|line| !line.starts_with("$$;"))
+            .filter(|line| line.trim_start().starts_with("('HISTORY', '_"))
+            .count();
+        let most = create_path
+            .len()
+            .max(repair_per_index.len() * history_indexes);
+        assert_eq!(LEAF_CREATE_LOCK_STEPS.get() as usize, most);
+    }
 }
 
 #[cfg(test)]

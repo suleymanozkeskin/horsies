@@ -11,7 +11,8 @@
 
 use chrono::{DateTime, Utc};
 use horsies_core::core::lifecycle::OwnedClaim;
-use horsies_core::{BrokerError, OrphanSelfHeal, StopBeforeStart, WriteDeadline};
+use horsies_core::db::WorkDeadline;
+use horsies_core::{BrokerError, OrphanSelfHeal, StopBeforeStart};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use uuid::Uuid;
@@ -119,7 +120,7 @@ pub async fn stop_before_start_operation(
     task_id: Uuid,
     fence: OwnedClaim,
     orphan_self_heal: OrphanSelfHeal,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> StopRecord {
     let broker = match connection.broker().await {
         Ok(broker) => broker,

@@ -44,9 +44,7 @@ use crate::core::history::names::{
 use crate::core::history::outcomes::{CatalogConflictKind, LeafCreation, LeafDrop, LeafInspection};
 use crate::core::history::periods::RetentionDays;
 use crate::core::history::reads::publisher::StagedLoaderPublisher;
-use crate::db::{
-    CheckoutClass, CorePool, ParameterType, StatementBound, StatementFailure, TypedStatement,
-};
+use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 
 use super::catalog::{LeafLowerBound, ORDERING_INDEX_COLUMN};
 use super::manager::{
@@ -121,7 +119,7 @@ async fn set_core_session_timeouts(pool: &CorePool, statement_timeout: &str, loc
                 .value(&statement_timeout)
                 .value(&lock_timeout)
                 .finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("set the session timeouts");
@@ -137,7 +135,7 @@ async fn core_session_timeouts(pool: &CorePool) -> (String, String) {
     let rows = connection
         .query(
             &READ_SESSION_TIMEOUTS.bind().finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("read the session timeouts");
@@ -531,7 +529,7 @@ async fn proxied_core_pool(
             let _rows = connection
                 .query(
                     &SET_SESSION_TIMEZONE.bind().value(&timezone).finish(),
-                    StatementBound::ConnectionTimeouts,
+                    crate::test_support::test_deadline(),
                 )
                 .await
                 .expect("set the proxied session timezone");
@@ -551,7 +549,7 @@ async fn core_session_timezone(pool: &CorePool) -> String {
     let rows = connection
         .query(
             &READ_SESSION_TIMEZONE.bind().finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("read the proxied session timezone");
@@ -842,6 +840,15 @@ async fn detach_returns_busy_without_waiting_for_a_leaf_session_lock() {
 
 /// The session lock of the reader publication key that
 /// `horsies_publish_history_readers` takes as a transaction lock.
+/// Statement timeout for a detach that must hit the timeout against a blocker session.
+const EXPECTED_TIMEOUT_DETACH_MS: u64 = 100;
+
+/// Statement timeout for a detach that must succeed. A concurrent detach waits for
+/// in-flight snapshots and runs two transactions; on a loaded runner that exceeds
+/// `EXPECTED_TIMEOUT_DETACH_MS`. The bound matches the 5 s used by the other
+/// detach tests in this file.
+const SUCCEEDING_DETACH_TIMEOUT_MS: u64 = 5_000;
+
 const PUBLICATION_LOCK_SQL: &str =
     "SELECT pg_advisory_lock(hashtextextended('horsies:reader-publication:v1', 1601))";
 const PUBLICATION_UNLOCK_SQL: &str =
@@ -1980,8 +1987,8 @@ async fn pruning_finalizes_a_timeout_interrupted_detach_before_sweeping_it() {
         .execute(&mut *blocker)
         .await
         .expect("establish old snapshot on leaf");
-    let command =
-        DetachExpiredHistoryLeaf::new(leaf.clone(), Some(100)).expect("short detach command");
+    let command = DetachExpiredHistoryLeaf::new(leaf.clone(), Some(EXPECTED_TIMEOUT_DETACH_MS))
+        .expect("short detach command");
     let timed_out = detach_expired_leaf(
         &core_pool_for_test_url(database.pool.url()),
         StatementLog::Off,
@@ -2409,7 +2416,6 @@ async fn detach_publishes_changed_history_only_and_finalization_repairs_stale_re
             drop(connection);
             let published = reader_write_version(&database.pool).await;
             let core = core_pool_for_test_url(database.pool.url());
-            let command = DetachExpiredHistoryLeaf::new(leaf.clone(), Some(100)).unwrap();
             match interrupted {
                 true => {
                     let mut blocker = database.pool.acquire().await.unwrap();
@@ -2421,6 +2427,11 @@ async fn detach_publishes_changed_history_only_and_finalization_repairs_stale_re
                         .execute(&mut *blocker)
                         .await
                         .unwrap();
+                    let command = DetachExpiredHistoryLeaf::new(
+                        leaf.clone(),
+                        Some(EXPECTED_TIMEOUT_DETACH_MS),
+                    )
+                    .unwrap();
                     let error = detach_expired_leaf(&core, StatementLog::Off, &command)
                         .await
                         .unwrap_err();
@@ -2429,6 +2440,11 @@ async fn detach_publishes_changed_history_only_and_finalization_repairs_stale_re
                     drop(blocker);
                 }
                 false => {
+                    let command = DetachExpiredHistoryLeaf::new(
+                        leaf.clone(),
+                        Some(SUCCEEDING_DETACH_TIMEOUT_MS),
+                    )
+                    .unwrap();
                     let result = detach_expired_leaf(&core, StatementLog::Off, &command)
                         .await
                         .unwrap();

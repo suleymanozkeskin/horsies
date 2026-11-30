@@ -22,7 +22,6 @@ use chrono::Duration;
 use uuid::Uuid;
 
 use super::support::*;
-use crate::broker::child_writes::WriteDeadline;
 use crate::broker::claims::{start_attempt, StartAttempt, StartOutcome};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::expire_pending_pass;
@@ -38,6 +37,7 @@ use crate::core::lifecycle::{
 };
 use crate::core::types::status::TaskStatus;
 use crate::db::CorePool;
+use crate::db::WorkDeadline;
 use crate::events::{AnyEvent, RecoveryAction};
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::registry::SampleValue;
@@ -683,7 +683,7 @@ mod finish {
             &core,
             StatementLog::Off,
             &StartAttempt::of_process(task_id, owned_claim(), 4242, "lifecycle-host".to_owned()),
-            WriteDeadline::start_attempt(),
+            WorkDeadline::start_attempt(),
         )
         .await
         .expect("the start");

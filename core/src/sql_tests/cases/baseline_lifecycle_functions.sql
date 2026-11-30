@@ -1077,8 +1077,8 @@ SELECT lc_expect(
         'NOT_OBSERVED', NULL)),
     'LOST_CLAIM|COMPLETED|w1|t|t'
 );
--- The history row leaves between the provenance read and the read of its claim generation (its leaf dropped): the
--- miss finds no row at the second read. A stand-in detail reader with no row stands for that read, in a block that
+-- The history row leaves between the provenance read and the read of its claim generation (a DETACH CONCURRENTLY
+-- of its leaf, then a republish of the readers): the miss finds no row at the second read. A stand-in detail reader with no row stands for that read, in a block that
 -- rolls the stand-in back.
 CREATE FUNCTION lc_miss_with_no_detail_row(p_task_id uuid, p_claimed_at timestamptz) RETURNS text
 LANGUAGE plpgsql AS $$
