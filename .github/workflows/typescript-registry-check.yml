@@ -1,0 +1,169 @@
+name: TypeScript Registry Check
+
+# A clean install of the published npm packages from the public registry
+# (https://registry.npmjs.org), per platform image and installer: npm on
+# Node 26 and Bun 1.4, for each row of .github/release-platforms.json whose
+# release is publish. Each cell installs horsies@<version> in a new folder
+# (no lockfile, no cache), checks that exactly the platform package of the row
+# was installed, loads the addon and pings PostgreSQL through the consumer
+# program of the install checks (tests/packages/consumer-check.ts). A run is
+# started by hand; no push or pull request starts one. It publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version of the published packages, such as 0.8.2
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  # The minimum runtimes of the client, as in typescript-packages.yml.
+  TYPESCRIPT_NODE_VERSION: "26.13.1"
+  TYPESCRIPT_BUN_VERSION: "1.4.4"
+  # The registry of the install: the public npm registry.
+  PUBLIC_REGISTRY: https://registry.npmjs.org/
+  # The PostgreSQL of the checks: on 127.0.0.1 of the runner, trust
+  # authentication.
+  INSTALL_CHECK_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+
+jobs:
+  # The install matrix: one entry per published platform and installer.
+  platforms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      install_matrix: ${{ steps.matrix.outputs.install_matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      # The script imports no package, so the step needs no install.
+      - name: Read the platform list
+        id: matrix
+        working-directory: clients/typescript
+        run: |
+          set -euo pipefail
+          bun tests/packages/matrix.ts \
+            --node-version "$TYPESCRIPT_NODE_VERSION" \
+            --bun-version "$TYPESCRIPT_BUN_VERSION" \
+            --only-release publish \
+            | tee -a "$GITHUB_OUTPUT"
+
+  check-registry:
+    name: check-registry (${{ matrix.name }}, ${{ matrix.installer }})
+    needs: platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.platforms.outputs.install_matrix) }}
+    env:
+      VERSION: ${{ inputs.version }}
+      RUNTIME: ${{ matrix.runtime }}
+      INSTALLER: ${{ matrix.installer }}
+      PLATFORM_PACKAGE: ${{ matrix.package }}
+      RELEASE: ${{ matrix.release }}
+      WEB_PAGE: ${{ matrix.web_page }}
+      ALL_PLATFORM_PACKAGES: ${{ matrix.all_packages }}
+    steps:
+      - name: Check the version input
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the version input must read <major>.<minor>.<patch>"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Start PostgreSQL in a container
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --detach --name horsies-postgres \
+            --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_HOST_AUTH_METHOD=trust \
+            postgres:18
+          for attempt in $(seq 1 30); do
+            if docker exec horsies-postgres pg_isready --username postgres --host 127.0.0.1 > /dev/null 2>&1; then
+              echo "PostgreSQL accepts connections (attempt $attempt)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::PostgreSQL did not accept connections within 60 seconds"
+          docker logs horsies-postgres
+          exit 1
+
+      - name: Start PostgreSQL on the runner
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          brew install postgresql@18
+          bin="$(brew --prefix postgresql@18)/bin"
+          "$bin/initdb" --username=postgres --auth=trust --pgdata="$RUNNER_TEMP/pgdata"
+          "$bin/pg_ctl" --pgdata="$RUNNER_TEMP/pgdata" --log="$RUNNER_TEMP/postgres.log" \
+            --options="-p 5432 -c listen_addresses=127.0.0.1" --wait --timeout=60 start
+
+      # --network host: the container reaches PostgreSQL on 127.0.0.1 of the
+      # runner. The container is new, so its package manager has no cache.
+      - name: Install from the public registry and check, in a container of the platform
+        if: matrix.place == 'container'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --network host \
+            --volume "$GITHUB_WORKSPACE/clients/typescript:/ts:ro" \
+            --env HORSIES_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
+            "$IMAGE" \
+            "$RUNTIME" /ts/tests/packages/consumer-check.ts \
+              --installer "$INSTALLER" \
+              --registry "$PUBLIC_REGISTRY" \
+              --version "$VERSION" \
+              --platform-package "$PLATFORM_PACKAGE" \
+              --release "$RELEASE" \
+              --web-page "$WEB_PAGE" \
+              --all-platform-packages "$ALL_PLATFORM_PACKAGES"
+
+      # The cache folders are new, so the install reads no cached package.
+      - name: Install from the public registry and check, on the runner
+        if: matrix.place == 'runner'
+        env:
+          NPM_CONFIG_CACHE: ${{ runner.temp }}/npm-cache
+          BUN_INSTALL_CACHE_DIR: ${{ runner.temp }}/bun-cache
+        working-directory: clients/typescript
+        run: |
+          HORSIES_TEST_DATABASE_URL="$INSTALL_CHECK_DATABASE_URL" \
+            "$RUNTIME" tests/packages/consumer-check.ts \
+              --installer "$INSTALLER" \
+              --registry "$PUBLIC_REGISTRY" \
+              --version "$VERSION" \
+              --platform-package "$PLATFORM_PACKAGE" \
+              --release "$RELEASE" \
+              --web-page "$WEB_PAGE" \
+              --all-platform-packages "$ALL_PLATFORM_PACKAGES"
