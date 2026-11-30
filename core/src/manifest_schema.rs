@@ -976,6 +976,7 @@ mod tests {
                 "SHARED_ASYNC_SEATS",
                 "SHARED_THREAD_CHILDREN",
                 "SHARED_THREAD_SEATS",
+                "HELD_RESULTS_BUDGET_BYTES",
                 "DRAIN_TIMEOUT_MS",
                 "LISTEN_PORT",
                 "QUEUE_CONCURRENCY",
@@ -1004,6 +1005,7 @@ mod tests {
                 "RETRY_MAX_MS",
                 "POLL_INTERVAL_MS",
                 "PAYLOAD_BYTES",
+                "OUTAGE_DURATION_MS",
                 "MANIFEST_VERSION",
             ]
         );

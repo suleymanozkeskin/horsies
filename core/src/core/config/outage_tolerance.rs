@@ -315,17 +315,37 @@ impl OutageTolerance {
 }
 
 /// The replacement that a worker profile gives for the app's held results
-/// budget. The JSON form is `{"kind": "budget", "bytes": 67108864}` or
-/// `{"kind": "no_override"}`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+/// budget. The JSON form is a number of bytes for
+/// [`HeldResultsBudgetOverride::Budget`] and `null` for
+/// [`HeldResultsBudgetOverride::NoOverride`], as the config form of the
+/// profile writes it (`Option<ByteSize>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HeldResultsBudgetOverride {
     /// The workers of the profile hold at most this budget.
     Budget { bytes: HeldResultsBudget },
     /// The profile keeps the app's budget.
     #[default]
-    #[serde(deserialize_with = "no_member_after_the_tag")]
     NoOverride,
+}
+
+impl Serialize for HeldResultsBudgetOverride {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Budget { bytes } => serializer.serialize_u64(bytes.size().bytes()),
+            Self::NoOverride => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HeldResultsBudgetOverride {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Option::<u64>::deserialize(deserializer)? {
+            None => Ok(Self::NoOverride),
+            Some(bytes) => HeldResultsBudget::try_from(bytes)
+                .map(|bytes| Self::Budget { bytes })
+                .map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 /// The held results budget of one worker, after the app's tolerance and the
@@ -512,5 +532,32 @@ mod tests {
             serde_json::from_str::<OutageTolerance>(r#"{"kind":"tolerate","duration_ms":1}"#)
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+
+    #[test]
+    fn the_override_json_form_is_a_number_of_bytes_or_null() {
+        let budget = HeldResultsBudgetOverride::Budget {
+            bytes: HeldResultsBudget::new(ByteSize::from_mebibytes(64))
+                .expect("64 MiB is inside the bound"),
+        };
+        assert_eq!(serde_json::to_string(&budget).unwrap(), "67108864");
+        assert_eq!(
+            serde_json::to_string(&HeldResultsBudgetOverride::NoOverride).unwrap(),
+            "null"
+        );
+        assert_eq!(
+            serde_json::from_str::<HeldResultsBudgetOverride>("67108864").unwrap(),
+            budget
+        );
+        assert_eq!(
+            serde_json::from_str::<HeldResultsBudgetOverride>("null").unwrap(),
+            HeldResultsBudgetOverride::NoOverride
+        );
+        assert!(serde_json::from_str::<HeldResultsBudgetOverride>("0").is_err());
     }
 }

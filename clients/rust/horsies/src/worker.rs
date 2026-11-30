@@ -428,6 +428,9 @@ mod tests {
     fn a_toml_profile_without_preload_starts() {
         let config: AppConfig = toml::from_str(
             r#"
+[database_outage_tolerance]
+kind = "none"
+
 [database]
 database_url = "postgresql://localhost/horsies"
 

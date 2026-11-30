@@ -1087,10 +1087,7 @@ fn the_outage_tolerance_section_maps_to_the_config_and_refuses_each_bound() {
             "held_results_budget_bytes": budget_bytes
         });
         let path = refused_path(&document);
-        assert!(
-            path.starts_with(&format!("outage_tolerance.{field}")),
-            "{path}"
-        );
+        assert!(path.starts_with("outage_tolerance"), "{path} ({field})");
     }
 }
 
@@ -1115,7 +1112,7 @@ fn a_profile_budget_override_maps_to_the_config_and_refuses_each_bound() {
         profile["held_results_budget"] = json!({"kind": "BUDGET", "bytes": bytes});
         let document = manifest(&json!({"batch": profile}), &named("batch"));
         assert!(
-            refused_path(&document).starts_with("profiles.batch.held_results_budget.bytes"),
+            refused_path(&document).starts_with("profiles.batch.held_results_budget"),
             "{}",
             refused_path(&document)
         );

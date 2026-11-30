@@ -605,7 +605,7 @@ async fn the_liveness_rule_takes_the_regain_bound_of_the_declared_duration() {
 #[tokio::test]
 async fn a_profile_budget_needs_a_tolerance_and_replaces_the_app_budget() {
     let profile_budget = serde_json::json!({
-        "held_results_budget": {"kind": "budget", "bytes": 67_108_864}
+        "held_results_budget": 67_108_864
     });
     let without = worker_of_profile(
         unreachable_broker(),
