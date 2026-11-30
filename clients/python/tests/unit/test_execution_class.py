@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import Execution as PublicExecution
 from horsies.core.app import Horsies
 from horsies.core.codec.json_io import Json
@@ -56,6 +57,7 @@ pytestmark = [pytest.mark.unit]
 def _app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr(
                     'postgresql://user:pass@127.0.0.1:1/none'
@@ -329,10 +331,11 @@ class TestDeclarationsThatAreRefused:
                 """
                 from pydantic import SecretStr
 
+                from horsies.core.models.outage_tolerance import OutageTolerance
                 from horsies import AppConfig, Execution, Horsies, PostgresConfig
                 from horsies import Ok, Result, TaskError
 
-                app = Horsies(AppConfig(database=PostgresConfig(
+                app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(
                     database_url=SecretStr(
                         'postgresql://user:pass@127.0.0.1:1/none',
                     ),

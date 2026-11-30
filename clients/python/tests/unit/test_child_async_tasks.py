@@ -24,6 +24,7 @@ from uuid import UUID
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core import process_role as process_role_module
 from horsies.core.app import Horsies
 from horsies.core.brokers.result_types import DatabaseWaitInsideTask
@@ -71,6 +72,7 @@ class MappedError(Exception):
 def _app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr(
                     'postgresql://user:password@localhost/unused'
@@ -475,7 +477,7 @@ class TestResultWaitsInsideAnAsyncTask:
         is refused before it reads anything. ``send_async()`` still enqueues."""
         monkeypatch.setattr(process_role_module, '_role', ProcessRole.RUNS_NO_TASK_BODIES)
         app = Horsies(
-            AppConfig(database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))),
+            AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))),
         )
         broker = app.get_broker()
         enqueued: list[UUID] = []
@@ -539,7 +541,7 @@ class TestTheSendPathLeavesNoLoopTask:
         the send path of horsies must leave none. Up to ``enqueue_async``,
         which the test replaces, the send runs its real code."""
         app = Horsies(
-            AppConfig(database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))),
+            AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))),
         )
         broker = app.get_broker()
         enqueued: list[UUID] = []
@@ -614,6 +616,7 @@ class TestASelfCancel:
     def _cancelling_app(mapper: dict[type[BaseException], str]) -> Horsies:
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr(
                         'postgresql://user:password@localhost/unused'
@@ -680,6 +683,7 @@ class TestAGeneratorExitFromTheBody:
     def _raising_app(mapper: dict[type[BaseException], str]) -> Horsies:
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr(
                         'postgresql://user:password@localhost/unused'

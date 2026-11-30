@@ -20,7 +20,6 @@ use uuid::Uuid;
 use super::Worker;
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
-use crate::core::config::recovery::fail_closed_threshold_floor_ms;
 use crate::core::config::worker_profile::SelectedProfile;
 use crate::test_support::sql::{self, TestPool, TestPoolOptions};
 use crate::test_support::TestDatabase;
@@ -93,13 +92,36 @@ fn test_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// The connect timeout of the URLs of the tests that fail closed, in
+/// seconds: one session connect then spends 1 s, so the regain overhead of
+/// the worker is 17 s (probe interval, two connects, reconnect wait, lock
+/// statement).
+const CONNECT_TIMEOUT_SECS: u32 = 1;
+
+/// The stale threshold of the test that fails closed: a fail-closed window of
+/// 20 s, which holds the regain overhead of 17 s.
+const FAIL_CLOSED_STALE_THRESHOLD_MS: u64 = 40_000;
+
+/// `url` with the connect timeout [`CONNECT_TIMEOUT_SECS`].
+fn with_short_connect_timeout(url: &str) -> String {
+    let separator = match url.contains('?') {
+        true => '&',
+        false => '?',
+    };
+    format!("{url}{separator}connect_timeout={CONNECT_TIMEOUT_SECS}")
+}
+
 /// The app config of `url` with runner heartbeats every
-/// [`BEAT_INTERVAL_MS`] and the smallest stale threshold that stale running
-/// recovery takes: the worker fails closed after 3 s with no landed beat.
+/// [`BEAT_INTERVAL_MS`] and the smallest stale threshold that holds the
+/// regain overhead of a worker ([`FAIL_CLOSED_STALE_THRESHOLD_MS`]): the
+/// worker fails closed after 20 s with no landed beat.
 fn config_with_fast_beats(url: &str) -> AppConfig {
-    let mut config = AppConfig::from_database_url(url);
+    let mut config = AppConfig::from_database_url(
+        with_short_connect_timeout(url),
+        crate::OutageTolerance::none(),
+    );
     config.recovery.runner_heartbeat_interval_ms = BEAT_INTERVAL_MS;
-    config.recovery.running_stale_threshold_ms = fail_closed_threshold_floor_ms(BEAT_INTERVAL_MS);
+    config.recovery.running_stale_threshold_ms = FAIL_CLOSED_STALE_THRESHOLD_MS;
     config
 }
 
@@ -374,7 +396,7 @@ async fn the_stop_waits_for_an_outcome_write_that_is_tried_again() {
     let dir = test_dir("held-task-write-retry");
     let pid_file = dir.join("child.pid");
     let worker = worker_holding_one_task(
-        AppConfig::from_database_url(database.url()),
+        AppConfig::from_database_url(database.url(), crate::OutageTolerance::none()),
         &pid_file,
         SHORT_DRAIN_SECS,
     )

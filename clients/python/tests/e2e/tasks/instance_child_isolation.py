@@ -12,6 +12,7 @@ import subprocess
 import time
 from typing import Final
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._core import ForkedAfterCoreStart
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
@@ -29,14 +30,16 @@ from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES, preload_profiles
 DB_URL = e2e_database_url()
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(database_url=DB_URL, pool_size=5, max_overflow=5),
     recovery=RecoveryConfig(
         runner_heartbeat_interval_ms=1_000,
         claimer_heartbeat_interval_ms=1_000,
-        # The smallest threshold with fail_stale_running on:
-        # 2 x (runner_heartbeat_interval_ms + 2 s).
-        running_stale_threshold_ms=6_000,
+        # The smallest threshold with fail_stale_running on and a connect
+        # timeout of 1 s (set for each worker, see `worker_env`): twice the
+        # regain overhead of 17 s.
+        running_stale_threshold_ms=34_000,
         finalizing_stale_threshold_ms=5_000,
         check_interval_ms=1_000,
     ),

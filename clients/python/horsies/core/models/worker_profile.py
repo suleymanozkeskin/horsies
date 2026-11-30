@@ -40,9 +40,10 @@ from datetime import timedelta
 from enum import Enum
 from typing import Annotated, Final, Literal, Union, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from horsies.core.errors import ConfigurationError, HorsiesErrorCode
+from horsies.core.models.outage_tolerance import ByteSize, check_held_results_budget
 from horsies.core.models.child_sizing import (
     DEFAULT_ISOLATED_POOL_CONNECTIONS,
     DEFAULT_TASK_SEND_POOL_CONNECTIONS,
@@ -662,6 +663,11 @@ class WorkerProfile(BaseModel):
       (Linux) gives the worker process one physical core of the CPUs it may
       use, both SMT threads, and the children the other CPUs; the start
       fails on another platform or with fewer than 2 physical cores.
+    - ``held_results_budget``: replaces the held results budget of the app's
+      outage tolerance for the workers of this profile (``ByteSize``, from 1
+      byte to the largest budget: ``OUTAGE_TOLERANCE_INVALID``). ``AppConfig``
+      refuses it when the app declares ``OutageTolerance.none()``
+      (``HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE``).
     """
 
     model_config = ConfigDict(extra='forbid', frozen=True)
@@ -680,6 +686,20 @@ class WorkerProfile(BaseModel):
     )
     preload: ChildPreload = ChildPreload.LIBRARY
     parent_cpu: ParentCpu = ParentCpu.SHARED
+    held_results_budget: ByteSize | None = None
+
+    @field_validator('held_results_budget')
+    @classmethod
+    def check_held_results_budget_bound(
+        cls,
+        budget: ByteSize | None,
+    ) -> ByteSize | None:
+        """Refuse a budget of zero bytes or above the largest budget."""
+        match budget:
+            case None:
+                return None
+            case ByteSize():
+                return check_held_results_budget(budget)
 
     def child_count(self) -> int:
         """The number of children of the worker: the sum over the modes."""

@@ -96,6 +96,7 @@ mod tests {
 
     fn test_app_config(database_url: &str) -> AppConfig {
         AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,

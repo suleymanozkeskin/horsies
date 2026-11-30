@@ -107,7 +107,7 @@ from dataclasses import dataclass
 
 from horsies import (
     Horsies,
-    AppConfig,
+    AppConfig, OutageTolerance,
     PostgresConfig,
     Result,
     TaskError,
@@ -121,6 +121,7 @@ from horsies import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

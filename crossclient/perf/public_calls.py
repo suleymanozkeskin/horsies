@@ -3,7 +3,8 @@
 Each call here is public API of horsies 0.7.0 and of the current release, with
 the same signature in both: ``Horsies``, ``AppConfig``, ``PostgresConfig``,
 ``app.task``, ``send``, ``TaskNode``, ``app.workflow``, ``WorkflowSpec.start``,
-``PostgresBroker.close``. The harness of each release makes the same calls
+``PostgresBroker.close``. The one difference is that the current ``AppConfig``
+requires ``database_outage_tolerance``, which the v0.7.0 harness leaves out. The harness of each release makes the same calls
 (``crossclient/perf/releases/README.md``), so a comparison of two releases
 measures the same call through the product of each release. With a telemetry
 level, the app of the call is built by ``telemetry_apps.py`` with its tracing
@@ -22,6 +23,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import (
     AppConfig,
     Err,
@@ -68,7 +70,7 @@ def public_call_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
     ``app_telemetry``. No I/O."""
     match app_telemetry:
         case AppTelemetry.NONE:
-            return Horsies(AppConfig(database=public_call_broker(dsn)))
+            return Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=public_call_broker(dsn)))
         case (
             AppTelemetry.TRACING
             | AppTelemetry.TRACING_AND_HANDLER

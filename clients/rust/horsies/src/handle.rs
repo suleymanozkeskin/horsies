@@ -1165,6 +1165,7 @@ mod tests {
     async fn a_get_above_the_bound_is_invalid_input_before_any_statement() {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let handle: TaskHandle<u32, ChargeCode> = app.task_handle(task());
@@ -1188,6 +1189,7 @@ mod tests {
     async fn a_kept_read_does_not_hide_a_limit_above_the_bound() {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let handle: TaskHandle<u32, ChargeCode> = app.task_handle(task());
@@ -1210,6 +1212,7 @@ mod tests {
     async fn the_reads_by_task_id_above_the_bound_are_invalid_input_before_any_statement() {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let typed = app
@@ -1240,6 +1243,7 @@ mod tests {
     async fn a_kept_outcome_is_returned_again_and_clones_share_it() {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let handle: TaskHandle<u32, ChargeCode> = app.task_handle(task());

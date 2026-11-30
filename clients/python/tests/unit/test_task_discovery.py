@@ -13,6 +13,7 @@ from unittest import mock
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._core import RuntimeStartFailed
 from horsies.core.app import Horsies
 from horsies.core.cli import discover_app
@@ -24,6 +25,7 @@ from horsies.core.models.broker import PostgresConfig, SessionDatabaseSeparate
 def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url="postgresql://test:test@localhost/test"),
         )
     )
@@ -524,6 +526,7 @@ def _core_check(answer: object) -> Generator[list[_CheckHandle], None, None]:
 def _pgbouncer_app() -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url="postgresql://test:test@pooler/test",
                 session_database=SessionDatabaseSeparate(url="postgresql://test:test@direct/test"),

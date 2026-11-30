@@ -143,7 +143,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel
 from horsies import (
     Horsies,
-    AppConfig,
+    AppConfig, OutageTolerance,
     PostgresConfig,
     Err,
     Failed,
@@ -156,6 +156,7 @@ from horsies import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

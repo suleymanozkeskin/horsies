@@ -37,6 +37,7 @@ from typing import Final
 
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import _core as core
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
@@ -71,6 +72,7 @@ PING_RETURN_WAIT_S: Final = 30.0
 return to the task."""
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=SecretStr(DB_URL),

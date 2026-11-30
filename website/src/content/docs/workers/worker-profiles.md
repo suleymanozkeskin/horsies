@@ -22,7 +22,7 @@ from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import (
-    AppConfig,
+    AppConfig, OutageTolerance,
     ChildPreload,
     ClaimLimits,
     Horsies,
@@ -35,6 +35,7 @@ from horsies import (
 )
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),
@@ -110,7 +111,7 @@ import asyncio
 from pydantic import SecretStr
 
 from horsies import (
-    AppConfig,
+    AppConfig, OutageTolerance,
     Execution,
     Horsies,
     IsolatedChildren,
@@ -123,6 +124,7 @@ from horsies import (
 )
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),
@@ -158,7 +160,7 @@ import hashlib
 from pydantic import SecretStr
 
 from horsies import (
-    AppConfig,
+    AppConfig, OutageTolerance,
     Execution,
     Horsies,
     IsolatedChildren,
@@ -171,6 +173,7 @@ from horsies import (
 )
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),
@@ -206,7 +209,7 @@ One app with three profiles, and one task of each mode. Which child runs each ta
 from pydantic import SecretStr
 
 from horsies import (
-    AppConfig,
+    AppConfig, OutageTolerance,
     Horsies,
     IsolatedChildren,
     PostgresConfig,
@@ -216,6 +219,7 @@ from horsies import (
 )
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),

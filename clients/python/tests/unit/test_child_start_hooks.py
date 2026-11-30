@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.errors import ConfigurationError, HorsiesErrorCode
 from horsies.core.models.app import AppConfig
@@ -36,6 +37,7 @@ pytestmark = [pytest.mark.unit]
 def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@localhost/db'),
             ),

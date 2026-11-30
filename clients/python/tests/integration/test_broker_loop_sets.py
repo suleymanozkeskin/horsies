@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -66,7 +67,7 @@ class OneConnectionApp:
 @pytest.fixture
 def one_connection_app(schema_ready: None) -> Generator[OneConnectionApp, None, None]:
     """App whose broker pool holds exactly one connection, with one task."""
-    app = Horsies(AppConfig(queue_mode=QueueMode.DEFAULT, database=_one_connection_config()))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), queue_mode=QueueMode.DEFAULT, database=_one_connection_config()))
 
     @app.task('loop_sets_echo')
     def loop_sets_echo(*, value: int) -> Result[int, TaskError]:

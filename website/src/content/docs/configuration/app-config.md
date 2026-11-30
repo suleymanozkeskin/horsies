@@ -10,9 +10,10 @@ tags: [configuration, AppConfig]
 
 ```python
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, QueueMode
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, QueueMode
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 )
@@ -26,6 +27,7 @@ app = Horsies(config)
 | `queue_mode` | `QueueMode` | `DEFAULT` | Queue operating mode |
 | `custom_queues` | `list[CustomQueueConfig]` | `None` | Queue definitions (CUSTOM mode only) |
 | `database` | `PostgresConfig` | required | Database connection settings |
+| `database_outage_tolerance` | `NoOutageTolerance \| ToleratedOutage` | required | What the workers do while the database is away: `OutageTolerance.none()` or `OutageTolerance.tolerate(duration=..., held_results_budget=...)`; see [Database Outage Tolerance](#database-outage-tolerance) |
 | `cluster_wide_cap` | `ClusterCap \| NoClusterCap` | `NoClusterCap()` | Max in-flight tasks cluster-wide: `ClusterCap(tasks=N)`, or no cap |
 | `prefetch_buffer` | `int` | `0` | 0 = hard cap mode, >0 = soft cap with prefetch |
 | `claim_lease_ms` | `int` | `None` | Claim lease duration (required if prefetch_buffer > 0; optional override in hard cap mode) |
@@ -44,6 +46,70 @@ app = Horsies(config)
 
 Every config model refuses unknown keys. This includes the nested models (`PostgresConfig`, `RecoveryConfig`, `PayloadPolicy`, `CustomQueueConfig`, `RetentionConfig`, `WorkerResilienceConfig`, `ScheduleConfig`) and the schedule patterns. A misspelled field raises `ValidationError` with the type `extra_forbidden`.
 
+## Database Outage Tolerance
+
+`database_outage_tolerance` is required and has no default. The right value is a choice of the workload.
+
+```python
+from datetime import timedelta
+from pydantic import SecretStr
+from horsies import AppConfig, ByteSize, OutageTolerance, PostgresConfig
+
+# The worker rides through an outage of up to 60 s and holds up to 256 MiB of finished results.
+tolerant = AppConfig(
+    database=PostgresConfig(database_url=SecretStr("postgresql://...")),
+    database_outage_tolerance=OutageTolerance.tolerate(
+        duration=timedelta(seconds=60),
+        held_results_budget=ByteSize.mebibytes(256),
+    ),
+)
+
+# The worker holds no result through an outage.
+strict = AppConfig(
+    database=PostgresConfig(database_url=SecretStr("postgresql://...")),
+    database_outage_tolerance=OutageTolerance.none(),
+)
+```
+
+| Value | Meaning |
+|-------|---------|
+| `OutageTolerance.none()` | The worker holds no result through an outage. No budget exists. `T` = 0 in every derivation below. |
+| `OutageTolerance.tolerate(duration=..., held_results_budget=...)` | The worker rides through an outage of `duration` and holds finished results up to `held_results_budget`. Both values are required. |
+
+- `duration`: whole milliseconds, from 1 ms to 3,600,000 ms. Use `none()` for no tolerance.
+- `held_results_budget`: `ByteSize.bytes(n)`, `ByteSize.kibibytes(n)`, `ByteSize.mebibytes(n)` or `ByteSize.gibibytes(n)`, from 1 byte to 16 GiB. The bound refuses a value in the wrong unit.
+- A value outside its bound raises `ConfigurationError` with the code `OUTAGE_TOLERANCE_INVALID` (`HRS-230`).
+- `WorkerProfile(held_results_budget=...)` replaces the budget for the workers of one profile. With `OutageTolerance.none()` the override is refused with `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` (`HRS-231`).
+
+### Regain bound
+
+Each worker holds a liveness lock on its session connection. The longest it runs a task without a confirmed hold of that lock is its regain bound `RB`.
+
+| Term | Meaning |
+|------|---------|
+| `T` | The declared `duration`; 0 for `none()`. |
+| `I` | `recovery.runner_heartbeat_interval_ms`. |
+| `W` | The fail-closed window: half of `recovery.running_stale_threshold_ms`. |
+| `E` | The worst end of a statement after its deadline: 10 s. |
+| `R` | The heartbeat retry wait: the smaller of 5 s and `I`. |
+| `O` | The regain overhead: 5 s probe interval + 2 x the connect bound of the session URL + 5 s reconnect wait + 5 s lock statement. The connect bound is `connect_timeout` (10 s by default) times the number of hosts. |
+| `RB` | `T + O`. |
+
+With `recovery.fail_stale_running` on, `RB` never exceeds `W`:
+
+- `W < O`: no duration is valid, `none()` included. The worker refuses to start with `WINDOW_BELOW_REGAIN_FLOOR` (`HRS-229`). The message gives the smallest `running_stale_threshold_ms`, which is `2 x O`.
+- `T` above `min(max(0, W - I - E - R), W - O)`: the worker refuses to start with `OUTAGE_TOLERANCE_ABOVE_MAXIMUM` (`HRS-228`). The message gives the maximum.
+- With `fail_stale_running` off, no reaper acts on `RB`: the duration is not capped. The budget still applies.
+
+A peer judges a worker gone only after `RB` + 15 s. These values are for the defaults (`I` = 30 s, `W` = 150 s):
+
+| Hosts in the session URL | `O` | Largest `T` | `T` = 60 s gives `RB` |
+|--------------------------|-----|-------------|-----------------------|
+| 1 | 35 s | 105 s | 95 s |
+| 2 | 55 s | 95 s | 115 s |
+
+`T` = 25 s with one host gives `RB` = 60 s, the value that earlier releases used for every worker. The smallest `running_stale_threshold_ms` with `fail_stale_running` on is the larger of `2 x (I + 2 s)` and `2 x O`: 70 s with one host and the defaults.
+
 ## Queue Mode Configuration
 
 The rules of each mode are on [Queue Modes](/horsies/concepts/queue-modes/).
@@ -54,10 +120,11 @@ The rules of each mode are on [Queue Modes](/horsies/concepts/queue-modes/).
 
 ```python
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, Ok, Result, TaskError
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError
 from horsies import QueueMode
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 )
@@ -73,9 +140,10 @@ def cleanup_sessions() -> Result[str, TaskError]:
 Each task names its queue with `queue`.
 
 ```python
-from horsies import Horsies, AppConfig, PostgresConfig, Ok, Result, TaskError, QueueMode, CustomQueueConfig
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError, QueueMode, CustomQueueConfig
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="critical", priority=1, max_concurrency=10),
@@ -129,6 +197,7 @@ Limit total in-flight tasks across all workers:
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(...),
     cluster_wide_cap=ClusterCap(tasks=100),  # Max 100 in-flight tasks (RUNNING + CLAIMED)
@@ -147,12 +216,14 @@ Control whether workers can prefetch tasks beyond their running capacity:
 ```python
 # Hard cap mode (default) - strict enforcement, fair distribution
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(...),
     prefetch_buffer=0,  # No prefetch, workers only claim what they can run
 )
 
 # Soft cap mode - allows prefetch with lease expiry
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(...),
     prefetch_buffer=4,      # Prefetch up to 4 extra tasks per worker
     claim_lease_ms=5000,    # Prefetched claims expire after 5 seconds
@@ -185,9 +256,10 @@ Coverage by boundary:
 | Task results at completion | yes | never — by design |
 
 ```python
-from horsies import PayloadPolicy
+from horsies import PayloadPolicy, OutageTolerance
 
 AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=database,
     payload=PayloadPolicy(
         warn_bytes=1_048_576,      # warn above 1 MiB (default)
@@ -207,9 +279,10 @@ nothing.
 Override crash recovery defaults. The fields, their defaults and their ranges are on [Recovery Config](/horsies/configuration/recovery-config/#fields). The heartbeat timing rules are on [Timing Guidelines](/horsies/workers/heartbeats-recovery/#timing-guidelines).
 
 ```python
-from horsies import RecoveryConfig
+from horsies import RecoveryConfig, OutageTolerance
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=database,
     recovery=RecoveryConfig(
         # Claimer detection
@@ -275,9 +348,10 @@ How long records live, the retention classes and the partition settings are on [
 
 ```python
 from datetime import timedelta
-from horsies import AppConfig, RetentionConfig
+from horsies import AppConfig, OutageTolerance, RetentionConfig
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=database,
     retention=RetentionConfig(
         queue_retention={
@@ -319,9 +393,10 @@ RetentionConfig(
 Configure worker retry/backoff and NOTIFY fallback polling. The fields and their ranges are on [Resilience](/horsies/workers/worker-architecture/#resilience).
 
 ```python
-from horsies import WorkerResilienceConfig
+from horsies import WorkerResilienceConfig, OutageTolerance
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=database,
     resilience=WorkerResilienceConfig(
         database_retry_initial_ms=500,      # initial backoff on DB errors
@@ -338,10 +413,11 @@ Enable scheduled tasks:
 
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
-from horsies import ScheduleConfig, TaskSchedule, DailySchedule
+from horsies import ScheduleConfig, TaskSchedule, DailySchedule, OutageTolerance
 from datetime import time
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(...),
     schedule=ScheduleConfig(
         enabled=True,
@@ -457,6 +533,7 @@ The limits that these configs set are on [Concurrency](/horsies/workers/concurre
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(...),
 )
@@ -473,6 +550,7 @@ The `default` profile holds `isolated=IsolatedChildren(count=8)`.
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     cluster_wide_cap=ClusterCap(tasks=20),
     database=PostgresConfig(...),
@@ -494,6 +572,7 @@ horsies worker myapp.instance:app --profile default
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="stripe", priority=1, max_concurrency=3),

@@ -28,6 +28,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -58,7 +59,7 @@ ACT_HEADERS = {INTENT_HEADER: INTENT_VALUE}
 def make_horsies_app() -> Horsies:
     """A horsies app whose broker can never connect."""
     return Horsies(
-        AppConfig(database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)))
+        AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)))
     )
 
 

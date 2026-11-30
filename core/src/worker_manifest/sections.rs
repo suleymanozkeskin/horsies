@@ -16,8 +16,10 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::core::config::bounded::BoundedU32;
+use crate::core::config::no_member_after_the_tag;
 use crate::core::config::recovery::WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS;
 use crate::core::config::{
+    HeldResultsBudget, HeldResultsBudgetOverride, OutageDuration, OutageTolerance,
     PausedWorkflowAge, PayloadPolicy, RecoveryConfig, RetentionConfig, WorkerResilienceConfig,
 };
 use crate::core::history::periods::{MAX_RETENTION_DAYS, MIN_RETENTION_DAYS};
@@ -483,6 +485,87 @@ impl PayloadManifest {
         PayloadPolicy {
             warn_bytes: self.warn_bytes.threshold(),
             reject_bytes: self.reject_bytes.threshold(),
+        }
+    }
+}
+
+/// What the workers of the app do while the database is away
+/// (`AppConfig.database_outage_tolerance`).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum OutageToleranceManifest {
+    /// The worker rides through an outage of `duration_ms` milliseconds and
+    /// holds finished results up to `held_results_budget_bytes` bytes.
+    Tolerate {
+        duration_ms: OutageDuration,
+        held_results_budget_bytes: HeldResultsBudget,
+    },
+    /// The worker holds no result through an outage. A member after the tag
+    /// is refused.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    NoTolerance,
+}
+
+impl OutageToleranceManifest {
+    /// The tolerance as the config type. Total. Pure.
+    pub fn to_config(self) -> OutageTolerance {
+        match self {
+            Self::Tolerate {
+                duration_ms,
+                held_results_budget_bytes,
+            } => OutageTolerance::Tolerate {
+                duration: duration_ms,
+                held_results_budget: held_results_budget_bytes,
+            },
+            Self::NoTolerance => OutageTolerance::None,
+        }
+    }
+
+    /// The manifest form of a tolerance. Total. Pure.
+    pub fn of_config(tolerance: OutageTolerance) -> Self {
+        match tolerance {
+            OutageTolerance::Tolerate {
+                duration,
+                held_results_budget,
+            } => Self::Tolerate {
+                duration_ms: duration,
+                held_results_budget_bytes: held_results_budget,
+            },
+            OutageTolerance::None => Self::NoTolerance,
+        }
+    }
+}
+
+/// The replacement that a worker profile gives for the app's held results
+/// budget.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+pub enum HeldResultsBudgetChoice {
+    /// The workers of the profile hold at most `bytes` bytes of results.
+    Budget { bytes: HeldResultsBudget },
+    /// The profile keeps the app's budget. A member after the tag is refused.
+    #[serde(deserialize_with = "no_member_after_the_tag")]
+    NoOverride,
+}
+
+impl HeldResultsBudgetChoice {
+    /// The choice as the config type. Total. Pure.
+    pub fn to_config(self) -> HeldResultsBudgetOverride {
+        match self {
+            Self::Budget { bytes } => HeldResultsBudgetOverride::Budget { bytes },
+            Self::NoOverride => HeldResultsBudgetOverride::NoOverride,
+        }
+    }
+
+    /// The manifest form of an override. Total. Pure.
+    pub fn of_config(choice: HeldResultsBudgetOverride) -> Self {
+        match choice {
+            HeldResultsBudgetOverride::Budget { bytes } => Self::Budget { bytes },
+            HeldResultsBudgetOverride::NoOverride => Self::NoOverride,
         }
     }
 }

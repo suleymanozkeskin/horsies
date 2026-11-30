@@ -288,7 +288,7 @@ Register the handler with `.route("/payments/{task_id}", get(payment_status))`, 
 ```rust
 let config = AppConfig {
     resend_on_transient_error: true,
-    ..AppConfig::from_database_url(DATABASE_URL)
+    ..AppConfig::from_database_url(DATABASE_URL, horsies::OutageTolerance::none())
 };
 ```
 

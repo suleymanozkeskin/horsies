@@ -23,10 +23,10 @@ What a worker, a scheduler and a check do is on the shared pages: [Worker Archit
 ```rust
 use std::process::ExitCode;
 
-use horsies::{AppConfig, Horsies, ValidationReport};
+use horsies::{AppConfig, OutageTolerance, Horsies, ValidationReport};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies");
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
     Horsies::new(config)
 }
 
@@ -57,10 +57,10 @@ A binary with a command line of its own (for example a service that also runs ot
 ```rust
 use std::process::ExitCode;
 
-use horsies::{AppConfig, ChildHostExit, ChildMode, Horsies, ValidationReport, WorkerRunOptions};
+use horsies::{AppConfig, OutageTolerance, ChildHostExit, ChildMode, Horsies, ValidationReport, WorkerRunOptions};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies");
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
     Horsies::new(config)
 }
 
@@ -206,10 +206,10 @@ A check that passes prints its text on stdout and exits with code 0. A refused c
 use std::process::ExitCode;
 
 use horsies::cli::LogFormat;
-use horsies::{AppConfig, Horsies, ValidationReport};
+use horsies::{AppConfig, OutageTolerance, Horsies, ValidationReport};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies");
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
     Horsies::new(config)
 }
 
@@ -259,7 +259,7 @@ The exit codes of `run`, the codes of the app's own binary:
 | 1 | Any other end: a refused check, a refused profile, a start that failed, a worker or a scheduler that failed, or `run` inside a tokio runtime |
 | 2 | Arguments that do not parse, or a removed flag |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
-| 79 | `worker`: the worker held a task, and its liveness lock was not held for 60 seconds. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
 
 A worker child exits with the code of `ChildHostExit`. The worker reads it to name how the child ended.
 
@@ -318,6 +318,9 @@ horsies web horsies.toml --host 0.0.0.0 --authorization trusted-header --enable-
 A config file:
 
 ```toml
+[database_outage_tolerance]
+kind = "none"
+
 [database]
 database_url = "postgresql://app:secret@db.example.com:5432/horsies"
 ```

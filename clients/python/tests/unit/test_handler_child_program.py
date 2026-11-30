@@ -21,6 +21,7 @@ from typing import Final, cast
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
 from horsies.core.worker_manifest import CHILD_MAIN_MODULE
 from tests.fixtures.core_frames import framed, handler_kind, init_meta
@@ -42,6 +43,7 @@ STEP_TIMEOUT_S: Final = 30.0
 HANDLER_APP: Final = """
 from pathlib import Path
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -52,6 +54,7 @@ OUT = Path({out!r})
 
 app = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url='postgresql://u:p@localhost/none'),
     ),

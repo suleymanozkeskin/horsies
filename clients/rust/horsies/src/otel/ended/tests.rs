@@ -252,6 +252,7 @@ fn a_task_with_no_carrier_gets_a_root_span() {
 fn the_switch_of_the_app_chooses_the_scope_of_the_handler_child() {
     let mut app = Horsies::new(crate::AppConfig::from_database_url(
         "postgresql://localhost/horsies",
+        crate::OutageTolerance::none(),
     ))
     .unwrap();
     assert_eq!(app.worker_ended_spans(), WorkerEndedSpans::MakeSpans);

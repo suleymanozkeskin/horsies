@@ -18,6 +18,7 @@ from typing import Final, assert_never
 
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
@@ -62,6 +63,7 @@ NODE_ID: Final = f'{WORKFLOW_NAME}:0'
 
 APP: Final = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)),
     ),

@@ -151,7 +151,10 @@ impl Instance {
 
     /// The configuration of the instance on `connection`.
     pub fn config(self, connection: &Connection) -> AppConfig {
-        let mut config = AppConfig::from_database_url(connection.database_url.clone());
+        let mut config = AppConfig::from_database_url(
+            connection.database_url.clone(),
+            horsies::OutageTolerance::none(),
+        );
         config.database.pool_size = POOL_SIZE;
         config.database.max_overflow = POOL_OVERFLOW;
         if let Some(session) = &connection.session_database_url {
@@ -209,13 +212,14 @@ fn custom_queues(queues: &[(&str, u32, u32)]) -> Vec<CustomQueueConfig> {
 }
 
 /// Python `instance_recovery.py`: 1 s heartbeats and checks, the smallest
-/// stale thresholds that the validation admits, and a worker state
-/// snapshot each second.
+/// running stale threshold that holds the regain overhead of a worker with a
+/// connect timeout of 1 s (twice 17 s, set in `Suite::process_env`), and a
+/// worker state snapshot each second.
 pub fn fast_recovery() -> RecoveryConfig {
     RecoveryConfig {
         runner_heartbeat_interval_ms: 1_000,
         claimer_heartbeat_interval_ms: 1_000,
-        running_stale_threshold_ms: 6_000,
+        running_stale_threshold_ms: 34_000,
         claimed_stale_threshold_ms: 2_000,
         crashed_worker_recovery_grace_ms: 2_000,
         check_interval_ms: 1_000,

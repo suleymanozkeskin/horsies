@@ -97,10 +97,11 @@ Each refusal writes nothing and is not retryable. The message names the task and
 from opentelemetry import trace
 from pydantic import SecretStr
 
-from horsies import AppConfig, Horsies, OtelTracing, PostgresConfig
+from horsies import AppConfig, OutageTolerance, Horsies, OtelTracing, PostgresConfig
 
 app = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
         ),

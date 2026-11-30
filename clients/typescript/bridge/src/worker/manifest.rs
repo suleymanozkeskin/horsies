@@ -48,6 +48,7 @@ pub struct ConfigSections {
     pub retention: wire::RetentionManifest,
     pub resilience: wire::ResilienceManifest,
     pub payload: wire::PayloadManifest,
+    pub outage_tolerance: wire::OutageToleranceManifest,
 }
 
 /// The config sections of `config`, whose producer manifest is `producer`.
@@ -69,6 +70,7 @@ pub fn config_sections(
         retention,
         resilience,
         payload,
+        outage_tolerance,
     } = wire::config_sections(config).map_err(|refused| ManifestBoundRefused {
         path: typescript_path(&refused.field),
         min: refused.min,
@@ -83,6 +85,7 @@ pub fn config_sections(
         retention,
         resilience,
         payload,
+        outage_tolerance,
     })
 }
 
@@ -229,7 +232,9 @@ mod tests {
 
     /// The JSON text of an app config with `rest` after its broker section.
     fn config_text(rest: &str) -> String {
-        format!(r#"{{"database": {{"database_url": "postgres://127.0.0.1:55432/horsies"}}{rest}}}"#)
+        format!(
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {{"database_url": "postgres://127.0.0.1:55432/horsies"}}{rest}}}"#
+        )
     }
 
     /// The config and the producer manifest of `text`, as `prepareWorker`

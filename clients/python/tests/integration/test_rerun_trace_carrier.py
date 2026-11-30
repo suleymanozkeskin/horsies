@@ -33,6 +33,7 @@ from pydantic import SecretStr
 from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.history.rerun.operations import (
     RerunCommand,
@@ -133,6 +134,7 @@ def inside_caller_span() -> Generator[None]:
 def app_with(tracing: OtelTracing | NoTracing) -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url=SecretStr(UNREACHABLE_BROKER_URL)),
             tracing=tracing,
         ),
@@ -288,6 +290,7 @@ _NO_TRACING_RERUN = textwrap.dedent(
     from pydantic import SecretStr
     from sqlalchemy import create_engine
 
+    from horsies.core.models.outage_tolerance import OutageTolerance
     from horsies import (
         AppConfig,
         Horsies,
@@ -299,6 +302,7 @@ _NO_TRACING_RERUN = textwrap.dedent(
 
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url=SecretStr(os.environ['RERUN_BROKER_URL'])),
         ),
     )

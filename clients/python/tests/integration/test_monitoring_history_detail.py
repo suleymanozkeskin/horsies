@@ -18,6 +18,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -46,7 +47,7 @@ class TestTaskDetailFromHistory:
         self, make_database: MakeDatabase
     ) -> None:
         url = await make_database()
-        app = Horsies(AppConfig(database=PostgresConfig(database_url=SecretStr(url))))
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(url))))
         broker = app.get_broker()
         try:
             await broker.ensure_schema_initialized()
@@ -79,7 +80,7 @@ class TestTaskDetailFromHistory:
         self, make_database: MakeDatabase
     ) -> None:
         url = await make_database()
-        app = Horsies(AppConfig(database=PostgresConfig(database_url=SecretStr(url))))
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(url))))
         broker = app.get_broker()
         try:
             await broker.ensure_schema_initialized()

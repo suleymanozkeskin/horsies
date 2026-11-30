@@ -18,6 +18,7 @@ from uuid import UUID
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.history.rerun.operations import (
     RerunCommand,
@@ -242,6 +243,7 @@ def _app_with_charge(*, declares_transient: bool) -> Horsies:
     among its declared codes."""
     app = Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url='postgresql://user:pass@localhost/db'),
         ),
     )

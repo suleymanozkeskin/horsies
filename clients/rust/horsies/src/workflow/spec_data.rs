@@ -229,7 +229,10 @@ mod tests {
     use crate::{CustomQueueConfig, QueueMode};
 
     fn config() -> AppConfig {
-        AppConfig::from_database_url("postgresql://localhost/horsies")
+        AppConfig::from_database_url(
+            "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
+        )
     }
 
     fn charge() -> crate::TaskNode<f64, ChargeInput> {

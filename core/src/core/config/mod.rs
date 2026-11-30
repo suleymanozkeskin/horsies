@@ -2,6 +2,7 @@ pub mod app;
 pub mod bounded;
 pub mod broker;
 pub mod child_sizing;
+pub mod outage_tolerance;
 pub mod payload;
 pub mod queue;
 pub mod recovery;
@@ -13,6 +14,10 @@ pub mod worker_profile;
 
 pub use app::{mask_database_url, AppConfig, AppConfigError, ClusterCapSetting};
 pub use broker::{PostgresConfig, PostgresConfigError, SessionDatabase};
+pub use outage_tolerance::{
+    ByteSize, HeldResultsBudget, HeldResultsBudgetOverride, OutageDuration, OutageLimit,
+    OutageTolerance, OutageToleranceInvalid, ResolvedHeldResults,
+};
 pub use payload::PayloadPolicy;
 pub use queue::{CustomQueueConfig, CustomQueueConfigError, QueueMode};
 pub use recovery::{RecoveryConfig, RecoveryConfigError};

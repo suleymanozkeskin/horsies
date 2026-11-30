@@ -46,10 +46,13 @@ read."""
 def worker_env() -> dict[str, str]:
     """The environment of a worker that these helpers start: the current
     environment, the repo root on ``PYTHONPATH`` so absolute imports work,
-    and the owner marker of this checkout."""
+    the owner marker of this checkout, and the connect timeout of 1 s: the
+    regain overhead of a worker is then 17 s, so the e2e instances can set the
+    smallest stale threshold that holds it (``E2E_STALE_THRESHOLD_MS``)."""
     env = os.environ.copy()
     env['PYTHONPATH'] = REPO_ROOT
     env[WORKER_OWNER_ENV] = REPO_ROOT
+    env['PGCONNECT_TIMEOUT'] = '1'
     return env
 
 

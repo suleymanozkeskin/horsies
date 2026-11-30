@@ -72,8 +72,52 @@ fn worker_of(
     worker_config: WorkerConfig,
     command: ChildCommand,
 ) -> Worker {
-    let mut app_config = AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies");
+    let mut app_config = AppConfig::from_database_url(
+        "postgresql://horsies@127.0.0.1:1/horsies",
+        crate::OutageTolerance::none(),
+    );
     app_config.resilience = resilience;
+    worker_of_app_config(broker, app_config, worker_config, command)
+}
+
+/// The profile of the test workers: one isolated child, and `extra`
+/// members of the profile.
+fn test_profile(extra: &serde_json::Value) -> SelectedProfile {
+    let mut profile = serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1}
+    });
+    if let (Some(profile), Some(extra)) = (profile.as_object_mut(), extra.as_object()) {
+        profile.extend(extra.clone());
+    }
+    SelectedProfile {
+        name: "default".to_owned(),
+        profile: serde_json::from_value(profile).expect("a valid test profile"),
+    }
+}
+
+/// A worker on `broker` of `app_config`, whose child runs `command`.
+fn worker_of_app_config(
+    broker: Arc<PostgresBroker>,
+    app_config: AppConfig,
+    worker_config: WorkerConfig,
+    command: ChildCommand,
+) -> Worker {
+    worker_of_profile(
+        broker,
+        app_config,
+        worker_config,
+        command,
+        test_profile(&serde_json::json!({})),
+    )
+}
+
+fn worker_of_profile(
+    broker: Arc<PostgresBroker>,
+    app_config: AppConfig,
+    worker_config: WorkerConfig,
+    command: ChildCommand,
+    profile: SelectedProfile,
+) -> Worker {
     let database_url = DatabaseUrl::new(app_config.database.database_url.clone());
     let connection = ChildConnection::of_config(&app_config.database)
         .expect("the config of the test database validates");
@@ -82,13 +126,7 @@ fn worker_of(
         crate::test_support::child_specs::no_child_specs(),
         app_config,
         worker_config,
-        SelectedProfile {
-            name: "default".to_owned(),
-            profile: serde_json::from_value(serde_json::json!({
-                "isolated": {"kind": "isolated_children", "count": 1}
-            }))
-            .expect("a valid test profile"),
-        },
+        profile,
         ChildLaunch {
             command,
             preload: crate::worker::children::PreloadProgram::NoPreloadProgram,
@@ -428,4 +466,184 @@ async fn a_failed_database_start_stops_the_children_and_starts_no_service_loop()
         .collect();
     assert!(reaper_starts.is_empty(), "{reaper_starts:?}");
     std::fs::remove_dir_all(&dir).expect("remove the test folder");
+}
+
+/// A recovery config whose fail-closed window is `window` (the threshold is
+/// twice the window).
+fn recovery_with_window(window: Duration) -> crate::core::config::RecoveryConfig {
+    crate::core::config::RecoveryConfig {
+        running_stale_threshold_ms: u64::try_from(window.as_millis() * 2)
+            .expect("a test window fits in u64"),
+        ..crate::core::config::RecoveryConfig::default()
+    }
+}
+
+/// A window below the regain overhead (35 s with a one-host URL and the
+/// default connect timeout) refuses the start before any step: no pool, no
+/// child and no connection starts. The refusal ends the run as a boot
+/// failure of the cause `ConfigRefused`, and it is not retryable.
+#[tokio::test]
+async fn a_window_below_the_regain_overhead_refuses_the_start_before_any_step() {
+    let mut app_config = AppConfig::from_database_url(
+        "postgresql://horsies@127.0.0.1:1/horsies",
+        crate::OutageTolerance::none(),
+    );
+    app_config.recovery = recovery_with_window(Duration::from_secs(34));
+    let worker = worker_of_app_config(
+        unreachable_broker(),
+        app_config,
+        WorkerConfig::default(),
+        idle_child_of_any_kind(),
+    );
+
+    let ended = worker.run().await;
+
+    let refused = ended.expect_err("the window is below the regain overhead");
+    assert!(
+        matches!(
+            refused,
+            crate::worker::error::WorkerError::OutageTolerance(
+                crate::core::config::RecoveryConfigError::WindowBelowRegainFloor { .. }
+            )
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+    let end = crate::worker::run_end::run_end_of(
+        Err(refused),
+        crate::worker::run_end::RunPhase::Starting,
+    );
+    assert!(matches!(
+        end,
+        crate::worker::run_end::WorkerRunEnd::BootFailed {
+            cause: crate::worker::run_end::WorkerBootCause::ConfigRefused,
+            ..
+        }
+    ));
+}
+
+/// A declared duration above the maximum of the worker refuses the start
+/// with the maximum; the same duration with stale running recovery off
+/// starts.
+#[tokio::test]
+async fn a_duration_above_the_maximum_refuses_the_start_unless_recovery_is_off() {
+    let tolerance = crate::OutageTolerance::tolerate(
+        Duration::from_secs(106),
+        crate::ByteSize::from_mebibytes(256),
+    )
+    .expect("106 s and 256 MiB are inside their bounds");
+    let mut app_config =
+        AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies", tolerance);
+    let worker = worker_of_app_config(
+        unreachable_broker(),
+        app_config.clone(),
+        WorkerConfig::default(),
+        idle_child_of_any_kind(),
+    );
+
+    let refused = worker
+        .liveness_setup()
+        .err()
+        .expect("106 s is above the maximum of 105 s");
+    match refused {
+        crate::worker::error::WorkerError::OutageTolerance(
+            crate::core::config::RecoveryConfigError::OutageToleranceAboveMaximum {
+                maximum, ..
+            },
+        ) => assert_eq!(maximum, Duration::from_secs(105)),
+        other => panic!("wrong refusal: {other:?}"),
+    }
+
+    app_config.recovery.fail_stale_running = false;
+    let worker = worker_of_app_config(
+        unreachable_broker(),
+        app_config,
+        WorkerConfig::default(),
+        idle_child_of_any_kind(),
+    );
+    let setup = worker
+        .liveness_setup()
+        .expect("with recovery off nothing caps the duration");
+    assert_eq!(setup.ride_through.regain_bound(), Duration::from_secs(141));
+}
+
+/// The regain bound of the liveness rule is the bound of the declared
+/// duration: 25 s and a one-host URL give 60 s.
+#[tokio::test]
+async fn the_liveness_rule_takes_the_regain_bound_of_the_declared_duration() {
+    let tolerance = crate::OutageTolerance::tolerate(
+        Duration::from_secs(25),
+        crate::ByteSize::from_mebibytes(256),
+    )
+    .expect("25 s and 256 MiB are inside their bounds");
+    let app_config =
+        AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies", tolerance);
+    let worker = worker_of_app_config(
+        unreachable_broker(),
+        app_config,
+        WorkerConfig::default(),
+        idle_child_of_any_kind(),
+    );
+
+    let setup = worker
+        .liveness_setup()
+        .expect("25 s fits the default window");
+    let rule = crate::worker::liveness::LivenessRule::of_config(
+        &worker.app_config.recovery,
+        &setup.ride_through,
+    );
+
+    assert_eq!(rule.regain_bound, Duration::from_secs(60));
+    assert_eq!(
+        setup.ride_through.owner_gone_span(),
+        Duration::from_secs(75)
+    );
+}
+
+/// A profile budget with `OutageTolerance::None` refuses the start; with
+/// `Tolerate` the worker holds the budget of its profile.
+#[tokio::test]
+async fn a_profile_budget_needs_a_tolerance_and_replaces_the_app_budget() {
+    let profile_budget = serde_json::json!({
+        "held_results_budget": {"kind": "budget", "bytes": 67_108_864}
+    });
+    let without = worker_of_profile(
+        unreachable_broker(),
+        AppConfig::from_database_url(
+            "postgresql://horsies@127.0.0.1:1/horsies",
+            crate::OutageTolerance::none(),
+        ),
+        WorkerConfig::default(),
+        idle_child_of_any_kind(),
+        test_profile(&profile_budget),
+    );
+    assert!(matches!(
+        without.liveness_setup().err(),
+        Some(crate::worker::error::WorkerError::OutageTolerance(
+            crate::core::config::RecoveryConfigError::HeldResultsBudgetWithoutTolerance { .. }
+        ))
+    ));
+
+    let tolerance = crate::OutageTolerance::tolerate(
+        Duration::from_secs(60),
+        crate::ByteSize::from_mebibytes(256),
+    )
+    .expect("60 s and 256 MiB are inside their bounds");
+    let with = worker_of_profile(
+        unreachable_broker(),
+        AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies", tolerance),
+        WorkerConfig::default(),
+        idle_child_of_any_kind(),
+        test_profile(&profile_budget),
+    );
+    let setup = with
+        .liveness_setup()
+        .expect("the tolerance holds a budget to replace");
+    assert_eq!(
+        setup.ride_through.held_results(),
+        crate::ResolvedHeldResults::Budget(
+            crate::HeldResultsBudget::new(crate::ByteSize::from_mebibytes(64))
+                .expect("64 MiB is inside the bound")
+        ),
+    );
 }

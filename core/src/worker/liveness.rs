@@ -21,7 +21,9 @@
 //!   generation, so such a lock counts as held only once this worker took
 //!   the lock again itself (`DroppedSessions`).
 //! - A watchdog on its own OS thread reads the time since the start of the
-//!   last statement that confirmed the lock. Past [`LIVENESS_REGAIN_BOUND`],
+//!   last statement that confirmed the lock. Past the regain bound of the
+//!   worker ([`RideThrough::regain_bound`]: the declared outage duration plus
+//!   the regain overhead, at most the fail-closed window),
 //!   with stale running recovery on and a task held, the worker fails closed
 //!   as for a lost heartbeat: it kills every child that holds a task and ends
 //!   the process with [`LIVENESS_LOCK_LOST_EXIT_CODE`], with no drain of its
@@ -35,6 +37,10 @@
 //!   a generation while it lasts, so a regain between the two reads changes
 //!   the generation. A worker that is alive but stalled keeps its
 //!   connection, so it keeps its lock and is never judged gone.
+
+mod ride_through;
+
+pub use ride_through::RideThrough;
 
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -57,11 +63,14 @@ use crate::process_exit::ProcessExit;
 use crate::worker::runner_beats::{kill_held_children, LiveDispatches};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
-/// The longest a worker process runs a task without a confirmed hold of its
-/// liveness lock: past it, the worker fails closed.
+/// The regain bound that the reaper counts for every owner. A worker fails
+/// closed at its own bound ([`RideThrough::regain_bound`]); the liveness row
+/// does not record that bound yet, so the reaper counts this value for every
+/// owner. A worker whose own bound is longer is judged gone before it fails
+/// closed.
 pub const LIVENESS_REGAIN_BOUND: Duration = Duration::from_secs(60);
 
-/// What the peers add to [`LIVENESS_REGAIN_BOUND`] before they judge an
+/// What the peers add to the regain bound of the owner before they judge an
 /// unheld owner gone: the watch interval of the worker, the kill of its
 /// children (at most 5 s for their answers), its exit, and the reads of the
 /// two passes.
@@ -74,8 +83,8 @@ pub const OWNER_GONE_SPAN: Duration = LIVENESS_REGAIN_BOUND.saturating_add(OWNER
 pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Exit code of the worker process when it failed closed because its
-/// liveness lock was not held for [`LIVENESS_REGAIN_BOUND`] while it held a
-/// task. No child uses it.
+/// liveness lock was not held for its regain bound while it held a task. No
+/// child uses it.
 pub const LIVENESS_LOCK_LOST_EXIT_CODE: i32 = 79;
 
 /// How often the watchdog reads the time since the last confirmation.
@@ -134,12 +143,12 @@ pub struct LivenessRule {
 }
 
 impl LivenessRule {
-    /// The rule of a worker with this recovery config:
-    /// [`LIVENESS_REGAIN_BOUND`], [`LIVENESS_PROBE_INTERVAL`] and
+    /// The rule of a worker with this recovery config and ride-through: the
+    /// regain bound of the ride-through, [`LIVENESS_PROBE_INTERVAL`] and
     /// [`LivenessRecovery::from_config`].
-    pub fn of_config(recovery: &RecoveryConfig) -> Self {
+    pub fn of_config(recovery: &RecoveryConfig, ride_through: &RideThrough) -> Self {
         Self {
-            regain_bound: LIVENESS_REGAIN_BOUND,
+            regain_bound: ride_through.regain_bound(),
             probe_interval: LIVENESS_PROBE_INTERVAL,
             recovery: LivenessRecovery::from_config(recovery),
         }

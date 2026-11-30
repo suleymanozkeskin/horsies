@@ -34,6 +34,7 @@ from opentelemetry.trace import SpanKind, StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog import events
 from horsies._catalog import worker_manifest as wire
 from horsies.core.app import Horsies
@@ -764,6 +765,7 @@ class TestNoSpans:
     ) -> None:
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://user:pass@localhost/db'),
                 ),

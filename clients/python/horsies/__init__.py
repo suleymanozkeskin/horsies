@@ -24,6 +24,13 @@ from .core.models.broker import (
     TcpUserTimeoutSystemDefault,
 )
 from .core.models.cluster_cap import ClusterCap, ClusterCapSetting, NoClusterCap
+from .core.models.outage_tolerance import (
+    ByteSize,
+    NoOutageTolerance,
+    OutageTolerance,
+    OutageToleranceSetting,
+    ToleratedOutage,
+)
 from .core.models.tasks import (
     TaskError,
     OperationalCode,
@@ -356,6 +363,12 @@ __all__ = [
     'ClusterCapSetting',
     'ClusterCap',
     'NoClusterCap',
+    # Outage tolerance
+    'ByteSize',
+    'NoOutageTolerance',
+    'OutageTolerance',
+    'OutageToleranceSetting',
+    'ToleratedOutage',
     'TaskError',
     # Outcomes and reads
     'TaskOutcome',

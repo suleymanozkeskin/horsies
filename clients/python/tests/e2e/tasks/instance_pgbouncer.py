@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig, SessionDatabaseSeparate
@@ -16,6 +17,7 @@ DB_URL = os.environ["HORSIES_TEST_DATABASE_URL_TRANSACTION"]
 SESSION_DB_URL = os.environ["HORSIES_TEST_DATABASE_URL"]
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=DB_URL,

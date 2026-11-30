@@ -282,6 +282,7 @@ mod tests {
     fn a_starter_made_before_a_registration_checks_against_it() {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let starter = WorkflowStarter::of(&app);

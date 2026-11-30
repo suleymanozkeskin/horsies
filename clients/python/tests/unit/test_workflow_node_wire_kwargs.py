@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import AppConfig, Horsies, JsonValue, Ok, PostgresConfig, Result, TaskError
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
 from horsies.core.models.workflow import (
@@ -43,6 +44,7 @@ _ROWS: list[tuple[str, Any, Any, Any]] = [
 def _app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url='postgresql://u:p@localhost/x'),
         ),
     )

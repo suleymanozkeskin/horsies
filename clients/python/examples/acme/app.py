@@ -16,6 +16,7 @@ from typing import Final
 
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import (
     AppConfig,
     ByMonthDay,
@@ -346,6 +347,7 @@ WORKER_PROFILES: Final[dict[str, WorkerProfile]] = {
 
 app = Horsies(
     config=AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.CUSTOM,
         custom_queues=QUEUES,
         database=PostgresConfig(database_url=SecretStr(DATABASE.url)),

@@ -610,7 +610,10 @@ mod tests {
     use crate::{ChildPreload, HorsiesErrorCode, PostgresConfig, WorkerProfile};
 
     fn config() -> AppConfig {
-        AppConfig::from_database_url("postgresql://localhost/horsies")
+        AppConfig::from_database_url(
+            "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
+        )
     }
 
     #[derive(Debug, PartialEq)]

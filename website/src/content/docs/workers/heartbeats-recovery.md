@@ -69,7 +69,7 @@ Each worker process holds a session advisory lock on one connection of its own t
 
 Each acquisition of the lock writes a new generation for the worker id, in the same transaction, to the table `horsies_worker_liveness`. The worker counts the lock as held again only after that transaction committed.
 
-The worker confirms the lock every 5 seconds. After a lost connection, it opens a new one and takes the lock again. A lock that another session of the worker still holds, because the server has not yet ended the lost session, counts as held. After a lock statement of the worker failed or did not end, such a lock does not count until the worker takes the lock itself: the session of that statement can hold the lock with no generation. When the lock is not held for 60 seconds:
+The worker confirms the lock every 5 seconds. After a lost connection, it opens a new one and takes the lock again. A lock that another session of the worker still holds, because the server has not yet ended the lost session, counts as held. After a lock statement of the worker failed or did not end, such a lock does not count until the worker takes the lock itself: the session of that statement can hold the lock with no generation. When the lock is not held for the regain bound of the worker (the declared outage duration plus the regain overhead, at most the fail-closed window; see [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance)):
 
 - With `fail_stale_running=True` (the default) and a task held, the worker fails closed: it kills every child that holds a task and exits with code 79 at once, with no drain. A supervisor restarts it.
 - With no task held, no task is at risk. The worker logs it, runs on, and keeps taking the lock again. A task that it starts before the lock is held again makes it fail closed.
@@ -317,7 +317,7 @@ The [liveness lock](#worker-liveness-lock) does not recover the tasks of a pause
 
 ### Worker Exits With Code 79
 
-The worker held a task, and its liveness lock was not held for 60 seconds. The log names the last cause: a connection that ended, or a new connection or lock statement that failed. Check the connectivity of the worker host to the session URL.
+The worker held a task, and its liveness lock was not held for its regain bound (the declared outage duration plus the regain overhead; see [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance)). The log names the last cause: a connection that ended, or a new connection or lock statement that failed. Check the connectivity of the worker host to the session URL.
 
 ### Worker Exits With a Runner Heartbeat Error
 

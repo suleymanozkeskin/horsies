@@ -3,10 +3,11 @@
 Two timing profiles are supported via ``FAULT_PROFILE``:
 
 - ``fast``: short ``RecoveryConfig`` thresholds so all 10 Tier 1 rows run in a
-  few minutes on CI. Note that ``LIVENESS_REGAIN_BOUND`` (60 s) and
-  ``OWNER_GONE_SPAN`` (75 s) in ``core/src/worker/liveness.rs`` are compiled
-  constants with no runtime override; ``fast`` does not alter product code.
-- ``default-bounds``: production ``v0.8.2`` defaults.
+  few minutes on CI, with ``tolerate`` 8 s and a 32 MiB budget. The regain
+  bound of a worker follows the declared tolerance; ``fast`` does not alter
+  product code.
+- ``default-bounds``: production ``v0.8.2`` defaults, with ``tolerate`` 60 s
+  and a 256 MiB budget.
 """
 
 from __future__ import annotations
@@ -20,10 +21,13 @@ from pydantic import SecretStr
 
 from horsies import (
     AppConfig,
+    ByteSize,
     ChildPreload,
     IsolatedChildren,
     IsolatedRecycle,
     NoTaskLimit,
+    OutageTolerance,
+    OutageToleranceSetting,
     PostgresConfig,
     RecoveryConfig,
     SessionDatabaseSameAsDatabaseUrl,
@@ -57,6 +61,15 @@ class ProfileTiming:
     claim_lease_ms: int | None
     max_claim_renew_age_ms: int
     notify_poll_interval_ms: int
+    outage_tolerance_ms: int
+    held_results_budget_mib: int
+
+    def outage_tolerance(self) -> OutageToleranceSetting:
+        """The declared outage tolerance of this profile."""
+        return OutageTolerance.tolerate(
+            duration=timedelta(milliseconds=self.outage_tolerance_ms),
+            held_results_budget=ByteSize.mebibytes(self.held_results_budget_mib),
+        )
 
     @property
     def fail_closed_window_s(self) -> float:
@@ -107,6 +120,8 @@ FAST_TIMING: Final = ProfileTiming(
     claim_lease_ms=4_000,
     max_claim_renew_age_ms=6_000,
     notify_poll_interval_ms=1_000,
+    outage_tolerance_ms=8_000,
+    held_results_budget_mib=32,
 )
 
 DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
@@ -122,6 +137,8 @@ DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
     claim_lease_ms=None,
     max_claim_renew_age_ms=180_000,
     notify_poll_interval_ms=5_000,
+    outage_tolerance_ms=60_000,
+    held_results_budget_mib=256,
 )
 
 
@@ -191,11 +208,13 @@ def build_app_config(
 
     if timing.name == 'default-bounds':
         return AppConfig(
+            database_outage_tolerance=timing.outage_tolerance(),
             database=database,
             worker_profiles=fault_worker_profiles(),
         )
 
     return AppConfig(
+        database_outage_tolerance=timing.outage_tolerance(),
         database=database,
         claim_lease_ms=timing.claim_lease_ms,
         max_claim_renew_age_ms=timing.max_claim_renew_age_ms,

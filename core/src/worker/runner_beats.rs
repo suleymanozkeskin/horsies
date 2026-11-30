@@ -83,7 +83,7 @@ const FAIL_CLOSED_KILL_MARGIN: Duration = Duration::from_millis(500);
 /// and never above one beat interval.
 const BEAT_RETRY_FIRST_DELAY: Duration = Duration::from_millis(250);
 const BEAT_RETRY_DOUBLINGS_MAX: u32 = 5;
-const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
+pub(crate) const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
 
 /// Failed writes and late beats are logged at most once per this time.
 const BEAT_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
@@ -539,7 +539,7 @@ impl StaleRunningRecovery {
 
 /// Half of the stale threshold: the time with no landed beat after which the
 /// worker fails closed.
-fn fail_closed_window(threshold: Duration) -> Duration {
+pub(crate) fn fail_closed_window(threshold: Duration) -> Duration {
     threshold / FAIL_CLOSED_WINDOW_DIVISOR as u32
 }
 

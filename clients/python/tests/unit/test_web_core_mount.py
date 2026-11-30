@@ -21,6 +21,7 @@ from pydantic import SecretStr
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -47,7 +48,7 @@ ACT_HEADERS: Final = {INTENT_HEADER: INTENT_VALUE}
 
 def make_horsies_app() -> Horsies:
     """A horsies app whose broker can never connect."""
-    return Horsies(AppConfig(database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))))
+    return Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))))
 
 
 @dataclass
@@ -474,6 +475,7 @@ class TestFleetMetricLabels:
     def test_a_queue_name_that_is_the_fallback_text_is_not_refused(self) -> None:
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)),
                 queue_mode=QueueMode.CUSTOM,
                 custom_queues=[CustomQueueConfig(name='(unknown)')],

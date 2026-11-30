@@ -1,5 +1,8 @@
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
+use std::time::Duration;
+
+use super::outage_tolerance::OutageLimit;
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 
 /// Largest `worker_state_snapshot_interval_ms`: half the live window.
@@ -16,6 +19,10 @@ pub const WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS: u64 = WORKER_STATE_LIVE_WINDOW_
 /// its work before the reaper acts. Mirrors Python's
 /// `FAIL_CLOSED_WINDOW_DIVISOR`.
 pub const FAIL_CLOSED_WINDOW_DIVISOR: u64 = 2;
+
+/// Largest `running_stale_threshold_ms` (and `finalizing_stale_threshold_ms`):
+/// two hours.
+pub const RUNNING_STALE_THRESHOLD_MAX_MS: u64 = 7_200_000;
 
 /// Time a runner heartbeat may take to land, counted from its planned start.
 ///
@@ -336,6 +343,69 @@ pub enum RecoveryConfigError {
         value: u64,
         max: u64,
     },
+
+    /// The declared outage duration is above the largest value that fits
+    /// the fail-closed window of the worker. `limit` names the term that sets
+    /// `maximum`.
+    #[error(
+        "OUTAGE_TOLERANCE_ABOVE_MAXIMUM: the declared outage duration {declared:?} is above the maximum {maximum:?} for this \
+         worker ({limit_text}); declare at most {maximum:?}, or raise running_stale_threshold_ms",
+        limit_text = limit.describe()
+    )]
+    OutageToleranceAboveMaximum {
+        declared: Duration,
+        maximum: Duration,
+        limit: OutageLimit,
+    },
+
+    /// With `fail_stale_running` on, the fail-closed window is below the
+    /// regain overhead of the worker, so no outage tolerance is valid. The
+    /// smallest `running_stale_threshold_ms` is twice the overhead.
+    #[error(
+        "WINDOW_BELOW_REGAIN_FLOOR: the fail-closed window {window:?} (half of running_stale_threshold_ms) is below the \
+         regain overhead {regain_overhead:?} of the liveness lock; set \
+         running_stale_threshold_ms to at least {minimum_threshold:?}, or lower the connect_timeout \
+         or the number of hosts in the session URL, or set fail_stale_running=false",
+        minimum_threshold = regain_overhead.saturating_mul(FAIL_CLOSED_WINDOW_DIVISOR as u32)
+    )]
+    WindowBelowRegainFloor {
+        window: Duration,
+        regain_overhead: Duration,
+    },
+
+    /// A worker profile sets `held_results_budget` while the app declares
+    /// `OutageTolerance::none()`: no budget exists to replace.
+    #[error(
+        "HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE: worker profile {profile:?} sets held_results_budget, but the app declares \
+         OutageTolerance::none(), which holds no result; declare OutageTolerance::tolerate(..), \
+         or remove the override"
+    )]
+    HeldResultsBudgetWithoutTolerance { profile: String },
+}
+
+impl RecoveryConfigError {
+    /// The catalog code of the refusal, when it has its own: the three
+    /// outage refusals. The field bound refusals report through
+    /// `CONFIG_INVALID_RECOVERY`.
+    pub fn outage_code(&self) -> Option<crate::core::error::HorsiesErrorCode> {
+        use crate::core::error::HorsiesErrorCode;
+        match self {
+            Self::OutageToleranceAboveMaximum { .. } => {
+                Some(HorsiesErrorCode::OutageToleranceAboveMaximum)
+            }
+            Self::WindowBelowRegainFloor { .. } => Some(HorsiesErrorCode::WindowBelowRegainFloor),
+            Self::HeldResultsBudgetWithoutTolerance { .. } => {
+                Some(HorsiesErrorCode::HeldResultsBudgetWithoutTolerance)
+            }
+            Self::RunningThresholdTooLow { .. }
+            | Self::RunningThresholdBelowFailClosedFloor { .. }
+            | Self::SnapshotIntervalAboveLiveWindowCap { .. }
+            | Self::ClaimedThresholdTooLow { .. }
+            | Self::FinalizingThresholdTooLow { .. }
+            | Self::BelowMinimum { .. }
+            | Self::AboveMaximum { .. } => None,
+        }
+    }
 }
 
 impl RecoveryConfig {
@@ -467,18 +537,18 @@ impl RecoveryConfig {
                 cap: WORKER_STATE_SNAPSHOT_INTERVAL_MAX_MS,
             });
         }
-        if self.running_stale_threshold_ms > 7_200_000 {
+        if self.running_stale_threshold_ms > RUNNING_STALE_THRESHOLD_MAX_MS {
             errors.push(RecoveryConfigError::AboveMaximum {
                 field: "running_stale_threshold_ms",
                 value: self.running_stale_threshold_ms,
-                max: 7_200_000,
+                max: RUNNING_STALE_THRESHOLD_MAX_MS,
             });
         }
-        if self.finalizing_stale_threshold_ms > 7_200_000 {
+        if self.finalizing_stale_threshold_ms > RUNNING_STALE_THRESHOLD_MAX_MS {
             errors.push(RecoveryConfigError::AboveMaximum {
                 field: "finalizing_stale_threshold_ms",
                 value: self.finalizing_stale_threshold_ms,
-                max: 7_200_000,
+                max: RUNNING_STALE_THRESHOLD_MAX_MS,
             });
         }
         if self.claimed_stale_threshold_ms > 3_600_000 {
