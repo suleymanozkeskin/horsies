@@ -8,7 +8,7 @@ tags: [operations, topology, deployment, postgres, dedicated instance, failover,
 
 # Deployment Topology
 
-PostgreSQL holds the correctness contract of horsies. A claim takes a new claim generation, and each later write of the attempt is fenced on it. The end of a task is one transaction. Recovery reads rows and timestamps, so no task state exists only in a process. Run horsies on a dedicated PostgreSQL instance, and give that instance replication settings that keep each committed transaction.
+PostgreSQL holds the correctness contract of horsies. A claim takes a new claim generation, and each later write of the attempt is fenced on it. The end of a task is one transaction. Recovery reads rows and timestamps. One task state exists only in a process: a result between the return of the task body and the commit of its end. A worker stop in that span, or a database that stays unreachable for more than about 3.5 s when the task ends, loses the result, and the task ends `WORKER_CRASHED` or is retried by policy. Run horsies on a dedicated PostgreSQL instance, and give that instance replication settings that keep each committed transaction.
 
 ## Why and When
 
@@ -64,7 +64,7 @@ A commit whose reply did not arrive is a different case. The write fails with a 
 - The worker sends a failed write of a task end again, up to the retry bound of its stage.
 - A send returns a retryable error. `resend_on_transient_error`, or the resend method of the client, sends it again with the same task id.
 
-The repeat applies the write once. A write that reached the new primary is not applied a second time.
+The repeat applies the write once. A write that reached the new primary is not applied a second time. The worker repeats a task end only within its retry bound, about 3.5 s. After that, the result is dropped: see the lost task end row of the table below.
 
 ### Settings That Lose No Commit
 

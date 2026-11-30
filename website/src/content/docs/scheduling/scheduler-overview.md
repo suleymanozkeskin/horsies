@@ -108,6 +108,8 @@ a slot fire early or late.
 
 ### A slot that already has a task
 
+This check covers a slot whose task id holds a live task. It does not cover a slot whose task already moved to history: the moved state row is what stops that slot from firing again. If the state row is deleted, the scheduler creates it again and fires no slot that was due before: this holds also with `catch_up_missed=True`.
+
 Each slot has a deterministic task id: a UUIDv7 whose time is the slot time (in milliseconds) and whose other bits come from a hash of the schedule name and the slot time (in microseconds). The row stores a fingerprint of the command. When the slot's task id already holds a live task, the fire compares the stored command: the same command is the slot's own task; a different command is `PAYLOAD_MISMATCH`. The command is different when an earlier horsies version wrote the task, or when the schedule's kwargs or the task's options changed.
 
 Either way the slot already has its task, so the scheduler counts the slot as fired:

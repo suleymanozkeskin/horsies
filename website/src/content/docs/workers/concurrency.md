@@ -238,7 +238,8 @@ Horsies provides two modes for enforcing concurrency limits:
 When `prefetch_buffer=0` (default), the system counts **RUNNING + CLAIMED** tasks when enforcing caps. The Python example is in [Prefetch Configuration](/horsies/configuration/app-config/#prefetch-configuration).
 
 **Behavior:**
-- Strict enforcement: exactly `cluster_wide_cap` tasks can be in-flight at once
+- Strict enforcement: at most `cluster_wide_cap` RUNNING or CLAIMED tasks at once
+- Per-queue caps: during a rolling deploy across the per-queue key change, a per-queue cap can overshoot by up to one pass's batch (see [Advisory Locks](#advisory-locks))
 - Fair distribution: fast workers aren't blocked by slow workers' prefetch queues
 - No prefetch: workers only claim tasks they can immediately execute
 

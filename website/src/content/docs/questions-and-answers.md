@@ -37,7 +37,7 @@ Correctness and performance.
 
 Every guarantee horsies makes is a Postgres primitive:
 
-- **Claiming**: one server-side function under `FOR UPDATE SKIP LOCKED`; a claim-generation fence rejects stale attempts, including a worker re-claiming its own requeued task. Double execution and phantom retries are impossible states, not tuned-away ones.
+- **Claiming**: one server-side function under `FOR UPDATE SKIP LOCKED`; a claim-generation fence rejects stale attempts, including a worker re-claiming its own requeued task. A stale attempt cannot write to horsies tables. The writes of task code to other systems are not fenced: when the parent process of a worker stalls, its child runs on while the reaper retries the task, and both attempts can write. After an asynchronous failover, a claim that the new primary lacks can start a second run. Use the [fencing token](/horsies/concepts/fencing-token/) for writes to other systems.
 - **Finalization**: row lock → immutable attempt-history append → state transition, one transaction.
 - **Recovery**: all state is rows and timestamps; the reaper reconstructs and repairs after a worker dies mid-flight — nothing in-flight exists only in a broker's memory.
 - **Workflows**: fan-in resolution, completion checks, subworkflow cascades, and orphan self-heal are multi-row transitions under a documented lock order.
@@ -48,7 +48,7 @@ A message broker can approximate the first three with visibility timeouts and ac
 
 ### Postgres is performant:
 
-It scales with your Postgres instance (a PlanetScale Postgres and a Heroku Postgres will not perform the same); even with a cross-machine deployment, app server and managed Postgres in the same region, holds per-statement p99 in the low single-digit milliseconds across the claim/dispatch/finalize hot path.
+It scales with your Postgres instance (a PlanetScale Postgres and a Heroku Postgres will not perform the same); even with a cross-machine deployment, app server and managed Postgres in the same region, held server-side per-statement p99 at 2 ms or less for the 20 statements with the highest execution count in one measurement: 24 hours, workers and managed Postgres on separate machines in the same region, entry-tier instance.
 
 Measured numbers: [performance](../internals/performance).
 
@@ -143,7 +143,7 @@ It depends on your app. On Linux, a preload parent imports code once and forks e
 ## Throughput expectations and comparisons
 
 Compared with Redis/RabbitMQ-backed systems such as Celery, Dramatiq, RQ, Huey, or arq, Horsies chooses transactional execution semantics over raw broker throughput. 
-Those systems should generally win fire-and-forget message benchmarks. Horsies is aimed at workloads where exactly-once-shaped ownership, durable task state, typed results, retries, deadlines, workflow DAGs, worker health, and operational inspection are worth the extra database cost.
+Those systems should generally win fire-and-forget message benchmarks. Horsies is aimed at workloads where fenced ownership, durable task state, typed results, retries, deadlines, workflow DAGs, worker health, and operational inspection are worth the extra database cost.
 Measured per-statement latencies for this trade: [performance](../internals/performance).
 
 The closest comparison is Procrastinate, because it is also PostgreSQL-backed. 

@@ -58,7 +58,7 @@ A resend lives inside one send call. It does not survive a process stop. If the 
 
 ### Make the Send Repeatable with an Idempotency Key
 
-Pass an idempotency key in the send options. Derive the key from the application write, for example `receipt:{order_id}`. A repeat of the same send, from a job rerun or a second process, then returns the first task and does not enqueue a second one.
+Pass an idempotency key in the send options. Derive the key from the application write, for example `receipt:{order_id}`. A repeat of the same send, from a job rerun or a second process, then returns the first task and does not enqueue a second one, while the key reservation exists. A key reservation can outlive the history record of its task, and then the repeat returns the id of a task whose record is gone: see [Retention](/horsies/configuration/retention-config/).
 
 Rules:
 

@@ -35,7 +35,7 @@ Every metric, with its labels and their values, is on the [Metric Reference](/ho
 
 Every part keeps three rules:
 
-1. **Telemetry never changes a task outcome and never stops a running worker.** A port that does not bind leaves the worker running with its endpoint down. A handler child that fails stays down or boots again; the worker runs its tasks. A carrier that breaks a bound leaves the send with no carrier. A failure of your OpenTelemetry SDK leaves the call with no span. A fleet query that fails leaves its gauges with no series.
+1. **Telemetry never changes a task outcome and never stops a running worker process.** A port that does not bind leaves the worker running with its endpoint down. A Kubernetes liveness probe on that endpoint then fails, and the kubelet restarts the worker. A handler child that fails stays down or boots again; the worker runs its tasks. A carrier that breaks a bound leaves the send with no carrier. A failure of your OpenTelemetry SDK leaves the call with no span. A fleet query that fails leaves its gauges with no series.
 2. **The worker process never waits for telemetry.** It records a metric with atomic adds; a new series takes a short lock once. A scrape runs on the thread of the endpoint, not on the claim path. An event that does not fit the event queue is dropped and counted.
 3. **No user code runs in the worker process.** Your event handlers, your OpenTelemetry SDK and your start hooks run in the worker children, in the handler child and in the processes that send.
 
