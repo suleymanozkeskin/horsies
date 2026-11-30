@@ -80,9 +80,10 @@ PostgresConfig(
 #### PgBouncer / Transaction Pooling
 
 ```python
-from horsies import AppConfig, PostgresConfig, SessionDatabaseSeparate
+from horsies import AppConfig, OutageTolerance, PostgresConfig, SessionDatabaseSeparate
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr(os.environ["DATABASE_URL_POOLED"]),
         session_database=SessionDatabaseSeparate(
@@ -101,7 +102,7 @@ The rules of the split configuration are on [PgBouncer / Transaction Pooling](/h
 
 ```python
 from horsies import (
-    AppConfig,
+    AppConfig, OutageTolerance,
     IsolatedChildren,
     IsolatedPool,
     PostgresConfig,
@@ -111,6 +112,7 @@ from horsies import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr(os.environ['DATABASE_URL']),
         worker_pool_pre_ping=True,
@@ -134,6 +136,7 @@ For a pooler that reaps idle connections in less than 30 seconds. See [TCP Keepa
 
 ```python
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr(os.environ['DATABASE_URL']),
         tcp_keepalives=TcpKeepalivesOn(idle_seconds=15, interval_seconds=5),

@@ -16,9 +16,10 @@ The `.node()` method on `TaskFunction` creates `TaskNode` instances with static 
 
 ```python
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, Ok, Result, TaskError
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 ))
 

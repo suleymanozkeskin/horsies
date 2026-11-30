@@ -13,6 +13,7 @@ import os
 
 from sqlalchemy import Engine, NullPool, create_engine, text
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -56,6 +57,7 @@ def get_engine() -> Engine:
 
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=DB_URL,

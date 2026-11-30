@@ -42,6 +42,7 @@ import {
   SENT_AT_MICROS,
   TASK_ID,
 } from "../app/support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 const report = defineTask({ name: "report", input: { n: h.int() }, output: h.int() });
 const unlisted = defineTask({ name: "unlisted", input: {}, output: h.null() });
@@ -463,7 +464,7 @@ describe("resend", () => {
 describe("the suppression of sends", () => {
   async function sendInProcess(start: ProcessStart, variables: Readonly<Record<string, string>> = {}): Promise<string> {
     const environment = fakeEnvironment({ start, variables });
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [report] }, environment);
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [report] }, environment);
 
     if (!created.ok) {
       throw new Error("the app is refused");
@@ -502,7 +503,7 @@ describe("the suppression of sends", () => {
 
   test("HORSIES_SUPPRESS_SENDS is read at each send: set after Horsies.create, it suppresses", async () => {
     const variables: Record<string, string> = {};
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [report] }, fakeEnvironment({ variables }));
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [report] }, fakeEnvironment({ variables }));
 
     if (!created.ok) {
       throw new Error("the app is refused");
@@ -541,7 +542,7 @@ describe("the suppression of sends", () => {
 
 describe("a send in a worker thread with no core", () => {
   test("throws AddonOutsideMainThread", async () => {
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [report] }, fakeEnvironment({ mainThread: false }));
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [report] }, fakeEnvironment({ mainThread: false }));
 
     if (!created.ok) {
       throw new Error("the app is refused");

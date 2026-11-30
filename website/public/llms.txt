@@ -24,6 +24,7 @@ making web request, local will cost you less tokens and greater knowledgebase at
 
 ### Horsies (app instance)
 - app = Horsies(config=AppConfig(...), schema_mode=SchemaMode.MIGRATE_AND_VALIDATE) (SchemaMode: MIGRATE_AND_VALIDATE, OBSERVE_ONLY, ASSUME_INITIALIZED)
+- AppConfig(database_outage_tolerance=...) is required, with no default: OutageTolerance.none() (the worker holds no result through an outage) or OutageTolerance.tolerate(duration=timedelta(seconds=60), held_results_budget=ByteSize.mebibytes(256)) (the worker rides through an outage of that duration and holds finished results up to that many bytes); WorkerProfile(held_results_budget=ByteSize.mebibytes(64)) replaces the budget for one profile; with fail_stale_running on, a worker refuses to start when the duration is above its maximum (OUTAGE_TOLERANCE_ABOVE_MAXIMUM) or half of running_stale_threshold_ms is below the regain overhead (WINDOW_BELOW_REGAIN_FLOOR)
 - @app.task("name", retry_policy=...) -> decorator (DEFAULT mode)
 - @app.task("name", queue="q", retry_policy=...) -> decorator (CUSTOM mode)
 - @app.task("name", exception_mapper={ValueError: "VALIDATION_ERROR"}) -> per-task exception mapping
@@ -690,6 +691,10 @@ Config/broker (HRS-200-HRS-299):
 - HRS-225 EVENT_HANDLER_INVALID_NAME (the function has no module name, or its name is longer than 255 characters)
 - HRS-226 EVENT_HANDLER_LIMIT (the app has 32 event handlers already)
 - HRS-227 CONFIG_INVALID_PAYLOAD (a payload size bound, warn_bytes or reject_bytes, is not valid; only the Rust and TypeScript clients raise it, Python's PayloadPolicy refuses the value through its field bounds)
+- HRS-228 OUTAGE_TOLERANCE_ABOVE_MAXIMUM (the declared outage duration is above the largest value that the worker's heartbeat window and liveness regain bound allow; the message names the maximum)
+- HRS-229 WINDOW_BELOW_REGAIN_FLOOR (with fail_stale_running on, half of running_stale_threshold_ms is below the regain overhead of the liveness lock, so no outage tolerance is valid; the message names the smallest running_stale_threshold_ms)
+- HRS-230 OUTAGE_TOLERANCE_INVALID (an outage duration or a held results budget is outside its bound)
+- HRS-231 HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE (a worker profile sets held_results_budget while the app declares OutageTolerance.none())
 Registry (HRS-300-HRS-399):
 <!-- members: HorsiesErrorCode part -->
 - HRS-300 TASK_NOT_REGISTERED

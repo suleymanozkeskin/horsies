@@ -21,10 +21,11 @@ What a worker and a check do is on the shared pages: [Worker Architecture](/hors
 End the entry file with `cli.run`:
 
 ```ts
-import { cli, Horsies } from "horsies";
+import { cli, Horsies, OutageTolerance } from "horsies";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [],
 });
@@ -212,7 +213,7 @@ The exit codes of `cli.run` in a process that runs a command:
 | 1 | Any other end: a refused check, a refused profile, a start that failed, a worker that failed, an address that does not bind, or a command that threw |
 | 2 | Arguments that do not parse, no command, or an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
-| 79 | `worker`: the worker held a task, and its liveness lock was not held for 60 seconds. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
 
 A worker child ends with one of these codes. The worker reads the code to name how the child ended.
 

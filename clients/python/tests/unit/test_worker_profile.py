@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, SecretStr, ValidationError
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies
 from horsies.core.errors import (
     ConfigurationError,
@@ -78,6 +79,7 @@ def _app_config(
     **overrides: Any,
 ) -> AppConfig:
     return AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:pass@localhost/db'),
         ),

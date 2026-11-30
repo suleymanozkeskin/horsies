@@ -14,9 +14,10 @@ All broker methods return `DatabaseResult[T]` — either `Ok(value)` on success 
 from uuid import UUID
 
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, is_ok, is_err
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, is_ok, is_err
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb"),
     ),

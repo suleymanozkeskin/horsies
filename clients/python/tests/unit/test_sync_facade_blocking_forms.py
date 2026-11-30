@@ -21,6 +21,7 @@ from uuid import UUID
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog.error_detail import NoCause
 from horsies._core import (
     AllSlotsServingRecord,
@@ -109,7 +110,7 @@ def _returning(make_answer: Callable[[], _T]) -> Callable[..., _T]:
 
 def _app() -> Horsies:
     """An app whose broker cannot connect, with one task whose ok type is int."""
-    app = Horsies(AppConfig(database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))))
 
     @app.task(REGISTERED_TASK)
     def number(*, value: int) -> Result[int, TaskError]:

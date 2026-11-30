@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -66,6 +67,7 @@ class TestRegisteredClasses:
     def test_a_real_app_registers_each_declared_class(self) -> None:
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://u:p@localhost/db'),
                 ),

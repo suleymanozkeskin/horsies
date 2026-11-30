@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use horsies_core::core::lifecycle::OwnedClaim;
+use horsies_core::db::WorkDeadline;
 use horsies_core::{
-    BrokerError, RunWorkflow, StartAttempt, StartOutcome, StartWindow, WindowedStart, WriteDeadline,
+    BrokerError, RunWorkflow, StartAttempt, StartOutcome, StartWindow, WindowedStart,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -166,8 +167,8 @@ pub fn start_window(deadline_in_ms: Option<u64>) -> StartWindow {
 /// The deadline of the miss path of a start attempt that began
 /// `attempt_elapsed_ms` before the call, as the Python caller measured it:
 /// the rest of the attempt's bound. Reads the monotonic clock once.
-pub fn miss_path_deadline(attempt_elapsed_ms: u64) -> WriteDeadline {
-    WriteDeadline::rest_of_start_attempt(Duration::from_millis(attempt_elapsed_ms))
+pub fn miss_path_deadline(attempt_elapsed_ms: u64) -> WorkDeadline {
+    WorkDeadline::rest_of_start_attempt(Duration::from_millis(attempt_elapsed_ms))
 }
 
 /// The start command of one call. Pure.
@@ -226,7 +227,7 @@ pub async fn start_attempt_operation(
     connection: BrokerConnection,
     command: StartAttempt,
     window: StartWindow,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> StartRecord {
     let broker = match connection.broker().await {
         Ok(broker) => broker,

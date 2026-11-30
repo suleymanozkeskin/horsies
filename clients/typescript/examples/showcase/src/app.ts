@@ -4,7 +4,7 @@
 // Every process of the showcase builds the same app: the producer scenarios, the worker, each worker child, the
 // monitoring server and the check. Building it connects nothing: the app connects at its first operation.
 
-import { Horsies, type HorsiesConfig, type NonEmpty, type HorsiesError, type Result, type ScheduleSection, type WorkerProfileInput } from "horsies";
+import { Horsies, type HorsiesConfig, type HorsiesError, type NonEmpty, OutageTolerance, type Result, type ScheduleSection, type WorkerProfileInput } from "horsies";
 
 import { ALL_TASKS } from "./contracts/index.ts";
 import { QUEUES } from "./contracts/policies.ts";
@@ -56,6 +56,7 @@ export function appConfig(url: string, schedule: ScheduleSection = ACME_SCHEDULE
   return {
     // Each send keeps its input, so `rerun` can run a failed task again.
     database: { databaseUrl: { kind: "value", value: url }, retainRerunInputDefault: "keep" },
+    databaseOutageTolerance: OutageTolerance.none(),
     queueMode: "custom",
     customQueues: QUEUES,
     workerProfiles: { [WORKER_PROFILE]: ACME_PROFILE },

@@ -50,6 +50,9 @@ export const SHARED_THREAD_CHILDREN_MAX = 1024;
 export const SHARED_THREAD_SEATS_MIN = 1;
 export const SHARED_THREAD_SEATS_MAX = 256;
 
+export const HELD_RESULTS_BUDGET_BYTES_MIN = 1;
+export const HELD_RESULTS_BUDGET_BYTES_MAX = 17_179_869_184;
+
 export const DRAIN_TIMEOUT_MS_MIN = 1;
 export const DRAIN_TIMEOUT_MS_MAX = 86_400_000;
 
@@ -133,6 +136,9 @@ export const POLL_INTERVAL_MS_MAX = 300_000;
 
 export const PAYLOAD_BYTES_MIN = 1n;
 export const PAYLOAD_BYTES_MAX = 18_446_744_073_709_551_615n;
+
+export const OUTAGE_DURATION_MS_MIN = 1;
+export const OUTAGE_DURATION_MS_MAX = 3_600_000;
 
 export const MANIFEST_VERSION_MIN = 1;
 export const MANIFEST_VERSION_MAX = 1;
@@ -352,6 +358,19 @@ export type ParentCpu =
   | "SHARED"
   | "OWN_CORE";
 
+export interface HeldResultsBudgetChoiceBudget {
+  readonly kind: "BUDGET";
+  readonly bytes: number;
+}
+
+export interface HeldResultsBudgetChoiceNoOverride {
+  readonly kind: "NO_OVERRIDE";
+}
+
+export type HeldResultsBudgetChoice =
+  | HeldResultsBudgetChoiceBudget
+  | HeldResultsBudgetChoiceNoOverride;
+
 export interface WorkerProfileManifest {
   readonly isolated: Isolated;
   readonly shared_async: SharedAsync;
@@ -361,6 +380,7 @@ export interface WorkerProfileManifest {
   readonly drain_timeout_ms: number;
   readonly preload: Preload;
   readonly parent_cpu: ParentCpu;
+  readonly held_results_budget: HeldResultsBudgetChoice;
 }
 
 export interface ProfileRequestNamed {
@@ -576,6 +596,20 @@ export interface PayloadManifest {
   readonly reject_bytes: PayloadLimit;
 }
 
+export interface OutageToleranceManifestTolerate {
+  readonly kind: "TOLERATE";
+  readonly duration_ms: number;
+  readonly held_results_budget_bytes: number;
+}
+
+export interface OutageToleranceManifestNoTolerance {
+  readonly kind: "NO_TOLERANCE";
+}
+
+export type OutageToleranceManifest =
+  | OutageToleranceManifestTolerate
+  | OutageToleranceManifestNoTolerance;
+
 export interface TaskManifest {
   readonly execution: Execution;
   readonly error_codes: ReadonlyArray<string>;
@@ -677,6 +711,7 @@ export interface WorkerManifest {
   readonly retention: RetentionManifest;
   readonly resilience: ResilienceManifest;
   readonly payload: PayloadManifest;
+  readonly outage_tolerance: OutageToleranceManifest;
   readonly tasks: ReadonlyMap<string, TaskManifest>;
   readonly handlers: EventHandlers;
   readonly worker_ended_spans: WorkerEndedSpans;
@@ -955,6 +990,23 @@ export function claimLimitsManifestToWire(value: ClaimLimitsManifest): ReadonlyM
   ]);
 }
 
+export function heldResultsBudgetChoiceToWire(value: HeldResultsBudgetChoice): ReadonlyMap<string, WireJson> {
+  switch (value.kind) {
+    case "BUDGET":
+      return new Map<string, WireJson>([
+        ["kind", "BUDGET"],
+        ["bytes", integerToWire(value.bytes, "HeldResultsBudgetChoiceBudget.bytes")],
+      ]);
+    case "NO_OVERRIDE":
+      return new Map<string, WireJson>([["kind", "NO_OVERRIDE"]]);
+    default: {
+      const unreachable: never = value;
+
+      return unreachable;
+    }
+  }
+}
+
 export function workerProfileManifestToWire(value: WorkerProfileManifest): ReadonlyMap<string, WireJson> {
   return new Map<string, WireJson>([
     ["isolated", isolatedToWire(value.isolated)],
@@ -965,6 +1017,7 @@ export function workerProfileManifestToWire(value: WorkerProfileManifest): Reado
     ["drain_timeout_ms", integerToWire(value.drain_timeout_ms, "WorkerProfileManifest.drain_timeout_ms")],
     ["preload", value.preload],
     ["parent_cpu", value.parent_cpu],
+    ["held_results_budget", heldResultsBudgetChoiceToWire(value.held_results_budget)],
   ]);
 }
 
@@ -1241,6 +1294,24 @@ export function payloadManifestToWire(value: PayloadManifest): ReadonlyMap<strin
   ]);
 }
 
+export function outageToleranceManifestToWire(value: OutageToleranceManifest): ReadonlyMap<string, WireJson> {
+  switch (value.kind) {
+    case "TOLERATE":
+      return new Map<string, WireJson>([
+        ["kind", "TOLERATE"],
+        ["duration_ms", integerToWire(value.duration_ms, "OutageToleranceManifestTolerate.duration_ms")],
+        ["held_results_budget_bytes", integerToWire(value.held_results_budget_bytes, "OutageToleranceManifestTolerate.held_results_budget_bytes")],
+      ]);
+    case "NO_TOLERANCE":
+      return new Map<string, WireJson>([["kind", "NO_TOLERANCE"]]);
+    default: {
+      const unreachable: never = value;
+
+      return unreachable;
+    }
+  }
+}
+
 export function taskManifestToWire(value: TaskManifest): ReadonlyMap<string, WireJson> {
   return new Map<string, WireJson>([
     ["execution", value.execution],
@@ -1339,6 +1410,7 @@ export function workerManifestToWire(value: WorkerManifest): ReadonlyMap<string,
     ["retention", retentionManifestToWire(value.retention)],
     ["resilience", resilienceManifestToWire(value.resilience)],
     ["payload", payloadManifestToWire(value.payload)],
+    ["outage_tolerance", outageToleranceManifestToWire(value.outage_tolerance)],
     ["tasks", new Map(Array.from(value.tasks, ([key, item]) => [key, taskManifestToWire(item)] as const))],
     ["handlers", eventHandlersToWire(value.handlers)],
     ["worker_ended_spans", value.worker_ended_spans],

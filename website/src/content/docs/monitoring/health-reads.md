@@ -14,9 +14,10 @@ Each method has a sync variant with the same name without the `_async` suffix. T
 
 ```python
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, is_ok, is_err
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, is_ok, is_err
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb"),
     ),

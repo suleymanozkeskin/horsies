@@ -46,9 +46,10 @@ Note that these are measurements at a reference shape on an entry-tier instance,
 ```python
 from pydantic import SecretStr
 
-from horsies import Horsies, AppConfig, PostgresConfig, Ok, Result, TaskError
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError
 
 app = Horsies(config=AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 ))
 

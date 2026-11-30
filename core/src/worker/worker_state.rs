@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::core_rows::{column, one_row, query_on, StatementLog};
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::db::{
-    CheckoutClass, CorePool, NotSentCause, ParameterType, PooledConnection, StatementBound,
-    StatementFailure, TypedStatement,
+    CheckoutClass, CorePool, NotSentCause, ParameterType, PooledConnection, StatementFailure,
+    TypedStatement, WorkDeadline,
 };
 
 use crate::core::config::app::AppConfig;
@@ -364,9 +364,9 @@ static INSERT_WORKER_STATE: TypedStatement = TypedStatement::new(
 );
 
 /// Count the RUNNING and the CLAIMED rows of this worker, and its rows in
-/// flight per class, in one statement on `connection` (Python
-/// `_count_only_running_for_worker` and `_count_claimed_for_worker`, two
-/// statements on one session).
+/// flight per class, in one statement on `connection` within the unit's
+/// `deadline` (Python `_count_only_running_for_worker` and
+/// `_count_claimed_for_worker`, two statements on one session).
 ///
 /// Errors: [`BrokerError::Statement`] for a failed statement;
 /// [`BrokerError::RowDecode`] when the row does not read.
@@ -374,10 +374,11 @@ async fn query_held_rows(
     connection: &mut PooledConnection,
     log: StatementLog,
     worker_id: &str,
+    deadline: WorkDeadline,
 ) -> Result<HeldRows, BrokerError> {
     let statement = &HELD_ROWS;
     let bound = statement.bind().value(&worker_id).finish();
-    let rows = query_on(connection, log, &bound).await?;
+    let rows = query_on(connection, log, &bound, deadline).await?;
     let row = one_row(rows, statement)?;
     let running: i64 = column(&row, statement, "running")?;
     let claimed: i64 = column(&row, statement, "claimed")?;
@@ -580,7 +581,7 @@ struct CountedRows {
 
 /// Check out one connection of `pool` that passes the reserve gate
 /// ([`CheckoutClass::Batch`]) and count the rows that `worker_id` holds on
-/// it.
+/// it, within the snapshot's `deadline`.
 ///
 /// Errors: [`BrokerError::Statement`] for a failed checkout or statement;
 /// [`BrokerError::RowDecode`] when the row does not read.
@@ -588,14 +589,18 @@ async fn count_held_rows(
     pool: &CorePool,
     log: StatementLog,
     worker_id: &str,
+    deadline: WorkDeadline,
 ) -> Result<CountedRows, BrokerError> {
-    let mut connection = pool.checkout(CheckoutClass::Batch).await.map_err(|cause| {
-        BrokerError::Statement(StatementFailure::NotSent {
-            statement: HELD_ROWS.name(),
-            cause: NotSentCause::Checkout(cause),
-        })
-    })?;
-    let held = query_held_rows(&mut connection, log, worker_id).await?;
+    let mut connection = pool
+        .checkout_before(CheckoutClass::Batch, deadline)
+        .await
+        .map_err(|cause| {
+            BrokerError::Statement(StatementFailure::NotSent {
+                statement: HELD_ROWS.name(),
+                cause: NotSentCause::Checkout(cause),
+            })
+        })?;
+    let held = query_held_rows(&mut connection, log, worker_id, deadline).await?;
     Ok(CountedRows { connection, held })
 }
 
@@ -619,7 +624,9 @@ pub(crate) async fn write_snapshot(
 ) -> Result<(), SnapshotFailure> {
     let read = source.read_process();
     source.record_process(&read);
-    let counted = count_held_rows(pool, log, &source.worker_id).await;
+    // One deadline for the snapshot: the checkout, the count and the insert.
+    let deadline = pool.worker_parent_work_deadline();
+    let counted = count_held_rows(pool, log, &source.worker_id, deadline).await;
     source.telemetry.held_rows_read(match &counted {
         Ok(counted) => SeatsInUse::Counted(seats_in_use_of(&read.budgets, counted.held.in_flight)),
         Err(_) => SeatsInUse::NotCounted,
@@ -680,7 +687,7 @@ pub(crate) async fn write_snapshot(
         .finish();
     log.log(&INSERT_WORKER_STATE);
     let _inserted = connection
-        .execute(&bound, StatementBound::ConnectionTimeouts)
+        .execute(&bound, deadline)
         .await
         .map_err(|failure| SnapshotFailure::InsertFailed(BrokerError::Statement(failure)))?;
     Ok(())
@@ -822,7 +829,10 @@ mod tests {
         let health = new_reaper_health();
         let phase2 = json!({"applied": 2, "failed": 0});
         health.write().await.phase2_recovery = Some(phase2.clone());
-        let mut app_config = AppConfig::from_database_url("postgresql://unused/test");
+        let mut app_config = AppConfig::from_database_url(
+            "postgresql://unused/test",
+            crate::OutageTolerance::none(),
+        );
         app_config.recovery.worker_state_snapshot_interval_ms = 10;
         let worker_config = WorkerConfig::default();
         let cancel = CancellationToken::new();
@@ -1257,7 +1267,10 @@ mod tests {
 
         let pool = crate::test_support::migrated_pool().await;
         let worker_id = uuid::Uuid::new_v4().to_string();
-        let mut app_config = AppConfig::from_database_url("postgresql://unused/test");
+        let mut app_config = AppConfig::from_database_url(
+            "postgresql://unused/test",
+            crate::OutageTolerance::none(),
+        );
         app_config.recovery.worker_state_snapshot_interval_ms = 60_000;
         let worker_config = WorkerConfig::default();
         assert!(worker_config.queue_priorities.is_empty());
@@ -1367,7 +1380,10 @@ mod tests {
             "claimed-count-test".to_owned(),
             std::process::id() as i32,
             WorkerConfig::default(),
-            AppConfig::from_database_url("postgresql://unused/test"),
+            AppConfig::from_database_url(
+                "postgresql://unused/test",
+                crate::OutageTolerance::none(),
+            ),
             new_reaper_health(),
             children,
             isolated_claim_columns(isolated),
@@ -1626,7 +1642,7 @@ mod tests {
             let _created = connection
                 .execute(
                     &SHADOW_TASKS_TABLE.bind().finish(),
-                    StatementBound::ConnectionTimeouts,
+                    crate::test_support::test_deadline(),
                 )
                 .await
                 .expect("create the shadow table");
@@ -1704,7 +1720,7 @@ mod tests {
             let _created = connection
                 .execute(
                     &SHADOW_TASKS_TABLE.bind().finish(),
-                    StatementBound::ConnectionTimeouts,
+                    crate::test_support::test_deadline(),
                 )
                 .await
                 .expect("create the shadow table");
@@ -1780,7 +1796,10 @@ mod tests {
             crate::ClientFamily::Rust,
         ));
         let worker_id = uuid::Uuid::new_v4().to_string();
-        let mut app_config = AppConfig::from_database_url("postgresql://unused/test");
+        let mut app_config = AppConfig::from_database_url(
+            "postgresql://unused/test",
+            crate::OutageTolerance::none(),
+        );
         app_config.recovery.worker_state_snapshot_interval_ms = 60_000;
         let cancel = CancellationToken::new();
         let task = spawn_worker_state_loop(
@@ -1852,7 +1871,10 @@ mod tests {
 
         let pool = crate::test_support::migrated_pool().await;
         let worker_id = uuid::Uuid::new_v4().to_string();
-        let mut app_config = AppConfig::from_database_url("postgresql://unused/test");
+        let mut app_config = AppConfig::from_database_url(
+            "postgresql://unused/test",
+            crate::OutageTolerance::none(),
+        );
         app_config.recovery.worker_state_snapshot_interval_ms = 60_000;
         let worker_config = WorkerConfig::default();
         let cancel = CancellationToken::new();

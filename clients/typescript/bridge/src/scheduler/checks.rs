@@ -232,10 +232,10 @@ fn queue_priority(
 mod tests {
     use super::*;
 
-    const DEFAULT_MODE: &str =
-        r#"{"database": {"database_url": "postgresql://127.0.0.1:55432/horsies"}}"#;
+    const DEFAULT_MODE: &str = r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://127.0.0.1:55432/horsies"}}"#;
 
     const CUSTOM_MODE: &str = r#"{
+        "database_outage_tolerance": {"kind": "none"},
         "database": {"database_url": "postgresql://127.0.0.1:55432/horsies", "retain_rerun_input_default": true},
         "queue_mode": "custom",
         "custom_queues": [{"name": "urgent", "priority": 20}, {"name": "bulk"}],

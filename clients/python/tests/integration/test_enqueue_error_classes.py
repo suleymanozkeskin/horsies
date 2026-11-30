@@ -36,6 +36,7 @@ import pytest
 import pytest_asyncio
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog.error_detail import NoCause
 from horsies._core import CoreConnectionError, CorePreconditionFailed
 from horsies.core.app import Horsies
@@ -93,6 +94,7 @@ def unreachable_app(unreachable_broker: PostgresBroker) -> Horsies:
     """An app whose sends go to ``unreachable_broker``."""
     horsies_app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)),
         ),

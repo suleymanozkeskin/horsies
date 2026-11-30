@@ -62,6 +62,7 @@ fn with_profiles(config: AppConfig) -> AppConfig {
 | `drain_timeout` | `Duration`: how long a stopping worker waits for running tasks | 300 s |
 | `preload` | `ChildPreload`: `Library`, `App` or `NoPreload`. A Rust app takes only `NoPreload` | `NoPreload` |
 | `parent_cpu` | `ParentCpu`: `Shared` or `OwnCore` | `Shared` |
+| `held_results_budget` | `Option<ByteSize>` | `None` (the budget of the app's `OutageTolerance`) |
 
 `From` builds each setting from its children: `IsolatedChildren::new(2).into()` is `IsolatedSetting::IsolatedChildren(IsolatedChildren::new(2))`.
 

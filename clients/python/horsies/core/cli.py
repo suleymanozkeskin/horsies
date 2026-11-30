@@ -914,6 +914,7 @@ def _registryless_app(args: argparse.Namespace) -> Horsies:
         SessionDatabaseSameAsDatabaseUrl,
         SessionDatabaseSeparate,
     )
+    from horsies.core.models.outage_tolerance import OutageTolerance
 
     session_url: str | None = args.session_database_url
     session_database: SessionDatabaseSameAsDatabaseUrl | SessionDatabaseSeparate
@@ -928,7 +929,9 @@ def _registryless_app(args: argparse.Namespace) -> Horsies:
                 database_url=SecretStr(args.database_url),
                 session_database=session_database,
                 pgbouncer_transaction_mode=args.pgbouncer_transaction_mode,
-            )
+            ),
+            # The monitoring tool runs no worker, so it holds no result.
+            database_outage_tolerance=OutageTolerance.none(),
         ),
         # The monitoring tool never migrates a database it is only reading.
         schema_mode=SchemaMode.OBSERVE_ONLY,

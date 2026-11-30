@@ -150,7 +150,7 @@ let config = AppConfig {
     queue_mode: QueueMode::Custom,
     schedule: Some(schedules()?),
     // ... the other fields of page 1
-    ..AppConfig::from_database_url(DATABASE_URL)
+    ..AppConfig::from_database_url(DATABASE_URL, horsies::OutageTolerance::none())
 };
 ```
 

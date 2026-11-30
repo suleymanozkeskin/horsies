@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -515,7 +516,7 @@ _REAL_BROKER = PostgresConfig(
 
 
 def _real_app() -> Horsies:
-    return Horsies(config=AppConfig(database=_REAL_BROKER))
+    return Horsies(config=AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_REAL_BROKER))
 
 
 @pytest.mark.unit

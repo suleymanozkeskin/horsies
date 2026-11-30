@@ -27,11 +27,12 @@ import { RuntimeStartFailed } from "../../../horsies/src/thrown-errors.ts";
 import { err, ok, type Result } from "../../../horsies/src/wire/result.ts";
 import { DATABASE_URL, fakeChecks, fakeEnvironment } from "../app/support.ts";
 import { declare, FAKE_SCHEDULER, fakeCore, HOURLY, ping, unlisted } from "./support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 /** An app of `ping`, with no implementation, in a process started as `<entry> scheduler`: its sends start suppressed. */
 function unimplementedSchedulerApp(): Horsies {
   const created = createHorsies(
-    { database: { databaseUrl: DATABASE_URL }, tasks: [ping] },
+    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [ping] },
     fakeEnvironment({ start: { argumentAfterScript: "scheduler", seatIsolate: false } }),
   );
 

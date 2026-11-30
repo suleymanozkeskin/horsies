@@ -27,6 +27,7 @@ from uuid import UUID
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.telemetry.send_telemetry import NO_SEND_TELEMETRY
 from horsies.core.brokers.enqueue_task import SendKind
 from horsies.core.app import Horsies
@@ -87,7 +88,7 @@ TASK_ID = '0b6f2f0e-6c1d-7f7a-9a52-3d2b1c0e9f82'
 def app() -> Generator[Horsies, None, None]:
     """An app whose broker cannot connect, and whose core handle records each
     call it forwards."""
-    app = Horsies(AppConfig(database=PostgresConfig(
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(
         database_url=SecretStr(UNREACHABLE_URL),
     )))
     broker = app.get_broker()

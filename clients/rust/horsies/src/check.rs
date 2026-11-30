@@ -495,6 +495,7 @@ mod tests {
     async fn the_live_check_refuses_with_the_static_check_before_any_connect() {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://postgres@127.0.0.1:1/horsies",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let policy_only = TaskOptions {
@@ -655,6 +656,7 @@ mod tests {
     fn an_app_with_no_task_passes_and_counts_none() {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let passed = app.check().unwrap();
@@ -671,6 +673,7 @@ mod tests {
     fn the_check_reports_the_declared_codes_of_each_task_in_name_order() {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let declaring = |codes: &'static [&'static str]| RegisteredTask::Blocking {
@@ -698,6 +701,7 @@ mod tests {
     fn the_check_prints_the_crash_rule_of_each_task_in_name_order() {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
         ))
         .unwrap();
         let retrying = |codes: Vec<TaskErrorCode>, name: &str| {
@@ -783,7 +787,10 @@ mod tests {
 
     #[test]
     fn the_live_check_handle_is_observe_only_whatever_the_mode_of_the_app() {
-        let config = AppConfig::from_database_url("postgresql://localhost/horsies");
+        let config = AppConfig::from_database_url(
+            "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
+        );
         let app =
             Horsies::with_schema_mode(config.clone(), SchemaMode::MigrateAndValidate).unwrap();
         assert_eq!(app.handle().schema_mode(), SchemaMode::MigrateAndValidate);

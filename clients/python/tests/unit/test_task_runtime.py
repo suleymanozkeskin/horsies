@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import BaseModel, SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies import (
     AttemptNumber,
@@ -96,6 +97,7 @@ STARTED = StartedRunning(
 def _app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:password@localhost/unused'),
             ),

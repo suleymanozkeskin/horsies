@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.codec.json_value import JsonValue
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
@@ -48,6 +49,7 @@ DATABASE_URL = 'postgresql://u:p@localhost:5432/db'
 
 def _real_app() -> Horsies:
     return Horsies(AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(database_url=SecretStr(DATABASE_URL)),
     ))
 

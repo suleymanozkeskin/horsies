@@ -31,7 +31,11 @@ use crate::core::config::bounded::{BoundedU32, OutOfBounds};
 use crate::core::config::child_sizing::{
     DEFAULT_ISOLATED_POOL_CONNECTIONS, DEFAULT_TASK_SEND_POOL_CONNECTIONS,
 };
-use crate::core::error::HorsiesError;
+use crate::core::config::outage_tolerance::{
+    ByteSize, HeldResultsBudget, HeldResultsBudgetOverride, OutageToleranceInvalid,
+    HELD_RESULTS_BUDGET_MAX_BYTES,
+};
+use crate::core::error::{HorsiesError, HorsiesErrorCode};
 
 /// Connections that a pool keeps open when the profile does not say: none.
 const NO_OPEN_CONNECTIONS: u32 = 0;
@@ -384,6 +388,9 @@ impl Default for ParentPool {
 ///   form of `std::time::Duration`: `{"secs": 300, "nanos": 0}`.
 /// - `preload`: what a Linux worker imports once before it forks children.
 /// - `parent_cpu`: where the worker process runs.
+/// - `held_results_budget`: replaces the held results budget of the app's
+///   outage tolerance for the workers of this profile. Refused when the app
+///   declares `OutageTolerance::none()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerProfile {
@@ -403,6 +410,8 @@ pub struct WorkerProfile {
     pub preload: ChildPreload,
     #[serde(default)]
     pub parent_cpu: ParentCpu,
+    #[serde(default)]
+    pub held_results_budget: Option<ByteSize>,
 }
 
 impl Default for WorkerProfile {
@@ -416,6 +425,7 @@ impl Default for WorkerProfile {
             drain_timeout: DEFAULT_DRAIN_TIMEOUT,
             preload: ChildPreload::default(),
             parent_cpu: ParentCpu::default(),
+            held_results_budget: None,
         }
     }
 }
@@ -498,10 +508,19 @@ pub enum ProfileValueRefused {
         profile: String,
         refused: DrainTimeoutRefused,
     },
+    /// A `held_results_budget` of 0 bytes or above the largest budget. The
+    /// field is [`HELD_RESULTS_BUDGET_FIELD`].
+    HeldResultsBudget {
+        profile: String,
+        refused: OutageToleranceInvalid,
+    },
 }
 
 /// The field of a profile that holds the drain timeout.
 pub const DRAIN_TIMEOUT_FIELD: &str = "drain_timeout";
+
+/// The field of a profile that holds the held results budget override.
+pub const HELD_RESULTS_BUDGET_FIELD: &str = "held_results_budget";
 
 impl ProfileValueRefused {
     /// The field path of the refused value in the config. Pure.
@@ -512,6 +531,9 @@ impl ProfileValueRefused {
             }
             Self::DrainTimeout { profile, .. } => {
                 format!("{}.{DRAIN_TIMEOUT_FIELD}", profile_path(profile))
+            }
+            Self::HeldResultsBudget { profile, .. } => {
+                format!("{}.{HELD_RESULTS_BUDGET_FIELD}", profile_path(profile))
             }
         }
     }
@@ -526,8 +548,19 @@ impl ProfileValueRefused {
             Self::DrainTimeout { .. } => {
                 format!("set a drain timeout above 0 and at most {MAX_DRAIN_TIMEOUT:?}")
             }
+            Self::HeldResultsBudget { .. } => format!(
+                "set a budget from 1 byte to {HELD_RESULTS_BUDGET_MAX_BYTES} bytes, or remove \
+                 the override"
+            ),
         };
-        profile_error(self.to_string(), &[], help)
+        match self {
+            Self::OutOfBounds { .. } | Self::DrainTimeout { .. } => {
+                profile_error(self.to_string(), &[], help)
+            }
+            Self::HeldResultsBudget { .. } => HorsiesError::new(self.to_string())
+                .with_code(HorsiesErrorCode::OutageToleranceInvalid)
+                .with_help(help),
+        }
     }
 }
 
@@ -554,6 +587,7 @@ impl fmt::Display for ProfileValueRefused {
                 formatter,
                 "{path}: {timeout:?} is above the maximum of {MAX_DRAIN_TIMEOUT:?}"
             ),
+            Self::HeldResultsBudget { refused, .. } => write!(formatter, "{path}: {refused}"),
         }
     }
 }
@@ -586,6 +620,7 @@ impl WorkerProfile {
             self.claim.claimed_per_worker,
         );
         let drain_timeout = check.drain_timeout(self.drain_timeout);
+        let held_results_budget = check.held_results_budget(self.held_results_budget);
         let (
             Some(isolated),
             Some(shared_async),
@@ -594,6 +629,7 @@ impl WorkerProfile {
             Some(per_queue_per_pass),
             Some(claimed_per_worker),
             Some(drain_timeout),
+            Some(held_results_budget),
         ) = (
             isolated,
             shared_async,
@@ -602,6 +638,7 @@ impl WorkerProfile {
             per_queue_per_pass,
             claimed_per_worker,
             drain_timeout,
+            held_results_budget,
         )
         else {
             assert!(
@@ -623,6 +660,7 @@ impl WorkerProfile {
             drain_timeout,
             preload: self.preload,
             parent_cpu: self.parent_cpu,
+            held_results_budget,
         })
     }
 }
@@ -660,6 +698,27 @@ impl ProfileCheck {
                 });
                 None
             }
+        }
+    }
+
+    /// `value` as an override of the held results budget, or `None` after its
+    /// refusal is kept.
+    fn held_results_budget(
+        &mut self,
+        value: Option<ByteSize>,
+    ) -> Option<HeldResultsBudgetOverride> {
+        match value {
+            None => Some(HeldResultsBudgetOverride::NoOverride),
+            Some(size) => match HeldResultsBudget::new(size) {
+                Ok(bytes) => Some(HeldResultsBudgetOverride::Budget { bytes }),
+                Err(refused) => {
+                    self.refusals.push(ProfileValueRefused::HeldResultsBudget {
+                        profile: self.profile.clone(),
+                        refused,
+                    });
+                    None
+                }
+            },
         }
     }
 
@@ -1078,6 +1137,10 @@ impl From<super::WorkerProfile> for WorkerProfile {
             drain_timeout: profile.drain_timeout.get(),
             preload: profile.preload,
             parent_cpu: profile.parent_cpu,
+            held_results_budget: match profile.held_results_budget {
+                HeldResultsBudgetOverride::Budget { bytes } => Some(bytes.size()),
+                HeldResultsBudgetOverride::NoOverride => None,
+            },
         }
     }
 }

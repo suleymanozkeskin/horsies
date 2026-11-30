@@ -7,10 +7,68 @@ directly unit-testable without Docker or PostgreSQL.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
+from enum import Enum
+from typing import Final, assert_never
 
 from faults.tier1.harness.report import Verdict
+
+
+class L1FaultMode(str, Enum):
+    """Outage injection mechanism for L1 finalize subcases."""
+
+    REFUSE = 'refuse'
+    BLACKHOLE = 'blackhole'
+    PAUSE = 'pause'
+
+
+class L7FaultMechanism(str, Enum):
+    """Fault mechanism for L7 worker fail-closed subcases."""
+
+    BLACKHOLE = 'blackhole'
+    PAUSE = 'pause'
+
+
+class TaskExecutionKind(str, Enum):
+    """Execution mode exercised by a fault subcase."""
+
+    ISOLATED = 'ISOLATED'
+    SHARED_ASYNC = 'SHARED_ASYNC'
+    SHARED_THREAD = 'SHARED_THREAD'
+
+
+def execution_mode_matches_marker(
+    mode: TaskExecutionKind,
+    marker: Mapping[str, object],
+) -> bool:
+    """Verify runtime loop and thread observables in a task marker match ``mode``. Pure."""
+    has_running_loop = marker.get('has_running_loop')
+    thread_name = marker.get('thread_name')
+    is_main_thread = marker.get('is_main_thread')
+    if not isinstance(has_running_loop, bool):
+        return False
+    if not isinstance(thread_name, str) or not thread_name:
+        return False
+    if not isinstance(is_main_thread, bool):
+        return False
+    match mode:
+        case TaskExecutionKind.ISOLATED:
+            return (
+                not has_running_loop
+                and is_main_thread
+                and thread_name == 'MainThread'
+            )
+        case TaskExecutionKind.SHARED_ASYNC:
+            return has_running_loop
+        case TaskExecutionKind.SHARED_THREAD:
+            return (
+                not has_running_loop
+                and not is_main_thread
+                and thread_name != 'MainThread'
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 L2_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
 L4_FAIL_CLOSED_DOC_REF: Final = 'website/src/content/docs/workers/worker-architecture.md:416'
@@ -36,10 +94,23 @@ class VerdictDecision:
 @dataclass(frozen=True, slots=True)
 class L1SubcaseObservation:
     case_id: str
-    mode: str
+    fault_mode: L1FaultMode
+    execution_mode: TaskExecutionKind
+    batch_size: int
     outage_s: float
-    proxy_outage_proven: bool
+    outage_proven_initial: bool
+    outage_proven_after_returning: bool
+    outage_proven_before_restore: bool
+    mode_proven: bool
+    marker_ids_match_sent: bool
+    effective_outage_after_last_return_s: float | None
+    outage_tolerance_s: float
+    returning_spread_ms: float
+    max_returning_spread_ms: float
+    pause_terminal_epoch_proven: bool
+    completed_during_outage: bool
     terminal_during_outage: bool
+    completed_count: int
     status: str
     error_code: str | None
 
@@ -51,43 +122,66 @@ class L1Observation:
     cases: tuple[L1SubcaseObservation, ...]
 
 
+def _l1_subcase_proof_label(case: L1SubcaseObservation) -> str:
+    match case.fault_mode:
+        case L1FaultMode.REFUSE:
+            mechanism = 'toxiproxy_refuse'
+        case L1FaultMode.BLACKHOLE:
+            mechanism = 'toxiproxy_blackhole'
+        case L1FaultMode.PAUSE:
+            mechanism = 'postgres_paused=True'
+        case _ as unreachable:
+            assert_never(unreachable)
+    return f'{case.case_id}({mechanism}/{case.execution_mode.value}x{case.batch_size})'
+
+
 def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
-    """Decide L1 verdict across refuse and blackhole subcases. Pure."""
+    """Decide L1 verdict across refuse, blackhole, pause, shared-mode, and batch subcases. Pure."""
     if not obs.cases:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
-    unproven = [c.case_id for c in obs.cases if not c.proxy_outage_proven]
-    if unproven:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    # A task that already reached COMPLETED while both proxies were cut missed the outage window.
-    missed_window = [
-        c.case_id
-        for c in obs.cases
-        if c.terminal_during_outage and c.status == 'COMPLETED'
-    ]
-    if missed_window:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-
-    proof = (
-        'toxiproxy_outage_verified:'
-        + ','.join(f'{c.case_id}({c.mode})' for c in obs.cases)
-    )
-
-    refuse_cases = [c for c in obs.cases if c.mode == 'refuse']
-    blackhole_cases = [c for c in obs.cases if c.mode == 'blackhole']
-
-    if any(c.status != 'COMPLETED' for c in refuse_cases):
-        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-
-    # Evaluate blackhole subcases: in default-bounds every blackhole failure is RED;
-    # in fast profile, an outage longer than fail_closed_window_s is confounded unless it COMPLETED.
-    for bh in blackhole_cases:
-        if bh.status != 'COMPLETED':
-            if obs.is_default_bounds or bh.outage_s < obs.fail_closed_window_s:
-                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    for case in obs.cases:
+        outage_proven = (
+            case.outage_proven_initial
+            and case.outage_proven_after_returning
+            and case.outage_proven_before_restore
+        )
+        if not outage_proven:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if not case.mode_proven or not case.marker_ids_match_sent:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if (
+            case.effective_outage_after_last_return_s is None
+            or case.effective_outage_after_last_return_s
+            < (case.outage_s - case.outage_tolerance_s)
+        ):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.fault_mode is L1FaultMode.PAUSE and not case.pause_terminal_epoch_proven:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        # Any task that already reached COMPLETED before the outage lifted missed the outage window.
+        # A task reaching FAILED during the outage is not a missed window and is evaluated below.
+        if case.completed_during_outage:
             return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
+    proof = 'outage_verified:' + ','.join(_l1_subcase_proof_label(c) for c in obs.cases)
+
+    saw_confounded = False
+    for case in obs.cases:
+        succeeded = case.status == 'COMPLETED' and case.completed_count == case.batch_size
+        if succeeded:
+            continue
+        match case.fault_mode:
+            case L1FaultMode.REFUSE | L1FaultMode.BLACKHOLE | L1FaultMode.PAUSE:
+                if obs.is_default_bounds or case.outage_s < obs.fail_closed_window_s:
+                    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+                saw_confounded = True
+            case _ as unreachable:
+                assert_never(unreachable)
+
+    if saw_confounded:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 
@@ -247,42 +341,127 @@ def decide_l04_verdict(obs: L4Observation) -> VerdictDecision:
 
 
 @dataclass(frozen=True, slots=True)
-class L5Observation:
-    parent_stopped_proven: bool
+class L5SubcaseObservation:
+    case_id: str
+    execution_mode: TaskExecutionKind
+    retryable: bool
+    mode_proven: bool
     child_running_while_stopped: bool
+    attempt2_entry_seen: bool
+    attempt2_distinct_host: bool
+    attempt2_token_strictly_greater: bool
     status: str
+    error_code: str | None
+    post_sigcont_status: str
+    post_sigcont_attempts: tuple[int, ...]
     attempts: tuple[int, ...]
     committed_attempts: tuple[int, ...]
+    refused_attempts: tuple[int, ...]
     unfenced_attempts: tuple[int, ...]
     attempt1_finished_while_parent_stopped: bool
     attempt1_resumed_while_parent_stopped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class L5Observation:
+    parent_stopped_proven: bool
     post_sigcont_worker_running: bool
     post_sigcont_worker_exit_code: int | None
+    subcases: tuple[L5SubcaseObservation, ...]
 
 
 def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
-    """Decide L5 verdict including post-SIGCONT worker exit behaviour. Pure."""
-    if not (obs.parent_stopped_proven and obs.child_running_while_stopped):
+    """Decide L5 verdict across execution modes, default policy, and post-SIGCONT exit. Pure.
+
+    Note:
+        Under current worker behavior, the ``GREEN`` branch is unreachable for
+        retryable subcases because the unfrozen child process resumes attempt 1
+        and executes its unfenced write while the worker parent is ``SIGSTOP``d
+        (producing two ``unfenced_attempts`` and
+        ``attempt1_resumed_while_parent_stopped=True``). ``GREEN`` is retained
+        for completeness in case a future child-side lease prevents attempt 1
+        from resuming while its parent is stopped.
+    """
+    if not obs.subcases:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    if not obs.parent_stopped_proven or any(
+        not s.child_running_while_stopped or not s.mode_proven
+        for s in obs.subcases
+    ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     proof = (
-        f'parent_proc_state_T={obs.parent_stopped_proven},'
-        f'child_running={obs.child_running_while_stopped}'
+        'parent_proc_state_T=True,subcases='
+        + ','.join(
+            f'{s.case_id}({s.execution_mode.value}/retry={s.retryable})'
+            for s in obs.subcases
+        )
     )
-    horsies_ok = obs.status == 'COMPLETED' and obs.attempts == (1, 2)
-    fenced_ok = obs.committed_attempts == (2,)
     post_sigcont_exit_ok = obs.post_sigcont_worker_running or (
         obs.post_sigcont_worker_exit_code in FAIL_CLOSED_EXIT_CODES
     )
-    if not (horsies_ok and fenced_ok and post_sigcont_exit_ok):
+    if not post_sigcont_exit_ok:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
 
-    overlap_observed = (
-        len(obs.unfenced_attempts) > 1
-        or obs.attempt1_finished_while_parent_stopped
-        or obs.attempt1_resumed_while_parent_stopped
-    )
-    if overlap_observed:
+    overlap_or_zombie_observed = False
+    saw_missing_attempt2_entry = False
+    for sub in obs.subcases:
+        if sub.retryable:
+            horsies_ok = (
+                sub.status == 'COMPLETED'
+                and sub.attempts == (1, 2)
+                and sub.post_sigcont_status == 'COMPLETED'
+                and sub.post_sigcont_attempts == (1, 2)
+            )
+            fenced_ok = sub.committed_attempts == (2,)
+            refusal_ok = (not sub.attempt1_finished_while_parent_stopped) or (
+                sub.refused_attempts == (1,)
+            )
+            if not (horsies_ok and fenced_ok and refusal_ok):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            if not sub.attempt2_entry_seen:
+                saw_missing_attempt2_entry = True
+                continue
+            if not (sub.attempt2_distinct_host and sub.attempt2_token_strictly_greater):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            if (
+                len(sub.unfenced_attempts) > 1
+                or sub.attempt1_finished_while_parent_stopped
+                or sub.attempt1_resumed_while_parent_stopped
+            ):
+                overlap_or_zombie_observed = True
+        else:
+            horsies_ok = (
+                sub.status == 'FAILED'
+                and sub.error_code == 'WORKER_CRASHED'
+                and sub.attempts == (1,)
+                and sub.post_sigcont_status == 'FAILED'
+                and sub.post_sigcont_attempts == (1,)
+            )
+            fenced_ok = len(sub.committed_attempts) <= 1 and all(
+                attempt == 1 for attempt in sub.committed_attempts
+            )
+            no_second_attempt_unfenced = all(
+                attempt == 1 for attempt in sub.unfenced_attempts
+            )
+            if not (
+                horsies_ok
+                and fenced_ok
+                and no_second_attempt_unfenced
+                and not sub.attempt2_entry_seen
+            ):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            if (
+                sub.attempt1_finished_while_parent_stopped
+                or sub.attempt1_resumed_while_parent_stopped
+            ):
+                overlap_or_zombie_observed = True
+
+    if saw_missing_attempt2_entry:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    if overlap_or_zombie_observed:
         return VerdictDecision(
             verdict=Verdict.AMBER,
             fault_proof=proof,
@@ -292,64 +471,96 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L7: Network blackhole
+# L7: Network blackhole & frozen PostgreSQL server (docker pause)
 # --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True, slots=True)
-class L7Observation:
-    blackhole_toxic_proven: bool
+class L7SubcaseObservation:
+    case_id: str
+    mechanism: L7FaultMechanism
+    fault_proven: bool
     liveness_path_reachable: bool
-    worker_exited_during_blackhole: bool
+    worker_exited_during_fault: bool
     worker_exit_code: int | None
     time_to_worker_exit_s: float | None
     liveness_exit_upper_bound_s: float
-    child_process_gone_during_blackhole: bool
+    child_process_gone_during_fault: bool
     attempt1_finished_normally: bool
-    child_stopped_after_blackhole_s: float | None
+    child_stopped_after_fault_s: float | None
     child_kill_upper_bound_s: float
+    reaper_running_after_fault: bool
     recovered_status: str
     attempts: tuple[int, ...]
     zero_overlap: bool
 
 
+@dataclass(frozen=True, slots=True)
+class L7Observation:
+    subcases: tuple[L7SubcaseObservation, ...]
+
+
+def _l7_subcase_proof_label(sub: L7SubcaseObservation) -> str:
+    match sub.mechanism:
+        case L7FaultMechanism.BLACKHOLE:
+            kind = 'blackhole_toxic_verified=True'
+        case L7FaultMechanism.PAUSE:
+            kind = 'postgres_paused=True'
+        case _ as unreachable:
+            assert_never(unreachable)
+    return (
+        f'{sub.case_id}({kind},proc_gone={sub.child_process_gone_during_fault},'
+        f'child_stopped_s={sub.child_stopped_after_fault_s})'
+    )
+
+
 def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
-    """Decide L7 verdict with upper bounds on child kill and liveness exit-79. Pure."""
-    if not obs.blackhole_toxic_proven:
+    """Decide L7 verdict across blackhole and frozen-server (docker pause) subcases. Pure."""
+    if not obs.subcases:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    if any(not sub.fault_proven for sub in obs.subcases):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
-    proof = (
-        f'blackhole_toxic_verified=True,proc_gone={obs.child_process_gone_during_blackhole},'
-        f'child_stopped_s={obs.child_stopped_after_blackhole_s}'
-    )
-    child_killed_in_bounds = (
-        obs.child_process_gone_during_blackhole
-        and not obs.attempt1_finished_normally
-        and obs.child_stopped_after_blackhole_s is not None
-        and 0.0 <= obs.child_stopped_after_blackhole_s <= obs.child_kill_upper_bound_s
-    )
-    recovered_ok = obs.recovered_status == 'COMPLETED' and obs.attempts == (1, 2)
+    proof = ';'.join(_l7_subcase_proof_label(sub) for sub in obs.subcases)
+    saw_inconclusive = False
 
-    if obs.liveness_path_reachable:
-        exit_in_bounds = (
-            obs.worker_exited_during_blackhole
-            and obs.worker_exit_code == 79
-            and obs.time_to_worker_exit_s is not None
-            and obs.time_to_worker_exit_s <= obs.liveness_exit_upper_bound_s
+    for sub in obs.subcases:
+        child_killed_in_bounds = (
+            sub.child_process_gone_during_fault
+            and not sub.attempt1_finished_normally
+            and sub.child_stopped_after_fault_s is not None
+            and 0.0 <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
         )
-        if exit_in_bounds and child_killed_in_bounds and recovered_ok and obs.zero_overlap:
-            return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
-        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        recovered_ok = (
+            sub.recovered_status == 'COMPLETED'
+            and sub.attempts == (1, 2)
+            and sub.reaper_running_after_fault
+        )
+        if sub.liveness_path_reachable:
+            exit_in_bounds = (
+                sub.worker_exited_during_fault
+                and sub.worker_exit_code == 79
+                and sub.time_to_worker_exit_s is not None
+                and sub.time_to_worker_exit_s <= sub.liveness_exit_upper_bound_s
+            )
+            if not (exit_in_bounds and child_killed_in_bounds and recovered_ok and sub.zero_overlap):
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        else:
+            # Fast profile cannot reach the compiled 60s LIVENESS_REGAIN_BOUND.
+            fast_ok = (
+                child_killed_in_bounds
+                and recovered_ok
+                and sub.zero_overlap
+                and sub.worker_exit_code in FAIL_CLOSED_EXIT_CODES
+            )
+            if not fast_ok:
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            saw_inconclusive = True
 
-    # Fast profile cannot reach the compiled 60s LIVENESS_REGAIN_BOUND.
-    if (
-        child_killed_in_bounds
-        and recovered_ok
-        and obs.zero_overlap
-        and obs.worker_exit_code in FAIL_CLOSED_EXIT_CODES
-    ):
+    if saw_inconclusive:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 
 # --------------------------------------------------------------------------- #

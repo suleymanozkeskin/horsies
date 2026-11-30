@@ -368,6 +368,7 @@ mod tests {
         use crate::core::config::recovery::RecoveryConfig;
 
         let app_config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -408,6 +409,7 @@ mod tests {
         use crate::core::config::recovery::RecoveryConfig;
 
         let app_config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,
@@ -457,6 +459,7 @@ mod tests {
         );
 
         let app_config = AppConfig {
+            database_outage_tolerance: crate::OutageTolerance::none(),
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,

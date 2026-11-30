@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
@@ -61,6 +62,7 @@ class TestSyncWorkflowFacadesCallTheBlockingForms:
 
     def test_start_workflow(self) -> None:
         app = Horsies(AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr('postgresql://u:p@127.0.0.1:1/db')),
         ))

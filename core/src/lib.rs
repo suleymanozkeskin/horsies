@@ -48,23 +48,25 @@ pub(crate) mod workflow_engine;
 pub use crate::core::RegisteredTask;
 pub use crate::core::{
     check_cancel_grace_ms, error_code_label, mask_database_url, AnyNode, AppConfigError,
-    BackoffStrategy, BuiltInTaskCode, CancelGraceOutOfRange, ContractCode, CronEnumTerm,
+    BackoffStrategy, BuiltInTaskCode, ByteSize, CancelGraceOutOfRange, ContractCode, CronEnumTerm,
     CronNumericTerm, CronOrdinal, CronSchedule, CustomCode, CustomCodeRefused, CustomQueueConfig,
     CustomQueueConfigError, DailySchedule, DaySelector, DeclaredCodeRefusal, DeclaredCodesRefused,
     DeclaredErrorCode, DeclaredErrorCodes, EnqueueFailureCause, EnqueueRetention, ErrorCodeLabel,
-    Execution, ExecutionClass, HandleOperation, HandleResult, HorsiesErrorCategory,
-    HorsiesErrorCode, HourlySchedule, IntervalSchedule, JoinType, Month, MonthlySchedule, NodeKey,
-    OnError, OperationalCode, OutcomeCode, PausedAgeRefused, PausedWorkflowAge, PayloadPolicy,
-    PostgresConfig, PostgresConfigError, QueueMode, RecoveryConfig, RecoveryConfigError,
-    ResilienceConfigError, ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig,
-    RetentionConfigError, RetrievalCode, RetryPolicy, RetryPolicyError, ScheduleConfig,
-    SchedulePattern, StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters,
-    SubWorkflowSummary, SuccessCase, SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError,
-    TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule,
-    TaskSendError, TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus,
-    ValidationReport, Weekday, WeeklySchedule, WorkerResilienceConfig, WorkflowContext,
-    WorkflowHandleError, WorkflowHandleErrorCode, WorkflowMetadata, WorkflowNodeStatus,
-    WorkflowSpec, WorkflowStartError, WorkflowStartErrorCode, WorkflowStartResult, WorkflowStatus,
+    Execution, ExecutionClass, HandleOperation, HandleResult, HeldResultsBudget,
+    HeldResultsBudgetOverride, HorsiesErrorCategory, HorsiesErrorCode, HourlySchedule,
+    IntervalSchedule, JoinType, Month, MonthlySchedule, NodeKey, OnError, OperationalCode,
+    OutageDuration, OutageLimit, OutageTolerance, OutageToleranceInvalid, OutcomeCode,
+    PausedAgeRefused, PausedWorkflowAge, PayloadPolicy, PostgresConfig, PostgresConfigError,
+    QueueMode, RecoveryConfig, RecoveryConfigError, ResilienceConfigError, ResolvedHeldResults,
+    ResultSlot, RetentionChoice, RetentionClassKeyRefused, RetentionConfig, RetentionConfigError,
+    RetrievalCode, RetryPolicy, RetryPolicyError, ScheduleConfig, SchedulePattern,
+    StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary, SuccessCase,
+    SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError, TaskErrorCode, TaskErrorKind,
+    TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule, TaskSendError,
+    TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
+    WeeklySchedule, WorkerResilienceConfig, WorkflowContext, WorkflowHandleError,
+    WorkflowHandleErrorCode, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec,
+    WorkflowStartError, WorkflowStartErrorCode, WorkflowStartResult, WorkflowStatus,
     DEFAULT_CANCEL_GRACE_MS, TASK_TERMINAL_STATES, UNDECLARED_LABEL, WF_TASK_TERMINAL_VALUES,
     WORKFLOW_NODE_TERMINAL_STATES, WORKFLOW_TERMINAL_STATES,
 };
@@ -115,7 +117,7 @@ pub use crate::broker::attempt_writes::{
     RetryRequest,
 };
 pub use crate::broker::child_writes::{
-    WriteDeadline, CANCELLED_WRITE_END, CHILD_REFUSAL_WRITES_BOUND, CHILD_STATEMENT_BOUND,
+    CANCELLED_WRITE_END, CHILD_REFUSAL_WRITES_BOUND, CHILD_STATEMENT_BOUND,
     CHILD_WRITE_CHECKOUT_WAIT, FINALIZING_MARKER_BOUND, FINALIZING_MARKER_END,
     PRE_START_CONFIRM_ATTEMPTS, START_ATTEMPT_BOUND, START_ATTEMPT_END,
 };
@@ -202,7 +204,7 @@ pub use crate::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 // The exit codes of the worker process (the codes of a child are in
 // `frame_protocol`): `horsies-codegen` renders every exit code into the
 // Python `_catalog`.
-pub use crate::worker::liveness::LIVENESS_LOCK_LOST_EXIT_CODE;
+pub use crate::worker::liveness::{RideThrough, LIVENESS_LOCK_LOST_EXIT_CODE};
 pub use crate::worker::runner_beats::RUNNER_HEARTBEAT_LOST_EXIT_CODE;
 // The bounds of a task's `timeout_ms`: the check of a declared task
 // (`core::task::declared_options`) and a client's text of its refusal.
@@ -271,8 +273,7 @@ pub use crate::core::history::rerun::{
     RerunError, RerunErrorCode, RerunOutcome,
 };
 // One core statement in a transaction that the caller owns: the Rust
-// client's adapters implement `CallerTransaction`; the core's own
-// `db::Transaction` implements it too.
+// client's adapters implement `CallerTransaction`.
 pub use crate::core::history::rerun::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerRow, CallerRowRefused,
     CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,

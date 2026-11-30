@@ -29,6 +29,7 @@ import {
   unlisted,
   upstreamOnly,
 } from "./support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 describe("the schedule section: each check lands in the schedules refusal list", () => {
   test("a contract that is not in the tasks list", () => {
@@ -388,6 +389,7 @@ describe("Horsies.create declares the schedule section of the config", () => {
     const app = appOf(
       {
         database: { databaseUrl: DATABASE_URL },
+        databaseOutageTolerance: OutageTolerance.none(),
         tasks: [report, ping, upstreamOnly],
         schedule: {
           enabled: false,
@@ -419,6 +421,7 @@ describe("Horsies.create declares the schedule section of the config", () => {
     const created = createHorsies(
       {
         database: { databaseUrl: DATABASE_URL },
+        databaseOutageTolerance: OutageTolerance.none(),
         tasks: [report],
         schedule: { schedules: [taskSchedule({ name: "nightly", task: report, input: { format: "pdf" }, pattern: HOURLY })] },
       },

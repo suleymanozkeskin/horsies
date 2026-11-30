@@ -6,8 +6,9 @@ tasks that are COMPLETED or FAILED until all are. The worker claims, runs and
 finishes them, so a drain measures the three together as throughput.
 
 With no telemetry (``AppTelemetry.NONE``), every call here is public API of
-horsies 0.7.0 and of the current release, with the same signature in both:
-``Horsies``, ``AppConfig``, ``PostgresConfig``, ``WorkerProfile``,
+horsies 0.7.0 and of the current release, with the same signature in both
+(the current ``AppConfig`` also requires ``database_outage_tolerance``, which
+the v0.7.0 harness leaves out): ``Horsies``, ``AppConfig``, ``PostgresConfig``, ``WorkerProfile``,
 ``IsolatedChildren``, ``IsolatedRecycle``, ``NoTaskLimit``, ``app.task``,
 ``send``, ``PostgresBroker.close``. The count is one SQL statement on columns
 that both schemas have. The v0.7.0 patch holds this file as it was before the
@@ -29,6 +30,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import (
     AppConfig,
     Err,
@@ -160,6 +162,7 @@ def drain_app(dsn: str) -> DrainApp:
     return with_drain_task(
         Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=drain_broker(dsn),
                 worker_profiles=DRAIN_WORKER_PROFILES,
             ),

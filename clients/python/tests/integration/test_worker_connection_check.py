@@ -19,6 +19,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.errors import HorsiesErrorCode
@@ -91,6 +92,7 @@ async def test_each_child_kind_counts_its_own_pool_against_the_server(
     small = WorkerProfile(isolated=IsolatedChildren(count=1))
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url=SecretStr(db_url)),
             worker_profiles={'big': big, 'small': small},
         ),
@@ -151,6 +153,7 @@ async def test_the_parent_pool_of_the_profile_is_counted_against_the_server(
     )
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr(db_url),
                 pool_size=1,

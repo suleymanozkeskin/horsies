@@ -14,6 +14,7 @@ import os
 
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -41,6 +42,7 @@ def _database_url() -> str:
 
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(database_url=SecretStr(_database_url())),
     worker_profiles=E2E_WORKER_PROFILES,

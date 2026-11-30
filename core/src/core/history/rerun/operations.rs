@@ -15,10 +15,10 @@ use crate::core::history::identity::keys::{validate_reservation_window, Idempote
 use crate::core::history::identity::uuid7::Uuid7Error;
 use crate::core::history::reads::detail::TaskAbsenceReason;
 use crate::core::task::DeclaredErrorCodes;
-use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement};
+use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::telemetry::trace_carrier::{SendTrace, StoredTrace};
 
-use super::caller::{CallerTransaction, OwnTransactionError};
+use super::caller::{CallerTransaction, OwnTransaction, OwnTransactionError};
 use super::steps::{
     decode_rerun_write, prepare_rerun_write, rerun_read, RerunPreparation, RerunRowError,
 };
@@ -391,14 +391,19 @@ pub(super) static RERUN_ENQUEUE: TypedStatement = TypedStatement::new(
 /// `42883`); [`RerunError::RowDecode`] and [`RerunError::CallerRow`]. After
 /// an error the caller's transaction may hold the claim; the caller does not
 /// commit it.
+///
+/// Every statement runs within `deadline`, the deadline of the caller's unit
+/// of work.
 pub(crate) async fn rerun_task_in_transaction(
     transaction: &mut Transaction<'_>,
+    deadline: WorkDeadline,
     log: StatementLog,
     command: &RerunCommand,
     policy: &RerunEnqueuePolicy,
     codes: &RegisteredTaskCodes,
     own: ClientFamily,
 ) -> Result<RerunOutcome, RerunError> {
+    let mut transaction = OwnTransaction::new(transaction, deadline);
     let read = rerun_read(command, policy);
     log.log(read.typed_statement());
     let row = transaction

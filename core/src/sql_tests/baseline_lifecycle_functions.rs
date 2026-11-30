@@ -48,9 +48,9 @@ const LISTEN_SQL: [&str; 4] = [
 ];
 
 /// Fixtures that the published history readers and the partition manager
-/// provide at run time: a provenance stand-in that reads the history parent,
-/// a duplicate guard stand-in on top of it, and one heartbeat leaf around
-/// now.
+/// provide at run time: a provenance stand-in and a detail stand-in that read
+/// the history parent, a duplicate guard stand-in on top of the provenance
+/// stand-in, and one heartbeat leaf around now.
 const PREPARE_SQL: &str = r#"
 CREATE FUNCTION horsies_task_provenance_staged(p_task_id uuid)
 RETURNS TABLE (
@@ -68,6 +68,11 @@ CREATE FUNCTION horsies_task_history_duplicate_staged(p_task_id uuid)
 RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_task_id))
         OR EXISTS (SELECT 1 FROM horsies_task_history_clock_exceptions AS e WHERE e.task_id = p_task_id)
+$$;
+CREATE FUNCTION horsies_task_detail_staged(p_task_id uuid)
+RETURNS TABLE (location text, task_row horsies_task_history)
+LANGUAGE sql STABLE AS $$
+    SELECT 'HISTORY'::text, h FROM horsies_task_history h WHERE h.task_id = p_task_id LIMIT 1
 $$;
 DO $$
 BEGIN

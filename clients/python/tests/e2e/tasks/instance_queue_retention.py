@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 from datetime import timedelta
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -34,6 +35,7 @@ MAPPED_DURATION = timedelta(days=7)
 PERIOD_CLASS_KEY = 'standard_7d'
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=DB_URL,

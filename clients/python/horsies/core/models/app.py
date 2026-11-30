@@ -11,6 +11,11 @@ from horsies._catalog.queue_defaults import DEFAULT_QUEUE_NAME
 from horsies.core.models.queues import QueueMode, CustomQueueConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.cluster_cap import ClusterCap, ClusterCapSetting, NoClusterCap
+from horsies.core.models.outage_tolerance import (
+    NoOutageTolerance,
+    OutageToleranceSetting,
+    ToleratedOutage,
+)
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.recovery import RecoveryConfig
 from horsies.core.models.retention import RetentionConfig
@@ -113,6 +118,38 @@ def worker_bound_errors(
     ]
 
 
+def held_results_budget_errors(
+    tolerance: OutageToleranceSetting,
+    profiles: dict[str, WorkerProfile],
+) -> list[ConfigurationError]:
+    """The refusals of a profile that sets `held_results_budget` while the
+    app declares `OutageTolerance.none()`: no budget exists to replace, in
+    profile name order. Pure."""
+    match tolerance:
+        case ToleratedOutage():
+            return []
+        case NoOutageTolerance():
+            return [
+                ConfigurationError(
+                    message=(
+                        f'worker_profiles[{name!r}].held_results_budget needs an '
+                        'outage tolerance'
+                    ),
+                    code=HorsiesErrorCode.HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE,
+                    notes=[
+                        'database_outage_tolerance is OutageTolerance.none(), '
+                        'which holds no result, so there is no budget to replace',
+                    ],
+                    help_text=(
+                        'declare OutageTolerance.tolerate(duration=..., '
+                        'held_results_budget=...), or remove the override'
+                    ),
+                )
+                for name, profile in sorted(profiles.items())
+                if profile.held_results_budget is not None
+            ]
+
+
 def cluster_cap_tasks(setting: ClusterCap | NoClusterCap) -> int | None:
     """The task count of a cluster cap, for a bound check that takes no
     value for no cap: `None` for `NoClusterCap`. Pure."""
@@ -133,6 +170,11 @@ class AppConfig(BaseModel):
     queue_mode: QueueMode = QueueMode.DEFAULT
     custom_queues: Optional[List[CustomQueueConfig]] = None
     database: PostgresConfig
+    # What the workers do while the database is away: ride through an outage
+    # of a declared duration and hold finished results up to a byte budget
+    # (`OutageTolerance.tolerate(...)`), or hold none (`OutageTolerance.none()`).
+    # Required, with no default: the right value is a choice of the workload.
+    database_outage_tolerance: OutageToleranceSetting
     # Cluster-wide cap on concurrently RUNNING tasks across all queues:
     # ClusterCap(tasks=N), or NoClusterCap() (the default).
     cluster_wide_cap: ClusterCapSetting = Field(default_factory=NoClusterCap)
@@ -426,6 +468,11 @@ class AppConfig(BaseModel):
         # prefetch_buffer is valid; its own error is reported above.
         for profile_error in worker_profiles_shape_errors(self.worker_profiles):
             report.add(profile_error)
+        for budget_error in held_results_budget_errors(
+            self.database_outage_tolerance,
+            self.worker_profiles,
+        ):
+            report.add(budget_error)
         if self.prefetch_buffer >= 0:
             for profile_error in worker_profiles_claim_errors(
                 self.worker_profiles,

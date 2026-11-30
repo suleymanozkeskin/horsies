@@ -222,7 +222,10 @@ mod tests {
     }
 
     fn config() -> AppConfig {
-        AppConfig::from_database_url("postgresql://app@db.example/horsies")
+        AppConfig::from_database_url(
+            "postgresql://app@db.example/horsies",
+            crate::OutageTolerance::none(),
+        )
     }
 
     fn registry(config: &AppConfig, queue: Option<&str>) -> TaskRegistry {

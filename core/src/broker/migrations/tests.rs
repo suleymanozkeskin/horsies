@@ -14,7 +14,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
 
 use super::*;
-use crate::db::{CheckoutFailure, PoolRole};
+use crate::db::{CheckoutFailure, PoolRole, WorkDeadline, SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL};
 use crate::test_support::{core_handle, TestDatabase};
 
 /// An empty database of one test, with the install helpers.
@@ -86,6 +86,7 @@ impl MigrationTestDatabase {
             .expect("check out a connection");
         apply_chain(
             &mut connection,
+            &InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND),
             &embedded_migrations()[..end],
             first,
             own,
@@ -1858,6 +1859,67 @@ async fn a_failed_migration_rolls_back_and_releases_the_lock() {
     database.drop().await;
 }
 
+/// The text of a schema change that outlasts the deadline below.
+static SLOW_SCHEMA_CHANGE: SqlScript =
+    SqlScript::new("test_slow_schema_change", "SELECT pg_sleep(1.5)");
+
+/// A schema change runs with no deadline; the same text through
+/// `run_script` is cancelled at its deadline and its connection is
+/// discarded.
+#[tokio::test]
+async fn a_schema_change_runs_past_the_deadline_that_cancels_a_script() {
+    let database = MigrationTestDatabase::create().await;
+    let handle = core_handle(database.database.url());
+    let open = handle
+        .pools()
+        .expect("the statement layer accepts the test URL");
+    let mut connection = open
+        .pools()
+        .session_work()
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("check out a connection");
+    let held = InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND);
+    connection
+        .run_schema_change(&SchemaChange::of(&SLOW_SCHEMA_CHANGE), &held)
+        .await
+        .expect("a schema change has no deadline");
+    let failure = connection
+        .run_script(
+            &SLOW_SCHEMA_CHANGE,
+            WorkDeadline::caller_work(Duration::from_millis(300)),
+        )
+        .await
+        .expect_err("a script is cancelled at its deadline");
+    assert!(
+        matches!(
+            failure,
+            StatementFailure::StatementRefused {
+                cause: RefusalCause::CancelledAfterBound { .. },
+                ..
+            }
+        ),
+        "{failure:?}"
+    );
+    assert!(matches!(
+        connection
+            .run_script(
+                &SLOW_SCHEMA_CHANGE,
+                WorkDeadline::caller_work(Duration::from_millis(300)),
+            )
+            .await
+            .expect_err("a discarded connection runs nothing"),
+        StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionDiscarded,
+            ..
+        }
+    ));
+    drop(connection);
+    drop(open);
+    let _closed = handle.close().await;
+    database.drop().await;
+}
+
 /// A release that frees no lock is reported as lost ownership.
 #[tokio::test]
 async fn a_release_that_frees_no_lock_is_ownership_lost() {
@@ -1873,8 +1935,11 @@ async fn a_release_that_frees_no_lock_is_ownership_lost() {
         .await
         .expect("check out a connection");
     let session = LockSession {
-        connection,
-        hold: LockHold::MayHold,
+        attempt: LockAttempt {
+            connection,
+            hold: LockHold::MayHold,
+        },
+        held: InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND),
     };
 
     let released = session.release(test_lock().key, StatementLog::Off).await;
@@ -2195,6 +2260,7 @@ impl MigrationTestDatabase {
             .expect("check out a connection");
         let applied = apply_chain(
             &mut connection,
+            &InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND),
             chain,
             1,
             ClientFamily::Rust,
@@ -2998,22 +3064,23 @@ fn outputless_plain_result_position() -> usize {
         .expect("migration 1009 is a link of the chain")
 }
 
-/// Migration 1009 is the newest link of the chain: it publishes no reader,
+/// Migration 1009 is the tenth link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, and its checksum is
 /// SHA-384 of its file. Its text names no schema, holds no transaction
 /// control, replaces four functions in place and drops one function: the
-/// reader of the outputless envelope. The file list of the harnesses ends
-/// with this file.
+/// reader of the outputless envelope. The file list of the harnesses holds
+/// this file after the file of 1008, and migration 1010 follows it.
 #[test]
-fn the_outputless_plain_result_is_the_newest_migration() {
+fn the_outputless_plain_result_is_the_tenth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
+    let (version, name, text) = LATER_MIGRATION_FILES[8];
     let position = outputless_plain_result_position();
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(position, chain.len() - 1);
+    let migration = &chain[position];
+    assert_eq!(position, 9);
+    assert_eq!(
+        terminalization_miss_claim_generation_position(),
+        position + 1
+    );
     assert_eq!(version, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION);
     assert_eq!(migration.version, 1009);
     assert_eq!(migration.description, "outputless plain result");
@@ -3032,10 +3099,6 @@ fn the_outputless_plain_result_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -3067,10 +3130,9 @@ fn the_outputless_plain_result_is_the_newest_migration() {
     assert_eq!(text.matches("\nCREATE OR REPLACE FUNCTION ").count(), 4);
     let files = migration_sql_file_texts();
     assert_eq!(
-        files.len(),
-        BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
+        files.get(BASELINE_SQL_FILE_TEXTS.len() + 8),
+        Some(&(version, name, text))
     );
-    assert_eq!(files.last(), Some(&(version, name, text)));
 }
 
 /// A build whose chain ends before migration 1009 meets a database that
@@ -3085,6 +3147,112 @@ fn a_chain_without_the_outputless_plain_result_refuses_a_database_that_has_it() 
         classify(ledger(applied, RUST), &chain[..position]),
         Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
             stored: OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
+            own: chain[position - 1].version,
+        })),
+    );
+}
+
+/// The position of migration 1010 in the embedded chain: the number of
+/// migrations that a database before it holds.
+fn terminalization_miss_claim_generation_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| {
+            migration.version == TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION
+        })
+        .expect("migration 1010 is a link of the chain")
+}
+
+/// Migration 1010 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, and its checksum is
+/// SHA-384 of its file. Its text names no schema, holds no transaction
+/// control, drops nothing and alters no table: it replaces one function in
+/// place, `horsies_terminalization_miss`. The file list of the harnesses
+/// ends with this file.
+#[test]
+fn the_terminalization_miss_claim_generation_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    let position = terminalization_miss_claim_generation_position();
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(position, chain.len() - 1);
+    assert_eq!(
+        version,
+        TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION
+    );
+    assert_eq!(migration.version, 1010);
+    assert_eq!(
+        migration.description,
+        "terminalization miss claim generation"
+    );
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements: Vec<String> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .map(|line| line.trim().to_uppercase())
+        .collect();
+    for statement in &statements {
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        assert!(
+            !statement.starts_with("ALTER ") && !statement.starts_with("DROP "),
+            "the migration does more than replace a function: {statement}"
+        );
+    }
+    assert_eq!(text.matches("\nCREATE OR REPLACE FUNCTION ").count(), 1);
+    assert_eq!(
+        text.matches("\nCREATE OR REPLACE FUNCTION horsies_terminalization_miss(")
+            .count(),
+        1
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files.len(),
+        BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
+    );
+    assert_eq!(files.last(), Some(&(version, name, text)));
+}
+
+/// A build whose chain ends before migration 1010 meets a database that
+/// applied migration 1010: the classification refuses it as newer.
+#[test]
+fn a_chain_without_the_terminalization_miss_claim_generation_refuses_a_database_that_has_it() {
+    let chain = embedded_migrations();
+    let position = terminalization_miss_claim_generation_position();
+    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
+
+    assert_eq!(
+        classify(ledger(applied, RUST), &chain[..position]),
+        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+            stored: TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
             own: chain[position - 1].version,
         })),
     );
@@ -3483,7 +3651,7 @@ async fn a_1001_database_with_workflows_gets_the_start_command_columns_with_no_v
     database
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1002 to 1009 over the workflow rows");
+        .expect("apply migrations 1002 to 1010 over the workflow rows");
 
     let installed = bookkeeping_rows(&database).await;
     assert_eq!(installed, chain_rows(embedded_migrations().len()));
@@ -3530,10 +3698,11 @@ async fn a_1001_database_with_workflows_gets_the_start_command_columns_with_no_v
 /// workflow rows, an upgrade from migration 1001 with workflow rows, an
 /// upgrade from migration 1002 with live rows, an upgrade from migration
 /// 1003 with a worker snapshot, an upgrade from migration 1004 with live rows
-/// through migrations 1005 to 1009, an upgrade from the migration before
-/// 1006, an upgrade from the migration before 1007 and an upgrade from the
-/// migration before 1008 and an upgrade from the migration before 1009 end
-/// in the same schema: the same columns,
+/// through migrations 1005 to 1010, an upgrade from the migration before
+/// 1006, an upgrade from the migration before 1007, an upgrade from the
+/// migration before 1008, an upgrade from the migration before 1009 and an
+/// upgrade from the migration before 1010 end in the same schema: the same
+/// columns,
 /// constraints, indexes, sequences and functions, and the same bookkeeping.
 #[tokio::test]
 async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
@@ -3549,7 +3718,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     upgraded
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1001 to 1009 over the live rows");
+        .expect("apply migrations 1001 to 1010 over the live rows");
     let from_1001 = MigrationTestDatabase::create().await;
     from_1001
         .install_first_migrations(ClientFamily::Rust, 2)
@@ -3558,7 +3727,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     from_1001
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1002 to 1009 over the workflow rows");
+        .expect("apply migrations 1002 to 1010 over the workflow rows");
     let from_1002 = MigrationTestDatabase::create().await;
     from_1002
         .install_first_migrations(ClientFamily::Rust, 3)
@@ -3567,7 +3736,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     from_1002
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1003 to 1009 over the live rows");
+        .expect("apply migrations 1003 to 1010 over the live rows");
     let from_1003 = MigrationTestDatabase::create().await;
     from_1003
         .install_first_migrations(ClientFamily::Rust, 4)
@@ -3576,7 +3745,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     from_1003
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1004 to 1009 over the worker snapshot");
+        .expect("apply migrations 1004 to 1010 over the worker snapshot");
     let from_1004 = MigrationTestDatabase::create().await;
     from_1004
         .install_first_migrations(ClientFamily::Rust, claim_generation_by_status_position())
@@ -3585,7 +3754,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     from_1004
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1005 to 1009 over the live rows");
+        .expect("apply migrations 1005 to 1010 over the live rows");
     let before_1006 = MigrationTestDatabase::create().await;
     before_1006
         .install_first_migrations(ClientFamily::Rust, typescript_client_family_position())
@@ -3593,7 +3762,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     before_1006
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1006 to 1009");
+        .expect("apply migrations 1006 to 1010");
     let before_1007 = MigrationTestDatabase::create().await;
     before_1007
         .install_first_migrations(ClientFamily::Rust, sub_workflow_failed_code_position())
@@ -3601,7 +3770,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     before_1007
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1007 to 1009");
+        .expect("apply migrations 1007 to 1010");
     let before_1008 = MigrationTestDatabase::create().await;
     before_1008
         .install_first_migrations(
@@ -3612,7 +3781,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     before_1008
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1008 and 1009");
+        .expect("apply migrations 1008 to 1010");
     let before_1009 = MigrationTestDatabase::create().await;
     before_1009
         .install_first_migrations(ClientFamily::Rust, outputless_plain_result_position())
@@ -3620,7 +3789,19 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     before_1009
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migration 1009");
+        .expect("apply migrations 1009 and 1010");
+
+    let before_1010 = MigrationTestDatabase::create().await;
+    before_1010
+        .install_first_migrations(
+            ClientFamily::Rust,
+            terminalization_miss_claim_generation_position(),
+        )
+        .await;
+    before_1010
+        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .await
+        .expect("apply migration 1010");
 
     let fresh_shape = schema_shape(&fresh).await;
     assert_eq!(fresh_shape, schema_shape(&upgraded).await);
@@ -3632,6 +3813,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     assert_eq!(fresh_shape, schema_shape(&before_1007).await);
     assert_eq!(fresh_shape, schema_shape(&before_1008).await);
     assert_eq!(fresh_shape, schema_shape(&before_1009).await);
+    assert_eq!(fresh_shape, schema_shape(&before_1010).await);
     let fresh_rows = bookkeeping_rows(&fresh).await;
     assert_eq!(fresh_rows, bookkeeping_rows(&upgraded).await);
     assert_eq!(fresh_rows, bookkeeping_rows(&from_1001).await);
@@ -3642,6 +3824,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     assert_eq!(fresh_rows, bookkeeping_rows(&before_1007).await);
     assert_eq!(fresh_rows, bookkeeping_rows(&before_1008).await);
     assert_eq!(fresh_rows, bookkeeping_rows(&before_1009).await);
+    assert_eq!(fresh_rows, bookkeeping_rows(&before_1010).await);
     fresh.drop().await;
     upgraded.drop().await;
     from_1001.drop().await;
@@ -3652,6 +3835,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     before_1007.drop().await;
     before_1008.drop().await;
     before_1009.drop().await;
+    before_1010.drop().await;
 }
 
 /// A database at migration 1002 that holds live PENDING, CLAIMED and RUNNING
@@ -3671,7 +3855,7 @@ async fn a_1002_database_with_live_rows_gets_the_cancelled_attempt() {
     database
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1003 to 1009 over the live rows");
+        .expect("apply migrations 1003 to 1010 over the live rows");
 
     let installed = bookkeeping_rows(&database).await;
     assert_eq!(installed, chain_rows(embedded_migrations().len()));
@@ -3814,7 +3998,7 @@ async fn a_1003_database_with_a_worker_snapshot_gets_the_profile_name_with_no_va
     database
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1004 to 1009 over the worker snapshot");
+        .expect("apply migrations 1004 to 1010 over the worker snapshot");
 
     let installed = bookkeeping_rows(&database).await;
     assert_eq!(installed, chain_rows(embedded_migrations().len()));
@@ -4026,7 +4210,7 @@ async fn a_1004_database_with_claimed_rows_with_no_claim_generation_stops_at_100
     database
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1005 to 1009 after each row holds a claim generation");
+        .expect("apply migrations 1005 to 1010 after each row holds a claim generation");
     assert_eq!(
         bookkeeping_rows(&database).await,
         chain_rows(embedded_migrations().len())
@@ -4056,7 +4240,7 @@ async fn a_1004_database_with_another_constraint_of_the_rule_name_gets_the_rule_
     database
         .install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("apply migrations 1005 to 1009 over a constraint of the same name");
+        .expect("apply migrations 1005 to 1010 over a constraint of the same name");
 
     let rule = database
         .client()
@@ -4200,7 +4384,7 @@ async fn a_database_before_1006_of_each_family_gets_the_typescript_family_and_ke
         database
             .install(own, InstallLockPlan::fleet())
             .await
-            .expect("apply migrations 1006 to 1009");
+            .expect("apply migrations 1006 to 1010");
 
         let installed = bookkeeping_rows(&database).await;
         assert_eq!(installed, chain_rows(embedded_migrations().len()));
@@ -4251,7 +4435,7 @@ async fn migration_1006_gives_the_family_check_its_predicate_whatever_the_databa
         database
             .install(ClientFamily::Rust, InstallLockPlan::fleet())
             .await
-            .expect("apply migrations 1006 to 1009");
+            .expect("apply migrations 1006 to 1010");
 
         assert_eq!(
             family_checks(&database).await,
@@ -4450,7 +4634,9 @@ async fn a_database_installed_by_a_family_keeps_refusing_another_family() {
 /// stops at that migration, and its transaction rolls back. The text of
 /// each migration starts with a line of its own (`-- horsies schema
 /// migration <version>: ...`), and the install sends the whole text as one
-/// query, so `current_query()` starts with that line.
+/// query after the setting of a schema change
+/// ([`SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL`]), so `current_query()` starts
+/// with the setting and that line.
 async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize) {
     let first_line = embedded_migrations()[position]
         .script
@@ -4458,6 +4644,7 @@ async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize
         .lines()
         .next()
         .expect("the text of a migration has a first line");
+    let first_line = format!("{SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL}\n{first_line}");
     database
         .execute(&format!(
             "CREATE FUNCTION install_migration_probe() RETURNS event_trigger
@@ -4468,7 +4655,7 @@ async fn fail_the_migration_at(database: &MigrationTestDatabase, position: usize
                  END IF;
              END
              $$",
-            first_line = sql_literal(first_line),
+            first_line = sql_literal(&first_line),
         ))
         .await;
     database
@@ -4651,5 +4838,98 @@ async fn the_admitted_families_of_the_chain_are_the_family_check() {
             );
         }
     }
+    database.drop().await;
+}
+
+/// The database default `statement_timeout` of
+/// [`a_default_statement_timeout_does_not_cancel_a_schema_change`]: shorter
+/// than [`SCHEMA_CHANGE_SLEEP`].
+const DEFAULT_STATEMENT_TIMEOUT_MS: u64 = 200;
+
+/// A schema change that runs longer than [`DEFAULT_STATEMENT_TIMEOUT_MS`].
+static SCHEMA_CHANGE_SLEEP: SqlScript =
+    SqlScript::new("schema_change_sleep", "SELECT pg_sleep(0.6)");
+
+/// The session `statement_timeout`, as `SHOW` renders it.
+static SHOW_STATEMENT_TIMEOUT: TypedStatement = TypedStatement::new(
+    "show_statement_timeout",
+    "SELECT current_setting('statement_timeout') AS statement_timeout",
+    &[],
+);
+
+/// A role or database default `statement_timeout` does not cancel a schema
+/// change: in a transaction the change sets it to 0 for the transaction; in
+/// autocommit the install sets the session value to 0 and sets it back
+/// after. The same text run as an ordinary statement is cancelled, so the
+/// default is in force on the connection.
+#[tokio::test]
+async fn a_default_statement_timeout_does_not_cancel_a_schema_change() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .execute(&format!(
+            "ALTER DATABASE \"{}\" SET statement_timeout = '{DEFAULT_STATEMENT_TIMEOUT_MS}ms'",
+            database.database.name(),
+        ))
+        .await;
+    let pool = crate::broker::pools::core_pool_for_test_url(database.url());
+    let mut connection = pool
+        .checkout(CheckoutClass::Batch)
+        .await
+        .expect("a connection with the database default");
+    let lock = InstallLockHeld::acquired(crate::test_support::TEST_WORK_BOUND);
+
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, lock.step_deadline())
+        .await
+        .expect("begin");
+    transaction
+        .run_schema_change(&SchemaChange::of(&SCHEMA_CHANGE_SLEEP), &lock)
+        .await
+        .expect("the default does not cancel a change in a transaction");
+    transaction
+        .commit(lock.step_deadline())
+        .await
+        .expect("commit");
+
+    run_concurrent_change(
+        &mut connection,
+        &lock,
+        &SCHEMA_CHANGE_SLEEP,
+        StatementLog::Off,
+    )
+    .await
+    .expect("the default does not cancel a change in autocommit");
+    let rows = connection
+        .query(
+            &SHOW_STATEMENT_TIMEOUT.bind().finish(),
+            lock.step_deadline(),
+        )
+        .await
+        .expect("read the session statement timeout");
+    let restored: String = column(
+        &one_row(rows, &SHOW_STATEMENT_TIMEOUT).expect("one row"),
+        &SHOW_STATEMENT_TIMEOUT,
+        "statement_timeout",
+    )
+    .expect("a text value");
+    assert_eq!(restored, format!("{DEFAULT_STATEMENT_TIMEOUT_MS}ms"));
+
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, lock.step_deadline())
+        .await
+        .expect("begin");
+    match transaction
+        .run_script(&SCHEMA_CHANGE_SLEEP, lock.step_deadline())
+        .await
+    {
+        Err(StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(error),
+            ..
+        }) => assert_eq!(error.code(), &SqlState::QUERY_CANCELED),
+        other => panic!("expected the default to cancel an ordinary script, got {other:?}"),
+    }
+    drop(transaction);
+    drop(connection);
+    pool.close();
     database.drop().await;
 }

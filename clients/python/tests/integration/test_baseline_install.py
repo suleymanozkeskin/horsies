@@ -19,6 +19,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._core import (
     CoreContractViolation,
     IdMintRefused,
@@ -57,6 +58,7 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1007: 'sub-workflow failed code',
     1008: 'retry policy keys and custom category',
     1009: 'outputless plain result',
+    1010: 'terminalization miss claim generation',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""
@@ -287,7 +289,7 @@ async def test_a_fresh_install_covers_a_cancel_and_an_expiry_with_no_worker(
     move to history) and a pending expiry (the batch move) find the leaf of
     the default class for the current UTC day. Without the pass, the cancel
     failed with 23514: no partition for the row."""
-    app = Horsies(AppConfig(database=PostgresConfig(database_url=SecretStr(database_url))))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(database_url))))
     broker = app.get_broker()
     try:
         assert await broker.ensure_schema_initialized() == Ok(None)
@@ -343,6 +345,7 @@ async def test_the_install_covers_the_declared_periods_of_the_retention_config(
     class of that period finds its leaf."""
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url=SecretStr(database_url)),
             retention=RetentionConfig(retention_periods=(timedelta(days=7),)),
         ),

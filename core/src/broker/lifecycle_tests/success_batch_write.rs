@@ -11,7 +11,7 @@ use super::support::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::{core_pool_for_test_url, worker_core_pool_for_test_url};
 use crate::core::lifecycle::{TerminalizationKind, TerminalizationOutcome};
-use crate::db::{CheckoutClass, StatementBound, Transience, TypedStatement};
+use crate::db::{CheckoutClass, Transience, TypedStatement};
 use crate::test_support::sql::{self, TestConnection};
 use crate::worker::finalize_batch::statement::complete_plain_successes;
 use crate::worker::finalize_batch::{BatchWriteError, PlainSuccess, SuccessBatch};
@@ -139,7 +139,7 @@ async fn a_server_refusal_keeps_the_transience_of_its_sqlstate() {
             .query(
                 CheckoutClass::Batch,
                 &statement.bind().finish(),
-                StatementBound::ConnectionTimeouts,
+                crate::test_support::test_deadline(),
             )
             .await
             .expect_err("the server refuses the statement");

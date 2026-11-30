@@ -16,9 +16,10 @@ Define tasks by decorating functions with `@app.task()` and returning `Result[T,
 
 ```python
 from pydantic import SecretStr
-from horsies import Horsies, AppConfig, PostgresConfig, Err, Ok, Result, TaskError, JsonValue
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Err, Ok, Result, TaskError, JsonValue
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 )
 app = Horsies(config)
@@ -432,9 +433,11 @@ def call_api() -> Result[dict[str, JsonValue], TaskError]:
 A mapper on `AppConfig` applies to all tasks:
 
 ```python
+from horsies import OutageTolerance
 from pydantic import SecretStr
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
     exception_mapper={
         TimeoutError: "TIMEOUT",

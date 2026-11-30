@@ -19,6 +19,7 @@ from enum import Enum as _Enum
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.tasks import (
     BUILTIN_CODE_REGISTRY,
     BuiltInTaskCode,
@@ -474,6 +475,7 @@ class TestCheckReservedCodeCollision:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url='postgresql://x/y'),
                 exception_mapper={ValueError: 'DATABASE_ERROR'},
             ),
@@ -495,6 +497,7 @@ class TestCheckReservedCodeCollision:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url='postgresql://x/y'),
                 default_unhandled_error_code='DATABASE_ERROR',
             ),
@@ -515,6 +518,7 @@ class TestCheckReservedCodeCollision:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url='postgresql://x/y'),
             ),
         )
@@ -533,6 +537,7 @@ class TestCheckReservedCodeCollision:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url='postgresql://x/y'),
                 exception_mapper={ValueError: 'MY_CUSTOM_CODE'},
             ),
@@ -553,6 +558,7 @@ class TestCheckReservedCodeCollision:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://x/y'),
                 ),
@@ -571,6 +577,7 @@ class TestCheckReservedCodeCollision:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://x/y'),
                 ),
@@ -590,6 +597,7 @@ class TestCheckReservedCodeCollision:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url='postgresql://x/y'),
             ),
         )
@@ -620,6 +628,7 @@ class TestCheckReservedCodeCollision:
 
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url='postgresql://x/y'),
                 exception_mapper=MappingProxyType({ValueError: 'DATABASE_ERROR'}),
             ),

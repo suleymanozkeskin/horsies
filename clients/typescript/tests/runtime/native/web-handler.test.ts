@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
 import { MAX_OPEN_EVENT_STREAMS } from "../../../horsies/src/_catalog/monitoring_bounds.ts";
-import { Horsies } from "../../../horsies/src/index.ts";
+import { Horsies, OutageTolerance } from "../../../horsies/src/index.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { buildCoreHandle } from "../../../horsies/src/native/handle/core-handle.ts";
 import { allowAll, viewOnly } from "../../../horsies/src/web/auth.ts";
@@ -84,7 +84,7 @@ async function framesUntil(response: Response, wanted: string): Promise<string[]
 
 /** An app of the test database with no task, or the failed test with every refusal. */
 function appOfTestDatabase(): Horsies {
-  const created = Horsies.create({ database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } }, tasks: [] });
+  const created = Horsies.create({ database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] });
 
   if (!created.ok) {
     assert.fail(`Horsies.create refused: ${created.error.refusals.map((refusal) => refusal.message).join("; ")}`);

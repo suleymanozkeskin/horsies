@@ -16,7 +16,7 @@ use super::link::FrameWriter;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::role::as_blocking_body;
 use super::run_work::{in_blocking_run, RunCancelSignal};
-use crate::broker::child_writes::{WriteDeadline, PRE_START_CONFIRM_ATTEMPTS};
+use crate::broker::child_writes::PRE_START_CONFIRM_ATTEMPTS;
 use crate::broker::claims::{
     release_claims_within, start_attempt as start_statement, ReleaseBatch, ReleaseClaims,
     ReleaseOutcome, ReleasePlacement, RunWorkflow, StartAttempt, StartMiss, StartOutcome,
@@ -30,6 +30,7 @@ use crate::core::task::execution::{MAX_CANCEL_GRACE_MS, MIN_CANCEL_GRACE_MS};
 use crate::core::task::fencing::TaskAttempt;
 use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
+use crate::db::WorkDeadline;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::worker::execution::{
     build_task_input, mark_task_finalizing, phase_retry_delay, FinalizingMark,
@@ -108,7 +109,7 @@ enum MissedStart {
 /// [`PRE_START_CONFIRM_ATTEMPTS`] times; then the claim is left to its lease
 /// (`OWNERSHIP_UNCONFIRMED`).
 ///
-/// Each attempt has its deadline ([`WriteDeadline::start_attempt`], Python
+/// Each attempt has its deadline ([`WorkDeadline::start_attempt`], Python
 /// `RUNNING_ATTEMPT_TIMEOUT_S`): the start, its miss path and the release
 /// below end by it, and a statement past it gets a cancel request, so the
 /// start does not commit after the bound. One attempt takes at most
@@ -128,7 +129,7 @@ pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> St
         context.app.hostname.clone(),
     );
     for _ in 0..PRE_START_CONFIRM_ATTEMPTS {
-        let deadline = WriteDeadline::start_attempt();
+        let deadline = WorkDeadline::start_attempt();
         let outcome = match context.broker.core_pools_for_write() {
             Ok((open, _write)) => {
                 start_statement(
@@ -197,7 +198,7 @@ async fn after_missed_start(
     context: &HostContext,
     facts: &RunFacts,
     miss: StartMiss,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> Result<MissedStart, BrokerError> {
     match miss {
         StartMiss::DeadlinePassed => {
@@ -247,7 +248,7 @@ async fn stop_for_workflow(
     context: &HostContext,
     facts: &RunFacts,
     miss: StartMiss,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> Result<MissedStart, BrokerError> {
     tracing::info!(
         task_id = %facts.task_id,
@@ -316,7 +317,7 @@ fn node_not_linked(facts: &RunFacts) -> MissedStart {
 async fn release_after_start_error(
     context: &HostContext,
     facts: &RunFacts,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) {
     let batch = match ReleaseBatch::new(&[(facts.task_id, facts.claimed_at)]) {
         Ok(batch) => batch,

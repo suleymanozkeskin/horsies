@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::events::EventTypeName;
 use crate::telemetry::declared::warn_folded_names;
@@ -34,6 +35,7 @@ use crate::core::config::queue::{CustomQueueConfig, QueueMode};
 use crate::core::config::worker_profile::{ProfileSelectionRefused, SelectedProfile};
 use crate::core::task::DeclaredErrorCodes;
 use crate::core::PostgresConfig;
+use crate::db::LoopWork;
 use crate::process_exit::ProcessExit;
 use crate::telemetry::listen::ListenAddress;
 use crate::worker::children::{ChildLaunch, PreloadProgram};
@@ -248,7 +250,12 @@ impl Worker {
         family: ClientFamily,
         exit: ProcessExit,
     ) -> Result<Self, WorkerError> {
-        let broker = worker_broker(&plan.broker_config, family).await?;
+        let loops = LoopWork::WorkerParent {
+            runner_heartbeat_interval: Duration::from_millis(
+                plan.app_config.recovery.runner_heartbeat_interval_ms,
+            ),
+        };
+        let broker = worker_broker(&plan.broker_config, loops, family).await?;
         let worker = Worker::of_child_specs(
             Arc::new(broker),
             child_specs,
@@ -454,9 +461,10 @@ fn no_endpoint_in_this_build(address: &ListenAddress) -> WorkerError {
 /// Errors: [`BrokerError`] when the broker config is refused.
 async fn worker_broker(
     config: &PostgresConfig,
+    loops: LoopWork,
     family: ClientFamily,
 ) -> Result<PostgresBroker, BrokerError> {
-    PostgresBroker::connect_worker_with(config, family).await
+    PostgresBroker::connect_worker_with_loops(config, loops, family).await
 }
 
 /// The app config of the worker: the queue mode and the claim settings of
@@ -505,6 +513,7 @@ fn app_config_of(manifest: &WorkerManifest, database: PostgresConfig) -> AppConf
         recovery: manifest.recovery.to_config(),
         retention: manifest.retention.to_config(),
         resilience: manifest.resilience.to_config(),
+        database_outage_tolerance: manifest.outage_tolerance.to_config(),
         worker_profiles: manifest.config_profiles(),
         schedule: None,
         resend_on_transient_error: false,

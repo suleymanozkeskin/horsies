@@ -15,6 +15,7 @@ import psycopg
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -48,6 +49,7 @@ def _thread_names() -> list[str]:
 def test_an_idle_producer_has_no_loop_thread(schema_ready: None) -> None:
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(DB_URL)),
         ),

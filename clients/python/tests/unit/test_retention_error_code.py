@@ -33,6 +33,7 @@ from datetime import timedelta
 
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.errors import (
     ConfigurationError,
     HorsiesErrorCode,
@@ -192,6 +193,7 @@ class TestEveryRefusalCarriesTheCode:
         """
         codes = _raised_codes(
             lambda: AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url=SecretStr(_DB_URL)),
                 retention=RetentionConfig(
                     queue_retention={'absent': timedelta(days=1)}
@@ -206,6 +208,7 @@ class TestEveryRefusalCarriesTheCode:
         """Proves the case above reaches the cross-check, not a neighbour."""
         with pytest.raises(ConfigurationError) as raised:
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url=SecretStr(_DB_URL)),
                 retention=RetentionConfig(
                     queue_retention={'absent': timedelta(days=1)}

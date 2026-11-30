@@ -302,6 +302,7 @@ fn each_read_failure_has_python_s_code() {
 async fn a_get_above_the_bound_is_invalid_input_before_any_statement() {
     let app = Horsies::new(AppConfig::from_database_url(
         "postgresql://127.0.0.1:1/nothing",
+        crate::OutageTolerance::none(),
     ))
     .unwrap();
     let handle = app.workflow_handle::<u32>(workflow());

@@ -18,9 +18,9 @@
 //! the single-row writes.
 
 use chrono::{DateTime, Utc};
+use horsies_core::db::WorkDeadline;
 use horsies_core::{
     BrokerError, OrphanAuditPage, PendingExpiryFailed as PassFailed, PendingExpiryPass, TaskRowEnd,
-    WriteDeadline,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -293,7 +293,7 @@ pub async fn expire_owned_claim_operation(
     connection: BrokerConnection,
     task_id: Uuid,
     worker_id: String,
-    deadline: WriteDeadline,
+    deadline: WorkDeadline,
 ) -> TaskRowEndRecord {
     let broker = match connection.broker().await {
         Ok(broker) => broker,

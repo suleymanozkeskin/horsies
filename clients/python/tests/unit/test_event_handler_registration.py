@@ -18,6 +18,7 @@ from typing import Any, Final, cast, get_args
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies.telemetry as telemetry
 from horsies._catalog import events
 from horsies._catalog import worker_manifest as wire
@@ -45,6 +46,7 @@ _MODULE: Final = __name__
 def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@localhost/db')
             ),

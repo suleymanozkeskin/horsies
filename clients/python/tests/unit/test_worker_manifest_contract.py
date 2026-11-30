@@ -26,6 +26,7 @@ import pytest
 from annotated_types import Ge, Le
 from pydantic import SecretStr, ValidationError
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog import worker_manifest as wire
 from horsies.core.errors import ConfigurationError
 from horsies.core.models.app import AppConfig
@@ -76,6 +77,7 @@ from horsies.core.models.worker_profile import (
     TaskLimit,
     WorkerProfile,
 )
+from horsies.core.models.outage_tolerance import ByteSize
 from horsies.core.worker.config import ChildPreload
 from horsies.core.worker.cpu_placement import ParentCpu
 from horsies.core.worker_manifest import (
@@ -122,6 +124,7 @@ PROFILE_FIELDS: Final[dict[str, str]] = {
     'drain_timeout': 'drain_timeout_ms',
     'preload': 'preload',
     'parent_cpu': 'parent_cpu',
+    'held_results_budget': 'held_results_budget',
 }
 
 # PostgresConfig field -> the worker manifest path it fills.
@@ -149,10 +152,14 @@ WINDOW: Final = timedelta(hours=24)
 
 
 def _app_config(**overrides: Any) -> AppConfig:
-    return AppConfig(
-        database=PostgresConfig(database_url=SecretStr(MAIN_URL)),
-        **overrides,
-    )
+    fields: dict[str, Any] = {
+        'database_outage_tolerance': OutageTolerance.tolerate(
+            duration=timedelta(seconds=60),
+            held_results_budget=ByteSize.mebibytes(256),
+        ),
+        'database': PostgresConfig(database_url=SecretStr(MAIN_URL)),
+    }
+    return AppConfig(**{**fields, **overrides})
 
 
 # RecoveryConfig field -> (its manifest bound, the low end of the field).
@@ -283,6 +290,7 @@ def _full_profile() -> WorkerProfile:
         drain_timeout=timedelta(seconds=90),
         preload=ChildPreload.APP,
         parent_cpu=ParentCpu.OWN_CORE,
+        held_results_budget=ByteSize.mebibytes(64),
     )
 
 
@@ -378,6 +386,7 @@ class TestProfile:
             drain_timeout_ms=90_000,
             preload='APP',
             parent_cpu='OWN_CORE',
+            held_results_budget=wire.HeldResultsBudgetChoiceBudget(bytes=67_108_864),
         )
 
     def test_each_default_of_the_model_is_a_value_of_the_manifest(self) -> None:
@@ -408,6 +417,7 @@ class TestProfile:
             drain_timeout_ms=DEFAULT_DRAIN_TIMEOUT // timedelta(milliseconds=1),
             preload='LIBRARY',
             parent_cpu='SHARED',
+            held_results_budget=wire.HeldResultsBudgetChoiceNoOverride(),
         )
 
     def test_every_preload_and_parent_cpu_has_its_manifest_value(self) -> None:

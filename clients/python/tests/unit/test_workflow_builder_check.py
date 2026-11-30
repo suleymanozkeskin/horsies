@@ -11,6 +11,7 @@ from unittest import mock
 import pytest
 from pydantic import AfterValidator
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies, _BUILDER_ATTR, _NO_CHECK_ATTR
 from horsies.core.errors import (
     ConfigurationError,
@@ -37,6 +38,7 @@ pytestmark = pytest.mark.unit
 def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://user:pass@localhost/db',
             ),
@@ -731,6 +733,7 @@ def _make_custom_app(*queues: tuple[str, int]) -> Horsies:
     """CUSTOM-mode app with the given (name, priority) queues."""
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://user:pass@localhost/db',
             ),

@@ -319,6 +319,10 @@ deployment pattern.
 | HRS-225 | `EVENT_HANDLER_INVALID_NAME` | The name of an event handler is empty, longer than 255 characters, or `(unknown)`; in Python, also a function with no module name |
 | HRS-226 | `EVENT_HANDLER_LIMIT` | The app has 32 event handlers already, the most that a handler child runs |
 | HRS-227 | `CONFIG_INVALID_PAYLOAD` | A payload size bound (`warn_bytes` or `reject_bytes`) is not valid. Only the Rust and TypeScript clients raise it; in Python, `PayloadPolicy` refuses the value through its field bounds (a pydantic `ValidationError`) |
+| HRS-228 | `OUTAGE_TOLERANCE_ABOVE_MAXIMUM` | The declared outage duration is above the largest value that the worker's heartbeat window and liveness regain bound allow. The message names the maximum. A worker raises it at its start |
+| HRS-229 | `WINDOW_BELOW_REGAIN_FLOOR` | With `fail_stale_running` on, half of `running_stale_threshold_ms` is below the regain overhead of the liveness lock, so no outage tolerance is valid. The message names the smallest `running_stale_threshold_ms`. A worker raises it at its start |
+| HRS-230 | `OUTAGE_TOLERANCE_INVALID` | An outage duration or a held results budget is outside its bound: a duration that is not a whole number of milliseconds, below 1 ms or above 3,600,000 ms; a budget of 0 bytes or above 16 GiB |
+| HRS-231 | `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` | A worker profile sets `held_results_budget` while the app declares `OutageTolerance.none()` |
 
 ### Registry (HRS-300-HRS-399)
 

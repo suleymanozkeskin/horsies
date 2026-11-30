@@ -59,7 +59,7 @@ async fn core_pool_in_zone(database: &TestDatabase, zone: &str) -> CorePool {
         let _rows = connection
             .query(
                 &SET_SESSION_TIMEZONE.bind().value(&zone).finish(),
-                StatementBound::ConnectionTimeouts,
+                crate::test_support::test_deadline(),
             )
             .await
             .expect("set the core session time zone");
@@ -919,7 +919,7 @@ async fn the_heartbeat_sweep_drops_leaves_across_a_fold() {
         let _rows = connection
             .query(
                 &SET_SESSION_TIMEZONE.bind().value(&DST_ZONE).finish(),
-                StatementBound::ConnectionTimeouts,
+                crate::test_support::test_deadline(),
             )
             .await
             .expect("set the Berlin session time zone");

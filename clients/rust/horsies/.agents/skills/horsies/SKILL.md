@@ -97,7 +97,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::process::ExitCode;
 
-use horsies::{task, AppConfig, Horsies, IsolatedChildren, TaskError, WorkerProfile};
+use horsies::{task, AppConfig, OutageTolerance, Horsies, IsolatedChildren, TaskError, WorkerProfile};
 
 #[task("add_numbers")]
 async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
@@ -111,7 +111,7 @@ fn build_app() -> Result<Horsies, Box<dyn std::error::Error>> {
     };
     let config = AppConfig {
         worker_profiles: BTreeMap::from([("default".to_owned(), profile)]),
-        ..AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies")
+        ..AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none())
     };
     let mut app = Horsies::new(config)?;
     let _add = add_numbers::register(&mut app)?;
@@ -154,7 +154,7 @@ A producer process builds the same app and registers the same tasks:
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{task, AppConfig, Horsies, TaskError, TaskOutcome, WaitLimit};
+use horsies::{task, AppConfig, OutageTolerance, Horsies, TaskError, TaskOutcome, WaitLimit};
 
 #[task("add_numbers")]
 async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
@@ -165,7 +165,7 @@ async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = Horsies::new(AppConfig::from_database_url(
         "postgresql://app:secret@db.example.com:5432/horsies",
-    ))?;
+     OutageTolerance::none(),))?;
     let add = add_numbers::register(&mut app)?;
 
     let handle = add.send(add_numbers::Input { a: 2, b: 3 }).await?;
@@ -204,7 +204,7 @@ A program with no tokio runtime uses the blocking views:
 ```rust
 use std::convert::Infallible;
 
-use horsies::{task, AppConfig, Horsies, TaskError, TaskOutcome, WaitLimit};
+use horsies::{task, AppConfig, OutageTolerance, Horsies, TaskError, TaskOutcome, WaitLimit};
 
 #[task("add_numbers")]
 async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
@@ -214,7 +214,7 @@ async fn add_numbers(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut app = Horsies::new(AppConfig::from_database_url(
         "postgresql://app:secret@db.example.com:5432/horsies",
-    ))?;
+     OutageTolerance::none(),))?;
     let add = add_numbers::register(&mut app)?;
 
     let handle = add.blocking().send(add_numbers::Input { a: 2, b: 3 })?;

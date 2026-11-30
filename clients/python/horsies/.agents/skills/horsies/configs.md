@@ -12,9 +12,10 @@ Every config model (`AppConfig`, `PostgresConfig`, `RecoveryConfig`, `PayloadPol
 ```python
 from pydantic import SecretStr
 
-from horsies import Horsies, AppConfig, PostgresConfig
+from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig
 
 app = Horsies(config=AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@host/db")),
 ))
 ```
@@ -30,6 +31,7 @@ string validates at runtime, but strict type checkers reject it — wrap with
 | `queue_mode` | `QueueMode` | `DEFAULT` | `DEFAULT` or `CUSTOM` |
 | `custom_queues` | `list[CustomQueueConfig] \| None` | `None` | Required if `CUSTOM` mode |
 | `database` | `PostgresConfig` | required | Database connection config |
+| `database_outage_tolerance` | `NoOutageTolerance \| ToleratedOutage` | required | `OutageTolerance.none()` (no result is held through an outage) or `OutageTolerance.tolerate(duration=timedelta(...), held_results_budget=ByteSize.mebibytes(n))`. See [Outage tolerance](#outage-tolerance) |
 | `cluster_wide_cap` | `ClusterCap \| NoClusterCap` | `NoClusterCap()` | Max RUNNING tasks across the cluster: `ClusterCap(tasks=N)`, N >= 1, or `NoClusterCap()` |
 | `prefetch_buffer` | `int` | `0` | 0 = hard cap; >0 = soft cap with lease |
 | `claim_lease_ms` | `int \| None` | `None` | Claim lease duration; None uses default 60s |
@@ -45,6 +47,15 @@ string validates at runtime, but strict type checkers reject it — wrap with
 | `tracing` | `OtelTracing \| NoTracing` | `NoTracing()` | `OtelTracing()`: spans of the sends and of each attempt, and producer metrics, through the OpenTelemetry API; `parentage=ChildOfSend()` (default) or `LinkedToSend()`; `worker_ended_spans=WorkerEndedSpans.MAKE_SPANS` (default: the handler child makes the span of each attempt that the worker ended) or `NO_SPANS`; needs `horsies[otel]`, else HRS-220. `NoTracing()` imports no `opentelemetry` |
 | `log_format` | `LogFormat` (`TextLogs \| JsonLogs`) | `TextLogs()` | Format of the horsies log records; `JsonLogs()`: one JSON object per line |
 | `worker_profiles` | `dict[str, WorkerProfile]` | `{}` | Named worker settings; `horsies worker <app> --profile <name>` runs one. See [Worker profiles](#worker-profiles) |
+
+### Outage tolerance
+
+`database_outage_tolerance` is required; it has no default.
+- `OutageTolerance.none()`: the worker holds no result through an outage.
+- `OutageTolerance.tolerate(duration=..., held_results_budget=...)`: the worker rides through an outage of `duration` (whole milliseconds, 1 ms to 3,600,000 ms) and holds finished results up to `held_results_budget` (`ByteSize.bytes`, `.kibibytes`, `.mebibytes` or `.gibibytes`; 1 byte to 16 GiB). A value outside its bound raises `OUTAGE_TOLERANCE_INVALID` (HRS-230).
+- `WorkerProfile(held_results_budget=ByteSize...)` replaces the budget for one profile. With `none()` it raises `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` (HRS-231).
+- Regain bound `RB = T + O`: `T` is the duration (0 for `none()`), `O` = 5 s + 2 x (connect timeout x hosts of the session URL) + 5 s + 5 s. A peer judges a worker gone after `RB` + 15 s.
+- With `recovery.fail_stale_running` on, the worker refuses to start when half of `running_stale_threshold_ms` is below `O` (`WINDOW_BELOW_REGAIN_FLOOR`, HRS-229; the message gives the minimum) or when `T` is above `min(max(0, W - I - E - R), W - O)` (`OUTAGE_TOLERANCE_ABOVE_MAXIMUM`, HRS-228; the message gives the maximum). `W` is half of `running_stale_threshold_ms`, `I` the runner heartbeat interval, `E` = 10 s, `R` = min(5 s, `I`). Defaults, one host: `O` = 35 s, largest `T` = 105 s.
 
 ### Validation Rules
 
@@ -730,9 +741,10 @@ class QueueMode(Enum):
 ```python
 from pydantic import SecretStr
 
-from horsies import AppConfig, CustomQueueConfig, PostgresConfig, QueueMode
+from horsies import AppConfig, OutageTolerance, CustomQueueConfig, PostgresConfig, QueueMode
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="critical", priority=1, max_concurrency=10),
@@ -772,9 +784,10 @@ yet checked.
 ```python
 from pydantic import SecretStr
 
-from horsies import AppConfig, PayloadPolicy, PostgresConfig
+from horsies import AppConfig, OutageTolerance, PayloadPolicy, PostgresConfig
 
 AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@host/db")),
     payload=PayloadPolicy(warn_bytes=1_048_576, reject_bytes=33_554_432),
 )
@@ -842,7 +855,7 @@ Runs on `check_interval_ms` cadence:
 
 **Fail-closed exit:** with `fail_stale_running=True` (default), if the heartbeat thread dies, or no heartbeat lands for half of `running_stale_threshold_ms`, the worker kills every child that holds a task, stops, and exits with code 1 (code 77 if it has not stopped within 120 s). So the reaper does not fail a task that still runs. The half counts from when the last heartbeat landed. Under a slow database, raise `running_stale_threshold_ms`. With `fail_stale_running=False`, or no recovery config, no reaper fails a RUNNING row: the worker logs failed writes (at most once per 60 s) and keeps running.
 
-**Liveness lock:** each worker process holds a session advisory lock on one connection to the session URL, from before its first claim to the end of its stop, and confirms it every 5 s. Each acquisition writes a new generation for the worker id, so two losses of the lock with a hold between them do not count as one loss. A process that ends releases it, so the reaper recovers the tasks of a killed worker in about 1.5 to 2 minutes instead of `running_stale_threshold_ms`. With `fail_stale_running=True`, a worker that holds a task and whose lock is not held for 60 s kills every child that holds a task and exits with code 79 at once. A paused worker keeps its connection and its lock.
+**Liveness lock:** each worker process holds a session advisory lock on one connection to the session URL, from before its first claim to the end of its stop, and confirms it every 5 s. Each acquisition writes a new generation for the worker id, so two losses of the lock with a hold between them do not count as one loss. A process that ends releases it, so the reaper recovers the tasks of a killed worker in about 1.5 to 2 minutes instead of `running_stale_threshold_ms`. With `fail_stale_running=True`, a worker that holds a task and whose lock is not held for its regain bound (`T + O`, see Outage tolerance) kills every child that holds a task and exits with code 79 at once. A paused worker keeps its connection and its lock.
 
 
 ## RetentionConfig
@@ -879,7 +892,7 @@ from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import (
-    AppConfig,
+    AppConfig, OutageTolerance,
     CustomQueueConfig,
     PostgresConfig,
     QueueMode,
@@ -887,6 +900,7 @@ from horsies import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="emails"),

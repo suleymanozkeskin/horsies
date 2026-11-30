@@ -15,9 +15,10 @@ tags: [observability, logging, json, python]
 ```python
 from pydantic import SecretStr
 
-from horsies import AppConfig, Horsies, JsonLogs, PostgresConfig
+from horsies import AppConfig, OutageTolerance, Horsies, JsonLogs, PostgresConfig
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),

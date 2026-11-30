@@ -31,6 +31,7 @@ export const PROFILE: WorkerProfileManifest = {
   drain_timeout_ms: 30_000,
   preload: "NO_PRELOAD",
   parent_cpu: "SHARED",
+  held_results_budget: { kind: "BUDGET", bytes: 67_108_864 },
 };
 
 export const MANIFEST: WorkerManifest = {
@@ -105,6 +106,7 @@ export const MANIFEST: WorkerManifest = {
     warn_bytes: { kind: "BYTES", bytes: 1_048_576n },
     reject_bytes: { kind: "BYTES", bytes: PAYLOAD_BYTES_MAX },
   },
+  outage_tolerance: { kind: "TOLERATE", duration_ms: 60_000, held_results_budget_bytes: 268_435_456 },
   tasks: new Map([
     ["reports.nightly", { execution: "ISOLATED", error_codes: ["REPORT_EMPTY"] }],
     ["__proto__", { execution: "SHARED_ASYNC", error_codes: [] }],

@@ -1,7 +1,8 @@
 // The worker profiles of the config: the children of each execution class, their recycle limits and pools, the
 // runtime threads of a shared async child, the pool of the worker process, the claim limits and the drain timeout (the core's `WorkerProfile`,
 // `core/src/core/config/worker_profile.rs`). A worker runs the profile of its name. The core checks every profile
-// with the app config. A refusal of a profile field has the code of a worker profile (`HRS-218`).
+// with the app config. A refusal of a profile field has the code of a worker profile (`HRS-218`); a refusal of the
+// held results budget has the code of an invalid outage value (`HRS-230`).
 
 import { HorsiesErrorCode } from "../_catalog/error_codes.ts";
 import {
@@ -43,6 +44,7 @@ import {
   memberPath,
   optionalEntry,
 } from "./checked.ts";
+import { type ByteSize, heldResultsBudgetJson } from "./outage-tolerance.ts";
 
 /** A limit on a number of tasks, or no limit. */
 export type TaskLimit = { readonly kind: "taskLimit"; readonly tasks: number } | { readonly kind: "noTaskLimit" };
@@ -183,6 +185,11 @@ export interface WorkerProfileInput {
   /** How long a stopping worker waits for running tasks, in milliseconds. */
   readonly drainTimeoutMs?: number;
   readonly parentCpu?: ParentCpu;
+  /**
+   * The held results budget of the workers of this profile, in place of the budget of the app's
+   * `databaseOutageTolerance`. Left out: the app's budget. Refused when the app declares `OutageTolerance.none()`.
+   */
+  readonly heldResultsBudget?: ByteSize;
 }
 
 /** A bound of a field of a worker profile, with the code of a worker profile refusal. */
@@ -239,6 +246,9 @@ function profileJson(profile: WorkerProfileInput, path: string): Checked<ConfigJ
       drainTimeoutJson(milliseconds, memberPath(path, "drainTimeoutMs")),
     ),
     optionalEntry("parent_cpu", profile.parentCpu, (cpu) => accepted(parentCpuText(cpu))),
+    optionalEntry("held_results_budget", profile.heldResultsBudget, (size) =>
+      heldResultsBudgetJson(size, memberPath(path, "heldResultsBudget")),
+    ),
   ]);
 }
 

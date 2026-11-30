@@ -10,6 +10,7 @@ from horsies._core import EndsFailed, RetriedUpTo, crash_rule_of_stored_options
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.models.queues import QueueMode
 from horsies.core.models.tasks import OperationalCode, RetryPolicy, TaskError
 from horsies.core.types.result import Ok, Result
@@ -22,6 +23,7 @@ _ENDS_FAILED_LINE = 'ends FAILED on a crash; a crash is never retried'
 def _app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(_DATABASE_URL)),
         ),

@@ -193,7 +193,7 @@ async fn claim_lost_writes_no_attempt() {
             worker_hostname: "lifecycle-host".to_owned(),
             worker_process_name: "lifecycle-process".to_owned(),
         },
-        crate::broker::child_writes::WriteDeadline::start_attempt(),
+        crate::db::WorkDeadline::start_attempt(),
     )
     .await
     .expect("start");

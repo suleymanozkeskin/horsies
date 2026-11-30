@@ -47,14 +47,15 @@ use crate::scheduler_manifest::{
 };
 use crate::worker_manifest::{
     ChildCommandManifest, ChildLaunchManifest, ChildProgram, ClaimLease, ClaimLimitsManifest,
-    ClusterWideCap, CustomQueueManifest, DefaultExecutor, EventHandlers, HandlerManifest, Isolated,
-    IsolatedPoolManifest, IsolatedRecycleManifest, MemoryLimit, MetricsEndpoint,
-    ParentPoolManifest, PausedWorkflowExpiry, PayloadLimit, PayloadManifest, PoolMaxSize, Preload,
-    PreloadLaunch, QueueConcurrency, QueueRetention, Queues, RecoveryManifest, ResilienceManifest,
-    RetentionManifest, RetryAttemptLimit, SharedAsync, SharedPoolManifest, SharedRecycleManifest,
-    SharedThread, TaskLimit, TaskManifest, TerminalRecordRetention, WorkerClaimManifest,
-    WorkerDatabaseManifest, WorkerEndedSpans, WorkerLogLevel, WorkerManifest,
-    WorkerProfileManifest, WorkerStateRetention, WORKER_MANIFEST_VERSION,
+    ClusterWideCap, CustomQueueManifest, DefaultExecutor, EventHandlers, HandlerManifest,
+    HeldResultsBudgetChoice, Isolated, IsolatedPoolManifest, IsolatedRecycleManifest, MemoryLimit,
+    MetricsEndpoint, OutageToleranceManifest, ParentPoolManifest, PausedWorkflowExpiry,
+    PayloadLimit, PayloadManifest, PoolMaxSize, Preload, PreloadLaunch, QueueConcurrency,
+    QueueRetention, Queues, RecoveryManifest, ResilienceManifest, RetentionManifest,
+    RetryAttemptLimit, SharedAsync, SharedPoolManifest, SharedRecycleManifest, SharedThread,
+    TaskLimit, TaskManifest, TerminalRecordRetention, WorkerClaimManifest, WorkerDatabaseManifest,
+    WorkerEndedSpans, WorkerLogLevel, WorkerManifest, WorkerProfileManifest, WorkerStateRetention,
+    WORKER_MANIFEST_VERSION,
 };
 use crate::workflow_engine::spec_data::{
     SpecDefinitionKey, SpecJoin, SpecNode, SpecNodeBody, SpecOnError, SpecOutput,
@@ -410,6 +411,7 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <ClaimLimitsManifest as ManifestItem>::ITEM,
         <Preload as ManifestItem>::ITEM,
         <ParentCpu as ManifestItem>::ITEM,
+        <HeldResultsBudgetChoice as ManifestItem>::ITEM,
         <WorkerProfileManifest as ManifestItem>::ITEM,
         <ProfileRequest as ManifestItem>::ITEM,
         <MetricsEndpoint as ManifestItem>::ITEM,
@@ -429,6 +431,7 @@ pub const WORKER_MANIFEST: ManifestModule = ManifestModule {
         <ResilienceManifest as ManifestItem>::ITEM,
         <PayloadLimit as ManifestItem>::ITEM,
         <PayloadManifest as ManifestItem>::ITEM,
+        <OutageToleranceManifest as ManifestItem>::ITEM,
         <Execution as ManifestItem>::ITEM,
         <TaskManifest as ManifestItem>::ITEM,
         <EventTypeName as ManifestItem>::ITEM,
@@ -973,6 +976,7 @@ mod tests {
                 "SHARED_ASYNC_SEATS",
                 "SHARED_THREAD_CHILDREN",
                 "SHARED_THREAD_SEATS",
+                "HELD_RESULTS_BUDGET_BYTES",
                 "DRAIN_TIMEOUT_MS",
                 "LISTEN_PORT",
                 "QUEUE_CONCURRENCY",
@@ -1001,6 +1005,7 @@ mod tests {
                 "RETRY_MAX_MS",
                 "POLL_INTERVAL_MS",
                 "PAYLOAD_BYTES",
+                "OUTAGE_DURATION_MS",
                 "MANIFEST_VERSION",
             ]
         );

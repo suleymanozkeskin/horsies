@@ -41,7 +41,7 @@ def cleanup_completed_orders() -> Result[dict[str, JsonValue], TaskError]:
 ```python
 from pydantic import SecretStr
 from datetime import time as datetime_time, timedelta
-from horsies import AppConfig, PostgresConfig, QueueMode, CustomQueueConfig
+from horsies import AppConfig, OutageTolerance, PostgresConfig, QueueMode, CustomQueueConfig
 from horsies import (
     ScheduleConfig,
     TaskSchedule,
@@ -77,6 +77,7 @@ schedule_config = ScheduleConfig(
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="urgent", priority=1, max_concurrency=10),

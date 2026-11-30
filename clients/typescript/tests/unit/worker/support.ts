@@ -7,6 +7,7 @@ import type { AppContext } from "../../../horsies/src/app/context.ts";
 import type { HorsiesConfig } from "../../../horsies/src/app/create.ts";
 import { appInternals } from "../../../horsies/src/app/internals.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { DATABASE_URL, fakeEnvironment } from "../app/support.ts";
 
@@ -32,7 +33,10 @@ export type ProcessSettings = Pick<HorsiesConfig, "schemaMode" | "logFormat">;
 
 /** The app of `ping` and `charge` with `settings`, built with the fakes; a failed create fails the test. */
 export function testApp(settings: ProcessSettings = {}): Horsies {
-  const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [ping, charge], ...settings }, fakeEnvironment());
+  const created = createHorsies(
+    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [ping, charge], ...settings },
+    fakeEnvironment(),
+  );
 
   if (!created.ok) {
     assert.fail(`the test app was refused: ${created.error.refusals.map((refused) => refused.message).join("; ")}`);

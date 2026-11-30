@@ -7,6 +7,7 @@ from enum import Enum
 from functools import wraps
 import pytest
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.codec.task_options import serialize_task_options
 from pydantic import ValidationError
@@ -30,6 +31,7 @@ from horsies.core.types.result import Ok, Result
 def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://user:pass@localhost/db',
             ),

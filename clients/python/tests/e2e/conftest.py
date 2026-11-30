@@ -9,9 +9,10 @@ from typing import Any, AsyncGenerator, Generator
 import pytest
 import pytest_asyncio
 
+from tests.e2e.helpers.env import with_short_connect_timeout
 from tests.session_database import suite_database_url
 
-DB_URL = suite_database_url()
+DB_URL = with_short_connect_timeout(suite_database_url())
 """The one database of this e2e process and of every subprocess it starts.
 
 Bound here, before the task modules below are imported. A task module reads

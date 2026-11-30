@@ -44,17 +44,22 @@ from faults.tier1.harness.verdicts import (
     L2_DOC_LIMIT_REF,
     L4_FAIL_CLOSED_DOC_REF,
     L5_DOC_LIMIT_REF,
+    L1FaultMode,
     L1Observation,
     L1SubcaseObservation,
     L2Observation,
     L3Observation,
     L4Observation,
     L5Observation,
+    L5SubcaseObservation,
+    L7FaultMechanism,
     L7Observation,
+    L7SubcaseObservation,
     L9Observation,
     L10Observation,
     L16Observation,
     L17Observation,
+    TaskExecutionKind,
     decide_l01_verdict,
     decide_l02_verdict,
     decide_l03_verdict,
@@ -65,6 +70,7 @@ from faults.tier1.harness.verdicts import (
     decide_l10_verdict,
     decide_l16_verdict,
     decide_l17_verdict,
+    execution_mode_matches_marker,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -195,24 +201,224 @@ def test_reporter_serializes_not_exercised_and_fault_proof(tmp_path: Path) -> No
 # --------------------------------------------------------------------------- #
 
 
+def test_execution_mode_matches_marker_all_modes() -> None:
+    isolated_marker: dict[str, object] = {
+        'has_running_loop': False,
+        'thread_name': 'MainThread',
+        'is_main_thread': True,
+    }
+    shared_async_marker: dict[str, object] = {
+        'has_running_loop': True,
+        'thread_name': 'MainThread',
+        'is_main_thread': True,
+    }
+    shared_thread_marker: dict[str, object] = {
+        'has_running_loop': False,
+        'thread_name': 'horsies-seat-0',
+        'is_main_thread': False,
+    }
+
+    assert execution_mode_matches_marker(TaskExecutionKind.ISOLATED, isolated_marker)
+    assert not execution_mode_matches_marker(TaskExecutionKind.ISOLATED, shared_async_marker)
+    assert not execution_mode_matches_marker(TaskExecutionKind.ISOLATED, shared_thread_marker)
+
+    assert execution_mode_matches_marker(TaskExecutionKind.SHARED_ASYNC, shared_async_marker)
+    assert not execution_mode_matches_marker(TaskExecutionKind.SHARED_ASYNC, isolated_marker)
+    assert not execution_mode_matches_marker(TaskExecutionKind.SHARED_ASYNC, shared_thread_marker)
+
+    assert execution_mode_matches_marker(TaskExecutionKind.SHARED_THREAD, shared_thread_marker)
+    assert not execution_mode_matches_marker(TaskExecutionKind.SHARED_THREAD, isolated_marker)
+    assert not execution_mode_matches_marker(TaskExecutionKind.SHARED_THREAD, shared_async_marker)
+
+    # Missing or non-boolean / empty observables fail closed.
+    assert not execution_mode_matches_marker(TaskExecutionKind.ISOLATED, {})
+    assert not execution_mode_matches_marker(
+        TaskExecutionKind.SHARED_THREAD,
+        {'has_running_loop': False, 'thread_name': '', 'is_main_thread': False},
+    )
+
+
+def _l1_case(
+    case_id: str,
+    fault_mode: L1FaultMode,
+    execution_mode: TaskExecutionKind,
+    batch_size: int,
+    outage_s: float,
+    *,
+    completed_count: int | None = None,
+    status: str = 'COMPLETED',
+    error_code: str | None = None,
+) -> L1SubcaseObservation:
+    return L1SubcaseObservation(
+        case_id=case_id,
+        fault_mode=fault_mode,
+        execution_mode=execution_mode,
+        batch_size=batch_size,
+        outage_s=outage_s,
+        outage_proven_initial=True,
+        outage_proven_after_returning=True,
+        outage_proven_before_restore=True,
+        mode_proven=True,
+        marker_ids_match_sent=True,
+        effective_outage_after_last_return_s=outage_s,
+        outage_tolerance_s=0.25,
+        returning_spread_ms=25.0 if batch_size > 1 else 0.0,
+        max_returning_spread_ms=1_000.0,
+        pause_terminal_epoch_proven=True,
+        completed_during_outage=False,
+        terminal_during_outage=False,
+        completed_count=batch_size if completed_count is None else completed_count,
+        status=status,
+        error_code=error_code,
+    )
+
+
 def test_decide_l01_verdict_all_outcomes() -> None:
     assert decide_l01_verdict(L1Observation(True, 150.0, ())).verdict is Verdict.NOT_EXERCISED
 
-    refuse_ok = L1SubcaseObservation('refuse_2s', 'refuse', 2.0, True, False, 'COMPLETED', None)
-    bh_ok = L1SubcaseObservation('blackhole_5s', 'blackhole', 5.0, True, False, 'COMPLETED', None)
-    bh_fail = L1SubcaseObservation('blackhole_5s', 'blackhole', 5.0, True, False, 'FAILED', 'WORKER_CRASHED')
-    refuse_fail = L1SubcaseObservation('refuse_5s', 'refuse', 5.0, True, False, 'FAILED', 'WORKER_CRASHED')
+    refuse_ok = _l1_case('refuse_2s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 2.0)
+    bh_ok = _l1_case('blackhole_5s', L1FaultMode.BLACKHOLE, TaskExecutionKind.ISOLATED, 1, 5.0)
+    pause_ok = _l1_case('pause_5s', L1FaultMode.PAUSE, TaskExecutionKind.ISOLATED, 1, 5.0)
+    async_ok = _l1_case(
+        'shared_async_refuse_2s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.SHARED_ASYNC,
+        1,
+        2.0,
+    )
+    thread_ok = _l1_case(
+        'shared_thread_refuse_2s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.SHARED_THREAD,
+        1,
+        2.0,
+    )
+    batch_ok = _l1_case(
+        'batch64_refuse_2s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.SHARED_ASYNC,
+        64,
+        2.0,
+    )
+    bh_fail = replace(bh_ok, completed_count=0, status='FAILED', error_code='WORKER_CRASHED')
+    pause_fail = replace(pause_ok, completed_count=0, status='FAILED', error_code='WORKER_CRASHED')
+    refuse_5s_fail = _l1_case(
+        'refuse_5s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.ISOLATED,
+        1,
+        5.0,
+        completed_count=0,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+    )
+    refuse_2s_fail = replace(refuse_ok, completed_count=0, status='FAILED', error_code='WORKER_CRASHED')
+    batch_2s_partial = replace(batch_ok, completed_count=63, status='FAILED', error_code='WORKER_CRASHED')
+    async_5s_fail = _l1_case(
+        'shared_async_refuse_5s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.SHARED_ASYNC,
+        1,
+        5.0,
+        completed_count=0,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+    )
+    thread_5s_fail = _l1_case(
+        'shared_thread_refuse_5s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.SHARED_THREAD,
+        1,
+        5.0,
+        completed_count=0,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+    )
 
-    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, bh_ok))).verdict is Verdict.GREEN
+    all_green = decide_l01_verdict(
+        L1Observation(True, 150.0, (refuse_ok, bh_ok, pause_ok, async_ok, thread_ok, batch_ok)),
+    )
+    assert all_green.verdict is Verdict.GREEN
+    assert all_green.fault_proof is not None
+    assert 'postgres_paused=True' in all_green.fault_proof
+    assert 'SHARED_ASYNCx64' in all_green.fault_proof
+    assert 'SHARED_THREADx1' in all_green.fault_proof
+
+    # Any failure in default-bounds -> RED across refuse, blackhole, pause, and shared modes.
     assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, bh_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, pause_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, refuse_5s_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, async_5s_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, thread_5s_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, batch_2s_partial))).verdict is Verdict.RED
+
+    # In fast (fail_closed_window=4.0s), ANY outage >= 4.0s (refuse, blackhole, pause) is confounded -> INCONCLUSIVE.
     assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, bh_fail))).verdict is Verdict.INCONCLUSIVE
-    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_fail, bh_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, pause_fail))).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, refuse_5s_fail))).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, async_5s_fail))).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, thread_5s_fail))).verdict is Verdict.INCONCLUSIVE
 
-    unproven = L1SubcaseObservation('refuse_2s', 'refuse', 2.0, False, False, 'COMPLETED', None)
-    assert decide_l01_verdict(L1Observation(True, 150.0, (unproven,))).verdict is Verdict.INCONCLUSIVE
+    # In fast, failures shorter than fail_closed_window (2.0s < 4.0s) are NOT confounded -> RED.
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_2s_fail,))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, batch_2s_partial))).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(
+            False,
+            4.0,
+            (refuse_ok, replace(pause_fail, outage_s=2.0, effective_outage_after_last_return_s=2.0)),
+        ),
+    ).verdict is Verdict.RED
 
-    missed = L1SubcaseObservation('refuse_2s', 'refuse', 2.0, True, True, 'COMPLETED', None)
-    assert decide_l01_verdict(L1Observation(True, 150.0, (missed,))).verdict is Verdict.INCONCLUSIVE
+    # FAILED terminal row during outage (completed_during_outage=False) is RED, NOT missed-window INCONCLUSIVE.
+    failed_during_outage = replace(refuse_5s_fail, terminal_during_outage=True, completed_during_outage=False)
+    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, failed_during_outage))).verdict is Verdict.RED
+    batch_one_failed_during = replace(
+        batch_2s_partial,
+        terminal_during_outage=True,
+        completed_during_outage=False,
+    )
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, batch_one_failed_during))).verdict is Verdict.RED
+
+    # Unproven outage (initial, after returning markers, or before restore) -> INCONCLUSIVE.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(pause_ok, outage_proven_initial=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(pause_ok, outage_proven_after_returning=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, outage_proven_after_returning=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(bh_ok, outage_proven_before_restore=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Missing pause terminal epoch -> INCONCLUSIVE, never GREEN.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(pause_ok, pause_terminal_epoch_proven=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Missed outage window (COMPLETED during outage), short effective outage, bad batch spread,
+    # unverified mode, or mismatched marker IDs -> INCONCLUSIVE.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, completed_during_outage=True, terminal_during_outage=True),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, effective_outage_after_last_return_s=1.5),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, effective_outage_after_last_return_s=None),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(batch_ok, returning_spread_ms=1_500.0),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(async_ok, mode_proven=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(batch_ok, marker_ids_match_sent=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
 
 
 def test_decide_l02_verdict_all_outcomes() -> None:
@@ -258,41 +464,241 @@ def test_decide_l04_verdict_all_outcomes() -> None:
 
 
 def test_decide_l05_verdict_all_outcomes() -> None:
-    assert decide_l05_verdict(
-        L5Observation(False, True, 'COMPLETED', (1, 2), (2,), (2, 1), True, True, False, 1),
-    ).verdict is Verdict.INCONCLUSIVE
-    amber = decide_l05_verdict(
-        L5Observation(True, True, 'COMPLETED', (1, 2), (2,), (2, 1), True, True, False, 1),
+    assert decide_l05_verdict(L5Observation(True, False, 1, ())).verdict is Verdict.NOT_EXERCISED
+
+    iso_retry = L5SubcaseObservation(
+        case_id='isolated_retryable',
+        execution_mode=TaskExecutionKind.ISOLATED,
+        retryable=True,
+        mode_proven=True,
+        child_running_while_stopped=True,
+        attempt2_entry_seen=True,
+        attempt2_distinct_host=True,
+        attempt2_token_strictly_greater=True,
+        status='COMPLETED',
+        error_code=None,
+        post_sigcont_status='COMPLETED',
+        post_sigcont_attempts=(1, 2),
+        attempts=(1, 2),
+        committed_attempts=(2,),
+        refused_attempts=(1,),
+        unfenced_attempts=(2, 1),
+        attempt1_finished_while_parent_stopped=True,
+        attempt1_resumed_while_parent_stopped=True,
     )
+    iso_default = L5SubcaseObservation(
+        case_id='isolated_default_policy',
+        execution_mode=TaskExecutionKind.ISOLATED,
+        retryable=False,
+        mode_proven=True,
+        child_running_while_stopped=True,
+        attempt2_entry_seen=False,
+        attempt2_distinct_host=False,
+        attempt2_token_strictly_greater=False,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+        post_sigcont_status='FAILED',
+        post_sigcont_attempts=(1,),
+        attempts=(1,),
+        committed_attempts=(1,),
+        refused_attempts=(),
+        unfenced_attempts=(1,),
+        attempt1_finished_while_parent_stopped=True,
+        attempt1_resumed_while_parent_stopped=True,
+    )
+    shared_async = replace(
+        iso_retry,
+        case_id='shared_async',
+        execution_mode=TaskExecutionKind.SHARED_ASYNC,
+    )
+    shared_thread = replace(
+        iso_retry,
+        case_id='shared_thread',
+        execution_mode=TaskExecutionKind.SHARED_THREAD,
+    )
+    all_four = (iso_retry, iso_default, shared_async, shared_thread)
+
+    # Parent not stopped, any child not running, unverified mode, or missing attempt-2 entry -> INCONCLUSIVE.
+    assert decide_l05_verdict(L5Observation(False, False, 1, all_four)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            1,
+            (iso_retry, iso_default, replace(shared_async, child_running_while_stopped=False), shared_thread),
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            1,
+            (iso_retry, iso_default, replace(shared_async, mode_proven=False), shared_thread),
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            1,
+            (iso_retry, iso_default, replace(shared_async, attempt2_entry_seen=False), shared_thread),
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # All 4 modes/policies with zombie overlap -> AMBER citing L5_DOC_LIMIT_REF.
+    amber = decide_l05_verdict(L5Observation(True, False, 1, all_four))
     assert amber.verdict is Verdict.AMBER and amber.doc_limit_ref == L5_DOC_LIMIT_REF
+    assert amber.fault_proof is not None and 'SHARED_ASYNC' in amber.fault_proof and 'SHARED_THREAD' in amber.fault_proof
+
+    # Zero overlap across all 4 subcases -> GREEN (hypothetical future child-lease behavior).
+    clean_four = tuple(
+        replace(
+            s,
+            unfenced_attempts=(2,) if s.retryable else (),
+            committed_attempts=(2,) if s.retryable else (),
+            refused_attempts=(),
+            attempt1_finished_while_parent_stopped=False,
+            attempt1_resumed_while_parent_stopped=False,
+        )
+        for s in all_four
+    )
+    assert decide_l05_verdict(L5Observation(True, True, None, clean_four)).verdict is Verdict.GREEN
+
+    # Product failure (retryable never retried, so attempt2_entry_seen=False) -> RED, not INCONCLUSIVE.
     assert decide_l05_verdict(
-        L5Observation(True, True, 'COMPLETED', (1, 2), (2,), (2,), False, False, True, None),
-    ).verdict is Verdict.GREEN
-    # Unexpected post-SIGCONT exit code -> RED
-    assert decide_l05_verdict(
-        L5Observation(True, True, 'COMPLETED', (1, 2), (2,), (2, 1), True, True, False, 139),
+        L5Observation(
+            True,
+            False,
+            1,
+            (
+                iso_retry,
+                iso_default,
+                replace(
+                    shared_async,
+                    status='FAILED',
+                    attempts=(1,),
+                    post_sigcont_status='FAILED',
+                    post_sigcont_attempts=(1,),
+                    committed_attempts=(1,),
+                    attempt2_entry_seen=False,
+                ),
+                shared_thread,
+            ),
+        ),
     ).verdict is Verdict.RED
+
+    # Retryable attempt 2 ran on same host or with non-increasing fencing token -> RED.
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, iso_default, replace(shared_async, attempt2_distinct_host=False), shared_thread)),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, iso_default, shared_async, replace(shared_thread, attempt2_token_strictly_greater=False))),
+    ).verdict is Verdict.RED
+
+    # Default policy unexpectedly retried, mutated post-SIGCONT, or ran attempt 2 -> RED.
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, replace(iso_default, status='COMPLETED', attempts=(1, 2)), shared_async, shared_thread)),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, replace(iso_default, post_sigcont_status='COMPLETED'), shared_async, shared_thread)),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, replace(iso_default, attempt2_entry_seen=True), shared_async, shared_thread)),
+    ).verdict is Verdict.RED
+
+    # Retryable shared mode missed fenced refusal or double-committed -> RED.
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, iso_default, replace(shared_async, refused_attempts=()), shared_thread)),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, iso_default, shared_async, replace(shared_thread, committed_attempts=(2, 1)))),
+    ).verdict is Verdict.RED
+
+    # Unexpected post-SIGCONT exit code -> RED.
+    assert decide_l05_verdict(L5Observation(True, False, 139, all_four)).verdict is Verdict.RED
 
 
 def test_decide_l07_verdict_all_outcomes() -> None:
+    assert decide_l07_verdict(L7Observation(())).verdict is Verdict.NOT_EXERCISED
+
+    bh_default = L7SubcaseObservation(
+        case_id='blackhole',
+        mechanism=L7FaultMechanism.BLACKHOLE,
+        fault_proven=True,
+        liveness_path_reachable=True,
+        worker_exited_during_fault=True,
+        worker_exit_code=79,
+        time_to_worker_exit_s=61.0,
+        liveness_exit_upper_bound_s=90.0,
+        child_process_gone_during_fault=True,
+        attempt1_finished_normally=False,
+        child_stopped_after_fault_s=60.5,
+        child_kill_upper_bound_s=75.0,
+        reaper_running_after_fault=True,
+        recovered_status='COMPLETED',
+        attempts=(1, 2),
+        zero_overlap=True,
+    )
+    pause_default = replace(bh_default, case_id='frozen_server', mechanism=L7FaultMechanism.PAUSE)
+
+    green = decide_l07_verdict(L7Observation((bh_default, pause_default)))
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None
+    assert 'blackhole_toxic_verified=True' in green.fault_proof
+    assert 'postgres_paused=True' in green.fault_proof
+
+    # Missing fault proof in either subcase -> INCONCLUSIVE.
     assert decide_l07_verdict(
-        L7Observation(False, True, True, 79, 61.0, 90.0, True, False, 60.5, 75.0, 'COMPLETED', (1, 2), True),
+        L7Observation((bh_default, replace(pause_default, fault_proven=False))),
     ).verdict is Verdict.INCONCLUSIVE
+
+    # Fast profile cannot reach 60s bound -> INCONCLUSIVE when both pass fast bounds.
+    bh_fast = replace(
+        bh_default,
+        liveness_path_reachable=False,
+        worker_exited_during_fault=False,
+        worker_exit_code=1,
+        time_to_worker_exit_s=None,
+        child_stopped_after_fault_s=5.0,
+        child_kill_upper_bound_s=19.0,
+    )
+    pause_fast = replace(bh_fast, case_id='frozen_server', mechanism=L7FaultMechanism.PAUSE)
+    assert decide_l07_verdict(L7Observation((bh_fast, pause_fast))).verdict is Verdict.INCONCLUSIVE
+
+    # Idle reaper died during postgres pause -> RED.
     assert decide_l07_verdict(
-        L7Observation(True, True, True, 79, 61.0, 90.0, True, False, 60.5, 75.0, 'COMPLETED', (1, 2), True),
-    ).verdict is Verdict.GREEN
-    # Fast profile cannot reach 60s bound -> INCONCLUSIVE
-    assert decide_l07_verdict(
-        L7Observation(True, False, False, 1, None, 90.0, True, False, 5.0, 19.0, 'COMPLETED', (1, 2), True),
-    ).verdict is Verdict.INCONCLUSIVE
-    # Exit 79 exceeded upper bound -> RED
-    assert decide_l07_verdict(
-        L7Observation(True, True, True, 79, 95.0, 90.0, True, False, 60.5, 75.0, 'COMPLETED', (1, 2), True),
+        L7Observation((bh_default, replace(pause_default, reaper_running_after_fault=False))),
     ).verdict is Verdict.RED
-    # Child kill exceeded upper bound -> RED
     assert decide_l07_verdict(
-        L7Observation(True, True, True, 79, 61.0, 90.0, True, False, 80.0, 75.0, 'COMPLETED', (1, 2), True),
+        L7Observation((bh_fast, replace(pause_fast, reaper_running_after_fault=False))),
     ).verdict is Verdict.RED
+
+    # Exit 79 exceeded upper bound or child kill exceeded upper bound -> RED.
+    assert decide_l07_verdict(
+        L7Observation((replace(bh_default, time_to_worker_exit_s=95.0), pause_default)),
+    ).verdict is Verdict.RED
+    assert decide_l07_verdict(
+        L7Observation((bh_default, replace(pause_default, child_stopped_after_fault_s=80.0))),
+    ).verdict is Verdict.RED
+
+
+def test_fault_app_config_and_instance_pass_static_check_both_profiles() -> None:
+    from horsies import Horsies
+
+    from faults.tier1.app import instance
+    from faults.tier1.app.config import build_app_config
+
+    for profile in ('fast', 'default-bounds'):
+        cfg = build_app_config(profile_name=profile)
+        report = Horsies(cfg).check(live=False)
+        assert not report.refusals, f'Profile {profile!r} refused:\n{report.format_diagnostic()}'
+        assert 'fault-worker' in cfg.worker_profiles
+        assert 'fault-reaper' in cfg.worker_profiles
+
+    inst_report = instance.app.check(live=False)
+    assert not inst_report.refusals, (
+        f'faults.tier1.app.instance refused:\n{inst_report.format_diagnostic()}'
+    )
 
 
 def test_decide_l09_verdict_all_outcomes() -> None:
@@ -576,6 +982,63 @@ def test_verify_and_record_downgrades_to_red_on_invariant_violation(
         asyncio.run(env.verify_and_record(rec))
     assert reporter._rows['L1'].verdict is Verdict.RED
     assert not reporter._rows['L1'].invariants_ok
+
+
+def test_ensure_postgres_unpaused_handles_state_and_raises_named_error() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.tests.conftest import PostgresUnpauseError, _ensure_postgres_unpaused
+
+    class _DockerStub:
+        def __init__(
+            self,
+            *,
+            paused: bool = False,
+            inspect_err: Exception | None = None,
+            unpause_err: Exception | None = None,
+        ) -> None:
+            self._paused = paused
+            self._inspect_err = inspect_err
+            self._unpause_err = unpause_err
+            self.unpaused_services: list[str] = []
+
+        def inspect(self, _svc: str) -> Any:
+            if self._inspect_err is not None:
+                raise self._inspect_err
+            return SimpleNamespace(paused=self._paused)
+
+        def unpause(self, svc: str) -> None:
+            if self._unpause_err is not None:
+                raise self._unpause_err
+            self.unpaused_services.append(svc)
+
+    # Not paused -> no unpause call.
+    running_docker = _DockerStub(paused=False)
+    _ensure_postgres_unpaused(running_docker, phase='test_setup')  # type: ignore[arg-type]
+    assert running_docker.unpaused_services == []
+
+    # Paused -> unpauses postgres.
+    paused_docker = _DockerStub(paused=True)
+    _ensure_postgres_unpaused(paused_docker, phase='test_teardown')  # type: ignore[arg-type]
+    assert paused_docker.unpaused_services == ['postgres']
+
+    # Inspect error -> named PostgresUnpauseError with subject, phase, and chained cause.
+    cause_inspect = RuntimeError('docker socket closed')
+    with pytest.raises(PostgresUnpauseError, match=r"postgres.*session_setup") as exc_info:
+        _ensure_postgres_unpaused(
+            _DockerStub(inspect_err=cause_inspect),  # type: ignore[arg-type]
+            phase='session_setup',
+        )
+    assert exc_info.value.__cause__ is cause_inspect
+
+    # Unpause error -> named PostgresUnpauseError with subject, phase, and chained cause.
+    cause_unpause = RuntimeError('container not paused')
+    with pytest.raises(PostgresUnpauseError, match=r"postgres.*session_teardown") as exc_info2:
+        _ensure_postgres_unpaused(
+            _DockerStub(paused=True, unpause_err=cause_unpause),  # type: ignore[arg-type]
+            phase='session_teardown',
+        )
+    assert exc_info2.value.__cause__ is cause_unpause
 
 
 # --------------------------------------------------------------------------- #
