@@ -1,8 +1,8 @@
 ---
 title: Deployment Topology
 section: shared
-summary: Where to run the horsies database - a dedicated PostgreSQL instance and why, the transaction boundary with the application, the connections of each URL, and what a failover under asynchronous replication can lose.
-related: [atomic-enqueue-and-topology, ../configuration/remote-postgres, ../troubleshooting/pgbouncer, ../workers/heartbeats-recovery, ../configuration/retention-config, ../tasks/retry-policy]
+summary: Where to run the horsies database - a dedicated PostgreSQL instance and why, the transaction boundary with the application, the connections of each URL, and the replication preconditions, the recommended connection settings, and what a failover under asynchronous replication can lose.
+related: [../concepts/guarantees, atomic-enqueue-and-topology, ../configuration/remote-postgres, ../troubleshooting/pgbouncer, ../workers/heartbeats-recovery, ../configuration/retention-config, ../tasks/retry-policy]
 tags: [operations, topology, deployment, postgres, dedicated instance, failover, replication, synchronous_commit, synchronous_standby_names]
 ---
 
@@ -76,6 +76,46 @@ The repeat applies the write once. A write that reached the new primary is not a
 Horsies does not set `synchronous_commit`. The value of the server, the database or the role applies to each horsies connection.
 
 With synchronous replication, each commit waits for one round trip to the standby. Each claim pass, attempt start and task end is a commit, so each of them takes this round trip. Put the standby near the primary. While no synchronous standby is connected, each commit waits.
+
+### Replication Preconditions
+
+Each guarantee of [Guarantees](/horsies/concepts/guarantees/) that names "no lost commit" holds only when the databases that it touches keep each acknowledged commit through a failover. The precondition depends on where your application tables are.
+
+**Application tables and horsies tables in one database.** One WAL holds both. A transaction that writes both, such as [a rerun in your transaction](/horsies/operations/rerun-in-your-transaction/), commits and rolls back as one unit. A failover keeps both writes or loses both. It never keeps one. To lose no commit, use the settings of [Settings That Lose No Commit](#settings-that-lose-no-commit) on that database.
+
+**Application tables in another database (a dedicated horsies instance).** Two WALs hold the two writes, and they fail over alone. The send after the commit of your write is a second transaction on the other server. Each case below shows what one lost commit does:
+
+| Lost commit | State after the failover | Effect |
+| ----------- | ------------------------ | ------ |
+| The horsies commit of a send or of a workflow start | Your write exists. No task or workflow exists | The work is dropped. Repeat the send with the same idempotency key, or the start with the same workflow id |
+| The commit of your application write | The task exists. Your write does not | The task runs for a write that no longer exists. Make the task body check its input against the application database |
+
+To lose no commit, use synchronous replication on **both** databases, with the settings of [Settings That Lose No Commit](#settings-that-lose-no-commit). Synchronous replication on one of them leaves the other case open.
+
+Horsies cannot detect a lost commit. No proof of these preconditions exists today: the guarantees `sync-replication-no-loss` and `async-failover-loss-bounded` are "Not proven" on [Guarantees](/horsies/concepts/guarantees/).
+
+### Recommended Connection Settings
+
+Set these on each worker and producer of a deployment that fails over:
+
+| Setting | Value | Effect |
+| ------- | ----- | ------ |
+| `tcp_keepalives` | `TcpKeepalivesOn` with the defaults: 30 s idle, 10 s interval, 3 probes. Do not turn it off | A dropped idle socket is found within about 40 s (60 s if `tcp_user_timeout` is off) |
+| `tcp_user_timeout` | `TcpUserTimeoutAfter(milliseconds=30000)` (the default). Linux only | A write that stays unacknowledged fails within 30 s, not after the kernel limit of about 15 minutes |
+| `target_session_attrs=read-write` in the URL | Add it to `database_url` and to the session URL. List each candidate host in the URL | A new connection goes only to a host that accepts writes. A standby that is not yet promoted is skipped |
+
+Example of a URL with two hosts:
+
+```text
+postgresql://horsies@pg-a.example:5432,pg-b.example:5432/horsies?target_session_attrs=read-write
+```
+
+Rules:
+
+- Set the keepalive and user timeout values in `PostgresConfig` (or the config of your client). A URL that carries a keepalive or `tcp_user_timeout` parameter is refused.
+- A connection pool and a liveness lock take their connections again after a failover, so the URL must lead to the new primary. A URL with one host works when a virtual address or a DNS name follows the primary.
+- `target_session_attrs=read-write` selects a host. It does not fence the old primary. Fence it as described in [Settings That Lose No Commit](#settings-that-lose-no-commit).
+- The values of the two socket settings and their effects are on [Remote PostgreSQL](/horsies/configuration/remote-postgres/#tcp-keepalives-for-idle-pooled-connections). No test measures these times today: see `connection-bounds` on [Guarantees](/horsies/concepts/guarantees/).
 
 ### What an Asynchronous Failover Can Lose
 
