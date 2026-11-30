@@ -1075,7 +1075,7 @@ SELECT lc_expect(
      FROM horsies_complete_task_fused(
         '00000000-0000-7000-8000-000000001001', 'w1', now() - interval '2 seconds', '{"ok":1}', TRUE,
         'NOT_OBSERVED', NULL)),
-    'LOST_CLAIM|COMPLETED|w1|true|true'
+    'LOST_CLAIM|COMPLETED|w1|t|t'
 );
 -- The history row leaves between the provenance read and the read of its claim generation (its leaf dropped): the
 -- miss finds no row at the second read. A stand-in detail reader with no row stands for that read, in a block that
