@@ -49,6 +49,14 @@ export function checkTaskOptions(facts: TaskOptionsFacts): TaskOptionsCheck {
   return nativeValue("checkTaskOptions", () => sendsAddon().checkTaskOptions(facts));
 }
 
+/**
+ * The line of `check` for the crash rule of each task, from the core: one line per stored options text, in list order.
+ * The core reads each text as the worker does. Pure.
+ */
+export function crashRuleLines(storedOptions: readonly string[]): readonly string[] {
+  return nativeValue("crashRuleLines", () => sendsAddon().crashRuleLines([...storedOptions]));
+}
+
 /** The stored options text of a send of a task with no deadline. Pure. */
 export function storedOptionsText(options: NativeTaskOptions): string {
   return nativeValue("storedOptionsText", () => options.storedText());
