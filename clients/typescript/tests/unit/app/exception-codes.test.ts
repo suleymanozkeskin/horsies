@@ -12,6 +12,7 @@ import { appInternals } from "../../../horsies/src/app/internals.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
 import type { DeclaredCodesCheck } from "../../../horsies/src/native/sends/addon.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 class RateLimited extends Error {}
 
@@ -74,7 +75,7 @@ function appWith(...registrations: readonly ((app: ReturnType<typeof created>) =
 
 function created() {
   const outcome = createHorsies(
-    { database: { databaseUrl: { kind: "value", value: "postgresql://127.0.0.1:55432/none" } }, tasks: [open, declared] },
+    { database: { databaseUrl: { kind: "value", value: "postgresql://127.0.0.1:55432/none" } }, databaseOutageTolerance: OutageTolerance.none(), tasks: [open, declared] },
     environment,
   );
 

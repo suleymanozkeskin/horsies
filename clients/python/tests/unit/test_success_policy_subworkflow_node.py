@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.errors import HorsiesErrorCode, WorkflowValidationError
 from horsies.core.models.app import AppConfig
@@ -46,6 +47,7 @@ def _key(label: str) -> str:
 
 def _app_with_tasks() -> tuple[Horsies, TaskFunction[..., int]]:
     app = Horsies(AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(database_url=SecretStr(DATABASE_URL)),
     ))
 

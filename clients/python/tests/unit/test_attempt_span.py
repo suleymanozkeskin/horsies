@@ -36,6 +36,7 @@ from opentelemetry.trace import SpanKind, StatusCode, Tracer
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.logging import (
@@ -127,6 +128,7 @@ SCENARIO_TIMEOUT_S: Final = 5.0
 
 APP = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://u:p@localhost/unused'),
         ),

@@ -9,9 +9,10 @@
 //! - A worker writes a new generation at each acquisition of its lock, and
 //!   counts the acquisition only after that write committed. Two reads at
 //!   least the gone span apart that return an owner at one generation judge
-//!   it ([`crate::worker::liveness::OWNER_GONE_SPAN`]: the worker's regain
-//!   bound plus a margin), when no read of this reaper between them found
-//!   its lock held or returned another generation. A read of the
+//!   it ([`crate::worker::liveness::OWNER_GONE_SPAN`]: the regain bound that
+//!   the reaper counts for every owner plus a margin), when no read of this
+//!   reaper between them found its lock held or returned another generation.
+//!   A read of the
 //!   generations after the later read (`horsies_worker_liveness_generations`)
 //!   must still find that generation: a read takes the generation from its
 //!   snapshot, which comes before its read of the lock table.

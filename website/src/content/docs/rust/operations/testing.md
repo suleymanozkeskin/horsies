@@ -48,7 +48,7 @@ A `#[horsies::blocking_task]` function is a plain `fn`: call it with no `.await`
 A body whose first parameter is `TaskRuntime` takes the runtime of an app built in the test: `app.task_runtime()`.
 
 ```rust
-use horsies::{task, AppConfig, CustomErrorCode, Horsies, TaskError, TaskRuntime};
+use horsies::{task, AppConfig, OutageTolerance, CustomErrorCode, Horsies, TaskError, TaskRuntime};
 
 struct Greeter {
     greeting: String,
@@ -69,7 +69,7 @@ async fn welcome(rt: TaskRuntime, user: String) -> Result<String, TaskError<Welc
 
 #[tokio::test]
 async fn welcome_reads_the_greeter() {
-    let mut app = Horsies::new(AppConfig::from_database_url("postgresql://localhost/horsies_test"))
+    let mut app = Horsies::new(AppConfig::from_database_url("postgresql://localhost/horsies_test", OutageTolerance::none()))
         .unwrap();
     app.provide(Greeter { greeting: "welcome".to_owned() }).unwrap();
     let message = welcome(app.task_runtime(), "ada".to_owned()).await.unwrap();
@@ -87,7 +87,7 @@ In a direct call each attempt fact is refused with `TaskAttemptRefused::NotInARu
 ```rust
 use horsies::events::AttemptNumber;
 use horsies::{
-    task, AppConfig, CustomErrorCode, Horsies, MaxRetries, TaskError, TaskRuntime, TestRun,
+    task, AppConfig, OutageTolerance, CustomErrorCode, Horsies, MaxRetries, TaskError, TaskRuntime, TestRun,
 };
 
 #[derive(Debug, Clone, PartialEq, CustomErrorCode)]
@@ -105,7 +105,7 @@ async fn charge_once(rt: TaskRuntime, order_id: String) -> Result<String, TaskEr
 
 #[tokio::test]
 async fn the_charge_is_keyed_by_the_task_id() {
-    let app = Horsies::new(AppConfig::from_database_url("postgresql://localhost/horsies_test"))
+    let app = Horsies::new(AppConfig::from_database_url("postgresql://localhost/horsies_test", OutageTolerance::none()))
         .unwrap();
     let task_id = uuid::Uuid::from_u128(7);
     let run = TestRun::new(

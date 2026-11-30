@@ -24,6 +24,7 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
+use crate::core::config::{HeldResultsBudgetOverride, OutageTolerance};
 use crate::db::{ConnectError, ConnectFailure, CorePool, MaskedUrl, DEFAULT_SOCKET_SETTINGS};
 use crate::events::{AnyEvent, RecoveryAction};
 use crate::telemetry::worker::WorkerTelemetry;
@@ -171,17 +172,26 @@ fn the_rule_of_the_config_follows_stale_running_recovery() {
         ..RecoveryConfig::default()
     };
 
+    let ride_through = RideThrough::resolve(
+        OutageTolerance::none(),
+        HeldResultsBudgetOverride::NoOverride,
+        "web",
+        &on,
+        Duration::from_secs(10),
+    )
+    .expect("the default config holds the regain overhead");
+
     assert_eq!(
-        LivenessRule::of_config(&on).recovery,
+        LivenessRule::of_config(&on, &ride_through).recovery,
         LivenessRecovery::FailClosed
     );
     assert_eq!(
-        LivenessRule::of_config(&off).recovery,
+        LivenessRule::of_config(&off, &ride_through).recovery,
         LivenessRecovery::LogOnly
     );
     assert_eq!(
-        LivenessRule::of_config(&on).regain_bound,
-        LIVENESS_REGAIN_BOUND
+        LivenessRule::of_config(&on, &ride_through).regain_bound,
+        ride_through.regain_bound()
     );
     assert!(
         LIVENESS_PROBE_INTERVAL + SESSION_LOCK_STATEMENT_BOUND < LIVENESS_REGAIN_BOUND,

@@ -23,7 +23,8 @@ pub use horsies_core::core::config::worker_profile::input::{
     SharedThreadChildren, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
 };
 pub use horsies_core::core::config::{
-    ChildPreload, ClusterCapSetting, ParentCpu, SessionDatabase, SocketValueRefused,
+    ByteSize, ChildPreload, ClusterCapSetting, HeldResultsBudget, OutageDuration, OutageLimit,
+    OutageTolerance, OutageToleranceInvalid, ParentCpu, SessionDatabase, SocketValueRefused,
     TcpKeepalivesConfig, TcpUserTimeoutConfig,
 };
 pub use horsies_core::manifest::PoolRecycle;
@@ -85,7 +86,8 @@ mod tests {
     /// `NoPreload` is not.
     #[test]
     fn a_profile_with_a_preload_is_refused_with_its_path() {
-        let mut config = AppConfig::from_database_url("postgresql://db/horsies");
+        let mut config =
+            AppConfig::from_database_url("postgresql://db/horsies", crate::OutageTolerance::none());
         for (name, preload) in [
             ("app", ChildPreload::App),
             ("library", ChildPreload::Library),
@@ -115,7 +117,8 @@ mod tests {
     /// path and its bounds.
     #[test]
     fn horsies_new_refuses_every_profile_value_outside_its_bound_at_once() {
-        let mut config = AppConfig::from_database_url("postgresql://db/horsies");
+        let mut config =
+            AppConfig::from_database_url("postgresql://db/horsies", crate::OutageTolerance::none());
         let _previous = config.worker_profiles.insert(
             "web".to_owned(),
             WorkerProfile {
@@ -148,7 +151,8 @@ mod tests {
 
     #[test]
     fn a_config_without_profiles_has_no_rust_refusal() {
-        let config = AppConfig::from_database_url("postgresql://db/horsies");
+        let config =
+            AppConfig::from_database_url("postgresql://db/horsies", crate::OutageTolerance::none());
         assert!(rust_config_refusals(&config).is_empty());
     }
 }

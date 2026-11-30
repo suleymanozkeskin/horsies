@@ -43,13 +43,14 @@ TASK_APP: Final = """
 import ctypes
 import time
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Ok, Result
 
-app = Horsies(AppConfig(database=PostgresConfig(database_url='postgresql://u:p@localhost/none')))
+app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url='postgresql://u:p@localhost/none')))
 
 
 @app.task(name='hang')

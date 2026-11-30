@@ -21,6 +21,7 @@ import pytest
 # parameter kind through `.send`). The database_url ignore keeps the fixture's
 # only relevant diagnostics on the two call lines.
 _FIXTURE = """\
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -29,6 +30,7 @@ from horsies.core.types.result import Ok, Result
 
 app = Horsies(
     config=AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(database_url='postgresql://u:p@localhost/db'),  # pyright: ignore[reportArgumentType]
     )
 )

@@ -14,6 +14,7 @@ import {
 } from "../../../horsies/src/_catalog/worker_manifest.ts";
 import { type AppConfigInput, parseAppConfig } from "../../../horsies/src/config/app-config.ts";
 import type { RetentionConfigInput } from "../../../horsies/src/config/retention.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 const DATABASE_URL = "postgresql://horsies:secret@127.0.0.1:55432/horsies";
 const RETENTION_CODE = "HRS-216";
@@ -21,7 +22,7 @@ const U32_MAX = 4_294_967_295;
 
 /** The refusals as `[code, path]` pairs, or `"accepted"`. */
 function outcomeOf(retention: RetentionConfigInput): "accepted" | readonly (readonly [string, string])[] {
-  const input: AppConfigInput = { database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, retention };
+  const input: AppConfigInput = { database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), retention };
   const parsed = parseAppConfig(input, () => undefined);
 
   return parsed.ok ? "accepted" : parsed.error.map((one) => [one.code, one.path]);

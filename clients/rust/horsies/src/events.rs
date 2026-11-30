@@ -171,6 +171,7 @@ mod tests {
     fn app() -> Horsies {
         Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
         ))
         .unwrap()
     }

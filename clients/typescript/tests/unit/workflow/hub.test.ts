@@ -12,6 +12,7 @@ import { h } from "../../../horsies/src/wire/public.ts";
 import { type AnyWorkflowContract, defineWorkflow } from "../../../horsies/src/workflow/public.ts";
 import { DATABASE_URL, fakeEnvironment, fakeProducer } from "../app/support.ts";
 import { fakeCore, type FakeCore, rawStartEnqueueFailed, WORKFLOW_ID } from "./core-support.ts";
+import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 const greet = defineTask({ name: "greet", input: { who: h.string() }, output: h.string() });
 
@@ -36,7 +37,7 @@ const broken = defineWorkflow(
 );
 
 function config(workflows: readonly AnyWorkflowContract[], tasks: HorsiesConfig["tasks"] = [greet]): HorsiesConfig {
-  return { database: { databaseUrl: DATABASE_URL }, tasks, workflows };
+  return { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks, workflows };
 }
 
 function appWith(core: FakeCore): Horsies {

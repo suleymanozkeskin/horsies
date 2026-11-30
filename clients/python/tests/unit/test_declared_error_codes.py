@@ -17,6 +17,7 @@ from typing import Any, cast
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.declared_error_codes import (
     CodeSetFormRefused,
@@ -67,6 +68,7 @@ def _app(
 ) -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@127.0.0.1:1/none'),
             ),

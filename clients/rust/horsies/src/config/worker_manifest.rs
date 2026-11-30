@@ -81,7 +81,7 @@ pub(crate) enum ChildLaunchRefused {
 /// manifest bound, in this order: the claim values (`prefetch_buffer`,
 /// `claim_lease_ms`, `max_claim_renew_age_ms`, `cluster_wide_cap`, each
 /// custom queue), then the recovery, retention, resilience and payload
-/// sections.
+/// sections. The outage tolerance section is total.
 pub(crate) fn worker_manifest(
     config: &AppConfig,
     tasks: &TaskRegistry,
@@ -98,6 +98,7 @@ pub(crate) fn worker_manifest(
         retention,
         resilience,
         payload,
+        outage_tolerance,
     } = wire::config_sections(config).map_err(|refused| ManifestBoundRefused {
         path: config_path(&refused.field),
         min: refused.min,
@@ -115,6 +116,7 @@ pub(crate) fn worker_manifest(
         retention,
         resilience,
         payload,
+        outage_tolerance,
         tasks: task_records(tasks),
         handlers,
         worker_ended_spans,
@@ -298,7 +300,10 @@ mod tests {
     }
 
     fn config() -> AppConfig {
-        let mut config = AppConfig::from_database_url("postgresql://app@db.example/horsies");
+        let mut config = AppConfig::from_database_url(
+            "postgresql://app@db.example/horsies",
+            crate::OutageTolerance::none(),
+        );
         config.worker_profiles.insert("web".to_owned(), profile());
         config
     }

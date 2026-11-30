@@ -30,6 +30,7 @@ from typing import Any, AsyncGenerator
 import pytest
 import pytest_asyncio
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.monitoring import MonitoringWindow
 from tests.integration.autocommit_support import proxied_url, steady_state_turns, upstream_of
 from tests.integration.round_trip_proxy import RoundTripProxy, Turn
@@ -3144,7 +3145,7 @@ def proxy(db_url: str) -> Generator[RoundTripProxy]:
 def _app_on(broker: PostgresBroker) -> Horsies:
     """An app whose broker is ``broker``, as the ``app`` fixture builds one:
     the monitoring reads take the app."""
-    app = Horsies(AppConfig(database=broker.config))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=broker.config))
     app._broker = broker  # pyright: ignore[reportPrivateUsage]
     return app
 

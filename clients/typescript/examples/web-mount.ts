@@ -13,7 +13,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-import { createMonitoringHandler, defineTask, h, Horsies, type MonitoringHandler, type Result, viewOnly } from "horsies";
+import { createMonitoringHandler, defineTask, h, Horsies, type MonitoringHandler, OutageTolerance, type Result, viewOnly } from "horsies";
 
 import {
   DATABASE_URL,
@@ -52,6 +52,7 @@ const ping = defineTask({ name: "ping", input: {}, output: h.string() });
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [ping],
 });

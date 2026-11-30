@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -60,7 +61,7 @@ async def test_failed_enqueue_hides_the_task_arguments(
 ) -> None:
     url = await make_database()
     config = PostgresConfig(database_url=SecretStr(_with_lock_timeout(url)))
-    app = Horsies(AppConfig(queue_mode=QueueMode.DEFAULT, database=config))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), queue_mode=QueueMode.DEFAULT, database=config))
     broker = PostgresBroker(config)
     app._broker = broker  # pyright: ignore[reportPrivateUsage]
     broker.app = app

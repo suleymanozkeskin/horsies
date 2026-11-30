@@ -70,7 +70,7 @@ from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import (
-    AppConfig,
+    AppConfig, OutageTolerance,
     ChildPreload,
     Horsies,
     IsolatedChildren,
@@ -82,6 +82,7 @@ from horsies import (
 )
 
 app = Horsies(AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     broker=PostgresConfig(
         database_url=SecretStr('postgresql+psycopg://user:pass@localhost:5432/mydb'),
     ),

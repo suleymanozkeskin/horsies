@@ -6,7 +6,7 @@
 //   node examples/workflows.ts worker --profile default
 //   node examples/workflows.ts demo
 
-import { defineTask, defineWorkflow, h, Horsies, type Result, type TaskError, type TaskOutcome } from "horsies";
+import { defineTask, defineWorkflow, h, Horsies, OutageTolerance, type Result, type TaskError, type TaskOutcome } from "horsies";
 
 import {
   DATABASE_URL,
@@ -71,6 +71,7 @@ const orderSummary = defineWorkflow(
 
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [loadPrices, sumPrices, countItems, summarize],
   workflows: [orderSummary],

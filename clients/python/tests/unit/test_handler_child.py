@@ -37,6 +37,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import Tracer
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import _core as core
 from horsies._catalog import events
 from horsies._catalog.broker import DatabaseErrorCode
@@ -126,6 +127,7 @@ def _attempt_ended_text(attempt: int) -> str:
 def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@localhost/db')
             ),
@@ -726,6 +728,7 @@ class TestServedChild:
         monkeypatch.setattr(handler_child, 'flush_ended_attempt_spans_at_stop', recording_flush)
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://user:pass@localhost/db')
                 ),
@@ -784,6 +787,7 @@ class TestServedChild:
         monkeypatch.setattr(handler_child, 'AppNodeReader', held_reader)
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://user:pass@localhost/db')
                 ),
@@ -1220,6 +1224,7 @@ def test_a_stats_frame_holds_each_handler_once_in_order() -> None:
 def test_a_refused_reader_thread_fails_the_boot(monkeypatch: pytest.MonkeyPatch) -> None:
     app = Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url=SecretStr('postgresql://user:pass@localhost/db')),
             tracing=OtelTracing(),
         ),

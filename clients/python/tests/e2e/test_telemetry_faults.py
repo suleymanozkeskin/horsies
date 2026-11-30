@@ -59,6 +59,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -577,6 +578,7 @@ class TracedProducer:
 def _traced_producer() -> TracedProducer:
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(database_url=SecretStr(instance.DB_URL)),
             tracing=OtelTracing(),
         ),

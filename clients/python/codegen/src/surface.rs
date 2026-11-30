@@ -162,6 +162,7 @@ const SET_PANIC_RULE_PARAMETERS: &[StubParameter] =
     &[positional("rule", "Literal['STOP_CORE', 'ABORT_PROCESS']")];
 
 const TRACE_LINK_REFUSAL_PARAMETERS: &[StubParameter] = &[positional("template", "str")];
+const CRASH_RULE_PARAMETERS: &[StubParameter] = &[positional("task_options", "str | None")];
 
 const ENQUEUE_REQUEST_PARAMETERS: &[StubParameter] = &[
     keyword("task_id", "uuid.UUID"),
@@ -2979,6 +2980,27 @@ const WORKFLOW_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "EndsFailed",
+        doc: "The crash rule of a task whose crash is not retried: the task ends FAILED on the crash.\nline is the text that horsies check prints after the task name.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("line", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "RetriedUpTo",
+        doc: "The crash rule of a task whose crash is retried: a crash starts a new attempt, up to\nattempts attempts in all. line is the text that horsies check prints after the task name.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("attempts", "AttemptCount"), property("line", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "AttemptCount",
+        doc: "The attempts of a task whose crash is retried: value is 2 to 21 (max_retries + 1).",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("value", "int")],
+        methods: &[],
+    },
+    StubClass {
         name: "ChildSpecBuilt",
         doc: "The child built: its spec as workflow spec data.",
         constructor: Constructor::Parameters(CHILD_SPEC_BUILT_PARAMETERS),
@@ -4095,6 +4117,12 @@ const FUNCTIONS: &[StubFunction] = &[
         parameters: TRACE_LINK_REFUSAL_PARAMETERS,
         returns: TypeText::Plain("str | None"),
         doc: "Why the core refuses template as the trace link template of the monitoring page, or\nNone when it accepts it. Pure.",
+    },
+    StubFunction {
+        name: "crash_rule_of_stored_options",
+        parameters: CRASH_RULE_PARAMETERS,
+        returns: TypeText::Plain("EndsFailed | RetriedUpTo"),
+        doc: "The crash rule of the task whose stored task options text is task_options (None: a row\nwith no options), read as the worker reads it. Pure.",
     },
 ];
 

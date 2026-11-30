@@ -12,7 +12,7 @@ import * as otel from "@opentelemetry/api";
 import pg from "pg";
 
 import { TaskId } from "../../../horsies/src/contract/ids.ts";
-import { defineTask, h, Horsies } from "../../../horsies/src/index.ts";
+import { defineTask, h, Horsies, OutageTolerance } from "../../../horsies/src/index.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { mintTaskId } from "../../../horsies/src/native/process-core/process-core.ts";
 import { installSdk, onlySpan, type TestSdk } from "../../unit/telemetry/support.ts";
@@ -65,6 +65,7 @@ async function detailTraceId(app: Horsies, taskId: TaskId): Promise<string | nul
 function tracedApp(): Horsies {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
+    databaseOutageTolerance: OutageTolerance.none(),
     tracing: { kind: "otelTracing" },
     tasks: [ping],
   });

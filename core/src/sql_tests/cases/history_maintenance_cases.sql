@@ -965,6 +965,63 @@ SELECT fixture_check(
                      now() - interval '1 hour')
         = 'LOST_CLAIM'
 );
+-- The history row of not_v7 holds the claim of w1 at now() - 2 seconds (fixture_task), as the move copies it.
+SELECT fixture_check(
+    'miss: history holds the same class at another claim generation: LOST_CLAIM with the history claim '
+        || '(fence OWNER_AND_GENERATION)',
+    fixture_classify((SELECT id FROM ids WHERE name = 'not_v7'), 'COMPLETE_FUSED', 'OWNER_AND_GENERATION', 'w1',
+                     now() - interval '1 hour')
+        = 'LOST_CLAIM'
+    AND fixture_classify((SELECT id FROM ids WHERE name = 'not_v7'), 'COMPLETE_LOCKED', 'OWNER_AND_GENERATION', 'w1',
+                         now() - interval '1 hour')
+        = 'LOST_CLAIM'
+    AND (SELECT observed_status || ':' || observed_worker_id || ':'
+                || (observed_claimed_at = now() - interval '2 seconds')::text || ':'
+                || (terminal_at IS NULL AND terminalization_kind IS NULL AND guard_kind IS NULL
+                    AND observed_guard IS NULL)::text
+         FROM horsies_terminalization_miss((SELECT id FROM ids WHERE name = 'not_v7'), 'COMPLETE_FUSED',
+                                           'OWNER_AND_GENERATION', 'w1', now() - interval '1 hour'))
+        = 'COMPLETED:w1:true:true'
+);
+SELECT fixture_check(
+    'miss: history holds the same class at the caller''s claim generation: ALREADY_APPLIED, the replay of its own '
+        || 'commit (fence OWNER_AND_GENERATION)',
+    fixture_classify((SELECT id FROM ids WHERE name = 'not_v7'), 'COMPLETE_FUSED', 'OWNER_AND_GENERATION', 'w1',
+                     now() - interval '2 seconds')
+        = 'ALREADY_APPLIED'
+    AND (SELECT terminalization_kind || ':' || observed_status
+         FROM horsies_terminalization_miss((SELECT id FROM ids WHERE name = 'not_v7'), 'COMPLETE_LOCKED',
+                                           'OWNER_AND_GENERATION', 'w1', now() - interval '2 seconds'))
+        = 'COMPLETE_FUSED:COMPLETED'
+);
+SELECT fixture_check(
+    'miss: history holds the same class at the caller''s claim generation but another worker: LOST_CLAIM '
+        || '(fence OWNER_AND_GENERATION)',
+    fixture_classify((SELECT id FROM ids WHERE name = 'not_v7'), 'COMPLETE_FUSED', 'OWNER_AND_GENERATION', 'w2',
+                     now() - interval '2 seconds')
+        = 'LOST_CLAIM'
+);
+-- A task requeued to PENDING and ended there holds no claim in history (claimed_at and the worker are NULL): the
+-- caller's own stop sent again is ALREADY_APPLIED, as for any caller generation.
+INSERT INTO ids VALUES ('requeued_pending', fixture_uuid7(now() - interval '1 minute'));
+SELECT fixture_task((SELECT id FROM ids WHERE name = 'requeued_pending'), 'PENDING', 'standard_7d', TRUE);
+SELECT fixture_move((SELECT id FROM ids WHERE name = 'requeued_pending'), 'CANCELLED', 'WORKFLOW_CANCEL_CLAIM', NULL);
+SELECT fixture_check(
+    'miss: history holds the same class with a NULL claimed_at (ended as PENDING): ALREADY_APPLIED, not LOST_CLAIM '
+        || '(fence OWNER_AND_GENERATION)',
+    (SELECT h.claimed_at IS NULL FROM horsies_task_history AS h
+     WHERE h.task_id = (SELECT id FROM ids WHERE name = 'requeued_pending'))
+    AND fixture_classify((SELECT id FROM ids WHERE name = 'requeued_pending'), 'WORKFLOW_CANCEL_CLAIM',
+                         'OWNER_AND_GENERATION', 'w1', now() - interval '2 seconds')
+        = 'ALREADY_APPLIED'
+);
+SELECT fixture_check(
+    'miss: history holds another class at another claim generation: SOURCE_STATE_CONFLICT FOREIGN_TERMINALIZATION '
+        || '(fence OWNER_AND_GENERATION)',
+    fixture_classify((SELECT id FROM ids WHERE name = 'moved'), 'FAIL_STALE', 'OWNER_AND_GENERATION', 'w1',
+                     now() - interval '1 hour')
+        = 'SOURCE_STATE_CONFLICT/FOREIGN_TERMINALIZATION'
+);
 SELECT fixture_check(
     'miss: the fence holds (OWNER_AND_GENERATION, OWNER, NONE): SOURCE_STATE_CONFLICT with the live state',
     fixture_classify((SELECT id FROM ids WHERE name = 'live'), 'COMPLETE_FUSED', 'OWNER_AND_GENERATION', 'w1',

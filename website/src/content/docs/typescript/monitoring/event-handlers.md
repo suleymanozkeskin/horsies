@@ -13,10 +13,11 @@ The worker emits one event at each step of a task and of its children. A handler
 
 <!-- ts-check: alone -->
 ```ts
-import { type AttemptEnded, cli, Horsies, type TaskClaimed } from "horsies";
+import { type AttemptEnded, cli, Horsies, OutageTolerance, type TaskClaimed } from "horsies";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [],
 });
@@ -147,11 +148,12 @@ All event handlers of a handler child share one JavaScript event loop. The worke
 
 <!-- ts-check: alone -->
 ```ts
-import { cli, Horsies } from "horsies";
+import { cli, Horsies, OutageTolerance } from "horsies";
 import pg from "pg";
 
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
+  databaseOutageTolerance: OutageTolerance.none(),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [],
 });

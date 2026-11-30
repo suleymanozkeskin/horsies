@@ -23,6 +23,7 @@ from typing import Final
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -64,6 +65,7 @@ SEEN_LOCK = threading.Lock()
 
 APP: Final = Horsies(
     AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url=SecretStr(DB_URL)),
     ),

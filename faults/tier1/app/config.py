@@ -3,10 +3,11 @@
 Two timing profiles are supported via ``FAULT_PROFILE``:
 
 - ``fast``: short ``RecoveryConfig`` thresholds so all 10 Tier 1 rows run in a
-  few minutes on CI. Note that ``LIVENESS_REGAIN_BOUND`` (60 s) and
-  ``OWNER_GONE_SPAN`` (75 s) in ``core/src/worker/liveness.rs`` are compiled
-  constants with no runtime override; ``fast`` does not alter product code.
-- ``default-bounds``: production ``v0.8.2`` defaults.
+  few minutes on CI, with ``tolerate`` 8 s and a 32 MiB budget. The regain
+  bound of a worker follows the declared tolerance; ``fast`` does not alter
+  product code.
+- ``default-bounds``: production ``v0.8.2`` defaults, with ``tolerate`` 60 s
+  and a 256 MiB budget.
 """
 
 from __future__ import annotations
@@ -20,10 +21,13 @@ from pydantic import SecretStr
 
 from horsies import (
     AppConfig,
+    ByteSize,
     ChildPreload,
     IsolatedChildren,
     IsolatedRecycle,
     NoTaskLimit,
+    OutageTolerance,
+    OutageToleranceSetting,
     PostgresConfig,
     RecoveryConfig,
     SessionDatabaseSameAsDatabaseUrl,
@@ -60,6 +64,17 @@ class ProfileTiming:
     claim_lease_ms: int | None
     max_claim_renew_age_ms: int
     notify_poll_interval_ms: int
+    outage_tolerance_ms: int
+    held_results_budget_mib: int
+    connect_timeout_s: int | None
+    drain_timeout_s: int
+
+    def outage_tolerance(self) -> OutageToleranceSetting:
+        """The declared outage tolerance of this profile."""
+        return OutageTolerance.tolerate(
+            duration=timedelta(milliseconds=self.outage_tolerance_ms),
+            held_results_budget=ByteSize.mebibytes(self.held_results_budget_mib),
+        )
 
     @property
     def fail_closed_window_s(self) -> float:
@@ -99,10 +114,11 @@ FAST_TIMING: Final = ProfileTiming(
     name='fast',
     runner_heartbeat_interval_ms=1_000,
     claimer_heartbeat_interval_ms=1_000,
-    # Minimum with fail_stale_running=True is 2 * (1000 + 2000) = 6000 ms.
-    # 8000 ms yields a 4.0 s fail-closed window with clean separation from 1 s beats.
-    running_stale_threshold_ms=8_000,
-    finalizing_stale_threshold_ms=8_000,
+    # 50000 ms yields a 25 s fail-closed window. It holds the regain overhead
+    # of 17 s (connect_timeout=1, one host) and the regain bound of 25 s
+    # (outage tolerance 8 s).
+    running_stale_threshold_ms=50_000,
+    finalizing_stale_threshold_ms=30_000,
     claimed_stale_threshold_ms=4_000,
     check_interval_ms=1_000,
     crashed_worker_recovery_grace_ms=1_000,
@@ -110,6 +126,10 @@ FAST_TIMING: Final = ProfileTiming(
     claim_lease_ms=4_000,
     max_claim_renew_age_ms=6_000,
     notify_poll_interval_ms=1_000,
+    outage_tolerance_ms=8_000,
+    held_results_budget_mib=32,
+    connect_timeout_s=1,
+    drain_timeout_s=10,
 )
 
 DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
@@ -125,6 +145,10 @@ DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
     claim_lease_ms=None,
     max_claim_renew_age_ms=180_000,
     notify_poll_interval_ms=5_000,
+    outage_tolerance_ms=60_000,
+    held_results_budget_mib=256,
+    connect_timeout_s=None,
+    drain_timeout_s=300,
 )
 
 
@@ -148,11 +172,20 @@ REAPER_SHARED_ASYNC_COUNT: Final = 1
 REAPER_SHARED_ASYNC_SEATS: Final = 4
 REAPER_SHARED_THREAD_COUNT: Final = 1
 REAPER_SHARED_THREAD_SEATS: Final = 4
-WORKER_DRAIN_TIMEOUT_S: Final = 15
 
 
-def fault_worker_profiles() -> dict[str, WorkerProfile]:
-    """Worker profiles used by the ``worker`` and ``reaper`` containers."""
+def with_connect_timeout(url: str, seconds: int | None) -> str:
+    """``url`` with ``connect_timeout=seconds`` when the profile sets one and
+    the URL has none. Pure."""
+    if seconds is None or 'connect_timeout=' in url:
+        return url
+    separator = '&' if '?' in url else '?'
+    return f'{url}{separator}connect_timeout={seconds}'
+
+
+def fault_worker_profiles(timing: ProfileTiming) -> dict[str, WorkerProfile]:
+    """Worker profiles used by the ``worker`` and ``reaper`` containers, with
+    the drain timeout of ``timing``."""
     return {
         'fault-worker': WorkerProfile(
             isolated=IsolatedChildren(
@@ -169,7 +202,7 @@ def fault_worker_profiles() -> dict[str, WorkerProfile]:
                 seats=WORKER_SHARED_THREAD_SEATS,
                 recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
             ),
-            drain_timeout=timedelta(seconds=WORKER_DRAIN_TIMEOUT_S),
+            drain_timeout=timedelta(seconds=timing.drain_timeout_s),
             preload=ChildPreload.LIBRARY,
         ),
         'fault-reaper': WorkerProfile(
@@ -187,7 +220,7 @@ def fault_worker_profiles() -> dict[str, WorkerProfile]:
                 seats=REAPER_SHARED_THREAD_SEATS,
                 recycle=SharedRecycle(after_per_seat=NoTaskLimit()),
             ),
-            drain_timeout=timedelta(seconds=WORKER_DRAIN_TIMEOUT_S),
+            drain_timeout=timedelta(seconds=timing.drain_timeout_s),
             preload=ChildPreload.LIBRARY,
         ),
     }
@@ -204,12 +237,19 @@ def build_app_config(
 ) -> AppConfig:
     """Build an ``AppConfig`` for the Tier 1 harness without altering product code."""
     timing = load_profile_timing(profile_name)
-    resolved_db_url = db_url or os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL)
-    resolved_session_url = (
-        session_db_url
-        if session_db_url is not None
-        else os.environ.get('FAULT_SESSION_DB_URL', '')
+    resolved_db_url = with_connect_timeout(
+        db_url or os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL),
+        timing.connect_timeout_s,
     )
+    resolved_session_url = with_connect_timeout(
+        (
+            session_db_url
+            if session_db_url is not None
+            else os.environ.get('FAULT_SESSION_DB_URL', '')
+        ),
+        timing.connect_timeout_s,
+    ) if (session_db_url or os.environ.get('FAULT_SESSION_DB_URL', '')) else ''
+
 
     session_db = (
         SessionDatabaseSeparate(url=SecretStr(resolved_session_url))
@@ -227,11 +267,13 @@ def build_app_config(
 
     if timing.name == 'default-bounds':
         return AppConfig(
+            database_outage_tolerance=timing.outage_tolerance(),
             database=database,
-            worker_profiles=fault_worker_profiles(),
+            worker_profiles=fault_worker_profiles(timing),
         )
 
     return AppConfig(
+        database_outage_tolerance=timing.outage_tolerance(),
         database=database,
         claim_lease_ms=timing.claim_lease_ms,
         max_claim_renew_age_ms=timing.max_claim_renew_age_ms,
@@ -248,5 +290,5 @@ def build_app_config(
         resilience=WorkerResilienceConfig(
             notify_poll_interval_ms=timing.notify_poll_interval_ms,
         ),
-        worker_profiles=fault_worker_profiles(),
+        worker_profiles=fault_worker_profiles(timing),
     )

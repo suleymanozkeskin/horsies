@@ -207,11 +207,14 @@ pub enum TerminalizationOutcome {
         kind: TerminalizationKind,
         observed: ObservedTaskState,
     },
-    /// The row is live but this caller's fence cannot match it.
+    /// The row is live but this caller's fence cannot match it, or, for a
+    /// fence on the worker and the claim generation, history holds an end
+    /// of this operation's class from another claim generation.
     ///
     /// Includes a row requeued to PENDING, whose claim fields are cleared:
     /// the generation that held it is gone, which is what the caller must
-    /// act on.
+    /// act on. For a history row, `observed` holds its status, its last
+    /// claim owner and its claim generation.
     LostClaim {
         task_id: Uuid,
         ordinality: Option<i64>,

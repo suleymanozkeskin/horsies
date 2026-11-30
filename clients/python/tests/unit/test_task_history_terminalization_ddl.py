@@ -107,12 +107,20 @@ class TestOutcomeLayer:
             in MISS_CLASSIFIER_DDL
         )
 
-    def test_miss_order_absent_then_already_applied_then_foreign(self) -> None:
+    def test_miss_order_absent_then_own_class_then_foreign_then_live(self) -> None:
+        # A history row of the caller's class is a lost claim at another claim
+        # generation, else already applied; then a foreign class; then the live row.
         absent = MISS_CLASSIFIER_DDL.index("'TASK_ABSENT'")
+        history_lost = MISS_CLASSIFIER_DDL.index("'LOST_CLAIM'")
         already = MISS_CLASSIFIER_DDL.index("'ALREADY_APPLIED'")
         foreign = MISS_CLASSIFIER_DDL.index("'FOREIGN_TERMINALIZATION'")
-        lost = MISS_CLASSIFIER_DDL.index("'LOST_CLAIM'")
-        assert absent < already < foreign < lost
+        live_lost = MISS_CLASSIFIER_DDL.rindex("'LOST_CLAIM'")
+        assert absent < history_lost < already < foreign < live_lost
+
+    def test_miss_reads_the_history_claim_generation_through_detail(self) -> None:
+        assert 'horsies_task_detail_staged(p_task_id) AS d' in MISS_CLASSIFIER_DDL
+        compare = 'v_history_claimed_at IS DISTINCT FROM p_claimed_at'
+        assert compare in MISS_CLASSIFIER_DDL
 
     def test_provenance_cannot_answer_live_after_a_live_miss(self) -> None:
         # No live flag is passed, so the reader cannot report the live table.
@@ -121,7 +129,9 @@ class TestOutcomeLayer:
     def test_fragment_order(self) -> None:
         first, second = outcome_fragments()
         assert 'CREATE TYPE' in first
-        assert 'CREATE FUNCTION' in second
+        assert re.match(
+            r'CREATE (OR REPLACE )?FUNCTION horsies_terminalization_miss\(', second
+        )
 
 
 class TestMoveStructure:

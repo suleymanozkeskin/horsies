@@ -322,6 +322,24 @@ class HorsiesErrorCode(StrEnum):
     CONFIG_INVALID_PAYLOAD = 'HRS-227'
     """A payload size bound (`warn_bytes` or `reject_bytes`) is not valid."""
 
+    OUTAGE_TOLERANCE_ABOVE_MAXIMUM = 'HRS-228'
+    """The declared outage duration is above the largest value that the
+    worker's heartbeat window and liveness regain bound allow.
+    """
+
+    WINDOW_BELOW_REGAIN_FLOOR = 'HRS-229'
+    """The fail-closed window (half of `running_stale_threshold_ms`) is below
+    the regain overhead of the worker: no outage tolerance is valid.
+    """
+
+    OUTAGE_TOLERANCE_INVALID = 'HRS-230'
+    """An outage duration or a held results budget is outside its bound."""
+
+    HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE = 'HRS-231'
+    """A worker profile sets `held_results_budget` while the app declares no
+    outage tolerance.
+    """
+
     TASK_NOT_REGISTERED = 'HRS-300'
     """The task is not registered."""
 

@@ -323,7 +323,7 @@ fn worker_manifest(
     start: StartPart,
 ) -> Result<WorkerManifest, ManifestRefused> {
     let mut members = start.into_members();
-    let config_members: [(&str, serde_json::Result<Value>); 9] = [
+    let config_members: [(&str, serde_json::Result<Value>); 10] = [
         (
             "manifest_version",
             serde_json::to_value(WorkerManifestVersion::CURRENT),
@@ -336,6 +336,10 @@ fn worker_manifest(
         ("retention", serde_json::to_value(&sections.retention)),
         ("resilience", serde_json::to_value(sections.resilience)),
         ("payload", serde_json::to_value(sections.payload)),
+        (
+            "outage_tolerance",
+            serde_json::to_value(sections.outage_tolerance),
+        ),
     ];
     for (name, written) in config_members {
         // A section writes as JSON: every map has text keys, and every value
@@ -621,7 +625,7 @@ fn not_listed(request: &ChildSpecRequest) -> Result<ClientChildSpec, ChildSpecUn
 mod tests {
     use super::*;
 
-    const CONFIG: &str = r#"{"database": {"database_url": "postgresql://127.0.0.1:55432/horsies"}, "worker_profiles": {"io": {"isolated": {"kind": "isolated_children", "count": 1}}}}"#;
+    const CONFIG: &str = r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://127.0.0.1:55432/horsies"}, "worker_profiles": {"io": {"isolated": {"kind": "isolated_children", "count": 1}}}}"#;
 
     /// The start members of a TypeScript worker of the profile `profile`.
     fn start(profile: &str) -> String {
@@ -693,7 +697,7 @@ mod tests {
     fn pgbouncer_transaction_mode_with_no_session_url_is_refused_by_the_config_check_first() {
         // `AppConfig::validate` runs the broker check that the plan's
         // connection step runs, so the config check refuses the text first.
-        let config = r#"{"database": {"database_url": "postgresql://127.0.0.1:6432/horsies", "pgbouncer_transaction_mode": true}, "worker_profiles": {"io": {"isolated": {"kind": "isolated_children", "count": 1}}}}"#;
+        let config = r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://127.0.0.1:6432/horsies", "pgbouncer_transaction_mode": true}, "worker_profiles": {"io": {"isolated": {"kind": "isolated_children", "count": 1}}}}"#;
         match preparation(config, &start(NAMED_IO), SeatIsolateMemory::Capped) {
             Err(NativeThrown::ClientDefect { rule, .. }) => {
                 assert!(
@@ -714,7 +718,7 @@ mod tests {
         // The config check compares the URLs in the form that the producer
         // manifest writes (`postgres://` as `postgresql://`), so it refuses
         // before the plan's connection step.
-        let config = r#"{"database": {"database_url": "postgres://127.0.0.1:6432/horsies", "session_database": {"kind": "SEPARATE", "url": "postgresql://127.0.0.1:6432/horsies"}, "pgbouncer_transaction_mode": true}, "worker_profiles": {"io": {"isolated": {"kind": "isolated_children", "count": 1}}}}"#;
+        let config = r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgres://127.0.0.1:6432/horsies", "session_database": {"kind": "SEPARATE", "url": "postgresql://127.0.0.1:6432/horsies"}, "pgbouncer_transaction_mode": true}, "worker_profiles": {"io": {"isolated": {"kind": "isolated_children", "count": 1}}}}"#;
         match preparation(config, &start(NAMED_IO), SeatIsolateMemory::Capped) {
             Err(NativeThrown::ClientDefect { rule, .. }) => {
                 assert!(
@@ -727,7 +731,7 @@ mod tests {
     }
 
     /// An app config with the profile `cpu` of `SHARED_THREAD` children.
-    const THREAD_CONFIG: &str = r#"{"database": {"database_url": "postgresql://127.0.0.1:55432/horsies"}, "worker_profiles": {"cpu": {"isolated": {"kind": "isolated_children", "count": 1}, "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}}}}"#;
+    const THREAD_CONFIG: &str = r#"{"database_outage_tolerance": {"kind": "none"}, "database": {"database_url": "postgresql://127.0.0.1:55432/horsies"}, "worker_profiles": {"cpu": {"isolated": {"kind": "isolated_children", "count": 1}, "shared_thread": {"kind": "shared_thread_children", "count": 1, "seats": 4}}}}"#;
 
     const NAMED_CPU: &str = r#"{"kind": "NAMED", "name": "cpu"}"#;
 

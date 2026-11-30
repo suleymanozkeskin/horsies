@@ -21,6 +21,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -44,6 +45,7 @@ def _custom_app(broker: PostgresBroker) -> Horsies:
     """CUSTOM-mode app with a 'scraping' queue at priority 30, on the test broker."""
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.CUSTOM,
             database=broker.config,
             custom_queues=[

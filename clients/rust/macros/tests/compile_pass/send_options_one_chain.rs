@@ -34,7 +34,7 @@ async fn send_with_one_options_value(app: &Horsies) -> Result<SumHandle, TaskSen
 fn main() {
     let Ok(app) = Horsies::new(AppConfig::from_database_url(
         "postgresql://localhost/horsies",
-    )) else {
+     horsies::OutageTolerance::none(),)) else {
         return;
     };
     // The futures are built and dropped: no send runs.

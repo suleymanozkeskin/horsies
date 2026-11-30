@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel, field_validator
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.codec.json_io import dumps_json
 from horsies.core.codec.json_value import JsonValue
@@ -466,6 +467,7 @@ class TestCollectScheduleErrors:
 def _make_real_app(schedule: ScheduleConfig | None) -> Horsies:
     return Horsies(
         config=AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://user:pass@localhost/db',
             ),
@@ -524,6 +526,7 @@ class TestCheckValidatesSchedules:
         schedule = _schedule(task_name='my_task', kwargs={'blob': 'x' * 2048})
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url='postgresql://user:pass@localhost/db',
                 ),

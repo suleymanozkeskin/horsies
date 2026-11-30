@@ -51,26 +51,27 @@ Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStat
 
 Select with `FAULT_PROFILE`:
 
-- `fast` (default on branch pushes): short `RecoveryConfig` thresholds
-  (`runner_heartbeat_interval_ms=1000`, `running_stale_threshold_ms=8000` ->
-  `fail_closed_window=4.0s`, `finalizing_stale_threshold_ms=8000`,
-  `claimed_stale_threshold_ms=4000`, `check_interval_ms=1000`,
-  `crashed_worker_recovery_grace_ms=1000`, `claim_lease_ms=4000`,
-  `max_claim_renew_age_ms=6000`).
-  - **Known constant gap:** `LIVENESS_REGAIN_BOUND` (`60s`) and
-    `OWNER_GONE_SPAN` (`75s`) in `core/src/worker/liveness.rs:62,71` are compiled
-    constants with no runtime override. Product code is untouched in these
-    runs, so `L7` marks `INCONCLUSIVE` in `fast` (`4.0s < 60.0s`) and `L1`
-    marks `INCONCLUSIVE` in `fast` whenever any `>= 4.0s` outage (`5s`/`30s`
-    refuse, blackhole, or pause) fails because `fast`'s `4.0s` fail-closed
-    window confounds finalize retries (calibrated in `default-bounds`).
-- `default-bounds`: production defaults (`RecoveryConfig()`:
+- `fast` (default on branch pushes): `runner_heartbeat_interval_ms=1000`,
+  `running_stale_threshold_ms=50000` -> `fail_closed_window=25.0s`,
+  `finalizing_stale_threshold_ms=30000`, `claimed_stale_threshold_ms=4000`,
+  `check_interval_ms=1000`, `crashed_worker_recovery_grace_ms=1000`,
+  `claim_lease_ms=4000`, `max_claim_renew_age_ms=6000`, URLs with
+  `connect_timeout=1`, `drain_timeout=10s`, and
+  `database_outage_tolerance=tolerate(8 s, 32 MiB)`. The regain bound of a
+  worker is then 25 s and its owner-gone span 40 s.
+- `default-bounds`: production `v0.8.2` defaults (`RecoveryConfig()`:
   `runner_heartbeat_interval_ms=30000`, `running_stale_threshold_ms=300000` ->
   `fail_closed_window=150.0s`, `finalizing_stale_threshold_ms=300000`,
   `claimed_stale_threshold_ms=120000`, `check_interval_ms=30000`,
   `crashed_worker_recovery_grace_ms=10000`, default `claim_lease_ms`,
-  `max_claim_renew_age_ms=180000`, `LIVENESS_REGAIN_BOUND=60s`,
-  `OWNER_GONE_SPAN=75s`). Harness worker profiles use `drain_timeout=15s`.
+  `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`,
+  and `database_outage_tolerance=tolerate(60 s, 256 MiB)`. The regain bound is
+  95 s and the owner-gone span 110 s.
+
+Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
+children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;
+`fault-reaper` runs 2 isolated children, 1 shared async child of 4 seats and
+1 shared thread child of 4 seats.
 
 ## Verdict Rubric
 

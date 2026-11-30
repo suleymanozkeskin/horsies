@@ -57,6 +57,9 @@ __all__ = [
     'ClaimLimitsManifest',
     'Preload',
     'ParentCpu',
+    'HeldResultsBudgetChoiceBudget',
+    'HeldResultsBudgetChoiceNoOverride',
+    'HeldResultsBudgetChoice',
     'WorkerProfileManifest',
     'ProfileRequestNamed',
     'ProfileRequestNotGiven',
@@ -100,6 +103,9 @@ __all__ = [
     'PayloadLimitNoLimit',
     'PayloadLimit',
     'PayloadManifest',
+    'OutageToleranceManifestTolerate',
+    'OutageToleranceManifestNoTolerance',
+    'OutageToleranceManifest',
     'Execution',
     'TaskManifest',
     'EventTypeName',
@@ -150,6 +156,8 @@ __all__ = [
     'SHARED_THREAD_CHILDREN_MAX',
     'SHARED_THREAD_SEATS_MIN',
     'SHARED_THREAD_SEATS_MAX',
+    'HELD_RESULTS_BUDGET_BYTES_MIN',
+    'HELD_RESULTS_BUDGET_BYTES_MAX',
     'DRAIN_TIMEOUT_MS_MIN',
     'DRAIN_TIMEOUT_MS_MAX',
     'LISTEN_PORT_MIN',
@@ -206,6 +214,8 @@ __all__ = [
     'POLL_INTERVAL_MS_MAX',
     'PAYLOAD_BYTES_MIN',
     'PAYLOAD_BYTES_MAX',
+    'OUTAGE_DURATION_MS_MIN',
+    'OUTAGE_DURATION_MS_MAX',
     'MANIFEST_VERSION_MIN',
     'MANIFEST_VERSION_MAX',
 ]
@@ -257,6 +267,9 @@ SHARED_THREAD_CHILDREN_MAX: Final = 1024
 
 SHARED_THREAD_SEATS_MIN: Final = 1
 SHARED_THREAD_SEATS_MAX: Final = 256
+
+HELD_RESULTS_BUDGET_BYTES_MIN: Final = 1
+HELD_RESULTS_BUDGET_BYTES_MAX: Final = 17179869184
 
 DRAIN_TIMEOUT_MS_MIN: Final = 1
 DRAIN_TIMEOUT_MS_MAX: Final = 86400000
@@ -341,6 +354,9 @@ POLL_INTERVAL_MS_MAX: Final = 300000
 
 PAYLOAD_BYTES_MIN: Final = 1
 PAYLOAD_BYTES_MAX: Final = 18446744073709551615
+
+OUTAGE_DURATION_MS_MIN: Final = 1
+OUTAGE_DURATION_MS_MAX: Final = 3600000
 
 MANIFEST_VERSION_MIN: Final = 1
 MANIFEST_VERSION_MAX: Final = 1
@@ -744,6 +760,28 @@ type ParentCpu = Literal['SHARED', 'OWN_CORE']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class HeldResultsBudgetChoiceBudget:
+    """The workers of the profile hold at most `bytes` bytes of results."""
+
+    kind: Literal['BUDGET'] = 'BUDGET'
+
+    bytes: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class HeldResultsBudgetChoiceNoOverride:
+    """The profile keeps the app's budget. A member after the tag is refused."""
+
+    kind: Literal['NO_OVERRIDE'] = 'NO_OVERRIDE'
+
+
+type HeldResultsBudgetChoice = HeldResultsBudgetChoiceBudget | HeldResultsBudgetChoiceNoOverride
+"""The replacement that a worker profile gives for the app's held results
+budget.
+"""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class WorkerProfileManifest:
     """The settings of one worker, every value given."""
 
@@ -764,6 +802,11 @@ class WorkerProfileManifest:
     preload: Preload
 
     parent_cpu: ParentCpu
+
+    held_results_budget: HeldResultsBudgetChoice
+    """The held results budget of this profile's workers: a replacement of
+    the app's budget, or none.
+    """
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1133,6 +1176,34 @@ class PayloadManifest:
     """Refuse an enqueue whose payload is above this size."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OutageToleranceManifestTolerate:
+    """The worker rides through an outage of `duration_ms` milliseconds and
+    holds finished results up to `held_results_budget_bytes` bytes.
+    """
+
+    kind: Literal['TOLERATE'] = 'TOLERATE'
+
+    duration_ms: int
+
+    held_results_budget_bytes: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OutageToleranceManifestNoTolerance:
+    """The worker holds no result through an outage. A member after the tag
+    is refused.
+    """
+
+    kind: Literal['NO_TOLERANCE'] = 'NO_TOLERANCE'
+
+
+type OutageToleranceManifest = OutageToleranceManifestTolerate | OutageToleranceManifestNoTolerance
+"""What the workers of the app do while the database is away
+(`AppConfig.database_outage_tolerance`).
+"""
+
+
 type Execution = Literal['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']
 """How a worker runs a task. The column `execution` holds one of these values.
 The executor of the worker uses this type too (`ExecutionClass` there):
@@ -1369,6 +1440,9 @@ class WorkerManifest:
     resilience: ResilienceManifest
 
     payload: PayloadManifest
+
+    outage_tolerance: OutageToleranceManifest
+    """What the workers do while the database is away."""
 
     tasks: dict[str, TaskManifest]
     """The facts of each task that the worker registered, by task name."""

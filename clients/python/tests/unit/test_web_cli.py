@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import web as horsies_web
 from horsies.core import cli
 from horsies.core.app import Horsies
@@ -232,6 +233,7 @@ class TestAppPathBootLoadsTheRegistry:
     ) -> None:
         broken = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://u:p@localhost/db'),
                 ),

@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core import process_role as process_role_module
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
@@ -68,7 +69,7 @@ def app() -> Generator[Horsies, None, None]:
     """An app whose broker cannot connect, and whose core handle records each
     call it forwards."""
     app = Horsies(
-        AppConfig(database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)))
+        AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)))
     )
     broker = app.get_broker()
     broker._core_handle = MagicMock(wraps=broker._core_handle)

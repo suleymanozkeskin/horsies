@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic import SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog.scheduler_manifest import (
     MANIFEST_VERSION,
     ScheduleActivationDisabled,
@@ -69,6 +70,7 @@ def _app(
     """An app with the two report tasks and `schedules`."""
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(
                 database_url=SecretStr(_DATABASE_URL),
@@ -280,6 +282,7 @@ class TestOptionsThatDoNotEncode:
         schedule_config = ScheduleConfig(schedules=[schedule])
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 queue_mode=QueueMode.DEFAULT,
                 database=PostgresConfig(database_url=SecretStr(_DATABASE_URL)),
                 schedule=schedule_config,
@@ -358,6 +361,7 @@ class TestInit:
     def test_an_app_without_a_schedule_config_is_refused(self) -> None:
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 queue_mode=QueueMode.DEFAULT,
                 database=PostgresConfig(database_url=SecretStr(_DATABASE_URL)),
             ),

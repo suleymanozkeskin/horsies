@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.app import AppConfig
@@ -23,7 +24,23 @@ from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 
 DB_URL = e2e_database_url()
 
+RUNNING_STALE_THRESHOLD_MS = 34_000
+CRASHED_WORKER_RECOVERY_GRACE_MS = 2_000
+CHECK_INTERVAL_MS = 1_000
+RECOVERY_MARGIN_S = 30.0
+CRASH_RECOVERY_WAIT_S = (
+    RUNNING_STALE_THRESHOLD_MS
+    + CRASHED_WORKER_RECOVERY_GRACE_MS
+    + CHECK_INTERVAL_MS
+) / 1_000 + RECOVERY_MARGIN_S
+"""Time for a crashed worker's RUNNING task to reach FAILED: the stale
+threshold (34 s) + the recovery grace (2 s) + one reaper pass (1 s) = 37 s,
+plus ``RECOVERY_MARGIN_S`` (30 s) for the new worker's start and the polling
+loop = 67 s. A workflow adds its own recovery passes and the follow-on tasks,
+which fit in the same margin."""
+
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name='default', priority=1, max_concurrency=5),
@@ -37,14 +54,15 @@ config = AppConfig(
     recovery=RecoveryConfig(
         runner_heartbeat_interval_ms=1_000,
         claimer_heartbeat_interval_ms=1_000,
-        # The smallest threshold with fail_stale_running on:
-        # 2 x (runner_heartbeat_interval_ms + 2 s).
-        running_stale_threshold_ms=6_000,
+        # The smallest threshold with fail_stale_running on and a connect
+        # timeout of 1 s (set by `e2e_database_url`): twice the
+        # regain overhead of 17 s.
+        running_stale_threshold_ms=RUNNING_STALE_THRESHOLD_MS,
         claimed_stale_threshold_ms=2_000,
         # Small Case 1.7 grace so genuine crash recovery lands well within the
         # test's wait window (matches claimed_stale_threshold_ms here).
-        crashed_worker_recovery_grace_ms=2_000,
-        check_interval_ms=1_000,
+        crashed_worker_recovery_grace_ms=CRASHED_WORKER_RECOVERY_GRACE_MS,
+        check_interval_ms=CHECK_INTERVAL_MS,
     ),
     worker_profiles=E2E_WORKER_PROFILES,
 )

@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import BaseModel, SecretStr
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies
 from horsies import (
     AppConfig,
@@ -196,6 +197,7 @@ class TestEverySiteGivesACodeAndHelp:
 def _new_app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url=SecretStr(
                     'postgresql://user:password@localhost/unused',

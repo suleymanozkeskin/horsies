@@ -28,7 +28,7 @@ Create `instance.py`:
 from pydantic import SecretStr
 from horsies import (
     Horsies,
-    AppConfig,
+    AppConfig, OutageTolerance,
     IsolatedChildren,
     PostgresConfig,
     Ok,
@@ -40,6 +40,7 @@ from horsies import (
 )
 
 config = AppConfig(
+    database_outage_tolerance=OutageTolerance.none(),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies import (
     AppConfig,
     Failed,
@@ -72,6 +73,7 @@ def _mock_app() -> MagicMock:
 def _real_app() -> Horsies:
     return Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             database=PostgresConfig(
                 database_url='postgresql://user:password@localhost/unused',
             ),

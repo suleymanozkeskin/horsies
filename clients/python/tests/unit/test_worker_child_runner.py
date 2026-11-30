@@ -34,6 +34,7 @@ import pytest
 from pydantic import BaseModel, SecretStr, field_validator
 from pydantic_core import PydanticCustomError
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies.core.app import Horsies
 from horsies.core.codec.json_io import SerializationError, loads_json
@@ -469,6 +470,7 @@ class TestChildBoot:
         monkeypatch.delenv('HORSIES_CHILD_PROCESS', raising=False)
         app = Horsies(
             AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://u:p@localhost/db'),
                     pool_size=30,
@@ -666,7 +668,7 @@ class TestDiscardInheritedBroker:
     built in the child."""
 
     def test_without_a_broker_does_nothing(self) -> None:
-        app = Horsies(AppConfig(database=PostgresConfig(
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(
             database_url=SecretStr('postgresql://u:p@localhost:5432/db'),
         )))
         app._broker = None  # pyright: ignore[reportPrivateUsage]
@@ -945,6 +947,7 @@ class _Linked(BaseModel):
 def _registered_tasks() -> dict[str, Any]:
     """Registered tasks: the worker calls their wrapper, not a mock."""
     app = Horsies(AppConfig(
+        database_outage_tolerance=OutageTolerance.none(),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://u:p@localhost:5432/db'),
         ),

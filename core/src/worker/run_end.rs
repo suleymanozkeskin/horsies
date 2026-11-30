@@ -170,7 +170,7 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
             true => WorkerBootCause::DatabaseUnavailable,
             false => WorkerBootCause::DatabaseRefused,
         },
-        WorkerError::Config(_) => WorkerBootCause::ConfigRefused,
+        WorkerError::Config(_) | WorkerError::OutageTolerance(_) => WorkerBootCause::ConfigRefused,
         WorkerError::StartTimedOut { .. } => WorkerBootCause::StartTimedOut,
         WorkerError::CoverageGateBusy { .. } => WorkerBootCause::DatabaseUnavailable,
         WorkerError::PlacementRefused(_) => WorkerBootCause::PlacementRefused,

@@ -370,11 +370,20 @@ fn the_checked_profile_keeps_every_value() {
         drain_timeout: Duration::from_secs(120),
         preload: ChildPreload::NoPreload,
         parent_cpu: ParentCpu::OwnCore,
+        held_results_budget: Some(ByteSize::from_mebibytes(64)),
     };
 
     let result = profile
         .checked("p")
         .expect("every value is inside its bound");
+
+    assert_eq!(
+        result.held_results_budget,
+        HeldResultsBudgetOverride::Budget {
+            bytes: HeldResultsBudget::new(ByteSize::from_mebibytes(64))
+                .expect("64 MiB is inside the bound"),
+        },
+    );
 
     let checked::IsolatedSetting::IsolatedChildren(isolated) = result.isolated else {
         panic!("the isolated children are kept");

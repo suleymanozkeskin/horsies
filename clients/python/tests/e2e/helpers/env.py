@@ -27,6 +27,23 @@ in place of ``TASK_MODULE_URL_ENV_NAME``: each ``horsies check --live``
 process test gives its own database URL to the app. It has no default."""
 
 
+SHORT_CONNECT_TIMEOUT_S: Final = 1
+"""The connect timeout of every e2e URL, in seconds. The regain overhead of a
+worker is then 17 s, so the e2e instances can set a running stale threshold of
+34 s with ``fail_stale_running`` on."""
+
+
+def with_short_connect_timeout(url: str) -> str:
+    """``url`` with ``connect_timeout`` of ``SHORT_CONNECT_TIMEOUT_S`` unless it
+    sets one. Pure."""
+    parsed = make_url(url)
+    if 'connect_timeout' in parsed.query:
+        return url
+    return parsed.update_query_dict(
+        {'connect_timeout': str(SHORT_CONNECT_TIMEOUT_S)},
+    ).render_as_string(hide_password=False)
+
+
 def e2e_database_url(*env_names: str) -> str:
     """The e2e database URL from ``HORSIES_TEST_DATABASE_URL`` (or ``env_names``).
 
@@ -44,7 +61,7 @@ def e2e_database_url_in(environment: Mapping[str, str], *env_names: str) -> str:
     for name in names:
         value = environment.get(name, '').strip()
         if value:
-            return value
+            return with_short_connect_timeout(value)
     expected = ', '.join(names)
     raise RuntimeError(
         f'{expected} is not set: set {expected} to a disposable PostgreSQL '

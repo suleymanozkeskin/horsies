@@ -19,6 +19,7 @@ import textwrap
 from typing import Final
 
 import pytest
+from horsies.core.models.outage_tolerance import OutageTolerance
 
 pytestmark = [pytest.mark.unit]
 
@@ -97,11 +98,12 @@ WEB_PROCESS_CHECK: Final = textwrap.dedent(
     from horsies.core.app import Horsies
     from horsies.core.models.app import AppConfig
     from horsies.core.models.broker import PostgresConfig
+    from horsies.core.models.outage_tolerance import OutageTolerance
     from horsies.web import AllowAll, create_monitoring_app
     from horsies.web.schema import SchemaProbe
 
     async def serve():
-        app = Horsies(AppConfig(database=PostgresConfig(
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(
             database_url=SecretStr({UNREACHABLE_URL!r}),
         )))
         web = create_monitoring_app(app, authorization_policy=AllowAll())

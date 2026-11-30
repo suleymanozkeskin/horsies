@@ -1,3 +1,4 @@
+pub mod crash_rule;
 pub mod declared_options;
 pub mod error;
 pub mod execution;

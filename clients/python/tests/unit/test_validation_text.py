@@ -30,6 +30,7 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 from pydantic_core._pydantic_core import list_all_errors  # pyright: ignore[reportPrivateImportUsage]
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.codec.error_payload import MAX_EXCEPTION_CHAIN_LINKS, flatten_exception
 from horsies.core.codec.json_io import SerializationError
@@ -511,6 +512,7 @@ class TestDefinitionTimeOptions:
     def test_refused_retry_policy_metadata_holds_no_value(self) -> None:
         app = Horsies(
             config=AppConfig(
+                database_outage_tolerance=OutageTolerance.none(),
                 database=PostgresConfig(database_url=SecretStr('postgresql://x/y')),
             ),
         )

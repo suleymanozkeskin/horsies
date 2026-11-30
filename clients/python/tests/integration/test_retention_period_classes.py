@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.history.periods import period_class_key
@@ -48,6 +49,7 @@ def _mapped_app(broker: PostgresBroker) -> tuple[Horsies, Any, Any]:
     """An app with two queues mapped to one period, a task on each."""
     app = Horsies(
         AppConfig(
+            database_outage_tolerance=OutageTolerance.none(),
             queue_mode=QueueMode.CUSTOM,
             database=broker.config,
             custom_queues=[

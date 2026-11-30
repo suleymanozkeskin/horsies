@@ -8,8 +8,9 @@ import { DATABASE_URL, fakeEnvironment } from "../../app/support.ts";
 import { ping } from "../../worker/support.ts";
 import { FakeChildNative } from "../child-native.ts";
 import { unusedSeatHost } from "../../seats/support.ts";
+import { OutageTolerance } from "../../../../horsies/src/config/outage-tolerance.ts";
 
-const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, tasks: [ping] }, fakeEnvironment());
+const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [ping] }, fakeEnvironment());
 
 if (!created.ok) {
   throw new Error("the fixture app was refused");
