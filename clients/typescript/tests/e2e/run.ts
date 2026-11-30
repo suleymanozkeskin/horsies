@@ -127,6 +127,7 @@ export type Command = { readonly program: string; readonly args: readonly string
 /** The command of one file on `runtime`, under the watchdog. Pure. */
 export function fileCommand(runtime: Runtime, file: LayerFile, testPattern?: string): Command {
   const path = `tests/e2e/layers/${file.name}.ts`;
+
   const test =
     runtime === "node"
       ? testPattern === undefined
