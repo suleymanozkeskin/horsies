@@ -123,4 +123,4 @@ http-body-util = "0.1"
 # Rust source into token trees, with line numbers, and the decoder of string
 # literals. Tests only.
 proc-macro2 = { version = "1", features = ["span-locations"] }
-syn = { version = "2", default-features = false }
+syn = { version = "3", default-features = false }
