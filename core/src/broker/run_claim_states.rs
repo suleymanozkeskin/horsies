@@ -29,7 +29,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use uuid::Uuid;
 
 use crate::broker::cancelled_runs::RunClaim;
@@ -51,6 +51,9 @@ pub(crate) const RUN_CLAIM_STATES_CHECKOUT_WAIT: Duration = Duration::from_secs(
 /// The shortest run of the statement of the read before its cancel request:
 /// the statement gets the time of the read that the checkout left.
 pub(crate) const RUN_CLAIM_STATES_STATEMENT_BOUND: Duration = Duration::from_secs(5);
+
+/// The sub-second digits that a PostgreSQL `timestamptz` holds: microseconds.
+const CLAIM_GENERATION_SUBSEC_DIGITS: u16 = 6;
 
 /// The bound of the whole read, its checkout included.
 const RUN_CLAIM_STATES_READ_BOUND: ExplicitReadBound = ExplicitReadBound::checkout_then_statement(
@@ -117,6 +120,10 @@ static RUN_CLAIM_STATES: TypedStatement = TypedStatement::new(
 /// Why a read of claim states gave no answer.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunClaimStatesReadError {
+    /// The worker id is empty; nothing was sent. The function refuses an
+    /// empty worker id (22023) whatever the runs; this read refuses it first.
+    #[error("a read of claim states needs a worker id; the worker id is empty")]
+    EmptyWorkerId,
     /// More runs than one statement reads; nothing was sent.
     #[error(
         "a read of claim states takes at most {max} runs, not {count}",
@@ -132,11 +139,24 @@ pub(crate) enum RunClaimStatesReadError {
 /// checked out as reserved work (the read decides whether running task code
 /// must stop), within the bounds of the module docs. Reads only.
 ///
-/// Errors: [`RunClaimStatesReadError::TooManyRuns`] for more than
+/// The claim generation of each run is cut to microseconds (what the column
+/// holds) before the call and before the comparison with the answers; the
+/// runs of the result carry the cut value, and two runs of one task that
+/// differ only below a microsecond are one run.
+///
+/// A live row of the same owner and the same claim generation in another
+/// status (for example PENDING after a recovery) answers
+/// `LIVE_AT_OTHER_CLAIM`: the read fails closed, and only `CLAIM_LOST` means
+/// stop. `IN_HISTORY` includes the end of the run itself: a caller must not
+/// stop a run that already ended.
+///
+/// Errors: [`RunClaimStatesReadError::EmptyWorkerId`] for an empty
+/// `worker_id`, with no run or with runs (nothing sent);
+/// [`RunClaimStatesReadError::TooManyRuns`] for more than
 /// [`MAX_RUN_CLAIM_STATES_READ`] runs (nothing sent);
 /// [`RunClaimStatesReadError::Broker`]: [`BrokerError::Statement`] for no
 /// connection within [`RUN_CLAIM_STATES_CHECKOUT_WAIT`] (nothing sent), a
-/// refusal (22023 for an empty worker id) or a cancel at the end of the read,
+/// refusal or a cancel at the end of the read,
 /// transient when its cause may clear; [`BrokerError::RowDecode`] for a row
 /// outside the statement's columns, an unknown state or evidence, or answers
 /// that are not the distinct runs in input order. No error changes a row.
@@ -146,6 +166,9 @@ pub(crate) async fn read_run_claim_states(
     worker_id: &str,
     runs: &[RunClaim],
 ) -> Result<Vec<ClaimStateOfRun>, RunClaimStatesReadError> {
+    if worker_id.is_empty() {
+        return Err(RunClaimStatesReadError::EmptyWorkerId);
+    }
     match runs.len() {
         0 => return Ok(Vec::new()),
         count if count > MAX_RUN_CLAIM_STATES_READ => {
@@ -153,6 +176,7 @@ pub(crate) async fn read_run_claim_states(
         }
         _ => {}
     }
+    let runs = runs_at_column_precision(runs);
     let statement = &RUN_CLAIM_STATES;
     let task_ids: Vec<Uuid> = runs.iter().map(|run| run.task_id).collect();
     let claim_generations: Vec<DateTime<Utc>> = runs.iter().map(|run| run.claimed_at).collect();
@@ -182,8 +206,18 @@ pub(crate) async fn read_run_claim_states(
         .map(claim_state_of_row)
         .collect::<Result<Vec<_>, _>>()
         .map_err(BrokerError::from)?;
-    answers_for_runs(runs, answers)
+    answers_for_runs(&runs, answers)
         .map_err(|error| RunClaimStatesReadError::Broker(BrokerError::from(error)))
+}
+
+/// `runs` with each claim generation cut to microseconds. Pure.
+fn runs_at_column_precision(runs: &[RunClaim]) -> Vec<RunClaim> {
+    runs.iter()
+        .map(|run| RunClaim {
+            task_id: run.task_id,
+            claimed_at: run.claimed_at.trunc_subsecs(CLAIM_GENERATION_SUBSEC_DIGITS),
+        })
+        .collect()
 }
 
 /// The run and the claim state of one row.

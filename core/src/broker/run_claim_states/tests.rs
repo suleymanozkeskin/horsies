@@ -245,23 +245,57 @@ async fn the_read_gives_each_run_its_claim_state() {
     );
 }
 
-/// An empty worker id is refused by the function (22023): a statement
-/// error, not an answer that every run is lost.
+/// An empty worker id is refused before the checkout, with runs and with
+/// none: nothing is sent, and it is no answer that every run is lost.
+#[tokio::test]
+async fn an_empty_worker_id_is_refused_and_nothing_is_sent() {
+    let pool = core_pool_for_test_url(UNUSED_URL);
+    let held = run(Uuid::new_v4(), generation());
+
+    let with_runs = read_run_claim_states(&pool, StatementLog::Off, "", &[held]).await;
+    let without_runs = read_run_claim_states(&pool, StatementLog::Off, "", &[]).await;
+
+    assert!(matches!(
+        with_runs,
+        Err(RunClaimStatesReadError::EmptyWorkerId)
+    ));
+    assert!(matches!(
+        without_runs,
+        Err(RunClaimStatesReadError::EmptyWorkerId)
+    ));
+}
+
+/// A claim generation with nanoseconds reads as its microsecond value: the
+/// column cannot hold more, and the answer is the run, not a shape error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_worker_id_is_a_statement_refusal() {
+async fn a_claim_generation_with_nanoseconds_is_read_at_microseconds() {
     let pool = crate::test_support::migrated_pool().await;
     let running = seed_running(&pool, false).await;
+    let with_nanoseconds = run(
+        running.task_id,
+        running.claimed_at + chrono::Duration::nanoseconds(789),
+    );
     let core = core_pool_for_test_url(pool.url());
 
-    let refused = read_run_claim_states(&core, StatementLog::Off, "", &[running]).await;
+    let states = read_run_claim_states(&core, StatementLog::Off, WORKER_ID, &[with_nanoseconds])
+        .await
+        .expect("the read runs");
 
-    match refused {
-        Err(RunClaimStatesReadError::Broker(BrokerError::Statement(failure))) => {
-            assert!(
-                failure.to_string().contains("worker id is required"),
-                "{failure}"
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(
+        states,
+        vec![answer(running, RunClaimState::Held(HeldPhase::Running))]
+    );
+}
+
+/// The cut is pure: nanoseconds go, microseconds stay.
+#[test]
+fn the_cut_keeps_microseconds_and_drops_nanoseconds() {
+    let input = run(
+        Uuid::new_v4(),
+        generation() + chrono::Duration::nanoseconds(999),
+    );
+
+    let cut = runs_at_column_precision(&[input]);
+
+    assert_eq!(cut, vec![run(input.task_id, generation())]);
 }

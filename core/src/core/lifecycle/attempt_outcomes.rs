@@ -80,7 +80,8 @@ pub enum AttemptWriteRefusal {
         observed: ObservedTaskState,
     },
     /// The row is live, and the fence (worker, claim generation, retry
-    /// count) does not match it.
+    /// count) does not match it; or history holds an end of this write's
+    /// class from another claim generation.
     LostClaim {
         task_id: Uuid,
         observed: ObservedTaskState,

@@ -194,10 +194,12 @@ class AlreadyApplied:
 
 @dataclass(frozen=True, slots=True)
 class LostClaim:
-    """The row is live but this caller's fence cannot match it.
+    """The caller's claim is gone: another claim holds the row or ended it.
 
-    Includes a row requeued to PENDING, whose claim fields are cleared: the
-    generation that held it is gone, which is what the caller must act on.
+    The row is live and its fence does not match, or the row is in history
+    and its claim generation or worker differs from the caller's. Includes a
+    row requeued to PENDING, whose claim fields are cleared: the generation
+    that held it is gone, which is what the caller must act on.
     """
 
     task_id: str

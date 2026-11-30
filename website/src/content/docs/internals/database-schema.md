@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1009).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1011).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -22,6 +22,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1007 | `core/migrations/1007_sub_workflow_failed_code.sql` | The code text `SUB_WORKFLOW_FAILED` in the two functions that write the error of a failed sub-workflow node (`horsies_task_error_envelope`, `horsies_workflow_child_node_result`) |
 | 1008 | `core/migrations/1008_retry_policy_keys_and_custom_category.sql` | The retry policy keys `intervals_seconds` and `retry_for`: the four validation functions of the retry policy of a workflow node (`horsies_workflow_retry_interval_entries`, `horsies_workflow_retry_code_entries`, `horsies_workflow_retry_policy_entries`, `horsies_workflow_retry_policy_value_error`). The code category `CUSTOM`: the five monitoring functions that hold the category text (`horsies_monitoring_check_scope`, `horsies_monitoring_task_list`, `horsies_monitoring_task_facets`, `horsies_monitoring_task_stats`, `horsies_monitoring_task_breakdown`) |
 | 1009 | `core/migrations/1009_outputless_plain_result.sql` | The stored result of a `COMPLETED` workflow with no output node: the plain envelope `{"__h_task_result__":true,"ok":null,"err":null}` (`horsies_workflow_try_complete`). The function `horsies_workflow_outputless_result` is dropped, and the result kind `OUTPUTLESS` is removed from `horsies_workflow_result_kind`, `horsies_workflow_err_slot` and `horsies_workflow_child_node_result` |
+| 1010 | `core/migrations/1010_terminalization_miss_claim_generation.sql` | The miss classification of a terminal write fenced on its claim generation: `horsies_terminalization_miss` answers `LOST_CLAIM` when history holds an end of the same class from another claim generation or another worker. The function is replaced in place; no row is written |
 | 1011 | `core/migrations/1011_run_claim_states.sql` | The claim state of each run that a worker holds: `horsies_run_claim_states` returns `HELD` (`NOT_STARTED`, `RUNNING` or `FINALIZING`), `CANCELLED_BY_OPERATOR` (`CANCEL_ADMIN`) or `CLAIM_LOST` (`LIVE_AT_OTHER_CLAIM`, `IN_HISTORY` or `NOT_FOUND`) for each task id and claim generation. It writes nothing |
 
 The files of migration 1000:

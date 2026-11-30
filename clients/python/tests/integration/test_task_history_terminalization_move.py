@@ -77,16 +77,48 @@ async def complete_fused(
     *,
     worker: str = WORKER,
     result: str = '{"ok":true}',
+    claimed_at: datetime | None = None,
 ) -> Any:
+    """One fused completion. Without ``claimed_at`` it fences on the live row's
+    claim generation, or on NOW() when no live row exists."""
     return (
         await connection.execute(
             text(
                 'SELECT * FROM horsies_complete_task_fused('
                 'CAST(:task_id AS uuid), :worker, '
-                'COALESCE((SELECT claimed_at FROM horsies_tasks WHERE id = CAST(:task_id AS uuid)), NOW()), '
+                'COALESCE(CAST(:claimed_at AS timestamptz), '
+                '(SELECT claimed_at FROM horsies_tasks WHERE id = CAST(:task_id AS uuid)), NOW()), '
                 ":result, TRUE, 'NOT_OBSERVED', NULL)"
             ),
-            {'task_id': task_id, 'worker': worker, 'result': result},
+            {
+                'task_id': task_id,
+                'worker': worker,
+                'result': result,
+                'claimed_at': claimed_at,
+            },
+        )
+    ).one()
+
+
+async def complete_tasks_fused(
+    connection: AsyncConnection,
+    task_id: str,
+    claimed_at: datetime,
+) -> Any:
+    """The batched fused success of one task: a one-row batch."""
+    return (
+        await connection.execute(
+            text(
+                'SELECT * FROM horsies_complete_tasks_fused('
+                'ARRAY[CAST(:task_id AS uuid)], ARRAY[CAST(:claimed_at AS timestamptz)], '
+                "ARRAY[CAST(:result AS text)], :worker, TRUE, ARRAY['NOT_OBSERVED'], ARRAY[CAST(NULL AS bigint)])"
+            ),
+            {
+                'task_id': task_id,
+                'claimed_at': claimed_at,
+                'result': '{"ok":true}',
+                'worker': WORKER,
+            },
         )
     ).one()
 
@@ -224,12 +256,33 @@ class TestMissClassification:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_storage(connection)
             task_id = await insert_live_task(connection)
-            first = await complete_fused(connection, task_id)
-            replay = await complete_fused(connection, task_id)
+            generation = await claim_generation(connection, task_id)
+            first = await complete_fused(connection, task_id, claimed_at=generation)
+            replay = await complete_fused(connection, task_id, claimed_at=generation)
             assert replay.outcome == 'ALREADY_APPLIED'
             assert replay.terminalization_kind == 'COMPLETE_FUSED'
             assert replay.terminal_at == first.terminal_at
             assert replay.observed_status == 'COMPLETED'
+
+    @pytest.mark.asyncio
+    async def test_batched_replay_is_already_applied_from_history(
+        self, terminalization_schema: HistorySchema
+    ) -> None:
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_storage(connection)
+            task_id = await insert_live_task(connection)
+            generation = await claim_generation(connection, task_id)
+            first = await complete_tasks_fused(connection, task_id, generation)
+            replay = await complete_tasks_fused(connection, task_id, generation)
+            assert first.outcome == 'APPLIED'
+            assert replay.outcome == 'ALREADY_APPLIED'
+            assert replay.ordinality == 1
+            assert replay.terminalization_kind == 'COMPLETE_FUSED'
+            assert replay.terminal_at == first.terminal_at
+            assert replay.observed_status == 'COMPLETED'
+            other_generation = generation + timedelta(seconds=1)
+            stale = await complete_tasks_fused(connection, task_id, other_generation)
+            assert stale.outcome == 'LOST_CLAIM'
 
     @pytest.mark.asyncio
     async def test_a_different_kind_of_the_same_class_is_already_applied(

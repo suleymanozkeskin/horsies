@@ -32,6 +32,14 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
         OR EXISTS (SELECT 1 FROM horsies_task_history_clock_exceptions AS e WHERE e.task_id = p_task_id)
 $$;
 
+-- The detail reader is a published reader too. This stand-in reads the history parent: one HISTORY row when history
+-- holds the id, no row otherwise. The miss classifier reads the claim generation of a history row through it.
+CREATE FUNCTION horsies_task_detail_staged(p_task_id uuid)
+RETURNS TABLE (location text, task_row horsies_task_history)
+LANGUAGE sql STABLE AS $$
+    SELECT 'HISTORY'::text, h FROM horsies_task_history h WHERE h.task_id = p_task_id LIMIT 1
+$$;
+
 -- One heartbeat leaf around NOW(), with the probe index of the run-time leaves.
 CREATE TABLE horsies_heartbeats_lc_window PARTITION OF horsies_heartbeats
     FOR VALUES FROM (now() - interval '2 days') TO (now() + interval '2 days');
@@ -1059,6 +1067,47 @@ SELECT lc_expect(
         '00000000-0000-7000-8000-000000001001', 'w1', now() - interval '1 second', '{"ok":1}', TRUE,
         'NOT_OBSERVED', NULL)),
     'ALREADY_APPLIED:COMPLETE_FUSED'
+);
+SELECT lc_expect(
+    'success: an end of another claim generation after the end in history is a lost claim, with the history claim',
+    (SELECT concat_ws('|', outcome, observed_status, observed_worker_id,
+        observed_claimed_at = now() - interval '1 second', terminal_at IS NULL)
+     FROM horsies_complete_task_fused(
+        '00000000-0000-7000-8000-000000001001', 'w1', now() - interval '2 seconds', '{"ok":1}', TRUE,
+        'NOT_OBSERVED', NULL)),
+    'LOST_CLAIM|COMPLETED|w1|t|t'
+);
+-- The history row leaves between the provenance read and the read of its claim generation (a DETACH CONCURRENTLY
+-- of its leaf, then a republish of the readers): the miss finds no row at the second read. A stand-in detail reader with no row stands for that read, in a block that
+-- rolls the stand-in back.
+CREATE FUNCTION lc_miss_with_no_detail_row(p_task_id uuid, p_claimed_at timestamptz) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_outcome text;
+BEGIN
+    BEGIN
+        EXECUTE $f$CREATE OR REPLACE FUNCTION horsies_task_detail_staged(p_task_id uuid)
+            RETURNS TABLE (location text, task_row horsies_task_history)
+            LANGUAGE sql STABLE AS 'SELECT NULL::text, NULL::horsies_task_history WHERE FALSE'$f$;
+        SELECT m.outcome INTO STRICT v_outcome
+        FROM horsies_terminalization_miss(p_task_id, 'COMPLETE_FUSED', 'OWNER_AND_GENERATION', 'w1', p_claimed_at) AS m;
+        RAISE EXCEPTION USING ERRCODE = 'raise_exception', MESSAGE = 'lc: roll back the stand-in detail reader';
+    EXCEPTION WHEN raise_exception THEN
+        RETURN v_outcome;
+    END;
+END
+$$;
+SELECT lc_expect(
+    'miss: a history row gone at the read of its claim generation is TASK_ABSENT',
+    lc_miss_with_no_detail_row('00000000-0000-7000-8000-000000001001', now() - interval '2 seconds'),
+    'TASK_ABSENT'
+);
+SELECT lc_expect(
+    'miss: the stand-in detail reader is back after the block',
+    (SELECT outcome FROM horsies_terminalization_miss(
+        '00000000-0000-7000-8000-000000001001', 'COMPLETE_FUSED', 'OWNER_AND_GENERATION', 'w1',
+        now() - interval '2 seconds')),
+    'LOST_CLAIM'
 );
 SELECT lc_task('00000000-0000-7000-8000-000000001002', 'RUNNING');
 SELECT lc_expect(
