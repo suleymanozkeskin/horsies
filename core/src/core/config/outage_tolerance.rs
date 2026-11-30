@@ -68,7 +68,7 @@ impl ByteSize {
     }
 
     /// The size in whole bytes.
-    pub const fn bytes(self) -> u64 {
+    pub const fn size_bytes(self) -> u64 {
         self.0
     }
 }
@@ -208,7 +208,7 @@ impl HeldResultsBudget {
     /// Errors: [`OutageToleranceInvalid::BudgetNotPositive`],
     /// [`OutageToleranceInvalid::BudgetAboveMaximum`].
     pub fn new(size: ByteSize) -> Result<Self, OutageToleranceInvalid> {
-        match size.bytes() {
+        match size.size_bytes() {
             0 => Err(OutageToleranceInvalid::BudgetNotPositive),
             1..=HELD_RESULTS_BUDGET_MAX_BYTES => Ok(Self(size)),
             value_bytes => Err(OutageToleranceInvalid::BudgetAboveMaximum {
@@ -234,13 +234,13 @@ impl TryFrom<u64> for HeldResultsBudget {
 
 impl From<HeldResultsBudget> for u64 {
     fn from(budget: HeldResultsBudget) -> Self {
-        budget.0.bytes()
+        budget.0.size_bytes()
     }
 }
 
 impl Serialize for HeldResultsBudget {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u64(self.0.bytes())
+        serializer.serialize_u64(self.0.size_bytes())
     }
 }
 
@@ -331,7 +331,7 @@ pub enum HeldResultsBudgetOverride {
 impl Serialize for HeldResultsBudgetOverride {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Budget { bytes } => serializer.serialize_u64(bytes.size().bytes()),
+            Self::Budget { bytes } => serializer.serialize_u64(bytes.size().size_bytes()),
             Self::NoOverride => serializer.serialize_none(),
         }
     }
@@ -391,16 +391,16 @@ mod tests {
 
     #[test]
     fn byte_size_units_multiply_by_powers_of_1024() {
-        assert_eq!(ByteSize::from_bytes(7).bytes(), 7);
-        assert_eq!(ByteSize::from_kibibytes(2).bytes(), 2_048);
-        assert_eq!(ByteSize::from_mebibytes(3).bytes(), 3_145_728);
-        assert_eq!(ByteSize::from_gibibytes(1).bytes(), 1_073_741_824);
+        assert_eq!(ByteSize::from_bytes(7).size_bytes(), 7);
+        assert_eq!(ByteSize::from_kibibytes(2).size_bytes(), 2_048);
+        assert_eq!(ByteSize::from_mebibytes(3).size_bytes(), 3_145_728);
+        assert_eq!(ByteSize::from_gibibytes(1).size_bytes(), 1_073_741_824);
     }
 
     #[test]
     fn byte_size_saturates_and_the_budget_refuses_it() {
         let size = ByteSize::from_gibibytes(u64::MAX);
-        assert_eq!(size.bytes(), u64::MAX);
+        assert_eq!(size.size_bytes(), u64::MAX);
         assert!(matches!(
             HeldResultsBudget::new(size),
             Err(OutageToleranceInvalid::BudgetAboveMaximum { .. })

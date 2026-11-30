@@ -63,6 +63,8 @@ class ProfileTiming:
     notify_poll_interval_ms: int
     outage_tolerance_ms: int
     held_results_budget_mib: int
+    connect_timeout_s: int | None
+    drain_timeout_s: int
 
     def outage_tolerance(self) -> OutageToleranceSetting:
         """The declared outage tolerance of this profile."""
@@ -109,10 +111,11 @@ FAST_TIMING: Final = ProfileTiming(
     name='fast',
     runner_heartbeat_interval_ms=1_000,
     claimer_heartbeat_interval_ms=1_000,
-    # Minimum with fail_stale_running=True is 2 * (1000 + 2000) = 6000 ms.
-    # 8000 ms yields a 4.0 s fail-closed window with clean separation from 1 s beats.
-    running_stale_threshold_ms=8_000,
-    finalizing_stale_threshold_ms=8_000,
+    # 50000 ms yields a 25 s fail-closed window. It holds the regain overhead
+    # of 17 s (connect_timeout=1, one host) and the regain bound of 25 s
+    # (outage tolerance 8 s).
+    running_stale_threshold_ms=50_000,
+    finalizing_stale_threshold_ms=30_000,
     claimed_stale_threshold_ms=4_000,
     check_interval_ms=1_000,
     crashed_worker_recovery_grace_ms=1_000,
@@ -122,6 +125,8 @@ FAST_TIMING: Final = ProfileTiming(
     notify_poll_interval_ms=1_000,
     outage_tolerance_ms=8_000,
     held_results_budget_mib=32,
+    connect_timeout_s=1,
+    drain_timeout_s=10,
 )
 
 DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
@@ -139,6 +144,8 @@ DEFAULT_BOUNDS_TIMING: Final = ProfileTiming(
     notify_poll_interval_ms=5_000,
     outage_tolerance_ms=60_000,
     held_results_budget_mib=256,
+    connect_timeout_s=None,
+    drain_timeout_s=300,
 )
 
 
@@ -152,23 +159,36 @@ def load_profile_timing(profile_name: str | None = None) -> ProfileTiming:
     raise ValueError(f'Unknown FAULT_PROFILE={raw!r}; expected "fast" or "default-bounds"')
 
 
-def fault_worker_profiles() -> dict[str, WorkerProfile]:
-    """Worker profiles used by the ``worker`` and ``reaper`` containers."""
+WORKER_PROFILE_SEATS: Final = 16
+
+
+def with_connect_timeout(url: str, seconds: int | None) -> str:
+    """``url`` with ``connect_timeout=seconds`` when the profile sets one and
+    the URL has none. Pure."""
+    if seconds is None or 'connect_timeout=' in url:
+        return url
+    separator = '&' if '?' in url else '?'
+    return f'{url}{separator}connect_timeout={seconds}'
+
+
+def fault_worker_profiles(timing: ProfileTiming) -> dict[str, WorkerProfile]:
+    """Worker profiles used by the ``worker`` and ``reaper`` containers: 16
+    seats each, and the drain timeout of ``timing``."""
     return {
         'fault-worker': WorkerProfile(
             isolated=IsolatedChildren(
-                count=4,
+                count=WORKER_PROFILE_SEATS,
                 recycle=IsolatedRecycle(after=NoTaskLimit()),
             ),
-            drain_timeout=timedelta(seconds=15),
+            drain_timeout=timedelta(seconds=timing.drain_timeout_s),
             preload=ChildPreload.LIBRARY,
         ),
         'fault-reaper': WorkerProfile(
             isolated=IsolatedChildren(
-                count=2,
+                count=WORKER_PROFILE_SEATS,
                 recycle=IsolatedRecycle(after=NoTaskLimit()),
             ),
-            drain_timeout=timedelta(seconds=15),
+            drain_timeout=timedelta(seconds=timing.drain_timeout_s),
             preload=ChildPreload.LIBRARY,
         ),
     }
@@ -185,12 +205,19 @@ def build_app_config(
 ) -> AppConfig:
     """Build an ``AppConfig`` for the Tier 1 harness without altering product code."""
     timing = load_profile_timing(profile_name)
-    resolved_db_url = db_url or os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL)
-    resolved_session_url = (
-        session_db_url
-        if session_db_url is not None
-        else os.environ.get('FAULT_SESSION_DB_URL', '')
+    resolved_db_url = with_connect_timeout(
+        db_url or os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL),
+        timing.connect_timeout_s,
     )
+    resolved_session_url = with_connect_timeout(
+        (
+            session_db_url
+            if session_db_url is not None
+            else os.environ.get('FAULT_SESSION_DB_URL', '')
+        ),
+        timing.connect_timeout_s,
+    ) if (session_db_url or os.environ.get('FAULT_SESSION_DB_URL', '')) else ''
+
 
     session_db = (
         SessionDatabaseSeparate(url=SecretStr(resolved_session_url))
@@ -210,7 +237,7 @@ def build_app_config(
         return AppConfig(
             database_outage_tolerance=timing.outage_tolerance(),
             database=database,
-            worker_profiles=fault_worker_profiles(),
+            worker_profiles=fault_worker_profiles(timing),
         )
 
     return AppConfig(
@@ -231,5 +258,5 @@ def build_app_config(
         resilience=WorkerResilienceConfig(
             notify_poll_interval_ms=timing.notify_poll_interval_ms,
         ),
-        worker_profiles=fault_worker_profiles(),
+        worker_profiles=fault_worker_profiles(timing),
     )

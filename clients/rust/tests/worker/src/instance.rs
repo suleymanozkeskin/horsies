@@ -152,14 +152,14 @@ impl Instance {
     /// The configuration of the instance on `connection`.
     pub fn config(self, connection: &Connection) -> AppConfig {
         let mut config = AppConfig::from_database_url(
-            connection.database_url.clone(),
+            with_short_connect_timeout(&connection.database_url),
             horsies::OutageTolerance::none(),
         );
         config.database.pool_size = POOL_SIZE;
         config.database.max_overflow = POOL_OVERFLOW;
         if let Some(session) = &connection.session_database_url {
             config.database.session_database = horsies::SessionDatabase::Separate {
-                url: session.clone(),
+                url: with_short_connect_timeout(session),
             };
             config.database.pgbouncer_transaction_mode = true;
         }
@@ -458,5 +458,21 @@ fn with_shared_thread(profile: WorkerProfile) -> WorkerProfile {
     WorkerProfile {
         shared_thread: SharedThreadChildren::new(1, 4).into(),
         ..profile
+    }
+}
+
+/// The connect timeout of every URL of a test app, in seconds. The regain
+/// overhead of a worker is then 17 s, so the recovery instances can set a
+/// running stale threshold of 34 s.
+const CONNECT_TIMEOUT_SECS: u32 = 1;
+
+/// `url` with `connect_timeout` of [`CONNECT_TIMEOUT_SECS`] unless it sets one.
+fn with_short_connect_timeout(url: &str) -> String {
+    match url.contains("connect_timeout=") {
+        true => url.to_owned(),
+        false => {
+            let separator = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{separator}connect_timeout={CONNECT_TIMEOUT_SECS}")
+        }
     }
 }

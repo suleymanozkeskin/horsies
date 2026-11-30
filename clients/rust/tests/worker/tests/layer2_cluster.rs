@@ -18,6 +18,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
 /// The longest wait for the outcome of a task that a running worker runs.
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
+/// The longest wait for the recovery of the task of a worker that died: the
+/// running stale threshold of the recovery instance is 34 s.
+const RECOVERY_WAIT: Duration = Duration::from_secs(120);
+
 /// The worker id that no worker has: the owner of a claim whose worker died.
 const DEAD_WORKER_ID: &str = "dead_worker_00000000";
 
@@ -149,7 +153,7 @@ async fn test_stale_running_marked_failed_on_crash() {
     crashed.kill_group();
     let _exit = crashed.wait_exit(Duration::from_secs(5)).await;
     let _recovering = suite.worker(Profile::Isolated1).await;
-    assert_eq!(failed_code(&handle, RESULT_WAIT).await, "WORKER_CRASHED");
+    assert_eq!(failed_code(&handle, RECOVERY_WAIT).await, "WORKER_CRASHED");
 }
 
 /// Python: `test_layer2_cluster.py::test_cluster_cap_not_leaked_on_failure`.

@@ -34,7 +34,7 @@ DB_URL = e2e_database_url()
 
 RUNNING_STALE_THRESHOLD_MS = 34_000
 """The smallest threshold with fail_stale_running on and a connect timeout of
-1 s (set for each worker, see `worker_env`): twice the regain overhead of
+1 s (set by `e2e_database_url`): twice the regain overhead of
 17 s."""
 
 FINALIZING_STALE_THRESHOLD_MS = 2_000

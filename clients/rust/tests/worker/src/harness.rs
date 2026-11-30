@@ -131,9 +131,6 @@ impl Suite {
         env.push((INSTANCE_ENV, self.instance.name().to_owned()));
         env.push((MARKER_DIR_ENV, self.markers.path().display().to_string()));
         env.push(("RUST_BACKTRACE", "1".to_owned()));
-        // A connect timeout of 1 s makes the regain overhead of a worker 17 s,
-        // so the recovery instances can set a running stale threshold of 34 s.
-        env.push(("PGCONNECT_TIMEOUT", "1".to_owned()));
         env
     }
 
