@@ -45,7 +45,7 @@ web = ["fastapi>=0.115.0", "uvicorn>=0.30.0"]
 # psycopg's own extras pin the C build to the psycopg version; a C build of
 # another version fails at import.
 pg-binary = ["psycopg[binary]>=3.3.7"]
-pg-c = ["psycopg[c]>=3.3.7"]
+pg-c = ["psycopg[c]>=3.3.9"]
 # The OpenTelemetry API, for `AppConfig(tracing=OtelTracing())`: spans of the
 # sends and producer metrics. The user's SDK decides what is exported. 1.30
 # is the first API whose histograms take explicit bucket bounds.

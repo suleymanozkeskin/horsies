@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -317,7 +317,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=7.2.1" },
     { name = "psycopg", specifier = ">=3.3.7" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'pg-binary'", specifier = ">=3.3.7" },
-    { name = "psycopg", extras = ["c"], marker = "extra == 'pg-c'", specifier = ">=3.3.7" },
+    { name = "psycopg", extras = ["c"], marker = "extra == 'pg-c'", specifier = ">=3.3.9" },
     { name = "psycopg-pool", specifier = ">=3.2.0" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "sqlalchemy", specifier = ">=2.0.46" },
