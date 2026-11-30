@@ -9,9 +9,10 @@ from typing import Any, AsyncGenerator, Generator
 import pytest
 import pytest_asyncio
 
+from tests.e2e.helpers.env import with_short_connect_timeout
 from tests.session_database import suite_database_url
 
-DB_URL = suite_database_url()
+DB_URL = with_short_connect_timeout(suite_database_url())
 """The one database of this e2e process and of every subprocess it starts.
 
 Bound here, before the task modules below are imported. A task module reads
@@ -33,7 +34,6 @@ from tests.e2e.helpers.db import cleanup_tables
 from tests.e2e.helpers.env import (
     TASK_MODULE_URL_ENV_NAME,
     database_url_mismatches,
-    with_short_connect_timeout,
     e2e_database_url_in,
 )
 from tests.e2e.helpers.session_broker import initialize_session_broker
@@ -81,10 +81,7 @@ def _observed_database_urls() -> dict[str, str]:
 def one_database_for_test_process_and_subprocesses() -> None:
     """Fail the session when a source would use another database than
     ``DB_URL``."""
-    mismatches = database_url_mismatches(
-        with_short_connect_timeout(DB_URL),
-        _observed_database_urls(),
-    )
+    mismatches = database_url_mismatches(DB_URL, _observed_database_urls())
     assert mismatches == [], (
         'e2e sources resolve another database than the session database:\n'
         + '\n'.join(mismatches)

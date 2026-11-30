@@ -28,10 +28,11 @@ from tests.e2e.helpers.worker import run_worker
 from tests.e2e.tasks import instance_left_work_marker as instance
 
 LEFT_WORK_INSTANCE = 'tests.e2e.tasks.instance_left_work_marker:app'
-LEFT_WORK_SECONDS = 40.0
-"""How long the left work holds the loop: past running_stale_threshold_ms
-(34 s) and finalizing_stale_threshold_ms (2 s) of the instance, and within
-the parent backstop after a return."""
+LEFT_WORK_SECONDS = 30.0
+"""How long the left work holds the loop: past finalizing_stale_threshold_ms
+(2 s) of the instance, and within the parent backstop after a return
+(31.3 s). The running stale threshold of the instance is 34 s, above the
+backstop, so the work cannot also outlast it."""
 POLL_INTERVAL_S = 0.1
 OUTCOME_TIMEOUT_S = 120.0
 TERMINAL = ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED')
@@ -65,7 +66,7 @@ def _work_marker_state(path: str) -> str:
 async def test_left_work_past_the_stale_thresholds_keeps_its_row_beaten(
     left_work_marker_broker: PostgresBroker,
 ) -> None:
-    """The work that the task left holds the loop for 40 s. The row gets no
+    """The work that the task left holds the loop for 30 s. The row gets no
     finalizing marker before that work ended, the worker beats it the whole
     time, and the reaper leaves it: it completes with what the task
     returned, with no retry."""
