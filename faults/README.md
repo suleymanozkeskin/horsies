@@ -1,10 +1,10 @@
 # Horsies Fault Harness
 
-Reproducible fault-injection suite for Horsies durability and recovery verification.
+Reproducible black-box fault-injection suite for Horsies durability and recovery verification.
 
-## Tier 1 Scope
+## Scope
 
-Tier 1 exercises one PostgreSQL instance, Toxiproxy (`worker-pg`, `worker-session-pg`,
+The Compose stack runs one PostgreSQL instance, Toxiproxy (`worker-pg`, `worker-session-pg`,
 and `producer-pg`), and isolated worker containers (`init: true`) on a private Docker
 Compose network with **zero host port bindings** and **no privileged network
 operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
@@ -19,8 +19,33 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) | Python | Yes (`default-bounds`) |
 | L9 | Downstream `reset_peer` on producer `send()` (9A keyed+resend, 9B unkeyed+resend, 9C negative control) | Python | No |
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
-| L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated `BeatMisses` fallback (session proxy disabled) | Python | No |
+| L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
+
+## Black-Box Rules
+
+- Fault rows drive public APIs (`TaskHandle`, `WorkflowHandle`, `Horsies`, `horsies.monitoring`) and real processes.
+- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, and external marker/fenced tables).
+- No verdict reads internal log strings. Container logs (`DockerCtl.diagnostic_logs`) are captured strictly as diagnostic artifacts under `out/logs/` and startup error messages.
+- No custom white-box decoders of internal binary/JSON columns: attempt history and task/workflow state are read via `horsies.monitoring`.
+- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) and runner timestamps (`L1`, `L7`, `L16`, `L17`) assume all containers share one Docker host kernel clock.
+
+## Permitted Direct Database Reads
+
+Every remaining direct SQL query in `faults/tier1/` is listed below with its reason; any unlisted internal table read is a defect:
+
+| File | Function | Tables / Catalogs | Reason |
+| --- | --- | --- | --- |
+| `harness/db.py` | `wait_postgres`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*` | Harness test-isolation setup and cleanup between rows |
+| `harness/db.py` | `fetch_external_write_summary` | `fault_fenced_*`, `fault_unfenced_writes` | External harness side-effect tables (user-domain store under test) |
+| `harness/db.py` | `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `has_waiting_lock_on_table` | `pg_stat_activity`, `pg_locks` | PostgreSQL system catalogs used as external observables for backend readiness, `LISTEN` disconnect proof (`L16`), and lock contention proof (`L17`) |
+| `harness/db.py` | `fetch_live_finalizing_at_set` | `horsies_tasks.finalizing_at` | Diagnostic metric in `L2` (public `TaskDetail` already drives the pre-commit `RUNNING` trigger check) |
+| `harness/db.py` | `fetch_phase2_pending_count` | `horsies_workflow_phase2_pending` | Trigger observation in `L4` (whether a phase-2 handoff row is in flight right before PostgreSQL restart; no public API exposes the internal pending queue) |
+| `harness/invariants.py` | `check_all_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
+| `harness/invariants.py` | `check_all_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
+| `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
+
+Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStateInfo`), `L3` reclaim counts, `L4` workflow task lists, and `L9` subcase task counts all run strictly through public `Horsies` and `horsies.monitoring` APIs.
 
 ## Timing Profiles
 
@@ -34,10 +59,10 @@ Select with `FAULT_PROFILE`:
   `max_claim_renew_age_ms=6000`).
   - **Known constant gap:** `LIVENESS_REGAIN_BOUND` (`60s`) and
     `OWNER_GONE_SPAN` (`75s`) in `core/src/worker/liveness.rs:62,71` are compiled
-    constants with no runtime override. Product code is untouched in baseline
+    constants with no runtime override. Product code is untouched in these
     runs, so `L7` marks `INCONCLUSIVE` in `fast` (`4.0s < 60.0s`) and `L1`
     notes that `fast`'s `4.0s` fail-closed window confounds `blackhole_5s`.
-- `default-bounds`: production `v0.8.2` defaults (`RecoveryConfig()`:
+- `default-bounds`: production defaults (`RecoveryConfig()`:
   `runner_heartbeat_interval_ms=30000`, `running_stale_threshold_ms=300000` ->
   `fail_closed_window=150.0s`, `finalizing_stale_threshold_ms=300000`,
   `claimed_stale_threshold_ms=120000`, `check_interval_ms=30000`,
@@ -47,29 +72,37 @@ Select with `FAULT_PROFILE`:
 
 ## Verdict Rubric
 
-Defined authoritatively in `faults/tier1/harness/report.py` and applied consistently across all rows:
+Defined authoritatively by the closed `Verdict` enum in `faults/tier1/harness/report.py` and applied consistently across all rows:
 
-- **`GREEN`**: Fault trigger was empirically verified, shared SQL invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
-- **`AMBER`**: Fault trigger was empirically verified and Horsies internal SQL invariants held (`0` violations), **but** the safe Horsies API still exhibits an inherent at-least-once limit or an open phase gap (e.g., L2 lost finalize / unfenced duplicate on `SIGKILL`; L5 zombie child executing unfenced writes after claim loss while parent is `SIGSTOP`'d; L4 worker/reaper requiring supervisor restart after a brief DB restart).
-- **`RED`**: A durability invariant, shared SQL invariant, or uncaught post-injection recovery/completion check failed.
-- **`INCONCLUSIVE`**: The target fault trigger or profile timing window could not be proved (e.g., L7 in `fast` due to compiled `LIVENESS_REGAIN_BOUND=60s`, or L2/L3/L4/L9/L16 if the fault window was missed). Never reported as `GREEN`.
-- **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase or pre-injection body failure). Post-injection exceptions always record `RED`.
+- **`GREEN`**: Fault trigger was empirically proven (`fault_proof` non-empty), shared invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
+- **`AMBER`**: Fault trigger was empirically proven (`fault_proof` non-empty) and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` (`path:line`). An undocumented limit or open defect is **`RED`**, never `AMBER`.
+- **`RED`**: Fault trigger was proven (`fault_proof` non-empty) and a durability invariant, shared invariant, or uncaught post-injection recovery/completion check failed, or an undocumented limit was observed.
+- **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast` due to compiled `LIVENESS_REGAIN_BOUND=60s`). Never reported as `GREEN`.
+- **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase, injection-tool error, or invariant-check DB failure). Post-injection product exceptions record `RED`.
+- **`NOT_EXERCISED`**: No run reached the fault (row not built, skipped due to an unmet host requirement, or a row precondition/retry budget did not reach fault injection).
 
 ## Shared Invariants
 
-Every test runs the shared SQL invariant checker (`faults/tier1/harness/invariants.py`)
-against PostgreSQL after the workload settles:
+Every test runs the shared invariant checker (`faults/tier1/harness/invariants.py`)
+after the workload settles:
 
 1. Each sent task has zero rows in `horsies_tasks` and exactly one terminal row
    in `horsies_task_history` (no duplicates anywhere in history).
-2. Recorded attempts per task satisfy `len(attempts) <= max_retries + 1` with
-   dense attempt numbering `1..=N`.
+2. Recorded attempts per task (read through `horsies.monitoring.get_task_detail`
+   with bounded transient DB retries) satisfy `len(attempts) <= max_retries + 1`
+   with dense attempt numbering `1..=N`.
 3. No two attempts of the same task both commit to the fenced external table
    (`fault_fenced_committed`).
 4. No workflow node in `horsies_workflow_tasks` stays non-terminal after its
    workflow is terminal; no `RUNNING` workflow remains after all its nodes are
    terminal (after one reaper cycle); no unresolved rows stay in
    `horsies_workflow_phase2_pending` or `horsies_workflow_recovery_failures`.
+5. Every worker/reaper exit code matches its expected lifecycle set:
+   `CLEAN_STOP` (`{0}`), `FAIL_CLOSED` (`{1, 77, 79}`),
+   `CLEAN_OR_FAIL_CLOSED` (`{0, 1, 77, 79}`), or `INJECTED_SIGKILL` (`{137}`).
+6. Every keyed send has at most one task (verified via observed handle IDs and
+   public same-key replay) and every recurring schedule (`ScheduleStateInfo` via
+   `horsies.monitoring.list_schedules`) points to an existing task.
 
 ## Running in CI
 
@@ -77,16 +110,15 @@ The suite runs on GitHub Actions `ubuntu-latest` via `.github/workflows/fault-su
 (`push` to `fault/**` and `workflow_dispatch`). It is intentionally separate from
 `.github/workflows/tests.yml`.
 
-- **Baseline mode (`assert_all_green=false`, default):** `RED`, `AMBER`, and
-  `INCONCLUSIVE` verdicts are recorded in the report without failing the CI job;
-  only shared SQL invariant violations or uncaught harness/post-fault exceptions
-  fail the job. Set `assert_all_green=true` to fail the job on any non-`GREEN`
-  verdict.
+- **Baseline mode (`assert_all_green=false`, default):** `RED`, `AMBER`, `INCONCLUSIVE`,
+  and `NOT_EXERCISED` verdicts are recorded in the report without failing the CI job;
+  only shared invariant violations or uncaught harness/post-fault exceptions fail the job.
+  Set `assert_all_green=true` to fail the job on any non-`GREEN` verdict.
 - **Concurrency:** Grouped by `ref + event_name + profile`, so manual
   `workflow_dispatch` runs do not cancel in-progress `push` runs (or runs of
   another timing profile) on the same branch.
 
 Artifacts written to `faults/tier1/out/`:
 - `report.json` — structured per-row observations, timings, and verdicts
-- `report.md` — Markdown baseline matrix table
-- `logs/` — per-row `worker` and `reaper` container logs
+- `report.md` — Markdown run matrix table
+- `logs/` — per-row `worker` and `reaper` container diagnostic logs

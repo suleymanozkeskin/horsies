@@ -1,39 +1,57 @@
-"""Structured JSON + Markdown baseline matrix recorder for Tier 1 fault runs.
+"""Structured JSON + Markdown report recorder for fault-injection runs.
 
-Verdict rubric (shared across all Tier 1 rows):
-- ``GREEN``: Fault trigger was empirically verified, shared SQL invariants
-  passed (0 violations), and the row's durability property held under its
-  documented precondition (including when a negative control exercises a
-  precondition violation to prove why the safe API is required, as in L9 9C).
-- ``AMBER``: Fault trigger was empirically verified and Horsies internal SQL
-  invariants held (0 violations), but the safe Horsies API still exhibits an
-  inherent at-least-once limit or an open phase gap (e.g., L2 lost finalize /
-  unfenced duplicate on SIGKILL; L5 zombie child executing unfenced writes
-  after claim loss while parent is SIGSTOPd; L4 worker/reaper requiring
-  supervisor restart on a brief DB restart).
-- ``RED``: A durability invariant, shared SQL invariant, or post-fault check
-  failed (e.g., L1 result lost past 3.5s fixed retries; L3 task failed
-  WORKER_CRASHED with zero body execution on start_attempt reply RST; or an
-  uncaught timeout/failure occurring after fault injection).
-- ``INCONCLUSIVE``: Fault injection or its required timing/trigger precondition
-  could not be proved in this profile or run (e.g., L7 under ``fast`` where
-  compiled ``LIVENESS_REGAIN_BOUND=60s`` is unreachable; L3/L4/L9/L16 if the
-  target fault window was missed). Never recorded as ``GREEN``.
+Verdict rubric (shared across all fault rows):
+- ``GREEN``: Fault trigger was empirically proven by external observables
+  (recorded in ``fault_proof``), shared invariants passed (0 violations), and
+  the row's durability property held under its documented precondition
+  (including negative controls where the documented limit shows exactly as docs
+  state it and nothing else fails).
+- ``AMBER``: Fault trigger was empirically proven (``fault_proof``) and shared
+  invariants held (0 violations), and the row's invariant holds only with a
+  limit explicitly stated in the public documentation at ``doc_limit_ref``. An
+  undocumented limit or open defect is ``RED``, never ``AMBER``.
+- ``RED``: Fault trigger was proven (``fault_proof``) and a durability
+  invariant or shared invariant failed, an undocumented limit was observed, or
+  an uncaught post-injection failure occurred.
+- ``INCONCLUSIVE``: Fault injection ran, but external observables could not
+  prove that the fault hit the required window or timing. Never reported as
+  ``GREEN``.
 - ``SETUP_FAILED``: Harness setup failed *before* fault injection started
   (pytest setup phase or pre-injection test body failure). Never recorded for
   post-injection failures.
+- ``NOT_EXERCISED``: No run reached the fault (row not built, skipped due to
+  missing host requirement, or a row precondition/retry budget did not reach
+  fault injection).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Final
 
-Verdict = Literal['GREEN', 'AMBER', 'RED', 'INCONCLUSIVE', 'SETUP_FAILED']
+DOC_LIMIT_REF_RE: Final = re.compile(r'^[^\s:]+:\d+(?:-\d+)?$')
+
+
+class Verdict(str, Enum):
+    """Closed verdict vocabulary shared by every fault row and manifest entry."""
+
+    GREEN = 'GREEN'
+    AMBER = 'AMBER'
+    RED = 'RED'
+    INCONCLUSIVE = 'INCONCLUSIVE'
+    SETUP_FAILED = 'SETUP_FAILED'
+    NOT_EXERCISED = 'NOT_EXERCISED'
+
+
+PROOF_REQUIRED_VERDICTS: Final[frozenset[Verdict]] = frozenset(
+    {Verdict.GREEN, Verdict.AMBER, Verdict.RED},
+)
 
 
 @dataclass(slots=True)
@@ -48,8 +66,40 @@ class RowRecord:
     summary: str
     duration_s: float
     invariants_ok: bool
+    fault_proof: str | None = None
+    doc_limit_ref: str | None = None
     invariant_violations: list[str] = field(default_factory=list)
     metrics: dict[str, Any] = field(default_factory=dict)
+
+
+def validate_row_record(entry: RowRecord) -> None:
+    """Enforce rubric invariants before recording a row.
+
+    - ``GREEN``, ``AMBER``, and ``RED`` require a non-empty ``fault_proof``
+      naming the external observable that proved the fault hit.
+    - ``AMBER`` additionally requires ``doc_limit_ref`` citing ``path:line``
+      (or ``path:start-end``) in the public docs.
+    """
+    if not isinstance(entry.verdict, Verdict):
+        raise TypeError(
+            f'{entry.row}: verdict must be a Verdict enum member, got {entry.verdict!r}',
+        )
+    if entry.verdict in PROOF_REQUIRED_VERDICTS:
+        proof = (entry.fault_proof or '').strip()
+        if not proof:
+            raise ValueError(
+                f'{entry.row}: {entry.verdict.value} verdict requires a non-empty '
+                'fault_proof naming the external observable that proved the fault',
+            )
+    if entry.verdict is Verdict.AMBER:
+        ref = (entry.doc_limit_ref or '').strip()
+        if not ref or DOC_LIMIT_REF_RE.fullmatch(ref) is None:
+            raise ValueError(
+                f'{entry.row}: AMBER verdict requires doc_limit_ref in "path:line" or '
+                f'"path:start-end" form citing the documentation line that states the '
+                f'limit, got {entry.doc_limit_ref!r} '
+                '(undocumented limits must be recorded as RED)',
+            )
 
 
 class BaselineReporter:
@@ -71,6 +121,7 @@ class BaselineReporter:
         return row in self._rows
 
     def record(self, entry: RowRecord) -> None:
+        validate_row_record(entry)
         self._rows[entry.row] = entry
         self.flush()
 
@@ -89,6 +140,12 @@ class BaselineReporter:
         git_sha = os.environ.get('FAULT_GIT_SHA', '')
         rows = self.ordered_rows()
 
+        serialized_rows: list[dict[str, Any]] = []
+        for row in rows:
+            data = asdict(row)
+            data['verdict'] = row.verdict.value
+            serialized_rows.append(data)
+
         payload = {
             'profile': self._profile,
             'git_sha': git_sha,
@@ -100,7 +157,7 @@ class BaselineReporter:
                 'core/src/worker/liveness.rs are compiled pub consts with no '
                 'runtime override; the fast profile keeps product code untouched.'
             ),
-            'rows': [asdict(r) for r in rows],
+            'rows': serialized_rows,
         }
         (self._out_dir / 'report.json').write_text(
             json.dumps(payload, indent=2, sort_keys=False) + '\n',
@@ -117,7 +174,7 @@ class BaselineReporter:
             '',
             '> **Constant gap note (`fast` profile):** `LIVENESS_REGAIN_BOUND` (60s) and '
             '`OWNER_GONE_SPAN` (75s) in `core/src/worker/liveness.rs` are compiled `pub const` '
-            'values with no runtime override. Product code is unmodified in baseline runs.',
+            'values with no runtime override. Product code is unmodified in these runs.',
             '',
             '| Row | Fault | Invariant | Client(s) | Precondition | Result | Calibrated | Observation | CI Run |',
             '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
@@ -125,10 +182,15 @@ class BaselineReporter:
         ci_cell = f'[run]({ci_run_url})' if ci_run_url else 'N/A'
         for r in rows:
             cal = 'Yes' if r.calibrated else 'No'
-            obs = r.summary.replace('|', '\\|').replace('\n', ' ')
+            obs_text = (
+                f'{r.summary} [doc: {r.doc_limit_ref}]'
+                if r.doc_limit_ref
+                else r.summary
+            )
+            obs = obs_text.replace('|', '\\|').replace('\n', ' ')
             lines.append(
                 f'| {r.row} | {r.fault} | {r.invariant} | {r.clients} | '
-                f'{r.precondition} | **{r.verdict}** | {cal} | {obs} | {ci_cell} |'
+                f'{r.precondition} | **{r.verdict.value}** | {cal} | {obs} | {ci_cell} |',
             )
         lines.append('')
         (self._out_dir / 'report.md').write_text('\n'.join(lines), encoding='utf-8')
