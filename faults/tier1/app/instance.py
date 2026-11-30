@@ -192,6 +192,21 @@ def fault_echo(*, label: str) -> Result[str, TaskError]:
     return Ok(label)
 
 
+@app.task(name='fault_l9_echo_9a')
+def fault_l9_echo_9a(*, label: str) -> Result[str, TaskError]:
+    return Ok(label)
+
+
+@app.task(name='fault_l9_echo_9b')
+def fault_l9_echo_9b(*, label: str) -> Result[str, TaskError]:
+    return Ok(label)
+
+
+@app.task(name='fault_l9_echo_9c')
+def fault_l9_echo_9c(*, label: str) -> Result[str, TaskError]:
+    return Ok(label)
+
+
 # ---------------------------------------------------------------------------
 # L1: DB outage during finalize (2s, 5s, 30s)
 # ---------------------------------------------------------------------------

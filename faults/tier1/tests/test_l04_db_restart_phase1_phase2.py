@@ -4,8 +4,9 @@ Launches 8 four-node diamond workflows (A -> B, A -> C, B+C -> D), waits until
 phase-1/phase-2 work is provably in flight (observed via public
 ``horsies.monitoring.get_workflow_run`` plus ``horsies_workflow_phase2_pending``),
 then restarts the ``postgres`` container mid-flight.
-Records ``INCONCLUSIVE`` if the mid-flight trigger is never reached, and
-explicitly reports whether ``worker`` or ``reaper`` exited during the restart.
+Records ``NOT_EXERCISED`` if the mid-flight trigger is never reached (no DB
+restart was executed), and explicitly checks whether ``worker`` or ``reaper``
+exited during the restart.
 """
 
 from __future__ import annotations
@@ -22,31 +23,29 @@ from horsies import OnError, Succeeded, TaskNode, WorkflowHandle, WorkflowSpec, 
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import app, fault_l4_join, fault_l4_step
-from faults.tier1.harness.db import (
-    fetch_phase2_pending_count,
-    fetch_task_ids_by_name,
-    wait_postgres,
-)
+from faults.tier1.harness.db import fetch_phase2_pending_count, wait_postgres
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import (
     TERMINAL_WORKFLOW_STATUSES,
+    list_task_ids_by_name,
     read_workflow_detail,
     wait_workflow_handle_detail,
 )
-from faults.tier1.harness.report import RowRecord, Verdict
+from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import L4Observation, decide_l04_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 WORKFLOW_COUNT: Final = 8
 STEP_SLEEP_MS: Final = 350
 TRIGGER_TIMEOUT_S: Final = 20.0
 TRIGGER_POLL_S: Final = 0.05
+MIN_COMPLETED_NODES_TRIGGER: Final = 2
 PG_RESTART_TIMEOUT_S: Final = 2
 PG_READY_TIMEOUT_S: Final = 45.0
 WF_WAIT_MIN_S: Final = 90.0
 WF_WAIT_MARGIN_S: Final = 45.0
+WF_REAPER_CYCLES: Final = 4
 REAPER_SETTLE_MARGIN_S: Final = 0.5
-FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77, 79})
-FAIL_CLOSED_DOC_REF: Final = 'website/src/content/docs/workers/worker-architecture.md:416'
 
 
 def build_l4_diamond_workflow(
@@ -139,7 +138,6 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
 
     workflow_ids = [str(wid) for wid in workflow_uuids]
 
-    # Wait for concrete mid-flight workflow progress (completed nodes + still-running DAGs).
     trigger_deadline = time.monotonic() + TRIGGER_TIMEOUT_S
     trigger_proven = False
     progress_at_restart = {
@@ -154,7 +152,7 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
             workflow_uuids,
         )
         if progress_at_restart['phase2_pending'] >= 1 or (
-            progress_at_restart['completed_nodes'] >= 2
+            progress_at_restart['completed_nodes'] >= MIN_COMPLETED_NODES_TRIGGER
             and progress_at_restart['running_workflows'] >= 1
             and progress_at_restart['incomplete_nodes'] >= 1
         ):
@@ -170,8 +168,23 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
             ),
         )
         all_wf_task_ids = (
-            fetch_task_ids_by_name(fault_env.direct_db_url, task_name='fault_l4_step')
-            + fetch_task_ids_by_name(fault_env.direct_db_url, task_name='fault_l4_join')
+            await list_task_ids_by_name(instance.app, task_name='fault_l4_step')
+            + await list_task_ids_by_name(instance.app, task_name='fault_l4_join')
+        )
+        decision = decide_l04_verdict(
+            L4Observation(
+                trigger_proven=False,
+                workflow_count=WORKFLOW_COUNT,
+                completed_workflows=WORKFLOW_COUNT,
+                output_mismatch_count=0,
+                pg_restart_s=0.0,
+                fail_closed_window_s=fault_env.timing.fail_closed_window_s,
+                worker_restarted=False,
+                reaper_restarted=False,
+                exited_codes=(),
+                pre_restart_phase2_pending=progress_at_restart['phase2_pending'],
+                pre_restart_completed_nodes=progress_at_restart['completed_nodes'],
+            ),
         )
         record = RowRecord(
             row='L4',
@@ -179,14 +192,15 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
             invariant='Every node finishes once, every dependent enqueued once, all workflows COMPLETE',
             clients='Python',
             precondition='fsync=on, synchronous_commit=on; workflow phase-2 pending recovery enabled',
-            verdict=Verdict.INCONCLUSIVE,
+            verdict=decision.verdict,
             calibrated=False,
             summary=(
-                f'Mid-flight workflow trigger not reached within {TRIGGER_TIMEOUT_S}s: '
-                f'{progress_at_restart}'
+                f'NOT_EXERCISED: mid-flight workflow trigger not reached within {TRIGGER_TIMEOUT_S}s '
+                f'(no DB restart injected): {progress_at_restart}'
             ),
             duration_s=round(time.monotonic() - started, 2),
             invariants_ok=True,
+            fault_proof=decision.fault_proof,
             metrics={'trigger_proven': False, 'progress_at_restart': progress_at_restart},
         )
         await fault_env.verify_and_record(
@@ -196,15 +210,13 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
         )
         return
 
-    fault_env.mark_fault_injected('L4 postgres restart mid-workflow')
     t_restart = time.monotonic()
     fault_env.docker.restart('postgres', timeout_s=PG_RESTART_TIMEOUT_S)
+    fault_env.mark_fault_injected('L4 postgres restart mid-workflow')
     wait_postgres(fault_env.direct_db_url, timeout_s=PG_READY_TIMEOUT_S)
     t_pg_back = time.monotonic()
     pg_restart_s = round(t_pg_back - t_restart, 2)
 
-    # Record whether worker/reaper stayed alive across the DB restart. If either
-    # exited, capture its exit code for invariant 5 and restart it so recovery completes.
     worker_after_pg = fault_env.docker.inspect('worker')
     reaper_after_pg = fault_env.docker.inspect('reaper')
     worker_restarted = not worker_after_pg.running
@@ -214,14 +226,14 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
         fault_env.record_worker_exit(
             'worker',
             worker_after_pg,
-            expectation=ExitExpectation.DOCUMENTED,
+            expectation=ExitExpectation.FAIL_CLOSED,
         )
         exited_codes.append(worker_after_pg.exit_code)
     if reaper_restarted:
         fault_env.record_worker_exit(
             'reaper',
             reaper_after_pg,
-            expectation=ExitExpectation.DOCUMENTED,
+            expectation=ExitExpectation.FAIL_CLOSED,
         )
         exited_codes.append(reaper_after_pg.exit_code)
     if reaper_restarted:
@@ -231,7 +243,9 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
 
     wait_bound_s = max(
         WF_WAIT_MIN_S,
-        fault_env.timing.running_stale_s + fault_env.timing.check_interval_s * 4 + WF_WAIT_MARGIN_S,
+        fault_env.timing.running_stale_s
+        + fault_env.timing.check_interval_s * WF_REAPER_CYCLES
+        + WF_WAIT_MARGIN_S,
     )
     results = await asyncio.gather(
         *(
@@ -250,25 +264,25 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
         if not (is_ok(read) and isinstance(read.ok_value, Succeeded) and read.ok_value.value == expected):
             output_mismatches.append(f'{label}: got={read!r} expected={expected!r}')
 
-    doc_limit_ref: str | None = None
-    if completed_wfs != WORKFLOW_COUNT or output_mismatches:
-        verdict = Verdict.RED
-    elif worker_restarted or reaper_restarted:
-        documented_fail_closed = (
-            pg_restart_s >= fault_env.timing.fail_closed_window_s
-            and all(code in FAIL_CLOSED_EXIT_CODES for code in exited_codes)
-        )
-        if documented_fail_closed:
-            verdict = Verdict.AMBER
-            doc_limit_ref = FAIL_CLOSED_DOC_REF
-        else:
-            verdict = Verdict.RED
-    else:
-        verdict = Verdict.GREEN
+    decision = decide_l04_verdict(
+        L4Observation(
+            trigger_proven=trigger_proven,
+            workflow_count=WORKFLOW_COUNT,
+            completed_workflows=completed_wfs,
+            output_mismatch_count=len(output_mismatches),
+            pg_restart_s=pg_restart_s,
+            fail_closed_window_s=fault_env.timing.fail_closed_window_s,
+            worker_restarted=worker_restarted,
+            reaper_restarted=reaper_restarted,
+            exited_codes=tuple(exited_codes),
+            pre_restart_phase2_pending=progress_at_restart['phase2_pending'],
+            pre_restart_completed_nodes=progress_at_restart['completed_nodes'],
+        ),
+    )
 
     all_wf_task_ids = (
-        fetch_task_ids_by_name(fault_env.direct_db_url, task_name='fault_l4_step')
-        + fetch_task_ids_by_name(fault_env.direct_db_url, task_name='fault_l4_join')
+        await list_task_ids_by_name(instance.app, task_name='fault_l4_step')
+        + await list_task_ids_by_name(instance.app, task_name='fault_l4_join')
     )
 
     record = RowRecord(
@@ -277,7 +291,7 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
         invariant='Every node finishes once, every dependent enqueued once, all workflows COMPLETE',
         clients='Python',
         precondition='fsync=on, synchronous_commit=on; workflow phase-2 pending recovery enabled',
-        verdict=verdict,
+        verdict=decision.verdict,
         calibrated=False,
         summary=(
             f'{completed_wfs}/{WORKFLOW_COUNT} workflows COMPLETED in '
@@ -291,7 +305,8 @@ async def test_l04_db_restart_phase1_phase2(fault_env: FaultEnv) -> None:
         ),
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
-        doc_limit_ref=doc_limit_ref,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'workflow_count': WORKFLOW_COUNT,
             'trigger_proven': trigger_proven,

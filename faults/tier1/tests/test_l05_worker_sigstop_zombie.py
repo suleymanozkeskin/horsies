@@ -3,22 +3,8 @@
 Sends ``SIGSTOP`` strictly to the ``horsies worker`` parent PID (via Docker Exec
 API; ``compose.yaml`` uses ``init: true`` so the worker parent is not PID 1),
 keeping the isolated task child process unfrozen and running in its own session.
-
-Sequence:
-1. Attempt 1 enters ``fault_l5_zombie`` on ``worker`` and records both child
-   ``pid`` and worker parent ``ppid``.
-2. ``reaper`` starts; harness sends ``SIGSTOP`` to ``parent_pid`` only and
-   verifies via ``/proc/<pid>/status`` that parent is ``T`` (stopped) while
-   child remains alive.
-3. Releases ``go_attempt_2`` only; waits via ``TaskHandle.get_async`` for
-   ``reaper`` to fail stale attempt 1 as ``WORKER_CRASHED`` and finish attempt 2
-   ``COMPLETED`` (committing ``fencing_token=2`` to ``fault_fenced_committed``).
-4. **While ``parent_pid`` is still ``SIGSTOP``'d**, releases ``go_attempt_1``
-   and observes whether live zombie attempt 1 still executes after claim loss
-   (fenced write refused into ``fault_fenced_refusals``; unfenced write
-   duplicated into ``fault_unfenced_writes``).
-5. Sends ``SIGCONT`` to ``parent_pid`` and verifies the worker fails closed
-   without corrupting Horsies task history.
+Verifies post-SIGCONT worker exit behavior in the verdict via pure
+``decide_l05_verdict``.
 """
 
 from __future__ import annotations
@@ -33,8 +19,10 @@ from horsies import is_ok
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l5_zombie
 from faults.tier1.harness.db import fetch_external_write_summary
+from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import wait_task_handle_detail
-from faults.tier1.harness.report import RowRecord, Verdict
+from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import L5Observation, decide_l05_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 HOLD_TIMEOUT_MIN_S: Final = 90.0
@@ -46,7 +34,6 @@ ATTEMPT2_WAIT_MARGIN_S: Final = 90.0
 ZOMBIE_FINISH_TIMEOUT_S: Final = 10.0
 EXIT_WAIT_MIN_S: Final = 10.0
 EXIT_WAIT_MARGIN_S: Final = 5.0
-DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:78'
 
 
 @pytest.mark.fault_row('L5')
@@ -90,10 +77,10 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
     attempt1_resumed_while_parent_stopped = False
 
     try:
-        fault_env.mark_fault_injected(f'L5 SIGSTOP parent_pid={parent_pid}')
         t_sigstop = time.monotonic()
         fault_env.docker.signal_pid('worker', parent_pid, 'SIGSTOP')
         stopped_parent = True
+        fault_env.mark_fault_injected(f'L5 SIGSTOP parent_pid={parent_pid}')
         time.sleep(SIGSTOP_SETTLE_S)
 
         parent_state_stopped = fault_env.docker.proc_state('worker', parent_pid)
@@ -149,29 +136,37 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
     worker_exit = fault_env.docker.wait_exit('worker', timeout_s=exit_wait_s)
     t_worker_exit = time.monotonic()
     worker_state_final = fault_env.docker.inspect('worker')
+    if not worker_state_final.running:
+        fault_env.record_worker_exit(
+            'worker',
+            worker_state_final,
+            expectation=ExitExpectation.FAIL_CLOSED,
+        )
 
     ext = fetch_external_write_summary(fault_env.direct_db_url, task_id)
-    committed_attempts = [c['attempt'] for c in ext['committed']]
-    refused_attempts = [r['attempt'] for r in ext['refusals']]
-    unfenced_attempts = [u['attempt'] for u in ext['unfenced']]
-
+    committed_attempts = [int(c['attempt']) for c in ext['committed']]
+    refused_attempts = [int(r['attempt']) for r in ext['refusals']]
+    unfenced_attempts = [int(u['attempt']) for u in ext['unfenced']]
     attempt_nums = [a.attempt for a in detail.attempts]
-    horsies_ok = detail.task_row.status == 'COMPLETED' and attempt_nums == [1, 2]
-    fenced_ok = committed_attempts == [2]
-    unfenced_duplicated = len(unfenced_attempts) > 1
 
-    doc_limit_ref: str | None = None
-    if not (horsies_ok and fenced_ok):
-        verdict = Verdict.RED
-    elif (
-        unfenced_duplicated
-        or attempt1_finished_while_parent_stopped
-        or attempt1_resumed_while_parent_stopped
-    ):
-        verdict = Verdict.AMBER
-        doc_limit_ref = DOC_LIMIT_REF
-    else:
-        verdict = Verdict.GREEN
+    decision = decide_l05_verdict(
+        L5Observation(
+            parent_stopped_proven=(
+                parent_state_stopped == 'T' and parent_state_before_child_release == 'T'
+            ),
+            child_running_while_stopped=child_state_while_parent_stopped not in (None, 'T'),
+            status=detail.task_row.status,
+            attempts=tuple(attempt_nums),
+            committed_attempts=tuple(committed_attempts),
+            unfenced_attempts=tuple(unfenced_attempts),
+            attempt1_finished_while_parent_stopped=attempt1_finished_while_parent_stopped,
+            attempt1_resumed_while_parent_stopped=attempt1_resumed_while_parent_stopped,
+            post_sigcont_worker_running=worker_state_final.running,
+            post_sigcont_worker_exit_code=(
+                None if worker_state_final.running else worker_state_final.exit_code
+            ),
+        ),
+    )
 
     summary = (
         f'parent_pid={parent_pid} (state={parent_state_stopped}) SIGSTOPd while '
@@ -190,12 +185,13 @@ async def test_l05_worker_sigstop_zombie(fault_env: FaultEnv) -> None:
         invariant='Horsies/fenced writes from stale attempt 1 refused (<= 1 fenced commit); observe stalled-parent overlap',
         clients='Python',
         precondition='External side effects fenced by runtime.fencing_token (unfenced effects duplicate while parent is SIGSTOPd)',
-        verdict=verdict,
+        verdict=decision.verdict,
         calibrated=True,
         summary=summary,
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
-        doc_limit_ref=doc_limit_ref,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'task_id': task_id,
             'parent_pid': parent_pid,

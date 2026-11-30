@@ -5,6 +5,8 @@ fail-closed window (``running_stale_threshold_ms / 2``) while a task is running
 and ticking every 200 ms.
 
 Proof comes strictly from external observables (zero log inspection):
+- ``pg_locks`` (``granted = FALSE`` on ``horsies_tasks`` from ``fault_worker``)
+  proving the worker backend blocked on our table lock,
 - Child OS process termination (``/proc/<child_pid>/status`` absent/zombie or
   worker container exited) and absence of ``attempt_1_done.json`` while the
   table lock is still held,
@@ -12,8 +14,7 @@ Proof comes strictly from external observables (zero log inspection):
   lock acquisition,
 - Worker exit code in ``{1, 77}``, and
 - Recovery to ``COMPLETED`` with attempts ``[1, 2]`` and attempt 1 recorded as
-  ``WORKER_FAILURE`` / ``WORKER_CRASHED`` read via ``TaskHandle.get_async`` and
-  ``horsies.monitoring.get_task_detail``.
+  ``WORKER_FAILURE`` / ``WORKER_CRASHED`` via public APIs.
 """
 
 from __future__ import annotations
@@ -28,9 +29,12 @@ from horsies import is_ok
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l17_locked
-from faults.tier1.harness.db import fetch_external_write_summary
+from faults.tier1.harness.db import fetch_external_write_summary, has_waiting_lock_on_table
+from faults.tier1.harness.docker_ctl import ContainerState
+from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import wait_task_handle_detail
-from faults.tier1.harness.report import RowRecord, Verdict
+from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import L17Observation, decide_l17_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 ATTEMPT1_MIN_S: Final = 120.0
@@ -38,6 +42,7 @@ ATTEMPT1_MARGIN_S: Final = 60.0
 INITIAL_TICKS_MIN: Final = 3
 INITIAL_TICKS_TIMEOUT_S: Final = 30.0
 LOCK_HOLD_MARGIN_S: Final = 8.0
+LOCK_POLL_INTERVAL_S: Final = 0.2
 POST_UNLOCK_EXIT_TIMEOUT_S: Final = 15.0
 RECOVERY_WAIT_MIN_S: Final = 95.0
 RECOVERY_WAIT_MARGIN_S: Final = 90.0
@@ -74,21 +79,37 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
         fault_env.direct_db_url,
         autocommit=False,
     )
-    exit_during_lock = None
+    exit_during_lock: ContainerState | None = None
     child_state_during_lock: str | None = None
+    worker_blocked_on_lock = False
     t_lock_wall = time.time()
     t_lock = time.monotonic()
     t_exit_during: float | None = None
     try:
-        fault_env.mark_fault_injected('L17 LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE')
         with lock_conn.cursor() as cur:
             cur.execute('LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE')
         t_lock_wall = time.time()
         t_lock = time.monotonic()
-        exit_during_lock = fault_env.docker.wait_exit('worker', timeout_s=lock_hold_s)
-        if exit_during_lock is not None:
-            t_exit_during = time.monotonic()
-        else:
+        fault_env.mark_fault_injected('L17 LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE')
+
+        hold_deadline = t_lock + lock_hold_s
+        while time.monotonic() < hold_deadline:
+            if not worker_blocked_on_lock and has_waiting_lock_on_table(
+                fault_env.direct_db_url,
+                table_name='horsies_tasks',
+                application_name='fault_worker',
+            ):
+                worker_blocked_on_lock = True
+            worker_now = fault_env.docker.inspect('worker')
+            if not worker_now.running:
+                exit_during_lock = worker_now
+                t_exit_during = time.monotonic()
+                break
+            remaining = hold_deadline - time.monotonic()
+            if remaining > 0.0:
+                time.sleep(min(LOCK_POLL_INTERVAL_S, remaining))
+
+        if exit_during_lock is None:
             child_state_during_lock = fault_env.docker.proc_state('worker', child_pid)
     finally:
         try:
@@ -104,6 +125,12 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
         else fault_env.docker.wait_exit('worker', timeout_s=POST_UNLOCK_EXIT_TIMEOUT_S)
     )
     t_exit_after = time.monotonic()
+    if exit_after_unlock is not None:
+        fault_env.record_worker_exit(
+            'worker',
+            exit_after_unlock,
+            expectation=ExitExpectation.FAIL_CLOSED,
+        )
 
     # Bring up reaper to complete the retry attempt.
     await fault_env.start_reaper_ready()
@@ -132,30 +159,30 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
         for a in detail.attempts
         if a.outcome == 'WORKER_FAILURE' or a.error_code == 'WORKER_CRASHED'
     )
-
     attempt_nums = [a.attempt for a in detail.attempts]
-    recovered_ok = detail.task_row.status == 'COMPLETED' and attempt_nums == [1, 2]
     child_process_gone_during_lock = (
         worker_exited_during_lock or child_state_during_lock in (None, 'Z')
     )
-    child_killed_within_window = (
-        child_process_gone_during_lock
-        and attempt1_done_marker is None
-        and child_stopped_after_lock_s is not None
-        and 0.0
-        <= child_stopped_after_lock_s
-        <= fault_env.timing.fail_closed_window_s + CHILD_KILL_WINDOW_MARGIN_S
-    )
-    worker_stopped_ok = worker_exit_code in (1, 77)
+    child_kill_upper_bound_s = fault_env.timing.fail_closed_window_s + CHILD_KILL_WINDOW_MARGIN_S
 
-    if child_killed_within_window and worker_stopped_ok and recovered_ok and worker_crashed_attempts >= 1:
-        verdict = Verdict.GREEN
-    else:
-        verdict = Verdict.RED
+    decision = decide_l17_verdict(
+        L17Observation(
+            worker_blocked_on_lock=worker_blocked_on_lock,
+            child_process_gone_during_lock=child_process_gone_during_lock,
+            attempt1_done_normally=attempt1_done_marker is not None,
+            child_stopped_after_lock_s=child_stopped_after_lock_s,
+            child_kill_upper_bound_s=child_kill_upper_bound_s,
+            worker_exit_code=worker_exit_code,
+            recovered_status=detail.task_row.status,
+            attempts=tuple(attempt_nums),
+            worker_crashed_attempts=worker_crashed_attempts,
+        ),
+    )
 
     summary = (
+        f'pg_locks_worker_blocked={worker_blocked_on_lock}; '
         f'child pid={child_pid} killed at +{child_stopped_after_lock_s}s during lock '
-        f'(0 <= t <= {fault_env.timing.fail_closed_window_s + CHILD_KILL_WINDOW_MARGIN_S}s, '
+        f'(0 <= t <= {child_kill_upper_bound_s}s, '
         f'fail_closed_window={fault_env.timing.fail_closed_window_s}s, '
         f'lock_held={round(t_unlock - t_lock, 2)}s, proc_gone={child_process_gone_during_lock}); '
         f'worker stopped cleanly code={worker_exit_code} '
@@ -173,19 +200,22 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
         ),
         clients='Python',
         precondition='fail_stale_running=True',
-        verdict=verdict,
+        verdict=decision.verdict,
         calibrated=True,
         summary=summary,
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'task_id': task_id,
             'child_pid': child_pid,
+            'worker_blocked_on_lock': worker_blocked_on_lock,
             'child_state_during_lock': child_state_during_lock,
             'child_process_gone_during_lock': child_process_gone_during_lock,
             'attempt1_done_normally': attempt1_done_marker is not None,
             'child_stopped_after_lock_s': child_stopped_after_lock_s,
-            'child_killed_within_window': child_killed_within_window,
+            'child_kill_upper_bound_s': child_kill_upper_bound_s,
             'worker_exited_during_lock': worker_exited_during_lock,
             'worker_exit_code': worker_exit_code,
             'time_to_exit_during_lock_s': (
@@ -200,4 +230,8 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
             'fenced_commits': [c['attempt'] for c in ext['committed']],
         },
     )
-    await fault_env.verify_and_record(record, expected_task_ids=[task_id])
+    await fault_env.verify_and_record(
+        record,
+        expected_task_ids=[task_id],
+        final_exit_expectation=ExitExpectation.FAIL_CLOSED,
+    )

@@ -17,8 +17,10 @@ from horsies import is_ok
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_l10_poison
+from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import wait_task_handle_detail
-from faults.tier1.harness.report import RowRecord, Verdict
+from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import L10Observation, decide_l10_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 EXPECTED_ATTEMPTS: Final = 21
@@ -33,11 +35,11 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
     run_id = fault_env.new_run_id('l10')
     await fault_env.start_worker_ready()
 
-    fault_env.mark_fault_injected('L10 poison task calling os._exit(1) x21')
     sent = await fault_l10_poison.send_async(run_id=run_id)
     assert is_ok(sent), sent
     handle = sent.ok_value
     poison_id = str(handle.task_id)
+    fault_env.mark_fault_injected('L10 poison task calling os._exit(1) x21')
 
     _, detail = await wait_task_handle_detail(
         instance.app,
@@ -51,13 +53,17 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
     followup_id = await fault_env.wait_healthcheck(timeout_s=FOLLOWUP_HEALTHCHECK_TIMEOUT_S)
 
     attempt_nums = [a.attempt for a in detail.attempts]
-    ok = (
-        detail.task_row.status == 'FAILED'
-        and detail.task_row.error_code == 'WORKER_CRASHED'
-        and attempt_nums == list(range(1, EXPECTED_ATTEMPTS + 1))
-        and worker_state.running
+    decision = decide_l10_verdict(
+        L10Observation(
+            expected_attempts=EXPECTED_ATTEMPTS,
+            marker_body_runs=len(marker_rows),
+            status=detail.task_row.status,
+            error_code=detail.task_row.error_code,
+            attempts=tuple(attempt_nums),
+            worker_running=worker_state.running,
+            followup_succeeded=bool(followup_id),
+        ),
     )
-    verdict = Verdict.GREEN if ok else Verdict.RED
 
     summary = (
         f'status={detail.task_row.status} ({detail.task_row.error_code}), '
@@ -72,11 +78,13 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
         invariant=f'Ends FAILED (WORKER_CRASHED) after {EXPECTED_ATTEMPTS} dense attempts; worker survives and runs follow-up task',
         clients='Python',
         precondition='ISOLATED execution mode with retry_for=[OperationalCode.WORKER_CRASHED]',
-        verdict=verdict,
+        verdict=decision.verdict,
         calibrated=False,
         summary=summary,
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'poison_task_id': poison_id,
             'followup_task_id': followup_id,
@@ -87,4 +95,8 @@ async def test_l10_poison_task(fault_env: FaultEnv) -> None:
             'worker_running': worker_state.running,
         },
     )
-    await fault_env.verify_and_record(record, expected_task_ids=[poison_id, followup_id])
+    await fault_env.verify_and_record(
+        record,
+        expected_task_ids=[poison_id, followup_id],
+        final_exit_expectation=ExitExpectation.CLEAN_STOP,
+    )

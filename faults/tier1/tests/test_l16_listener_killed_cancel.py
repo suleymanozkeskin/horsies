@@ -7,15 +7,16 @@ Proves both cancel-delivery fallback paths strictly from external observables
 - **16A (``pg_terminate_backend`` on verified ``LISTEN`` backend):** locates the
   exact ``fault_worker_session`` non-advisory backend whose ``pg_stat_activity.query``
   matches ``LISTEN ...``, terminates only that backend, verifies via
-  ``pg_stat_activity`` that the terminated PID disappeared, and verifies cancel
-  reaches the task body within one beat interval + cancel-read bound.
+  ``pg_stat_activity`` that the terminated PID disappeared and zero ``LISTEN``
+  backends are present right before ``cancel_task`` (else ``INCONCLUSIVE``), and
+  verifies cancel reaches the task body within one beat interval + cancel-read bound.
 - **16B (Isolated beat-miss fallback with session proxy disabled):** verifies a
-  live ``LISTEN`` backend exists, disables ``worker-session-pg`` while leaving
-  ``worker-pg`` runner heartbeats up, confirms via ``pg_stat_activity`` that zero
-  ``fault_worker_session`` non-advisory backends remain connected both before
-  ``cancel_task`` and after ``cancelled_seen.json`` is written (while the proxy
-  remains disabled), and verifies cancel reaches the task body within one beat
-  interval + cancel-read bound.
+  live ``LISTEN`` backend exists, resets the fault-injected flag before 16B setup,
+  disables ``worker-session-pg`` while leaving ``worker-pg`` runner heartbeats up,
+  confirms via ``pg_stat_activity`` that zero ``fault_worker_session`` non-advisory
+  backends remain connected both before ``cancel_task`` and after
+  ``cancelled_seen.json`` is written (while the proxy remains disabled), and
+  verifies cancel reaches the task body within one beat interval + cancel-read bound.
 """
 
 from __future__ import annotations
@@ -34,14 +35,22 @@ from faults.tier1.harness.db import (
     terminate_backends,
     wait_listen_backends_gone,
 )
+from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import wait_task_handle_detail
-from faults.tier1.harness.report import RowRecord, Verdict
+from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import L16Observation, decide_l16_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 MARKER_STARTED_TIMEOUT_S: Final = 30.0
 LISTENER_DROP_WAIT_S: Final = 5.0
 TASK_TERMINAL_TIMEOUT_S: Final = 20.0
 CANCEL_READ_MARGIN_S: Final = 2.5
+MAX_DURATION_MIN_S: Final = 60.0
+MAX_DURATION_HB_MULTIPLIER: Final = 4
+MAX_DURATION_MARGIN_S: Final = 30.0
+SEEN_TIMEOUT_MIN_S: Final = 20.0
+SEEN_TIMEOUT_HB_MULTIPLIER: Final = 3
+SEEN_TIMEOUT_MARGIN_S: Final = 15.0
 
 
 @pytest.mark.fault_row('L16')
@@ -50,8 +59,14 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     started = time.monotonic()
     await fault_env.start_worker_ready()
 
-    max_duration_s = max(60.0, fault_env.timing.runner_heartbeat_s * 4 + 30.0)
-    seen_timeout_s = max(20.0, fault_env.timing.runner_heartbeat_s * 3 + 15.0)
+    max_duration_s = max(
+        MAX_DURATION_MIN_S,
+        fault_env.timing.runner_heartbeat_s * MAX_DURATION_HB_MULTIPLIER + MAX_DURATION_MARGIN_S,
+    )
+    seen_timeout_s = max(
+        SEEN_TIMEOUT_MIN_S,
+        fault_env.timing.runner_heartbeat_s * SEEN_TIMEOUT_HB_MULTIPLIER + SEEN_TIMEOUT_MARGIN_S,
+    )
     allowed_latency_s = fault_env.timing.runner_heartbeat_s + CANCEL_READ_MARGIN_S
 
     # ------------------------------------------------------------------
@@ -75,31 +90,65 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     if not listen_backends_a:
         await cancel_task(instance.app, handle_a.task_id, policy=CancelPolicy.INCLUDE_RUNNING)
         await wait_task_handle_detail(instance.app, handle_a, timeout_s=TASK_TERMINAL_TIMEOUT_S)
+        decision_missing = decide_l16_verdict(
+            L16Observation(
+                found_listen_backend_a=False,
+                terminated_a_ok=False,
+                killed_pids_gone_a=False,
+                listen_backends_before_cancel_a=0,
+                status_a='CANCELLED',
+                error_code_a='TASK_CANCELLED',
+                cancel_cause_a=None,
+                latency_a_s=0.0,
+                pre_listen_count_b=0,
+                listener_dropped_b=False,
+                proxy_disabled_at_delivery_b=False,
+                session_backends_at_delivery_b=0,
+                status_b='',
+                error_code_b=None,
+                cancel_cause_b=None,
+                latency_b_s=0.0,
+                allowed_latency_s=allowed_latency_s,
+            ),
+        )
         record = RowRecord(
             row='L16',
             fault='pg_terminate_backend on verified LISTEN connection + isolated beat-miss fallback',
             invariant='Cancel reaches running task body within one beat interval + cancel read bound',
             clients='Python',
             precondition='Task checks runtime.cancel_state(); runner heartbeats active',
-            verdict=Verdict.INCONCLUSIVE,
+            verdict=decision_missing.verdict,
             calibrated=False,
-            summary='No pg_stat_activity backend matching LISTEN query found on fault_worker_session',
+            summary=(
+                'NOT_EXERCISED: no pg_stat_activity backend matching LISTEN query found '
+                'on fault_worker_session (no backend killed)'
+            ),
             duration_s=round(time.monotonic() - started, 2),
             invariants_ok=True,
+            fault_proof=decision_missing.fault_proof,
             metrics={'case_16a_listen_backends': []},
         )
-        await fault_env.verify_and_record(record, expected_task_ids=[task_id_a])
+        await fault_env.verify_and_record(
+            record,
+            expected_task_ids=[task_id_a],
+            final_exit_expectation=ExitExpectation.CLEAN_STOP,
+        )
         return
 
     killed_pids_a = [int(b['pid']) for b in listen_backends_a]
-    fault_env.mark_fault_injected('L16 pg_terminate_backend on LISTEN + BeatMisses isolation')
     terminated_a = terminate_backends(fault_env.direct_db_url, killed_pids_a)
+    fault_env.mark_fault_injected('L16A pg_terminate_backend on LISTEN')
     terminated_a_ok = any(ok for _, ok in terminated_a)
     killed_pids_gone_a = wait_listen_backends_gone(
         fault_env.direct_db_url,
         session_app_name='fault_worker_session',
         pids=killed_pids_a,
         timeout_s=LISTENER_DROP_WAIT_S,
+    )
+    listen_backends_before_cancel_a = find_worker_listen_backends(
+        fault_env.direct_db_url,
+        session_app_name='fault_worker_session',
+        require_listen_query=True,
     )
 
     t_cancel_a_wall = time.time()
@@ -130,7 +179,8 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     # Sub-case 16B: Keep listener DOWN (disable worker-session-pg) so only
     # the runner-heartbeat cancel-read fallback can deliver cancel.
     # ------------------------------------------------------------------
-    await fault_env.start_worker_ready()
+    fault_env.clear_fault_injected()
+    await fault_env.start_worker_ready(prior_worker_expectation=ExitExpectation.CLEAN_STOP)
     run_id_b = fault_env.new_run_id('l16b')
     sent_b = await instance.fault_l16_cancellable.send_async(
         run_id=run_id_b,
@@ -151,6 +201,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     session_backends_at_delivery_b: list[dict[str, object]] = []
     try:
         fault_env.toxiproxy.set_enabled('worker-session-pg', False)
+        fault_env.mark_fault_injected('L16B BeatMisses isolation with worker-session-pg disabled')
         listener_dropped_b = wait_listen_backends_gone(
             fault_env.direct_db_url,
             session_app_name='fault_worker_session',
@@ -185,37 +236,32 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
         timeout_s=TASK_TERMINAL_TIMEOUT_S,
     )
 
-    ok_16a = (
-        detail_a.task_row.status == 'CANCELLED'
-        and detail_a.task_row.error_code == 'TASK_CANCELLED'
-        and seen_a.get('cause') == 'OPERATOR'
-        and latency_a_s <= allowed_latency_s
+    decision = decide_l16_verdict(
+        L16Observation(
+            found_listen_backend_a=True,
+            terminated_a_ok=terminated_a_ok,
+            killed_pids_gone_a=killed_pids_gone_a,
+            listen_backends_before_cancel_a=len(listen_backends_before_cancel_a),
+            status_a=detail_a.task_row.status,
+            error_code_a=detail_a.task_row.error_code,
+            cancel_cause_a=str(seen_a.get('cause')) if seen_a.get('cause') is not None else None,
+            latency_a_s=latency_a_s,
+            pre_listen_count_b=len(listen_backends_b_pre),
+            listener_dropped_b=listener_dropped_b,
+            proxy_disabled_at_delivery_b=proxy_disabled_at_delivery_b,
+            session_backends_at_delivery_b=len(session_backends_at_delivery_b),
+            status_b=detail_b.task_row.status,
+            error_code_b=detail_b.task_row.error_code,
+            cancel_cause_b=str(seen_b.get('cause')) if seen_b.get('cause') is not None else None,
+            latency_b_s=latency_b_s,
+            allowed_latency_s=allowed_latency_s,
+        ),
     )
-    ok_16b = (
-        detail_b.task_row.status == 'CANCELLED'
-        and detail_b.task_row.error_code == 'TASK_CANCELLED'
-        and seen_b.get('cause') == 'OPERATOR'
-        and latency_b_s <= allowed_latency_s
-    )
-    fault_proven_a = terminated_a_ok and killed_pids_gone_a
-    beat_miss_isolated_b = (
-        len(listen_backends_b_pre) > 0
-        and listener_dropped_b
-        and proxy_disabled_at_delivery_b
-        and len(session_backends_at_delivery_b) == 0
-    )
-
-    if not (ok_16a and ok_16b):
-        verdict = Verdict.RED
-    elif not (fault_proven_a and beat_miss_isolated_b):
-        verdict = Verdict.INCONCLUSIVE
-    else:
-        verdict = Verdict.GREEN
 
     summary = (
         f'16A (pg_terminate_backend LISTEN pid={killed_pids_a}): '
-        f'pid_gone={killed_pids_gone_a} new_listen_pids={post_listen_pids_a} '
-        f'cancel={latency_a_s}s (<= {allowed_latency_s}s); '
+        f'pid_gone={killed_pids_gone_a} listen_before_cancel={len(listen_backends_before_cancel_a)} '
+        f'new_listen_pids={post_listen_pids_a} cancel={latency_a_s}s (<= {allowed_latency_s}s); '
         f'16B (session proxy disabled, pg_stat_activity verified): '
         f'dropped={listener_dropped_b} proxy_disabled={proxy_disabled_at_delivery_b} '
         f'session_backends_at_delivery={len(session_backends_at_delivery_b)} '
@@ -227,11 +273,13 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
         invariant='Cancel reaches running task body within one beat interval + cancel read bound',
         clients='Python',
         precondition='Task checks runtime.cancel_state(); runner heartbeats active',
-        verdict=verdict,
+        verdict=decision.verdict,
         calibrated=False,
         summary=summary,
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'allowed_latency_s': allowed_latency_s,
             'case_16a': {
@@ -242,6 +290,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
                 ],
                 'terminated': terminated_a,
                 'killed_pids_gone': killed_pids_gone_a,
+                'listen_backends_before_cancel': len(listen_backends_before_cancel_a),
                 'post_listen_pids': post_listen_pids_a,
                 'delivery_latency_s': latency_a_s,
                 'cancel_cause': seen_a.get('cause'),
@@ -261,4 +310,8 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
             },
         },
     )
-    await fault_env.verify_and_record(record, expected_task_ids=[task_id_a, task_id_b])
+    await fault_env.verify_and_record(
+        record,
+        expected_task_ids=[task_id_a, task_id_b],
+        final_exit_expectation=ExitExpectation.CLEAN_STOP,
+    )

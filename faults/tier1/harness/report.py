@@ -1,17 +1,18 @@
 """Structured JSON + Markdown report recorder for fault-injection runs.
 
 Verdict rubric (shared across all fault rows):
-- ``GREEN``: Fault trigger was empirically proven by external observables,
-  shared invariants passed (0 violations), and the row's durability property
-  held under its documented precondition (including negative controls where
-  the documented limit shows exactly as docs state it and nothing else fails).
-- ``AMBER``: Fault trigger was empirically proven and shared invariants held
-  (0 violations), and the row's invariant holds only with a limit explicitly
-  stated in the public documentation at ``doc_limit_ref``. An undocumented
-  limit or open defect is ``RED``, never ``AMBER``.
-- ``RED``: A durability invariant or shared invariant failed after the fault,
-  an undocumented limit was observed, or an uncaught post-injection failure
-  occurred.
+- ``GREEN``: Fault trigger was empirically proven by external observables
+  (recorded in ``fault_proof``), shared invariants passed (0 violations), and
+  the row's durability property held under its documented precondition
+  (including negative controls where the documented limit shows exactly as docs
+  state it and nothing else fails).
+- ``AMBER``: Fault trigger was empirically proven (``fault_proof``) and shared
+  invariants held (0 violations), and the row's invariant holds only with a
+  limit explicitly stated in the public documentation at ``doc_limit_ref``. An
+  undocumented limit or open defect is ``RED``, never ``AMBER``.
+- ``RED``: Fault trigger was proven (``fault_proof``) and a durability
+  invariant or shared invariant failed, an undocumented limit was observed, or
+  an uncaught post-injection failure occurred.
 - ``INCONCLUSIVE``: Fault injection ran, but external observables could not
   prove that the fault hit the required window or timing. Never reported as
   ``GREEN``.
@@ -19,19 +20,22 @@ Verdict rubric (shared across all fault rows):
   (pytest setup phase or pre-injection test body failure). Never recorded for
   post-injection failures.
 - ``NOT_EXERCISED``: No run reached the fault (row not built, skipped due to
-  missing host requirement, or a row with a retry budget did not hit the
-  trigger).
+  missing host requirement, or a row precondition/retry budget did not reach
+  fault injection).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
+
+DOC_LIMIT_REF_RE: Final = re.compile(r'^[^\s:]+:\d+(?:-\d+)?$')
 
 
 class Verdict(str, Enum):
@@ -43,6 +47,11 @@ class Verdict(str, Enum):
     INCONCLUSIVE = 'INCONCLUSIVE'
     SETUP_FAILED = 'SETUP_FAILED'
     NOT_EXERCISED = 'NOT_EXERCISED'
+
+
+PROOF_REQUIRED_VERDICTS: Final[frozenset[Verdict]] = frozenset(
+    {Verdict.GREEN, Verdict.AMBER, Verdict.RED},
+)
 
 
 @dataclass(slots=True)
@@ -57,6 +66,7 @@ class RowRecord:
     summary: str
     duration_s: float
     invariants_ok: bool
+    fault_proof: str | None = None
     doc_limit_ref: str | None = None
     invariant_violations: list[str] = field(default_factory=list)
     metrics: dict[str, Any] = field(default_factory=dict)
@@ -65,19 +75,29 @@ class RowRecord:
 def validate_row_record(entry: RowRecord) -> None:
     """Enforce rubric invariants before recording a row.
 
-    In particular, ``Verdict.AMBER`` is allowed only when ``doc_limit_ref``
-    cites the documentation line stating that limit.
+    - ``GREEN``, ``AMBER``, and ``RED`` require a non-empty ``fault_proof``
+      naming the external observable that proved the fault hit.
+    - ``AMBER`` additionally requires ``doc_limit_ref`` citing ``path:line``
+      (or ``path:start-end``) in the public docs.
     """
     if not isinstance(entry.verdict, Verdict):
         raise TypeError(
             f'{entry.row}: verdict must be a Verdict enum member, got {entry.verdict!r}',
         )
+    if entry.verdict in PROOF_REQUIRED_VERDICTS:
+        proof = (entry.fault_proof or '').strip()
+        if not proof:
+            raise ValueError(
+                f'{entry.row}: {entry.verdict.value} verdict requires a non-empty '
+                'fault_proof naming the external observable that proved the fault',
+            )
     if entry.verdict is Verdict.AMBER:
         ref = (entry.doc_limit_ref or '').strip()
-        if not ref:
+        if not ref or DOC_LIMIT_REF_RE.fullmatch(ref) is None:
             raise ValueError(
-                f'{entry.row}: AMBER verdict requires a non-empty doc_limit_ref '
-                'citing the documentation line that states the limit '
+                f'{entry.row}: AMBER verdict requires doc_limit_ref in "path:line" or '
+                f'"path:start-end" form citing the documentation line that states the '
+                f'limit, got {entry.doc_limit_ref!r} '
                 '(undocumented limits must be recorded as RED)',
             )
 

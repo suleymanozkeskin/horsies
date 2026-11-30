@@ -27,11 +27,19 @@ from horsies import (
 from horsies.monitoring import (
     MonitoringQueryDatabaseOperationFailed,
     MonitoringQueryHistoryContractViolation,
+    MonitoringWindow,
+    ScheduleStateInfo,
+    SortDirection,
     TaskDetail,
     TaskDetailNotFound,
+    TaskPage,
+    WindowRefused,
     WorkflowRunDetail,
     get_task_detail,
     get_workflow_run,
+    list_schedules,
+    list_tasks,
+    resolve_monitoring_window,
 )
 
 TERMINAL_TASK_STATUSES: Final[frozenset[str]] = frozenset(
@@ -43,6 +51,7 @@ TERMINAL_WORKFLOW_STATUSES: Final[frozenset[str]] = frozenset(
 TRANSIENT_READ_RETRY_S: Final = 0.25
 WORKER_STATE_POLL_S: Final = 0.25
 MIN_WAIT_SLICE_MS: Final = 250
+TASK_LIST_PAGE_LIMIT: Final = 200
 
 
 def task_terminal_epoch(detail: TaskDetail) -> float | None:
@@ -264,3 +273,71 @@ async def wait_worker_state_published(
         f'Worker on hostname={hostname!r} did not publish worker state after '
         f'{since_utc.isoformat()} within {timeout_s}s (last_err={last_err})',
     )
+
+
+async def list_task_ids_by_name(
+    app: Horsies,
+    *,
+    task_name: str,
+) -> list[str]:
+    """Return every live or archived task id for ``task_name`` via public ``list_tasks``."""
+    match resolve_monitoring_window(since=None, until=None):
+        case MonitoringWindow() as window:
+            pass
+        case WindowRefused(reason=reason):
+            raise RuntimeError(f'Default monitoring window refused: {reason}')
+
+    collected: list[str] = []
+    offset = 0
+    while True:
+        match TaskPage.parse(offset, TASK_LIST_PAGE_LIMIT):
+            case Ok(ok_value=page):
+                pass
+            case Err(err_value=refused):
+                raise RuntimeError(
+                    f'TaskPage({offset}, {TASK_LIST_PAGE_LIMIT}) refused: {refused.reason}',
+                )
+        result = await list_tasks(
+            app,
+            window=window,
+            statuses=[],
+            task_names=[task_name],
+            queues=[],
+            workers=[],
+            error_codes=[],
+            error_categories=[],
+            retried_only=False,
+            sort_field='enqueued_at',
+            sort_direction=SortDirection.ASCENDING,
+            page=page,
+        )
+        match result:
+            case Ok(ok_value=task_page):
+                for row in task_page.rows:
+                    collected.append(str(row.task_id))
+                offset += len(task_page.rows)
+                if not task_page.rows or offset >= task_page.total:
+                    break
+            case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
+                raise RuntimeError(f'list_tasks({task_name!r}) database failure: {err.message}')
+            case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
+                raise RuntimeError(
+                    f'list_tasks({task_name!r}) history contract violation: {err.message}',
+                )
+            case _ as unreachable:
+                assert_never(unreachable)
+    return sorted(set(collected))
+
+
+async def read_schedule_states(app: Horsies) -> list[ScheduleStateInfo]:
+    """Read recurring schedule states through public ``horsies.monitoring.list_schedules``."""
+    result = await list_schedules(app)
+    match result:
+        case Ok(ok_value=states):
+            return list(states)
+        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
+            raise RuntimeError(f'list_schedules() database failure: {err.message}')
+        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
+            raise RuntimeError(f'list_schedules() history contract violation: {err.message}')
+        case _ as unreachable:
+            assert_never(unreachable)

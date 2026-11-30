@@ -31,9 +31,12 @@ from faults.tier1.harness.db import (
     fetch_live_finalizing_at_set,
 )
 from faults.tier1.harness.public_api import read_task_detail, wait_task_handle_detail
-from faults.tier1.harness.report import RowRecord, Verdict
+from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import L2Observation, decide_l02_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
+HOLD_TIMEOUT_MIN_S: Final = 35.0
+HOLD_TIMEOUT_MARGIN_S: Final = 25.0
 FINALIZE_LATENCY_MS: Final = 5_000
 MARKER_READY_TIMEOUT_S: Final = 30.0
 MARKER_RETURNING_TIMEOUT_S: Final = 20.0
@@ -41,7 +44,6 @@ POST_RETURNING_HOLD_S: Final = 0.35
 KILL_EXIT_TIMEOUT_S: Final = 15.0
 RECOVERY_WAIT_MIN_S: Final = 95.0
 RECOVERY_WAIT_MARGIN_S: Final = 30.0
-DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
 
 
 async def _run_kill9_case(
@@ -50,10 +52,14 @@ async def _run_kill9_case(
     case_id: str,
     retryable: bool,
 ) -> dict[str, Any]:
+    env.clear_fault_injected()
     run_id = env.new_run_id(f'l2_{case_id}')
     await env.start_worker_ready()
 
-    hold_timeout_s = max(35.0, env.timing.worker_state_snapshot_interval_ms / 1000.0 + 25.0)
+    hold_timeout_s = max(
+        HOLD_TIMEOUT_MIN_S,
+        env.timing.worker_state_snapshot_interval_ms / 1000.0 + HOLD_TIMEOUT_MARGIN_S,
+    )
     task_fn = fault_l2_finalize_retryable if retryable else fault_l2_finalize_once
     sent = await task_fn.send_async(
         run_id=run_id,
@@ -68,7 +74,6 @@ async def _run_kill9_case(
     await env.start_reaper_ready()
 
     # Delay finalize traffic from worker -> Postgres so SIGKILL hits before commit.
-    env.mark_fault_injected(f'L2 {case_id} SIGKILL during finalize')
     env.toxiproxy.add_latency(
         'worker-pg',
         latency_ms=FINALIZE_LATENCY_MS,
@@ -91,6 +96,7 @@ async def _run_kill9_case(
 
     t_kill = time.monotonic()
     exit_state = env.kill_service('worker', signal_name='SIGKILL', timeout_s=KILL_EXIT_TIMEOUT_S)
+    env.mark_fault_injected(f'L2 {case_id} SIGKILL during finalize')
 
     # Toggle proxy down briefly while clearing toxics so any delayed upstream
     # bytes buffered in Toxiproxy from the dead worker are dropped, not flushed.
@@ -138,23 +144,19 @@ async def test_l02_worker_kill9_during_finalize(fault_env: FaultEnv) -> None:
     once_res = await _run_kill9_case(fault_env, case_id='once', retryable=False)
     retry_res = await _run_kill9_case(fault_env, case_id='retryable', retryable=True)
 
-    both_hit_before_commit = once_res['hit_before_commit'] and retry_res['hit_before_commit']
-    both_killed_137 = once_res['kill_exit_code'] == 137 and retry_res['kill_exit_code'] == 137
-    once_expected = once_res['status'] == 'FAILED' and once_res['error_code'] == 'WORKER_CRASHED'
-    retry_expected = (
-        retry_res['status'] == 'COMPLETED'
-        and retry_res['attempts'] == [1, 2]
-        and retry_res['fenced_commits'] == 1
+    decision = decide_l02_verdict(
+        L2Observation(
+            once_hit_before_commit=bool(once_res['hit_before_commit']),
+            retry_hit_before_commit=bool(retry_res['hit_before_commit']),
+            once_kill_exit_code=int(once_res['kill_exit_code']),
+            retry_kill_exit_code=int(retry_res['kill_exit_code']),
+            once_status=str(once_res['status']),
+            once_error_code=once_res['error_code'],
+            retry_status=str(retry_res['status']),
+            retry_attempts=tuple(retry_res['attempts']),
+            retry_fenced_commits=int(retry_res['fenced_commits']),
+        ),
     )
-
-    doc_limit_ref: str | None = None
-    if not both_hit_before_commit:
-        verdict = Verdict.INCONCLUSIVE
-    elif both_killed_137 and once_expected and retry_expected:
-        verdict = Verdict.AMBER
-        doc_limit_ref = DOC_LIMIT_REF
-    else:
-        verdict = Verdict.RED
 
     summary = (
         f"once: status={once_res['status']} ({once_res['error_code']}) in {once_res['recovery_s']}s "
@@ -171,12 +173,13 @@ async def test_l02_worker_kill9_during_finalize(fault_env: FaultEnv) -> None:
         invariant='Reaper recovers crashed finalize cleanly; fenced external table commits <= 1x',
         clients='Python',
         precondition='At-least-once delivery; external writes must be fenced/idempotent',
-        verdict=verdict,
+        verdict=decision.verdict,
         calibrated=False,
         summary=summary,
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
-        doc_limit_ref=doc_limit_ref,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
         metrics={'once': once_res, 'retryable': retry_res},
     )
     await fault_env.verify_and_record(

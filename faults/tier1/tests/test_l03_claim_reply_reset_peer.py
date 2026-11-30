@@ -2,20 +2,10 @@
 
 After letting the post-healthcheck claim pass settle so the worker sits idle
 with warm pooled connections in ``worker-pg``, injects downstream
-``reset_peer`` (``toxicity=1.0, timeout_ms=0``) on ``worker-pg`` and immediately
-bursts 20 tasks in parallel. ``NOTIFY`` arrives over untouched
-``worker-session-pg``, waking the claim pass on an established pooled connection
-so PostgreSQL commits ``CLAIMED`` rows before Toxiproxy resets the reply socket.
-
-Proof comes strictly from external observables (zero log inspection):
-- Live ``CLAIMED`` rows with ``started_at is None`` observed via public
-  ``horsies.monitoring.get_task_detail`` while ``reset_peer`` is active,
-- Completed attempt phase records (``AttemptPhasesCapturedInfo.claims``) showing
-  ``count >= 2`` on orphaned tasks (proving the initial claim reply was lost and
-  the task had to be claimed again),
-- Reclaim delay ``(claimed_at - first_claimed_at) >= min(claim_lease, claimed_stale) - 0.5s``
-  (proving reclaim happened after lease/stale expiry), and
-- All tasks complete once with the worker staying healthy.
+``reset_peer`` (``toxicity=1.0, timeout_ms=0``) on ``worker-pg`` and bursts 20
+tasks in parallel. Retries up to ``INJECT_MAX_ATTEMPTS`` until an orphaned
+claim is actually proven (via ``AttemptClaimsCountedInfo(count >= 2)`` with
+reclaim delay ``>= reclaim_floor_s``) or an unstarted crash occurs.
 """
 
 from __future__ import annotations
@@ -37,12 +27,15 @@ from horsies.monitoring import (
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_echo
+from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import read_task_detail, wait_tasks_detail
-from faults.tier1.harness.report import RowRecord, Verdict
+from faults.tier1.harness.report import RowRecord
+from faults.tier1.harness.verdicts import L3Observation, decide_l03_verdict
 from faults.tier1.tests.conftest import FaultEnv
 
 TASK_COUNT: Final = 20
 RESET_PEER_TOXICITY: Final = 1.0
+RESET_TOXIC_NAME: Final = 'l3_claim_rst'
 IDLE_POOL_SETTLE_S: Final = 0.5
 INJECT_MAX_ATTEMPTS: Final = 3
 BURST_WINDOW_S: Final = 4.0
@@ -69,6 +62,14 @@ def _extract_reclaim_stats(detail: TaskDetail) -> tuple[int, float | None, bool]
     return (claims.count, reclaim_delay_s, recorded_by_recovery)
 
 
+def _verify_reset_toxic_active(env: FaultEnv) -> bool:
+    proxy = env.toxiproxy.get_proxy('worker-pg')
+    return any(
+        t.get('name') == RESET_TOXIC_NAME and t.get('type') == 'reset_peer'
+        for t in proxy.get('toxics', [])
+    )
+
+
 @pytest.mark.fault_row('L3')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
@@ -79,7 +80,11 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     await asyncio.sleep(IDLE_POOL_SETTLE_S)
 
     all_task_uuids: list[UUID] = []
+    all_terminal_details: list[TaskDetail] = []
     orphaned_claimed_ids: set[UUID] = set()
+    multi_claim_delays_s: list[float] = []
+    orphan_claim_counts: dict[str, int] = {}
+    reset_toxic_proven = False
     inject_attempts = 0
     t_clear = time.monotonic()
 
@@ -90,20 +95,28 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
         + fault_env.timing.claimed_stale_s
         + WAIT_MARGIN_S,
     )
+    reclaim_floor_s = (
+        min(fault_env.timing.effective_claim_lease_s, fault_env.timing.claimed_stale_s)
+        - RECLAIM_TOLERANCE_S
+    )
 
     for attempt_idx in range(INJECT_MAX_ATTEMPTS):
         inject_attempts = attempt_idx + 1
-        fault_env.mark_fault_injected(
-            f'L3 reset_peer during {TASK_COUNT}-task claim burst (attempt {inject_attempts})',
-        )
+        fault_env.clear_fault_injected()
         batch_uuids: list[UUID] = []
+        batch_orphans: set[UUID] = set()
         try:
             fault_env.toxiproxy.add_reset_peer(
                 'worker-pg',
                 timeout_ms=0,
                 stream='downstream',
-                name='l3_claim_rst',
+                name=RESET_TOXIC_NAME,
                 toxicity=RESET_PEER_TOXICITY,
+            )
+            if _verify_reset_toxic_active(fault_env):
+                reset_toxic_proven = True
+            fault_env.mark_fault_injected(
+                f'L3 reset_peer during {TASK_COUNT}-task claim burst (attempt {inject_attempts})',
             )
             sent_results = await asyncio.gather(
                 *(
@@ -116,8 +129,6 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
                 batch_uuids.append(sent.ok_value.task_id)
             all_task_uuids.extend(batch_uuids)
 
-            # Observe orphaned CLAIMED rows (started_at is None) via public monitoring
-            # while downstream reset_peer is active.
             burst_deadline = time.monotonic() + BURST_WINDOW_S
             while time.monotonic() < burst_deadline:
                 details = await asyncio.gather(
@@ -129,8 +140,9 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
                         and detail.task_row.status == 'CLAIMED'
                         and detail.task_row.started_at is None
                     ):
+                        batch_orphans.add(tid)
                         orphaned_claimed_ids.add(tid)
-                if orphaned_claimed_ids:
+                if batch_orphans:
                     await asyncio.sleep(POST_ORPHAN_OBSERVED_SETTLE_S)
                     break
                 await asyncio.sleep(BURST_POLL_S)
@@ -138,55 +150,53 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             t_clear = time.monotonic()
             fault_env.toxiproxy.clear_toxics('worker-pg')
 
-        if orphaned_claimed_ids:
+        batch_terminal = await wait_tasks_detail(
+            instance.app,
+            batch_uuids,
+            timeout_s=wait_bound_s,
+        )
+        all_terminal_details.extend(batch_terminal)
+        batch_by_id = {d.task_row.task_id: d for d in batch_terminal}
+
+        for tid in batch_orphans:
+            detail = batch_by_id.get(tid)
+            if detail is None:
+                continue
+            claim_count, delay_s, _ = _extract_reclaim_stats(detail)
+            orphan_claim_counts[str(tid)] = claim_count
+            if claim_count >= 2 and delay_s is not None:
+                multi_claim_delays_s.append(delay_s)
+
+        batch_unstarted_crashed = sum(
+            1
+            for d in batch_terminal
+            if d.task_row.status == 'FAILED'
+            and d.task_row.error_code == 'WORKER_CRASHED'
+            and _extract_reclaim_stats(d)[2]
+        )
+        batch_proven = (
+            len(multi_claim_delays_s) > 0
+            and min(multi_claim_delays_s) >= reclaim_floor_s
+        )
+        if batch_proven or batch_unstarted_crashed > 0:
             break
 
         if attempt_idx + 1 < INJECT_MAX_ATTEMPTS:
-            await wait_tasks_detail(instance.app, batch_uuids, timeout_s=wait_bound_s)
             await asyncio.sleep(IDLE_POOL_SETTLE_S)
 
+    t_done = time.monotonic()
     worker_state = fault_env.docker.inspect('worker')
 
-    terminal_details = await wait_tasks_detail(
-        instance.app,
-        all_task_uuids,
-        timeout_s=wait_bound_s,
-    )
-    t_done = time.monotonic()
-
-    detail_by_id = {d.task_row.task_id: d for d in terminal_details}
-    completed = sum(1 for d in terminal_details if d.task_row.status == 'COMPLETED')
-    failed = [d for d in terminal_details if d.task_row.status != 'COMPLETED']
-
-    reclaim_floor_s = (
-        min(fault_env.timing.effective_claim_lease_s, fault_env.timing.claimed_stale_s)
-        - RECLAIM_TOLERANCE_S
-    )
-    multi_claim_delays_s: list[float] = []
-    orphan_claim_counts: dict[str, int] = {}
-    for tid in orphaned_claimed_ids:
-        detail = detail_by_id.get(tid)
-        if detail is None:
-            continue
-        claim_count, delay_s, _ = _extract_reclaim_stats(detail)
-        orphan_claim_counts[str(tid)] = claim_count
-        if claim_count >= 2 and delay_s is not None:
-            multi_claim_delays_s.append(delay_s)
-
+    completed = sum(1 for d in all_terminal_details if d.task_row.status == 'COMPLETED')
+    failed = [d for d in all_terminal_details if d.task_row.status != 'COMPLETED']
     min_reclaim_delay_s = min(multi_claim_delays_s) if multi_claim_delays_s else None
-    claim_fault_proven = (
-        len(orphaned_claimed_ids) > 0
-        and len(multi_claim_delays_s) > 0
-        and min_reclaim_delay_s is not None
-        and min_reclaim_delay_s >= reclaim_floor_s
-    )
 
-    recovery_failed_count = 0
+    unstarted_crashed_count = 0
     failed_details = []
     for d in failed:
         claim_count, delay_s, recorded_by_recovery = _extract_reclaim_stats(d)
-        if recorded_by_recovery:
-            recovery_failed_count += 1
+        if d.task_row.error_code == 'WORKER_CRASHED' and recorded_by_recovery:
+            unstarted_crashed_count += 1
         failed_details.append(
             {
                 'task_id': str(d.task_row.task_id),
@@ -200,19 +210,23 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
         )
 
     total_tasks = len(all_task_uuids)
-    if completed != total_tasks or not worker_state.running:
-        verdict = Verdict.RED
-    elif len(orphaned_claimed_ids) == 0:
-        # Exhausted retry budget without triggering an orphaned claim.
-        verdict = Verdict.NOT_EXERCISED
-    elif not claim_fault_proven:
-        verdict = Verdict.INCONCLUSIVE
-    else:
-        verdict = Verdict.GREEN
+    decision = decide_l03_verdict(
+        L3Observation(
+            total_tasks=total_tasks,
+            completed_tasks=completed,
+            worker_running=worker_state.running,
+            reset_toxic_proven=reset_toxic_proven,
+            orphaned_claimed_count=len(orphaned_claimed_ids),
+            multi_claim_reclaim_count=len(multi_claim_delays_s),
+            min_reclaim_delay_s=min_reclaim_delay_s,
+            reclaim_floor_s=reclaim_floor_s,
+            unstarted_crashed_count=unstarted_crashed_count,
+        ),
+    )
 
     fail_note = ''
     if failed:
-        fail_note = f', recovery_recorded_failures={recovery_failed_count}'
+        fail_note = f', unstarted_crashed={unstarted_crashed_count}'
 
     record = RowRecord(
         row='L3',
@@ -220,7 +234,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
         invariant='Orphaned CLAIMED rows reclaimed within lease+renew bound; all tasks complete once',
         clients='Python',
         precondition='claim_lease_ms and stale claim recovery enabled',
-        verdict=verdict,
+        verdict=decision.verdict,
         calibrated=False,
         summary=(
             f'{completed}/{total_tasks} COMPLETED in {round(t_done - t_clear, 2)}s after toxic clear '
@@ -232,19 +246,21 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
         ),
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'task_count': total_tasks,
             'completed': completed,
             'failed': len(failed),
             'failed_details': failed_details,
             'inject_attempts': inject_attempts,
-            'claim_fault_proven': claim_fault_proven,
+            'reset_toxic_proven': reset_toxic_proven,
             'orphaned_claimed_count': len(orphaned_claimed_ids),
             'orphan_claim_counts': orphan_claim_counts,
             'multi_claim_reclaim_delays_s': multi_claim_delays_s,
             'min_reclaim_delay_s': min_reclaim_delay_s,
             'reclaim_floor_s': round(reclaim_floor_s, 2),
-            'recovery_recorded_failures': recovery_failed_count,
+            'unstarted_crashed_count': unstarted_crashed_count,
             'drain_after_clear_s': round(t_done - t_clear, 2),
             'worker_running': worker_state.running,
             'worker_exit_code': worker_state.exit_code,
@@ -253,4 +269,5 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     await fault_env.verify_and_record(
         record,
         expected_task_ids=[str(tid) for tid in all_task_uuids],
+        final_exit_expectation=ExitExpectation.CLEAN_STOP,
     )

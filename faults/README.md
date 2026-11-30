@@ -25,9 +25,27 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 ## Black-Box Rules
 
 - Fault rows drive public APIs (`TaskHandle`, `WorkflowHandle`, `Horsies`, `horsies.monitoring`) and real processes.
-- Verdicts assert outcome invariants and external observables only: PostgreSQL state, public monitoring and handle reads, `pg_stat_activity`, Toxiproxy proxy state, container exit codes, `/proc` process states, and external marker/fenced tables.
-- No verdict reads internal log strings. Container logs are captured strictly as diagnostic artifacts under `out/logs/`.
+- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, and external marker/fenced tables).
+- No verdict reads internal log strings. Container logs (`DockerCtl.diagnostic_logs`) are captured strictly as diagnostic artifacts under `out/logs/` and startup error messages.
 - No custom white-box decoders of internal binary/JSON columns: attempt history and task/workflow state are read via `horsies.monitoring`.
+- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) and runner timestamps (`L1`, `L7`, `L16`, `L17`) assume all containers share one Docker host kernel clock.
+
+## Permitted Direct Database Reads
+
+Every remaining direct SQL query in `faults/tier1/` is listed below with its reason; any unlisted internal table read is a defect:
+
+| File | Function | Tables / Catalogs | Reason |
+| --- | --- | --- | --- |
+| `harness/db.py` | `wait_postgres`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*` | Harness test-isolation setup and cleanup between rows |
+| `harness/db.py` | `fetch_external_write_summary` | `fault_fenced_*`, `fault_unfenced_writes` | External harness side-effect tables (user-domain store under test) |
+| `harness/db.py` | `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `has_waiting_lock_on_table` | `pg_stat_activity`, `pg_locks` | PostgreSQL system catalogs used as external observables for backend readiness, `LISTEN` disconnect proof (`L16`), and lock contention proof (`L17`) |
+| `harness/db.py` | `fetch_live_finalizing_at_set` | `horsies_tasks.finalizing_at` | Diagnostic metric in `L2` (public `TaskDetail` already drives the pre-commit `RUNNING` trigger check) |
+| `harness/db.py` | `fetch_phase2_pending_count` | `horsies_workflow_phase2_pending` | Trigger observation in `L4` (whether a phase-2 handoff row is in flight right before PostgreSQL restart; no public API exposes the internal pending queue) |
+| `harness/invariants.py` | `check_all_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
+| `harness/invariants.py` | `check_all_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
+| `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
+
+Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStateInfo`), `L3` reclaim counts, `L4` workflow task lists, and `L9` subcase task counts all run strictly through public `Horsies` and `horsies.monitoring` APIs.
 
 ## Timing Profiles
 
@@ -56,12 +74,12 @@ Select with `FAULT_PROFILE`:
 
 Defined authoritatively by the closed `Verdict` enum in `faults/tier1/harness/report.py` and applied consistently across all rows:
 
-- **`GREEN`**: Fault trigger was empirically proven by external observables, shared invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
-- **`AMBER`**: Fault trigger was empirically proven and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` line. An undocumented limit or open defect is **`RED`**, never `AMBER`.
-- **`RED`**: A durability invariant, shared invariant, or uncaught post-injection recovery/completion check failed, or an undocumented limit was observed.
+- **`GREEN`**: Fault trigger was empirically proven (`fault_proof` non-empty), shared invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
+- **`AMBER`**: Fault trigger was empirically proven (`fault_proof` non-empty) and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` (`path:line`). An undocumented limit or open defect is **`RED`**, never `AMBER`.
+- **`RED`**: Fault trigger was proven (`fault_proof` non-empty) and a durability invariant, shared invariant, or uncaught post-injection recovery/completion check failed, or an undocumented limit was observed.
 - **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast` due to compiled `LIVENESS_REGAIN_BOUND=60s`). Never reported as `GREEN`.
-- **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase or pre-injection body failure). Post-injection exceptions always record `RED`.
-- **`NOT_EXERCISED`**: No run reached the fault (row not built, skipped due to an unmet host requirement, or a row with a retry budget did not hit the trigger).
+- **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase, injection-tool error, or invariant-check DB failure). Post-injection product exceptions record `RED`.
+- **`NOT_EXERCISED`**: No run reached the fault (row not built, skipped due to an unmet host requirement, or a row precondition/retry budget did not reach fault injection).
 
 ## Shared Invariants
 
@@ -70,18 +88,21 @@ after the workload settles:
 
 1. Each sent task has zero rows in `horsies_tasks` and exactly one terminal row
    in `horsies_task_history` (no duplicates anywhere in history).
-2. Recorded attempts per task (read through `horsies.monitoring.get_task_detail`)
-   satisfy `len(attempts) <= max_retries + 1` with dense attempt numbering `1..=N`.
+2. Recorded attempts per task (read through `horsies.monitoring.get_task_detail`
+   with bounded transient DB retries) satisfy `len(attempts) <= max_retries + 1`
+   with dense attempt numbering `1..=N`.
 3. No two attempts of the same task both commit to the fenced external table
    (`fault_fenced_committed`).
 4. No workflow node in `horsies_workflow_tasks` stays non-terminal after its
    workflow is terminal; no `RUNNING` workflow remains after all its nodes are
    terminal (after one reaper cycle); no unresolved rows stay in
    `horsies_workflow_phase2_pending` or `horsies_workflow_recovery_failures`.
-5. Every spontaneous worker exit code is in the documented exit set
-   (`0, 1, 2, 77, 79, 82`); an intentional `SIGKILL` injection must report `137`.
-6. Every keyed send has at most one task in the key window, and every schedule
-   slot has at most one task.
+5. Every worker/reaper exit code matches its expected lifecycle set:
+   `CLEAN_STOP` (`{0}`), `FAIL_CLOSED` (`{1, 77, 79}`),
+   `CLEAN_OR_FAIL_CLOSED` (`{0, 1, 77, 79}`), or `INJECTED_SIGKILL` (`{137}`).
+6. Every keyed send has at most one task (verified via observed handle IDs and
+   public same-key replay) and every recurring schedule (`ScheduleStateInfo` via
+   `horsies.monitoring.list_schedules`) points to an existing task.
 
 ## Running in CI
 

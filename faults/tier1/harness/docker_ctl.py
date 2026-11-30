@@ -252,13 +252,14 @@ class DockerCtl:
         state = self.inspect(service)
         return None if state.running else state
 
-    def logs(
+    def diagnostic_logs(
         self,
         service: str,
         *,
         tail: int | str = 300,
         since: int | None = None,
     ) -> str:
+        """Fetch container logs for failure-artifact capture only (never for verdicts)."""
         """Fetch stdout+stderr logs for ``service``, demultiplexing Docker frames."""
         cid = self.find_service(service)
         params: dict[str, str] = {'stdout': '1', 'stderr': '1', 'tail': str(tail)}

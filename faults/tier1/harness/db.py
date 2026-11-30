@@ -22,7 +22,7 @@ from psycopg.rows import dict_row
 POSTGRES_CONNECT_TIMEOUT_S: Final = 3
 POSTGRES_READY_POLL_S: Final = 0.3
 APP_CONNECTION_POLL_S: Final = 0.2
-LISTEN_GONE_POLL_S: Final = 0.1
+LISTEN_GONE_POLL_S: Final = 0.02
 
 EXTERNAL_TABLES_DDL: Final = """
 CREATE TABLE IF NOT EXISTS fault_fenced_state (
@@ -135,19 +135,30 @@ def fetch_live_finalizing_at_set(db_url: str, *, task_id: str) -> bool:
             return bool(row[0]) if row is not None else False
 
 
-def fetch_task_ids_by_name(db_url: str, *, task_name: str) -> list[str]:
-    """Return every live or archived task id for ``task_name``."""
+def has_waiting_lock_on_table(
+    db_url: str,
+    *,
+    table_name: str,
+    application_name: str,
+) -> bool:
+    """Return whether any backend with ``application_name`` is waiting on ``table_name`` (``pg_locks``)."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id::text FROM horsies_tasks WHERE task_name = %s
-                UNION
-                SELECT task_id::text FROM horsies_task_history WHERE task_name = %s
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_locks l
+                    JOIN pg_stat_activity a ON a.pid = l.pid
+                    WHERE l.relation = to_regclass(%s)
+                      AND NOT l.granted
+                      AND a.application_name = %s
+                )
                 """,
-                (task_name, task_name),
+                (table_name, application_name),
             )
-            return [str(row[0]) for row in cur.fetchall()]
+            row = cur.fetchone()
+            return bool(row[0]) if row is not None else False
 
 
 def fetch_phase2_pending_count(db_url: str, workflow_ids: Sequence[str]) -> int:
