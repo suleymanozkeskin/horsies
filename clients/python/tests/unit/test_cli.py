@@ -16,6 +16,7 @@ import pytest
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies._catalog import worker_manifest as wire
 from horsies.core.app import Horsies
+from horsies._core import crash_rule_of_stored_options
 from horsies.core.cli import (
     REMOVED_WORKER_FLAGS,
     ProfileNotGiven,
@@ -620,6 +621,7 @@ def _make_mock_app() -> MagicMock:
     app.get_discovered_task_modules = MagicMock(return_value=['my.tasks'])
     app.import_task_modules = MagicMock()
     app.registered_task_names = MagicMock(return_value=[])
+    app.crash_rules = MagicMock(return_value={})
 
     # Config sub-objects
     queue_mode = MagicMock()
@@ -1299,6 +1301,45 @@ class TestCheckCommand:
         assert exc_info.value.code == 0
 
         assert capsys.readouterr().out.splitlines()[-1] == '  tracing: OpenTelemetry'
+
+    @patch('horsies.core.cli.setup_logging', autospec=True)
+    @patch('horsies.core.cli.discover_app', autospec=True)
+    def test_the_success_text_prints_the_crash_rule_of_each_task_in_name_order(
+        self,
+        mock_discover: MagicMock,
+        _mock_logging: MagicMock,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        app = _make_mock_app()
+        app.check.return_value = _check_report()
+        app.registered_task_names.return_value = ['sync_ledger', 'send_receipt', 'charge_card']
+        app.declared_error_codes.return_value = {}
+        retried = crash_rule_of_stored_options(
+            '{"retry_policy": {"max_retries": 3, "intervals_seconds": [1, 2, 3], '
+            '"backoff_strategy": "fixed", "jitter": false, "retry_for": ["WORKER_CRASHED"]}}'
+        )
+        ends_failed = crash_rule_of_stored_options(None)
+        app.crash_rules.return_value = {
+            'sync_ledger': ends_failed,
+            'send_receipt': retried,
+            'charge_card': ends_failed,
+        }
+        mock_discover.return_value = (app, 'app', 'my.mod', None)
+
+        with pytest.raises(SystemExit) as exc_info:
+            check_command(_make_check_namespace())
+        assert exc_info.value.code == 0
+
+        assert capsys.readouterr().out == (
+            'ok: all validations passed\n'
+            '  3 task(s) registered\n'
+            '  declared error codes: none\n'
+            '  after a worker crash (WORKER_CRASHED):\n'
+            '    charge_card: ends FAILED on a crash; a crash is never retried\n'
+            '    send_receipt: retried after a crash, at most 4 attempts\n'
+            '    sync_ledger: ends FAILED on a crash; a crash is never retried\n'
+            '  tracing: off\n'
+        )
 
 
 # ---------------------------------------------------------------------------

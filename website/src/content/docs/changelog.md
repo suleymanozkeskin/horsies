@@ -13,6 +13,18 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Python and Rust: `check` prints the crash rule of each task.** After the
+  declared error codes, the success text has the section `after a worker crash
+  (WORKER_CRASHED):` with one line per task in name order: `ends FAILED on a crash; a crash is
+  never retried` (no retry policy, or `WORKER_CRASHED` not in `retry_for`) or
+  `retried after a crash, at most N attempts` (`WORKER_CRASHED` in `retry_for`,
+  N is `max_retries + 1`). The lines say nothing about the retries of other
+  codes. The core reads the rule from the stored task options as the worker
+  does. The check
+  adds no refusal and no warning. Rust: `CheckPassed::crash_rules()`, the types
+  `CrashRule` and `AttemptCount`. Python: `Horsies.crash_rules()`, which
+  returns `EndsFailed` or `RetriedUpTo` of `horsies._core`.
+
 - **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
   a worker holds (task id and claim generation), the function returns one
   claim state: held (not started, running or finalizing), cancelled by an

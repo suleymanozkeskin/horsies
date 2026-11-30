@@ -2259,6 +2259,33 @@ class ChildSpecRequest:
 
 
 @final
+class EndsFailed:
+    """The crash rule of a task whose crash is not retried: the task ends FAILED on the crash.
+    line is the text that horsies check prints after the task name.
+    """
+    @property
+    def line(self) -> str: ...
+
+
+@final
+class RetriedUpTo:
+    """The crash rule of a task whose crash is retried: a crash starts a new attempt, up to
+    attempts attempts in all. line is the text that horsies check prints after the task name.
+    """
+    @property
+    def attempts(self) -> AttemptCount: ...
+    @property
+    def line(self) -> str: ...
+
+
+@final
+class AttemptCount:
+    """The attempts of a task whose crash is retried: value is 2 to 21 (max_retries + 1)."""
+    @property
+    def value(self) -> int: ...
+
+
+@final
 class ChildSpecBuilt:
     """The child built: its spec as workflow spec data."""
     def __init__(self, *, spec_json: str) -> None: ...
@@ -3550,4 +3577,10 @@ def set_panic_rule(rule: Literal['STOP_CORE', 'ABORT_PROCESS']) -> None:
 def trace_link_refusal(template: str) -> str | None:
     """Why the core refuses template as the trace link template of the monitoring page, or
     None when it accepts it. Pure.
+    """
+
+
+def crash_rule_of_stored_options(task_options: str | None) -> EndsFailed | RetriedUpTo:
+    """The crash rule of the task whose stored task options text is task_options (None: a row
+    with no options), read as the worker reads it. Pure.
     """

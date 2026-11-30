@@ -38,7 +38,7 @@ pub const MIN_CANCEL_GRACE_MS: u64 = 100;
 /// The largest stored `cancel_grace_ms` (Python `MAX_CANCEL_GRACE_MS`).
 pub const MAX_CANCEL_GRACE_MS: u64 = 10_000;
 /// The most retries one task can have (Python `MAX_RETRY_ATTEMPTS`).
-pub const MAX_RETRY_ATTEMPTS: u32 = 20;
+pub const MAX_RETRY_ATTEMPTS: u32 = crate::core::task::options::MAX_RETRIES;
 /// The largest retry interval in seconds (Python `RetryPolicy.intervals_seconds`).
 pub const MAX_RETRY_INTERVAL_SECONDS: u32 = 86_400;
 /// The smallest retry delay in seconds; jitter is added above it.

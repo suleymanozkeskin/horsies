@@ -112,6 +112,21 @@ horsies check <module> [OPTIONS]
 | `--log-level LEVEL` | WARNING | DEBUG, INFO, WARNING, ERROR, CRITICAL |
 | `--live` | false | Also test broker connectivity (SELECT 1), and compare each worker profile with the server connection limit |
 
+**Output when the check passes** (stdout, exit code 0): the task count, the declared error codes, then the crash rule of each task in name order, then the tracing setting. The Rust binary prints the same lines without the tracing line.
+
+```text
+ok: all validations passed
+  3 task(s) registered
+  declared error codes: none
+  after a worker crash (WORKER_CRASHED):
+    charge_card: ends FAILED on a crash; a crash is never retried
+    send_receipt: retried after a crash, at most 4 attempts
+    sync_ledger: ends FAILED on a crash; a crash is never retried
+  tracing: off
+```
+
+The crash rule line follows the retry policy of the task ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)): a task whose `retry_for` does not list `WORKER_CRASHED` ends `FAILED` on a crash, and a crash is never retried; a task that lists it retries a crash up to `max_retries + 1` attempts. The line says nothing about the retries of other codes. The section is absent when no task is registered. It adds no refusal and no warning.
+
 **Examples:**
 
 ```bash

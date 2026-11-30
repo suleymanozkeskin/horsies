@@ -1,0 +1,239 @@
+//! The crash rule of a task: what horsies does with an attempt that ends in a
+//! worker crash (`WORKER_CRASHED`), derived from the stored retry policy by
+//! the worker's own reader and admission rule.
+//!
+//! - The crash is not retried (no retry policy, or `WORKER_CRASHED` not in
+//!   `retry_for`): the task ends `FAILED` on the crash.
+//! - The crash is retried (`WORKER_CRASHED` in `retry_for`): a crash starts a
+//!   new attempt, up to `max_retries + 1` attempts.
+//!
+//! The rule says nothing about other codes: a task that retries another code
+//! can have run its body more than once before the crash.
+//!
+//! `horsies check` prints one line per task from [`CrashRule`]'s `Display`.
+
+use std::fmt;
+
+use super::options::{TaskOptions, MAX_RETRIES};
+use crate::worker::retry::{admit_retry, read_stored_options, RetryAdmission, StoredRetry};
+
+/// The code text of a worker crash.
+const WORKER_CRASHED: &str = "WORKER_CRASHED";
+
+/// The most attempts of a task: the first run and [`MAX_RETRIES`] retries
+/// (the `attempt BETWEEN 1 AND 21` check of the attempt table).
+pub const MAX_ATTEMPTS: u32 = MAX_RETRIES + 1;
+
+/// The number of attempts of a task that retries a crash, from 2 (the first
+/// run and one retry) to [`MAX_ATTEMPTS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AttemptCount(u32);
+
+impl AttemptCount {
+    /// The attempts of a stored policy that fits the worker's reader:
+    /// `max_retries` is from 1 to [`MAX_RETRIES`], so the count is from 2 to
+    /// [`MAX_ATTEMPTS`]. Pure.
+    fn of_valid_max_retries(max_retries: u32) -> Self {
+        assert!(
+            (1..=MAX_RETRIES).contains(&max_retries),
+            "a stored retry rule has max_retries from 1 to {MAX_RETRIES}, got {max_retries}"
+        );
+        Self(max_retries + 1)
+    }
+
+    /// The number of attempts.
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// What a worker crash does to a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashRule {
+    /// The crash is not retried: the task ends `FAILED` with
+    /// `WORKER_CRASHED`.
+    EndsFailed,
+    /// The crash is retried: a crash starts a new attempt, up to this many
+    /// attempts in all.
+    RetriedUpTo(AttemptCount),
+}
+
+impl CrashRule {
+    /// The crash rule of a task from its stored `task_options` text (`None`:
+    /// a row with no options), read as the worker reads it. A text that
+    /// does not hold a policy that fits the worker's rule (unreadable
+    /// options, an invalid policy) retries nothing, as the worker does, so
+    /// the rule is [`CrashRule::EndsFailed`]. Pure.
+    pub fn of_stored_options(task_options: Option<&str>) -> Self {
+        let options = read_stored_options(task_options);
+        let retry = options.retry();
+        let StoredRetry::Policy(rule) = retry else {
+            return Self::EndsFailed;
+        };
+        // A retry count of 0 against the rule's own limit: the admission asks
+        // only whether the policy names the code.
+        let retries = i32::try_from(rule.max_retries())
+            .expect("a stored retry rule has max_retries from 1 to the retry bound");
+        match admit_retry(0, retries, retry, Some(WORKER_CRASHED)) {
+            RetryAdmission::Admitted(admitted) => {
+                Self::RetriedUpTo(AttemptCount::of_valid_max_retries(admitted.max_retries()))
+            }
+            RetryAdmission::RetriesSpent
+            | RetryAdmission::NoPolicy
+            | RetryAdmission::CodeNotListed => Self::EndsFailed,
+        }
+    }
+
+    /// The crash rule of a task with typed `options`: the rule of the text
+    /// that a send of the task stores
+    /// ([`TaskOptions::stored_options_text`]). Pure.
+    pub fn of_options(options: &TaskOptions) -> Self {
+        Self::of_stored_options(Some(&options.stored_options_text()))
+    }
+}
+
+impl fmt::Display for CrashRule {
+    /// The line of `horsies check`, after the task name.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EndsFailed => write!(
+                formatter,
+                "ends FAILED on a crash; a crash is never retried"
+            ),
+            Self::RetriedUpTo(attempts) => {
+                write!(
+                    formatter,
+                    "retried after a crash, at most {} attempts",
+                    attempts.get()
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::task::error::{BuiltInTaskCode, OperationalCode, OutcomeCode, TaskErrorCode};
+    use crate::core::task::options::RetryPolicy;
+    use crate::core::task::Execution;
+
+    fn options(
+        retry_policy: Option<RetryPolicy>,
+        retry_for: Option<Vec<TaskErrorCode>>,
+    ) -> TaskOptions {
+        TaskOptions {
+            task_name: "charge_card".to_owned(),
+            queue: None,
+            good_until: None,
+            retry_for,
+            retry_policy,
+            timeout_ms: None,
+            execution: Execution::Isolated,
+            cancel_grace_ms: None,
+        }
+    }
+
+    fn crashed() -> TaskErrorCode {
+        TaskErrorCode::BuiltIn(BuiltInTaskCode::Operational(OperationalCode::WorkerCrashed))
+    }
+
+    fn timeout() -> TaskErrorCode {
+        TaskErrorCode::BuiltIn(BuiltInTaskCode::Outcome(OutcomeCode::TaskTimeout))
+    }
+
+    fn policy_text(retry_for: &str, max_retries: u32) -> String {
+        format!(
+            r#"{{"retry_policy": {{"max_retries": {max_retries}, "intervals_seconds": [1],
+            "backoff_strategy": "exponential", "jitter": false, "retry_for": [{retry_for}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn no_options_ends_failed() {
+        let rule = CrashRule::of_stored_options(None);
+        assert_eq!(rule, CrashRule::EndsFailed);
+        assert_eq!(
+            rule.to_string(),
+            "ends FAILED on a crash; a crash is never retried"
+        );
+    }
+
+    #[test]
+    fn options_without_a_policy_end_failed() {
+        assert_eq!(
+            CrashRule::of_stored_options(Some(r#"{"retry_policy": null}"#)),
+            CrashRule::EndsFailed
+        );
+    }
+
+    #[test]
+    fn a_policy_without_worker_crashed_ends_failed_on_a_crash() {
+        let text = policy_text(r#""TASK_TIMEOUT""#, 3);
+        assert_eq!(
+            CrashRule::of_stored_options(Some(&text)),
+            CrashRule::EndsFailed
+        );
+    }
+
+    #[test]
+    fn a_policy_with_worker_crashed_retries_up_to_max_retries_plus_one() {
+        let text = policy_text(r#""TASK_TIMEOUT", "WORKER_CRASHED""#, 3);
+        let rule = CrashRule::of_stored_options(Some(&text));
+        assert_eq!(
+            rule.to_string(),
+            "retried after a crash, at most 4 attempts"
+        );
+    }
+
+    #[test]
+    fn the_bounds_of_the_attempt_count() {
+        let fewest = CrashRule::of_stored_options(Some(&policy_text(r#""WORKER_CRASHED""#, 1)));
+        let most =
+            CrashRule::of_stored_options(Some(&policy_text(r#""WORKER_CRASHED""#, MAX_RETRIES)));
+        assert_eq!(fewest, CrashRule::RetriedUpTo(AttemptCount(2)));
+        assert_eq!(most, CrashRule::RetriedUpTo(AttemptCount(MAX_ATTEMPTS)));
+    }
+
+    #[test]
+    fn a_policy_the_worker_refuses_ends_failed() {
+        for max_retries in [0, MAX_RETRIES + 1] {
+            let text = policy_text(r#""WORKER_CRASHED""#, max_retries);
+            assert_eq!(
+                CrashRule::of_stored_options(Some(&text)),
+                CrashRule::EndsFailed
+            );
+        }
+    }
+
+    #[test]
+    fn options_that_do_not_parse_end_failed() {
+        for text in ["", "[1]", "{"] {
+            assert_eq!(
+                CrashRule::of_stored_options(Some(text)),
+                CrashRule::EndsFailed
+            );
+        }
+    }
+
+    #[test]
+    fn typed_options_give_the_rule_of_their_stored_text() {
+        let policy = RetryPolicy::fixed(vec![1, 2, 3], false).unwrap();
+        let listed = options(Some(policy.clone()), Some(vec![timeout(), crashed()]));
+        assert_eq!(
+            CrashRule::of_options(&listed),
+            CrashRule::RetriedUpTo(AttemptCount(4))
+        );
+        let unlisted = options(Some(policy), Some(vec![timeout()]));
+        assert_eq!(CrashRule::of_options(&unlisted), CrashRule::EndsFailed);
+        assert_eq!(
+            CrashRule::of_options(&options(None, Some(vec![crashed()]))),
+            CrashRule::EndsFailed
+        );
+        let no_codes = RetryPolicy::exponential(1, 2, false).unwrap();
+        assert_eq!(
+            CrashRule::of_options(&options(Some(no_codes), None)),
+            CrashRule::EndsFailed
+        );
+    }
+}

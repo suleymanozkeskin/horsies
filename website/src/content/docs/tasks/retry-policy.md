@@ -44,7 +44,7 @@ Without a cap, exponential backoff has no upper bound: a base of 30 seconds with
 
 The computed delay is the earliest time a retry can start, not the exact time. When the delay ends, the retry joins its queue in the same order as a task sent at that moment: tasks that became ready earlier are claimed first.
 
-A retry cannot start at or after the task's `good_until` deadline. See [Task Expiry](/horsies/concepts/task-lifecycle/#task-expiry).
+A retry cannot start at or after the task's `good_until` deadline: the retry is refused, the failed attempt is final, and its retry disposition is `PAST_DEADLINE`. See [Task Expiry](/horsies/concepts/task-lifecycle/#task-expiry).
 
 ## Auto-Retry Triggers
 
@@ -58,6 +58,21 @@ A failure starts a retry only when its error code is in `retry_for` and retries 
 A client refuses any other entry when the task is defined: the Python client at registration, with `TASK_INVALID_OPTIONS`, and the Rust client at compile time. A misspelled code never registers. The stored policy holds the text of each code.
 
 `WORKFLOW_STOPPED` is reserved and is not a task code, so no task declares it and `retry_for` cannot name it.
+
+## After a Worker Crash
+
+A crash is the end of an attempt without its result: a process kill, an out-of-memory kill, a kill at the drain deadline, an owner judged gone, a beat that is too old, a lost task end, or a body stopped after its claim was lost. The attempt ends with `WORKER_CRASHED`. The retry policy of the task decides the rest.
+
+| `WORKER_CRASHED` in `retry_for` | Result of a crash |
+|---|---|
+| No (or the task has no retry policy) | The attempt that crashes is not retried: the task ends `FAILED` with `WORKER_CRASHED`. The body may have run in part in that attempt; the error does not tell which part. |
+| Yes | A crash starts a new attempt, up to `max_retries + 1` attempts (at most 21). The body can run more than once. Each external effect needs its own idempotency. |
+
+This rule covers a crash only. A task that retries another code (for example `TASK_TIMEOUT`) can have run its body more than once before it crashes; the retries of that code follow the policy.
+
+- A claimed task whose body did not start goes back to `PENDING`. This is not a crash.
+- "At most once" holds when no commit of a claim or of an attempt start is lost. An asynchronous failover can lose such a commit (see [Deployment Topology](/horsies/operations/deployment-topology/)).
+- `horsies check` prints this rule for each task: `ends FAILED on a crash; a crash is never retried`, or `retried after a crash, at most N attempts`. It adds no refusal and no warning. See [horsies check](/horsies/cli/#horsies-check).
 
 ## How Retries Work
 

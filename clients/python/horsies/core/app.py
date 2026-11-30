@@ -153,7 +153,10 @@ from horsies._core import (
     ConnectivityRefused,
     CoreError,
     CoreHandle,
+    EndsFailed,
+    RetriedUpTo,
     WorkerConnectionError,
+    crash_rule_of_stored_options,
 )
 from horsies.core.history.identity.keys import IDEMPOTENCY_WINDOW_DEFAULT
 from horsies.core.manifest import to_producer_manifest
@@ -1941,6 +1944,15 @@ class Horsies:
             name: self.tasks[name].error_codes
             for name in sorted(self.tasks.keys_list())
             if self.tasks[name].error_codes
+        }
+
+    def crash_rules(self) -> dict[str, EndsFailed | RetriedUpTo]:
+        """What a worker crash does to each registered task, by task name in
+        name order: the rule that the core reads from the stored task options
+        as the worker reads them (`crash_rule_of_stored_options`). Pure."""
+        return {
+            name: crash_rule_of_stored_options(self.tasks[name].task_options_json)
+            for name in sorted(self.tasks.keys_list())
         }
 
     def send_telemetry(self) -> SendTelemetry:
