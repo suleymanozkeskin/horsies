@@ -32,6 +32,7 @@ from horsies import (
     RerunSourceAbsent,
     RerunSourceCorrupt,
     RerunSourceLive,
+    RerunTransactionNotUsable,
     rerun_task_in_async,
 )
 
@@ -72,6 +73,8 @@ def describe(outcome: RerunOutcome) -> str:
             return f'{task_id} has no stored input: {disposition}'
         case RerunInputCorrupt(task_id=task_id, detail=detail):
             return f'{task_id} has a corrupt input: {detail}'
+        case RerunTransactionNotUsable(subject=subject, cause=cause):
+            return f'{subject}: {cause}'
         case _ as unreachable:
             assert_never(unreachable)
 ```
@@ -198,5 +201,8 @@ The constructor raises `ValueError` for a period that is not whole days or is ou
 | `RerunNotEligible` | `task_id`, `reason: NotEligibleReason` (`COMPLETED_SOURCE`, `WORKFLOW_TASK`) | Not eligible |
 | `RerunInputUnavailable` | `task_id`, `disposition: str`, the stored reason, for example `DECLINED_BY_POLICY` or `OVER_BOUND` | Input unavailable |
 | `RerunInputCorrupt` | `task_id`, `detail: str` | Input corrupt |
+| `RerunTransactionNotUsable` | `reason: ConnectionRefusalReason` (`NO_OPEN_TRANSACTION`, `AUTOCOMMIT`, `AUTOCOMMIT_NOT_READABLE`), `subject: str`, `cause: str` | None: no statement ran, so there is no command to record |
 
-`rerun_task_in_async`, `RerunCommand`, `RerunEnqueuePolicy`, `RerunOutcome`, its variants, `TaskAbsenceReason` and `NotEligibleReason` are exported from `horsies`. `rerun_task_in_async`, `rerun_task_in` and `registered_task_codes` are also methods of `Horsies`.
+`RerunTransactionNotUsable` refuses the connection before any statement runs. The rerun commits or rolls back with your own writes only in an open transaction, so it refuses a connection with no open transaction, a connection in `AUTOCOMMIT` mode, and a connection whose driver connection reports no autocommit flag. Nothing is written. A repeat on the same connection gives the same refusal: begin a transaction (`engine.begin()`) on a connection outside `AUTOCOMMIT`.
+
+`rerun_task_in_async`, `RerunCommand`, `RerunEnqueuePolicy`, `RerunOutcome`, its variants, `TaskAbsenceReason`, `NotEligibleReason` and `ConnectionRefusalReason` are exported from `horsies`. `rerun_task_in_async`, `rerun_task_in` and `registered_task_codes` are also methods of `Horsies`.

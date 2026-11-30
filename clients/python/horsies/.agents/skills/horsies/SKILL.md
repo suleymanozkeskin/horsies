@@ -303,7 +303,7 @@ from horsies import (
     rerun_task_in_async, RerunCommand, RerunEnqueuePolicy,
     RerunEnqueued, RerunSourceLive, RerunSourceAbsent, RerunSourceCorrupt,
     RerunNotEligible, RerunInputUnavailable, RerunInputCorrupt,
-    RerunKeyConflict, RerunKeyReplay,
+    RerunKeyConflict, RerunKeyReplay, RerunTransactionNotUsable,
 )
 
 outcome = await rerun_task_in_async(
@@ -333,6 +333,8 @@ match outcome:
         ...  # the source history row does not decode; nothing was written
     case RerunKeyConflict() | RerunKeyReplay():
         ...
+    case RerunTransactionNotUsable(subject=subject, cause=cause):
+        ...  # no open transaction, or AUTOCOMMIT: no statement ran
 ```
 
 `RerunOutcome` is an exhaustive union — match it exhaustively rather than

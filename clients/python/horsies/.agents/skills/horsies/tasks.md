@@ -974,7 +974,7 @@ from horsies import (
     rerun_task_in_async, RerunCommand, RerunEnqueuePolicy, RerunOutcome,
     RerunEnqueued, RerunSourceLive, RerunSourceAbsent, RerunSourceCorrupt,
     RerunNotEligible, RerunInputUnavailable, RerunInputCorrupt,
-    RerunKeyConflict, RerunKeyReplay, NotEligibleReason,
+    RerunKeyConflict, RerunKeyReplay, RerunTransactionNotUsable, NotEligibleReason,
     # Result primitives
     Result, Ok, Err, is_ok, is_err,
 )

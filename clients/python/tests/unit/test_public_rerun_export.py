@@ -29,6 +29,8 @@ RERUN_EXPORTS = (
     'RerunInputCorrupt',
     'RerunKeyConflict',
     'RerunKeyReplay',
+    'RerunTransactionNotUsable',
+    'ConnectionRefusalReason',
     'NotEligibleReason',
     'TaskAbsenceReason',
 )
@@ -53,5 +55,6 @@ def test_exported_outcome_union_covers_every_outcome_dataclass() -> None:
         horsies.RerunInputCorrupt,
         horsies.RerunKeyConflict,
         horsies.RerunKeyReplay,
+        horsies.RerunTransactionNotUsable,
     }
     assert union_members == exported_variants

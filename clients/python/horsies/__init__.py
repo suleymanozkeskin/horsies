@@ -321,6 +321,8 @@ from .core.history.rerun.operations import (
     RerunSourceAbsent,
     RerunSourceCorrupt,
     RerunSourceLive,
+    RerunTransactionNotUsable,
+    ConnectionRefusalReason,
     rerun_task_in_async,
 )
 from .core.types.result import Result, Ok, Err, is_ok, is_err
@@ -644,6 +646,8 @@ __all__ = [
     'RerunInputCorrupt',
     'RerunKeyConflict',
     'RerunKeyReplay',
+    'RerunTransactionNotUsable',
+    'ConnectionRefusalReason',
     'NotEligibleReason',
     # Vendored Result type
     'Result',
