@@ -8,7 +8,7 @@ tags: [typescript, overview, npm, node, bun]
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-The `horsies` npm package is the TypeScript client of the horsies core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Python ignores an unknown key when it reads a value, and TypeScript refuses it. `SHARED_THREAD` children are not available on Bun. The package loads the core as a prebuilt native addon. This section states the API of the package.
+The `horsies` npm package is the TypeScript client of the horsies core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python ignores an unknown key unless the model sets `extra='forbid'`, Rust ignores it unless the type sets `deny_unknown_fields`, and TypeScript refuses it. `SHARED_THREAD` children are not available on Bun. The package loads the core as a prebuilt native addon. This section states the API of the package.
 
 A database belongs to one client: the core refuses a database that another client installed.
 

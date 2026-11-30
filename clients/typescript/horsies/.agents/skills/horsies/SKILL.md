@@ -8,8 +8,10 @@ description: Guidance for the horsies npm package, the TypeScript client of the 
 The npm package `horsies` is the TypeScript client of the horsies core
 (`horsies-core`). The Python and Rust clients run on the same core, so the
 behaviour and the guarantees are the same for the three clients, with two
-differences: Python ignores an unknown key on read and TypeScript refuses it,
-and `SHARED_THREAD` children are not available on Bun. The package
+differences. Every client refuses an unknown task parameter; inside a nested
+value that a task reads, Python ignores an unknown key unless the model sets
+`extra='forbid'`, Rust ignores it unless the type sets `deny_unknown_fields`,
+and TypeScript refuses it. `SHARED_THREAD` children are not available on Bun. The package
 loads the core as a native addon. It runs on Node 26 and later and on Bun 1.4
 and later, and it is an ES module only.
 
