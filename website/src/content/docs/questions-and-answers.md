@@ -48,7 +48,7 @@ A message broker can approximate the first three with visibility timeouts and ac
 
 ### Postgres is performant:
 
-It scales with your Postgres instance (a PlanetScale Postgres and a Heroku Postgres will not perform the same); even with a cross-machine deployment, app server and managed Postgres in the same region, held per-statement p99 at 2 ms or less across the claim/dispatch/finalize hot path in one measurement: 24 hours, workers and managed Postgres on separate machines in the same region, entry-tier instance.
+It scales with your Postgres instance (a PlanetScale Postgres and a Heroku Postgres will not perform the same); even with a cross-machine deployment, app server and managed Postgres in the same region, held server-side per-statement p99 at 2 ms or less for the 20 statements with the highest execution count in one measurement: 24 hours, workers and managed Postgres on separate machines in the same region, entry-tier instance.
 
 Measured numbers: [performance](../internals/performance).
 

@@ -19,7 +19,7 @@ The simplest configuration - all tasks go to a single "default" queue.
 Characteristics:
 
 - Single queue named "default"
-- Tasks are claimed by priority (priority=100 --> means lowest), then by `enqueued_at`, within one execution class. Tasks with equal priority and equal `enqueued_at` have no fixed order
+- Tasks are claimed by priority (priority=100 --> means lowest), then by `enqueued_at`, within one execution class. Tasks with equal priority and equal `enqueued_at` are claimed in task id order, which is not send order
 - No per-queue concurrency limits
 - A task cannot name a queue
 - FIFO applies

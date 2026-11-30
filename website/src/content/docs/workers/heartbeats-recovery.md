@@ -140,7 +140,7 @@ When a CLAIMED task has no recent claimer heartbeat:
 - Another worker will claim it
 - No data corruption risk
 
-One exception: a start whose commit reached the database and whose reply was lost. The worker cannot confirm the start, and it does not release the claim. The task ends `FAILED` with `WORKER_CRASHED`, and the task body ran zero times.
+One exception: a start whose commit reached the database and whose reply was lost. The worker cannot confirm the start, and it sends a fenced release. The release does not apply, because the row is already RUNNING. Stale RUNNING recovery then ends the task with `WORKER_CRASHED`, or retries it when `retry_for` lists it. The task body ran zero times.
 
 ### Stale RUNNING Recovery
 

@@ -88,7 +88,7 @@ For CPU work, give all the thread children of a machine together at most one sea
 
 Keep a task `ISOLATED` when one of these is true:
 
-- It must be killed at `timeout_ms`. The worker writes the outcome after the child has exited. An isolated task is killed at its deadline, with the subprocesses in its session. A shared task is not: see [Timeouts and Crashes](#timeouts-and-crashes).
+- It must be killed at its deadline (`timeout_ms`). The worker writes the outcome after the child has exited. An isolated task is killed at its deadline, with the subprocesses in its session. A shared task is not: see [Timeouts and Crashes](#timeouts-and-crashes).
 - It must stop within a known time after an operator cancel, also when its code does not read the cancel. Only an isolated task can have that kill: `cancel_grace_ms` on an `ISOLATED` task.
 - It runs native code that can crash the process. A crash of a shared child ends every task in it.
 - Its memory grows while it runs. The tasks of a shared child share one process and one memory limit.

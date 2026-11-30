@@ -138,7 +138,7 @@ unavailable.
 
 ## Concurrency Model
 
-- **Cluster level**: Optional `cluster_wide_cap` limits total in-flight tasks: RUNNING and CLAIMED in hard cap mode, RUNNING in soft-cap mode, where a cap can overshoot (see [Concurrency](/horsies/workers/concurrency/#operational-notes))
+- **Cluster level**: Optional `cluster_wide_cap` limits total in-flight tasks (RUNNING and CLAIMED); it needs hard cap mode (`prefetch_buffer=0`)
 - **Worker level**: the children of the worker profile limit concurrent executions per worker
 - **Queue level**: `max_concurrency` per custom queue (CUSTOM mode only)
 - **Claiming**: `ClaimLimits.per_queue_per_pass` prevents one worker from starving others
