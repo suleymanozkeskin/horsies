@@ -76,6 +76,11 @@ export const checkTaskOptionsMatches: SameFunction<
   SendsAddon["checkTaskOptions"]
 > = true;
 
+export const crashRuleLinesMatches: SameFunction<
+  typeof Generated.crashRuleLines,
+  SendsAddon["crashRuleLines"]
+> = true;
+
 export const enqueueMatches: SameFunction<typeof Generated.enqueue, SendsAddon["enqueue"]> = true;
 
 export const getResultMatches: SameFunction<typeof Generated.getResult, SendsAddon["getResult"]> = true;

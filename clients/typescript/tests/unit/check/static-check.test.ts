@@ -14,7 +14,7 @@ import { areaScopes, type CheckScope, staticCheck } from "../../../horsies/src/c
 import { h } from "../../../horsies/src/wire/public.ts";
 import type { AnyWorkflowContract } from "../../../horsies/src/workflow/define.ts";
 import { defineWorkflow, type NodeRef } from "../../../horsies/src/workflow/public.ts";
-import { catalogRefusal, DATABASE_URL, fakeChecks, fakeEnvironment } from "../app/support.ts";
+import { catalogRefusal, DATABASE_URL, FAKE_CRASH_RULE_LINE, fakeChecks, fakeEnvironment } from "../app/support.ts";
 import { charge, contextOf, implementedApp, ping, testApp, unlisted } from "../worker/support.ts";
 import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
@@ -106,7 +106,7 @@ describe("the static check", () => {
   test("a passing app: the listed tasks and the declared codes by task name", () => {
     assert.deepEqual(staticCheck(contextOf(implementedApp()), fakeChecks(), "withSchedules", "check"), {
       kind: "passed",
-      passed: { taskCount: 2, declaredErrorCodes: new Map([["charge", ["CARD_DECLINED", "BANK_DOWN"]]]) },
+      passed: { taskCount: 2, declaredErrorCodes: new Map([["charge", ["CARD_DECLINED", "BANK_DOWN"]]]), crashRules: new Map([["charge", FAKE_CRASH_RULE_LINE], ["ping", FAKE_CRASH_RULE_LINE]]) },
     });
   });
 
