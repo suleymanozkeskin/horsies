@@ -100,7 +100,7 @@ Set these on each worker and producer of a deployment that fails over:
 
 | Setting | Value | Effect |
 | ------- | ----- | ------ |
-| `tcp_keepalives` | `TcpKeepalivesOn` with the defaults: 30 s idle, 10 s interval, 3 probes. Do not turn it off | A dropped socket is found within about 30 s |
+| `tcp_keepalives` | `TcpKeepalivesOn` with the defaults: 30 s idle, 10 s interval, 3 probes. Do not turn it off | A dropped idle socket is found within about 40 s (60 s if `tcp_user_timeout` is off) |
 | `tcp_user_timeout` | `TcpUserTimeoutAfter(milliseconds=30000)` (the default). Linux only | A write that stays unacknowledged fails within 30 s, not after the kernel limit of about 15 minutes |
 | `target_session_attrs=read-write` in the URL | Add it to `database_url` and to the session URL. List each candidate host in the URL | A new connection goes only to a host that accepts writes. A standby that is not yet promoted is skipped |
 
@@ -115,7 +115,7 @@ Rules:
 - Set the keepalive and user timeout values in `PostgresConfig` (or the config of your client). A URL that carries a keepalive or `tcp_user_timeout` parameter is refused.
 - A connection pool and a liveness lock take their connections again after a failover, so the URL must lead to the new primary. A URL with one host works when a virtual address or a DNS name follows the primary.
 - `target_session_attrs=read-write` selects a host. It does not fence the old primary. Fence it as described in [Settings That Lose No Commit](#settings-that-lose-no-commit).
-- The values of the two socket settings and their effects are on [Remote PostgreSQL](/horsies/configuration/remote-postgres/#tcp-keepalives-for-idle-pooled-connections). No test measures the 30 s times today: see `connection-bounds` on [Guarantees](/horsies/concepts/guarantees/).
+- The values of the two socket settings and their effects are on [Remote PostgreSQL](/horsies/configuration/remote-postgres/#tcp-keepalives-for-idle-pooled-connections). No test measures these times today: see `connection-bounds` on [Guarantees](/horsies/concepts/guarantees/).
 
 ### What an Asynchronous Failover Can Lose
 
