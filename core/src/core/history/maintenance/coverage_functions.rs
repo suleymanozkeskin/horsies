@@ -260,6 +260,7 @@ pub(crate) async fn probe_coverage(
     request: &CoverageRequest,
 ) -> Result<CoverageProbe, HistoryError> {
     let statement = &COVERAGE_PROBE;
+    let deadline = connection.worker_parent_work_deadline();
     let rows = query_on(
         connection,
         log,
@@ -269,6 +270,7 @@ pub(crate) async fn probe_coverage(
             .value(&request.history_horizon_days)
             .value(&request.heartbeat_horizon_hours)
             .finish(),
+        deadline,
     )
     .await?;
     let rows = rows
@@ -444,6 +446,7 @@ pub(crate) async fn register_retention_classes(
     request: &CoverageRequest,
 ) -> Result<(), HistoryError> {
     let statement = &REGISTER_CLASSES;
+    let deadline = transaction.worker_parent_work_deadline();
     let rows = query_in(
         transaction,
         log,
@@ -452,6 +455,7 @@ pub(crate) async fn register_retention_classes(
             .value(&request.declared_days)
             .value(&request.heartbeat_horizon_hours)
             .finish(),
+        deadline,
     )
     .await?;
     for row in &rows {
@@ -505,6 +509,7 @@ pub(crate) async fn create_history_leaf(
         LeafLowerBound::At(anchor) => Some(anchor),
     };
     let statement = &CREATE_HISTORY_LEAF;
+    let deadline = transaction.worker_parent_work_deadline();
     let rows = query_in(
         transaction,
         log,
@@ -513,6 +518,7 @@ pub(crate) async fn create_history_leaf(
             .value(&leaf.class_key)
             .value(&lower_anchor)
             .finish(),
+        deadline,
     )
     .await?;
     let row = leaf_creation_row(&one_row(rows, statement)?, statement)?;
@@ -529,10 +535,12 @@ pub(crate) async fn create_heartbeat_leaf(
     leaf: &DamagedHeartbeatLeaf,
 ) -> Result<LeafCreation, HistoryError> {
     let statement = &CREATE_HEARTBEAT_LEAF;
+    let deadline = transaction.worker_parent_work_deadline();
     let rows = query_in(
         transaction,
         log,
         &statement.bind().value(&leaf.lower_anchor).finish(),
+        deadline,
     )
     .await?;
     let row = leaf_creation_row(&one_row(rows, statement)?, statement)?;

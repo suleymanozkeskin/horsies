@@ -148,7 +148,7 @@ fn transaction_mode_with_no_session_url_is_a_refused_connection_setting() {
 async fn the_worker_broker_is_of_the_family_of_its_caller() {
     let plan = batch_plan();
     for family in [ClientFamily::Python, ClientFamily::Rust] {
-        let broker = match worker_broker(&plan.broker_config, family).await {
+        let broker = match worker_broker(&plan.broker_config, LoopWork::NoLoops, family).await {
             Ok(broker) => broker,
             Err(refused) => panic!("the batch plan's broker config is valid: {refused}"),
         };
@@ -164,11 +164,16 @@ async fn the_worker_broker_is_of_the_family_of_its_caller() {
 async fn the_install_of_the_worker_broker_records_the_family_of_its_caller() {
     for family in [ClientFamily::Python, ClientFamily::Rust] {
         let database = TestDatabase::create_empty().await;
-        let broker =
-            match worker_broker(&PostgresConfig::from_database_url(database.url()), family).await {
-                Ok(broker) => broker,
-                Err(refused) => panic!("the config of a test database is valid: {refused}"),
-            };
+        let broker = match worker_broker(
+            &PostgresConfig::from_database_url(database.url()),
+            LoopWork::NoLoops,
+            family,
+        )
+        .await
+        {
+            Ok(broker) => broker,
+            Err(refused) => panic!("the config of a test database is valid: {refused}"),
+        };
         if let Err(error) = broker.migrate().await {
             panic!("the install on an empty database: {error}");
         }

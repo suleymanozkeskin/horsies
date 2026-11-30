@@ -71,9 +71,7 @@ use crate::core::lifecycle::{
     UnreportedAttemptOutcome, WorkflowSuccessOutcome,
 };
 use crate::core::types::status::TaskStatus;
-use crate::db::{
-    CheckoutClass, ParameterType, StatementBound, StatementFailure, Transience, TypedStatement,
-};
+use crate::db::{CheckoutClass, ParameterType, StatementFailure, Transience, TypedStatement};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::execution::{mark_task_finalizing, FinalizingMark};
 use crate::worker::finalize_batch::statement::complete_plain_successes;
@@ -475,7 +473,7 @@ impl PostgresBroker {
             .query(
                 CheckoutClass::Batch,
                 &bound,
-                StatementBound::ConnectionTimeouts,
+                open.main().caller_work_deadline(),
             )
             .await
             .map_err(cancel_statement_failure)?;

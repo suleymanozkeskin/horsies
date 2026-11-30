@@ -10,8 +10,8 @@ use tokio_postgres::types::Json;
 use crate::broker::class_coverage_reads::{class_coverage_statement, coverage_row_from};
 use crate::broker::core_rows::{column, first_row, one_row, scalar, RowDecodeError};
 use crate::db::{
-    BoundStatement, CheckoutClass, RefusalCause, Row, StatementBound, StatementFailure, Transience,
-    UnknownOutcomeCause,
+    BoundStatement, CheckoutClass, RefusalCause, Row, StatementFailure, Transience,
+    UnknownOutcomeCause, WorkDeadline,
 };
 use crate::handle::CoreConnection;
 use crate::telemetry::labels::FleetQuery;
@@ -200,7 +200,7 @@ async fn fleet_rows(
         .query(
             CheckoutClass::Batch,
             statement,
-            StatementBound::CancelAfter(FLEET_QUERY_TIMEOUT),
+            WorkDeadline::explicit_read(FLEET_QUERY_TIMEOUT),
         )
         .await
         .map_err(|failure| statement_failed(&failure))

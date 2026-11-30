@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::core_rows::{column, one_row, query_on, StatementLog};
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::db::{
-    CheckoutClass, CorePool, NotSentCause, ParameterType, PooledConnection, StatementBound,
-    StatementFailure, TypedStatement,
+    CheckoutClass, CorePool, NotSentCause, ParameterType, PooledConnection, StatementFailure,
+    TypedStatement,
 };
 
 use crate::core::config::app::AppConfig;
@@ -377,7 +377,8 @@ async fn query_held_rows(
 ) -> Result<HeldRows, BrokerError> {
     let statement = &HELD_ROWS;
     let bound = statement.bind().value(&worker_id).finish();
-    let rows = query_on(connection, log, &bound).await?;
+    let deadline = connection.worker_parent_work_deadline();
+    let rows = query_on(connection, log, &bound, deadline).await?;
     let row = one_row(rows, statement)?;
     let running: i64 = column(&row, statement, "running")?;
     let claimed: i64 = column(&row, statement, "claimed")?;
@@ -679,8 +680,9 @@ pub(crate) async fn write_snapshot(
         .value(&source.profile_name)
         .finish();
     log.log(&INSERT_WORKER_STATE);
+    let deadline = connection.worker_parent_work_deadline();
     let _inserted = connection
-        .execute(&bound, StatementBound::ConnectionTimeouts)
+        .execute(&bound, deadline)
         .await
         .map_err(|failure| SnapshotFailure::InsertFailed(BrokerError::Statement(failure)))?;
     Ok(())
@@ -1626,7 +1628,7 @@ mod tests {
             let _created = connection
                 .execute(
                     &SHADOW_TASKS_TABLE.bind().finish(),
-                    StatementBound::ConnectionTimeouts,
+                    crate::test_support::test_deadline(),
                 )
                 .await
                 .expect("create the shadow table");
@@ -1704,7 +1706,7 @@ mod tests {
             let _created = connection
                 .execute(
                     &SHADOW_TASKS_TABLE.bind().finish(),
-                    StatementBound::ConnectionTimeouts,
+                    crate::test_support::test_deadline(),
                 )
                 .await
                 .expect("create the shadow table");

@@ -23,8 +23,8 @@ use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
 use crate::db::{
-    CheckoutClass, CorePool, NotSentCause, ParameterType, Row, StatementBound, StatementFailure,
-    TypedStatement,
+    CheckoutClass, CorePool, NotSentCause, ParameterType, Row, StatementFailure, TypedStatement,
+    WorkDeadline,
 };
 
 /// The most runs of one read statement. A caller with more runs reads them
@@ -125,7 +125,7 @@ pub(crate) async fn read_cancelled_runs(
     let rows = connection
         .query(
             &bound,
-            StatementBound::CancelAfter(CANCELLED_RUNS_STATEMENT_BOUND),
+            WorkDeadline::explicit_read(CANCELLED_RUNS_STATEMENT_BOUND),
         )
         .await
         .map_err(BrokerError::from)?;

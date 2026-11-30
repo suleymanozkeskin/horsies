@@ -119,10 +119,12 @@ pub(crate) async fn read_task_result(
             false => return Ok(TaskResultRead::NotPublished),
         }
     }
+    let deadline = connection.caller_work_deadline();
     let read = query_on(
         connection,
         log,
         &TASK_RESULT.bind().value(&task_id).finish(),
+        deadline,
     )
     .await;
     match read {
@@ -159,10 +161,12 @@ pub(crate) async fn read_history_detail(
 ) -> Result<TaskDetailResult, BrokerError> {
     let mut connection = checkout_batch(pool, &TASK_DETAIL).await?;
     let connection = &mut connection;
+    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
         &TASK_DETAIL.bind().value(&task_id).finish(),
+        deadline,
     )
     .await?;
     let Some(row) = first_row(rows) else {
@@ -187,10 +191,12 @@ async fn function_published(
     log: StatementLog,
     signature: &str,
 ) -> Result<bool, BrokerError> {
+    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
         &FUNCTION_PUBLISHED.bind().value(&signature).finish(),
+        deadline,
     )
     .await?;
     let row = one_row(rows, &FUNCTION_PUBLISHED)?;
@@ -202,10 +208,12 @@ async fn absence_reason(
     log: StatementLog,
     task_id: Uuid,
 ) -> Result<TaskAbsenceReason, BrokerError> {
+    let deadline = connection.caller_work_deadline();
     let rows = query_on(
         connection,
         log,
         &TASK_ABSENCE_REASON.bind().value(&task_id).finish(),
+        deadline,
     )
     .await?;
     let row = one_row(rows, &TASK_ABSENCE_REASON)?;

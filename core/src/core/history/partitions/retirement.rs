@@ -163,7 +163,14 @@ pub(crate) async fn read_prune_candidates(
             ))
         })?;
     let statement = &PRUNE_CANDIDATES;
-    let rows = query_on(connection, log, &statement.bind().value(&limit).finish()).await?;
+    let deadline = connection.worker_parent_work_deadline();
+    let rows = query_on(
+        connection,
+        log,
+        &statement.bind().value(&limit).finish(),
+        deadline,
+    )
+    .await?;
     let rows = rows
         .iter()
         .map(candidate_row)
@@ -287,10 +294,12 @@ pub(crate) async fn inspect_retention_leaf(
 ) -> Result<LeafInspection, HistoryError> {
     let statement = &INSPECT_LEAF;
     let leaf_name = leaf.leaf_name();
+    let deadline = connection.worker_parent_work_deadline();
     let rows = query_on(
         connection,
         log,
         &statement.bind().value(&leaf_name).finish(),
+        deadline,
     )
     .await?;
     let row = leaf_state_row(&one_row(rows, statement)?, statement)?;
@@ -527,10 +536,12 @@ pub(crate) async fn begin_leaf_detach(
 ) -> Result<BeginDetach, HistoryError> {
     let statement = &BEGIN_LEAF_DETACH;
     let leaf_name = leaf.leaf_name();
+    let deadline = connection.worker_parent_work_deadline();
     let rows = query_on(
         connection,
         log,
         &statement.bind().value(&leaf_name).finish(),
+        deadline,
     )
     .await?;
     let row = leaf_state_row(&one_row(rows, statement)?, statement)?;
@@ -613,10 +624,12 @@ pub(crate) async fn record_leaf_detached(
     leaf_name: &str,
 ) -> Result<DetachRecorded, HistoryError> {
     let statement = &RECORD_LEAF_DETACHED;
+    let deadline = transaction.worker_parent_work_deadline();
     let rows = query_in(
         transaction,
         log,
         &statement.bind().value(&leaf_name).finish(),
+        deadline,
     )
     .await?;
     let row = one_row(rows, statement)?;
@@ -685,10 +698,12 @@ pub(crate) async fn drop_detached_leaf_in(
 ) -> Result<LeafDrop, HistoryError> {
     let statement = &DROP_DETACHED_LEAF;
     let leaf_name = leaf.leaf_name();
+    let deadline = transaction.worker_parent_work_deadline();
     let rows = query_in(
         transaction,
         log,
         &statement.bind().value(&leaf_name).finish(),
+        deadline,
     )
     .await?;
     let row = leaf_state_row(&one_row(rows, statement)?, statement)?;

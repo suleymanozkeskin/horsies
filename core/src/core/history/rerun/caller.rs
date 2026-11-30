@@ -23,8 +23,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{one_row, RowDecodeError};
 use crate::db::{
-    ParameterBinder, ParameterType, Row, StatementBound, StatementFailure, Transaction,
-    TypedStatement,
+    ParameterBinder, ParameterType, Row, StatementFailure, Transaction, TypedStatement,
 };
 
 /// The types a caller statement binds and reads: built-in PostgreSQL types
@@ -489,9 +488,8 @@ impl CallerTransaction for Transaction<'_> {
             binder = bind_value(binder, value);
         }
         let bound = binder.finish();
-        let rows = self
-            .query(&bound, StatementBound::ConnectionTimeouts)
-            .await?;
+        let deadline = self.caller_work_deadline();
+        let rows = self.query(&bound, deadline).await?;
         let row = one_row(rows, statement.statement)?;
         Ok(decode_row(&row, statement)?)
     }

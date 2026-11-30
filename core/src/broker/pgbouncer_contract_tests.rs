@@ -32,7 +32,7 @@ use crate::broker::{BrokerError, PostgresBroker, SendKind};
 use crate::core::config::{EnqueueRetention, PostgresConfig};
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::task::send_types::{send_error_from_enqueue, TaskSendErrorCode, TaskSendPayload};
-use crate::db::{CheckoutClass, ParameterType, PooledConnection, StatementBound, TypedStatement};
+use crate::db::{CheckoutClass, ParameterType, PooledConnection, TypedStatement};
 use crate::test_support::new_test_database_name;
 use crate::test_support::sql::{self, TestConnection, TestPool, TestPoolOptions};
 
@@ -69,7 +69,7 @@ async fn backend_pid(session: &mut PooledConnection) -> i32 {
     let rows = session
         .query(
             &BACKEND_PID.bind().finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("read the backend");
@@ -276,7 +276,7 @@ async fn a_transaction_pool_with_a_direct_session_installs_checks_locks_and_enqu
     let _locked = session
         .query(
             &SESSION_LOCK.bind().value(&SESSION_LOCK_KEY).finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("take the session lock");
@@ -287,7 +287,7 @@ async fn a_transaction_pool_with_a_direct_session_installs_checks_locks_and_enqu
     let unlocked = session
         .query(
             &SESSION_UNLOCK.bind().value(&SESSION_LOCK_KEY).finish(),
-            StatementBound::ConnectionTimeouts,
+            crate::test_support::test_deadline(),
         )
         .await
         .expect("release the session lock");

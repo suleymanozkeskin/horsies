@@ -191,10 +191,12 @@ pub async fn cleanup_expired_reservations_pass(
     let mut connection = maintenance_connection(pool, statement).await?;
     let mut deleted = 0_u64;
     for _ in 0..max_batches {
+        let deadline = connection.worker_parent_work_deadline();
         let rows = query_on(
             &mut connection,
             log,
             &statement.bind().value(&batch_size).finish(),
+            deadline,
         )
         .await?;
         let batch: Option<i32> = scalar(&one_row(rows, statement)?, statement)?;

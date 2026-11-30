@@ -826,7 +826,8 @@ pub(crate) async fn run_alone(
 ) -> Result<Vec<Row>, BrokerError> {
     let (open, _write) = broker.core_pools_for_write()?;
     let mut connection = checkout(open.main(), class, statement.statement()).await?;
-    Ok(query_on(&mut connection, broker.statement_log(), statement).await?)
+    let deadline = connection.worker_parent_work_deadline();
+    Ok(query_on(&mut connection, broker.statement_log(), statement, deadline).await?)
 }
 
 /// Checks out a connection of `pool` with `class` for a step whose first
@@ -868,17 +869,24 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
 ) -> Result<CommittedStep<D>, WorkflowError> {
     let (open, _write) = broker.core_pools_for_write()?;
     let mut connection = checkout(open.main(), class, statement.statement()).await?;
+    let deadline = connection.worker_parent_work_deadline();
     let mut transaction = connection
-        .begin(IsolationLevel::ServerDefault)
+        .begin(IsolationLevel::ServerDefault, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let rows = query_in(&mut transaction, broker.statement_log(), statement)
-        .await
-        .map_err(BrokerError::from)?;
+    let rows = query_in(
+        &mut transaction,
+        broker.statement_log(),
+        statement,
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
     let step = match step_rows::<D>(&rows, statement.statement()) {
         Ok(step) => step,
         Err(contract) => {
-            roll_back(transaction).await?;
+            let deadline = transaction.worker_parent_work_deadline();
+            roll_back(transaction, deadline).await?;
             return Err(contract.into());
         }
     };
@@ -898,11 +906,16 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
             return Err(BrokerError::from(failure).into())
         }
         Err(ChildStartsFailure::Refused(error)) => {
-            roll_back(transaction).await?;
+            let deadline = transaction.worker_parent_work_deadline();
+            roll_back(transaction, deadline).await?;
             return Err(error);
         }
     }
-    transaction.commit().await.map_err(BrokerError::from)?;
+    let deadline = transaction.worker_parent_work_deadline();
+    transaction
+        .commit(deadline)
+        .await
+        .map_err(BrokerError::from)?;
     Ok(CommittedStep {
         disposition: step.outcome.disposition,
         detail: step.outcome.detail,

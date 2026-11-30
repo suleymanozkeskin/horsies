@@ -37,10 +37,12 @@ pub(crate) async fn unlock_leaf_in_session(
 ) -> Result<(), HistoryError> {
     validate(class_key)?;
     let statement = &UNLOCK_LEAF_SESSION_LOCK;
+    let deadline = connection.worker_parent_work_deadline();
     let rows = query_on(
         connection,
         log,
         &statement.bind().value(&class_key).value(&anchor).finish(),
+        deadline,
     )
     .await?;
     let released: bool = scalar(&one_row(rows, statement)?, statement)?;

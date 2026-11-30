@@ -60,14 +60,14 @@ use crate::broker::wait_limit::WaitLimit;
 use crate::core::history::maintenance::coverage::CoverageRequest;
 #[cfg(test)]
 use crate::db::DEFAULT_SOCKET_SETTINGS;
-use crate::db::{PayloadEvent, PayloadFilter, WakeEvent, WakeSubscription};
+use crate::db::{LoopWork, PayloadEvent, PayloadFilter, WakeEvent, WakeSubscription};
 
 use crate::broker::pools::{
     CloseOutcome, CoreHandle, OpenPools, PoolProfile, SessionPool, WriteInFlight,
 };
 use crate::db::{
     BoundStatement, CheckoutClass, IsolationLevel, NotSentCause, ParameterType, Row,
-    StatementBound, StatementFailure, TypedStatement,
+    StatementFailure, TypedStatement,
 };
 use crate::telemetry::trace_carrier::{SendTrace, StoredTrace};
 
@@ -1100,6 +1100,7 @@ impl PostgresBroker {
             config,
             SchemaInitializationMode::ObserveOnly,
             PoolProfile::Child { kept_open, check },
+            LoopWork::NoLoops,
             family,
         )
         .await
@@ -1108,14 +1109,31 @@ impl PostgresBroker {
     /// Connect a worker's broker of `family`: the main URL pool is the worker
     /// profile pool, which keeps [`crate::db::WORKER_RESERVED_CONNECTIONS`]
     /// free from batch checkouts for the reaper and the per-task writes.
+    ///
+    /// The worker parent's own statements are bounded by `pool_timeout_seconds`
+    /// as caller work ([`LoopWork::NoLoops`]); a worker process builds its
+    /// broker with [`PostgresBroker::connect_worker_with_loops`].
     pub async fn connect_worker_with(
         config: &PostgresConfig,
+        family: ClientFamily,
+    ) -> Result<Self, BrokerError> {
+        Self::connect_worker_with_loops(config, LoopWork::NoLoops, family).await
+    }
+
+    /// Connect a worker's broker of `family` as
+    /// [`PostgresBroker::connect_worker_with`], whose main pool carries
+    /// `loops`: with [`LoopWork::WorkerParent`], each unit of the worker
+    /// parent's work ends within one runner heartbeat interval.
+    pub async fn connect_worker_with_loops(
+        config: &PostgresConfig,
+        loops: LoopWork,
         family: ClientFamily,
     ) -> Result<Self, BrokerError> {
         Self::connect_with_profile(
             config,
             SchemaInitializationMode::MigrateAndValidate,
             PoolProfile::Worker,
+            loops,
             family,
         )
         .await
@@ -1130,6 +1148,7 @@ impl PostgresBroker {
             config,
             schema_initialization_mode,
             PoolProfile::Producer,
+            LoopWork::NoLoops,
             family,
         )
         .await
@@ -1141,10 +1160,11 @@ impl PostgresBroker {
         config: &PostgresConfig,
         schema_initialization_mode: SchemaInitializationMode,
         profile: PoolProfile,
+        loops: LoopWork,
         family: ClientFamily,
     ) -> Result<Self, BrokerError> {
         config.validate()?;
-        let core = CoreHandle::open(config, profile)?;
+        let core = CoreHandle::open(config, profile, loops)?;
         Ok(Self {
             core,
             statement_log: StatementLog::from_echo(config.echo),
@@ -1192,8 +1212,14 @@ impl PostgresBroker {
         family: ClientFamily,
     ) -> Result<Self, BrokerError> {
         let micros = idempotency_reservation_window_micros(Some(window))?;
-        let mut broker =
-            Self::connect_with_profile(config, schema_initialization_mode, profile, family).await?;
+        let mut broker = Self::connect_with_profile(
+            config,
+            schema_initialization_mode,
+            profile,
+            LoopWork::NoLoops,
+            family,
+        )
+        .await?;
         broker.idempotency_reservation_window_micros = micros;
         Ok(broker)
     }
@@ -1312,7 +1338,7 @@ impl PostgresBroker {
             .query(
                 CheckoutClass::Batch,
                 &statement,
-                StatementBound::ConnectionTimeouts,
+                open.main().caller_work_deadline(),
             )
             .await
             .map_err(FamilyCheckFailure::Statement)?;
@@ -1419,7 +1445,7 @@ impl PostgresBroker {
             .query(
                 CheckoutClass::Batch,
                 statement,
-                StatementBound::ConnectionTimeouts,
+                open.main().caller_work_deadline(),
             )
             .await?)
     }
@@ -1435,7 +1461,7 @@ impl PostgresBroker {
             .execute(
                 CheckoutClass::Batch,
                 statement,
-                StatementBound::ConnectionTimeouts,
+                open.main().caller_work_deadline(),
             )
             .await?)
     }
@@ -1500,7 +1526,10 @@ impl PostgresBroker {
                 statement: rerun_first_statement().name(),
                 cause: NotSentCause::Checkout(cause),
             })?;
-        let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+        let deadline = connection.caller_work_deadline();
+        let mut transaction = connection
+            .begin(IsolationLevel::ServerDefault, deadline)
+            .await?;
         let outcome = rerun_task_in_transaction(
             &mut transaction,
             self.statement_log,
@@ -1510,7 +1539,8 @@ impl PostgresBroker {
             self.client_family,
         )
         .await?;
-        transaction.commit().await?;
+        let deadline = transaction.caller_work_deadline();
+        transaction.commit(deadline).await?;
         Ok(outcome)
     }
 
@@ -1662,7 +1692,7 @@ impl PostgresBroker {
             .query(
                 CheckoutClass::Batch,
                 &bound,
-                StatementBound::ConnectionTimeouts,
+                open.main().caller_work_deadline(),
             )
             .await?;
         let [row] = rows.as_slice() else {
@@ -1806,7 +1836,7 @@ impl PostgresBroker {
                     .value(&next_retry_at)
                     .value(&worker_id)
                     .finish(),
-                StatementBound::ConnectionTimeouts,
+                open.main().worker_parent_work_deadline(),
             )
             .await?;
         let requeued = !rows.is_empty();
@@ -2353,7 +2383,7 @@ impl PostgresBroker {
                     .execute(
                         CheckoutClass::Batch,
                         &SESSION_CHECK.bind().finish(),
-                        StatementBound::ConnectionTimeouts,
+                        pool.caller_work_deadline(),
                     )
                     .await
                     .map_err(SessionCheckFailure::SessionPool)?;

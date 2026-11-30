@@ -9,8 +9,8 @@ use crate::broker::row::task::{ExpiredTaskRow, StaleTaskRow, TaskAttemptRow, Tas
 use crate::broker::task_lists::{ListEnd, ListRow};
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, DiscardReason, FromSql, NotSentCause, PartitionDdl,
-    PooledConnection, RollbackOutcome, Row, StatementBound, StatementFailure, Transaction,
-    TypedStatement,
+    PooledConnection, RollbackOutcome, Row, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline,
 };
 
 /// Whether the broker logs each core statement it runs
@@ -74,46 +74,43 @@ pub(crate) async fn checkout_batch(
 }
 
 /// Runs one statement on a checked-out connection and reads every row,
-/// bounded by the connection's own timeouts.
+/// within `deadline`.
 pub(crate) async fn query_on(
     connection: &mut PooledConnection,
     log: StatementLog,
     statement: &BoundStatement<'_>,
+    deadline: WorkDeadline,
 ) -> Result<Vec<Row>, StatementFailure> {
     log.log(statement.statement());
-    connection
-        .query(statement, StatementBound::ConnectionTimeouts)
-        .await
+    connection.query(statement, deadline).await
 }
 
-/// Runs one statement in a transaction and reads every row. Bound as
-/// [`query_on`].
+/// Runs one statement in a transaction and reads every row, within
+/// `deadline`.
 pub(crate) async fn query_in(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     statement: &BoundStatement<'_>,
+    deadline: WorkDeadline,
 ) -> Result<Vec<Row>, StatementFailure> {
     log.log(statement.statement());
-    transaction
-        .query(statement, StatementBound::ConnectionTimeouts)
-        .await
+    transaction.query(statement, deadline).await
 }
 
 /// Runs one statement in a transaction and reads the count of affected
-/// rows. Bound as [`query_on`].
+/// rows, within `deadline`.
 pub(crate) async fn execute_in(
     transaction: &mut Transaction<'_>,
     log: StatementLog,
     statement: &BoundStatement<'_>,
+    deadline: WorkDeadline,
 ) -> Result<u64, StatementFailure> {
     log.log(statement.statement());
-    transaction
-        .execute(statement, StatementBound::ConnectionTimeouts)
-        .await
+    transaction.execute(statement, deadline).await
 }
 
-/// Rolls back a transaction whose statements all succeeded. Nothing of it
-/// commits in any outcome.
+/// Rolls back a transaction whose statements all succeeded, within
+/// `deadline`. Nothing of it commits in any outcome.
 ///
 /// Errors: the failed `ROLLBACK` as [`BrokerError::Statement`] (the
 /// connection was discarded; the server rolls the transaction back when the
@@ -121,8 +118,11 @@ pub(crate) async fn execute_in(
 ///
 /// Panics when the transaction had a failed statement: every caller returns
 /// at a failed statement, so its rollback never meets one.
-pub(crate) async fn roll_back(transaction: Transaction<'_>) -> Result<(), BrokerError> {
-    match transaction.rollback().await {
+pub(crate) async fn roll_back(
+    transaction: Transaction<'_>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    match transaction.rollback(deadline).await {
         RollbackOutcome::RolledBack => Ok(()),
         RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)) => {
             Err(BrokerError::Statement(failure))

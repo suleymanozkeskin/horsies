@@ -36,8 +36,7 @@ use crate::core::lifecycle::{
 };
 use crate::core::{OutcomeCode, TaskError, TaskResult};
 use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, StatementBound, StatementFailure,
-    TypedStatement,
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, StatementFailure, TypedStatement,
 };
 
 /// Rows of one pending expiry batch (Python `_EXPIRE_BATCH_SIZE`).
@@ -329,29 +328,29 @@ pub(crate) async fn cancel_orphan_page(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
     // Every early return below drops the transaction before its COMMIT: a
     // dropped transaction that is open or aborted discards its connection,
     // so nothing of it commits.
     let moved = terminalize_moved_in_core_transaction(&mut transaction, log, &command).await?;
     log.log(&ORPHAN_SCAN_COUNTS);
     let rows = transaction
-        .query(
-            &ORPHAN_SCAN_COUNTS.bind().finish(),
-            StatementBound::ConnectionTimeouts,
-        )
+        .query(&ORPHAN_SCAN_COUNTS.bind().finish(), deadline)
         .await?;
     let counts = one_row(rows, &ORPHAN_SCAN_COUNTS)?;
     let scanned: i32 = column(&counts, &ORPHAN_SCAN_COUNTS, "last_scan_rows")?;
     let candidates: i32 = column(&counts, &ORPHAN_SCAN_COUNTS, "last_candidate_rows")?;
     match orphan_audit_page(scanned, candidates, &moved) {
         Ok((page, tasks)) => {
-            transaction.commit().await?;
+            transaction.commit(deadline).await?;
             cancelled(&tasks);
             Ok(page)
         }
         Err(refused) => {
-            roll_back(transaction).await?;
+            roll_back(transaction, deadline).await?;
             Err(refused)
         }
     }

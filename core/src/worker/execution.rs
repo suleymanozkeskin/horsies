@@ -48,9 +48,7 @@ use crate::core::task::error::{OperationalCode, TaskError, TaskErrorCode};
 use crate::core::task::result::{read_task_result_text, TaskResult, TaskResultText};
 use crate::core::workflow::context::{WORKFLOW_CTX_KWARG, WORKFLOW_META_KWARG};
 use crate::core::TaskRegistry;
-use crate::db::{
-    CheckoutClass, CorePool, ParameterType, StatementBound, StatementFailure, TypedStatement,
-};
+use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 use crate::workflow_engine::args_merge::{
     args_from_inner_text, args_from_source, object_members, object_text, ArgsFromSource,
     ARGS_FROM_ENVELOPE_KEY,
@@ -994,7 +992,7 @@ pub(crate) async fn send_phase2_wake(
             pool.execute(
                 CheckoutClass::Reserved,
                 &bound,
-                StatementBound::ConnectionTimeouts,
+                pool.worker_parent_work_deadline(),
             )
             .await
             .map(|_notified| ())
@@ -1167,7 +1165,7 @@ async fn load_pending_phase_two(
         .query(
             CheckoutClass::Reserved,
             &bound,
-            StatementBound::ConnectionTimeouts,
+            open.main().worker_parent_work_deadline(),
         )
         .await
         .map_err(|failure| read_error(crate::broker::BrokerError::Statement(failure)))?;

@@ -133,7 +133,8 @@ pub(crate) async fn publish_readers_in(
     log: StatementLog,
 ) -> Result<LoaderRepublished, HistoryError> {
     let statement = &PUBLISH_READERS;
-    let rows = query_in(transaction, log, &statement.bind().finish()).await?;
+    let deadline = transaction.worker_parent_work_deadline();
+    let rows = query_in(transaction, log, &statement.bind().finish(), deadline).await?;
     let row = one_row(rows, statement)?;
     let outcome: String = column(&row, statement, "outcome")?;
     let absent_leaves: Option<Vec<String>> = column(&row, statement, "absent_leaves")?;

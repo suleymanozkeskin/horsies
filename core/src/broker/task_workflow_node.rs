@@ -24,8 +24,8 @@ use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::postgres::PostgresBroker;
 use crate::db::{
-    CheckoutClass, CorePool, NotSentCause, ParameterType, Row, StatementBound, StatementFailure,
-    TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    CheckoutClass, CorePool, NotSentCause, ParameterType, Row, StatementFailure, TypedStatement,
+    WorkDeadline, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 
 /// The longest wait of the read for a pooled connection.
@@ -116,7 +116,7 @@ pub(crate) async fn read_task_workflow_node(
     let rows = connection
         .query(
             &bound,
-            StatementBound::CancelAfter(TASK_WORKFLOW_NODE_STATEMENT_BOUND),
+            WorkDeadline::explicit_read(TASK_WORKFLOW_NODE_STATEMENT_BOUND),
         )
         .await?;
     let wire = rows

@@ -12,7 +12,7 @@
 //! [`CHILD_WRITE_CHECKOUT_WAIT`] and each statement runs at most
 //! [`CHILD_STATEMENT_BOUND`]; neither runs past the bound
 //! ([`WriteDeadline`]). A statement past its time gets a cancel request
-//! ([`StatementBound::CancelAfter`]): the server ends the statement, so it
+//! ([`WorkDeadline::child_write`]): the server ends the statement, so it
 //! does not commit after the bound, or it committed before the request
 //! reached the server. Such a statement ends within
 //! [`CANCELLED_WRITE_END`]. When the cancel request fails and no reply
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use crate::broker::error::BrokerError;
 use crate::db::{
     BoundStatement, CheckoutClass, CheckoutFailure, CorePool, NotSentCause, PoolRole,
-    PooledConnection, Row, StatementBound, StatementFailure, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    PooledConnection, Row, StatementFailure, WorkDeadline, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 
 /// The longest wait of one checkout of a child write for a pooled
@@ -186,7 +186,7 @@ pub(crate) async fn connection_for(
     pool: &CorePool,
     statement: &'static str,
     deadline: WriteDeadline,
-) -> Result<(PooledConnection, StatementBound), BrokerError> {
+) -> Result<(PooledConnection, WorkDeadline), BrokerError> {
     let Some(left) = deadline.left() else {
         return Err(deadline.passed(pool.role(), statement));
     };
@@ -202,7 +202,7 @@ pub(crate) async fn connection_for(
     match deadline.left() {
         Some(left) => Ok((
             connection,
-            StatementBound::CancelAfter(left.min(CHILD_STATEMENT_BOUND)),
+            WorkDeadline::child_write(left.min(CHILD_STATEMENT_BOUND)),
         )),
         None => Err(deadline.passed(pool.role(), statement)),
     }

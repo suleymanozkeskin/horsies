@@ -330,7 +330,8 @@ async fn start_one_child(
         ChildStartKind::Tree(arguments) => tree_statement(owed, arguments, &sent_at),
         ChildStartKind::Failure { failure_result } => failure_statement(owed, failure_result),
     };
-    query_in(transaction, log, &statement).await
+    let deadline = transaction.worker_parent_work_deadline();
+    query_in(transaction, log, &statement, deadline).await
 }
 
 /// The bound `TREE` call.

@@ -42,7 +42,7 @@ use crate::core::lifecycle::OwnedClaim;
 use crate::core::task::Execution;
 use crate::core::workflow::spec::MAX_WORKFLOW_NODES;
 use crate::db::{
-    CheckoutClass, CorePool, ParameterType, PooledConnection, Row, StatementBound, TypedStatement,
+    CheckoutClass, CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline,
 };
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
@@ -372,7 +372,7 @@ pub(crate) async fn claim_pass(
         .query(
             CheckoutClass::Batch,
             &bound,
-            StatementBound::ConnectionTimeouts,
+            pool.worker_parent_work_deadline(),
         )
         .await?;
     let wire = rows
@@ -799,7 +799,7 @@ async fn start_on(
     connection: &mut PooledConnection,
     log: StatementLog,
     command: &StartAttempt,
-    statement_bound: StatementBound,
+    statement_bound: WorkDeadline,
 ) -> Result<StartOutcome, BrokerError> {
     let statement = &START_ATTEMPT;
     let bound = statement
@@ -986,7 +986,7 @@ pub(crate) async fn count_queue_starts(
         .query(
             CheckoutClass::Batch,
             &bound,
-            StatementBound::ConnectionTimeouts,
+            pool.worker_parent_work_deadline(),
         )
         .await?;
     let wire = rows
@@ -1186,12 +1186,8 @@ async fn release_on(
     log.log(statement);
     let rows = match run {
         ReleaseRun::PoolBounds => {
-            pool.query(
-                CheckoutClass::Reserved,
-                &bound,
-                StatementBound::ConnectionTimeouts,
-            )
-            .await?
+            pool.query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
+                .await?
         }
         ReleaseRun::ChildWrite(deadline) => query_within(pool, &bound, deadline).await?,
     };

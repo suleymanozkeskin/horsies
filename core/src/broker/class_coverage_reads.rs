@@ -37,9 +37,7 @@ use crate::broker::postgres::PostgresBroker;
 use crate::broker::result_types::{BrokerOperationSource, DatabaseOperationError, DatabaseResult};
 use crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS;
 use crate::core::task::Execution;
-use crate::db::{
-    BoundStatement, CheckoutClass, ParameterType, Row, StatementBound, TypedStatement,
-};
+use crate::db::{BoundStatement, CheckoutClass, ParameterType, Row, TypedStatement};
 
 /// The most snapshot rows inside the live window that a read takes. A worker
 /// writes `WORKER_STATE_LIVE_WINDOW_SECONDS` / snapshot interval rows into the
@@ -298,7 +296,7 @@ impl PostgresBroker {
         self.statement_log().log(&CLASS_COVERAGE);
         let rows = open
             .main()
-            .query(class, &bound, StatementBound::ConnectionTimeouts)
+            .query(class, &bound, open.main().caller_work_deadline())
             .await?;
         Ok(coverage_row_from(rows)?)
     }

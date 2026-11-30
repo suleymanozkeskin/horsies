@@ -199,7 +199,10 @@ async fn maintain_leaf(
     loop {
         let outcome = {
             let mut connection = maintenance_connection(pool, first).await?;
-            let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+            let deadline = connection.worker_parent_work_deadline();
+            let mut transaction = connection
+                .begin(IsolationLevel::ServerDefault, deadline)
+                .await?;
             let outcome = match leaf {
                 DamagedLeaf::History(leaf) => {
                     create_history_leaf(&mut transaction, log, leaf).await?
@@ -208,7 +211,8 @@ async fn maintain_leaf(
                     create_heartbeat_leaf(&mut transaction, log, leaf).await?
                 }
             };
-            transaction.commit().await?;
+            let deadline = transaction.worker_parent_work_deadline();
+            transaction.commit(deadline).await?;
             outcome
         };
         match outcome {
@@ -354,9 +358,13 @@ async fn repair_under_coverage_gate(
     request: &CoverageRequest,
 ) -> Result<CoverageOutcome, HistoryError> {
     let mut gate_connection = maintenance_connection(pool, &COVERAGE_GATE_TRY_LOCK).await?;
-    let mut gate = gate_connection.begin(IsolationLevel::ServerDefault).await?;
+    let deadline = gate_connection.worker_parent_work_deadline();
+    let mut gate = gate_connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
     let statement = &COVERAGE_GATE_TRY_LOCK;
-    let rows = query_in(&mut gate, log, &statement.bind().finish()).await?;
+    let deadline = gate.worker_parent_work_deadline();
+    let rows = query_in(&mut gate, log, &statement.bind().finish(), deadline).await?;
     let acquired: bool = scalar(&one_row(rows, statement)?, statement)?;
     if !acquired {
         end_gate(gate).await;
@@ -389,7 +397,8 @@ async fn repair_under_coverage_gate(
 /// lock when the socket closes, so either way the gate is released and the
 /// outcome is discarded.
 async fn end_gate(gate: Transaction<'_>) {
-    let _released: RollbackOutcome = gate.rollback().await;
+    let deadline = gate.worker_parent_work_deadline();
+    let _released: RollbackOutcome = gate.rollback(deadline).await;
 }
 
 /// The rounds of leaf repair of one pass. A probe expects the leaves of its
@@ -517,9 +526,13 @@ async fn repair_registration(
     }
     {
         let mut connection = maintenance_connection(pool, &REGISTER_CLASSES).await?;
-        let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+        let deadline = connection.worker_parent_work_deadline();
+        let mut transaction = connection
+            .begin(IsolationLevel::ServerDefault, deadline)
+            .await?;
         register_retention_classes(&mut transaction, log, request).await?;
-        transaction.commit().await?;
+        let deadline = transaction.worker_parent_work_deadline();
+        transaction.commit(deadline).await?;
     }
     let probe = probe_in_pool(pool, log, request).await?;
     if probe.registration_healthy {
@@ -622,9 +635,13 @@ async fn final_coverage_probe(
         return Ok((probe, false));
     }
     {
-        let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+        let deadline = connection.worker_parent_work_deadline();
+        let mut transaction = connection
+            .begin(IsolationLevel::ServerDefault, deadline)
+            .await?;
         let _republished = publish_readers_in(&mut transaction, log).await?;
-        transaction.commit().await?;
+        let deadline = transaction.worker_parent_work_deadline();
+        transaction.commit(deadline).await?;
     }
     let probe = probe_coverage(&mut connection, log, request).await?;
     Ok((probe, true))

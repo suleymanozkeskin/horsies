@@ -5,7 +5,8 @@
 use super::*;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectionAge, ConnectionEnvironment,
-    IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, DEFAULT_SOCKET_SETTINGS,
+    IdlePing, LoopWork, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
+    DEFAULT_SOCKET_SETTINGS,
 };
 use crate::test_support::sql::{self, TestPool, TestTransaction};
 use crate::test_support::LogCapture;
@@ -27,6 +28,7 @@ fn one_connection_pool(pool: &TestPool, checkout_wait: Duration) -> CorePool {
             sizing: PoolSizing::new(1, Reserve::NoReserve)
                 .expect("one connection with no reserve is a valid size"),
             checkout_wait,
+            loop_work: LoopWork::NoLoops,
             idle_ping: IdlePing::Off,
             max_age: ConnectionAge::Unlimited,
             protocol: StatementProtocol::PreparedPerConnection,

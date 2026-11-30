@@ -33,7 +33,7 @@ use crate::core::history::maintenance::coverage::{
 };
 use crate::db::{
     ChannelName, CheckoutClass, ParameterType, PayloadEvent, PayloadFilter, PayloadSubscription,
-    Reserve, StatementBound, TypedStatement, WakeEvent, WakeSubscription,
+    Reserve, TypedStatement, WakeEvent, WakeSubscription,
 };
 use crate::process_exit::ProcessExit;
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
@@ -348,7 +348,7 @@ async fn handle_worker_ping(
         .execute(
             CheckoutClass::Batch,
             &bound,
-            StatementBound::ConnectionTimeouts,
+            open.main().worker_parent_work_deadline(),
         )
         .await?;
     Ok(())

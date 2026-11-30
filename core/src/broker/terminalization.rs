@@ -37,7 +37,7 @@ use crate::core::lifecycle::outcomes::{decode_moved_row, decode_outcome_row, Mov
 use crate::core::lifecycle::{TerminalizationCommand, TerminalizationOutcome};
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, Row,
-    StatementBound, StatementFailure, TypedStatement,
+    StatementFailure, TypedStatement,
 };
 use crate::log_targets::TERMINALIZATION_OUTCOME;
 
@@ -340,7 +340,7 @@ async fn run_bound(
             pool.query(
                 CheckoutClass::Reserved,
                 &bound,
-                StatementBound::ConnectionTimeouts,
+                pool.worker_parent_work_deadline(),
             )
             .await?
         }
@@ -348,9 +348,8 @@ async fn run_bound(
             query_within(pool, &bound, *deadline).await?
         }
         StatementTarget::Transaction(transaction) => {
-            transaction
-                .query(&bound, StatementBound::ConnectionTimeouts)
-                .await?
+            let deadline = transaction.worker_parent_work_deadline();
+            transaction.query(&bound, deadline).await?
         }
     };
     Ok(rows)
@@ -638,7 +637,10 @@ pub(crate) async fn terminalize_moved_and_commit_if<T>(
                 cause: NotSentCause::Checkout(cause),
             })
         })?;
-    let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+    let deadline = connection.worker_parent_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
     // A failed statement leaves the transaction aborted or its connection
     // discarded: the transaction drops at the return, and nothing commits.
     let rows = run_command(
@@ -649,11 +651,13 @@ pub(crate) async fn terminalize_moved_and_commit_if<T>(
     .await?;
     match decode_moved_outcomes(&rows, command).and_then(|moved| accept(&moved)) {
         Ok(accepted) => {
-            transaction.commit().await?;
+            let deadline = transaction.worker_parent_work_deadline();
+            transaction.commit(deadline).await?;
             Ok(accepted)
         }
         Err(refused) => {
-            roll_back(transaction).await?;
+            let deadline = transaction.worker_parent_work_deadline();
+            roll_back(transaction, deadline).await?;
             Err(refused)
         }
     }
@@ -1072,7 +1076,7 @@ mod catalog_tests {
             .query(
                 CheckoutClass::Reserved,
                 &WRONG_ROW_SHAPE.bind().finish(),
-                StatementBound::ConnectionTimeouts,
+                core.caller_work_deadline(),
             )
             .await
             .expect("query on the core pool");
@@ -1105,7 +1109,7 @@ mod catalog_tests {
             .query(
                 CheckoutClass::Reserved,
                 &statement.bind().finish(),
-                StatementBound::ConnectionTimeouts,
+                core.caller_work_deadline(),
             )
             .await
             .expect("query on the core pool");

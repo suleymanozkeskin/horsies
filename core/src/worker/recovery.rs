@@ -35,8 +35,8 @@ use crate::core::lifecycle::StaleAttemptOutcome;
 use crate::core::python_text::python_isoformat_utc;
 use crate::core::{OperationalCode, TaskError, TaskErrorKind, TaskResult};
 use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, ParameterType, RollbackOutcome, StatementBound,
-    Transaction, TypedStatement,
+    CheckoutClass, CorePool, IsolationLevel, ParameterType, RollbackOutcome, Transaction,
+    TypedStatement,
 };
 use crate::log_targets::STALE_RUNNING_PASS;
 use crate::telemetry::labels::{RecoveryAction, RecoveryStep};
@@ -1137,7 +1137,11 @@ async fn run_under_gate(
             return GatedPass::Unavailable;
         }
     };
-    let mut gate = match connection.begin(IsolationLevel::ServerDefault).await {
+    let deadline = connection.worker_parent_work_deadline();
+    let mut gate = match connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await
+    {
         Ok(gate) => gate,
         Err(error) => {
             tracing::warn!(
@@ -1163,7 +1167,9 @@ async fn run_under_gate(
         }
     }
     pass.await;
-    if let Err(error) = gate.commit().await {
+    // The pass held the gate for as long as it ran: its deadline starts now.
+    let deadline = gate.worker_parent_work_deadline();
+    if let Err(error) = gate.commit(deadline).await {
         tracing::warn!(
             %error,
             "periodic-pass gate commit failed: {error}; lock frees when the connection closes",
@@ -1183,7 +1189,8 @@ async fn try_gate_lock(
     key: i64,
 ) -> Result<bool, BrokerError> {
     let statement = &GATE_TRY_LOCK;
-    let rows = query_in(gate, log, &statement.bind().value(&key).finish()).await?;
+    let deadline = gate.worker_parent_work_deadline();
+    let rows = query_in(gate, log, &statement.bind().value(&key).finish(), deadline).await?;
     let acquired: bool = scalar(&one_row(rows, statement)?, statement)?;
     Ok(acquired)
 }
@@ -1192,7 +1199,8 @@ async fn try_gate_lock(
 /// statement failed. A failed rollback discards the connection; the server
 /// ends the transaction when the socket closes.
 async fn end_gate(gate: Transaction<'_>) {
-    let _ended: RollbackOutcome = gate.rollback().await;
+    let deadline = gate.worker_parent_work_deadline();
+    let _ended: RollbackOutcome = gate.rollback(deadline).await;
 }
 
 /// Run one reaper pass: the owner-gone step, then Python's order:
@@ -2255,7 +2263,7 @@ async fn delete_expired_worker_states(
             .execute(
                 CheckoutClass::Reserved,
                 &bound,
-                StatementBound::ConnectionTimeouts,
+                open.main().worker_parent_work_deadline(),
             )
             .await
             .map_err(|failure| failed(deleted, BrokerError::from(failure)))?;

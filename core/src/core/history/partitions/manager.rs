@@ -1,6 +1,7 @@
 //! Typed lifecycle for one task-history leaf.
 
 use std::ops::{Deref, DerefMut};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use tokio_postgres::error::SqlState;
@@ -16,7 +17,7 @@ use crate::core::history::outcomes::{LeafDrop, LeafInspection};
 use crate::core::history::reads::publisher::publish_readers_in;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, PartitionDdl, PooledConnection, RollbackOutcome,
-    SqlIdentifier, StatementBound, StatementFailure, Transaction, TypedStatement,
+    SqlIdentifier, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 
 use super::locks::unlock_leaf_in_session;
@@ -251,18 +252,23 @@ pub(crate) async fn drop_detached_leaf_in_pool(
     command: &DropDetachedHistoryLeaf,
 ) -> Result<LeafDrop, HistoryError> {
     let mut connection = maintenance_connection(pool, &DROP_DETACHED_LEAF).await?;
-    let mut transaction = connection.begin(IsolationLevel::ServerDefault).await?;
+    let deadline = connection.worker_parent_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await?;
     let dropped = drop_detached_leaf_in(&mut transaction, log, command.leaf()).await;
     match dropped {
         Ok(outcome) => {
-            transaction.commit().await?;
+            let deadline = transaction.worker_parent_work_deadline();
+            transaction.commit(deadline).await?;
             Ok(outcome)
         }
         Err(error) => {
             // The first error is the one to report; a failed ROLLBACK
             // discards the connection, and nothing of the transaction
             // commits either way.
-            let _rolled_back: RollbackOutcome = transaction.rollback().await;
+            let deadline = transaction.worker_parent_work_deadline();
+            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             Err(error)
         }
     }
@@ -433,10 +439,11 @@ async fn run_detach_statement(
     let ddl = detach_ddl(leaf, parent_name, step)?;
     set_ddl_timeouts(connection, log, statement_timeout_ms).await?;
     log.log_ddl(&ddl);
-    match connection
-        .run_partition_ddl(&ddl, StatementBound::ConnectionTimeouts)
-        .await
-    {
+    let deadline = match statement_timeout_ms {
+        Some(timeout_ms) => WorkDeadline::partition_ddl(Duration::from_millis(timeout_ms)),
+        None => connection.caller_work_deadline(),
+    };
+    match connection.run_partition_ddl(&ddl, deadline).await {
         Ok(()) => Ok(PhysicalDetach::Detached),
         Err(failure) if refused_with(&failure, &SqlState::LOCK_NOT_AVAILABLE) => {
             Ok(PhysicalDetach::Busy)
@@ -459,18 +466,23 @@ async fn record_detach(
     leaf: &LeafRef,
     eligible_at: DateTime<Utc>,
 ) -> Result<RetentionDetach, HistoryError> {
-    let mut transaction = connection.begin(IsolationLevel::ReadCommitted).await?;
+    let deadline = connection.worker_parent_work_deadline();
+    let mut transaction = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await?;
     let recorded = match record_and_publish(&mut transaction, log, leaf.leaf_name()).await {
         Ok(recorded) => recorded,
         Err(error) => {
             // The first error is the one to report. A rollback that fails
             // discards the connection, so the release that follows is not
             // sent and the connection is closed.
-            let _rolled_back: RollbackOutcome = transaction.rollback().await;
+            let deadline = transaction.worker_parent_work_deadline();
+            let _rolled_back: RollbackOutcome = transaction.rollback(deadline).await;
             return Err(error);
         }
     };
-    transaction.commit().await?;
+    let deadline = transaction.worker_parent_work_deadline();
+    transaction.commit(deadline).await?;
     match recorded_detach(leaf.leaf_name(), recorded)? {
         RecordedDetach::Detached => Ok(RetentionDetach::Recorded { eligible_at }),
         RecordedDetach::Missing => Ok(RetentionDetach::Inspection(LeafInspection::Missing {
@@ -529,7 +541,14 @@ async fn set_session_setting(
     statement: &TypedStatement,
     value: &str,
 ) -> Result<(), HistoryError> {
-    let _set = query_on(connection, log, &statement.bind().value(&value).finish()).await?;
+    let deadline = connection.worker_parent_work_deadline();
+    let _set = query_on(
+        connection,
+        log,
+        &statement.bind().value(&value).finish(),
+        deadline,
+    )
+    .await?;
     Ok(())
 }
 
@@ -572,7 +591,8 @@ async fn read_prior_timeouts(
     timeout_ms: Option<u64>,
 ) -> Result<PriorTimeouts, HistoryError> {
     let statement = &READ_SESSION_TIMEOUTS;
-    let rows = query_on(connection, log, &statement.bind().finish()).await?;
+    let deadline = connection.worker_parent_work_deadline();
+    let rows = query_on(connection, log, &statement.bind().finish(), deadline).await?;
     let row = one_row(rows, statement)?;
     let statement_timeout: String = column(&row, statement, "statement_timeout")?;
     let lock: String = column(&row, statement, "lock_timeout")?;

@@ -43,8 +43,8 @@ use crate::core::config::recovery::{RecoveryConfig, FAIL_CLOSED_WINDOW_DIVISOR};
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectionAge, ConnectionEnvironment,
-    CorePool, IdlePing, ParameterType, PoolPlan, PoolRole, PoolSizing, Reserve, Row,
-    SocketSettings, StatementBound, StatementFailure, StatementProtocol, TypedStatement,
+    CorePool, IdlePing, LoopWork, ParameterType, PoolPlan, PoolRole, PoolSizing, Reserve, Row,
+    SocketSettings, StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
 };
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::ProcessId;
@@ -640,7 +640,7 @@ enum BeatWrite {
 }
 
 /// Write one runner-beat statement for the given dispatches, in autocommit
-/// on `pool`. It does not retry.
+/// on `pool`, within `deadline` (checkout and statement). It does not retry.
 ///
 /// Errors: the failed checkout or statement; nothing was written, or the
 /// outcome is unknown.
@@ -649,6 +649,7 @@ async fn write_beats(
     sender: &BeatSender,
     task_ids: &[Uuid],
     claim_generations: &[DateTime<Utc>],
+    deadline: WorkDeadline,
 ) -> Result<BeatWrite, StatementFailure> {
     let bound = INSERT_RUNNER_HEARTBEATS
         .bind()
@@ -659,11 +660,7 @@ async fn write_beats(
         .value(&claim_generations)
         .finish();
     let rows = pool
-        .query(
-            CheckoutClass::Reserved,
-            &bound,
-            StatementBound::ConnectionTimeouts,
-        )
+        .query(CheckoutClass::Reserved, &bound, deadline)
         .await?;
     let landed: Option<Vec<RunClaim>> = rows.iter().map(landed_run).collect();
     Ok(match landed {
@@ -744,6 +741,7 @@ pub(crate) fn runner_beat_pool_on(
         sizing: PoolSizing::new(1, Reserve::NoReserve)
             .expect("one connection with no reserve is a valid size"),
         checkout_wait: BEAT_CONNECT_TIMEOUT,
+        loop_work: LoopWork::NoLoops,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
         protocol,
@@ -1038,7 +1036,15 @@ async fn beat_once(
         let _ended = coverage.record_covered(started_at);
         return interval;
     }
-    match write_beats(pool, sender, &task_ids, &claim_generations).await {
+    match write_beats(
+        pool,
+        sender,
+        &task_ids,
+        &claim_generations,
+        WorkDeadline::runner_beat(interval),
+    )
+    .await
+    {
         Ok(written) => {
             let landed_at = Instant::now();
             match written {
@@ -1782,9 +1788,15 @@ mod tests {
         };
         let generations = vec![claimed_at; ids.len()];
         let core_pool = crate::broker::pools::core_pool_for_test_url(pool.url());
-        let written = write_beats(&core_pool, &sender, &ids, &generations)
-            .await
-            .unwrap();
+        let written = write_beats(
+            &core_pool,
+            &sender,
+            &ids,
+            &generations,
+            crate::test_support::test_deadline(),
+        )
+        .await
+        .unwrap();
         assert!(
             matches!(&written, BeatWrite::Landed(landed) if landed.len() == 1),
             "{written:?}"
