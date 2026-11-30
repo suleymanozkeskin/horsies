@@ -236,7 +236,9 @@ def fetch_live_tasks(
                         task_name,
                         status,
                         claimed_by_worker_id,
+                        EXTRACT(EPOCH FROM claimed_at)::double precision AS claimed_at_epoch,
                         claim_expires_at,
+                        started_at,
                         finalizing_at,
                         retry_count,
                         max_retries
@@ -253,7 +255,9 @@ def fetch_live_tasks(
                         task_name,
                         status,
                         claimed_by_worker_id,
+                        EXTRACT(EPOCH FROM claimed_at)::double precision AS claimed_at_epoch,
                         claim_expires_at,
+                        started_at,
                         finalizing_at,
                         retry_count,
                         max_retries
