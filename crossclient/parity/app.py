@@ -27,9 +27,6 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from datetime import timedelta
-from enum import Enum
-from typing import Final
 
 from pydantic import SecretStr
 
@@ -39,7 +36,7 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.queues import QueueMode
 from horsies.core.models.schedule import IntervalSchedule, ScheduleConfig, TaskSchedule
-from horsies.core.models.tasks import Execution, RetryPolicy, TaskError
+from horsies.core.models.tasks import Execution, TaskError
 from horsies.core.models.workflow import (
     OnError,
     SubWorkflowNode,
@@ -47,63 +44,31 @@ from horsies.core.models.workflow import (
     WorkflowDefinition,
     WorkflowDefinitionConfig,
 )
-from horsies.core.models.worker_profile import (
-    IsolatedChildren,
-    NoIsolatedChildren,
-    SharedAsyncChildren,
-    SharedThreadChildren,
-    WorkerProfile,
-)
 from horsies.core.types.result import Err, Ok, Result
-from horsies.core.worker.config import ChildPreload
-
-DATABASE_URL_ENV: Final = 'HORSIES_PARITY_DATABASE_URL'
-"""The database of this side of the run."""
-
-ISOLATED: Final = 'isolated-1'
-SHARED_ASYNC: Final = 'shared-async-1x4'
-SHARED_THREAD: Final = 'shared-thread-1x4'
-
-SHORT_TIMEOUT_MS: Final = 1_000
-"""The deadline of the tasks that run past it."""
-
-PAST_THE_DEADLINE_S: Final = 30.0
-"""How long a task that must time out sleeps: far past `SHORT_TIMEOUT_MS`."""
-
-SHARED_TIMEOUT_MS: Final = 30_000
-"""The deadline of a shared task that ends in time."""
-
-DRAIN_TIMEOUT: Final = timedelta(seconds=5)
-
-
-class ParityCode(str, Enum):
-    """The codes of the parity tasks' own errors (Rust `ParityCode`,
-    `clients/rust/tests/parity/src/lib.rs`)."""
-
-    REFUSED = 'REFUSED'
-    TRANSIENT = 'TRANSIENT'
-    UPSTREAM_FAILED = 'UPSTREAM_FAILED'
-
-
-RETRY_POLICY: Final = RetryPolicy.fixed([1, 1], retry_for=[ParityCode.TRANSIENT])
-"""Two retries one second apart for the code `TRANSIENT`. A task with this
-policy declares `error_codes=ParityCode`."""
-
-CHAIN_NAME: Final = 'parity_chain'
-CHAIN_DEFINITION_KEY: Final = 'crossclient.parity.chain.v1'
-CHILD_NAME: Final = 'parity_child'
-CHILD_DEFINITION_KEY: Final = 'crossclient.parity.child.v1'
-PARENT_NAME: Final = 'parity_parent'
-PARENT_DEFINITION_KEY: Final = 'crossclient.parity.parent.v1'
-
-SCHEDULE_NAME: Final = 'parity_slots'
-SLOT_TASK_NAME: Final = 'parity.add'
-"""The task of each slot of the schedule."""
-SCHEDULE_INTERVAL: Final = timedelta(hours=1)
-"""Longer than any run: a slot is due only after the runner moves the
-schedule back."""
-SCHEDULE_MAX_CATCH_UP_RUNS: Final = 2
-SCHEDULE_CHECK_INTERVAL_S: Final = 1
+from crossclient.parity.spec import (
+    CHAIN_DEFINITION_KEY as CHAIN_DEFINITION_KEY,
+    CHAIN_NAME as CHAIN_NAME,
+    CHILD_DEFINITION_KEY as CHILD_DEFINITION_KEY,
+    CHILD_NAME as CHILD_NAME,
+    DATABASE_URL_ENV as DATABASE_URL_ENV,
+    DRAIN_TIMEOUT as DRAIN_TIMEOUT,
+    ISOLATED as ISOLATED,
+    PARENT_DEFINITION_KEY as PARENT_DEFINITION_KEY,
+    PARENT_NAME as PARENT_NAME,
+    PAST_THE_DEADLINE_S as PAST_THE_DEADLINE_S,
+    RETRY_POLICY as RETRY_POLICY,
+    SCHEDULE_CHECK_INTERVAL_S as SCHEDULE_CHECK_INTERVAL_S,
+    SCHEDULE_INTERVAL as SCHEDULE_INTERVAL,
+    SCHEDULE_MAX_CATCH_UP_RUNS as SCHEDULE_MAX_CATCH_UP_RUNS,
+    SCHEDULE_NAME as SCHEDULE_NAME,
+    SHARED_ASYNC as SHARED_ASYNC,
+    SHARED_THREAD as SHARED_THREAD,
+    SHARED_TIMEOUT_MS as SHARED_TIMEOUT_MS,
+    SHORT_TIMEOUT_MS as SHORT_TIMEOUT_MS,
+    SLOT_TASK_NAME as SLOT_TASK_NAME,
+    WORKER_PROFILES as WORKER_PROFILES,
+    ParityCode as ParityCode,
+)
 
 
 def _database_url() -> str:
@@ -139,25 +104,7 @@ config = AppConfig(
         ],
         check_interval_seconds=SCHEDULE_CHECK_INTERVAL_S,
     ),
-    worker_profiles={
-        ISOLATED: WorkerProfile(
-            isolated=IsolatedChildren(count=1),
-            preload=ChildPreload.NO_PRELOAD,
-            drain_timeout=DRAIN_TIMEOUT,
-        ),
-        SHARED_ASYNC: WorkerProfile(
-            isolated=NoIsolatedChildren(),
-            shared_async=SharedAsyncChildren(count=1, seats=4),
-            preload=ChildPreload.NO_PRELOAD,
-            drain_timeout=DRAIN_TIMEOUT,
-        ),
-        SHARED_THREAD: WorkerProfile(
-            isolated=NoIsolatedChildren(),
-            shared_thread=SharedThreadChildren(count=1, seats=4),
-            preload=ChildPreload.NO_PRELOAD,
-            drain_timeout=DRAIN_TIMEOUT,
-        ),
-    },
+    worker_profiles=WORKER_PROFILES,
 )
 
 app = Horsies(config)

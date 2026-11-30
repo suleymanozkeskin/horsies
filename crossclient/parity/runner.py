@@ -80,7 +80,7 @@ import psycopg
 
 from horsies.core.models.worker_profile import NoSharedThreadChildren, SharedThreadChildren
 from horsies.core.types.result import Err, Ok, Result
-from crossclient.parity import app as parity
+from crossclient.parity import spec as parity
 from crossclient.parity.snapshot.capture import capture_snapshot, read_database_clock
 from crossclient.parity.snapshot.compare import (
     ColumnDifference,
@@ -99,7 +99,7 @@ from crossclient.parity.snapshot.worker_run import (
 )
 from crossclient.parity.scenarios import NoScheduler, Scenario, ScheduleSlots, WorkerStart
 
-DATABASE_URL_ENV: Final = 'HORSIES_PARITY_DATABASE_URL'
+DATABASE_URL_ENV: Final = parity.DATABASE_URL_ENV
 """The database URL variable that this runner sets for each side process."""
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
@@ -368,7 +368,7 @@ def _has_shared_thread_children(profile: str) -> bool:
     """Whether the profile `profile` of the parity app starts `SHARED_THREAD`
     children. An unknown profile is a defect of the scenario table: `KeyError`.
     Pure."""
-    match parity.config.worker_profiles[profile].shared_thread:
+    match parity.WORKER_PROFILES[profile].shared_thread:
         case SharedThreadChildren():
             return True
         case NoSharedThreadChildren():
