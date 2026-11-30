@@ -59,6 +59,22 @@ SETUP_LOG_TAIL_LINES: Final = 120
 HOOK_REASON_MAX_CHARS: Final = 240
 
 
+class PostgresUnpauseError(RuntimeError):
+    """Raised when inspecting or unpausing the ``postgres`` container fails."""
+
+
+def _ensure_postgres_unpaused(docker: DockerCtl, *, phase: str) -> None:
+    """Ensure ``postgres`` is not paused; fail closed with subject and cause."""
+    try:
+        state = docker.inspect('postgres')
+        if state.paused:
+            docker.unpause('postgres')
+    except Exception as exc:
+        raise PostgresUnpauseError(
+            f"Failed to ensure container 'postgres' is unpaused during {phase}: {exc}",
+        ) from exc
+
+
 @dataclass
 class FaultEnv:
     docker: DockerCtl
@@ -207,6 +223,36 @@ class FaultEnv:
             time.sleep(poll_s)
         raise TimeoutError(f'Marker {path} did not appear within {timeout_s}s')
 
+    def wait_all_markers(
+        self,
+        run_id: str,
+        filenames: Sequence[str],
+        *,
+        timeout_s: float = DEFAULT_MARKER_TIMEOUT_S,
+        poll_s: float = 0.05,
+    ) -> dict[str, dict[str, Any]]:
+        """Wait until every marker in ``filenames`` exists under ``run_id``."""
+        found: dict[str, dict[str, Any]] = {}
+        remaining = list(filenames)
+        deadline = time.monotonic() + timeout_s
+        while remaining and time.monotonic() < deadline:
+            still_waiting: list[str] = []
+            for name in remaining:
+                path = self.marker_path(run_id, name)
+                if path.exists():
+                    found[name] = json.loads(path.read_text(encoding='utf-8'))
+                else:
+                    still_waiting.append(name)
+            remaining = still_waiting
+            if remaining:
+                time.sleep(poll_s)
+        if remaining:
+            raise TimeoutError(
+                f'Markers under {self.shared_dir / run_id} missing after {timeout_s}s: '
+                f'{len(remaining)}/{len(filenames)} (sample={remaining[:5]})',
+            )
+        return found
+
     def read_marker_if_exists(self, run_id: str, filename: str) -> dict[str, Any] | None:
         path = self.marker_path(run_id, filename)
         if not path.exists():
@@ -321,6 +367,7 @@ class FaultEnv:
             spontaneous_expectation=prior_worker_expectation,
         )
         self.toxiproxy.reset_all()
+        _ensure_postgres_unpaused(self.docker, phase='start_worker_ready')
         wait_postgres(self.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
         since_epoch = time.time() - READY_CLOCK_SKEW_S
         self.docker.ensure_running_fresh('worker')
@@ -589,6 +636,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy = ToxiproxyClient(toxiproxy_url)
     reporter = BaselineReporter(out_dir=report_dir, profile=timing.name)
 
+    _ensure_postgres_unpaused(docker, phase='session_setup')
     wait_postgres(direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
     toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
     toxiproxy.reset_all()
@@ -622,6 +670,11 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         yield env
     finally:
         _ACTIVE_ENV = None
+        unpause_err: PostgresUnpauseError | None = None
+        try:
+            _ensure_postgres_unpaused(docker, phase='session_teardown')
+        except PostgresUnpauseError as exc:
+            unpause_err = exc
         for svc in ('worker', 'reaper'):
             try:
                 docker.ensure_stopped(svc)
@@ -636,12 +689,15 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         except Exception:
             pass
         reporter.flush()
+        if unpause_err is not None:
+            raise unpause_err
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope='session')
 async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]:
     """Ensure clean containers, Toxiproxy, database, and marker volume around each test."""
     fault_env.reset_fault_state()
+    _ensure_postgres_unpaused(fault_env.docker, phase='test_setup')
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
@@ -651,7 +707,16 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         for child in fault_env.shared_dir.iterdir():
             if child.is_dir():
                 shutil.rmtree(child, ignore_errors=True)
-    yield
-    fault_env.toxiproxy.reset_all()
-    fault_env.docker.ensure_stopped('worker')
-    fault_env.docker.ensure_stopped('reaper')
+    try:
+        yield
+    finally:
+        unpause_err: PostgresUnpauseError | None = None
+        try:
+            _ensure_postgres_unpaused(fault_env.docker, phase='test_teardown')
+        except PostgresUnpauseError as exc:
+            unpause_err = exc
+        fault_env.toxiproxy.reset_all()
+        fault_env.docker.ensure_stopped('worker')
+        fault_env.docker.ensure_stopped('reaper')
+        if unpause_err is not None:
+            raise unpause_err
