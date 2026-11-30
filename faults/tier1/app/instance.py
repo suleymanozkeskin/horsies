@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
+import threading
 import time
 from pathlib import Path
 from typing import Final
@@ -15,6 +17,7 @@ from pydantic import BaseModel
 from horsies import (
     CancelRequested,
     Err,
+    Execution,
     Failed,
     Horsies,
     Ok,
@@ -75,13 +78,28 @@ def _append_jsonl(run_id: str, filename: str, payload: dict[str, object]) -> Non
         os.fsync(fh.fileno())
 
 
+GATE_POLL_INTERVAL_S: Final = 0.02
+L1_SHARED_TIMEOUT_MS: Final = 180_000
+L5_SHARED_TIMEOUT_MS: Final = 600_000
+
+
 def _wait_for_gate(run_id: str, gate_name: str, timeout_s: float) -> bool:
     gate = _run_dir(run_id) / gate_name
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if gate.exists():
             return True
-        time.sleep(0.02)
+        time.sleep(GATE_POLL_INTERVAL_S)
+    return gate.exists()
+
+
+async def _wait_for_gate_async(run_id: str, gate_name: str, timeout_s: float) -> bool:
+    gate = _run_dir(run_id) / gate_name
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if gate.exists():
+            return True
+        await asyncio.sleep(GATE_POLL_INTERVAL_S)
     return gate.exists()
 
 
@@ -208,17 +226,16 @@ def fault_l9_echo_9c(*, label: str) -> Result[str, TaskError]:
 
 
 # ---------------------------------------------------------------------------
-# L1: DB outage during finalize (2s, 5s, 30s)
+# L1: DB outage during finalize (refuse, blackhole, pause, shared modes, 64-row batch)
 # ---------------------------------------------------------------------------
 
 
-@app.task(name='fault_l1_finalize')
-def fault_l1_finalize(
+def _run_l1_sync_body(
     runtime: TaskRuntime,
     *,
     run_id: str,
     case_id: str,
-    hold_timeout_s: float = 20.0,
+    hold_timeout_s: float,
 ) -> Result[str, TaskError]:
     """Signal ready, wait for outage gate, record external marker, return Ok."""
     _write_marker(
@@ -228,6 +245,8 @@ def fault_l1_finalize(
             'task_id': str(runtime.task_id),
             'attempt': runtime.attempt.value,
             'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'thread': threading.current_thread().name,
             'ts_wall': time.time(),
         },
     )
@@ -243,6 +262,125 @@ def fault_l1_finalize(
         },
     )
     return Ok(f'l1_ok:{case_id}')
+
+
+@app.task(name='fault_l1_finalize')
+def fault_l1_finalize(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 20.0,
+) -> Result[str, TaskError]:
+    return _run_l1_sync_body(
+        runtime,
+        run_id=run_id,
+        case_id=case_id,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+@app.task(
+    name='fault_l1_finalize_shared_async',
+    execution=Execution.SHARED_ASYNC,
+    timeout_ms=L1_SHARED_TIMEOUT_MS,
+)
+async def fault_l1_finalize_shared_async(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 20.0,
+) -> Result[str, TaskError]:
+    """Shared-async L1 task: non-blocking gate poll on the shared event loop."""
+    await asyncio.to_thread(
+        _write_marker,
+        run_id,
+        f'{case_id}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'ts_wall': time.time(),
+        },
+    )
+    await _wait_for_gate_async(run_id, f'{case_id}_go', hold_timeout_s)
+    await asyncio.to_thread(
+        _write_marker,
+        run_id,
+        f'{case_id}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(f'l1_ok:{case_id}')
+
+
+@app.task(
+    name='fault_l1_finalize_shared_thread',
+    execution=Execution.SHARED_THREAD,
+    timeout_ms=L1_SHARED_TIMEOUT_MS,
+)
+def fault_l1_finalize_shared_thread(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float = 20.0,
+) -> Result[str, TaskError]:
+    return _run_l1_sync_body(
+        runtime,
+        run_id=run_id,
+        case_id=case_id,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+@app.task(
+    name='fault_l1_batch_finalize',
+    execution=Execution.SHARED_ASYNC,
+    timeout_ms=L1_SHARED_TIMEOUT_MS,
+)
+async def fault_l1_batch_finalize(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    item_idx: int,
+    hold_timeout_s: float = 60.0,
+) -> Result[str, TaskError]:
+    """64-row batch-end L1 task: all seats release together on one shared gate."""
+    await asyncio.to_thread(
+        _write_marker,
+        run_id,
+        f'{case_id}_{item_idx:02d}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'ts_wall': time.time(),
+        },
+    )
+    await _wait_for_gate_async(run_id, f'{case_id}_go', hold_timeout_s)
+    await asyncio.to_thread(
+        _write_marker,
+        run_id,
+        f'{case_id}_{item_idx:02d}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(f'l1_ok:{case_id}:{item_idx}')
 
 
 # ---------------------------------------------------------------------------
@@ -386,8 +524,78 @@ def fault_l4_join(
 
 
 # ---------------------------------------------------------------------------
-# L5: Worker SIGSTOP / docker pause past stale threshold, then resume
+# L5: Worker parent SIGSTOP past stale threshold, then SIGCONT (all modes & default policy)
 # ---------------------------------------------------------------------------
+
+
+def _run_l5_sync_body(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    hold_timeout_s: float,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    task_id = str(runtime.task_id)
+    attempt = runtime.attempt.value
+    token = runtime.fencing_token.value
+
+    _acquire_external_fence(task_id, attempt, token)
+    _write_marker(
+        run_id,
+        f'{case_id}_attempt_{attempt}_entered.json',
+        {
+            'task_id': task_id,
+            'case_id': case_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'thread': threading.current_thread().name,
+            'host': socket.gethostname(),
+            'ts_wall': time.time(),
+        },
+    )
+
+    _wait_for_gate(run_id, f'{case_id}_go_attempt_{attempt}', hold_timeout_s)
+
+    _write_marker(
+        run_id,
+        f'{case_id}_attempt_{attempt}_resumed.json',
+        {
+            'task_id': task_id,
+            'case_id': case_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+
+    committed = _commit_external_fenced(task_id, attempt, token, f'l5:{case_id}')
+    _record_unfenced_write(task_id, attempt, f'l5:{case_id}', f'zombie_attempt_{attempt}')
+
+    _write_marker(
+        run_id,
+        f'{case_id}_attempt_{attempt}_finished.json',
+        {
+            'task_id': task_id,
+            'case_id': case_id,
+            'attempt': attempt,
+            'fencing_token': token,
+            'fenced_committed': committed,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(
+        AttemptOutcomePayload(
+            task_id=task_id,
+            attempt=attempt,
+            fencing_token=token,
+            fenced_committed=committed,
+            case_id=case_id,
+        ),
+    )
 
 
 @app.task(
@@ -402,18 +610,64 @@ def fault_l5_zombie(
     runtime: TaskRuntime,
     *,
     run_id: str,
+    case_id: str = 'isolated_retryable',
     hold_timeout_s: float = 90.0,
 ) -> Result[AttemptOutcomePayload, TaskError]:
+    return _run_l5_sync_body(
+        runtime,
+        run_id=run_id,
+        case_id=case_id,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+@app.task(name='fault_l5_zombie_default_policy')
+def fault_l5_zombie_default_policy(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str = 'isolated_default_policy',
+    hold_timeout_s: float = 90.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    """Default no-retry policy variant of L5 (crash-at-most-once/stalled-parent)."""
+    return _run_l5_sync_body(
+        runtime,
+        run_id=run_id,
+        case_id=case_id,
+        hold_timeout_s=hold_timeout_s,
+    )
+
+
+@app.task(
+    name='fault_l5_zombie_shared_async',
+    execution=Execution.SHARED_ASYNC,
+    timeout_ms=L5_SHARED_TIMEOUT_MS,
+    retry_policy=RetryPolicy.fixed(
+        [1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+async def fault_l5_zombie_shared_async(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str = 'shared_async',
+    hold_timeout_s: float = 90.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    """Shared-async variant of L5: offloads DB/file writes to avoid blocking the loop."""
     task_id = str(runtime.task_id)
     attempt = runtime.attempt.value
     token = runtime.fencing_token.value
 
-    _acquire_external_fence(task_id, attempt, token)
-    _write_marker(
+    await asyncio.to_thread(_acquire_external_fence, task_id, attempt, token)
+    await asyncio.to_thread(
+        _write_marker,
         run_id,
-        f'attempt_{attempt}_entered.json',
+        f'{case_id}_attempt_{attempt}_entered.json',
         {
             'task_id': task_id,
+            'case_id': case_id,
             'attempt': attempt,
             'fencing_token': token,
             'pid': os.getpid(),
@@ -423,13 +677,15 @@ def fault_l5_zombie(
         },
     )
 
-    _wait_for_gate(run_id, f'go_attempt_{attempt}', hold_timeout_s)
+    await _wait_for_gate_async(run_id, f'{case_id}_go_attempt_{attempt}', hold_timeout_s)
 
-    _write_marker(
+    await asyncio.to_thread(
+        _write_marker,
         run_id,
-        f'attempt_{attempt}_resumed.json',
+        f'{case_id}_attempt_{attempt}_resumed.json',
         {
             'task_id': task_id,
+            'case_id': case_id,
             'attempt': attempt,
             'fencing_token': token,
             'pid': os.getpid(),
@@ -437,14 +693,28 @@ def fault_l5_zombie(
         },
     )
 
-    committed = _commit_external_fenced(task_id, attempt, token, 'l5')
-    _record_unfenced_write(task_id, attempt, 'l5', f'zombie_attempt_{attempt}')
+    committed = await asyncio.to_thread(
+        _commit_external_fenced,
+        task_id,
+        attempt,
+        token,
+        f'l5:{case_id}',
+    )
+    await asyncio.to_thread(
+        _record_unfenced_write,
+        task_id,
+        attempt,
+        f'l5:{case_id}',
+        f'zombie_attempt_{attempt}',
+    )
 
-    _write_marker(
+    await asyncio.to_thread(
+        _write_marker,
         run_id,
-        f'attempt_{attempt}_finished.json',
+        f'{case_id}_attempt_{attempt}_finished.json',
         {
             'task_id': task_id,
+            'case_id': case_id,
             'attempt': attempt,
             'fencing_token': token,
             'fenced_committed': committed,
@@ -458,8 +728,34 @@ def fault_l5_zombie(
             attempt=attempt,
             fencing_token=token,
             fenced_committed=committed,
-            case_id='l5',
-        )
+            case_id=case_id,
+        ),
+    )
+
+
+@app.task(
+    name='fault_l5_zombie_shared_thread',
+    execution=Execution.SHARED_THREAD,
+    timeout_ms=L5_SHARED_TIMEOUT_MS,
+    retry_policy=RetryPolicy.fixed(
+        [1],
+        retry_for=[OperationalCode.WORKER_CRASHED],
+        jitter=False,
+    ),
+)
+def fault_l5_zombie_shared_thread(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str = 'shared_thread',
+    hold_timeout_s: float = 90.0,
+) -> Result[AttemptOutcomePayload, TaskError]:
+    """Shared-thread variant of L5."""
+    return _run_l5_sync_body(
+        runtime,
+        run_id=run_id,
+        case_id=case_id,
+        hold_timeout_s=hold_timeout_s,
     )
 
 

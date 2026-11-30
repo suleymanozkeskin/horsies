@@ -44,17 +44,22 @@ from faults.tier1.harness.verdicts import (
     L2_DOC_LIMIT_REF,
     L4_FAIL_CLOSED_DOC_REF,
     L5_DOC_LIMIT_REF,
+    L1FaultMode,
     L1Observation,
     L1SubcaseObservation,
     L2Observation,
     L3Observation,
     L4Observation,
     L5Observation,
+    L5SubcaseObservation,
+    L7FaultMechanism,
     L7Observation,
+    L7SubcaseObservation,
     L9Observation,
     L10Observation,
     L16Observation,
     L17Observation,
+    TaskExecutionKind,
     decide_l01_verdict,
     decide_l02_verdict,
     decide_l03_verdict,
@@ -198,21 +203,59 @@ def test_reporter_serializes_not_exercised_and_fault_proof(tmp_path: Path) -> No
 def test_decide_l01_verdict_all_outcomes() -> None:
     assert decide_l01_verdict(L1Observation(True, 150.0, ())).verdict is Verdict.NOT_EXERCISED
 
-    refuse_ok = L1SubcaseObservation('refuse_2s', 'refuse', 2.0, True, False, 'COMPLETED', None)
-    bh_ok = L1SubcaseObservation('blackhole_5s', 'blackhole', 5.0, True, False, 'COMPLETED', None)
-    bh_fail = L1SubcaseObservation('blackhole_5s', 'blackhole', 5.0, True, False, 'FAILED', 'WORKER_CRASHED')
-    refuse_fail = L1SubcaseObservation('refuse_5s', 'refuse', 5.0, True, False, 'FAILED', 'WORKER_CRASHED')
+    refuse_ok = L1SubcaseObservation(
+        'refuse_2s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 2.0, True, False, 1, 'COMPLETED', None,
+    )
+    bh_ok = L1SubcaseObservation(
+        'blackhole_5s', L1FaultMode.BLACKHOLE, TaskExecutionKind.ISOLATED, 1, 5.0, True, False, 1, 'COMPLETED', None,
+    )
+    pause_ok = L1SubcaseObservation(
+        'pause_5s', L1FaultMode.PAUSE, TaskExecutionKind.ISOLATED, 1, 5.0, True, False, 1, 'COMPLETED', None,
+    )
+    async_ok = L1SubcaseObservation(
+        'shared_async_refuse_2s', L1FaultMode.REFUSE, TaskExecutionKind.SHARED_ASYNC, 1, 2.0, True, False, 1, 'COMPLETED', None,
+    )
+    thread_ok = L1SubcaseObservation(
+        'shared_thread_refuse_2s', L1FaultMode.REFUSE, TaskExecutionKind.SHARED_THREAD, 1, 2.0, True, False, 1, 'COMPLETED', None,
+    )
+    batch_ok = L1SubcaseObservation(
+        'batch64_refuse_2s', L1FaultMode.REFUSE, TaskExecutionKind.SHARED_ASYNC, 64, 2.0, True, False, 64, 'COMPLETED', None,
+    )
+    bh_fail = replace(bh_ok, completed_count=0, status='FAILED', error_code='WORKER_CRASHED')
+    pause_fail = replace(pause_ok, completed_count=0, status='FAILED', error_code='WORKER_CRASHED')
+    refuse_fail = replace(refuse_ok, case_id='refuse_5s', outage_s=5.0, completed_count=0, status='FAILED', error_code='WORKER_CRASHED')
+    batch_partial = replace(batch_ok, completed_count=63, status='FAILED', error_code='WORKER_CRASHED')
+    async_fail = replace(async_ok, case_id='shared_async_refuse_5s', outage_s=5.0, completed_count=0, status='FAILED', error_code='WORKER_CRASHED')
+    thread_fail = replace(thread_ok, case_id='shared_thread_refuse_5s', outage_s=5.0, completed_count=0, status='FAILED', error_code='WORKER_CRASHED')
 
-    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, bh_ok))).verdict is Verdict.GREEN
+    all_green = decide_l01_verdict(
+        L1Observation(True, 150.0, (refuse_ok, bh_ok, pause_ok, async_ok, thread_ok, batch_ok)),
+    )
+    assert all_green.verdict is Verdict.GREEN
+    assert all_green.fault_proof is not None
+    assert 'postgres_paused=True' in all_green.fault_proof
+    assert 'SHARED_ASYNCx64' in all_green.fault_proof
+    assert 'SHARED_THREADx1' in all_green.fault_proof
+
+    # Blackhole / pause failure in default-bounds -> RED; confounded in fast -> INCONCLUSIVE.
     assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, bh_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, pause_fail))).verdict is Verdict.RED
     assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, bh_fail))).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, pause_fail))).verdict is Verdict.INCONCLUSIVE
+    # Pause failure shorter than fast fail_closed_window is NOT confounded -> RED.
+    assert decide_l01_verdict(
+        L1Observation(False, 4.0, (refuse_ok, replace(pause_fail, outage_s=2.0))),
+    ).verdict is Verdict.RED
+
+    # Refuse failure in any mode or partial 64-row batch -> RED even in fast profile.
     assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_fail, bh_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, async_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(False, 4.0, (refuse_ok, thread_fail))).verdict is Verdict.RED
+    assert decide_l01_verdict(L1Observation(True, 150.0, (refuse_ok, batch_partial))).verdict is Verdict.RED
 
-    unproven = L1SubcaseObservation('refuse_2s', 'refuse', 2.0, False, False, 'COMPLETED', None)
-    assert decide_l01_verdict(L1Observation(True, 150.0, (unproven,))).verdict is Verdict.INCONCLUSIVE
-
-    missed = L1SubcaseObservation('refuse_2s', 'refuse', 2.0, True, True, 'COMPLETED', None)
-    assert decide_l01_verdict(L1Observation(True, 150.0, (missed,))).verdict is Verdict.INCONCLUSIVE
+    # Unproven outage or missed outage window -> INCONCLUSIVE.
+    assert decide_l01_verdict(L1Observation(True, 150.0, (replace(pause_ok, outage_proven=False),))).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(L1Observation(True, 150.0, (replace(refuse_ok, terminal_during_outage=True),))).verdict is Verdict.INCONCLUSIVE
 
 
 def test_decide_l02_verdict_all_outcomes() -> None:
@@ -258,41 +301,183 @@ def test_decide_l04_verdict_all_outcomes() -> None:
 
 
 def test_decide_l05_verdict_all_outcomes() -> None:
-    assert decide_l05_verdict(
-        L5Observation(False, True, 'COMPLETED', (1, 2), (2,), (2, 1), True, True, False, 1),
-    ).verdict is Verdict.INCONCLUSIVE
-    amber = decide_l05_verdict(
-        L5Observation(True, True, 'COMPLETED', (1, 2), (2,), (2, 1), True, True, False, 1),
+    assert decide_l05_verdict(L5Observation(True, False, 1, ())).verdict is Verdict.NOT_EXERCISED
+
+    iso_retry = L5SubcaseObservation(
+        case_id='isolated_retryable',
+        execution_mode=TaskExecutionKind.ISOLATED,
+        retryable=True,
+        child_running_while_stopped=True,
+        status='COMPLETED',
+        error_code=None,
+        post_sigcont_status='COMPLETED',
+        post_sigcont_attempts=(1, 2),
+        attempts=(1, 2),
+        committed_attempts=(2,),
+        refused_attempts=(1,),
+        unfenced_attempts=(2, 1),
+        attempt1_finished_while_parent_stopped=True,
+        attempt1_resumed_while_parent_stopped=True,
     )
+    iso_default = L5SubcaseObservation(
+        case_id='isolated_default_policy',
+        execution_mode=TaskExecutionKind.ISOLATED,
+        retryable=False,
+        child_running_while_stopped=True,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+        post_sigcont_status='FAILED',
+        post_sigcont_attempts=(1,),
+        attempts=(1,),
+        committed_attempts=(1,),
+        refused_attempts=(),
+        unfenced_attempts=(1,),
+        attempt1_finished_while_parent_stopped=True,
+        attempt1_resumed_while_parent_stopped=True,
+    )
+    shared_async = replace(
+        iso_retry,
+        case_id='shared_async',
+        execution_mode=TaskExecutionKind.SHARED_ASYNC,
+    )
+    shared_thread = replace(
+        iso_retry,
+        case_id='shared_thread',
+        execution_mode=TaskExecutionKind.SHARED_THREAD,
+    )
+    all_four = (iso_retry, iso_default, shared_async, shared_thread)
+
+    # Parent not stopped or any child not running -> INCONCLUSIVE.
+    assert decide_l05_verdict(L5Observation(False, False, 1, all_four)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            1,
+            (iso_retry, iso_default, replace(shared_async, child_running_while_stopped=False), shared_thread),
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # All 4 modes/policies with zombie overlap -> AMBER citing L5_DOC_LIMIT_REF.
+    amber = decide_l05_verdict(L5Observation(True, False, 1, all_four))
     assert amber.verdict is Verdict.AMBER and amber.doc_limit_ref == L5_DOC_LIMIT_REF
+    assert amber.fault_proof is not None and 'SHARED_ASYNC' in amber.fault_proof and 'SHARED_THREAD' in amber.fault_proof
+
+    # Zero overlap across all 4 subcases -> GREEN.
+    clean_four = tuple(
+        replace(
+            s,
+            unfenced_attempts=(2,) if s.retryable else (),
+            committed_attempts=(2,) if s.retryable else (),
+            refused_attempts=(),
+            attempt1_finished_while_parent_stopped=False,
+            attempt1_resumed_while_parent_stopped=False,
+        )
+        for s in all_four
+    )
+    assert decide_l05_verdict(L5Observation(True, True, None, clean_four)).verdict is Verdict.GREEN
+
+    # Default policy unexpectedly retried or mutated post-SIGCONT -> RED.
     assert decide_l05_verdict(
-        L5Observation(True, True, 'COMPLETED', (1, 2), (2,), (2,), False, False, True, None),
-    ).verdict is Verdict.GREEN
-    # Unexpected post-SIGCONT exit code -> RED
-    assert decide_l05_verdict(
-        L5Observation(True, True, 'COMPLETED', (1, 2), (2,), (2, 1), True, True, False, 139),
+        L5Observation(True, False, 1, (iso_retry, replace(iso_default, status='COMPLETED', attempts=(1, 2)), shared_async, shared_thread)),
     ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, replace(iso_default, post_sigcont_status='COMPLETED'), shared_async, shared_thread)),
+    ).verdict is Verdict.RED
+
+    # Retryable shared mode missed fenced refusal or double-committed -> RED.
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, iso_default, replace(shared_async, refused_attempts=()), shared_thread)),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(True, False, 1, (iso_retry, iso_default, shared_async, replace(shared_thread, committed_attempts=(2, 1)))),
+    ).verdict is Verdict.RED
+
+    # Unexpected post-SIGCONT exit code -> RED.
+    assert decide_l05_verdict(L5Observation(True, False, 139, all_four)).verdict is Verdict.RED
 
 
 def test_decide_l07_verdict_all_outcomes() -> None:
+    assert decide_l07_verdict(L7Observation(())).verdict is Verdict.NOT_EXERCISED
+
+    bh_default = L7SubcaseObservation(
+        case_id='blackhole',
+        mechanism=L7FaultMechanism.BLACKHOLE,
+        fault_proven=True,
+        liveness_path_reachable=True,
+        worker_exited_during_fault=True,
+        worker_exit_code=79,
+        time_to_worker_exit_s=61.0,
+        liveness_exit_upper_bound_s=90.0,
+        child_process_gone_during_fault=True,
+        attempt1_finished_normally=False,
+        child_stopped_after_fault_s=60.5,
+        child_kill_upper_bound_s=75.0,
+        reaper_running_after_fault=True,
+        recovered_status='COMPLETED',
+        attempts=(1, 2),
+        zero_overlap=True,
+    )
+    pause_default = replace(bh_default, case_id='frozen_server', mechanism=L7FaultMechanism.PAUSE)
+
+    green = decide_l07_verdict(L7Observation((bh_default, pause_default)))
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None
+    assert 'blackhole_toxic_verified=True' in green.fault_proof
+    assert 'postgres_paused=True' in green.fault_proof
+
+    # Missing fault proof in either subcase -> INCONCLUSIVE.
     assert decide_l07_verdict(
-        L7Observation(False, True, True, 79, 61.0, 90.0, True, False, 60.5, 75.0, 'COMPLETED', (1, 2), True),
+        L7Observation((bh_default, replace(pause_default, fault_proven=False))),
     ).verdict is Verdict.INCONCLUSIVE
+
+    # Fast profile cannot reach 60s bound -> INCONCLUSIVE when both pass fast bounds.
+    bh_fast = replace(
+        bh_default,
+        liveness_path_reachable=False,
+        worker_exited_during_fault=False,
+        worker_exit_code=1,
+        time_to_worker_exit_s=None,
+        child_stopped_after_fault_s=5.0,
+        child_kill_upper_bound_s=19.0,
+    )
+    pause_fast = replace(bh_fast, case_id='frozen_server', mechanism=L7FaultMechanism.PAUSE)
+    assert decide_l07_verdict(L7Observation((bh_fast, pause_fast))).verdict is Verdict.INCONCLUSIVE
+
+    # Idle reaper died during postgres pause -> RED.
     assert decide_l07_verdict(
-        L7Observation(True, True, True, 79, 61.0, 90.0, True, False, 60.5, 75.0, 'COMPLETED', (1, 2), True),
-    ).verdict is Verdict.GREEN
-    # Fast profile cannot reach 60s bound -> INCONCLUSIVE
-    assert decide_l07_verdict(
-        L7Observation(True, False, False, 1, None, 90.0, True, False, 5.0, 19.0, 'COMPLETED', (1, 2), True),
-    ).verdict is Verdict.INCONCLUSIVE
-    # Exit 79 exceeded upper bound -> RED
-    assert decide_l07_verdict(
-        L7Observation(True, True, True, 79, 95.0, 90.0, True, False, 60.5, 75.0, 'COMPLETED', (1, 2), True),
+        L7Observation((bh_default, replace(pause_default, reaper_running_after_fault=False))),
     ).verdict is Verdict.RED
-    # Child kill exceeded upper bound -> RED
     assert decide_l07_verdict(
-        L7Observation(True, True, True, 79, 61.0, 90.0, True, False, 80.0, 75.0, 'COMPLETED', (1, 2), True),
+        L7Observation((bh_fast, replace(pause_fast, reaper_running_after_fault=False))),
     ).verdict is Verdict.RED
+
+    # Exit 79 exceeded upper bound or child kill exceeded upper bound -> RED.
+    assert decide_l07_verdict(
+        L7Observation((replace(bh_default, time_to_worker_exit_s=95.0), pause_default)),
+    ).verdict is Verdict.RED
+    assert decide_l07_verdict(
+        L7Observation((bh_default, replace(pause_default, child_stopped_after_fault_s=80.0))),
+    ).verdict is Verdict.RED
+
+
+def test_fault_app_config_and_instance_pass_static_check_both_profiles() -> None:
+    from horsies import Horsies
+
+    from faults.tier1.app import instance
+    from faults.tier1.app.config import build_app_config
+
+    for profile in ('fast', 'default-bounds'):
+        cfg = build_app_config(profile_name=profile)
+        report = Horsies(cfg).check(live=False)
+        assert not report.refusals, f'Profile {profile!r} refused:\n{report.format_diagnostic()}'
+        assert 'fault-worker' in cfg.worker_profiles
+        assert 'fault-reaper' in cfg.worker_profiles
+
+    inst_report = instance.app.check(live=False)
+    assert not inst_report.refusals, (
+        f'faults.tier1.app.instance refused:\n{inst_report.format_diagnostic()}'
+    )
 
 
 def test_decide_l09_verdict_all_outcomes() -> None:

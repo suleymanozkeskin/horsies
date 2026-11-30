@@ -59,6 +59,16 @@ SETUP_LOG_TAIL_LINES: Final = 120
 HOOK_REASON_MAX_CHARS: Final = 240
 
 
+def _ensure_postgres_unpaused(docker: DockerCtl) -> None:
+    """Best-effort unpause of ``postgres`` so a failed pause subcase cannot poison later runs."""
+    try:
+        state = docker.inspect('postgres')
+        if state.paused:
+            docker.unpause('postgres')
+    except Exception:
+        pass
+
+
 @dataclass
 class FaultEnv:
     docker: DockerCtl
@@ -207,6 +217,36 @@ class FaultEnv:
             time.sleep(poll_s)
         raise TimeoutError(f'Marker {path} did not appear within {timeout_s}s')
 
+    def wait_all_markers(
+        self,
+        run_id: str,
+        filenames: Sequence[str],
+        *,
+        timeout_s: float = DEFAULT_MARKER_TIMEOUT_S,
+        poll_s: float = 0.05,
+    ) -> dict[str, dict[str, Any]]:
+        """Wait until every marker in ``filenames`` exists under ``run_id``."""
+        found: dict[str, dict[str, Any]] = {}
+        remaining = list(filenames)
+        deadline = time.monotonic() + timeout_s
+        while remaining and time.monotonic() < deadline:
+            still_waiting: list[str] = []
+            for name in remaining:
+                path = self.marker_path(run_id, name)
+                if path.exists():
+                    found[name] = json.loads(path.read_text(encoding='utf-8'))
+                else:
+                    still_waiting.append(name)
+            remaining = still_waiting
+            if remaining:
+                time.sleep(poll_s)
+        if remaining:
+            raise TimeoutError(
+                f'Markers under {self.shared_dir / run_id} missing after {timeout_s}s: '
+                f'{len(remaining)}/{len(filenames)} (sample={remaining[:5]})',
+            )
+        return found
+
     def read_marker_if_exists(self, run_id: str, filename: str) -> dict[str, Any] | None:
         path = self.marker_path(run_id, filename)
         if not path.exists():
@@ -321,6 +361,7 @@ class FaultEnv:
             spontaneous_expectation=prior_worker_expectation,
         )
         self.toxiproxy.reset_all()
+        _ensure_postgres_unpaused(self.docker)
         wait_postgres(self.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
         since_epoch = time.time() - READY_CLOCK_SKEW_S
         self.docker.ensure_running_fresh('worker')
@@ -589,6 +630,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy = ToxiproxyClient(toxiproxy_url)
     reporter = BaselineReporter(out_dir=report_dir, profile=timing.name)
 
+    _ensure_postgres_unpaused(docker)
     wait_postgres(direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
     toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
     toxiproxy.reset_all()
@@ -622,6 +664,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         yield env
     finally:
         _ACTIVE_ENV = None
+        _ensure_postgres_unpaused(docker)
         for svc in ('worker', 'reaper'):
             try:
                 docker.ensure_stopped(svc)
@@ -642,6 +685,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
 async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]:
     """Ensure clean containers, Toxiproxy, database, and marker volume around each test."""
     fault_env.reset_fault_state()
+    _ensure_postgres_unpaused(fault_env.docker)
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
@@ -651,7 +695,10 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         for child in fault_env.shared_dir.iterdir():
             if child.is_dir():
                 shutil.rmtree(child, ignore_errors=True)
-    yield
-    fault_env.toxiproxy.reset_all()
-    fault_env.docker.ensure_stopped('worker')
-    fault_env.docker.ensure_stopped('reaper')
+    try:
+        yield
+    finally:
+        _ensure_postgres_unpaused(fault_env.docker)
+        fault_env.toxiproxy.reset_all()
+        fault_env.docker.ensure_stopped('worker')
+        fault_env.docker.ensure_stopped('reaper')
