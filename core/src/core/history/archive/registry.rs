@@ -42,4 +42,35 @@ mod tests {
             assert!(!is_retained(domain, 3));
         }
     }
+
+    /// The committed `core/contract/stored_envelopes.txt` lists the stored
+    /// envelope versions that this build reads: one line per archive domain
+    /// and one for the rerun-input envelope, sorted by name. The contract
+    /// check (`tools/contract-check`) reads the file.
+    #[test]
+    fn the_committed_stored_envelope_file_lists_the_retained_versions() {
+        use crate::core::history::rerun::input_envelope::INPUT_ENVELOPE_VERSION;
+        let line = |name: &str, versions: &[i16]| {
+            let listed: Vec<String> = versions.iter().map(i16::to_string).collect();
+            format!("stored_envelope {name} versions {}\n", listed.join(","))
+        };
+        let mut lines: Vec<String> = ArchiveDomain::ALL
+            .into_iter()
+            .map(|domain| {
+                let name = match domain {
+                    ArchiveDomain::HistoryRow => "history_row",
+                    ArchiveDomain::Result => "result",
+                    ArchiveDomain::Attempts => "attempts",
+                    ArchiveDomain::RerunInput => "rerun_input",
+                };
+                line(name, retained_versions(domain))
+            })
+            .collect();
+        lines.push(line("input_envelope", &[INPUT_ENVELOPE_VERSION]));
+        lines.sort();
+        assert_eq!(
+            lines.concat(),
+            include_str!("../../../../contract/stored_envelopes.txt")
+        );
+    }
 }

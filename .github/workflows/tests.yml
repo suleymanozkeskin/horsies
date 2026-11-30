@@ -3,6 +3,9 @@ name: Unit Tests
 on:
   push:
     branches: [main]
+  # A merge queue runs the workflow on its merge group; the contract check
+  # needs it to find the merge base.
+  merge_group:
   # Pull requests into program/** start no run; a run there is started by hand
   # (workflow_dispatch) when a result is needed.
   pull_request:
@@ -530,12 +533,13 @@ jobs:
       # The merge base on main. A pull request is checked on its merge
       # result: HEAD is the merge commit, and its first parent is the tip of
       # main. A push to main is compared with the tip before the push. A
-      # manual run is compared with origin/main. Any other event fails.
+      # merge group is compared with the base of the group. A manual run is compared with origin/main. Any other event fails.
       - name: Find the merge base
         id: base
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           case "$EVENT_NAME" in
             pull_request)
@@ -545,6 +549,9 @@ jobs:
               ;;
             push)
               base="$(git merge-base "$BEFORE_SHA" HEAD)"
+              ;;
+            merge_group)
+              base="$(git merge-base "$MERGE_GROUP_BASE_SHA" HEAD)"
               ;;
             workflow_dispatch)
               base="$(git merge-base origin/main HEAD)"
@@ -562,6 +569,11 @@ jobs:
           BASE_COMMIT: ${{ steps.base.outputs.base }}
           HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: .github/scripts/contract-check.sh "$BASE_COMMIT"
+
+      # The rules, the snapshot types, the NOTIFY listing test and the
+      # fail-closed command tests of the tool.
+      - name: Test the contract tool
+        run: cargo test --locked -p horsies-contract-check
 
   rust-fmt:
     runs-on: ubuntu-latest

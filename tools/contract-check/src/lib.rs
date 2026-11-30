@@ -9,8 +9,10 @@
 //!   ([`Snapshot::render`]).
 //!
 //! The snapshot holds the items of [`ContractItem`]: the `horsies_` functions
-//! of the schema, the columns, the CHECK, UNIQUE, PRIMARY KEY and FOREIGN KEY
-//! constraints, the `Exclusive` migrations and the cross-build protocol
+//! (with parameter defaults) and procedures of the schema, the columns, the
+//! attributes of the composite types, the CHECK, UNIQUE, PRIMARY KEY and
+//! FOREIGN KEY constraints, the unique indexes that no constraint owns, the
+//! triggers, the `Exclusive` migrations and the cross-build protocol
 //! ([`protocol_items`]). [`compute_snapshot`] applies the embedded migration
 //! chain to an empty database and reads the catalog.
 //!
@@ -31,7 +33,7 @@ use horsies_core::db::{
     open_connection, parse_connection_url, ConnectPlan, ConnectionEnvironment,
     DEFAULT_SOCKET_SETTINGS,
 };
-use horsies_core::{stored_envelope_versions, BrokerError, ClientFamily, PostgresBroker};
+use horsies_core::{BrokerError, ClientFamily, PostgresBroker};
 
 /// The line that the first committed `release_line` holds.
 pub const FIRST_RELEASE_LINE: ReleaseLine = ReleaseLine(NonZeroU16::MIN);
@@ -105,7 +107,7 @@ pub enum ReleaseKind {
 /// Why a text is not a [`ReleaseVersion`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReleaseVersionError {
-    #[error("release version {text:?} is not X.Y.Z with digits only")]
+    #[error("release version {text:?} is not X.Y.Z with digits only; pre-release versions are not supported")]
     NotThreeNumbers { text: String },
 }
 
@@ -206,6 +208,26 @@ pub struct ConstraintItem {
     pub definition: String,
 }
 
+/// A unique index that no UNIQUE or PRIMARY KEY constraint owns, or a
+/// trigger: an object of a table, by name, with its definition text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TableObjectItem {
+    pub table: String,
+    pub name: String,
+    pub definition: String,
+}
+
+/// One attribute of a composite type (a row type that a function returns).
+/// `position` is the attribute number, so an attribute added in the middle
+/// changes the lines of the ones after it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TypeAttributeItem {
+    pub type_name: String,
+    pub position: i16,
+    pub name: String,
+    pub data_type: String,
+}
+
 /// One fact of the cross-build protocol, as one line of text. The facts are
 /// compared as text: a changed or added fact is a contract change.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -217,6 +239,9 @@ pub enum ContractItem {
     Function(FunctionItem),
     Column(ColumnItem),
     Constraint(ConstraintItem),
+    UniqueIndex(TableObjectItem),
+    Trigger(TableObjectItem),
+    TypeAttribute(TypeAttributeItem),
     /// A migration that takes `Exclusive` locks.
     ExclusiveMigration {
         version: i64,
@@ -265,6 +290,17 @@ impl ContractItem {
                     item.table, item.name, item.definition
                 )
             }
+            Self::UniqueIndex(item) => format!(
+                "unique_index {}.{} {}",
+                item.table, item.name, item.definition
+            ),
+            Self::Trigger(item) => {
+                format!("trigger {}.{} {}", item.table, item.name, item.definition)
+            }
+            Self::TypeAttribute(item) => format!(
+                "attribute {}.{} {} {}",
+                item.type_name, item.position, item.name, item.data_type
+            ),
             Self::ExclusiveMigration { version } => format!("migration {version} EXCLUSIVE"),
             Self::Protocol(item) => format!("protocol {}", item.0),
         }
@@ -277,6 +313,9 @@ impl ContractItem {
             "function" => Self::parse_function(rest),
             "column" => Self::parse_column(rest),
             "constraint" => Self::parse_constraint(rest),
+            "unique_index" => Self::parse_table_object(rest).map(Self::UniqueIndex),
+            "trigger" => Self::parse_table_object(rest).map(Self::Trigger),
+            "attribute" => Self::parse_attribute(rest),
             "migration" => {
                 let version = rest.strip_suffix(" EXCLUSIVE")?;
                 Some(Self::ExclusiveMigration {
@@ -286,6 +325,34 @@ impl ContractItem {
             "protocol" if !rest.is_empty() => Some(Self::Protocol(ProtocolItem(rest.to_owned()))),
             _ => None,
         }
+    }
+
+    fn parse_table_object(rest: &str) -> Option<TableObjectItem> {
+        let (key, definition) = rest.split_once(' ')?;
+        let (table, name) = key.split_once('.')?;
+        if table.is_empty() || name.is_empty() || definition.is_empty() {
+            return None;
+        }
+        Some(TableObjectItem {
+            table: table.to_owned(),
+            name: name.to_owned(),
+            definition: definition.to_owned(),
+        })
+    }
+
+    fn parse_attribute(rest: &str) -> Option<Self> {
+        let (key, after_key) = rest.split_once(' ')?;
+        let (type_name, position) = key.split_once('.')?;
+        let (name, data_type) = after_key.split_once(' ')?;
+        if type_name.is_empty() || name.is_empty() || data_type.is_empty() {
+            return None;
+        }
+        Some(Self::TypeAttribute(TypeAttributeItem {
+            type_name: type_name.to_owned(),
+            position: position.parse().ok()?,
+            name: name.to_owned(),
+            data_type: data_type.to_owned(),
+        }))
     }
 
     fn parse_function(rest: &str) -> Option<Self> {
@@ -433,6 +500,26 @@ impl Snapshot {
                 ContractItem::Column(column) => Some(column.table.as_str()),
                 ContractItem::Function(_)
                 | ContractItem::Constraint(_)
+                | ContractItem::UniqueIndex(_)
+                | ContractItem::Trigger(_)
+                | ContractItem::TypeAttribute(_)
+                | ContractItem::ExclusiveMigration { .. }
+                | ContractItem::Protocol(_) => None,
+            })
+            .collect()
+    }
+
+    /// The names of the composite types that hold an attribute. Pure.
+    fn composite_type_names(&self) -> HashSet<&str> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                ContractItem::TypeAttribute(attribute) => Some(attribute.type_name.as_str()),
+                ContractItem::Function(_)
+                | ContractItem::Column(_)
+                | ContractItem::Constraint(_)
+                | ContractItem::UniqueIndex(_)
+                | ContractItem::Trigger(_)
                 | ContractItem::ExclusiveMigration { .. }
                 | ContractItem::Protocol(_) => None,
             })
@@ -447,8 +534,13 @@ pub enum ContractChange {
     /// An item of the base is absent: removed, or changed (its changed form
     /// is also an added item).
     ItemRemoved(ContractItem),
-    /// A CHECK, UNIQUE or FOREIGN KEY constraint on a table that existed.
+    /// A CHECK, UNIQUE, PRIMARY KEY or FOREIGN KEY constraint on a table that
+    /// existed.
     ConstraintAddedToExistingTable(ConstraintItem),
+    /// A unique index on a table that existed.
+    UniqueIndexAddedToExistingTable(TableObjectItem),
+    /// An attribute added to a composite type that existed.
+    AttributeAddedToExistingType(TypeAttributeItem),
     /// A NOT NULL column with no default on a table that existed.
     RequiredColumnAddedToExistingTable(ColumnItem),
     ExclusiveMigrationAdded {
@@ -465,6 +557,16 @@ impl fmt::Display for ContractChange {
                 formatter,
                 "constraint added to an existing table: {}",
                 ContractItem::Constraint(item.clone()).render()
+            ),
+            Self::UniqueIndexAddedToExistingTable(item) => write!(
+                formatter,
+                "unique index added to an existing table: {}",
+                ContractItem::UniqueIndex(item.clone()).render()
+            ),
+            Self::AttributeAddedToExistingType(item) => write!(
+                formatter,
+                "attribute added to an existing composite type: {}",
+                ContractItem::TypeAttribute(item.clone()).render()
             ),
             Self::RequiredColumnAddedToExistingTable(item) => write!(
                 formatter,
@@ -485,6 +587,7 @@ impl fmt::Display for ContractChange {
 /// did not change. Pure.
 pub fn contract_changes(base: &Snapshot, computed: &Snapshot) -> Vec<ContractChange> {
     let existing_tables = base.table_names();
+    let existing_types = base.composite_type_names();
     let removed = base
         .items_missing_from(computed)
         .into_iter()
@@ -493,17 +596,25 @@ pub fn contract_changes(base: &Snapshot, computed: &Snapshot) -> Vec<ContractCha
         .items_missing_from(base)
         .into_iter()
         .filter_map(|item| match item {
-            ContractItem::Constraint(constraint) => match constraint.kind {
-                ConstraintKind::Check | ConstraintKind::Unique | ConstraintKind::ForeignKey
-                    if existing_tables.contains(constraint.table.as_str()) =>
-                {
-                    Some(ContractChange::ConstraintAddedToExistingTable(constraint))
-                }
-                ConstraintKind::Check
-                | ConstraintKind::Unique
-                | ConstraintKind::ForeignKey
-                | ConstraintKind::PrimaryKey => None,
-            },
+            ContractItem::Constraint(constraint)
+                if existing_tables.contains(constraint.table.as_str()) =>
+            {
+                Some(ContractChange::ConstraintAddedToExistingTable(constraint))
+            }
+            ContractItem::UniqueIndex(index) if existing_tables.contains(index.table.as_str()) => {
+                Some(ContractChange::UniqueIndexAddedToExistingTable(index))
+            }
+            ContractItem::TypeAttribute(attribute)
+                if existing_types.contains(attribute.type_name.as_str()) =>
+            {
+                Some(ContractChange::AttributeAddedToExistingType(attribute))
+            }
+            // A new table, index, type or trigger: a build of the older line
+            // does not read it. A removed or changed one is found above.
+            ContractItem::Constraint(_)
+            | ContractItem::UniqueIndex(_)
+            | ContractItem::TypeAttribute(_)
+            | ContractItem::Trigger(_) => None,
             ContractItem::Column(column) => match (column.nullability, column.default) {
                 (Nullability::NotNull, DefaultState::NoDefault)
                     if existing_tables.contains(column.table.as_str()) =>
@@ -857,22 +968,19 @@ fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
     ProtocolItem(format!("notify {channel} payload {payload}"))
 }
 
-fn envelope_item(name: &str, versions: &[i16]) -> ProtocolItem {
-    let versions: Vec<String> = versions.iter().map(i16::to_string).collect();
-    ProtocolItem(format!(
-        "stored_envelope {name} versions {}",
-        versions.join(",")
-    ))
-}
+/// The stored envelope facts, committed in `core/contract/stored_envelopes.txt`
+/// (one `protocol` text per line). A core test checks that the file lists the
+/// versions the core reads.
+const STORED_ENVELOPES: &str = include_str!("../../../core/contract/stored_envelopes.txt");
 
 /// The protocol items of this build: the NOTIFY channels with their payloads
-/// ([`NOTIFY_DECLARATIONS`]), the retained versions of each archive domain and
-/// the version of the rerun-input envelope. Pure.
+/// ([`NOTIFY_DECLARATIONS`]) and the stored envelope facts
+/// ([`STORED_ENVELOPES`]). Pure.
 pub fn protocol_items() -> Vec<ContractItem> {
     let notifications = NOTIFY_DECLARATIONS.iter().map(notify_item);
-    let envelopes = stored_envelope_versions()
-        .into_iter()
-        .map(|(name, versions)| envelope_item(name, &versions));
+    let envelopes = STORED_ENVELOPES
+        .lines()
+        .map(|text| ProtocolItem(text.to_owned()));
     notifications
         .chain(envelopes)
         .map(ContractItem::Protocol)
@@ -918,15 +1026,17 @@ const SCHEMA_OBJECT_COUNT_SQL: &str = "SELECT (
         WHERE n.nspname = current_schema()
     )";
 
-/// The `horsies_` functions of the current schema.
+/// The `horsies_` functions and procedures of the current schema, with the
+/// parameter defaults (`pg_get_function_arguments`). A procedure has no
+/// result type: it is recorded as `PROCEDURE`.
 const FUNCTIONS_SQL: &str = "SELECT p.proname::text,
-        pg_get_function_identity_arguments(p.oid),
-        pg_get_function_result(p.oid)
+        pg_get_function_arguments(p.oid),
+        coalesce(pg_get_function_result(p.oid), 'PROCEDURE')
     FROM pg_proc AS p
     JOIN pg_namespace AS n ON n.oid = p.pronamespace
     WHERE n.nspname = current_schema()
       AND starts_with(p.proname::text, 'horsies_')
-      AND p.prokind = 'f'
+      AND p.prokind IN ('f', 'p')
     LIMIT $1";
 
 /// The columns of the tables and views of the current schema. A partition
@@ -944,6 +1054,54 @@ const COLUMNS_SQL: &str = "SELECT c.relname::text,
       AND NOT c.relispartition
       AND a.attnum > 0
       AND NOT a.attisdropped
+    LIMIT $1";
+
+/// The attributes of the composite types of the current schema, in order.
+const TYPE_ATTRIBUTES_SQL: &str = "SELECT c.relname::text,
+        a.attnum,
+        a.attname::text,
+        format_type(a.atttypid, a.atttypmod)
+    FROM pg_class AS c
+    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    JOIN pg_attribute AS a ON a.attrelid = c.oid
+    WHERE n.nspname = current_schema()
+      AND c.relkind = 'c'
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+    LIMIT $1";
+
+/// The unique indexes that no UNIQUE or PRIMARY KEY constraint owns, on the
+/// tables of the current schema, except those of a partition.
+const UNIQUE_INDEXES_SQL: &str = "SELECT t.relname::text,
+        i.relname::text,
+        pg_get_indexdef(x.indexrelid)
+    FROM pg_index AS x
+    JOIN pg_class AS i ON i.oid = x.indexrelid
+    JOIN pg_class AS t ON t.oid = x.indrelid
+    JOIN pg_namespace AS n ON n.oid = t.relnamespace
+    WHERE n.nspname = current_schema()
+      AND x.indisunique
+      AND NOT i.relispartition
+      AND NOT t.relispartition
+      AND NOT EXISTS (
+          SELECT 1 FROM pg_constraint AS k
+          WHERE k.conindid = x.indexrelid
+            AND k.conrelid = x.indrelid
+            AND k.contype IN ('u', 'p')
+      )
+    LIMIT $1";
+
+/// The triggers that the user created, on the tables of the current schema,
+/// except those that a partition holds as a copy of its parent's.
+const TRIGGERS_SQL: &str = "SELECT c.relname::text,
+        g.tgname::text,
+        pg_get_triggerdef(g.oid)
+    FROM pg_trigger AS g
+    JOIN pg_class AS c ON c.oid = g.tgrelid
+    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname = current_schema()
+      AND NOT g.tgisinternal
+      AND NOT c.relispartition
     LIMIT $1";
 
 /// The CHECK, UNIQUE, PRIMARY KEY and FOREIGN KEY constraints of the tables
@@ -994,36 +1152,38 @@ fn row_text(
         .map_err(|cause| ComputeSnapshotError::Catalog { subject, cause })
 }
 
-/// Reads the functions, columns and constraints of the current schema of the
-/// connected database. It only reads.
-pub async fn read_catalog_items(
-    client: &Client,
-) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
+fn row_value<'a, T: tokio_postgres::types::FromSql<'a>>(
+    row: &'a tokio_postgres::Row,
+    index: usize,
+    subject: &'static str,
+) -> Result<T, ComputeSnapshotError> {
+    row.try_get(index)
+        .map_err(|cause| ComputeSnapshotError::Catalog { subject, cause })
+}
+
+async fn read_functions(client: &Client) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
+    const SUBJECT: &str = "functions";
     let mut items = Vec::new();
-    for row in catalog_rows(client, "functions", FUNCTIONS_SQL).await? {
+    for row in catalog_rows(client, SUBJECT, FUNCTIONS_SQL).await? {
         items.push(ContractItem::Function(FunctionItem {
-            name: row_text(&row, 0, "functions")?,
-            arguments: single_line(&row_text(&row, 1, "functions")?),
-            result: single_line(&row_text(&row, 2, "functions")?),
+            name: row_text(&row, 0, SUBJECT)?,
+            arguments: single_line(&row_text(&row, 1, SUBJECT)?),
+            result: single_line(&row_text(&row, 2, SUBJECT)?),
         }));
     }
-    for row in catalog_rows(client, "columns", COLUMNS_SQL).await? {
-        let not_null: bool = row
-            .try_get(3)
-            .map_err(|cause| ComputeSnapshotError::Catalog {
-                subject: "columns",
-                cause,
-            })?;
-        let has_default: bool = row
-            .try_get(4)
-            .map_err(|cause| ComputeSnapshotError::Catalog {
-                subject: "columns",
-                cause,
-            })?;
+    Ok(items)
+}
+
+async fn read_columns(client: &Client) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
+    const SUBJECT: &str = "columns";
+    let mut items = Vec::new();
+    for row in catalog_rows(client, SUBJECT, COLUMNS_SQL).await? {
+        let not_null: bool = row_value(&row, 3, SUBJECT)?;
+        let has_default: bool = row_value(&row, 4, SUBJECT)?;
         items.push(ContractItem::Column(ColumnItem {
-            table: row_text(&row, 0, "columns")?,
-            column: row_text(&row, 1, "columns")?,
-            data_type: single_line(&row_text(&row, 2, "columns")?),
+            table: row_text(&row, 0, SUBJECT)?,
+            column: row_text(&row, 1, SUBJECT)?,
+            data_type: single_line(&row_text(&row, 2, SUBJECT)?),
             nullability: match not_null {
                 true => Nullability::NotNull,
                 false => Nullability::Nullable,
@@ -1034,8 +1194,14 @@ pub async fn read_catalog_items(
             },
         }));
     }
-    for row in catalog_rows(client, "constraints", CONSTRAINTS_SQL).await? {
-        let definition = single_line(&row_text(&row, 2, "constraints")?);
+    Ok(items)
+}
+
+async fn read_constraints(client: &Client) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
+    const SUBJECT: &str = "constraints";
+    let mut items = Vec::new();
+    for row in catalog_rows(client, SUBJECT, CONSTRAINTS_SQL).await? {
+        let definition = single_line(&row_text(&row, 2, SUBJECT)?);
         let kind = CONSTRAINT_PREFIXES
             .iter()
             .find(|(prefix, _)| definition.starts_with(prefix))
@@ -1046,12 +1212,60 @@ pub async fn read_catalog_items(
             panic!("constraint definition starts with no known kind: {definition}")
         });
         items.push(ContractItem::Constraint(ConstraintItem {
-            table: row_text(&row, 0, "constraints")?,
-            name: row_text(&row, 1, "constraints")?,
+            table: row_text(&row, 0, SUBJECT)?,
+            name: row_text(&row, 1, SUBJECT)?,
             kind,
             definition,
         }));
     }
+    Ok(items)
+}
+
+/// Reads the rows of `sql` (table, name, definition) as table objects.
+async fn read_table_objects(
+    client: &Client,
+    subject: &'static str,
+    sql: &str,
+) -> Result<Vec<TableObjectItem>, ComputeSnapshotError> {
+    let mut items = Vec::new();
+    for row in catalog_rows(client, subject, sql).await? {
+        items.push(TableObjectItem {
+            table: row_text(&row, 0, subject)?,
+            name: row_text(&row, 1, subject)?,
+            definition: single_line(&row_text(&row, 2, subject)?),
+        });
+    }
+    Ok(items)
+}
+
+async fn read_type_attributes(client: &Client) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
+    const SUBJECT: &str = "composite type attributes";
+    let mut items = Vec::new();
+    for row in catalog_rows(client, SUBJECT, TYPE_ATTRIBUTES_SQL).await? {
+        items.push(ContractItem::TypeAttribute(TypeAttributeItem {
+            type_name: row_text(&row, 0, SUBJECT)?,
+            position: row_value(&row, 1, SUBJECT)?,
+            name: row_text(&row, 2, SUBJECT)?,
+            data_type: single_line(&row_text(&row, 3, SUBJECT)?),
+        }));
+    }
+    Ok(items)
+}
+
+/// Reads the functions, columns, composite type attributes, constraints,
+/// unique indexes and triggers of the current schema of the connected
+/// database. It only reads.
+pub async fn read_catalog_items(
+    client: &Client,
+) -> Result<Vec<ContractItem>, ComputeSnapshotError> {
+    let mut items = read_functions(client).await?;
+    items.extend(read_columns(client).await?);
+    items.extend(read_type_attributes(client).await?);
+    items.extend(read_constraints(client).await?);
+    let indexes = read_table_objects(client, "unique indexes", UNIQUE_INDEXES_SQL).await?;
+    items.extend(indexes.into_iter().map(ContractItem::UniqueIndex));
+    let triggers = read_table_objects(client, "triggers", TRIGGERS_SQL).await?;
+    items.extend(triggers.into_iter().map(ContractItem::Trigger));
     Ok(items)
 }
 

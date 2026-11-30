@@ -1,3 +1,50 @@
+attribute horsies_key_reservation_outcome.1 outcome text
+attribute horsies_key_reservation_outcome.2 task_id uuid
+attribute horsies_key_reservation_outcome.3 observed_fingerprint_version smallint
+attribute horsies_phase2_disposition.1 disposition text
+attribute horsies_phase2_disposition.10 detail text
+attribute horsies_phase2_disposition.2 workflow_id uuid
+attribute horsies_phase2_disposition.3 node_row_id uuid
+attribute horsies_phase2_disposition.4 task_index integer
+attribute horsies_phase2_disposition.5 workflow_status text
+attribute horsies_phase2_disposition.6 workflow_depth integer
+attribute horsies_phase2_disposition.7 root_workflow_id uuid
+attribute horsies_phase2_disposition.8 on_error text
+attribute horsies_phase2_disposition.9 node_status text
+attribute horsies_phase2_quarantine_verdict.1 verdict text
+attribute horsies_phase2_quarantine_verdict.2 detail text
+attribute horsies_terminalization_outcome.1 task_id uuid
+attribute horsies_terminalization_outcome.10 observed_guard jsonb
+attribute horsies_terminalization_outcome.2 ordinality bigint
+attribute horsies_terminalization_outcome.3 outcome text
+attribute horsies_terminalization_outcome.4 terminal_at timestamp with time zone
+attribute horsies_terminalization_outcome.5 terminalization_kind text
+attribute horsies_terminalization_outcome.6 observed_status text
+attribute horsies_terminalization_outcome.7 observed_worker_id character varying
+attribute horsies_terminalization_outcome.8 observed_claimed_at timestamp with time zone
+attribute horsies_terminalization_outcome.9 guard_kind text
+attribute horsies_workflow_step_row.1 row_kind text
+attribute horsies_workflow_step_row.10 args_from text
+attribute horsies_workflow_step_row.11 sub_workflow_name text
+attribute horsies_workflow_step_row.12 sub_definition_key text
+attribute horsies_workflow_step_row.13 sub_workflow_params text
+attribute horsies_workflow_step_row.14 parent_depth integer
+attribute horsies_workflow_step_row.15 root_workflow_id uuid
+attribute horsies_workflow_step_row.16 source_task_index integer
+attribute horsies_workflow_step_row.17 source_node_id text
+attribute horsies_workflow_step_row.18 source_status text
+attribute horsies_workflow_step_row.19 source_task_name text
+attribute horsies_workflow_step_row.2 disposition text
+attribute horsies_workflow_step_row.20 source_definition_key text
+attribute horsies_workflow_step_row.21 source_result text
+attribute horsies_workflow_step_row.22 source_summary text
+attribute horsies_workflow_step_row.3 workflow_id uuid
+attribute horsies_workflow_step_row.4 workflow_name text
+attribute horsies_workflow_step_row.5 workflow_status text
+attribute horsies_workflow_step_row.6 advance_child_workflow_id uuid
+attribute horsies_workflow_step_row.7 detail text
+attribute horsies_workflow_step_row.8 task_index integer
+attribute horsies_workflow_step_row.9 node_input text
 column horsies_client_family.family text NOT NULL NO DEFAULT
 column horsies_client_family.only_row boolean NOT NULL NO DEFAULT
 column horsies_client_family.recorded_at timestamp with time zone NOT NULL NO DEFAULT
@@ -581,3 +628,11 @@ protocol stored_envelope history_row versions 1
 protocol stored_envelope input_envelope versions 1
 protocol stored_envelope rerun_input versions 1
 protocol stored_envelope result versions 1
+trigger horsies_tasks.horsies_task_status_notify_update_trigger CREATE TRIGGER horsies_task_status_notify_update_trigger AFTER UPDATE ON public.horsies_tasks FOR EACH ROW WHEN ((((old.status)::text IS DISTINCT FROM (new.status)::text) AND ((new.status)::text <> 'RUNNING'::text))) EXECUTE FUNCTION horsies_notify_task_status_change()
+trigger horsies_tasks.horsies_tasks_insert_notify CREATE TRIGGER horsies_tasks_insert_notify AFTER INSERT ON public.horsies_tasks FOR EACH ROW EXECUTE FUNCTION horsies_notify_task_changes()
+trigger horsies_worker_states.horsies_worker_state_notify_trigger CREATE TRIGGER horsies_worker_state_notify_trigger AFTER INSERT ON public.horsies_worker_states FOR EACH ROW EXECUTE FUNCTION horsies_notify_worker_state_change()
+trigger horsies_workflows.horsies_workflow_status_notify_insert_trigger CREATE TRIGGER horsies_workflow_status_notify_insert_trigger AFTER INSERT ON public.horsies_workflows FOR EACH ROW EXECUTE FUNCTION horsies_notify_workflow_status_change()
+trigger horsies_workflows.horsies_workflow_status_notify_update_trigger CREATE TRIGGER horsies_workflow_status_notify_update_trigger AFTER UPDATE ON public.horsies_workflows FOR EACH ROW WHEN (((old.status)::text IS DISTINCT FROM (new.status)::text)) EXECUTE FUNCTION horsies_notify_workflow_status_change()
+unique_index horsies_task_history_leaf_catalog.horsies_task_history_leaf_catalog_open_interval_unique CREATE UNIQUE INDEX horsies_task_history_leaf_catalog_open_interval_unique ON public.horsies_task_history_leaf_catalog USING btree (class_key, upper_anchor) WHERE ((lower_bound_kind)::text = 'OPEN'::text)
+unique_index horsies_worker_states.horsies_worker_states_identity CREATE UNIQUE INDEX horsies_worker_states_identity ON public.horsies_worker_states USING btree (worker_id, snapshot_at DESC)
+unique_index horsies_workflow_tasks.ix_horsies_workflow_tasks_task_id CREATE UNIQUE INDEX ix_horsies_workflow_tasks_task_id ON public.horsies_workflow_tasks USING btree (task_id)

@@ -35,12 +35,14 @@ trap 'rm -rf "$work"' EXIT
 
 # Prints how many of the two contract files the commit holds.
 contract_files_at() {
-  git ls-tree --name-only "$1" -- "$SNAPSHOT_PATH" "$LINE_PATH" | wc -l | tr -d ' '
+  XX
 }
 
 arguments=(check --snapshot "$SNAPSHOT_PATH" --release-line "$LINE_PATH")
 
-case "$(contract_files_at "$base_commit")" in
+# Assigned first: set -e does not fire for a failing command inside a case word.
+base_files="$(contract_files_at "$base_commit")"
+case "$base_files" in
   2)
     git show "${base_commit}:${SNAPSHOT_PATH}" > "$work/base.snapshot"
     git show "${base_commit}:${LINE_PATH}" > "$work/base.release_line"
@@ -57,10 +59,13 @@ esac
 if [ "$#" -eq 3 ]; then
   version="$2"
   release_ref="$3"
-  previous_tag="$(git tag --merged "$release_ref" --list 'v[0-9]*' --sort=-v:refname | grep -vx "v${version}" | head -n 1 || true)"
+  # Release tags only (vX.Y.Z): a pre-release tag sorts above its release.
+  release_tags="$(git tag --merged "$release_ref" --list 'v[0-9]*' --sort=-v:refname)"
+  previous_tag="$(printf '%s\n' "$release_tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "v${version}" | head -n 1 || true)"
   [ -n "$previous_tag" ] || fail "no release tag before ${version} is an ancestor of ${release_ref}"
   arguments+=(--release-version "$version")
-  case "$(contract_files_at "$previous_tag")" in
+  tag_files="$(contract_files_at "$previous_tag")"
+  case "$tag_files" in
     2)
       git show "${previous_tag}:${LINE_PATH}" > "$work/previous.release_line"
       arguments+=(--previous-release-line "$work/previous.release_line")

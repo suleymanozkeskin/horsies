@@ -40,30 +40,6 @@ pub(crate) mod worker;
 pub mod worker_manifest;
 pub(crate) mod workflow_engine;
 
-/// The versions of every stored envelope that this build reads, by format
-/// name: the retained versions of each archive domain and the version of the
-/// rerun-input envelope. The repository's contract check lists them; it is
-/// not part of the client API. Pure.
-#[doc(hidden)]
-pub fn stored_envelope_versions() -> Vec<(&'static str, Vec<i16>)> {
-    use crate::core::history::archive::registry::retained_versions;
-    use crate::core::history::archive::versions::ArchiveDomain;
-    let archives = ArchiveDomain::ALL.into_iter().map(|domain| {
-        let name = match domain {
-            ArchiveDomain::HistoryRow => "history_row",
-            ArchiveDomain::Result => "result",
-            ArchiveDomain::Attempts => "attempts",
-            ArchiveDomain::RerunInput => "rerun_input",
-        };
-        (name, retained_versions(domain).to_vec())
-    });
-    let input_envelope = std::iter::once((
-        "input_envelope",
-        vec![crate::core::history::rerun::input_envelope::INPUT_ENVELOPE_VERSION],
-    ));
-    archives.chain(input_envelope).collect()
-}
-
 // ---------------------------------------------------------------------------
 // Public re-exports
 // ---------------------------------------------------------------------------
