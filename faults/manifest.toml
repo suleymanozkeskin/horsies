@@ -2071,15 +2071,6 @@ kind = "LINK"
 cell = "rerun-in-caller-tx/commit-rollback"
 guarantee = "rerun-in-caller-tx"
 client = "python"
-runner = "pytest"
-id = "clients/python/tests/integration/test_task_history_rerun.py::TestTypedRefusals::test_live_source_refuses"
-requires = ["postgres-createdb"]
-kind = "LINK"
-
-[[entry]]
-cell = "rerun-in-caller-tx/commit-rollback"
-guarantee = "rerun-in-caller-tx"
-client = "python"
 runner = "missing"
 id = "clients/python/tests/integration/test_task_history_rerun.py"
 requires = []
@@ -2649,21 +2640,11 @@ kind = "LINK"
 cell = "schedule-catch-up/long-down"
 guarantee = "schedule-catch-up"
 client = "core"
-runner = "cargo"
-id = "horsies-core --exact worker::scheduler::service::tests::a_catch_up_fire_plan_sends_at_most_max_catch_up_runs_slots"
-cargo_target = "lib"
+runner = "missing"
+id = "core/src/worker/scheduler/service/tests.rs"
 requires = []
-kind = "LINK"
-
-[[entry]]
-cell = "schedule-catch-up/long-down"
-guarantee = "schedule-catch-up"
-client = "core"
-runner = "cargo"
-id = "horsies-core --exact worker::scheduler::service::tests::a_backlog_without_catch_up_fires_only_the_latest_due_slot"
-cargo_target = "lib"
-requires = []
-kind = "LINK"
+kind = "SUITE-GAP"
+note = "Add multi-tick drain test proving catch-up drains >100 missed slots across ticks"
 
 # === sync-replication-no-loss ===
 

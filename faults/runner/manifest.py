@@ -222,6 +222,17 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
         if isinstance(kind_res, Err):
             return Err(ManifestSchemaError(path=path, message=kind_res.error))
 
+        if kind_res.value is CellKind.LINK and runner_res.value is RunnerKind.MISSING:
+            return Err(
+                ManifestSchemaError(
+                    path=path,
+                    message=(
+                        f'{context} ({cell}): kind="LINK" cannot use runner="missing" '
+                        '(use kind="SUITE-GAP", "ROW", or "UNMAPPED" for unbuilt proofs)'
+                    ),
+                ),
+            )
+
         id_err = _validate_id_format(runner_res.value, entry_id, context=f'{context} ({cell})')
         if id_err is not None:
             return Err(ManifestSchemaError(path=path, message=id_err))

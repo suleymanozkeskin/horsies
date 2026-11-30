@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, assert_never
 
-from faults.runner.model import Err, ManifestEntry, Ok, Outcome, RunnerKind
+from faults.runner.model import Err, ManifestEntry, Ok, Outcome, Requirement, RunnerKind
 from faults.runner.safety import (
     FORBIDDEN_ENV_VARS,
     PGBOUNCER_GATE_ENV,
@@ -30,10 +30,10 @@ CARGO_LIST_TIMEOUT_S: Final = 600
 
 _LAYER_NAME_RE: Final = re.compile(r'\bname\s*:\s*(?:"([^"\\]+)"|\'([^\'\\]+)\')')
 _E2E_TEST_TITLE_RE: Final = re.compile(
-    r'\be2eTest\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',
+    r'(?:^|[;\n])\s*(?:await\s+)?e2eTest\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',
 )
 _TS_UNIT_TITLE_RE: Final = re.compile(
-    r'\b(?:test|it)\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',
+    r'(?:^|[;\n])\s*(?:await\s+)?(?:test|it)\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',
 )
 
 
@@ -66,14 +66,60 @@ def python_executable(repo_root: Path) -> str:
     return sys.executable
 
 
-def _resolve_only_env(repo_root: Path) -> dict[str, str]:
+def _resolve_only_env(repo_root: Path, *, enable_pgbouncer_gate: bool = False) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in FORBIDDEN_ENV_VARS}
     env[TEST_DB_URL_ENV] = RESOLVE_ONLY_SENTINEL_URL
-    env[PGBOUNCER_TX_URL_ENV] = RESOLVE_ONLY_SENTINEL_URL
-    env[PGBOUNCER_GATE_ENV] = '1'
+    env.pop(PGBOUNCER_GATE_ENV, None)
+    env.pop(PGBOUNCER_TX_URL_ENV, None)
+    if enable_pgbouncer_gate:
+        env[PGBOUNCER_TX_URL_ENV] = RESOLVE_ONLY_SENTINEL_URL
+        env[PGBOUNCER_GATE_ENV] = '1'
     existing_pp = env.get('PYTHONPATH', '')
     env['PYTHONPATH'] = f'{repo_root}:{existing_pp}' if existing_pp else str(repo_root)
     return env
+
+
+def strip_js_comments(source: str) -> str:
+    """Strip ``//`` and ``/* ... */`` comments while preserving string and template literals. Pure."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    in_quote: str | None = None
+    while i < n:
+        ch = source[i]
+        if in_quote is not None:
+            out.append(ch)
+            if ch == '\\' and i + 1 < n:
+                out.append(source[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'", '`'):
+            in_quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '/' and i + 1 < n and source[i + 1] == '/':
+            i += 2
+            while i < n and source[i] != '\n':
+                i += 1
+            continue
+        if ch == '/' and i + 1 < n and source[i + 1] == '*':
+            i += 2
+            while i < n:
+                if source[i] == '*' and i + 1 < n and source[i + 1] == '/':
+                    i += 2
+                    break
+                if source[i] == '\n':
+                    out.append('\n')
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
 
 
 def _unescape_js_literal(raw: str) -> str:
@@ -130,6 +176,7 @@ def _run_pytest_collect(
     extra_args: Sequence[str],
     targets: Sequence[str],
     node_prefix: str = '',
+    enable_pgbouncer_gate: bool = False,
 ) -> Outcome[set[str], str]:
     """Run ``pytest --collect-only -q`` and return collected repo-relative node IDs."""
     py = python_executable(repo_root)
@@ -138,7 +185,7 @@ def _run_pytest_collect(
         proc = subprocess.run(
             cmd,
             cwd=str(cwd),
-            env=_resolve_only_env(repo_root),
+            env=_resolve_only_env(repo_root, enable_pgbouncer_gate=enable_pgbouncer_gate),
             capture_output=True,
             text=True,
             timeout=PYTEST_COLLECT_TIMEOUT_S,
@@ -227,6 +274,52 @@ def _resolve_harness_rows(
     return failures
 
 
+def _collect_and_verify_pytest_group(
+    repo_root: Path,
+    entries: Sequence[ManifestEntry],
+    *,
+    cwd: Path,
+    extra_args: Sequence[str],
+    targets: Sequence[str],
+    node_prefix: str,
+    enable_pgbouncer_gate: bool,
+) -> list[UnresolvedEntry]:
+    if not entries:
+        return []
+    res = _run_pytest_collect(
+        repo_root,
+        cwd=cwd,
+        extra_args=extra_args,
+        targets=targets,
+        node_prefix=node_prefix,
+        enable_pgbouncer_gate=enable_pgbouncer_gate,
+    )
+    if isinstance(res, Err):
+        return [
+            UnresolvedEntry(
+                cell=entry.cell,
+                client=entry.client.value,
+                runner=entry.runner.value,
+                id=entry.id,
+                reason=res.error,
+            )
+            for entry in entries
+        ]
+    failures: list[UnresolvedEntry] = []
+    for entry in entries:
+        if not _pytest_node_matches(entry.id, res.value):
+            failures.append(
+                UnresolvedEntry(
+                    cell=entry.cell,
+                    client=entry.client.value,
+                    runner=entry.runner.value,
+                    id=entry.id,
+                    reason='node id not collected by pytest --collect-only',
+                ),
+            )
+    return failures
+
+
 def _resolve_pytest_entries(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
@@ -234,8 +327,10 @@ def _resolve_pytest_entries(
     if not entries:
         return []
     failures: list[UnresolvedEntry] = []
-    client_entries: list[ManifestEntry] = []
-    client_files: set[str] = set()
+    client_default: list[ManifestEntry] = []
+    client_default_files: set[str] = set()
+    client_pgbouncer: list[ManifestEntry] = []
+    client_pgbouncer_files: set[str] = set()
     root_entries: list[ManifestEntry] = []
     root_files: set[str] = set()
 
@@ -254,74 +349,50 @@ def _resolve_pytest_entries(
             )
             continue
         if rel_file.startswith('clients/python/'):
-            client_entries.append(entry)
-            client_files.add(rel_file.removeprefix('clients/python/'))
+            target = rel_file.removeprefix('clients/python/')
+            if Requirement.PGBOUNCER in entry.requires:
+                client_pgbouncer.append(entry)
+                client_pgbouncer_files.add(target)
+            else:
+                client_default.append(entry)
+                client_default_files.add(target)
         else:
             root_entries.append(entry)
             root_files.add(rel_file)
 
-    if client_entries:
-        res = _run_pytest_collect(
+    failures.extend(
+        _collect_and_verify_pytest_group(
             repo_root,
+            client_default,
             cwd=repo_root / 'clients' / 'python',
             extra_args=(),
-            targets=sorted(client_files),
+            targets=sorted(client_default_files),
             node_prefix='clients/python/',
-        )
-        if isinstance(res, Err):
-            for entry in client_entries:
-                failures.append(
-                    UnresolvedEntry(
-                        cell=entry.cell,
-                        client=entry.client.value,
-                        runner=entry.runner.value,
-                        id=entry.id,
-                        reason=res.error,
-                    ),
-                )
-        else:
-            for entry in client_entries:
-                if not _pytest_node_matches(entry.id, res.value):
-                    failures.append(
-                        UnresolvedEntry(
-                            cell=entry.cell,
-                            client=entry.client.value,
-                            runner=entry.runner.value,
-                            id=entry.id,
-                            reason='node id not collected by pytest --collect-only',
-                        ),
-                    )
-
-    if root_entries:
-        res = _run_pytest_collect(
+            enable_pgbouncer_gate=False,
+        ),
+    )
+    failures.extend(
+        _collect_and_verify_pytest_group(
             repo_root,
+            client_pgbouncer,
+            cwd=repo_root / 'clients' / 'python',
+            extra_args=(),
+            targets=sorted(client_pgbouncer_files),
+            node_prefix='clients/python/',
+            enable_pgbouncer_gate=True,
+        ),
+    )
+    failures.extend(
+        _collect_and_verify_pytest_group(
+            repo_root,
+            root_entries,
             cwd=repo_root,
             extra_args=('-c', 'clients/python/pyproject.toml', '--rootdir', '.'),
             targets=sorted(root_files),
-        )
-        if isinstance(res, Err):
-            for entry in root_entries:
-                failures.append(
-                    UnresolvedEntry(
-                        cell=entry.cell,
-                        client=entry.client.value,
-                        runner=entry.runner.value,
-                        id=entry.id,
-                        reason=res.error,
-                    ),
-                )
-        else:
-            for entry in root_entries:
-                if not _pytest_node_matches(entry.id, res.value):
-                    failures.append(
-                        UnresolvedEntry(
-                            cell=entry.cell,
-                            client=entry.client.value,
-                            runner=entry.runner.value,
-                            id=entry.id,
-                            reason='node id not collected by pytest --collect-only',
-                        ),
-                    )
+            node_prefix='',
+            enable_pgbouncer_gate=False,
+        ),
+    )
 
     return failures
 
@@ -422,7 +493,7 @@ def _extract_ts_layer_names(repo_root: Path) -> Outcome[set[str], str]:
     layers_ts = repo_root / 'clients' / 'typescript' / 'tests' / 'e2e' / 'layers.ts'
     if not layers_ts.is_file():
         return Err(f'TypeScript layer registry not found: {layers_ts}')
-    text = layers_ts.read_text(encoding='utf-8')
+    text = strip_js_comments(layers_ts.read_text(encoding='utf-8'))
     names: set[str] = set()
     for match in _LAYER_NAME_RE.finditer(text):
         val = match.group(1) or match.group(2)
@@ -432,7 +503,7 @@ def _extract_ts_layer_names(repo_root: Path) -> Outcome[set[str], str]:
 
 
 def _extract_regex_titles(path: Path, pattern: re.Pattern[str]) -> set[str]:
-    text = path.read_text(encoding='utf-8')
+    text = strip_js_comments(path.read_text(encoding='utf-8'))
     titles: set[str] = set()
     for match in pattern.finditer(text):
         raw = match.group(1) if match.group(1) is not None else match.group(2)

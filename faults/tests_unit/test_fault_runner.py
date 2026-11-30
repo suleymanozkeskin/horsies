@@ -9,8 +9,10 @@ from pathlib import Path
 from faults.runner.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE_OR_REFUSED, run_cli
 from faults.runner.execute import (
     HostCapabilities,
+    _classify_bun_test_output,
     _classify_cargo_output,
     _classify_pytest_output,
+    _classify_ts_e2e_output,
     missing_requirements_for,
     parse_harness_report_rows,
 )
@@ -40,16 +42,29 @@ from faults.runner.report import (
     rollup_verdicts,
     write_run_report,
 )
-from faults.runner.resolve import resolve_entries
+from faults.runner.resolve import (
+    _E2E_TEST_TITLE_RE,
+    _TS_UNIT_TITLE_RE,
+    _extract_regex_titles,
+    resolve_entries,
+    strip_js_comments,
+)
 from faults.runner.safety import (
+    DATABASE_PREFIX_ENV,
     FORBIDDEN_ENV_VARS,
     OPT_IN_ENV,
+    PGBOUNCER_GATE_ENV,
     PGBOUNCER_TX_URL_ENV,
     TEST_DB_URL_ENV,
+    InvalidDatabasePrefixError,
     MissingDatabaseUrlError,
     MissingOptInError,
     MissingPoolerUrlError,
+    NonDisposableServerError,
     SafetyConfig,
+    admin_postgres_url,
+    evaluate_server_disposability,
+    resolve_database_prefix,
     sanitized_subprocess_env,
     validate_execution_safety,
 )
@@ -100,8 +115,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 81
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 51
-    assert kind_counts[CellKind.SUITE_GAP] == 33
+    assert kind_counts[CellKind.LINK] == 50
+    assert kind_counts[CellKind.SUITE_GAP] == 34
     assert kind_counts[CellKind.UNMAPPED] == 3
 
 
@@ -151,6 +166,18 @@ def test_manifest_schema_rejects_invalid_shapes(tmp_path: Path) -> None:
     res2 = load_manifest(bad_feature)
     assert isinstance(res2, Err)
     assert isinstance(res2.error, ManifestSchemaError)
+
+    link_missing = tmp_path / 'link_missing.toml'
+    link_missing.write_text(
+        'version = 1\nguarantees = ["g1"]\n\n'
+        '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\n'
+        'runner = "missing"\nid = "placeholder"\nrequires = []\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+    res3 = load_manifest(link_missing)
+    assert isinstance(res3, Err)
+    assert isinstance(res3.error, ManifestSchemaError)
+    assert 'LINK' in res3.error.message and 'missing' in res3.error.message
 
 
 def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
@@ -210,22 +237,141 @@ def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
     assert isinstance(ok_all, Ok)
     assert ok_all.value.pgbouncer_transaction_url is None
 
-    # Sanitized subprocess env strips all forbidden variables
-    clean = sanitized_subprocess_env(
-        {
-            **forbidden_only_env,
-            'PATH': '/usr/bin',
-        },
-        SafetyConfig(
-            test_database_url='postgresql://u:p@db:5432/horsies',
-            pgbouncer_transaction_url='postgresql://u:p@pgb:6432/horsies',
-        ),
+    # Sanitized subprocess env strips all forbidden variables AND strips the
+    # PgBouncer gate/URL unless explicitly enabled for a PgBouncer entry.
+    safety_both = SafetyConfig(
+        test_database_url='postgresql://u:p@db:5432/horsies',
+        pgbouncer_transaction_url='postgresql://u:p@pgb:6432/horsies',
+        needs_postgres=True,
+    )
+    parent_with_leak = {
+        **forbidden_only_env,
+        PGBOUNCER_GATE_ENV: '1',
+        PGBOUNCER_TX_URL_ENV: 'postgresql://u:p@pgb:6432/horsies',
+        'PATH': '/usr/bin',
+    }
+    clean_default = sanitized_subprocess_env(
+        parent_with_leak,
+        safety_both,
+        enable_pgbouncer_gate=False,
     )
     for var in FORBIDDEN_ENV_VARS:
-        assert var not in clean
-    assert clean[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/horsies'
-    assert clean[PGBOUNCER_TX_URL_ENV] == 'postgresql://u:p@pgb:6432/horsies'
-    assert clean['HORSIES_PGBOUNCER_TEST'] == '1'
+        assert var not in clean_default
+    assert PGBOUNCER_GATE_ENV not in clean_default
+    assert PGBOUNCER_TX_URL_ENV not in clean_default
+    assert clean_default[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/horsies'
+
+    clean_pgb = sanitized_subprocess_env(
+        parent_with_leak,
+        safety_both,
+        enable_pgbouncer_gate=True,
+    )
+    for var in FORBIDDEN_ENV_VARS:
+        if var == PGBOUNCER_GATE_ENV:
+            continue
+        assert var not in clean_pgb
+    assert clean_pgb[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/horsies'
+    assert clean_pgb[PGBOUNCER_TX_URL_ENV] == 'postgresql://u:p@pgb:6432/horsies'
+    assert clean_pgb[PGBOUNCER_GATE_ENV] == '1'
+
+    # Even with enable_pgbouncer_gate=True, if no pooler URL is configured the gate stays unset.
+    clean_pgb_no_url = sanitized_subprocess_env(
+        parent_with_leak,
+        SafetyConfig(test_database_url='postgresql://u:p@db:5432/horsies', pgbouncer_transaction_url=None),
+        enable_pgbouncer_gate=True,
+    )
+    assert PGBOUNCER_GATE_ENV not in clean_pgb_no_url
+    assert PGBOUNCER_TX_URL_ENV not in clean_pgb_no_url
+
+
+def test_disposability_probe_and_prefix_validation(tmp_path: Path) -> None:
+    assert resolve_database_prefix({}) == Ok('horsies_test_')
+    assert resolve_database_prefix({DATABASE_PREFIX_ENV: 'ci_run_1_'}) == Ok('ci_run_1_')
+    bad_prefix = resolve_database_prefix({DATABASE_PREFIX_ENV: 'NotValid'})
+    assert isinstance(bad_prefix, Err)
+    assert isinstance(bad_prefix.error, InvalidDatabasePrefixError)
+
+    admin_url, label = admin_postgres_url('postgresql+psycopg://user:secret@db.internal:5433/appdb?sslmode=disable')
+    assert admin_url == 'postgresql://user:secret@db.internal:5433/postgres?sslmode=disable'
+    assert label == 'db.internal:5433'
+    assert 'secret' not in label
+
+    # Disposable server with only system DBs and prefix-matching DBs passes
+    ok_disp = evaluate_server_disposability(
+        ['postgres', 'template0', 'template1', 'horsies_test_abcdef01'],
+        allowed_prefix='horsies_test_',
+        server_label='db:5432',
+    )
+    assert isinstance(ok_disp, Ok)
+
+    # Server holding any user/application database is refused
+    bad_disp = evaluate_server_disposability(
+        ['postgres', 'template0', 'template1', 'horsies_test_abcdef01', 'prod_orders', 'staging'],
+        allowed_prefix='horsies_test_',
+        server_label='db:5432',
+    )
+    assert isinstance(bad_disp, Err)
+    assert isinstance(bad_disp.error, NonDisposableServerError)
+    assert bad_disp.error.unexpected_databases == ('prod_orders', 'staging')
+
+    # Custom prefix refuses databases from another prefix
+    wrong_prefix = evaluate_server_disposability(
+        ['postgres', 'template0', 'template1', 'horsies_test_other'],
+        allowed_prefix='my_run_',
+        server_label='db:5432',
+    )
+    assert isinstance(wrong_prefix, Err)
+    assert isinstance(wrong_prefix.error, NonDisposableServerError)
+    assert wrong_prefix.error.unexpected_databases == ('horsies_test_other',)
+
+    # CLI refuses with exit 2 when disposability probe rejects the server
+    db_manifest = tmp_path / 'db.toml'
+    db_manifest.write_text(
+        'version = 1\nguarantees = ["g1"]\n\n'
+        '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\nrunner = "pytest"\n'
+        'id = "clients/python/tests/unit/test_workflow_limits.py::TestNodeLimit::test_a_spec_over_the_limit_raises_hrs_038"\n'
+        'requires = ["postgres-createdb"]\nkind = "LINK"\n',
+        encoding='utf-8',
+    )
+
+    def _reject_probe(_url: str, _prefix: str, _root: Path) -> Err[NonDisposableServerError]:
+        return Err(
+            NonDisposableServerError(
+                server_label='db:5432',
+                unexpected_databases=('prod_db',),
+                allowed_prefix='horsies_test_',
+                message='non-disposable server: prod_db',
+            ),
+        )
+
+    rc = run_cli(
+        ['--all', '--i-understand-this-drops-databases', '--manifest', str(db_manifest)],
+        repo_root=REPO_ROOT,
+        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/postgres'},
+        disposability_probe=_reject_probe,
+    )
+    assert rc == EXIT_USAGE_OR_REFUSED
+
+
+def test_ts_resolver_ignores_commented_out_test_declarations(tmp_path: Path) -> None:
+    ts_file = tmp_path / 'sample.ts'
+    ts_file.write_text(
+        '// e2eTest("commented line title", "default", async () => {});\n'
+        '/*\n'
+        '  e2eTest("commented block title", "default", async () => {});\n'
+        '  test("commented unit title", () => {});\n'
+        '*/\n'
+        'const note = "not // a comment /* ok */";\n'
+        'e2eTest("real e2e title", "default", async () => {});\n'
+        'test("real unit title", () => {});\n',
+        encoding='utf-8',
+    )
+    stripped = strip_js_comments(ts_file.read_text(encoding='utf-8'))
+    assert 'commented line title' not in stripped
+    assert 'commented block title' not in stripped
+    assert 'not // a comment /* ok */' in stripped
+    assert _extract_regex_titles(ts_file, _E2E_TEST_TITLE_RE) == {'real e2e title'}
+    assert _extract_regex_titles(ts_file, _TS_UNIT_TITLE_RE) == {'real unit title'}
 
 
 def test_missing_requirements_names_all_unmet_capabilities() -> None:
@@ -408,6 +554,11 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
 
     assert _classify_pytest_output(0, '1 passed in 0.1s')[0] is Verdict.GREEN
     assert _classify_pytest_output(0, '1 skipped in 0.1s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(0, '1 xfailed in 0.1s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(0, '1 xpassed in 0.1s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(0, '3 deselected in 0.1s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(0, 'no tests ran in 0.01s')[0] is Verdict.NOT_EXERCISED
+    assert _classify_pytest_output(5, '3 deselected in 0.01s')[0] is Verdict.NOT_EXERCISED
     assert _classify_pytest_output(1, '1 failed in 0.2s')[0] is Verdict.RED
     assert _classify_pytest_output(4, 'ERROR collecting')[0] is Verdict.SETUP_FAILED
 
@@ -415,6 +566,102 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
     assert _classify_cargo_output(0, 'test result: ok. 0 passed; 0 failed; 1 ignored;')[0] is Verdict.NOT_EXERCISED
     assert _classify_cargo_output(101, 'test result: FAILED. 0 passed; 1 failed; 0 ignored;')[0] is Verdict.RED
     assert _classify_cargo_output(101, 'error[E0433]: failed to resolve')[0] is Verdict.SETUP_FAILED
+
+    # TypeScript bun test classifier (unit and e2e bun runtime)
+    assert (
+        _classify_bun_test_output(
+            0,
+            '✓ the checks > a build with 10,001 nodes: HRS-038 [2.2ms]\n 1 pass\n 0 fail\n',
+            expected_title='a build with 10,001 nodes: HRS-038',
+            label='bun test',
+        )[0]
+        is Verdict.GREEN
+    )
+    assert (
+        _classify_bun_test_output(
+            0,
+            ' 0 pass\n 1 skip\n 0 fail\n',
+            expected_title='a skipped test',
+            label='bun test',
+        )[0]
+        is Verdict.NOT_EXERCISED
+    )
+    assert (
+        _classify_bun_test_output(
+            1,
+            'error: regex "^foo$" matched 0 tests. Searched 1 file (skipping 29 tests)\n',
+            expected_title='foo',
+            label='bun test',
+        )[0]
+        is Verdict.NOT_EXERCISED
+    )
+    assert (
+        _classify_bun_test_output(
+            1,
+            '✗ failing test [1.0ms]\n 0 pass\n 1 fail\n',
+            expected_title='failing test',
+            label='bun test',
+        )[0]
+        is Verdict.RED
+    )
+
+    # TypeScript node --test e2e classifier (including unmatched filter quirk where node reports pass=1 for file)
+    node_matched = (
+        '✔ the retry of a task runs with a greater token (1200.5ms)\n'
+        'ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\n'
+    )
+    assert (
+        _classify_ts_e2e_output(
+            0,
+            node_matched,
+            runtime='node',
+            expected_title='the retry of a task runs with a greater token',
+            layer='layer1-tasks',
+        )[0]
+        is Verdict.GREEN
+    )
+    node_unmatched = (
+        '✔ tests/e2e/layers/layer1-tasks.ts (130.0ms)\n'
+        'ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\n'
+    )
+    assert (
+        _classify_ts_e2e_output(
+            0,
+            node_unmatched,
+            runtime='node',
+            expected_title='the retry of a task runs with a greater token',
+            layer='layer1-tasks',
+        )[0]
+        is Verdict.NOT_EXERCISED
+    )
+    node_skipped = (
+        '− the retry of a task runs with a greater token (0.1ms) # SKIP\n'
+        'ℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1\n'
+    )
+    assert (
+        _classify_ts_e2e_output(
+            0,
+            node_skipped,
+            runtime='node',
+            expected_title='the retry of a task runs with a greater token',
+            layer='layer1-tasks',
+        )[0]
+        is Verdict.NOT_EXERCISED
+    )
+    node_failed = (
+        '✖ the retry of a task runs with a greater token (200.0ms)\n'
+        'ℹ tests 1\nℹ pass 0\nℹ fail 1\n'
+    )
+    assert (
+        _classify_ts_e2e_output(
+            1,
+            node_failed,
+            runtime='node',
+            expected_title='the retry of a task runs with a greater token',
+            layer='layer1-tasks',
+        )[0]
+        is Verdict.RED
+    )
 
     reporter = BaselineReporter(out_dir=tmp_path, profile='fast')
     reporter.record(

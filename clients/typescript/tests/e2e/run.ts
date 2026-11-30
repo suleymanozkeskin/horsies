@@ -1,6 +1,6 @@
 // The runner of the end-to-end suite:
 //
-//   cd clients/typescript && bun tests/e2e/run.ts <node|bun> [<layer file name> ...]
+//   cd clients/typescript && bun tests/e2e/run.ts <node|bun> [<layer file name> ...] [--test <pattern>]
 //
 // - Needs `HORSIES_TEST_DATABASE_URL` (a throwaway PostgreSQL server; there is no default) and
 //   `python3` for the watchdog, and the runtime of the lane on `PATH` (`node` 26 or `bun` 1.4). The PgBouncer lane also
@@ -51,18 +51,60 @@ const EXIT_PASSED = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
 
-/** What the runner runs: the runtime and the files. */
-type RunPlan = { readonly runtime: Runtime; readonly files: readonly LayerFile[] };
+/** What the runner runs: the runtime, the files, and an optional test-name pattern. */
+type RunPlan = { readonly runtime: Runtime; readonly files: readonly LayerFile[]; readonly testPattern?: string };
 
 /** The end of one file. */
 type FileEnd = { readonly file: LayerFile; readonly exit: number; readonly seconds: number; readonly leftDatabases: readonly string[] };
 
 /** The plan of `args`, or the usage error. Pure. */
 export function runPlan(args: readonly string[]): { readonly ok: true; readonly plan: RunPlan } | { readonly ok: false; readonly error: string } {
-  const [runtime, ...names] = args;
+  const [runtime, ...rest] = args;
 
   if (runtime !== "node" && runtime !== "bun") {
     return { ok: false, error: "the first argument is the runtime: node or bun" };
+  }
+
+  const names: string[] = [];
+  let testPattern: string | undefined;
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i];
+
+    if (token === "--test" || token === "--test-name-pattern") {
+      if (testPattern !== undefined) {
+        return { ok: false, error: `${token} may be given at most once` };
+      }
+
+      const value = rest[i + 1];
+
+      if (value === undefined || value.trim().length === 0) {
+        return { ok: false, error: `${token} requires a non-empty test-name pattern` };
+      }
+
+      testPattern = value;
+      i += 1;
+      continue;
+    }
+
+    if (token !== undefined && token.startsWith("--test=")) {
+      if (testPattern !== undefined) {
+        return { ok: false, error: "--test may be given at most once" };
+      }
+
+      const value = token.slice("--test=".length);
+
+      if (value.trim().length === 0) {
+        return { ok: false, error: "--test requires a non-empty test-name pattern" };
+      }
+
+      testPattern = value;
+      continue;
+    }
+
+    if (token !== undefined) {
+      names.push(token);
+    }
   }
 
   const unknown = names.filter((name) => !LAYER_FILES.some((file) => file.name === name));
@@ -73,16 +115,26 @@ export function runPlan(args: readonly string[]): { readonly ok: true; readonly 
 
   const files = names.length === 0 ? LAYER_FILES : LAYER_FILES.filter((file) => names.includes(file.name));
 
-  return { ok: true, plan: { runtime, files } };
+  return {
+    ok: true,
+    plan: testPattern === undefined ? { runtime, files } : { runtime, files, testPattern },
+  };
 }
 
 /** A command: the program and its arguments. */
 export type Command = { readonly program: string; readonly args: readonly string[] };
 
 /** The command of one file on `runtime`, under the watchdog. Pure. */
-export function fileCommand(runtime: Runtime, file: LayerFile): Command {
+export function fileCommand(runtime: Runtime, file: LayerFile, testPattern?: string): Command {
   const path = `tests/e2e/layers/${file.name}.ts`;
-  const test = runtime === "node" ? ["node", "--test", "--test-reporter=spec", path] : ["bun", "test", `./${path}`];
+  const test =
+    runtime === "node"
+      ? testPattern === undefined
+        ? ["node", "--test", "--test-reporter=spec", path]
+        : ["node", "--test", "--test-reporter=spec", "--test-name-pattern", testPattern, path]
+      : testPattern === undefined
+        ? ["bun", "test", `./${path}`]
+        : ["bun", "test", "-t", testPattern, `./${path}`];
 
   return { program: "python3", args: [WATCHDOG, "--max-mb", String(MEMORY_BOUND_MB), "--max-seconds", String(file.boundSeconds), "--", ...test] };
 }
@@ -134,8 +186,8 @@ function runSettings(runId: string): { readonly ok: true; readonly settings: Ser
 }
 
 /** Run one file and drop the databases that it left. Effects: a process, and statements on the test server. */
-async function runFile(runtime: Runtime, file: LayerFile, settings: ServerSettings, entry: EntryKind): Promise<FileEnd> {
-  const command = fileCommand(runtime, file);
+async function runFile(runtime: Runtime, file: LayerFile, settings: ServerSettings, entry: EntryKind, testPattern?: string): Promise<FileEnd> {
+  const command = fileCommand(runtime, file, testPattern);
   const startedAt = performance.now();
 
   process.stdout.write(`\n==> ${file.name} on ${runtime}\n`);
@@ -198,7 +250,7 @@ async function main(args: readonly string[]): Promise<number> {
   const plan = runPlan(args);
 
   if (!plan.ok) {
-    process.stderr.write(`usage: bun tests/e2e/run.ts <node|bun> [<layer file name> ...]\nrun.ts: ${plan.error}\n`);
+    process.stderr.write(`usage: bun tests/e2e/run.ts <node|bun> [<layer file name> ...] [--test <pattern>]\nrun.ts: ${plan.error}\n`);
 
     return EXIT_USAGE;
   }
@@ -214,7 +266,7 @@ async function main(args: readonly string[]): Promise<number> {
   const ends: FileEnd[] = [];
 
   for (const file of plan.plan.files) {
-    ends.push(await runFile(plan.plan.runtime, file, run.settings, run.entry));
+    ends.push(await runFile(plan.plan.runtime, file, run.settings, run.entry, plan.plan.testPattern));
   }
 
   printPending();

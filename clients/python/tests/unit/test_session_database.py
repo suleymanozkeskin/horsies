@@ -23,7 +23,12 @@ from tests.pgbouncer_utils import (
     PgbouncerUrls,
     require_pgbouncer_url,
 )
-from tests.session_database import URL_VARIABLE, base_database_url
+from tests.session_database import (
+    URL_VARIABLE,
+    base_database_url,
+    is_pytest_collect_only,
+    suite_database_url,
+)
 
 pytestmark = [pytest.mark.unit]
 
@@ -137,3 +142,25 @@ def test_pgbouncer_urls_use_unified_names_and_ignore_legacy_direct_variable() ->
         _ = minimal.session
     with pytest.raises(RuntimeError, match=STATEMENT_URL_VARIABLE):
         _ = minimal.statement
+
+
+def test_suite_database_url_skips_connection_under_collect_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tests.session_database as sd
+
+    assert is_pytest_collect_only(['tests/e2e', '--collect-only', '-q']) is True
+    assert is_pytest_collect_only(['--co', 'tests/integration']) is True
+    assert is_pytest_collect_only(['tests/e2e', '--', '--collect-only']) is False
+    assert is_pytest_collect_only(['tests/e2e', '-q']) is False
+
+    _clear_database_env(monkeypatch)
+    monkeypatch.delenv('HORSIES_PGBOUNCER_TEST', raising=False)
+    monkeypatch.setenv('HORSIES_TEST_DATABASE_URL', 'postgresql://offline@127.0.0.1:1/unused')
+    monkeypatch.setattr(sd.sys, 'argv', ['pytest', '--collect-only', 'tests/e2e'])
+
+    def _forbid_session_create() -> str:
+        raise AssertionError('session_database_url must not run during --collect-only')
+
+    monkeypatch.setattr(sd, 'session_database_url', _forbid_session_create)
+    assert suite_database_url() == 'postgresql://offline@127.0.0.1:1/unused'

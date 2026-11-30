@@ -1,4 +1,17 @@
-"""CLI entry point for ``faults/run``."""
+"""CLI entry point for ``faults/run``.
+
+Exit-code policy:
+- ``0``: default mode when every selected entry is ``GREEN``, ``AMBER``,
+  ``INCONCLUSIVE``, or ``NOT_EXERCISED``; ``--baseline`` when no entry is
+  ``SETUP_FAILED``; ``--resolve-only`` when every runnable entry resolves.
+- ``1``: default mode when any entry is ``RED`` or ``SETUP_FAILED``;
+  ``--assert-all-green`` when any entry is not ``GREEN`` (including ``AMBER``,
+  ``INCONCLUSIVE``, or ``NOT_EXERCISED``); ``--baseline`` when any entry is
+  ``SETUP_FAILED``; ``--resolve-only`` when any entry fails resolution.
+- ``2``: CLI usage error, manifest schema error, unknown guarantee, missing
+  opt-in, missing database/pooler URL, invalid ``HORSIES_TEST_DATABASE_PREFIX``,
+  or server disposability refusal.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +20,7 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final, assert_never
 
@@ -17,6 +30,7 @@ from faults.runner.model import (
     ClientKind,
     EntrySelector,
     Err,
+    Outcome,
     SelectAll,
     SelectClient,
     SelectGuarantee,
@@ -29,11 +43,21 @@ from faults.runner.report import (
     write_run_report,
 )
 from faults.runner.resolve import resolve_entries
-from faults.runner.safety import OPT_IN_FLAG, validate_execution_safety
+from faults.runner.safety import (
+    OPT_IN_FLAG,
+    DisposabilityError,
+    probe_server_disposability,
+    validate_execution_safety,
+)
 
 EXIT_OK: Final = 0
 EXIT_FAILED: Final = 1
 EXIT_USAGE_OR_REFUSED: Final = 2
+
+type DisposabilityProbe = Callable[
+    [str, str, Path],
+    Outcome[None, DisposabilityError],
+]
 
 
 def repo_root_from_here() -> Path:
@@ -61,9 +85,20 @@ def _git_sha(repo_root: Path) -> str:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='faults/run',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             'Run or resolve Horsies durability proof manifest entries across '
             'core, Python, Rust, TypeScript, and Tier 1 fault rows.'
+        ),
+        epilog=(
+            'Exit codes:\n'
+            '  0  Default: all entries are GREEN, AMBER, INCONCLUSIVE, or NOT_EXERCISED\n'
+            '     (--assert-all-green requires every entry to be GREEN; --baseline fails\n'
+            '     only on SETUP_FAILED; --resolve-only exits 0 when all entries resolve).\n'
+            '  1  Product/setup failure (RED or SETUP_FAILED in default mode, any non-GREEN\n'
+            '     under --assert-all-green, or unresolved entries under --resolve-only).\n'
+            '  2  Refusal before execution (usage error, invalid manifest, missing opt-in\n'
+            '     or required URL, invalid database prefix, or non-disposable server).'
         ),
     )
     selector = parser.add_mutually_exclusive_group()
@@ -156,11 +191,24 @@ def _parse_selector(args: argparse.Namespace) -> tuple[EntrySelector | None, str
     return None, ''
 
 
+def _default_disposability_probe(
+    database_url: str,
+    allowed_prefix: str,
+    repo_root: Path,
+) -> Outcome[None, DisposabilityError]:
+    return probe_server_disposability(
+        database_url,
+        allowed_prefix=allowed_prefix,
+        repo_root=repo_root,
+    )
+
+
 def run_cli(
     argv: Sequence[str] | None = None,
     *,
     repo_root: Path | None = None,
     env: Mapping[str, str] | None = None,
+    disposability_probe: DisposabilityProbe | None = None,
 ) -> int:
     """Execute ``faults/run`` with explicit ``argv``, ``repo_root``, and ``env``."""
     parser = _build_parser()
@@ -219,6 +267,14 @@ def run_cli(
         print(f'error ({type(err).__name__}): {err.message}', file=sys.stderr)
         return EXIT_USAGE_OR_REFUSED
     safety = safety_res.value
+
+    if safety.needs_postgres and safety.test_database_url is not None:
+        probe = disposability_probe or _default_disposability_probe
+        probe_res = probe(safety.test_database_url, safety.database_prefix, root)
+        if isinstance(probe_res, Err):
+            err = probe_res.error
+            print(f'error ({type(err).__name__}): {err.message}', file=sys.stderr)
+            return EXIT_USAGE_OR_REFUSED
 
     run_id = uuid.uuid4().hex[:12]
     started_at = utc_now_iso()

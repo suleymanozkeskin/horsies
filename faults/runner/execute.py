@@ -40,7 +40,15 @@ HARNESS_EXEC_TIMEOUT_S: Final = 2400
 _CARGO_RESULT_RE: Final = re.compile(
     r'test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored',
 )
-_PYTEST_SUMMARY_RE: Final = re.compile(r'(\d+)\s+(passed|failed|skipped|error|errors)')
+_PYTEST_SUMMARY_RE: Final = re.compile(
+    r'(\d+)\s+(passed|failed|skipped|xfailed|xpassed|deselected|error|errors)\b',
+)
+_BUN_COUNT_RE: Final = re.compile(r'^\s*(\d+)\s+(pass|fail|skip|todo)\b', re.MULTILINE)
+_BUN_ZERO_MATCH_RE: Final = re.compile(r'matched\s+0\s+tests\b', re.IGNORECASE)
+_NODE_COUNT_RE: Final = re.compile(
+    r'^\s*ℹ\s+(tests|pass|fail|cancelled|skipped|todo)\s+(\d+)\s*$',
+    re.MULTILINE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,15 +185,121 @@ def _classify_pytest_output(returncode: int, output: str) -> tuple[Verdict, str]
     passed = counts.get('passed', 0)
     failed = counts.get('failed', 0)
     skipped = counts.get('skipped', 0)
+    xfailed = counts.get('xfailed', 0)
+    xpassed = counts.get('xpassed', 0)
+    deselected = counts.get('deselected', 0)
     errors = counts.get('error', 0)
 
     if returncode == 0:
-        if passed == 0 and skipped > 0:
-            return Verdict.NOT_EXERCISED, f'pytest skipped ({skipped} skipped, 0 passed): {_tail(output)}'
-        return Verdict.GREEN, f'pytest passed ({passed} passed)'
+        if passed > 0 and failed == 0 and errors == 0:
+            return Verdict.GREEN, f'pytest passed ({passed} passed)'
+        return (
+            Verdict.NOT_EXERCISED,
+            f'pytest ran 0 passing tests (passed={passed}, skipped={skipped}, '
+            f'xfailed={xfailed}, xpassed={xpassed}, deselected={deselected}): {_tail(output)}',
+        )
+    if returncode == 5 and deselected > 0 and errors == 0:
+        return (
+            Verdict.NOT_EXERCISED,
+            f'pytest deselected all tests (deselected={deselected}, 0 passed): {_tail(output)}',
+        )
     if returncode in (2, 3, 4, 5) or (errors > 0 and failed == 0):
         return Verdict.SETUP_FAILED, f'pytest setup/collection error (exit {returncode}): {_tail(output)}'
     return Verdict.RED, f'pytest failed (exit {returncode}, failed={failed}, errors={errors}): {_tail(output)}'
+
+
+def _bun_title_passed(output: str, expected_title: str) -> bool:
+    pattern = re.compile(
+        rf'^\s*[✓✔]\s+(?:.*>\s+)?{re.escape(expected_title)}(?:\s+\[[^\]]+\])?\s*$',
+        re.MULTILINE,
+    )
+    return pattern.search(output) is not None
+
+
+def _node_title_passed(output: str, expected_title: str) -> bool:
+    pattern = re.compile(
+        rf'^\s*[✔✓]\s+{re.escape(expected_title)}\s+\([^)]+\)\s*$',
+        re.MULTILINE,
+    )
+    return pattern.search(output) is not None
+
+
+def _classify_bun_test_output(
+    returncode: int,
+    output: str,
+    *,
+    expected_title: str,
+    label: str,
+) -> tuple[Verdict, str]:
+    if _BUN_ZERO_MATCH_RE.search(output):
+        return (
+            Verdict.NOT_EXERCISED,
+            f'{label} matched 0 tests for title {expected_title!r}: {_tail(output)}',
+        )
+    counts: dict[str, int] = {}
+    for num_s, kind in _BUN_COUNT_RE.findall(output):
+        counts[kind] = counts.get(kind, 0) + int(num_s)
+
+    passed = counts.get('pass', 0)
+    failed = counts.get('fail', 0)
+    skipped = counts.get('skip', 0)
+    todo = counts.get('todo', 0)
+
+    if returncode == 0:
+        if passed > 0 and failed == 0 and _bun_title_passed(output, expected_title):
+            return Verdict.GREEN, f'{label} passed ({passed} pass)'
+        return (
+            Verdict.NOT_EXERCISED,
+            f'{label} did not execute passing title {expected_title!r} '
+            f'(pass={passed}, skip={skipped}, todo={todo}): {_tail(output)}',
+        )
+    if returncode == 2:
+        return Verdict.SETUP_FAILED, f'{label} setup/usage error (exit 2): {_tail(output)}'
+    if failed > 0:
+        return Verdict.RED, f'{label} failed (fail={failed}, pass={passed}): {_tail(output)}'
+    return Verdict.SETUP_FAILED, f'{label} exited {returncode} with 0 recorded failures: {_tail(output)}'
+
+
+def _classify_ts_e2e_output(
+    returncode: int,
+    output: str,
+    *,
+    runtime: str,
+    expected_title: str,
+    layer: str,
+) -> tuple[Verdict, str]:
+    label = f'ts-e2e {layer!r} ({runtime})'
+    if runtime == 'bun':
+        return _classify_bun_test_output(
+            returncode,
+            output,
+            expected_title=expected_title,
+            label=label,
+        )
+
+    counts: dict[str, int] = {}
+    for kind, num_s in _NODE_COUNT_RE.findall(output):
+        counts[kind] = counts.get(kind, 0) + int(num_s)
+
+    passed = counts.get('pass', 0)
+    failed = counts.get('fail', 0)
+    skipped = counts.get('skipped', 0)
+    todo = counts.get('todo', 0)
+    cancelled = counts.get('cancelled', 0)
+
+    if returncode == 2:
+        return Verdict.SETUP_FAILED, f'{label} setup/usage error (exit 2): {_tail(output)}'
+    if returncode == 0:
+        if passed > 0 and failed == 0 and _node_title_passed(output, expected_title):
+            return Verdict.GREEN, f'{label} passed ({expected_title!r})'
+        return (
+            Verdict.NOT_EXERCISED,
+            f'{label} did not run passing test {expected_title!r} '
+            f'(pass={passed}, skipped={skipped}, todo={todo}, cancelled={cancelled}): {_tail(output)}',
+        )
+    if failed > 0:
+        return Verdict.RED, f'{label} failed (fail={failed}, pass={passed}): {_tail(output)}'
+    return Verdict.SETUP_FAILED, f'{label} exited {returncode} with 0 recorded failures: {_tail(output)}'
 
 
 def _classify_cargo_output(returncode: int, output: str) -> tuple[Verdict, str]:
@@ -298,14 +412,16 @@ def _run_cargo_entry(
     )
 
 
-def _run_ts_e2e_layer(
+def _run_ts_e2e_entry(
     repo_root: Path,
+    entry: ManifestEntry,
     *,
     runtime: str,
-    layer: str,
     env: dict[str, str],
-) -> tuple[Verdict, float, str]:
-    cmd = ['bun', 'tests/e2e/run.ts', runtime, layer]
+) -> EntryResult:
+    layer, title = entry.id.split('::', 1)
+    pattern = f'^{re.escape(title)}$' if runtime == 'node' else f'(?:^| ){re.escape(title)}$'
+    cmd = ['bun', 'tests/e2e/run.ts', runtime, layer, '--test', pattern]
     started = time.monotonic()
     try:
         proc = subprocess.run(
@@ -317,21 +433,28 @@ def _run_ts_e2e_layer(
             timeout=TS_E2E_EXEC_TIMEOUT_S,
             check=False,
         )
-        output = proc.stdout + '\n' + proc.stderr
-        if proc.returncode == 0:
-            verdict = Verdict.GREEN
-            detail = f'ts-e2e layer {layer!r} ({runtime}) passed'
-        elif proc.returncode == 2:
-            verdict = Verdict.SETUP_FAILED
-            detail = f'ts-e2e layer {layer!r} ({runtime}) setup/usage error: {_tail(output)}'
-        else:
-            verdict = Verdict.RED
-            detail = f'ts-e2e layer {layer!r} ({runtime}) failed (exit {proc.returncode}): {_tail(output)}'
+        verdict, detail = _classify_ts_e2e_output(
+            proc.returncode,
+            proc.stdout + '\n' + proc.stderr,
+            runtime=runtime,
+            expected_title=title,
+            layer=layer,
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         verdict = Verdict.SETUP_FAILED
-        detail = f'ts-e2e layer {layer!r} ({runtime}) failed to finish: {exc}'
+        detail = f'ts-e2e {layer!r} ({runtime}) failed to finish: {exc}'
     elapsed = time.monotonic() - started
-    return verdict, round(elapsed, 3), detail
+    return EntryResult(
+        cell=entry.cell,
+        guarantee=entry.guarantee,
+        client=entry.client,
+        runner=entry.runner,
+        id=entry.id,
+        kind=entry.kind,
+        verdict=verdict,
+        duration_s=round(elapsed, 3),
+        detail=detail,
+    )
 
 
 def _run_ts_unit_entry(
@@ -342,7 +465,7 @@ def _run_ts_unit_entry(
 ) -> EntryResult:
     rel_file, title = entry.id.split('::', 1)
     ts_rel = rel_file.removeprefix('clients/typescript/')
-    pattern = f'^{re.escape(title)}$'
+    pattern = f'(?:^| ){re.escape(title)}$'
     cmd = ['bun', 'test', ts_rel, '-t', pattern]
     started = time.monotonic()
     try:
@@ -355,13 +478,12 @@ def _run_ts_unit_entry(
             timeout=TS_UNIT_EXEC_TIMEOUT_S,
             check=False,
         )
-        output = proc.stdout + '\n' + proc.stderr
-        if proc.returncode == 0:
-            verdict = Verdict.GREEN
-            detail = f'bun test passed ({ts_rel})'
-        else:
-            verdict = Verdict.RED
-            detail = f'bun test failed (exit {proc.returncode}): {_tail(output)}'
+        verdict, detail = _classify_bun_test_output(
+            proc.returncode,
+            proc.stdout + '\n' + proc.stderr,
+            expected_title=title,
+            label=f'bun test ({ts_rel})',
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         verdict = Verdict.SETUP_FAILED
         detail = f'bun test failed to finish: {exc}'
@@ -545,6 +667,23 @@ def _run_harness_rows_batch(
     return outcomes
 
 
+def _entry_subprocess_env(
+    repo_root: Path,
+    base_env: Mapping[str, str],
+    safety: SafetyConfig,
+    *,
+    enable_pgbouncer_gate: bool,
+) -> dict[str, str]:
+    child_env = sanitized_subprocess_env(
+        base_env,
+        safety,
+        enable_pgbouncer_gate=enable_pgbouncer_gate,
+    )
+    existing_pp = child_env.get('PYTHONPATH', '')
+    child_env['PYTHONPATH'] = f'{repo_root}:{existing_pp}' if existing_pp else str(repo_root)
+    return child_env
+
+
 def execute_entries(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
@@ -557,9 +696,18 @@ def execute_entries(
 ) -> list[EntryResult]:
     """Execute runnable entries and report ``NOT_EXERCISED`` for entries with unmet requirements."""
     caps = detect_host_capabilities(repo_root, env=env, safety=safety, profile=profile)
-    child_env = sanitized_subprocess_env(env, safety)
-    existing_pp = child_env.get('PYTHONPATH', '')
-    child_env['PYTHONPATH'] = f'{repo_root}:{existing_pp}' if existing_pp else str(repo_root)
+    default_env = _entry_subprocess_env(
+        repo_root,
+        env,
+        safety,
+        enable_pgbouncer_gate=False,
+    )
+    pgbouncer_env = _entry_subprocess_env(
+        repo_root,
+        env,
+        safety,
+        enable_pgbouncer_gate=True,
+    )
 
     runnable_harness: list[ManifestEntry] = []
     pre_missing: dict[int, tuple[str, ...]] = {}
@@ -575,12 +723,11 @@ def execute_entries(
         harness_outcomes = _run_harness_rows_batch(
             repo_root,
             runnable_harness,
-            env=child_env,
+            env=default_env,
             profile=profile,
             run_id=run_id,
         )
 
-    ts_layer_cache: dict[tuple[str, str], tuple[Verdict, float, str]] = {}
     results: list[EntryResult] = []
 
     for idx, entry in enumerate(entries):
@@ -607,6 +754,7 @@ def execute_entries(
             )
             continue
 
+        entry_env = pgbouncer_env if Requirement.PGBOUNCER in entry.requires else default_env
         match entry.runner:
             case RunnerKind.HARNESS_ROW:
                 verdict, dur, summary, doc_ref = harness_outcomes[entry.id]
@@ -625,35 +773,20 @@ def execute_entries(
                     ),
                 )
             case RunnerKind.PYTEST:
-                results.append(_run_pytest_entry(repo_root, entry, env=child_env))
+                results.append(_run_pytest_entry(repo_root, entry, env=entry_env))
             case RunnerKind.CARGO:
-                results.append(_run_cargo_entry(repo_root, entry, env=child_env))
+                results.append(_run_cargo_entry(repo_root, entry, env=entry_env))
             case RunnerKind.TS_E2E:
-                layer = entry.id.split('::', 1)[0]
-                cache_key = (ts_runtime, layer)
-                if cache_key not in ts_layer_cache:
-                    ts_layer_cache[cache_key] = _run_ts_e2e_layer(
-                        repo_root,
-                        runtime=ts_runtime,
-                        layer=layer,
-                        env=child_env,
-                    )
-                verdict, dur, detail = ts_layer_cache[cache_key]
                 results.append(
-                    EntryResult(
-                        cell=entry.cell,
-                        guarantee=entry.guarantee,
-                        client=entry.client,
-                        runner=entry.runner,
-                        id=entry.id,
-                        kind=entry.kind,
-                        verdict=verdict,
-                        duration_s=dur,
-                        detail=detail,
+                    _run_ts_e2e_entry(
+                        repo_root,
+                        entry,
+                        runtime=ts_runtime,
+                        env=entry_env,
                     ),
                 )
             case RunnerKind.TS_UNIT:
-                results.append(_run_ts_unit_entry(repo_root, entry, env=child_env))
+                results.append(_run_ts_unit_entry(repo_root, entry, env=entry_env))
             case RunnerKind.MISSING:
                 results.append(
                     EntryResult(

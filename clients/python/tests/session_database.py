@@ -22,6 +22,7 @@ from __future__ import annotations
 import atexit
 import os
 import re
+import sys
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
@@ -156,14 +157,31 @@ def session_database_url() -> str:
     return url
 
 
+def is_pytest_collect_only(argv: Sequence[str] | None = None) -> bool:
+    """Return True when the current invocation passed ``--collect-only`` or ``--co``."""
+    args = sys.argv[1:] if argv is None else argv
+    for token in args:
+        if token == '--':
+            break
+        if token in ('--collect-only', '--co'):
+            return True
+    return False
+
+
 def suite_database_url() -> str:
     """The default-topology database URL for the conftest modules.
+
+    Under ``--collect-only`` (``--co``), returns the base URL unchanged without
+    opening a PostgreSQL connection so ``tests/e2e/conftest.py`` and
+    ``tests/integration/conftest.py`` can be collected offline.
 
     The PgBouncer lane (``HORSIES_PGBOUNCER_TEST=1``) has no PostgreSQL
     service at the default URL; its tests use their own URLs to the PgBouncer
     fixture stack. There no session database is created and the base URL is
     returned unchanged.
     """
+    if is_pytest_collect_only():
+        return base_database_url()
     match os.environ.get('HORSIES_PGBOUNCER_TEST'):
         case '1':
             return base_database_url()
