@@ -27,17 +27,17 @@ def _pgbouncer_env(
     direct_url: str,
     transaction_url: str,
 ) -> Generator[None, None, None]:
-    old_direct = os.environ.get("HORSIES_TEST_DATABASE_URL_DIRECT")
+    old_direct = os.environ.get("HORSIES_TEST_DATABASE_URL")
     old_tx = os.environ.get("HORSIES_TEST_DATABASE_URL_TRANSACTION")
-    os.environ["HORSIES_TEST_DATABASE_URL_DIRECT"] = direct_url
+    os.environ["HORSIES_TEST_DATABASE_URL"] = direct_url
     os.environ["HORSIES_TEST_DATABASE_URL_TRANSACTION"] = transaction_url
     try:
         yield
     finally:
         if old_direct is None:
-            os.environ.pop("HORSIES_TEST_DATABASE_URL_DIRECT", None)
+            os.environ.pop("HORSIES_TEST_DATABASE_URL", None)
         else:
-            os.environ["HORSIES_TEST_DATABASE_URL_DIRECT"] = old_direct
+            os.environ["HORSIES_TEST_DATABASE_URL"] = old_direct
         if old_tx is None:
             os.environ.pop("HORSIES_TEST_DATABASE_URL_TRANSACTION", None)
         else:

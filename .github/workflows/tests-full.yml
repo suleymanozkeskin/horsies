@@ -82,7 +82,7 @@ jobs:
 
       - name: Run integration tests
         env:
-          DB_PASSWORD: testpassword
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: uv run pytest clients/python/tests/integration/ -v --tb=short
 
   e2e:
@@ -122,7 +122,7 @@ jobs:
       # needs the PgBouncer topology and runs in the pgbouncer job below.
       - name: E2E suite (one pytest process per file)
         env:
-          DB_PASSWORD: testpassword
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: scripts/run_e2e_suite.sh -v --tb=short
 
   pgbouncer:
@@ -146,8 +146,7 @@ jobs:
       - name: PgBouncer integration contracts
         env:
           HORSIES_PGBOUNCER_TEST: "1"
-          DB_PASSWORD: testpassword
-          HORSIES_TEST_DATABASE_URL_DIRECT: postgresql://postgres:testpassword@localhost:15432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
           HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
           HORSIES_TEST_DATABASE_URL_PREPARED: postgresql://postgres:testpassword@localhost:16435/horsies
           HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
@@ -161,12 +160,8 @@ jobs:
       - name: PgBouncer e2e smoke
         env:
           HORSIES_PGBOUNCER_TEST: "1"
-          DB_PASSWORD: testpassword
-          HORSIES_TEST_DATABASE_URL_DIRECT: postgresql://postgres:testpassword@localhost:15432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
           HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
-          HORSIES_TEST_DATABASE_URL_PREPARED: postgresql://postgres:testpassword@localhost:16435/horsies
-          HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
-          HORSIES_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/horsies
         run: uv run pytest clients/python/tests/e2e/test_pgbouncer_smoke.py -v --tb=short
 
       - name: Stop PgBouncer fixture stack
@@ -234,7 +229,7 @@ jobs:
       - name: Observability stack test
         env:
           HORSIES_OBSERVABILITY_STACK_TEST: "1"
-          DB_PASSWORD: testpassword
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: uv run pytest clients/python/tests/e2e/test_observability_stack.py -v --tb=short
 
       - name: Logs of the observability stack
@@ -343,7 +338,7 @@ jobs:
 
       # The core's tests create one database per test, copied from a
       # template that each test process installs, on the server of
-      # DATABASE_URL (core/src/test_support/database.rs).
+      # HORSIES_TEST_DATABASE_URL (core/src/test_support/database.rs).
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres horsies-core
 
@@ -351,7 +346,7 @@ jobs:
       # test needs the feature off.
       - name: Test the core
         env:
-          DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
         run: cargo test -p horsies-core --features web
 
       - name: Test the extension module crate
@@ -362,12 +357,12 @@ jobs:
 
       - name: Test the client with default features
         env:
-          DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test -p horsies
 
       - name: Test the client with every feature
         env:
-          DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: cargo test -p horsies --features web,tokio-postgres,sqlx,otel
 
   # The showcase with its database tests: ACME_DATABASE_URL turns them on, and
@@ -516,18 +511,16 @@ jobs:
         run: docker compose -f clients/python/tests/fixtures/pgbouncer/compose.yaml up -d --wait
 
       # src/broker/pgbouncer_contract_tests.rs: each test creates its own
-      # database through the direct URL. tests/db_statement_layer.rs: its two
-      # PgBouncer tests use the pools as given; its other tests create their
-      # databases on the server of DATABASE_URL.
+      # database through HORSIES_TEST_DATABASE_URL. tests/db_statement_layer.rs:
+      # its two PgBouncer tests use HORSIES_TEST_DATABASE_URL_STATEMENT and
+      # HORSIES_TEST_DATABASE_URL_TRANSACTION; its other tests create their
+      # databases on the server of HORSIES_TEST_DATABASE_URL.
       - name: Test the core on the PgBouncer pools
         env:
-          DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-          HORSIES_TEST_DATABASE_URL_DIRECT: postgresql://postgres:testpassword@localhost:15432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
           HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
           HORSIES_TEST_DATABASE_URL_SESSION: postgresql://postgres:testpassword@localhost:16433/horsies
           HORSIES_TEST_DATABASE_URL_STATEMENT: postgresql://postgres:testpassword@localhost:16434/horsies
-          HORSIES_STMT_PGBOUNCER_STATEMENT_URL: postgresql://postgres:testpassword@localhost:16434/horsies
-          HORSIES_STMT_PGBOUNCER_TRANSACTION_URL: postgresql://postgres:testpassword@localhost:16432/horsies
         run: |
           cargo test -p horsies-core --features pgbouncer-fixture-tests --lib pgbouncer_contract_tests
           cargo test -p horsies-core --features pgbouncer-fixture-tests --test db_statement_layer

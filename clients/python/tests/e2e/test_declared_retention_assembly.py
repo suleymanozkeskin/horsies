@@ -40,7 +40,7 @@ INSTANCE = 'tests.e2e.tasks.instance_declared_retention:app'
 from tests.e2e.helpers.env import e2e_database_url
 from tests.sqlalchemy_url import sqlalchemy_url
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 
 def _registered_duration() -> object | None:

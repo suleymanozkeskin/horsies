@@ -38,7 +38,13 @@ function variables(values: Readonly<Record<string, string>>): (name: string) => 
 
 describe("the server settings", () => {
   test("an unset or empty server URL is refused: there is no default", () => {
-    for (const values of [{}, { [SERVER_URL_VARIABLE]: "" }]) {
+    const legacyOnly = {
+      DATABASE_URL: SERVER,
+      HORSES_E2E_DB_URL: SERVER,
+      HORSIES_TEST_DATABASE_URL_DIRECT: SERVER,
+      DB_PASSWORD: "secret",
+    };
+    for (const values of [{}, { [SERVER_URL_VARIABLE]: "" }, legacyOnly]) {
       const settings = serverSettings(variables(values));
 
       assert.equal(settings.ok ? "accepted" : settings.error.variable, SERVER_URL_VARIABLE);

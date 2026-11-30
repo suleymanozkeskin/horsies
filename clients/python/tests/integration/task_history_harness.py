@@ -12,7 +12,6 @@ drops it cascade and verifies nothing remains.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -25,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from tests.attempt_snapshot_support import encode_attempt_snapshot
 from tests.baseline_sql import chain_sql
 from tests.integration.history_seeding import publish_history_readers
+from tests.session_database import base_database_url
 from tests.task_ids import mint_task_id
 from tests.sqlalchemy_url import sqlalchemy_url
 
@@ -36,12 +36,7 @@ FOREVER_LEAF: Final = 'horsies_task_history_forever_open'
 
 
 def _database_url() -> str:
-    return (
-        os.environ.get('HORSIES_TEST_DATABASE_URL')
-        or os.environ.get('HORSES_E2E_DB_URL')
-        or 'postgresql://postgres:'
-        f'{os.environ["DB_PASSWORD"]}@localhost:5432/horsies'
-    )
+    return base_database_url()
 
 
 @dataclass(frozen=True, slots=True)

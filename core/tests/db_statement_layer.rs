@@ -1,13 +1,13 @@
 //! Statement layer against a live PostgreSQL.
 //!
-//! `DATABASE_URL` names the server (the `horsies-core` database of the core
-//! suite); each test creates its own empty database through the core's test
-//! support (`src/test_support/database.rs`) and drops it at the end. The
-//! PgBouncer tests are ignored unless the feature `pgbouncer-fixture-tests`
-//! is on; they read their URLs from `HORSIES_STMT_PGBOUNCER_STATEMENT_URL`
-//! (a pool in statement mode) and `HORSIES_STMT_PGBOUNCER_TRANSACTION_URL`
-//! (transaction mode with `max_prepared_statements = 0`). The `rust-pgbouncer`
-//! job of `.github/workflows/tests-full.yml` runs them on the fixture of
+//! `HORSIES_TEST_DATABASE_URL` names the server; each test creates its own
+//! empty database through the core's test support
+//! (`src/test_support/database.rs`) and drops it at the end. The PgBouncer
+//! tests are ignored unless the feature `pgbouncer-fixture-tests` is on; they
+//! read their URLs from `HORSIES_TEST_DATABASE_URL_STATEMENT` (a pool in
+//! statement mode) and `HORSIES_TEST_DATABASE_URL_TRANSACTION` (transaction
+//! mode with `max_prepared_statements = 0`). The `rust-pgbouncer` job of
+//! `.github/workflows/tests-full.yml` runs them on the fixture of
 //! `clients/python/tests/fixtures/pgbouncer/`.
 
 use std::sync::Arc;
@@ -1015,14 +1015,22 @@ async fn a_session_pool_runs_the_statement_pooling_check() {
     database.remove().await;
 }
 
+fn required_pgbouncer_url(variable: &str) -> String {
+    match std::env::var(variable) {
+        Ok(url) if !url.trim().is_empty() => url,
+        Ok(_) | Err(_) => panic!(
+            "{variable} is not set: set {variable} to the PgBouncer fixture endpoint URL"
+        ),
+    }
+}
+
 #[tokio::test]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
-    ignore = "needs PgBouncer in statement mode, HORSIES_STMT_PGBOUNCER_STATEMENT_URL and the feature pgbouncer-fixture-tests"
+    ignore = "needs PgBouncer in statement mode, HORSIES_TEST_DATABASE_URL_STATEMENT and the feature pgbouncer-fixture-tests"
 )]
 async fn a_statement_pooled_url_is_refused_at_every_first_checkout() {
-    let url = std::env::var("HORSIES_STMT_PGBOUNCER_STATEMENT_URL")
-        .expect("HORSIES_STMT_PGBOUNCER_STATEMENT_URL is set");
+    let url = required_pgbouncer_url("HORSIES_TEST_DATABASE_URL_STATEMENT");
     let pool = CorePool::new(
         PoolPlan {
             role: PoolRole::Main,
@@ -1067,13 +1075,12 @@ async fn a_statement_pooled_url_is_refused_at_every_first_checkout() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[cfg_attr(
     not(feature = "pgbouncer-fixture-tests"),
-    ignore = "needs PgBouncer in transaction mode, HORSIES_STMT_PGBOUNCER_TRANSACTION_URL and the feature pgbouncer-fixture-tests"
+    ignore = "needs PgBouncer in transaction mode, HORSIES_TEST_DATABASE_URL_TRANSACTION and the feature pgbouncer-fixture-tests"
 )]
 async fn unnamed_statements_stay_correct_under_transaction_pooling() {
     const CLIENTS: i64 = 32;
     const QUERIES_PER_CLIENT: i64 = 500;
-    let url = std::env::var("HORSIES_STMT_PGBOUNCER_TRANSACTION_URL")
-        .expect("HORSIES_STMT_PGBOUNCER_TRANSACTION_URL is set");
+    let url = required_pgbouncer_url("HORSIES_TEST_DATABASE_URL_TRANSACTION");
     let pool = Arc::new(CorePool::new(
         PoolPlan {
             role: PoolRole::Main,

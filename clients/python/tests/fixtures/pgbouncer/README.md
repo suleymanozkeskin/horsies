@@ -19,12 +19,17 @@ Run the commands from `clients/python/`:
 docker compose -f tests/fixtures/pgbouncer/compose.yaml up -d --wait
 
 HORSIES_PGBOUNCER_TEST=1 \
-DB_PASSWORD=testpassword \
+HORSIES_TEST_DATABASE_URL=postgresql://postgres:testpassword@localhost:15432/horsies \
+HORSIES_TEST_DATABASE_URL_TRANSACTION=postgresql://postgres:testpassword@localhost:16432/horsies \
+HORSIES_TEST_DATABASE_URL_PREPARED=postgresql://postgres:testpassword@localhost:16435/horsies \
+HORSIES_TEST_DATABASE_URL_SESSION=postgresql://postgres:testpassword@localhost:16433/horsies \
+HORSIES_TEST_DATABASE_URL_STATEMENT=postgresql://postgres:testpassword@localhost:16434/horsies \
 uv run pytest tests/integration/test_pgbouncer_contract.py \
   tests/integration/test_pgbouncer_prepared_statements.py -q
 
 HORSIES_PGBOUNCER_TEST=1 \
-DB_PASSWORD=testpassword \
+HORSIES_TEST_DATABASE_URL=postgresql://postgres:testpassword@localhost:15432/horsies \
+HORSIES_TEST_DATABASE_URL_TRANSACTION=postgresql://postgres:testpassword@localhost:16432/horsies \
 uv run pytest tests/e2e/test_pgbouncer_smoke.py -q
 
 docker compose -f tests/fixtures/pgbouncer/compose.yaml down -v

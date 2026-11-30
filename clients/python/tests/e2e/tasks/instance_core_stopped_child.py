@@ -50,7 +50,7 @@ from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 from tests.extension.programs.support import manifest_json
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 PANIC_STATEMENT: Final = 'health_check'
 """The statement whose record makes the handler panic: the ping's."""

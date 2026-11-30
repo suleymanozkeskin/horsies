@@ -14,7 +14,7 @@ from horsies.core.models.queues import QueueMode
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 # Cluster-wide cap of 2: only 2 tasks can be RUNNING across all workers
 CLUSTER_WIDE_CAP = 2

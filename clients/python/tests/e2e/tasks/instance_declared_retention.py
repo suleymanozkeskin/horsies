@@ -24,7 +24,7 @@ from horsies.core.models.retention import RetentionConfig
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 E2E_CLASS_DURATION = timedelta(days=5)
 E2E_CLASS_KEY = period_class_key(E2E_CLASS_DURATION.days)

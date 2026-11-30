@@ -1,7 +1,8 @@
 //! Fresh databases on the test server.
 //!
-//! The server URL comes from the first set variable of
-//! [`SERVER_URL_VARIABLES`]. Each [`TestDatabase`] is a new, empty database
+//! The server URL comes from [`SERVER_URL_VARIABLE`] (`HORSIES_TEST_DATABASE_URL`)
+//! only; legacy `DATABASE_URL` and `HORSES_E2E_DB_URL` are ignored and there is
+//! no local fallback. Each [`TestDatabase`] is a new, empty database
 //! named `<prefix>rs_<32 hex>`; the first operation of a horsies app
 //! installs the schema. The database is dropped when the value is dropped.
 //! These helpers never create or drop a database of another name.
@@ -14,12 +15,8 @@ use tokio_postgres::{Client, NoTls};
 use url::Url;
 use uuid::Uuid;
 
-/// The variables that name the test server, read in this order.
-pub const SERVER_URL_VARIABLES: [&str; 3] = [
-    "HORSIES_TEST_DATABASE_URL",
-    "HORSES_E2E_DB_URL",
-    "DATABASE_URL",
-];
+/// The variable that names the test server (shared with core, Python, and TypeScript).
+pub const SERVER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
 
 /// The variable that sets the prefix of every database name (Python
 /// `clients/python/tests/session_database.py`).
@@ -153,18 +150,25 @@ impl Drop for TestDatabase {
     }
 }
 
-/// The URL of the test server: the first set variable of
-/// [`SERVER_URL_VARIABLES`]. Panics when none is set.
+/// Resolves the test server URL from `lookup`. Reads [`SERVER_URL_VARIABLE`]
+/// only — never `DATABASE_URL`, `HORSES_E2E_DB_URL`, `DB_PASSWORD`, or a local
+/// default.
+pub fn resolve_server_url(lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    match lookup(SERVER_URL_VARIABLE) {
+        Some(value) if !value.trim().is_empty() => Ok(value),
+        Some(_) | None => Err(format!(
+            "{SERVER_URL_VARIABLE} is not set: set {SERVER_URL_VARIABLE} to a disposable \
+             PostgreSQL URL; the tests never fall back to DATABASE_URL, HORSES_E2E_DB_URL, \
+             or a local default"
+        )),
+    }
+}
+
+/// The URL of the test server from [`SERVER_URL_VARIABLE`]. Panics when unset
+/// or empty.
 pub fn server_url() -> String {
-    SERVER_URL_VARIABLES
-        .iter()
-        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
-        .unwrap_or_else(|| {
-            panic!(
-                "no test server: set one of {SERVER_URL_VARIABLES:?} to a PostgreSQL URL; \
-                 the tests never fall back to a local default"
-            )
-        })
+    resolve_server_url(|name| std::env::var(name).ok())
+        .unwrap_or_else(|message| panic!("{message}"))
 }
 
 /// The prefix of the database names: [`DATABASE_PREFIX_VARIABLE`], or
@@ -221,6 +225,53 @@ fn database_of(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_url_requires_horsies_test_database_url_and_ignores_legacy_variables() {
+        assert_eq!(SERVER_URL_VARIABLE, "HORSIES_TEST_DATABASE_URL");
+
+        let only_legacy = |name: &str| match name {
+            "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
+            "HORSES_E2E_DB_URL" => Some("postgresql://postgres:pw@db-b:5432/legacy".to_owned()),
+            "HORSIES_TEST_DATABASE_URL_DIRECT" => {
+                Some("postgresql://postgres:pw@db-c:15432/direct".to_owned())
+            }
+            "DB_PASSWORD" => Some("secret".to_owned()),
+            _ => None,
+        };
+        let Err(missing) = resolve_server_url(only_legacy) else {
+            panic!("legacy variables must not satisfy server_url");
+        };
+        assert!(
+            missing.contains(SERVER_URL_VARIABLE),
+            "error should name {SERVER_URL_VARIABLE}: {missing}"
+        );
+
+        let blank = |name: &str| match name {
+            "HORSIES_TEST_DATABASE_URL" => Some("   ".to_owned()),
+            "DATABASE_URL" => Some("postgresql://postgres:pw@db-a:5432/prod".to_owned()),
+            _ => None,
+        };
+        let Err(empty) = resolve_server_url(blank) else {
+            panic!("blank HORSIES_TEST_DATABASE_URL must fail closed");
+        };
+        assert!(
+            empty.contains(SERVER_URL_VARIABLE),
+            "blank error should name {SERVER_URL_VARIABLE}: {empty}"
+        );
+
+        let configured = |name: &str| match name {
+            "HORSIES_TEST_DATABASE_URL" => {
+                Some("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+            }
+            "DATABASE_URL" => Some("postgresql://postgres:pw@prod:5432/prod".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_server_url(configured),
+            Ok("postgresql://postgres:pw@disposable:5432/horsies".to_owned())
+        );
+    }
 
     #[test]
     fn a_prefix_is_a_lowercase_identifier_that_ends_in_an_underscore() {

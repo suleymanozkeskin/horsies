@@ -17,7 +17,7 @@ from tests.session_database import base_database_url
 
 @pytest.fixture(scope='session')
 def dualrun_server_url() -> str:
-    """URL of the test server (``HORSIES_TEST_DATABASE_URL``, else the local default)."""
+    """URL of the test server (``HORSIES_TEST_DATABASE_URL``)."""
     return base_database_url()
 
 

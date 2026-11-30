@@ -16,6 +16,14 @@ from horsies.core.utils.imports import (
 )
 from horsies.core.worker.child_runner import _locate_app
 
+_UNUSED_UNIT_DB_URL = 'postgresql://unit-unused:unused@127.0.0.1:1/unused'
+
+
+@pytest.fixture(autouse=True)
+def _unused_e2e_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide an unreachable placeholder URL for tests importing e2e task fixtures."""
+    monkeypatch.setenv('HORSIES_TEST_DATABASE_URL', _UNUSED_UNIT_DB_URL)
+
 
 @pytest.mark.unit
 class TestImportFilePath:

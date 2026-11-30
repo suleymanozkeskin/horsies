@@ -44,7 +44,7 @@ INSTANCE = 'tests.e2e.tasks.instance_queue_retention:app'
 from tests.e2e.helpers.env import e2e_database_url
 from tests.sqlalchemy_url import sqlalchemy_url
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 
 def _history_partition(task_id: UUID) -> str | None:

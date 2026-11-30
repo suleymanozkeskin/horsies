@@ -13,9 +13,8 @@ Every database that the test suites create starts with one prefix
 ``HORSIES_TEST_DATABASE_PREFIX``. Runs that share one server set different
 prefixes, so no run creates, sweeps or drops a database of another run.
 
-The created URL is written to ``HORSIES_TEST_DATABASE_URL`` and
-``HORSES_E2E_DB_URL``, so worker subprocesses and the helpers that read
-those variables use the same database.
+The created URL is written to ``HORSIES_TEST_DATABASE_URL``, so worker
+subprocesses and the helpers that read that variable use the same database.
 """
 
 from __future__ import annotations
@@ -40,21 +39,28 @@ DEFAULT_DATABASE_PREFIX: Final = 'horsies_test_'
 # generated name ('<prefix>iso_<32 hex>') then stays inside PostgreSQL's
 # 63-byte identifier limit.
 _DATABASE_PREFIX_FORM: Final = re.compile(r'^[a-z][a-z0-9_]{0,22}_$')
+URL_VARIABLE: Final = 'HORSIES_TEST_DATABASE_URL'
 _SETUP_LOCK_KEY: Final = 'horsies_test_session_database_setup'
-_URL_VARIABLES: Final = ('HORSIES_TEST_DATABASE_URL', 'HORSES_E2E_DB_URL')
 
 _session_url: str | None = None
 _guard: psycopg.Connection[tuple[object, ...]] | None = None
 
 
 def base_database_url() -> str:
-    """The configured server URL: an override if set, else the local default."""
-    for name in _URL_VARIABLES:
-        value = os.environ.get(name)
-        if value:
-            return value
-    password = os.environ.get('DB_PASSWORD', '')
-    return f'postgresql://postgres:{password}@localhost:5432/horsies'
+    """The configured server URL from ``HORSIES_TEST_DATABASE_URL``.
+
+    Fails closed when unset or empty: never falls back to ``localhost``,
+    ``DB_PASSWORD``, ``DATABASE_URL``, ``HORSES_E2E_DB_URL``, or
+    ``HORSIES_TEST_DATABASE_URL_DIRECT``.
+    """
+    value = os.environ.get(URL_VARIABLE, '').strip()
+    if not value:
+        raise RuntimeError(
+            f'{URL_VARIABLE} is not set: set {URL_VARIABLE} to a disposable '
+            'PostgreSQL server URL; the test suite never falls back to '
+            'localhost, DB_PASSWORD, DATABASE_URL, or HORSES_E2E_DB_URL'
+        )
+    return value
 
 
 def database_name_prefix() -> str:
@@ -145,8 +151,7 @@ def session_database_url() -> str:
     url, guard = _create(base_url)
     _session_url = url
     _guard = guard
-    for name in _URL_VARIABLES:
-        os.environ[name] = url
+    os.environ[URL_VARIABLE] = url
     atexit.register(_drop_at_exit, base_url, url)
     return url
 

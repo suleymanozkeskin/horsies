@@ -15,7 +15,7 @@ DB_URL = suite_database_url()
 """The one database of this e2e process and of every subprocess it starts.
 
 Bound here, before the task modules below are imported. A task module reads
-``HORSES_E2E_DB_URL`` at import and builds its broker from it, and every
+``HORSIES_TEST_DATABASE_URL`` at import and builds its broker from it, and every
 scheduler or worker subprocess inherits the variable. ``suite_database_url``
 creates the session database and writes its URL to that variable, so the
 in-process brokers and the subprocesses get the same URL. pytest imports this

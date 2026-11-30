@@ -24,7 +24,7 @@ from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 from tests.e2e.tasks.loop_creation_budget import fail_loop_creation_on_demand
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 config = AppConfig(
     queue_mode=QueueMode.DEFAULT,

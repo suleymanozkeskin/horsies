@@ -49,7 +49,7 @@ jobs:
 
       - name: Run full suite with coverage
         env:
-          DB_PASSWORD: testpassword
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
         run: |
           uv run coverage erase
           uv run pytest clients/python/tests/unit/ -q --tb=short --cov=horsies --cov-branch --cov-report=

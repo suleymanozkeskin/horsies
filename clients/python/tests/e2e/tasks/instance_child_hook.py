@@ -25,7 +25,7 @@ from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
 from tests.sqlalchemy_url import sqlalchemy_url
 
-DB_URL = e2e_database_url('HORSES_E2E_DB_URL')
+DB_URL = e2e_database_url()
 
 APP_ENGINE_APPLICATION_NAME = 'e2e_hook_fixed_engine'
 
