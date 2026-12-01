@@ -93,9 +93,10 @@ class SendInRetry(StrEnum):
     """
 
     WHOLE_TRANSACTION = 'WHOLE_TRANSACTION'
-    """A serialization failure, a deadlock (SQLSTATE class `40`), or a lost
-    connection (class `08`, or a driver that reports its connection gone
-    with no SQLSTATE): roll back and run the whole transaction again.
+    """A serialization failure or a deadlock (SQLSTATE class `40`), a lost
+    connection (class `08`), a server shutdown (`57P01`, `57P02`,
+    `57P03`), or a driver that reports its connection gone with no
+    SQLSTATE: roll back and run the whole transaction again.
     """
 
     DRIVER_RULE = 'DRIVER_RULE'
