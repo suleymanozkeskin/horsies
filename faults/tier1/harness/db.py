@@ -695,6 +695,29 @@ def rewind_migrations_from(
     return rewound
 
 
+def list_live_worker_liveness_rows(db_url: str) -> list[tuple[str, str]]:
+    """Return ``(worker_id, application_name)`` for every worker holding a live liveness lock."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT wl.worker_id, COALESCE(a.application_name, '')
+                FROM horsies_worker_liveness wl
+                JOIN pg_locks l
+                  ON l.locktype = 'advisory'
+                 AND l.granted IS TRUE
+                 AND l.objsubid = 1
+                 AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
+                 AND ((l.classid::bigint << 32) | l.objid::bigint)
+                     = horsies_worker_liveness_key(wl.worker_id)
+                JOIN pg_stat_activity a ON a.pid = l.pid
+                WHERE a.pid <> pg_backend_pid()
+                ORDER BY wl.worker_id
+                """,
+            )
+            return [(str(r[0]), str(r[1])) for r in cur.fetchall()]
+
+
 def fetch_live_worker_outage_tolerances_ms(
     db_url: str,
     *,
