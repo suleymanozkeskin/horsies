@@ -25,6 +25,13 @@ export const INSTANCE_ENV = "HORSIES_TS_E2E_INSTANCE";
 const POOL_SIZE = 5;
 const POOL_OVERFLOW = 5;
 
+/** The broker pool of the `single_connection_pool` instance: one connection in all. */
+const SINGLE_POOL_SIZE = 1;
+const SINGLE_POOL_OVERFLOW = 0;
+
+/** The `pool_timeout_seconds` of the `short_pool_timeout` instance. The core takes it as the lock wait of the `upgrade` transitions. */
+export const SHORT_POOL_TIMEOUT_SECONDS = 1;
+
 /** The cluster-wide cap of the `cluster_cap` instance. */
 export const CLUSTER_WIDE_CAP = 2;
 
@@ -103,6 +110,10 @@ export const INSTANCES = [
   // The custom queues `default` and `recovery` with short heartbeats and stale thresholds (Rust
   // `Instance::RecoveryQueues`, Python `instance_recovery.py` and `instance_priority_binding.py`).
   "recovery_queues",
+  // The default tasks with a broker pool of one connection (`horsies upgrade` needs two).
+  "single_connection_pool",
+  // The default tasks with a broker pool timeout of one second: the lock wait of `horsies upgrade` is one second.
+  "short_pool_timeout",
 ] as const;
 
 /** One app instance. */
@@ -216,6 +227,10 @@ export function instanceConfig(instance: Instance, connection: Connection): AppC
       return { ...base, clusterWideCap: { kind: "clusterCap", tasks: CLUSTER_WIDE_CAP } };
     case "recovery":
       return { ...base, recovery: fastRecovery() };
+    case "single_connection_pool":
+      return { ...base, database: { ...base.database, poolSize: SINGLE_POOL_SIZE, maxOverflow: SINGLE_POOL_OVERFLOW } };
+    case "short_pool_timeout":
+      return { ...base, database: { ...base.database, poolTimeoutSeconds: SHORT_POOL_TIMEOUT_SECONDS } };
     case "soft_cap":
       return {
         ...base,

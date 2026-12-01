@@ -58,6 +58,11 @@ function recordingTable(code: CommandExitCode): CommandTable & { readonly calls:
 
       return code;
     },
+    upgrade: async (_app, args) => {
+      calls.push(["upgrade", ...args]);
+
+      return code;
+    },
   };
 }
 
@@ -131,6 +136,9 @@ function throwingTable(cause: Error): CommandTable {
     metrics: async () => {
       throw cause;
     },
+    upgrade: async () => {
+      throw cause;
+    },
   };
 }
 
@@ -187,7 +195,7 @@ describe("the mode of a process", () => {
   });
 
   test("the command names", () => {
-    assert.deepEqual(COMMAND_NAMES, ["worker", "check", "scheduler", "web", "metrics"]);
+    assert.deepEqual(COMMAND_NAMES, ["worker", "check", "scheduler", "web", "metrics", "upgrade"]);
   });
 });
 
@@ -231,7 +239,7 @@ describe("cli.run", () => {
     const deps = fakeDeps(main("serve"), recordingTable(0));
 
     assert.equal(await endedCode(runCli(testApp(), deps)), 2);
-    assert.ok(deps.errors[0]?.startsWith("usage: <entry> {worker,check,scheduler,web,metrics}"));
+    assert.ok(deps.errors[0]?.startsWith("usage: <entry> {worker,check,scheduler,web,metrics,upgrade}"));
     assert.ok(deps.errors[1]?.startsWith("horsies: error: unknown command"));
   });
 
