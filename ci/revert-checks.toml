@@ -1756,3 +1756,37 @@ replace = '    let command_id = CommandId::mint().expect("mint");'
 command = "cargo test -p horsies-typescript --lib -- sends::rerun_in::tests::the_facts_build_the_read_with_the_installation_the_source_and_the_command_id"
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "one-start-python-retried-after-crash"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
+            RetryRequest::NoRetry
+        }'''
+replace = '''        RetryAdmission::RetriesSpent => RetryRequest::RetryAfter {
+            expected_retry_count: task.retry.retry_count,
+            delay_seconds: 1.0,
+            placement,
+        },
+        RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => RetryRequest::NoRetry,'''
+command = "cd clients/python && uv run pytest tests/e2e/test_child_isolation.py -k a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start -q"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_one_start_py_" }
+
+[[check]]
+id = "one-start-rust-retried-after-crash"
+file = "core/src/worker/executor/slots/outcome.rs"
+find = '''        RetryAdmission::RetriesSpent | RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => {
+            RetryRequest::NoRetry
+        }'''
+replace = '''        RetryAdmission::RetriesSpent => RetryRequest::RetryAfter {
+            expected_retry_count: task.retry.retry_count,
+            delay_seconds: 1.0,
+            placement,
+        },
+        RetryAdmission::NoPolicy | RetryAdmission::CodeNotListed => RetryRequest::NoRetry,'''
+command = "cargo test -p horsies-test-worker --test child_model -- a_crash_in_the_middle_of_a_body_gives_one_attempt_and_one_start"
+expect = "fail"
+timeout_minutes = 45
+env = { HORSIES_TEST_DATABASE_PREFIX = "horsies_test_one_start_rs_" }
