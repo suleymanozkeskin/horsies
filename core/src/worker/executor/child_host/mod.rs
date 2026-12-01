@@ -62,6 +62,7 @@ mod handlers;
 mod host;
 mod host_core;
 mod host_link;
+mod host_link_queue;
 mod link;
 mod panic;
 mod producer;

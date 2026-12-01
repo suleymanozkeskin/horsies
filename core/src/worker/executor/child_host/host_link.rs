@@ -21,17 +21,23 @@
 //! - At the end of the socket, a failed read, a frame over the bounds or a
 //!   refused frame, the link hands that end on and reads no more: the host
 //!   decides the exit, as it did when it read the socket itself.
+//! - The link holds at most a bound of frames for the host: the protocol
+//!   bound for a task child ([`HOST_LINK_FRAME_BOUND`]), and a small one for
+//!   the handler child ([`HANDLER_LINK_FRAME_BOUND`]). At the bound the link
+//!   reads no more, so the socket holds the parent back until the host takes
+//!   a frame.
 
 use std::io::{self, Read};
+use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::claim_lease::{start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseEndLog};
+use super::host_link_queue::{LinkQueue, TakeTimedOut, Taken};
 use super::link::{frame_lease, FrameLease, ReadEnd};
 use crate::worker::executor::protocol::{
     decode_parent_frame, ChildKind, FrameOverBound, FrameReader, ParentFrame, ParentFrameRefusal,
@@ -40,13 +46,24 @@ use crate::worker::executor::protocol::{
 
 const HOST_LINK_THREAD_NAME: &str = "horsies-child-link";
 
-/// The frames the link holds for the host at most: the mailbox bound of
-/// the largest shared child (`4 × seats + 2`, the bound of the core child
-/// host's serve loop) and the init frame. A parent that keeps the protocol
-/// sends at most `2 × seats + 1` frames ahead of the host (one run frame per
-/// seat, one stop per run, one `stop`), so the link never waits on a full
-/// queue; renewals of a task child never enter it.
+/// The frames the link holds for the host at most, before the init frame
+/// and in a task child: the mailbox bound of the largest shared child
+/// (`4 × seats + 2`, the bound of the core child host's serve loop) and the
+/// init frame. A parent that keeps the protocol sends at most
+/// `2 × seats + 1` frames ahead of the host (one run frame per seat, one
+/// stop per run, one `stop`), so the link of a task child never waits on a
+/// full queue, and the renewals it reads are recorded at their receipt;
+/// renewals never enter the queue.
 pub const HOST_LINK_FRAME_BOUND: usize = 4 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 3;
+
+/// The frames the link holds for the host at most in the handler child,
+/// which records no lease: one. With the one frame that the link thread
+/// holds while it waits, that is two `events` frames of at most
+/// `MAX_EVENTS_PER_FRAME × MAX_EVENT_WIRE_BYTES` (2 MiB) of events each, and
+/// the read buffer (at most `READ_BUFFER_BOUND`, about 1 MiB): about 5 MiB.
+/// Past that the socket holds the parent back, as when the host read the
+/// socket itself.
+pub(super) const HANDLER_LINK_FRAME_BOUND: usize = 1;
 
 /// What the link hands to the host, in the order of the socket.
 #[derive(Debug)]
@@ -94,6 +111,16 @@ enum LinkIntake {
 }
 
 impl LinkIntake {
+    /// The frames that the link holds for the host at most with this
+    /// intake. Pure.
+    fn frame_bound(self) -> NonZeroUsize {
+        let frames = match self {
+            Self::BeforeInit | Self::Record => HOST_LINK_FRAME_BOUND,
+            Self::HandOnAll => HANDLER_LINK_FRAME_BOUND,
+        };
+        NonZeroUsize::new(frames).expect("each link bound is at least one frame")
+    }
+
     /// The intake after the init frame of `kind`. Pure.
     fn of_kind(kind: &ChildKind) -> Self {
         match kind {
@@ -105,13 +132,29 @@ impl LinkIntake {
     }
 }
 
-/// The link of one child. Safe to share between threads: one host thread at
-/// a time takes items ([`HostFrameLink::next_item`]); any thread counts
-/// runs.
+/// The link of one child. Safe to share between threads: any thread takes
+/// items ([`HostFrameLink::next_item`]) and counts runs. Dropping it lets
+/// the link thread end.
 pub struct HostFrameLink {
-    items: Mutex<Receiver<HostLinkItem>>,
+    items: Arc<LinkQueue<HostLinkItem>>,
     clock: ClaimLeaseClock,
     held: HeldRuns,
+}
+
+impl Drop for HostFrameLink {
+    fn drop(&mut self) {
+        self.items.end_taking();
+    }
+}
+
+/// Marks the end of the putter of `queue` when the link thread ends, also
+/// by a panic.
+struct PutterEnd(Arc<LinkQueue<HostLinkItem>>);
+
+impl Drop for PutterEnd {
+    fn drop(&mut self) {
+        self.0.end_putting();
+    }
 }
 
 /// A count of runs that would go below zero: the host ended a run it never
@@ -126,23 +169,25 @@ pub struct NoRunHeld;
 ///
 /// Errors: the OS refused the thread.
 pub fn start_host_frame_link(socket: UnixStream) -> io::Result<HostFrameLink> {
-    let (items, receiver) = sync_channel(HOST_LINK_FRAME_BOUND);
+    let items = Arc::new(LinkQueue::new(LinkIntake::BeforeInit.frame_bound()));
+    let putter = PutterEnd(Arc::clone(&items));
     let clock = ClaimLeaseClock::new();
     let recorder = clock.clone();
     let _reader = thread::Builder::new()
         .name(HOST_LINK_THREAD_NAME.to_owned())
-        .spawn(move || read_into(&socket, &recorder, &items))?;
+        .spawn(move || read_into(&socket, &recorder, &putter))?;
     Ok(HostFrameLink {
-        items: Mutex::new(receiver),
+        items,
         clock,
         held: HeldRuns::default(),
     })
 }
 
 /// The body of the link thread: read each frame of `socket`, record its
-/// lease in `clock` per the intake, and hand it to `items`, until the end
-/// of the socket, a refusal, or a host that dropped its link.
-fn read_into(socket: &UnixStream, clock: &ClaimLeaseClock, items: &SyncSender<HostLinkItem>) {
+/// lease in `clock` per the intake, and put it in the queue of `putter`
+/// (bounded per the intake), until the end of the socket, a refusal, or a
+/// host that dropped its link.
+fn read_into(socket: &UnixStream, clock: &ClaimLeaseClock, putter: &PutterEnd) {
     let mut reader = FrameReader::new();
     let mut intake = LinkIntake::BeforeInit;
     loop {
@@ -154,15 +199,22 @@ fn read_into(socket: &UnixStream, clock: &ClaimLeaseClock, items: &SyncSender<Ho
                 let received_at = Instant::now();
                 match decode_parent_frame(&raw.meta, raw.body) {
                     Err(refusal) => HostLinkItem::Refused(refusal),
-                    Ok(frame) => match take_frame(&mut intake, clock, frame, received_at) {
-                        Some(frame) => HostLinkItem::Frame(Box::new(frame)),
-                        None => continue,
-                    },
+                    Ok(frame) => {
+                        let before = intake;
+                        let handed_on = take_frame(&mut intake, clock, frame, received_at);
+                        if intake != before {
+                            putter.0.set_bound(intake.frame_bound());
+                        }
+                        match handed_on {
+                            Some(frame) => HostLinkItem::Frame(Box::new(frame)),
+                            None => continue,
+                        }
+                    }
                 }
             }
         };
         let ends = !matches!(item, HostLinkItem::Frame(_));
-        if items.send(item).is_err() || ends {
+        if putter.0.put(item).is_err() || ends {
             // The host dropped its link, or the socket cannot be read on.
             return;
         }
@@ -243,10 +295,9 @@ impl HostFrameLink {
     /// The next item, in the order of the socket; blocks until one is
     /// there. After the item that ended the link, [`HostLinkEnd::AfterEnd`].
     pub fn next_item(&self) -> HostLinkItem {
-        let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        match items.recv() {
-            Ok(item) => item,
-            Err(_ended) => HostLinkItem::Ended(HostLinkEnd::AfterEnd),
+        match self.items.take() {
+            Taken::Item(item) => item,
+            Taken::PutterEnded => HostLinkItem::Ended(HostLinkEnd::AfterEnd),
         }
     }
 
@@ -255,11 +306,10 @@ impl HostFrameLink {
     /// Errors: no item came within `bound`; the next call can still take
     /// it.
     pub fn next_item_within(&self, bound: Duration) -> Result<HostLinkItem, NoItemWithin> {
-        let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        match items.recv_timeout(bound) {
-            Ok(item) => Ok(item),
-            Err(RecvTimeoutError::Timeout) => Err(NoItemWithin(bound)),
-            Err(RecvTimeoutError::Disconnected) => Ok(HostLinkItem::Ended(HostLinkEnd::AfterEnd)),
+        match self.items.take_within(bound) {
+            Ok(Taken::Item(item)) => Ok(item),
+            Ok(Taken::PutterEnded) => Ok(HostLinkItem::Ended(HostLinkEnd::AfterEnd)),
+            Err(TakeTimedOut) => Err(NoItemWithin(bound)),
         }
     }
 
@@ -293,6 +343,12 @@ impl HostFrameLink {
     #[cfg(test)]
     pub(super) fn lease_state(&self) -> super::claim_lease::LeaseState {
         self.clock.read()
+    }
+
+    /// The items that wait for the host now, for tests of the bound.
+    #[cfg(test)]
+    pub(super) fn queued_items(&self) -> usize {
+        self.items.queued()
     }
 
     /// Start the lease watch: it ends the process with

@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 use super::claim_lease::LeaseState;
 use super::host_link::{
     start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
+    HANDLER_LINK_FRAME_BOUND, HOST_LINK_FRAME_BOUND,
 };
 use crate::worker::executor::protocol::{
     encode_parent_frame, ClaimLease, ClaimLeaseMs, ParentFrame, ParentFrameRefusal,
+    MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD,
 };
 
 /// The init frame of a Python child of the kind `kind`, as the worker
@@ -203,3 +205,91 @@ fn a_bounded_take_with_no_frame_in_time_says_so() {
 
 /// A wait for a frame that must not come yet.
 const NOT_YET_PAUSE: Duration = Duration::from_millis(200);
+
+/// The most stop frames that a flood writes: far past the protocol bound.
+const FLOOD_FRAMES: usize = 2 * HOST_LINK_FRAME_BOUND;
+/// The wait for the link to read what the socket holds.
+const SETTLE_PAUSE: Duration = Duration::from_millis(300);
+/// The polls of a wait for the link to queue frames, and the time between
+/// two: about 10 s.
+const QUEUE_POLLS: u32 = 400;
+const QUEUE_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Write stop frames to `parent`, made non-blocking, one write each, until
+/// the socket refuses one or [`FLOOD_FRAMES`] went out; the frames written
+/// whole.
+fn flood_stop_frames(parent: &UnixStream) -> usize {
+    parent.set_nonblocking(true).unwrap();
+    let stop = encode_parent_frame(&ParentFrame::Stop).unwrap().to_bytes();
+    let mut stream = parent;
+    let mut whole = 0;
+    for _ in 0..FLOOD_FRAMES {
+        match stream.write(&stop) {
+            Ok(written) if written == stop.len() => whole += 1,
+            Ok(_part) => break,
+            Err(error) => match error.kind() {
+                std::io::ErrorKind::WouldBlock => break,
+                other => panic!("a write of the parent side failed: {other:?}"),
+            },
+        }
+    }
+    whole
+}
+
+/// Wait until `link` holds `frames` frames for the host.
+fn until_queued(link: &HostFrameLink, frames: usize) {
+    for _ in 0..QUEUE_POLLS {
+        if link.queued_items() == frames {
+            return;
+        }
+        std::thread::sleep(QUEUE_POLL_INTERVAL);
+    }
+    panic!(
+        "the link holds {} frames, not {frames}",
+        link.queued_items()
+    );
+}
+
+/// The handler child records no lease, so its link needs no read-ahead: a
+/// host that takes no frame finds the link at its small bound, and the
+/// socket holds the parent back.
+#[test]
+fn the_link_of_the_handler_child_stops_reading_at_its_bound() {
+    let (link, parent) = link_pair();
+    write_bytes(&parent, &init_bytes(HANDLER_KIND));
+    assert!(matches!(next_frame(&link), ParentFrame::Init(_)));
+
+    let written = flood_stop_frames(&parent);
+    std::thread::sleep(SETTLE_PAUSE);
+    assert!(
+        written < FLOOD_FRAMES,
+        "the socket never held the parent back"
+    );
+    assert_eq!(link.queued_items(), HANDLER_LINK_FRAME_BOUND);
+    assert_eq!(next_frame(&link), ParentFrame::Stop);
+    until_queued(&link, HANDLER_LINK_FRAME_BOUND);
+}
+
+/// A task child keeps reading: the frames that a parent sends ahead under
+/// the protocol all wait in the link, so the renewals behind them are read.
+#[test]
+fn the_link_of_a_task_child_reads_ahead_the_frames_of_the_protocol() {
+    let (link, parent) = link_pair();
+    write_bytes(&parent, &init_bytes(ISOLATED_KIND));
+    assert!(matches!(next_frame(&link), ParentFrame::Init(_)));
+    let ahead = 2 * MAX_SEATS_PER_SHARED_ASYNC_CHILD as usize + 1;
+    for _ in 0..ahead {
+        write_frame(&parent, &ParentFrame::Stop);
+    }
+    until_queued(&link, ahead);
+}
+
+/// The bytes that the link of the handler child holds in frames: the queued
+/// frames and the one the link thread holds while it waits, at most 4 MiB
+/// of events.
+#[test]
+fn the_handler_link_holds_at_most_four_mebibytes_of_events() {
+    let held_event_bytes =
+        (HANDLER_LINK_FRAME_BOUND + 1) * MAX_EVENTS_PER_FRAME * MAX_EVENT_WIRE_BYTES;
+    assert!(held_event_bytes <= 4 << 20, "{held_event_bytes} bytes");
+}
