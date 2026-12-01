@@ -60,6 +60,7 @@ from faults.tier1.harness.verdicts import (
     L2Observation,
     L3Observation,
     L4Observation,
+    L5LeasePhase,
     L5Observation,
     L5SubcaseObservation,
     L7FaultMechanism,
@@ -6113,16 +6114,25 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     assert l1_lock['kind'] == 'ROW'
     assert 'no second attempt' in l1_lock['note']
 
-    l5_crash = by_cell_id[('crash-at-most-once/stalled-parent', 'L5')]
-    assert l5_crash['runner'] == 'harness-row'
-    assert l5_crash['client'] == 'python'
-    assert 'Shared L5 row verdict' in l5_crash['note']
+    l5_crash_after = by_cell_id[('crash-at-most-once/stalled-parent', 'L5-after-beats')]
+    assert l5_crash_after['runner'] == 'harness-row'
+    assert l5_crash_after['client'] == 'python'
+    assert 'renewed claim lease' in l5_crash_after['note']
 
-    l5_modes = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', 'L5')]
-    assert l5_modes['runner'] == 'harness-row'
-    assert l5_modes['client'] == 'python'
-    assert 'Shared L5 row verdict' in l5_modes['note']
-    assert 'does not prove no overlap' in l5_modes['note']
+    l5_crash_before = by_cell_id[('crash-at-most-once/stalled-parent', 'L5-before-first-beat')]
+    assert l5_crash_before['runner'] == 'harness-row'
+    assert l5_crash_before['client'] == 'python'
+    assert '0 runner heartbeats' in l5_crash_before['note']
+
+    l5_modes_after = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', 'L5-after-beats')]
+    assert l5_modes_after['runner'] == 'harness-row'
+    assert l5_modes_after['client'] == 'python'
+    assert 'zero overlap' in l5_modes_after['note']
+
+    l5_modes_before = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', 'L5-before-first-beat')]
+    assert l5_modes_before['runner'] == 'harness-row'
+    assert l5_modes_before['client'] == 'python'
+    assert 'SharedRun' in l5_modes_before['note']
 
     l7_frozen = by_cell_id[('worker-fails-closed/frozen-server', 'L7')]
     assert l7_frozen['runner'] == 'harness-row'
@@ -6130,6 +6140,280 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     assert l7_frozen['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
     assert 'Shared L7 row verdict' in l7_frozen['note']
     assert 'observed exit 79' in l7_frozen['note']
+
+
+def test_decide_l05_claim_lease_phases_all_paths() -> None:
+    def _clean_sub(
+        case_id: str,
+        mode: TaskExecutionKind,
+        *,
+        retryable: bool,
+        beats: int,
+        exit_s: float = 24.5,
+    ) -> L5SubcaseObservation:
+        return L5SubcaseObservation(
+            case_id=case_id,
+            execution_mode=mode,
+            retryable=retryable,
+            mode_proven=True,
+            child_running_while_stopped=True,
+            attempt2_entry_seen=retryable,
+            attempt2_distinct_host=retryable,
+            attempt2_token_strictly_greater=retryable,
+            status='COMPLETED' if retryable else 'FAILED',
+            error_code=None if retryable else 'WORKER_CRASHED',
+            post_sigcont_status='COMPLETED' if retryable else 'FAILED',
+            post_sigcont_attempts=(1, 2) if retryable else (1,),
+            attempts=(1, 2) if retryable else (1,),
+            committed_attempts=(2,) if retryable else (),
+            refused_attempts=(),
+            unfenced_attempts=(2,) if retryable else (),
+            attempt1_finished_while_parent_stopped=False,
+            attempt1_resumed_while_parent_stopped=False,
+            runner_beats_before_sigstop=beats,
+            child_exited_while_stopped=True,
+            child_exit_elapsed_s=exit_s,
+            child_exited_before_attempt2=True if retryable else None,
+        )
+
+    after_subs = (
+        _clean_sub('isolated_retryable', TaskExecutionKind.ISOLATED, retryable=True, beats=3),
+        _clean_sub('isolated_default_policy', TaskExecutionKind.ISOLATED, retryable=False, beats=3),
+        _clean_sub('shared_async', TaskExecutionKind.SHARED_ASYNC, retryable=True, beats=3),
+        _clean_sub('shared_thread', TaskExecutionKind.SHARED_THREAD, retryable=True, beats=3),
+    )
+    before_subs = tuple(replace(s, runner_beats_before_sigstop=0) for s in after_subs)
+
+    # GREEN for both AFTER_BEATS and BEFORE_FIRST_BEAT.
+    res_after = decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            after_subs,
+            lease_phase=L5LeasePhase.AFTER_BEATS,
+            min_beats_required=3,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    )
+    assert res_after.verdict is Verdict.GREEN
+    assert res_after.fault_proof is not None and 'phase=AFTER_BEATS' in res_after.fault_proof
+
+    res_before = decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            before_subs,
+            lease_phase=L5LeasePhase.BEFORE_FIRST_BEAT,
+            min_beats_required=0,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    )
+    assert res_before.verdict is Verdict.GREEN
+    assert res_before.fault_proof is not None and 'phase=BEFORE_FIRST_BEAT' in res_before.fault_proof
+
+    # INCONCLUSIVE when beat precondition unmet or upper bound absent.
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            (replace(after_subs[0], runner_beats_before_sigstop=2), *after_subs[1:]),
+            lease_phase=L5LeasePhase.AFTER_BEATS,
+            min_beats_required=3,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            (replace(before_subs[0], runner_beats_before_sigstop=1), *before_subs[1:]),
+            lease_phase=L5LeasePhase.BEFORE_FIRST_BEAT,
+            min_beats_required=0,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            after_subs,
+            lease_phase=L5LeasePhase.AFTER_BEATS,
+            min_beats_required=3,
+            lease_exit_upper_bound_s=None,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Missing harness attempt-2 marker even though attempt 2 completed -> INCONCLUSIVE.
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            (replace(after_subs[0], attempt2_entry_seen=False), *after_subs[1:]),
+            lease_phase=L5LeasePhase.AFTER_BEATS,
+            min_beats_required=3,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # RED when child failed to exit via claim lease, exited past bound, overlapped attempt 2, or resumed.
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            (replace(after_subs[0], child_exited_while_stopped=False), *after_subs[1:]),
+            lease_phase=L5LeasePhase.AFTER_BEATS,
+            min_beats_required=3,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            (replace(before_subs[2], child_exit_elapsed_s=31.0), *before_subs[:2], before_subs[3]),
+            lease_phase=L5LeasePhase.BEFORE_FIRST_BEAT,
+            min_beats_required=0,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            (replace(after_subs[0], child_exited_before_attempt2=False), *after_subs[1:]),
+            lease_phase=L5LeasePhase.AFTER_BEATS,
+            min_beats_required=3,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        L5Observation(
+            True,
+            False,
+            79,
+            (
+                replace(
+                    after_subs[0],
+                    attempt1_resumed_while_parent_stopped=True,
+                    unfenced_attempts=(2, 1),
+                ),
+                *after_subs[1:],
+            ),
+            lease_phase=L5LeasePhase.AFTER_BEATS,
+            min_beats_required=3,
+            lease_exit_upper_bound_s=27.45,
+        ),
+    ).verdict is Verdict.RED
+
+
+def test_l5_claim_lease_constants_match_core_and_bounds() -> None:
+    import re
+
+    from faults.tier1.app.config import (
+        CLAIM_LEASE_END_LOG_BOUND_MS,
+        CLAIM_LEASE_WATCH_TICK_MS,
+        DEFAULT_BOUNDS_TIMING,
+        FAIL_CLOSED_KILL_MARGIN_MS,
+        FAST_TIMING,
+    )
+    from faults.tier1.tests.test_l05_worker_sigstop_zombie import derive_l5_lease_exit_upper_bound_s
+
+    repo_root = Path(__file__).resolve().parents[3]
+    claim_lease_rs = (
+        repo_root / 'core' / 'src' / 'worker' / 'executor' / 'child_host' / 'claim_lease.rs'
+    ).read_text(encoding='utf-8')
+    runner_beats_rs = (
+        repo_root / 'core' / 'src' / 'worker' / 'runner_beats.rs'
+    ).read_text(encoding='utf-8')
+
+    tick_match = re.search(r'const LEASE_WATCH_TICK:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', claim_lease_rs)
+    log_match = re.search(r'const LEASE_END_LOG_BOUND:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', claim_lease_rs)
+    margin_match = re.search(r'const FAIL_CLOSED_KILL_MARGIN:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', runner_beats_rs)
+    assert tick_match is not None and int(tick_match.group(1)) == CLAIM_LEASE_WATCH_TICK_MS
+    assert log_match is not None and int(log_match.group(1)) == CLAIM_LEASE_END_LOG_BOUND_MS
+    assert margin_match is not None and int(margin_match.group(1)) == FAIL_CLOSED_KILL_MARGIN_MS
+
+    fast_bound = derive_l5_lease_exit_upper_bound_s(FAST_TIMING)
+    default_bound = derive_l5_lease_exit_upper_bound_s(DEFAULT_BOUNDS_TIMING)
+    assert FAST_TIMING.fail_closed_window_s < fast_bound < FAST_TIMING.running_stale_s
+    assert DEFAULT_BOUNDS_TIMING.fail_closed_window_s < default_bound < DEFAULT_BOUNDS_TIMING.running_stale_s
+
+    from faults.tier1.harness.verdicts import L5LeasePhase
+    from faults.tier1.tests.test_l05_worker_sigstop_zombie import derive_l5_row_total_timeout_s
+
+    for phase in (L5LeasePhase.AFTER_BEATS, L5LeasePhase.BEFORE_FIRST_BEAT):
+        assert derive_l5_row_total_timeout_s(FAST_TIMING, phase) > fast_bound
+        assert derive_l5_row_total_timeout_s(DEFAULT_BOUNDS_TIMING, phase) > default_bound
+
+
+def test_l5_evaluate_single_subcase_reads_external_write_summary_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.tests import test_l05_worker_sigstop_zombie as l5_mod
+
+    spec = l5_mod.L5_SUBCASES[0]
+    fake_ext = {
+        'state': None,
+        'committed': [{'attempt': 2, 'fencing_token': 2, 'case_id': spec.case_id, 'worker_host': 'reaper'}],
+        'refusals': [{'attempt': 1, 'fencing_token': 1, 'case_id': spec.case_id, 'worker_host': 'worker'}],
+        'unfenced': [{'attempt': 2, 'case_id': spec.case_id, 'note': 'ok', 'worker_host': 'reaper'}],
+    }
+    monkeypatch.setattr(l5_mod, 'fetch_external_write_summary', lambda _url, _tid: fake_ext)
+
+    fake_env = SimpleNamespace(
+        direct_db_url='postgresql://unused',
+        read_marker_if_exists=lambda _run_id, _name: {
+            'execution': 'ISOLATED',
+            'host': 'reaper',
+            'fencing_token': 2,
+            'ts_wall': 100.0,
+        },
+    )
+    batch = l5_mod._L5DispatchedBatch(
+        run_id='run-1',
+        handles={spec.case_id: SimpleNamespace(task_id='tid-1')},  # type: ignore[dict-item]
+        entered_markers={
+            f'{spec.case_id}_attempt_1_entered.json': {
+                'execution': 'ISOLATED',
+                'host': 'worker',
+                'fencing_token': 1,
+                'ts_wall': 50.0,
+            },
+        },
+        child_pids={spec.case_id: 42},
+        parent_pid=7,
+        topology_valid=True,
+        attempt1_mode_ok={spec.case_id: True},
+    )
+    detail = SimpleNamespace(
+        task_row=SimpleNamespace(status='COMPLETED', error_code=None),
+        attempts=[SimpleNamespace(attempt=1), SimpleNamespace(attempt=2)],
+    )
+    obs, metrics = l5_mod._evaluate_single_l5_subcase(
+        fake_env,  # type: ignore[arg-type]
+        spec=spec,
+        batch=batch,
+        child_states_while_stopped={spec.case_id: 'S'},
+        beat_counts={spec.case_id: 3},
+        lease_rec=l5_mod._L5LeaseExitRecord(True, 25.2, 75.2, 'Z'),
+        pre_detail=detail,  # type: ignore[arg-type]
+        post_detail=detail,  # type: ignore[arg-type]
+        attempt1_resumed=False,
+        attempt1_finished=False,
+    )
+    assert obs.committed_attempts == (2,)
+    assert obs.refused_attempts == (1,)
+    assert obs.unfenced_attempts == (2,)
+    assert obs.child_exited_before_attempt2 is True
+    assert metrics['refused_attempts'] == [1]
 
 
 def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:

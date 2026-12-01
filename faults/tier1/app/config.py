@@ -92,6 +92,11 @@ WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 BEAT_RETRY_FIRST_DELAY_MS: Final = 250
 BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
+FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
+# Child claim-lease watch bounds mirroring core/src/worker/executor/child_host/claim_lease.rs.
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+CLAIM_LEASE_WATCH_TICK_MS: Final = 100
+CLAIM_LEASE_END_LOG_BOUND_MS: Final = 100
 MIGRATION_INSTALL_MAX_ATTEMPTS: Final = 5
 MIGRATION_LOCK_WAIT_FLOOR_MS: Final = 1
 MIGRATION_ONLINE_LOCK_VERSION: Final = 1014

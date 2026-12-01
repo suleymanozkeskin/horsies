@@ -579,6 +579,14 @@ def decide_l04_verdict(obs: L4Observation) -> VerdictDecision:
 # --------------------------------------------------------------------------- #
 
 
+class L5LeasePhase(str, Enum):
+    """Which child claim-lease phase L5 exercises (``UNSPECIFIED`` for legacy callers)."""
+
+    UNSPECIFIED = 'UNSPECIFIED'
+    AFTER_BEATS = 'AFTER_BEATS'
+    BEFORE_FIRST_BEAT = 'BEFORE_FIRST_BEAT'
+
+
 @dataclass(frozen=True, slots=True)
 class L5SubcaseObservation:
     case_id: str
@@ -599,6 +607,10 @@ class L5SubcaseObservation:
     unfenced_attempts: tuple[int, ...]
     attempt1_finished_while_parent_stopped: bool
     attempt1_resumed_while_parent_stopped: bool
+    runner_beats_before_sigstop: int | None = None
+    child_exited_while_stopped: bool | None = None
+    child_exit_elapsed_s: float | None = None
+    child_exited_before_attempt2: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,19 +619,25 @@ class L5Observation:
     post_sigcont_worker_running: bool
     post_sigcont_worker_exit_code: int | None
     subcases: tuple[L5SubcaseObservation, ...]
+    lease_phase: L5LeasePhase = L5LeasePhase.UNSPECIFIED
+    min_beats_required: int = 0
+    lease_exit_upper_bound_s: float | None = None
 
 
 def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
-    """Decide L5 verdict across execution modes, default policy, and post-SIGCONT exit. Pure.
+    """Decide L5 verdict across execution modes, claim-lease phase, and post-SIGCONT exit. Pure.
 
-    Note:
-        Under current worker behavior, the ``GREEN`` branch is unreachable for
-        retryable subcases because the unfrozen child process resumes attempt 1
-        and executes its unfenced write while the worker parent is ``SIGSTOP``d
-        (producing two ``unfenced_attempts`` and
-        ``attempt1_resumed_while_parent_stopped=True``). ``GREEN`` is retained
-        for completeness in case a future child-side lease prevents attempt 1
-        from resuming while its parent is stopped.
+    When ``lease_phase`` is ``AFTER_BEATS`` or ``BEFORE_FIRST_BEAT``:
+    - All harness-proof ``INCONCLUSIVE`` checks precede ``RED`` (parent stopped in
+      ``T``, children alive at ``SIGSTOP``, execution modes proven, runner heartbeat
+      count matches phase, and retryable attempt-2 entry markers seen).
+    - Every child must self-terminate via its claim lease while the parent remains
+      stopped (``0 < child_exit_elapsed_s <= lease_exit_upper_bound_s``) strictly
+      before attempt 2 starts; any overlap, missing lease exit, or stale write is
+      a product defect (``RED``).
+
+    When ``lease_phase`` is ``UNSPECIFIED`` (legacy callers), preserves the
+    prior ``AMBER``/``GREEN`` classification for backward compatibility.
     """
     if not obs.subcases:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
@@ -630,10 +648,33 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
+    enforce_lease = obs.lease_phase is not L5LeasePhase.UNSPECIFIED
+    if enforce_lease:
+        if obs.lease_exit_upper_bound_s is None or obs.lease_exit_upper_bound_s <= 0.0:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if obs.lease_phase is L5LeasePhase.AFTER_BEATS and any(
+            s.runner_beats_before_sigstop is None
+            or s.runner_beats_before_sigstop < obs.min_beats_required
+            for s in obs.subcases
+        ):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if obs.lease_phase is L5LeasePhase.BEFORE_FIRST_BEAT and any(
+            s.runner_beats_before_sigstop != 0 for s in obs.subcases
+        ):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    phase_tag = f',phase={obs.lease_phase.value}' if enforce_lease else ''
     proof = (
-        'parent_proc_state_T=True,subcases='
+        f'parent_proc_state_T=True{phase_tag},subcases='
         + ','.join(
-            f'{s.case_id}({s.execution_mode.value}/retry={s.retryable})'
+            f'{s.case_id}({s.execution_mode.value}/retry={s.retryable}'
+            + (
+                f'/beats={s.runner_beats_before_sigstop}'
+                f'/exit={s.child_exited_while_stopped}@{s.child_exit_elapsed_s}s'
+                if enforce_lease
+                else ''
+            )
+            + ')'
             for s in obs.subcases
         )
     )
@@ -646,6 +687,19 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
     overlap_or_zombie_observed = False
     saw_missing_attempt2_entry = False
     for sub in obs.subcases:
+        if enforce_lease:
+            lease_bound = obs.lease_exit_upper_bound_s
+            assert lease_bound is not None
+            lease_exit_ok = (
+                sub.child_exited_while_stopped is True
+                and sub.child_exit_elapsed_s is not None
+                and 0.0 < sub.child_exit_elapsed_s <= lease_bound
+            )
+            if not lease_exit_ok:
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+            if sub.retryable and sub.attempt2_entry_seen and sub.child_exited_before_attempt2 is not True:
+                return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
         if sub.retryable:
             horsies_ok = (
                 sub.status == 'COMPLETED'
@@ -701,6 +755,8 @@ def decide_l05_verdict(obs: L5Observation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     if overlap_or_zombie_observed:
+        if enforce_lease:
+            return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
         return VerdictDecision(
             verdict=Verdict.AMBER,
             fault_proof=proof,
