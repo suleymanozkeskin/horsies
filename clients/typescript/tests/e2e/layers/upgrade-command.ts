@@ -255,8 +255,9 @@ describe("upgrade", () => {
         assertOutcome(end, 1, "LINE_TABLE_LOCK_WAIT_EXHAUSTED");
         assert.deepEqual(await storedLine(suite), { state: "ADVANCE_REQUESTED", line: before });
       } finally {
-        // Ends the transaction and frees the lock. A closed session frees it too.
-        await holder.query("ROLLBACK");
+        // Ends the transaction and frees the lock. The close below frees it too, so a failed ROLLBACK changes nothing:
+        // its result is discarded.
+        void (await holder.query("ROLLBACK"));
         await holder.close();
       }
     },
