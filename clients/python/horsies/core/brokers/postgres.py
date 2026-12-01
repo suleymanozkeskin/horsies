@@ -73,6 +73,26 @@ from horsies._core import (
     CommandReadFailedRecord,
     CommandReadHandleFailedRecord,
     DeclaredAppDatabase,
+    RerunClassNotRegisteredRecord,
+    RerunCommandEnqueuedRecord,
+    RerunCommandKeyReplayedRecord,
+    RerunCommandRecord,
+    RerunInClientFamilyMismatchRecord,
+    RerunInIdempotencyKeyRefusedRecord,
+    RerunInIdMintRefusedRecord,
+    RerunInReadPrepared,
+    RerunInRefusedRecord,
+    RerunInRetryCodeNotDeclaredRecord,
+    RerunInTaskNotRegisteredRecord,
+    RerunInUnknownStoredFamilyRecord,
+    RerunInputCorruptRecord,
+    RerunInputUnavailableRecord,
+    RerunKeyConflictRecord,
+    RerunNotEligibleRecord,
+    RerunPolicyRecord,
+    RerunSourceAbsentRecord,
+    RerunSourceCorruptRecord,
+    RerunSourceLiveRecord,
     SendInClassNotRegistered,
     SendInHandleFailed,
     SendInKeyConflict,
@@ -865,6 +885,51 @@ type CommandResultAnswer = (
 )
 """What the read of a task send's answer gives, or the refusal of the core
 call."""
+type RerunInPrepareAnswer = RerunInReadPrepared | RerunInIdMintRefusedRecord | SendInHandleFailed | CoreCallRefusal
+"""What the preparation of a rerun in the caller's transaction gives: the
+first statement, the refusal to mint the command id, the failure of the
+app's handle, or the refusal of the core call."""
+type RerunInFailureRecord = (
+    RerunInRefusedRecord
+    | SendInLineAdvanced
+    | SendInLineNotYetAdvanced
+    | SendInOtherInstallation
+    | RerunInClientFamilyMismatchRecord
+    | RerunInUnknownStoredFamilyRecord
+    | RerunInIdempotencyKeyRefusedRecord
+    | RerunInRetryCodeNotDeclaredRecord
+    | RerunInTaskNotRegisteredRecord
+    | SendInSchemaMissing
+    | SendInLineNotRead
+    | SendInStatementFailed
+    | SendInRowRefused
+)
+"""The core's record of a rerun error after a statement or a row."""
+type RerunRefusalRecord = (
+    RerunSourceLiveRecord
+    | RerunSourceAbsentRecord
+    | RerunSourceCorruptRecord
+    | RerunNotEligibleRecord
+    | RerunInputUnavailableRecord
+    | RerunInputCorruptRecord
+    | RerunKeyConflictRecord
+    | RerunClassNotRegisteredRecord
+)
+"""The core's record of the refusal of a rerun."""
+type RerunCommandResultAnswer = (
+    RerunCommandEnqueuedRecord
+    | RerunCommandKeyReplayedRecord
+    | RerunRefusalRecord
+    | CommandPendingRecord
+    | CommandNotRecordedRecord
+    | CommandReadHandleFailedRecord
+    | CommandReadFailedRecord
+    | CommandAnswerUnreadableRecord
+    | CoreCallRefusal
+)
+"""What the read of a rerun's answer gives, or the refusal of the core call."""
+type CommandRecorded = CommandResultAnswer | RerunCommandResultAnswer
+"""What the read of the answer of a command of any kind gives."""
 type RerunInputPolicy = Literal['APP_DEFAULT', 'KEEP', 'DROP']
 
 
@@ -1548,6 +1613,82 @@ class PostgresBroker:
         """The awaitable form of `task_send_command_result`."""
         try:
             return await self._core_handle.task_send_command_result_async(command_id)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    def prepare_rerun_in(
+        self, command: RerunCommandRecord, policy: RerunPolicyRecord,
+    ) -> RerunInPrepareAnswer:
+        """Mint the command id of one rerun in the caller's transaction, read
+        the installation id on the handle and build its first statement
+        (`CoreHandle.prepare_rerun_in`), on the calling thread. The handle
+        installs the schema once by its schema mode; nothing is written in the
+        caller's transaction. The caller checks first that no event loop runs
+        on this thread. Raises `ForkedAfterCoreStart` and `CoreStopped`."""
+        try:
+            return self._core_handle.prepare_rerun_in(command, policy)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    async def prepare_rerun_in_async(
+        self, command: RerunCommandRecord, policy: RerunPolicyRecord,
+    ) -> RerunInPrepareAnswer:
+        """The awaitable form of `prepare_rerun_in`."""
+        try:
+            return await self._core_handle.prepare_rerun_in_async(command, policy)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    def rerun_in_failure(
+        self,
+        database: DeclaredAppDatabase,
+        sql_state: str | None,
+        *,
+        connection_lost: bool,
+    ) -> RerunInFailureRecord | CoreCallRefusal:
+        """The core's record of a rerun statement that the caller's driver
+        failed with `sql_state` (`None`: it gave none), on `database`;
+        `connection_lost` is true when the driver reports its connection
+        gone after the error. A missing function or table reads the stored
+        line once on the handle. Raises `ForkedAfterCoreStart` and
+        `CoreStopped`."""
+        try:
+            return self._core_handle.rerun_in_failure(
+                database, sql_state, connection_lost=connection_lost,
+            )
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    async def rerun_in_failure_async(
+        self,
+        database: DeclaredAppDatabase,
+        sql_state: str | None,
+        *,
+        connection_lost: bool,
+    ) -> RerunInFailureRecord | CoreCallRefusal:
+        """The awaitable form of `rerun_in_failure`."""
+        try:
+            return await self._core_handle.rerun_in_failure_async(
+                database, sql_state, connection_lost=connection_lost,
+            )
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    def rerun_command_result(self, command_id: UUID) -> RerunCommandResultAnswer:
+        """The recorded answer of the rerun command `command_id`, read on the
+        calling thread. Reads only; installs no schema. Raises
+        `ForkedAfterCoreStart` and `CoreStopped`."""
+        try:
+            return self._core_handle.rerun_command_result(command_id)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    async def rerun_command_result_async(
+        self, command_id: UUID,
+    ) -> RerunCommandResultAnswer:
+        """The awaitable form of `rerun_command_result`."""
+        try:
+            return await self._core_handle.rerun_command_result_async(command_id)
         except CoreError as exc:
             return call_refusal_or_raise(exc)
 

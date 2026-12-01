@@ -21,6 +21,7 @@ pub mod pruning;
 pub mod queue_starts;
 pub mod release;
 pub mod rerun;
+pub mod rerun_in;
 pub mod result;
 pub mod schema;
 pub mod send_in;

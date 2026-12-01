@@ -422,7 +422,7 @@ impl<'py> IntoPyObject<'py> for SendInAnswer {
 }
 
 /// The text of the `SqlStateOf` kind of a statement failure. Pure.
-fn sql_state_kind(sql_state: SqlStateOf) -> &'static str {
+pub(crate) fn sql_state_kind(sql_state: SqlStateOf) -> &'static str {
     match sql_state {
         SqlStateOf::Database(_) => "DATABASE",
         SqlStateOf::DatabaseCodeAbsent => "DATABASE_CODE_ABSENT",

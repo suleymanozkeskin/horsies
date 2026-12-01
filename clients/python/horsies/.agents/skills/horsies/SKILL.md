@@ -295,73 +295,68 @@ See `configs.md` for all broker methods. See website docs `monitoring/broker-met
 
 ### Re-executing a Terminal Task
 
-A terminal record is immutable. Manual in-place retry is removed — re-execution
-is a **new request** with a new id and recorded lineage:
+A terminal record is immutable. Manual in-place retry is removed. Re-execution
+is a **new request** with a new id and recorded lineage. It runs in a
+transaction that your code owns, on a SQLAlchemy or psycopg 3 connection, and
+needs the app database in `AppConfig.app_databases`
+(`{"core": SameAsHorsiesDatabase()}`):
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
 from datetime import timedelta
 
 from horsies import (
-    rerun_task_in_async, RerunCommand, RerunEnqueuePolicy,
-    RerunEnqueued, RerunSourceLive, RerunSourceAbsent, RerunSourceCorrupt,
-    RerunNotEligible, RerunInputUnavailable, RerunInputCorrupt,
-    RerunKeyConflict, RerunKeyReplay, TransactionNotUsable,
+    AppTransaction, Err, Ok, Queued, RerunCommand, RerunEnqueuePolicy,
+    RerunInRefused, RerunSourceLive,
 )
 
-outcome = await rerun_task_in_async(
-    connection,
-    RerunCommand(source_task_id=task_id, good_until=None),
-    RerunEnqueuePolicy(
-        # A period in whole days, or None for forever. A rerun states its
-        # period outright -- there is no queue mapping to fall back on here.
-        # The rerun path checks the period's class against the registry and
-        # refuses an unregistered one.
-        retention=timedelta(days=30),
-        retain_rerun_input=True,
-        reservation_window=timedelta(hours=24),
-    ),
-    # The declared codes of the app's tasks: the stored retry list of the
-    # source is checked against them before the write.
-    registered_task_codes=app.registered_task_codes(),
-)
-match outcome:
-    case RerunEnqueued(new_task_id=new_id):
-        ...
-    case RerunSourceLive() | RerunSourceAbsent() | RerunNotEligible():
-        ...
-    case RerunInputUnavailable() | RerunInputCorrupt():
-        ...
-    case RerunSourceCorrupt(detail=detail):
-        ...  # the source history row does not decode; nothing was written
-    case RerunKeyConflict() | RerunKeyReplay():
-        ...
-    case TransactionNotUsable(subject=subject, cause=cause):
-        ...  # no open transaction, or AUTOCOMMIT: no statement ran
+async with engine.begin() as connection:
+    match await app.rerun_task_in_async(
+        AppTransaction(connection, database="core"),
+        RerunCommand(source_task_id=task_id, good_until=None),
+        RerunEnqueuePolicy(
+            # A period in whole days, or None for forever. A rerun states its
+            # period outright -- there is no queue mapping to fall back on here.
+            # The statements check the period's class against the registry and
+            # refuse an unregistered one.
+            retention=timedelta(days=30),
+            retain_rerun_input=True,
+            reservation_window=timedelta(hours=24),
+        ),
+    ):
+        case Ok(Queued(command_id=command_id)):
+            ...  # the new task has the id command_id.value once you commit
+        case Err(RerunInRefused(refusal=RerunSourceLive())):
+            ...  # a refusal of the source; the transaction is usable
+        case Err(error):
+            ...  # a closed RerunInError: error.transaction_after, error.retry
 ```
 
-`RerunOutcome` is an exhaustive union — match it exhaustively rather than
-checking one variant. Eligibility is decided **at enqueue** by
+The call commits nothing. After your commit,
+`app.command_result(command_id)` reads the answer: `CommandApplied(RerunEnqueued(...))`
+with the lineage, `CommandApplied(RerunKeyReplayed(...))`, or
+`CommandRefused(RerunRefused)`. `app.parse_rerun_command_id(text)` restores a
+stored id. The id of a rerun and the id of a task send are different types.
+
+`RerunRefused` and `RerunInError` are closed unions: match them exhaustively
+rather than checking one variant. Eligibility is decided **at enqueue** by
 `retain_rerun_input_default` (per-task override available): a task whose input
 was not retained cannot be rerun. A `COMPLETED` source is not eligible.
 `RerunSourceAbsent.reason` is a `TaskAbsenceReason`: it says whether
 retention can explain that no record has the id (see `monitoring.md`).
 
-Before the write, the rerun checks the stored `retry_for` of the source
-against `registered_task_codes` (`app.registered_task_codes()`: each
-registered task by name, with its `error_codes`). A built-in code
-passes for every task; a custom code passes when the app registers the task
-and the task declares the code. Otherwise `CorePreconditionFailed` (subject
-`rerun_task`, not retryable, nothing written): `RETRY_CODE_NOT_DECLARED`
-for a code that the task does not declare, `TASK_NOT_REGISTERED` for a task
-that the app does not register. `app.rerun_task_in_async` and `app.rerun_task_in`
-pass the app's codes themselves.
+After the read of the source, the rerun checks the stored `retry_for` of the
+source against `app.registered_task_codes()` (each registered task by name,
+with its `error_codes`). A built-in code passes for every task; a custom code
+passes when the app registers the task and the task declares the code.
+Otherwise the rerun returns an error and writes nothing:
+`RerunInRetryCodeNotDeclared` for a code that the task does not declare,
+`RerunInTaskNotRegistered` for a task that the app does not register.
 
-`app.rerun_task_in_async(connection, command, policy)` is the same rerun with
-the tracing setting of the app (blocking: `app.rerun_task_in` on a SQLAlchemy
-`Connection`). With `OtelTracing()` the new task stores the trace carrier of
-the caller's current context, so its attempts continue the caller's trace.
-The free `rerun_task_in_async` stores no carrier.
+`app.rerun_task_in` is the blocking form (a thread with no event loop). With
+`OtelTracing()` the new task stores the trace carrier of the caller's current
+context, so its attempts continue the caller's trace. The module function
+`rerun_task_in_async` and the functions `rerun_with_trace*` are removed.
 
 ## Result Types
 

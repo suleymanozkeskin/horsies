@@ -3,9 +3,12 @@
 `Horsies.rerun_task_in_async` and `Horsies.rerun_task_in` of an app with
 `OtelTracing` store, on the new task, the carrier that the configured
 propagator injects for the caller's current span, and its trace id. Outside
-a span, with `NoTracing`, and through the free `rerun_task_in_async`, the new task
-stores none. With `NoTracing` the app rerun runs in a child interpreter that
-refuses every `opentelemetry` module, and loads none.
+a span, and with `NoTracing`, the new task stores none. With `NoTracing` the
+app rerun runs in a child interpreter that refuses every `opentelemetry`
+module, and loads none.
+
+The caller's transaction runs in a disposable schema that holds the
+installation id of the app's handle and the family row of the Python client.
 
 The caller's span is a non-recording span of a fixed span context, so the
 carrier is known before the rerun. Each test sets the global propagator to
@@ -13,8 +16,8 @@ the W3C propagator and restores the one that it found.
 """
 
 from __future__ import annotations
-from datetime import timedelta
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -30,22 +33,24 @@ import pytest_asyncio
 from opentelemetry import propagate, trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from pydantic import SecretStr
 from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from horsies.core.models.outage_tolerance import OutageTolerance
+from horsies import AppTransaction, RerunInError, RerunQueued
 from horsies.core.app import Horsies
-from horsies.core.history.rerun.operations import (
-    RerunCommand,
-    RerunEnqueued,
-    RerunOutcome,
-    rerun_task_in_async,
-)
-from horsies.core.models.app import AppConfig
-from horsies.core.models.broker import PostgresConfig
+from horsies.core.history.rerun.operations import RerunCommand
 from horsies.core.models.tracing import NoTracing, OtelTracing
+from horsies.core.types.result import Result
 
+from tests.integration.rerun_in_support import (
+    DATABASE,
+    adopt_installation,
+    install_handle_schema,
+    queued_task_id,
+    record_python_family,
+    suite_app,
+)
+from tests.session_database import base_database_url
 from tests.integration.task_history_harness import (
     HistorySchema,
     prepare_move_storage,
@@ -72,10 +77,6 @@ CALLER_CARRIER: Final = (
 """The carrier that the W3C propagator injects for the caller's span, as the
 core stores it."""
 
-UNREACHABLE_BROKER_URL: Final = 'postgresql://user:pass@127.0.0.1:1/none'
-"""The broker URL of each app: a rerun runs on the caller's connection and
-never opens the broker."""
-
 terminalization_schema = terminalization_schema_fixture('task_history_it_rerun_trace')
 
 
@@ -97,15 +98,19 @@ NO_STORED_TRACE: Final = StoredTrace(carrier=None, trace_id=None)
 
 @pytest_asyncio.fixture()
 async def python_family(terminalization_schema: HistorySchema) -> None:
-    """The family row that the install of a Python broker records: the core
-    reruns only in a database of its own family."""
+    """The disposable schema holds the installation id that the handle of an
+    app reads and the family row that the install of a Python broker records:
+    the statements of a rerun check both. A throwaway app installs the suite
+    database and gives the id; the handle of every app of a test reads the
+    same one."""
+    installer = suite_app()
+    try:
+        installation_id = await install_handle_schema(installer)
+    finally:
+        _ = installer.get_broker().close()
     async with terminalization_schema.engine.begin() as connection:
-        _ = await connection.execute(
-            text(
-                'INSERT INTO horsies_client_family (only_row, family, recorded_at) '
-                "VALUES (TRUE, 'PYTHON', now())"
-            )
-        )
+        await adopt_installation(connection, installation_id)
+        await record_python_family(connection)
 
 
 @pytest.fixture()
@@ -133,25 +138,16 @@ def inside_caller_span() -> Generator[None]:
 
 
 def app_with(tracing: OtelTracing | NoTracing) -> Horsies:
-    return Horsies(
-        AppConfig(
-            database_outage_tolerance=OutageTolerance.none(),
-            idempotency_key_horizon=timedelta(days=1),
-            database=PostgresConfig(database_url=SecretStr(UNREACHABLE_BROKER_URL)),
-            tracing=tracing,
-        ),
-    )
+    return suite_app(tracing=tracing)
 
 
 def command(source: str) -> RerunCommand:
     return RerunCommand(source_task_id=UUID(source), good_until=None)
 
 
-def enqueued(outcome: RerunOutcome, source: str) -> UUID:
-    """The new task id of an enqueued rerun of `source`."""
-    assert isinstance(outcome, RerunEnqueued), outcome
-    assert outcome.source_task_id == UUID(source)
-    return outcome.new_task_id
+def enqueued(result: Result[RerunQueued, RerunInError]) -> UUID:
+    """The new task id of a queued rerun."""
+    return queued_task_id(result)
 
 
 _STORED_TRACE_SQL: Final = text(
@@ -192,6 +188,28 @@ async def seeded_source(connection: AsyncConnection) -> str:
     return await seed_failed_source(connection)
 
 
+def _blocking_rerun_in_span(
+    schema: HistorySchema, app: Horsies, source: str
+) -> tuple[UUID, StoredTrace]:
+    """One blocking rerun inside the caller's span, on a thread with no event
+    loop (the blocking form refuses a thread that runs one). Gives the new
+    task id and its stored trace."""
+    engine = create_engine(
+        schema.engine.url,
+        connect_args={'options': f'-csearch_path={schema.schema_name}'},
+    )
+    try:
+        with engine.begin() as connection:
+            with inside_caller_span():
+                result = app.rerun_task_in(
+                    AppTransaction(connection, database=DATABASE), command(source), policy()
+                )
+            new_task_id = enqueued(result)
+            return new_task_id, stored_trace_blocking(connection, new_task_id)
+    finally:
+        engine.dispose()
+
+
 @pytest.mark.usefixtures('python_family', 'w3c_propagator')
 class TestAppRerunCarrier:
     @pytest.mark.asyncio
@@ -202,9 +220,11 @@ class TestAppRerunCarrier:
         async with terminalization_schema.engine.begin() as connection:
             source = await seeded_source(connection)
             with inside_caller_span():
-                outcome = await app.rerun_task_in_async(connection, command(source), policy())
+                result = await app.rerun_task_in_async(
+                    AppTransaction(connection, database=DATABASE), command(source), policy()
+                )
 
-            new_task_id = enqueued(outcome, source)
+            new_task_id = enqueued(result)
             assert await stored_trace(connection, new_task_id) == CALLER_TRACE
 
     @pytest.mark.asyncio
@@ -213,20 +233,13 @@ class TestAppRerunCarrier:
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             source = await seeded_source(connection)
-        engine = create_engine(
-            terminalization_schema.engine.url,
-            connect_args={'options': f'-csearch_path={terminalization_schema.schema_name}'},
-        )
         app = app_with(OtelTracing())
-        try:
-            with engine.begin() as connection:
-                with inside_caller_span():
-                    outcome = app.rerun_task_in(connection, command(source), policy())
 
-                new_task_id = enqueued(outcome, source)
-                assert stored_trace_blocking(connection, new_task_id) == CALLER_TRACE
-        finally:
-            engine.dispose()
+        _, stored = await asyncio.to_thread(
+            _blocking_rerun_in_span, terminalization_schema, app, source
+        )
+
+        assert stored == CALLER_TRACE
 
     @pytest.mark.asyncio
     async def test_a_rerun_outside_a_span_stores_no_carrier(
@@ -235,9 +248,11 @@ class TestAppRerunCarrier:
         app = app_with(OtelTracing())
         async with terminalization_schema.engine.begin() as connection:
             source = await seeded_source(connection)
-            outcome = await app.rerun_task_in_async(connection, command(source), policy())
+            result = await app.rerun_task_in_async(
+                AppTransaction(connection, database=DATABASE), command(source), policy()
+            )
 
-            new_task_id = enqueued(outcome, source)
+            new_task_id = enqueued(result)
             assert await stored_trace(connection, new_task_id) == NO_STORED_TRACE
 
     @pytest.mark.asyncio
@@ -248,26 +263,11 @@ class TestAppRerunCarrier:
         async with terminalization_schema.engine.begin() as connection:
             source = await seeded_source(connection)
             with inside_caller_span():
-                outcome = await app.rerun_task_in_async(connection, command(source), policy())
-
-            new_task_id = enqueued(outcome, source)
-            assert await stored_trace(connection, new_task_id) == NO_STORED_TRACE
-
-    @pytest.mark.asyncio
-    async def test_the_free_rerun_inside_a_span_stores_no_carrier(
-        self, terminalization_schema: HistorySchema
-    ) -> None:
-        async with terminalization_schema.engine.begin() as connection:
-            source = await seeded_source(connection)
-            with inside_caller_span():
-                outcome = await rerun_task_in_async(
-                    connection,
-                    command(source),
-                    policy(),
-                    registered_task_codes={},
+                result = await app.rerun_task_in_async(
+                    AppTransaction(connection, database=DATABASE), command(source), policy()
                 )
 
-            new_task_id = enqueued(outcome, source)
+            new_task_id = enqueued(result)
             assert await stored_trace(connection, new_task_id) == NO_STORED_TRACE
 
 
@@ -295,11 +295,13 @@ _NO_TRACING_RERUN = textwrap.dedent(
     from horsies.core.models.outage_tolerance import OutageTolerance
     from horsies import (
         AppConfig,
+        AppTransaction,
         Horsies,
+        Ok,
         PostgresConfig,
         RerunCommand,
-        RerunEnqueued,
         RerunEnqueuePolicy,
+        SameAsHorsiesDatabase,
     )
 
     app = Horsies(
@@ -307,6 +309,7 @@ _NO_TRACING_RERUN = textwrap.dedent(
             database_outage_tolerance=OutageTolerance.none(),
             idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url=SecretStr(os.environ['RERUN_BROKER_URL'])),
+            app_databases={'core': SameAsHorsiesDatabase()},
         ),
     )
     engine = create_engine(
@@ -314,8 +317,8 @@ _NO_TRACING_RERUN = textwrap.dedent(
         connect_args={'options': '-csearch_path=' + os.environ['RERUN_SCHEMA']},
     )
     with engine.begin() as connection:
-        outcome = app.rerun_task_in(
-            connection,
+        result = app.rerun_task_in(
+            AppTransaction(connection, database='core'),
             RerunCommand(source_task_id=UUID(os.environ['RERUN_SOURCE']), good_until=None),
             RerunEnqueuePolicy(
                 retention=timedelta(days=int(os.environ['RERUN_DAYS'])),
@@ -324,12 +327,12 @@ _NO_TRACING_RERUN = textwrap.dedent(
             ),
         )
     engine.dispose()
-    assert isinstance(outcome, RerunEnqueued), outcome
+    assert isinstance(result, Ok), result
     loaded = sorted(
         name for name in sys.modules
         if name == 'opentelemetry' or name.startswith('opentelemetry.')
     )
-    print(outcome.new_task_id)
+    print(result.ok_value.command_id)
     print(loaded)
     ''',
 )
@@ -351,7 +354,7 @@ class TestNoTracingRerun:
             check=False,
             env={
                 **os.environ,
-                'RERUN_BROKER_URL': UNREACHABLE_BROKER_URL,
+                'RERUN_BROKER_URL': base_database_url(),
                 'RERUN_DATABASE_URL': terminalization_schema.engine.url.render_as_string(
                     hide_password=False,
                 ),

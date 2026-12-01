@@ -31,15 +31,15 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from horsies import (
+    AppTransaction,
     IdempotencyKey,
     MinResponsesAtLeast,
     PingTargetWorker,
+    Queued,
     RerunCommand,
-    RerunEnqueued,
     RerunEnqueuePolicy,
     TaskSendAsyncContext,
     WorkerPong,
-    rerun_task_in_async,
 )
 from horsies.core.models.outcome import Failed
 from horsies.core.models.tasks import TaskError
@@ -200,19 +200,18 @@ async def _rerun_one(rerun: Rerun, sent: list[str]) -> str:
     engine = create_async_engine(sqlalchemy_url(database_url))
     try:
         async with engine.begin() as connection:
-            outcome = await rerun_task_in_async(
-                connection,
+            result = await parity.app.rerun_task_in_async(
+                AppTransaction(connection, database=parity.APP_DATABASE),
                 RerunCommand(source_task_id=source, good_until=None),
                 RERUN_POLICY,
-                registered_task_codes=parity.app.registered_task_codes(),
             )
     finally:
         await engine.dispose()
-    match outcome:
-        case RerunEnqueued(new_task_id=new_task_id):
-            return str(new_task_id)
-        case refused:
-            raise SendRefused(f'the rerun of {source} answered {refused}')
+    match result:
+        case Ok(Queued(command_id=command_id)):
+            return str(command_id)
+        case Err(refused):
+            raise SendRefused(f'the rerun of {source} was refused: {refused}')
 
 
 async def _every_worker(expected: int) -> list[WorkerPong]:
