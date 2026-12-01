@@ -350,14 +350,17 @@ fn a_version_one_init_frame_is_a_protocol_mismatch() {
 /// fields this build does not know is still named as a mismatch.
 #[test]
 fn another_version_is_named_before_the_fields_are_read() {
+    let later_version = u64::from(PROTOCOL_VERSION) + 1;
     let init = framed(
-        r#"{"kind":"init","protocol":7,"a_field_of_version_7":true}"#,
+        &format!(
+            r#"{{"kind":"init","protocol":{later_version},"a_field_of_a_later_version":true}}"#,
+        ),
         b"",
     );
     assert_eq!(
         decode_parent_bytes(&init),
         Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(7),
+            received: ReceivedProtocol::Named(later_version),
         })),
     );
     let ready = framed(r#"{"kind":"ready","protocol":1,"pid":5}"#, b"");

@@ -15,7 +15,7 @@ use super::host_link::{
 };
 use crate::worker::executor::protocol::{
     encode_parent_frame, ClaimLease, ClaimLeaseMs, ParentFrame, ParentFrameRefusal,
-    MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD,
+    MAX_EVENTS_PER_FRAME, MAX_EVENT_WIRE_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD, PROTOCOL_VERSION,
 };
 
 /// The init frame of a Python child of the kind `kind`, as the worker
@@ -23,13 +23,14 @@ use crate::worker::executor::protocol::{
 pub(super) fn init_bytes(kind: &str) -> Vec<u8> {
     let meta = format!(
         concat!(
-            r#"{{"kind":"init","protocol":6,"program":{{"kind":"host"}},"log_level":"info","#,
+            r#"{{"kind":"init","protocol":{protocol},"program":{{"kind":"host"}},"log_level":"info","#,
             r#""database_url":"postgresql://u@h/db","#,
             r#""connection":{{"tcp_keepalives":{{"kind":"off"}},"#,
             r#""tcp_user_timeout":{{"kind":"system_default"}},"#,
             r#""server_sessions":{{"kind":"kept"}}}},"#,
             r#""process_name":"horsies-child","child_kind":{kind}}}"#,
         ),
+        protocol = PROTOCOL_VERSION,
         kind = kind,
     );
     framed(meta.as_bytes())
