@@ -68,6 +68,13 @@ export type CallerConnectionState =
       /** The driver gives a transaction status that is not one of the protocol's: `status`. */
       readonly kind: "unrecognized";
       readonly status: string;
+    }
+  | {
+      /**
+       * The value is a pool or a root handle, not one transaction (for `postgres.js`, the root `sql`): each of its
+       * queries can run on another connection, outside the caller's transaction.
+       */
+      readonly kind: "notATransaction";
     };
 
 /**

@@ -195,6 +195,7 @@ describe("TaskHandle.info", () => {
               prepared: { kind: "refused", error: operationFailedRaw("TASK_INFO_QUERY_FAILED", false) },
             },
           }),
+          admit: () => assert.fail("a read admits no send"),
         },
       },
       readFormOf(contract),

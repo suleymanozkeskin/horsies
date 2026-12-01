@@ -89,7 +89,7 @@ export async function placeOrder(app: Horsies, client: PoolClient, orderId: numb
 | Entry | Adapter | Transaction |
 |-------|---------|-------------|
 | `horsies/caller/pg` | `pgTransaction(client)` | A `pg` `Client` or `PoolClient` on which you ran `BEGIN`. A `Pool` does not compile |
-| `horsies/caller/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile |
+| `horsies/caller/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile; passed at run time (from JavaScript or through a cast), it runs nothing and gives `transactionNotUsable` with `NO_OPEN_TRANSACTION` |
 
 `app.rerunTaskIn` takes the same adapters. Both adapters send each parameter as text, read each cell as text, and give a driver failure with its SQLSTATE (`sqlState`): an error with a text `severity` came from the server, and its `code` is the SQLSTATE. Another driver implements `CallerTransaction` (`queryOne`), as on [Rerun](/horsies/typescript/operations/rerun/).
 
@@ -217,7 +217,7 @@ export function storedCommandId(app: Horsies, text: string): CommandId<TaskSendA
 | `kind` | Cause | `transactionAfter` | `retry` |
 |--------|-------|--------------------|---------|
 | `suppressed`, `validationFailed`, `payloadTooLarge` | The errors of a plain send before any statement (`SEND_SUPPRESSED`, `VALIDATION_FAILED`, `PAYLOAD_TOO_LARGE`). A task that the app does not list is `validationFailed` | No statement ran: your transaction is as it was | `retryable: false` |
-| `seatRelayFull` | In a `SHARED_THREAD` body: the seat relay held its bound and sent nothing (`SEAT_RELAY_FULL`) | No statement ran, or none after the statement | `retryable: true` |
+| `seatRelayFull` | In a `SHARED_THREAD` body: the seat relay held its bound and sent nothing (`SEAT_RELAY_FULL`). It comes only before the statement: a send that started holds its place of the relay until it ends | No statement ran: your transaction is as it was | `retryable: true` |
 | `appDatabaseNotDeclared` | The app, or the handle that sends, does not declare `database`; `declared` lists the names | `UNCHANGED` | `NEVER` |
 | `transactionNotUsable` | `reason`: `NO_OPEN_TRANSACTION` (run `BEGIN` first), `FAILED_TRANSACTION` (roll back), `NOT_CONNECTED`; `RESULT_NOT_TEXT` (a `pg` client with `binary: true`) | `UNCHANGED`; for `RESULT_NOT_TEXT` the statement ran: `MAY_HAVE_WRITTEN` | `NEVER` |
 | `handleConnectFailed` | The app's handle could not be opened, install the schema, check the client family or read the installation id | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
@@ -234,6 +234,8 @@ export function storedCommandId(app: Horsies, text: string): CommandId<TaskSendA
 A `pg` client reports a failed transaction only after the server's next ready message: a send in that window gives `statementFailed` with `25P02` instead of `FAILED_TRANSACTION`. A `postgres.js` transaction `sql` proves an open transaction; a transaction that already failed gives `statementFailed` with `25P02`.
 
 Retry means: run your whole transaction again. The send never sends again inside the call.
+
+A throw from `app.sendIn` (a `CoreError` such as `CORE_STOPPED`, or a defect of the package) states no after-state: the statement may have run. Roll your transaction back.
 
 ## What the Statement Does
 

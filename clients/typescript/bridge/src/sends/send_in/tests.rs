@@ -1,9 +1,25 @@
-use horsies_core::{CommandId, LineStage, SqlStateCode, SqlStateOf, TaskSendInError};
+use std::sync::Arc;
+
+use horsies_core::handle::HandleConnection;
+use horsies_core::manifest::parse_producer_manifest;
+use horsies_core::{
+    ClientFamily, CommandId, LineStage, PoolProfile, SqlStateCode, SqlStateOf, TaskSendInError,
+};
 use uuid::Uuid;
 
 use super::*;
+use crate::sends::key_horizon::SendKeyArg;
+use crate::sends::send::{DeadlineFact, DelayFact, OptionalText, RetentionRecord};
+use crate::values::boundary::bigint_of_i64;
 
 const HOLDER: Uuid = Uuid::from_u128(0x0189_0a5d_ac96_774b_bcce_b302_099a_8057);
+
+/// The command id of the refusals of the tests: a UUIDv7.
+const REFUSED_COMMAND: &str = "01890a5d-ac96-774b-bcce-b302099a8058";
+
+fn refused_command() -> CommandId {
+    CommandId::parse(REFUSED_COMMAND).expect("a UUIDv7")
+}
 
 fn database() -> AppDatabaseName {
     AppDatabaseName::parse("core").expect("core is an app database name")
@@ -15,11 +31,12 @@ fn state(code: &str) -> SqlStateCode {
 
 #[test]
 fn a_key_conflict_is_refused_with_its_holder_and_leaves_the_transaction_usable() {
-    let record = error_record(TaskSendInError::<KeptByCaller>::Refused(
-        TaskSendRefused::KeyConflict {
+    let record = error_record(TaskSendInError::<KeptByCaller>::Refused {
+        command_id: refused_command(),
+        refusal: TaskSendRefused::KeyConflict {
             holder_task_id: HOLDER,
         },
-    ));
+    });
     assert_eq!(
         record.transaction_after,
         TransactionAfterName::UsableAnswerWritten
@@ -28,6 +45,7 @@ fn a_key_conflict_is_refused_with_its_holder_and_leaves_the_transaction_usable()
     assert_eq!(
         record.error,
         SendInErrorDetail::Refused {
+            command_id: REFUSED_COMMAND.to_owned(),
             refusal: TaskSendRefusedRecord::TaskKeyConflict {
                 holder_task_id: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned()
             }
@@ -37,11 +55,12 @@ fn a_key_conflict_is_refused_with_its_holder_and_leaves_the_transaction_usable()
 
 #[test]
 fn an_unregistered_class_is_refused_with_its_key_and_writes_nothing() {
-    let record = error_record(TaskSendInError::<KeptByCaller>::Refused(
-        TaskSendRefused::RetentionClassNotRegistered {
+    let record = error_record(TaskSendInError::<KeptByCaller>::Refused {
+        command_id: refused_command(),
+        refusal: TaskSendRefused::RetentionClassNotRegistered {
             class_key: "standard_8d".to_owned(),
         },
-    ));
+    });
     assert_eq!(
         record.transaction_after,
         TransactionAfterName::UsableNothingWritten
@@ -50,6 +69,7 @@ fn an_unregistered_class_is_refused_with_its_key_and_writes_nothing() {
     assert_eq!(
         record.error,
         SendInErrorDetail::Refused {
+            command_id: REFUSED_COMMAND.to_owned(),
             refusal: TaskSendRefusedRecord::TaskRetentionClassNotRegistered {
                 class_key: "standard_8d".to_owned()
             }
@@ -259,8 +279,10 @@ fn a_handle_whose_open_fails_is_handle_connect_failed_with_the_retry_rule_of_its
         record.error,
         SendInErrorDetail::HandleConnectFailed { .. }
     ));
-    let read = command_read_failed(&CommandReadError::Connect(
-        horsies_core::BrokerError::ConnectionFailed("refused".to_owned()),
+    let read = command_read_failed(&CommandReadError::HandleConnectFailed(
+        CommandReadHandleError::Open(horsies_core::BrokerError::ConnectionFailed(
+            "refused".to_owned(),
+        )),
     ));
     assert!(matches!(
         read,
@@ -268,5 +290,93 @@ fn a_handle_whose_open_fails_is_handle_connect_failed_with_the_retry_rule_of_its
             error: CommandReadErrorDetail::HandleConnectFailed { .. },
             ..
         }
+    ));
+}
+
+/// The producer manifest of a sending handle that declares no app database,
+/// on a server that does not answer.
+const NO_APP_DATABASE_MANIFEST: &str = r#"{
+    "manifest_version": 1,
+    "database": {
+        "database_url": "postgresql://user:secret@127.0.0.1:1/none",
+        "session_database": {"kind": "SAME_AS_DATABASE_URL"},
+        "pgbouncer_transaction_mode": false,
+        "pool_pre_ping": true,
+        "pool_size": 1,
+        "max_overflow": 0,
+        "pool_timeout_seconds": 1,
+        "pool_recycle": {"kind": "AFTER_SECONDS", "seconds": 1800},
+        "echo": false,
+        "tcp_keepalives": {
+            "kind": "ON",
+            "idle_seconds": 30,
+            "interval_seconds": 10,
+            "probes": 3
+        },
+        "tcp_user_timeout": {"kind": "AFTER", "milliseconds": 30000}
+    },
+    "schema": "MIGRATE_AND_VALIDATE",
+    "send": {
+        "retain_rerun_input_default": false
+    },
+    "app_databases": {}
+}"#;
+
+/// A first send of the task `report` with the input `{}`, whose task id is
+/// a command id (a UUIDv7).
+fn report_command() -> EnqueueCommand {
+    send_in_command(
+        EnqueueRequest {
+            task_id: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+            task_name: "report".to_owned(),
+            queue_name: "default".to_owned(),
+            priority: 100.0,
+            input_json: "{}".to_owned(),
+            sent_at_micros: bigint_of_i64(1_786_525_812_654_321),
+            deadline: DeadlineFact::NoDeadline,
+            delay: DelayFact::NoDelay,
+            task_options: OptionalText::None,
+            idempotency_key: SendKeyArg::Unkeyed,
+            retention: RetentionRecord::ClassKey {
+                key: "standard_30d".to_owned(),
+            },
+        },
+        TraceArgument::NoCarrier,
+    )
+    .expect("the request crosses")
+}
+
+/// The sending handle checks the name before its open: a handle that
+/// declares no `core` gives `AppDatabaseNotDeclared`, and no connect starts.
+/// Without the check, the prepare opens the handle and fails to connect.
+#[tokio::test]
+async fn a_name_that_the_sending_handle_does_not_declare_fails_the_prepare_before_any_connect() {
+    let manifest =
+        parse_producer_manifest(NO_APP_DATABASE_MANIFEST).expect("the manifest is complete");
+    let handle = Arc::new(LazyHandle::new(
+        manifest,
+        PoolProfile::Producer,
+        ClientFamily::TypeScript,
+    ));
+    let producer = ProducerHandle::ChildHost(Arc::clone(&handle));
+    let prepared = prepare_operation(producer, report_command(), database()).await;
+    match prepared {
+        SendInPreparation::Failed {
+            error:
+                SendInErrorRecord {
+                    error: SendInErrorDetail::AppDatabaseNotDeclared { database, declared },
+                    transaction_after,
+                    ..
+                },
+        } => {
+            assert_eq!(database, "core");
+            assert!(declared.is_empty());
+            assert_eq!(transaction_after, TransactionAfterName::Unchanged);
+        }
+        other => panic!("the sending handle declares no core, got {other:?}"),
+    }
+    assert!(matches!(
+        handle.connection(),
+        HandleConnection::NeverConnected
     ));
 }

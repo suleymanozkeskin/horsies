@@ -76,7 +76,8 @@ export type SendInErrorDetail =
       readonly expectedInstallationId: string;
       readonly found: FoundInstallationRecord;
     }
-  | { readonly kind: "refused"; readonly refusal: TaskSendRefusedRecord }
+  /** The statement refused the command `commandId`, the canonical text of the core's id of the refused command. */
+  | { readonly kind: "refused"; readonly commandId: string; readonly refusal: TaskSendRefusedRecord }
   | { readonly kind: "horsiesSchemaMissing"; readonly database: string; readonly sqlState: string }
   | { readonly kind: "releaseLineNotRead"; readonly database: string; readonly sqlState: string; readonly cause: CauseRecord }
   | { readonly kind: "statementFailed"; readonly database: string; readonly sqlState: SqlStateRecord }

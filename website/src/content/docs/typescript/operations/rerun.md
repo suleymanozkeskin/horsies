@@ -191,7 +191,7 @@ export async function rerunWithAudit(
 ```
 
 - `sql.begin` commits when its callback returns. After an error, throw from the callback so that `sql.begin` rolls back.
-- The root `sql` and a reserved `sql` fail the typecheck: each of their queries can run outside the caller's transaction.
+- The root `sql` and a reserved `sql` fail the typecheck: each of their queries can run outside the caller's transaction. A root `sql` passed at run time (from JavaScript or through a cast) runs nothing: `NO_OPEN_TRANSACTION` with the state `notATransaction`.
 - The adapter sends each parameter typed as `text`; the cast in the SQL text converts it on the server. It reads each row raw. A cell that is not UTF-8 text gives `CONTRACT_VIOLATION`.
 
 ### What the Call Does in the Caller's Transaction

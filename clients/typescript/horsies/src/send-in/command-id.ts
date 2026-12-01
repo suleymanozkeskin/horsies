@@ -31,8 +31,11 @@ const COMMAND_ID_VERSION = 7;
 /** The radix of the version digit. */
 const HEX_RADIX = 16;
 
-/** The command id of a task send, with the read form of its task. */
-class TaskSendCommandId implements CommandId<TaskSendApplied<never, never>, TaskSendRefused> {
+/**
+ * The command id of a task send, with the read form of its task. The type-only brand of `CommandId` is not a member at
+ * run time, so the class gives the rest of the interface, and `commandIdOf` types it.
+ */
+class TaskSendCommandId {
   readonly text: string;
   readonly #readForm: ReadForm;
 
@@ -52,17 +55,24 @@ class TaskSendCommandId implements CommandId<TaskSendApplied<never, never>, Task
   }
 }
 
+/** The typed command id of `text`, a command of a task of `readForm`. Pure. */
+function commandIdOf<A, R>(text: string, readForm: ReadForm): CommandId<A, R> {
+  // SAFETY: `commandTypes` is a type-only key, and this module is the one maker of command ids; the class gives `text`
+  // and `toString`, and the answer types are the type parameters of the caller, which names the command's kind.
+  return new TaskSendCommandId(text, readForm) as unknown as CommandId<A, R>;
+}
+
 /** The command id of a send whose task id the core minted as a UUIDv7. Pure. */
 export function taskSendCommandId<O, E extends string>(
   text: string,
   readForm: ReadForm,
 ): CommandId<TaskSendApplied<O, E>, TaskSendRefused> {
-  return new TaskSendCommandId(text, readForm);
+  return commandIdOf(text, readForm);
 }
 
 /** The command id of a refused send of a task of `readForm`: it is never applied. Pure. */
 export function refusedCommandId(text: string, readForm: ReadForm): CommandId<never, TaskSendRefused> {
-  return new TaskSendCommandId(text, readForm);
+  return commandIdOf(text, readForm);
 }
 
 /** The typed command id of a stored `text` for a task of `readForm`, or why the text is not one. Pure. */

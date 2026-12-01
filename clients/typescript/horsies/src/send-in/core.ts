@@ -2,14 +2,18 @@
 // access of this thread: the addon on a main thread, the seat relay in a seat isolate. Each value that crosses is plain
 // data: the caller's transaction object stays in the thread of the call, and only its statement and its row cross.
 //
-// - In a seat isolate each operation can answer `seatRelayFull`: the relay held its bound and sent nothing.
+// - A send starts first (`start`). In a seat isolate the relay admits it: at its bound of admitted sends the start is
+//   `seatRelayFull`, and nothing was sent. The admitted send holds its place until it ends (`end`).
+// - In a seat isolate the prepare can answer `seatRelayFull`: the relay held its bound and sent nothing; no statement
+//   ran. The answer of the row and the failure classification come after the statement: they go on the place of the
+//   admitted send and never answer `seatRelayFull`.
 // - A core operation in a worker thread with no core throws `AddonOutsideMainThread`.
 // - The area adds its entry to `SeatOperationMap` here (declaration merging); the seats package serves each operation
 //   on the main thread with `serveSendInSeatOperation`.
 
 import { threadId } from "node:worker_threads";
 
-import type { CoreAccess, SeatRelay } from "../app/core-access.ts";
+import type { CoreAccess, RelayAdmission, SeatRelay } from "../app/core-access.ts";
 import type { CallerRowArg } from "../native/facades/rerun.ts";
 import type { CoreHandle } from "../native/handle/core-handle.ts";
 import type { EnqueueRequest } from "../native/sends/addon.ts";
@@ -41,12 +45,32 @@ export interface SendInRow {
 /** The core's error of a driver failure of the statement. */
 export type SendInFailureRead = { readonly kind: "failed"; readonly error: SendInErrorRecord };
 
+/**
+ * The operations of one started send in the caller's transaction. The send calls `end` once, after its last operation:
+ * in a seat isolate its place of the relay is free again.
+ */
+export interface SendInOperations {
+  prepare(request: EnqueueRequest, trace: TraceArgument, database: string): Promise<SendInPreparation | SeatRelayFullOutcome>;
+  answer(row: SendInRow): Promise<SendInAnswerRecord>;
+  failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead>;
+  end(): void;
+}
+
+/** The start of one send: its operations, or `seatRelayFull` (the relay of a seat isolate holds its bound of sends). */
+export type SendInStart = { readonly kind: "started"; readonly send: SendInOperations } | SeatRelayFullOutcome;
+
 /** The core operations of a send in the caller's transaction, in the form of any thread. */
 export interface SendInCore {
-  prepare(request: EnqueueRequest, trace: TraceArgument, database: string): Promise<SendInPreparation | SeatRelayFullOutcome>;
-  answer(row: SendInRow): Promise<SendInAnswerRecord | SeatRelayFullOutcome>;
-  failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead | SeatRelayFullOutcome>;
+  start(): SendInStart;
   commandResult(commandId: string): Promise<CommandRead | SeatRelayFullOutcome>;
+}
+
+/** The calls of the addon of a main thread: no relay, so none answers `seatRelayFull`. */
+export interface SendInAddonCalls {
+  prepare(request: EnqueueRequest, trace: TraceArgument, database: string): Promise<SendInPreparation>;
+  answer(row: SendInRow): Promise<SendInAnswerRecord>;
+  failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead>;
+  commandResult(commandId: string): Promise<CommandRead>;
 }
 
 /** One operation that a seat isolate asks its child's main thread for. */
@@ -85,6 +109,11 @@ export function sendInCoreOf(core: CoreAccess): SendInCore {
 
 /** The operations on the addon of a main thread, with the app's core handle. */
 export function addonSendInCore(handle: CoreHandle): SendInCore {
+  return mainThreadSendInCore(addonSendInCalls(handle));
+}
+
+/** The calls of the addon with the app's core handle `handle`. */
+export function addonSendInCalls(handle: CoreHandle): SendInAddonCalls {
   return Object.freeze({
     prepare: async (request: EnqueueRequest, trace: TraceArgument, database: string) =>
       prepareSendIn(handle, request, trace, database),
@@ -98,45 +127,85 @@ export function addonSendInCore(handle: CoreHandle): SendInCore {
   });
 }
 
+/** The operations of a main thread on `calls`: a send starts at once, and its end frees nothing. */
+export function mainThreadSendInCore(calls: SendInAddonCalls): SendInCore {
+  const send: SendInOperations = Object.freeze({
+    prepare: calls.prepare,
+    answer: calls.answer,
+    failure: calls.failure,
+    end: () => undefined,
+  });
+
+  return Object.freeze({
+    start: (): SendInStart => Object.freeze({ kind: "started", send }),
+    commandResult: calls.commandResult,
+  });
+}
+
 /** The operations of a worker thread with no core: each throws `AddonOutsideMainThread`. */
 function noSendInCore(): SendInCore {
   const refuse = async (): Promise<never> => {
     throw new AddonOutsideMainThread({ threadId });
   };
 
-  return Object.freeze({ prepare: refuse, answer: refuse, failure: refuse, commandResult: refuse });
+  return Object.freeze({
+    start: (): SendInStart => {
+      throw new AddonOutsideMainThread({ threadId });
+    },
+    commandResult: refuse,
+  });
 }
 
 /** The operations of a seat isolate: each goes through the relay to its child's main thread. */
 function relayedSendInCore(relay: SeatRelay): SendInCore {
-  const ask = async (operation: SendInSeatOperation): Promise<SendInSeatReply | SeatRelayFullOutcome> => {
-    const answer = await relay.request("sendIn", operation);
-
-    return answer.kind === "reply" ? answer.reply : answer;
-  };
-
   return Object.freeze({
-    prepare: async (request: EnqueueRequest, trace: TraceArgument, database: string) => {
-      const reply = await ask({ kind: "prepare", request, trace, database });
+    start: (): SendInStart => {
+      const admitted = relay.admit();
 
-      return reply.kind === "prepare" ? reply.prepared : relayFullOr(reply, "prepare");
-    },
-    answer: async (row: SendInRow) => {
-      const reply = await ask({ kind: "answer", row });
-
-      return reply.kind === "answer" ? reply.answer : relayFullOr(reply, "answer");
-    },
-    failure: async (database: string, sqlState: SqlStateRecord) => {
-      const reply = await ask({ kind: "failure", database, sqlState });
-
-      return reply.kind === "failure" ? reply.failed : relayFullOr(reply, "failure");
+      return admitted.kind === "admitted" ? Object.freeze({ kind: "started", send: admittedSend(relay, admitted.admission) }) : admitted;
     },
     commandResult: async (commandId: string) => {
-      const reply = await ask({ kind: "commandResult", commandId });
+      const reply = await ask(relay, { kind: "commandResult", commandId });
 
       return reply.kind === "commandResult" ? reply.read : relayFullOr(reply, "commandResult");
     },
   });
+}
+
+/** The operations of the send that `admission` admitted: the prepare under the relay's bounds, the rest on its place. */
+function admittedSend(relay: SeatRelay, admission: RelayAdmission): SendInOperations {
+  return Object.freeze({
+    prepare: async (request: EnqueueRequest, trace: TraceArgument, database: string) => {
+      const reply = await ask(relay, { kind: "prepare", request, trace, database });
+
+      return reply.kind === "prepare" ? reply.prepared : relayFullOr(reply, "prepare");
+    },
+    answer: async (row: SendInRow) => {
+      const reply = await admission.followUp("sendIn", { kind: "answer", row });
+
+      return reply.kind === "answer" ? reply.answer : otherReply(reply, "answer");
+    },
+    failure: async (database: string, sqlState: SqlStateRecord) => {
+      const reply = await admission.followUp("sendIn", { kind: "failure", database, sqlState });
+
+      return reply.kind === "failure" ? reply.failed : otherReply(reply, "failure");
+    },
+    end: () => {
+      admission.end();
+    },
+  });
+}
+
+/** Ask `relay` for `operation` under its bounds: the reply, or the relay's `seatRelayFull`. */
+async function ask(relay: SeatRelay, operation: SendInSeatOperation): Promise<SendInSeatReply | SeatRelayFullOutcome> {
+  const answer = await relay.request("sendIn", operation);
+
+  return answer.kind === "reply" ? answer.reply : answer;
+}
+
+/** A reply of another kind than `asked`: a defect. */
+function otherReply(reply: SendInSeatReply, asked: SendInSeatOperation["kind"]): never {
+  throw new ClientDefect({ subject: "seat relay", rule: `the reply to ${asked} is ${reply.kind}` });
 }
 
 /** The relay's `seatRelayFull`, or the defect of a reply of another kind than `asked`. */
@@ -151,28 +220,18 @@ function relayFullOr(
   throw new ClientDefect({ subject: "seat relay", rule: `the reply to ${asked} is ${reply.kind}` });
 }
 
-/** Run one operation of a seat isolate on the main thread's `core`. */
-export async function serveSendInSeatOperation(core: SendInCore, operation: SendInSeatOperation): Promise<SendInSeatReply> {
+/** Run one operation of a seat isolate on the main thread's addon `calls`. */
+export async function serveSendInSeatOperation(calls: SendInAddonCalls, operation: SendInSeatOperation): Promise<SendInSeatReply> {
   switch (operation.kind) {
     case "prepare":
-      return { kind: "prepare", prepared: mainThreadAnswer(await core.prepare(operation.request, operation.trace, operation.database)) };
+      return { kind: "prepare", prepared: await calls.prepare(operation.request, operation.trace, operation.database) };
     case "answer":
-      return { kind: "answer", answer: mainThreadAnswer(await core.answer(operation.row)) };
+      return { kind: "answer", answer: await calls.answer(operation.row) };
     case "failure":
-      return { kind: "failure", failed: mainThreadAnswer(await core.failure(operation.database, operation.sqlState)) };
+      return { kind: "failure", failed: await calls.failure(operation.database, operation.sqlState) };
     case "commandResult":
-      return { kind: "commandResult", read: mainThreadAnswer(await core.commandResult(operation.commandId)) };
+      return { kind: "commandResult", read: await calls.commandResult(operation.commandId) };
     default:
       return unreachable(operation, "serveSendInSeatOperation");
   }
-}
-
-/** The answer of the main thread's addon, which never answers `seatRelayFull`: such an answer is a defect. */
-function mainThreadAnswer<T extends { readonly kind: string }>(answer: T | SeatRelayFullOutcome): T {
-  if (answer.kind === "seatRelayFull") {
-    throw new ClientDefect({ subject: "serveSendInSeatOperation", rule: "the main thread reaches the core through the addon" });
-  }
-
-  // SAFETY: the one other member of the union is `T`, checked on the line above by its `kind`.
-  return answer as T;
 }

@@ -31,7 +31,6 @@ export {
   type TaskSendInTransactionNotUsable,
   type TaskSendInTransactionOnOtherDatabase,
   type TransactionNotUsableReason,
-  type TypeScriptNotUsableReason,
 } from "./errors.ts";
 
 export type {

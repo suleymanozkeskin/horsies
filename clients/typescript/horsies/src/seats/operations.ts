@@ -27,7 +27,7 @@ import {
 } from "../thrown-errors.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { serveWorkflowsSeatOperation } from "../workflow/core.ts";
-import { addonSendInCore, serveSendInSeatOperation } from "../send-in/core.ts";
+import { addonSendInCalls, serveSendInSeatOperation } from "../send-in/core.ts";
 import type { RelayedRefusal, SeatAnswer, SeatReply, SeatRequest } from "./protocol.ts";
 
 /** The facade parts of the addon that the main thread runs for the isolates, each loaded at its first use. */
@@ -87,7 +87,7 @@ async function areaReply(core: CoreAccess, facades: FacadeAddons, request: SeatR
     case "workflows":
       return { area, reply: await serveWorkflowsSeatOperation(producerOf(core).workflows, request.operation) };
     case "sendIn":
-      return { area, reply: await serveSendInSeatOperation(addonSendInCore(appCoreHandle(core)), request.operation) };
+      return { area, reply: await serveSendInSeatOperation(addonSendInCalls(appCoreHandle(core)), request.operation) };
     default:
       return unreachable(area, "areaReply");
   }

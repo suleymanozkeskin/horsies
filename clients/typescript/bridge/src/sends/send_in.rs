@@ -29,10 +29,10 @@ use horsies_core::core::config::app_databases::{AppDatabaseLocation, AppDatabase
 use horsies_core::db::Transience;
 use horsies_core::handle::CoreConnection as LazyHandle;
 use horsies_core::{
-    CallerTransactionAfter, CommandId, CommandReadError, CommandResult, FailureCause,
-    FoundInstallation, InstallationId, LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine,
-    SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied,
-    TaskSendInError, TaskSendRefused,
+    CallerTransactionAfter, CommandId, CommandReadError, CommandReadHandleError, CommandResult,
+    FailureCause, FoundInstallation, InstallationId, LineAdvanceSeen, LineReadFailure, LineStage,
+    ReleaseLine, SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf,
+    TaskSendApplied, TaskSendInError, TaskSendRefused,
 };
 use napi::bindgen_prelude::Object;
 use napi::Env;
@@ -317,7 +317,10 @@ pub enum SendInErrorDetail {
         expected_installation_id: String,
         found: FoundInstallationRecord,
     },
+    /// The statement refused the command `command_id` (the core's id of the
+    /// refused command, the canonical text of a UUIDv7).
     Refused {
+        command_id: String,
         refusal: TaskSendRefusedRecord,
     },
     HorsiesSchemaMissing {
@@ -630,7 +633,9 @@ fn answer_of(
             command_id: command_id.to_string(),
         },
         Err(refusal) => SendInAnswerRecord::Failed {
-            error: error_record(refusal.into_error::<KeptByCaller>(database)),
+            error: error_record(
+                refusal.into_error::<KeptByCaller>(database, statement.command_id()),
+            ),
         },
     })
 }
@@ -737,7 +742,11 @@ fn command_id_of(text: &str) -> Result<CommandId, BoundaryRefusal> {
 async fn command_operation(producer: ProducerHandle, command_id: CommandId) -> CommandRead {
     let broker = match producer.lazy_handle().broker().await {
         Ok(broker) => broker,
-        Err(error) => return command_read_failed(&CommandReadError::Connect(error)),
+        Err(error) => {
+            return command_read_failed(&CommandReadError::HandleConnectFailed(
+                CommandReadHandleError::Open(error),
+            ))
+        }
     };
     match broker.task_send_command_result(command_id).await {
         Ok(result) => CommandRead::Read {
@@ -766,11 +775,9 @@ fn command_result_record(
 /// The record of a failed read of a command's answer. Pure.
 fn command_read_failed(error: &CommandReadError) -> CommandRead {
     let detail = match error {
-        CommandReadError::Connect(_) | CommandReadError::HandleConnectFailed(_) => {
-            CommandReadErrorDetail::HandleConnectFailed {
-                cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
-            }
-        }
+        CommandReadError::HandleConnectFailed(_) => CommandReadErrorDetail::HandleConnectFailed {
+            cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
+        },
         CommandReadError::ReadFailed(_) => CommandReadErrorDetail::ReadFailed {
             cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
         },
@@ -855,8 +862,12 @@ fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
             expected_installation_id: text_of_uuid(expected.as_uuid()),
             found: found_installation(found),
         },
-        TaskSendInError::Refused(refused) => SendInErrorDetail::Refused {
-            refusal: refused.into(),
+        TaskSendInError::Refused {
+            command_id,
+            refusal,
+        } => SendInErrorDetail::Refused {
+            command_id: command_id.to_string(),
+            refusal: refusal.into(),
         },
         TaskSendInError::HorsiesSchemaMissing {
             database,
@@ -953,8 +964,10 @@ impl CoreFailureSource for CommandReadError {
     fn cause_class(&self) -> FailureCause {
         match self {
             Self::ReadFailed(failure) => failure.failure_cause(),
-            Self::Connect(error) => error.failure_cause(),
-            Self::HandleConnectFailed(_) => FailureCause::PreconditionFailed,
+            Self::HandleConnectFailed(CommandReadHandleError::Open(error)) => error.failure_cause(),
+            Self::HandleConnectFailed(CommandReadHandleError::PoolsNotReopened(_)) => {
+                FailureCause::PreconditionFailed
+            }
             Self::AnswerUnreadable { .. } => FailureCause::ContractViolation,
         }
     }

@@ -15,14 +15,15 @@ export type CommandTypes<A, R> = { readonly applied: A; readonly refused: R };
 /**
  * The id of one command: a UUIDv7, minted at the call. For a task send it is also the id of the task that the command
  * creates. `text` is the canonical UUID text; `app.parseCommandId(task, text)` gives the typed id of a stored text. `A`
- * and `R` are the applied and refused answers of the command's kind, for the type checker only.
+ * and `R` are the applied and refused answers of the command's kind, for the type checker only. Only the package makes
+ * a command id (`app.sendIn`, `app.parseCommandId`): a plain object with `text` is not one.
  */
 export interface CommandId<A, R> {
   /** The canonical UUID text: lower-case, hyphenated. */
   readonly text: string;
   /** The canonical UUID text. */
   toString(): string;
-  readonly [commandTypes]?: CommandTypes<A, R>;
+  readonly [commandTypes]: CommandTypes<A, R>;
 }
 
 /** The answer of a call in the caller's transaction: the command is recorded and not refused. */

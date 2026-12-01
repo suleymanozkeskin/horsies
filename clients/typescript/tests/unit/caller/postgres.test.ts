@@ -1,6 +1,6 @@
 // The `postgres.js` adapter with a fake transaction `sql`: each parameter goes typed as text, each
 // cell comes back raw as the server's text, one row is the answer, and a driver failure is a value.
-// It never commits.
+// It never commits. A root `sql` (one with a `begin` function) runs nothing.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -116,6 +116,18 @@ describe("postgresTransaction", () => {
       ok: false,
       error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "22P02" } },
     });
+  });
+
+  test("refuses a root sql, which has a begin function, as noOpenTransaction notATransaction; nothing runs", async () => {
+    const { sql, queries } = fakeSql(async () => [[bytesOf("ENQUEUED")]]);
+    // SAFETY: a JavaScript caller, a cast or an `any` can pass the root `sql`; the type refuses it, so the test casts.
+    const root = Object.assign({ begin: async () => undefined }, sql) as PostgresTransactionSql<FakeParameter>;
+
+    assert.deepEqual(await postgresTransaction(root).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "noOpenTransaction", state: { kind: "notATransaction" } },
+    });
+    assert.deepEqual(queries, []);
   });
 
   test("gives a throw of the driver before the query as driverFailed", async () => {

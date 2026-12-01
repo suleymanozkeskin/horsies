@@ -116,6 +116,9 @@ export function countingRelay(read: TaskInfoRead): { readonly access: CoreAccess
 
       return { kind: "reply", reply };
     },
+    admit: () => {
+      throw new Error("a read admits no send");
+    },
   };
 
   return { access: { kind: "seatRelay", relay }, requests: () => requests };

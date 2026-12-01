@@ -820,9 +820,14 @@ export async function placeOrder(app: Horsies, client: PoolClient, orderId: numb
   has `transactionAfter` and `retry`: after `ABORTED` or `MAY_HAVE_WRITTEN`,
   roll back; `WHOLE_TRANSACTION` means run the whole transaction again. The
   call never resends.
+- A throw from `app.sendIn` (a `CoreError`, a defect) states no
+  after-state: roll the transaction back.
+- In a `SHARED_THREAD` body, `seatRelayFull` comes only before the
+  statement: nothing ran, and the transaction is as it was.
 - The adapters are `horsies/caller/pg` and `horsies/caller/postgres`
-  (`monitoring.md`, Rerun). A `pg` client with no `BEGIN` is
-  `transactionNotUsable` with `NO_OPEN_TRANSACTION`.
+  (`monitoring.md`, Rerun). A `pg` client with no `BEGIN`, or the root
+  `sql` of `postgres.js`, is `transactionNotUsable` with
+  `NO_OPEN_TRANSACTION`, and nothing runs.
 - A database with no horsies schema is `horsiesSchemaMissing`; another
   horsies database is `transactionOnOtherDatabase`.
 

@@ -1,5 +1,6 @@
 // The harness of the send-in tests: a send context with a fake producer, a fake send-in core that answers from a
-// script and records each call, and a fake caller transaction that answers from a script and records each statement.
+// script and records each call (and each start and end of a send), the fake addon calls of a main thread, and a fake
+// caller transaction that answers from a script and records each statement.
 
 import assert from "node:assert/strict";
 
@@ -20,7 +21,13 @@ import type {
 } from "../../../horsies/src/native/sends/send-in.ts";
 import type { TraceArgument } from "../../../horsies/src/native/values/records.ts";
 import { AppDatabase, type AppDatabases, parseAppDatabases } from "../../../horsies/src/send-in/app-databases.ts";
-import type { SendInCore, SendInFailureRead, SendInRow } from "../../../horsies/src/send-in/core.ts";
+import type {
+  SendInAddonCalls,
+  SendInCore,
+  SendInFailureRead,
+  SendInOperations,
+  SendInRow,
+} from "../../../horsies/src/send-in/core.ts";
 import type { SendInContext } from "../../../horsies/src/send-in/send-in.ts";
 import type { SendContext } from "../../../horsies/src/send/send.ts";
 import type { SeatRelayFullOutcome } from "../../../horsies/src/seats/relay-full.ts";
@@ -70,27 +77,36 @@ export function errorRecord(
   return { message: `core text of ${error.kind}`, transactionAfter, retry, error };
 }
 
+/** The answer of the fake core to the row: a record, or a throw (a `CoreError` of the call, a defect). */
+export type AnswerScript = { readonly kind: "record"; readonly record: SendInAnswerRecord } | { readonly kind: "throw"; readonly cause: Error };
+
 /** The answers of the fake core. */
 export type CoreScript = {
+  /** The start of a send: a relay at its bound of admitted sends. Without it, the send starts. */
+  readonly start?: SeatRelayFullOutcome;
   readonly prepare?: SendInPreparation | SeatRelayFullOutcome;
-  readonly answer?: SendInAnswerRecord | SeatRelayFullOutcome;
-  readonly failure?: SendInFailureRead | SeatRelayFullOutcome;
+  readonly answer?: AnswerScript;
+  readonly failure?: SendInFailureRead;
   readonly read?: CommandRead | SeatRelayFullOutcome;
 };
 
-/** The calls that the fake core recorded. */
+/** The calls that the fake core recorded; `lifecycle` holds each start and each end of a send, in order. */
 export type CoreCalls = {
+  readonly lifecycle: ("start" | "end")[];
   readonly prepares: { readonly request: EnqueueRequest; readonly trace: TraceArgument; readonly database: string }[];
   readonly answers: SendInRow[];
   readonly failures: { readonly database: string; readonly sqlState: SqlStateRecord }[];
   readonly reads: string[];
 };
 
-/** A send-in core that answers from `script` and records each call. */
-export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendInCore; readonly calls: CoreCalls } {
-  const calls: CoreCalls = { prepares: [], answers: [], failures: [], reads: [] };
+/** The answer of the fake core to the failure of a statement on `database` with `sqlState`. */
+function statementFailedRead(database: string, sqlState: SqlStateRecord): SendInFailureRead {
+  return { kind: "failed", error: errorRecord({ kind: "statementFailed", database, sqlState }, "ABORTED", "DRIVER_RULE") };
+}
 
-  const core: SendInCore = {
+/** The operations of one send of the fake core. */
+function fakeOperations(script: CoreScript, calls: CoreCalls): SendInOperations {
+  return {
     prepare: async (request, trace, database) => {
       calls.prepares.push({ request, trace, database });
 
@@ -99,12 +115,35 @@ export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendIn
     answer: async (row) => {
       calls.answers.push(row);
 
-      return script.answer ?? QUEUED;
+      const answer = script.answer ?? { kind: "record", record: QUEUED };
+
+      if (answer.kind === "throw") {
+        throw answer.cause;
+      }
+
+      return answer.record;
     },
     failure: async (database, sqlState) => {
       calls.failures.push({ database, sqlState });
 
-      return script.failure ?? { kind: "failed", error: errorRecord({ kind: "statementFailed", database, sqlState }, "ABORTED", "DRIVER_RULE") };
+      return script.failure ?? statementFailedRead(database, sqlState);
+    },
+    end: () => {
+      calls.lifecycle.push("end");
+    },
+  };
+}
+
+/** A send-in core that answers from `script` and records each call. */
+export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendInCore; readonly calls: CoreCalls } {
+  const calls: CoreCalls = { lifecycle: [], prepares: [], answers: [], failures: [], reads: [] };
+  const send = fakeOperations(script, calls);
+
+  const core: SendInCore = {
+    start: () => {
+      calls.lifecycle.push("start");
+
+      return script.start ?? { kind: "started", send };
     },
     commandResult: async (commandId) => {
       calls.reads.push(commandId);
@@ -114,6 +153,16 @@ export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendIn
   };
 
   return { core, calls };
+}
+
+/** The addon calls of a main thread, answered at once: the prepared statement, `QUEUED`, a statement failure, no record. */
+export function fakeAddonCalls(): SendInAddonCalls {
+  return {
+    prepare: async () => PREPARED_SEND_IN,
+    answer: async () => QUEUED,
+    failure: async (database, sqlState) => statementFailedRead(database, sqlState),
+    commandResult: async () => ({ kind: "read", result: { kind: "commandNotRecorded" } }),
+  };
 }
 
 /** The answer of a fake transaction: a result, or a throw. */

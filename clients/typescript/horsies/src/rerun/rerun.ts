@@ -216,6 +216,8 @@ function noOpenTransactionCause(state: CallerConnectionState): string {
       return "the caller's client is not connected";
     case "unrecognized":
       return `the caller's driver gives the transaction status ${JSON.stringify(state.status)}, not an open transaction`;
+    case "notATransaction":
+      return "the caller's value is a pool or a root handle, not one transaction (postgres.js: the root sql, not the transaction sql of sql.begin)";
     default:
       return unreachableInput(state, "caller connection state");
   }

@@ -1,6 +1,6 @@
 // The send in the caller's transaction with a fake core and a fake transaction: one test per row of the outcome map of
 // the statement, per error of the core, per refusal before the statement, and per state of the caller's connection;
-// the read of a command's answer per answer; the command id parse.
+// the start and the end of a send in each outcome; the read of a command's answer per answer; the command id parse.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -86,12 +86,12 @@ describe("a send whose statement the core answers", () => {
 
   test("REFUSED_KEY_CONFLICT is refused at the call with the holder, and the transaction stays usable", async () => {
     const record = errorRecord(
-      { kind: "refused", refusal: { kind: "taskKeyConflict", holderTaskId: HOLDER_TASK_ID } },
+      { kind: "refused", commandId: TASK_ID, refusal: { kind: "taskKeyConflict", holderTaskId: HOLDER_TASK_ID } },
       "USABLE_ANSWER_WRITTEN",
       "NEVER",
     );
 
-    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+    const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
 
     assert.ok(error.kind === "refused");
     assert.equal(error.commandId.text, TASK_ID);
@@ -110,17 +110,35 @@ describe("a send whose statement the core answers", () => {
 
   test("REFUSED_RETENTION_CLASS_NOT_REGISTERED is refused with the class key and wrote nothing", async () => {
     const record = errorRecord(
-      { kind: "refused", refusal: { kind: "taskRetentionClassNotRegistered", classKey: "standard_8d" } },
+      { kind: "refused", commandId: TASK_ID, refusal: { kind: "taskRetentionClassNotRegistered", classKey: "standard_8d" } },
       "USABLE_NOTHING_WRITTEN",
       "IN_NEW_TRANSACTION",
     );
 
-    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+    const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
 
     assert.equal(error.kind, "refused");
     assert.equal(error.kind === "refused" ? error.refusal.kind : "", "taskRetentionClassNotRegistered");
     assert.equal(error.kind === "refused" ? error.transactionAfter : "", "USABLE_NOTHING_WRITTEN");
     assert.equal(error.kind === "refused" ? error.retry : "", "IN_NEW_TRANSACTION");
+  });
+
+  test("the command id of a refusal is the core's, and a core id other than the sent task id is a TypeError", async () => {
+    const other = "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a62";
+
+    const record = errorRecord(
+      { kind: "refused", commandId: other, refusal: { kind: "taskKeyConflict", holderTaskId: HOLDER_TASK_ID } },
+      "USABLE_ANSWER_WRITTEN",
+      "NEVER",
+    );
+
+    await assert.rejects(sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } }), TypeError);
+  });
+
+  test("a queued command id other than the sent task id is a TypeError", async () => {
+    const other = "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a62";
+
+    await assert.rejects(sendIn({ script: { answer: { kind: "record", record: { kind: "queued", commandId: other } } } }), TypeError);
   });
 
   test("RELEASE_LINE_ADVANCED names the stored stage, this build's line, and the fence", async () => {
@@ -130,7 +148,7 @@ describe("a send whose statement the core answers", () => {
       "NEVER",
     );
 
-    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+    const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
 
     assert.deepEqual(error, {
       kind: "releaseLineAdvanced",
@@ -150,7 +168,7 @@ describe("a send whose statement the core answers", () => {
       "AFTER_LINE_SETTLES",
     );
 
-    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+    const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
 
     assert.equal(error.kind, "releaseLineNotYetAdvanced");
     assert.equal(error.kind === "releaseLineNotYetAdvanced" ? error.retry : "", "AFTER_LINE_SETTLES");
@@ -168,7 +186,7 @@ describe("a send whose statement the core answers", () => {
       "NEVER",
     );
 
-    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+    const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
 
     assert.equal(error.kind, "transactionOnOtherDatabase");
     assert.deepEqual(error.kind === "transactionOnOtherDatabase" ? error.found : {}, {
@@ -179,17 +197,12 @@ describe("a send whose statement the core answers", () => {
 
   test("a row outside the contract is ROW_REFUSED, and the statement may have written", async () => {
     const record = errorRecord({ kind: "rowRefused", database: "core", detail: "outcome \"LATER\"" }, "MAY_HAVE_WRITTEN", "NEVER");
-    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+    const error = errorOf((await sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } })).sent);
 
     assert.equal(error.kind, "rowRefused");
     assert.equal(error.kind === "rowRefused" ? error.transactionAfter : "", "MAY_HAVE_WRITTEN");
   });
 
-  test("SEAT_RELAY_FULL at the answer of the row is the relay's error", async () => {
-    const error = errorOf((await sendIn({ script: { answer: RELAY_FULL } })).sent);
-
-    assert.equal(error.kind, "seatRelayFull");
-  });
 });
 
 describe("a statement that the caller's driver fails", () => {
@@ -298,17 +311,6 @@ describe("a statement that the caller's driver fails", () => {
 
     assert.deepEqual(calls.failures, [{ database: "core", sqlState: { kind: "notADatabaseError" } }]);
   });
-
-  test("SEAT_RELAY_FULL at the failure is the relay's error", async () => {
-    const answer: TransactionAnswer = {
-      kind: "result",
-      result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "notADatabaseError" } } },
-    };
-
-    const error = errorOf((await sendIn({ script: { failure: RELAY_FULL } }, answer)).sent);
-
-    assert.equal(error.kind, "seatRelayFull");
-  });
 });
 
 describe("a caller's connection that cannot hold the statement", () => {
@@ -317,6 +319,7 @@ describe("a caller's connection that cannot hold the statement", () => {
     [{ kind: "failedTransaction" }, "FAILED_TRANSACTION"],
     [{ kind: "notConnected" }, "NOT_CONNECTED"],
     [{ kind: "unrecognized", status: "X" }, "NO_OPEN_TRANSACTION"],
+    [{ kind: "notATransaction" }, "NO_OPEN_TRANSACTION"],
   ];
 
   for (const [state, reason] of cases) {
@@ -427,6 +430,48 @@ describe("a send refused before any statement", () => {
 
     assert.equal(errorOf(sent).kind, "seatRelayFull");
     assert.equal(ran, 0);
+  });
+
+  test("SEAT_RELAY_FULL at the start sent nothing, and nothing ends", async () => {
+    const { sent, ran, calls } = await sendIn({ script: { start: RELAY_FULL } });
+
+    assert.equal(errorOf(sent).kind, "seatRelayFull");
+    assert.equal(ran + calls.prepares.length, 0);
+    assert.deepEqual(calls.lifecycle, ["start"]);
+  });
+});
+
+describe("the start and the end of a send", () => {
+  const notOpen: TransactionAnswer = { kind: "result", result: { ok: false, error: { kind: "noOpenTransaction", state: { kind: "idle" } } } };
+
+  const driverFailed: TransactionAnswer = {
+    kind: "result",
+    result: { ok: false, error: { kind: "driverFailed", driverError: new Error("gone"), sqlState: { kind: "notADatabaseError" } } },
+  };
+
+  const outcomes: readonly [string, HarnessParts, TransactionAnswer | undefined][] = [
+    ["a queued send", {}, undefined],
+    ["a prepare that the core refused", { script: { prepare: { kind: "refused", error: rawValidationFailed("bad key") } } }, undefined],
+    ["a prepare past the relay's bound", { script: { prepare: RELAY_FULL } }, undefined],
+    ["a connection with no open transaction", {}, notOpen],
+    ["a failed statement", {}, driverFailed],
+  ];
+
+  for (const [name, parts, answer] of outcomes) {
+    test(`${name} starts once and ends once`, async () => {
+      const { calls } = await sendIn(parts, answer);
+
+      assert.deepEqual(calls.lifecycle, ["start", "end"]);
+    });
+  }
+
+  test("a throw after the statement ends the send, and the throw reaches the caller", async () => {
+    const thrown = new Error("the core stopped");
+    const { context, calls } = sendInHarness({ script: { answer: { kind: "throw", cause: thrown } } });
+    const { transaction } = fakeTransaction();
+
+    await assert.rejects(sendTaskIn(context, { transaction, database: "core" }, receipt, { orderId: 1 }, {}), thrown);
+    assert.deepEqual(calls.lifecycle, ["start", "end"]);
   });
 });
 

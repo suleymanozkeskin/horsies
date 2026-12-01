@@ -179,7 +179,9 @@ export class Horsies {
    * the send commits or rolls back with the caller's own writes. One statement runs in the transaction; nothing commits
    * here. `Queued` names the command; `app.commandResult` reads its answer after the caller's commit. A refusal that the
    * statement knows (a key conflict, a retention class that is not registered) is `refused`, and the transaction stays
-   * usable. Every error names the caller's transaction after it (`transactionAfter`) and its retry rule (`retry`).
+   * usable. Every error of the send-in catalog names the caller's transaction after it (`transactionAfter`) and its
+   * retry rule (`retry`); the errors of a plain send and `seatRelayFull` come before the statement, so the
+   * transaction is as it was. A throw (a `CoreError`, a defect) states no after-state: roll the transaction back.
    * The new task stores the carrier of the active trace context; the call opens no span and never resends.
    */
   async sendIn<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution>(

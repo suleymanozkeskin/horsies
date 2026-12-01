@@ -20,9 +20,11 @@ import type {
   SendInErrorRecord,
   TaskSendRefusedRecord,
 } from "../native/sends/send-in.ts";
+import type { ReadForm } from "../read/handle.ts";
 import { coreFailureOf } from "../send/catalog-value.ts";
 import type { SeatRelayFull } from "../seats/relay-full.ts";
 import { unreachable } from "../wire/unreachable.ts";
+import { refusedCommandId } from "./command-id.ts";
 import type { CommandId, TaskSendRefused } from "./types.ts";
 import type { CallerTransactionAfter, SendInRetry, TransactionNotUsableReason } from "../_catalog/send_in.ts";
 
@@ -47,15 +49,10 @@ export type FoundInstallation =
   | { readonly kind: "recorded"; readonly installationId: string }
   | { readonly kind: "notRecorded" };
 
-/** Why the caller's connection cannot hold the statement: the reasons that the TypeScript adapters can show. */
-export type TypeScriptNotUsableReason = Extract<
-  TransactionNotUsableReason,
-  "NO_OPEN_TRANSACTION" | "FAILED_TRANSACTION" | "NOT_CONNECTED" | "RESULT_NOT_TEXT"
->;
-
 /**
- * The fields of every send-in error that the send-in catalog adds: the kind (the core's variant), the core's text, the
- * caller's transaction after it, and its retry rule (the generated catalogs `CallerTransactionAfter` and `SendInRetry`).
+ * The fields of every error of the send-in catalog (every `TaskSendInError` but the errors of a plain send and
+ * `seatRelayFull`): the kind (the core's variant), the core's text, the caller's transaction after it, and its retry
+ * rule (the generated catalogs `CallerTransactionAfter` and `SendInRetry`).
  */
 export interface SendInErrorFields<K extends string> {
   readonly kind: K;
@@ -75,12 +72,13 @@ export interface TaskSendInAppDatabaseNotDeclared extends SendInErrorFields<"app
 }
 
 /**
- * The caller's connection cannot hold the statement. For `RESULT_NOT_TEXT` the statement ran (`mayHaveWritten`); for
- * every other reason no statement ran.
+ * The caller's connection cannot hold the statement. The TypeScript adapters give `NO_OPEN_TRANSACTION`,
+ * `FAILED_TRANSACTION`, `NOT_CONNECTED` and `RESULT_NOT_TEXT`. For `RESULT_NOT_TEXT` the statement ran
+ * (`MAY_HAVE_WRITTEN`); for every other reason no statement ran.
  */
 export interface TaskSendInTransactionNotUsable extends SendInErrorFields<"transactionNotUsable"> {
   readonly database: string;
-  readonly reason: TypeScriptNotUsableReason;
+  readonly reason: TransactionNotUsableReason;
 }
 
 /** The app's own handle could not connect, install the schema, or read the installation id. No statement ran. */
@@ -114,9 +112,10 @@ export interface TaskSendInTransactionOnOtherDatabase extends SendInErrorFields<
  */
 export interface TaskSendInRefused extends SendInErrorFields<"refused"> {
   /**
-   * The id of the refused command. After a commit, `app.commandResult(commandId)` reads a key conflict under it; a
-   * retention class that is not registered wrote nothing, so the same command can be sent in a new transaction.
-   * `app.parseCommandId(contract, commandId.text)` gives the id with the output type of the task.
+   * The id of the refused command, as the core's refusal names it: the id of the sent task. After a commit,
+   * `app.commandResult(commandId)` reads a key conflict under it; a retention class that is not registered wrote
+   * nothing, so the same command can be sent in a new transaction. `app.parseCommandId(contract, commandId.text)` gives
+   * the id with the output type of the task.
    */
   readonly commandId: RefusedCommandId;
   readonly refusal: TaskSendRefused;
@@ -164,7 +163,9 @@ export interface TaskSendInRowRefused extends SendInErrorFields<"rowRefused"> {
 /**
  * Why a send in the caller's transaction did not give `Queued`. `SEND_SUPPRESSED`, `VALIDATION_FAILED` and
  * `PAYLOAD_TOO_LARGE` are the task send catalog's own errors: no statement ran, so the caller's transaction is as it
- * was. `SEAT_RELAY_FULL` comes in a `SHARED_THREAD` body only: the seat relay held its bound and sent nothing.
+ * was. `SEAT_RELAY_FULL` comes in a `SHARED_THREAD` body only: the seat relay held its bound and sent nothing, before
+ * the statement, so the caller's transaction is as it was. A throw of the call (a `CoreError`, a defect) states no
+ * after-state: roll the caller's transaction back.
  */
 export type TaskSendInError =
   | TaskSendSuppressed
@@ -226,13 +227,13 @@ export function appDatabaseNotDeclared(database: string, declared: readonly stri
 /** The caller's connection cannot hold the statement, for `reason`, with the cause `detail`. Pure. */
 export function transactionNotUsable(
   database: string,
-  reason: TypeScriptNotUsableReason,
+  reason: TransactionNotUsableReason,
   detail: string,
 ): TaskSendInTransactionNotUsable {
   return Object.freeze({
     kind: "transactionNotUsable",
     message: `the transaction of app database ${database} cannot hold the send: ${reason}: ${detail}`,
-    transactionAfter: reason === "RESULT_NOT_TEXT" ? "MAY_HAVE_WRITTEN" : "UNCHANGED",
+    transactionAfter: notUsableAfter(reason),
     retry: "NEVER",
     database,
     reason,
@@ -240,17 +241,37 @@ export function transactionNotUsable(
 }
 
 /**
- * The public error of a record of the bridge, for the send of `commandId`. `driverError` is the error of the caller's
- * driver, if any. Pure.
+ * The caller's transaction after a connection that cannot hold the statement for `reason`: the core's `UNCHANGED`, but
+ * after `RESULT_NOT_TEXT`, which the adapter sees after the statement ran: `MAY_HAVE_WRITTEN`. Pure.
+ */
+function notUsableAfter(reason: TransactionNotUsableReason): CallerTransactionAfter {
+  switch (reason) {
+    case "RESULT_NOT_TEXT":
+      return "MAY_HAVE_WRITTEN";
+    case "NO_OPEN_TRANSACTION":
+    case "FAILED_TRANSACTION":
+    case "AUTOCOMMIT":
+    case "AUTOCOMMIT_NOT_READABLE":
+    case "NOT_CONNECTED":
+    case "NOT_POSTGRESQL":
+      return "UNCHANGED";
+    default:
+      return unreachable(reason, "transaction not usable reason");
+  }
+}
+
+/**
+ * The public error of a record of the bridge, for a send of a task of `readForm`. `driverError` is the error of the
+ * caller's driver, if any. Pure.
  */
 export function sendInErrorOf(
   record: SendInErrorRecord,
   driverError: Error | undefined,
-  commandId: RefusedCommandId,
+  readForm: ReadForm,
 ): TaskSendInError {
   const fields = { message: record.message, transactionAfter: record.transactionAfter, retry: record.retry };
 
-  return Object.freeze(detailError(record.error, fields, driverError, commandId));
+  return Object.freeze(detailError(record.error, fields, driverError, readForm));
 }
 
 /** The fields that each error of a record carries. */
@@ -260,7 +281,7 @@ function detailError(
   detail: SendInErrorDetail,
   fields: RecordFields,
   driverError: Error | undefined,
-  commandId: RefusedCommandId,
+  readForm: ReadForm,
 ): TaskSendInError {
   switch (detail.kind) {
     case "appDatabaseNotDeclared":
@@ -291,7 +312,12 @@ function detailError(
         found: foundInstallation(detail.found),
       };
     case "refused":
-      return { kind: detail.kind, ...fields, commandId, refusal: taskSendRefused(detail.refusal) };
+      return {
+        kind: detail.kind,
+        ...fields,
+        commandId: refusedCommandId(detail.commandId, readForm),
+        refusal: taskSendRefused(detail.refusal),
+      };
     case "horsiesSchemaMissing":
       return { kind: detail.kind, ...fields, database: detail.database, sqlState: detail.sqlState };
     case "releaseLineNotRead":

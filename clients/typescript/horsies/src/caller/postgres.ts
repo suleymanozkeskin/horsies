@@ -9,6 +9,7 @@
 
 import type { Result } from "../wire/result.ts";
 import { err, ok } from "../wire/result.ts";
+import { isFunction } from "../codec/values.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
 import { driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
 import type { CallerQueryFailure, CallerRow, CallerStatement, CallerTransaction, SqlText } from "./caller.ts";
@@ -47,8 +48,10 @@ export interface PostgresTransactionSql<Parameter> {
   unsafe(query: string, parameters: (Parameter | null)[]): PostgresRawQuery;
   typed(value: string, oid: number): Parameter;
   /**
-   * A transaction `sql` has no `begin`; the root `sql` and a reserved `sql` have one, so this type
-   * refuses them: each of their queries can run outside the caller's transaction.
+   * A transaction `sql` has no `begin`; the types of the root `sql` and of a reserved `sql` have
+   * one, so this type refuses them: each of their queries can run outside the caller's transaction.
+   * At run time a `sql` with a `begin` function (the root `sql`, passed from JavaScript or through a
+   * cast) runs nothing and gives `noOpenTransaction` with `notATransaction`.
    */
   readonly begin?: never;
 }
@@ -68,11 +71,18 @@ export function postgresTransaction<Parameter>(sql: PostgresTransactionSql<Param
   };
 }
 
-/** Run `statement` on `sql` and give its one row in text form. */
+/**
+ * Run `statement` on `sql` and give its one row in text form. A `sql` with a `begin` function is the
+ * root `sql`, not a transaction: it runs nothing, since the statement would commit by itself.
+ */
 async function postgresQueryOne<Parameter>(
   sql: PostgresTransactionSql<Parameter>,
   statement: CallerStatement,
 ): Promise<Result<CallerRow, CallerQueryFailure>> {
+  if (hasBegin(sql)) {
+    return err({ kind: "noOpenTransaction", state: { kind: "notATransaction" } });
+  }
+
   let rows: PostgresRawRows;
 
   try {
@@ -86,6 +96,11 @@ async function postgresQueryOne<Parameter>(
   const texts = rowTexts(statement, rows);
 
   return texts.ok ? oneRowOf(statement, texts.value) : texts;
+}
+
+/** Whether `sql` has a `begin` function: the root `sql` of `postgres.js` has one, a transaction `sql` none. Pure. */
+function hasBegin(sql: object): boolean {
+  return isFunction(Reflect.get(sql, "begin"));
 }
 
 /** The text of each cell of `rows`, or the refusal of a cell that is not UTF-8. Pure. */

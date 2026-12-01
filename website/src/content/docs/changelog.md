@@ -31,13 +31,20 @@ there is no migration contract between pre-1.0 versions.
   told apart by `kind`) carries `transactionAfter` and `retry` (the generated
   catalogs `CallerTransactionAfter` and `SendInRetry`); a connection that
   cannot hold the statement is `transactionNotUsable` (`NO_OPEN_TRANSACTION`,
-  `FAILED_TRANSACTION`, `NOT_CONNECTED`, `RESULT_NOT_TEXT`).
+  `FAILED_TRANSACTION`, `NOT_CONNECTED`, `RESULT_NOT_TEXT`; the generated
+  `TransactionNotUsableReason`). A refused send carries the core's command
+  id of the refused command; `CommandId` is a type that only the package
+  makes. A throw from the call states no after-state: roll back.
   `app.commandResult(commandId)` reads the answer after the commit
   (`commandApplied` with `taskEnqueued` or `taskKeyReplayed` and a typed task
   handle, `commandRefused`, `commandNotRecorded`), and
   `app.parseCommandId(contract, text)` reads a stored command id back. In a
   `SHARED_THREAD` body the statement and its row cross the seat relay; the
-  transaction object stays in the seat. Breaking: the adapter entries
+  transaction object stays in the seat, and a send holds its place of the
+  relay until it ends, so `SEAT_RELAY_FULL` comes only before the
+  statement. The root `sql` of `postgres.js`, passed at run time, runs
+  nothing (`NO_OPEN_TRANSACTION`; `CallerConnectionState` gains
+  `notATransaction`). Breaking: the adapter entries
   `horsies/rerun/pg` and `horsies/rerun/postgres` are now
   `horsies/caller/pg` and `horsies/caller/postgres`, and a `driverFailed`
   failure of a `CallerTransaction` carries `sqlState` (`SqlStateOf`): an

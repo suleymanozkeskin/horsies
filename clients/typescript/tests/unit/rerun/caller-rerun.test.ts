@@ -235,6 +235,10 @@ describe("app.rerunTaskIn errors", () => {
       [{ kind: "failedTransaction" }, "a statement of the caller's transaction failed; roll it back"],
       [{ kind: "notConnected" }, "the caller's client is not connected"],
       [{ kind: "unrecognized", status: "X" }, `the caller's driver gives the transaction status "X", not an open transaction`],
+      [
+        { kind: "notATransaction" },
+        "the caller's value is a pool or a root handle, not one transaction (postgres.js: the root sql, not the transaction sql of sql.begin)",
+      ],
     ];
 
     for (const [state, cause] of causes) {

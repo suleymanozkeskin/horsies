@@ -170,6 +170,24 @@ const DRIVERS: readonly { readonly name: string; readonly run: typeof inPg }[] =
   { name: "postgres.js", run: inPostgres },
 ];
 
+/** The count of the task rows of the probe task in the test database, as text. */
+async function probeRows(): Promise<string | null | undefined> {
+  const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
+
+  await client.connect();
+
+  try {
+    const result = await client.query({
+      text: `SELECT count(*)::text FROM horsies_tasks WHERE task_name = '${receipt.name}'`,
+      rowMode: "array",
+    });
+
+    return result.rows[0]?.[0];
+  } finally {
+    await client.end();
+  }
+}
+
 /** The command id of a queued send. */
 function queued(outcome: SendOutcome): CommandId<TaskSendApplied<null, string>, TaskSendRefused> {
   assert.ok(outcome.ok, JSON.stringify(outcome));
@@ -299,20 +317,41 @@ describe("app.sendIn with a database", () => {
     }
   });
 
-  test("pg: a client closed in its transaction is STATEMENT_FAILED with the driver's error", async () => {
+  test("pg: a client closed in its transaction is STATEMENT_FAILED notADatabaseError with the driver's error, ABORTED", async () => {
     const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
 
     await client.connect();
     await client.query("BEGIN");
     await client.end();
+    // pg keeps the status of its last ready message after end(), so the adapter sends the statement, and pg refuses it.
+    assert.equal(client.getTransactionStatus(), "T");
 
     const outcome = await app.sendIn({ transaction: pgTransaction(client), database: "core" }, receipt, { orderId: 10 });
 
-    assert.ok(!outcome.ok, JSON.stringify(outcome));
-    assert.ok(
-      outcome.error.kind === "statementFailed" || outcome.error.kind === "transactionNotUsable",
-      JSON.stringify(outcome),
-    );
+    assert.ok(!outcome.ok && outcome.error.kind === "statementFailed", JSON.stringify(outcome));
+    assert.deepEqual(outcome.error.sqlState, { kind: "notADatabaseError" });
+    assert.equal(outcome.error.driverError.message, "Client was closed and is not queryable");
+    assert.equal(outcome.error.transactionAfter, "ABORTED");
+    assert.equal(outcome.error.retry, "DRIVER_RULE");
+  });
+
+  test("postgres.js: the root sql is TRANSACTION_NOT_USABLE NO_OPEN_TRANSACTION, and no task row is written", async () => {
+    const sql = (await postgres())(testDatabaseUrl(), { onnotice: () => undefined });
+    const before = await probeRows();
+
+    try {
+      // SAFETY: the type of the adapter refuses the root `sql`; a JavaScript caller, a cast or an `any` passes it, as here.
+      const root = sql as unknown as PostgresTransactionSql<PostgresParameter>;
+      const outcome = await app.sendIn({ transaction: postgresTransaction(root), database: "core" }, receipt, { orderId: 14 });
+
+      assert.ok(!outcome.ok && outcome.error.kind === "transactionNotUsable", JSON.stringify(outcome));
+      assert.equal(outcome.error.reason, "NO_OPEN_TRANSACTION");
+      assert.equal(outcome.error.transactionAfter, "UNCHANGED");
+    } finally {
+      await sql.end();
+    }
+
+    assert.equal(await probeRows(), before);
   });
 
   test("pg: a client with binary: true is TRANSACTION_NOT_USABLE RESULT_NOT_TEXT, and the caller rolls back", async () => {
