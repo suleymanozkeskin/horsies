@@ -60,12 +60,12 @@ use crate::worker::executor::handler_child::{
 use crate::worker::executor::placement::WorkerThreads;
 use crate::worker::executor::protocol::TaskInputText;
 use crate::worker::executor::slots::outcome::EndWrites;
+use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::{
     describe_claim_plan, guard_new_kind_baselines, start_children, unserved_classes_line,
     watched_placement, AttemptEnd, BaselineOverLimit, ChildrenStart, ChildrenStartFailed,
-    ClaimPlan, ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter,
-    PlacementReceipt, PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted,
-    TaskKind,
+    ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter, PlacementReceipt,
+    PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted, TaskKind,
 };
 use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, PreloadUnsupported, Spawner, SpawnerHandle, SpawnerStopReport,
