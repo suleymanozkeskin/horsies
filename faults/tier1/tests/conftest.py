@@ -28,8 +28,10 @@ from faults.tier1.app.config import (
     validate_session_url_for_profile,
 )
 from faults.tier1.harness.db import (
+    HogBackendsCleanupError,
     ServerKeepaliveResetError,
     ensure_external_tables,
+    ensure_hog_backends_cleared,
     reset_server_tcp_keepalives,
     truncate_all,
     wait_for_app_connection,
@@ -120,6 +122,29 @@ def _stop_optional_client_services(docker: DockerCtl) -> None:
 
 class PostgresUnpauseError(RuntimeError):
     """Raised when inspecting or unpausing the ``postgres`` container fails."""
+
+
+class WorkerCpuResetError(RuntimeError):
+    """Raised when resetting the ``worker`` container CPU quota fails."""
+
+
+def _ensure_worker_cpu_unlimited(docker: DockerCtl, *, phase: str) -> None:
+    """Reset ``worker`` container CPU quota to unlimited if active; fail closed with cause."""
+    found_quota: int | None = None
+    try:
+        quota = docker.inspect_cpu_quota('worker')
+        found_quota = quota.cpu_quota
+        if quota.cpu_quota > 0:
+            after = docker.reset_cpu_quota('worker')
+            if after.cpu_quota > 0:
+                raise RuntimeError(
+                    f'CpuQuota remained {after.cpu_quota} after reset (found {found_quota})',
+                )
+    except Exception as exc:
+        found_part = f' (found CpuQuota={found_quota})' if found_quota is not None else ''
+        raise WorkerCpuResetError(
+            f"Failed to reset container 'worker' CPU quota during {phase}{found_part}: {exc}",
+        ) from exc
 
 
 def _ensure_postgres_unpaused(docker: DockerCtl, *, phase: str) -> None:
@@ -820,11 +845,13 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
     )
     _ensure_postgres_unpaused(fault_env.docker, phase='test_setup')
     _ensure_direct_services_connected(fault_env.docker, phase='test_setup')
+    _ensure_worker_cpu_unlimited(fault_env.docker, phase='test_setup')
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
     _stop_optional_client_services(fault_env.docker)
     wait_postgres(fault_env.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+    ensure_hog_backends_cleared(fault_env.direct_db_url, phase='test_setup')
     reset_server_tcp_keepalives(fault_env.direct_db_url)
     truncate_all(fault_env.direct_db_url)
     if fault_env.shared_dir.exists():
@@ -846,9 +873,19 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         except DirectNetworkCleanupError as exc:
             net_err = exc
         fault_env.toxiproxy.reset_all()
+        cpu_reset_err: WorkerCpuResetError | None = None
+        try:
+            _ensure_worker_cpu_unlimited(fault_env.docker, phase='test_teardown')
+        except WorkerCpuResetError as exc:
+            cpu_reset_err = exc
         fault_env.docker.ensure_stopped('worker')
         fault_env.docker.ensure_stopped('reaper')
         _stop_optional_client_services(fault_env.docker)
+        hog_cleanup_err: HogBackendsCleanupError | None = None
+        try:
+            ensure_hog_backends_cleared(fault_env.direct_db_url, phase='test_teardown')
+        except HogBackendsCleanupError as exc:
+            hog_cleanup_err = exc
         try:
             reset_server_tcp_keepalives(fault_env.direct_db_url)
         except ServerKeepaliveResetError as exc:
@@ -857,5 +894,9 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
             raise unpause_err
         if net_err is not None:
             raise net_err
+        if cpu_reset_err is not None:
+            raise cpu_reset_err
+        if hog_cleanup_err is not None:
+            raise hog_cleanup_err
         if ka_err is not None:
             raise ka_err

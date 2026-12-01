@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import socket
@@ -54,6 +55,17 @@ class AttemptOutcomePayload(BaseModel):
     fencing_token: int
     fenced_committed: bool
     case_id: str
+
+
+class CpuBurnPayload(BaseModel):
+    """Structured JSON-safe return payload for CPU-starved isolated tasks (L45)."""
+
+    task_id: str
+    attempt: int
+    case_id: str
+    iterations: int
+    cpu_time_s: float
+    wall_time_s: float
 
 
 def _run_dir(run_id: str) -> Path:
@@ -1396,6 +1408,80 @@ def fault_l36_wf_join(
         case Failed(err):
             return Err(err)
     return Ok(f'{wf_label}:joined:{left_val}+{right_val}')
+
+
+@app.task(name='fault_l45_cpu_burn')
+def fault_l45_cpu_burn(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    burn_s: float,
+    burn_gate_timeout_s: float = 60.0,
+) -> Result[CpuBurnPayload, TaskError]:
+    """CPU-bound ISOLATED task burning 100% CPU for ``burn_s`` wall seconds (L45).
+
+    Writes ``{case_id}_started.json`` and waits on gate ``burn_go`` before
+    starting the CPU loop so the harness can confirm all children are running on
+    the target worker and apply the container CPU quota before any CPU is burned.
+    Measures per-process CPU time via ``time.process_time()`` (excluding other
+    processes and sleep time) alongside wall duration via ``time.monotonic()``.
+    """
+    task_id = str(runtime.task_id)
+    attempt = runtime.attempt.value
+    _write_marker(
+        run_id,
+        f'{case_id}_started.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            **_runtime_execution_observables(),
+            'ts_wall': time.time(),
+        },
+    )
+    _wait_for_gate(run_id, 'burn_go', burn_gate_timeout_s)
+    wall_start = time.monotonic()
+    cpu_start = time.process_time()
+    deadline = wall_start + max(1.0, burn_s)
+    iterations = 0
+    digest = b'horsies-l45-cpu-starve-seed'
+    salt = case_id.encode('utf-8')
+    while time.monotonic() < deadline:
+        digest = hashlib.pbkdf2_hmac('sha256', digest, salt, 10_000)
+        acc = 0
+        for i in range(4_000):
+            acc = (acc * 31 + i + digest[i & 31]) & 0xFFFFFFFF
+        if acc == 0xDEADBEEF:
+            digest = b'never'
+        iterations += 1
+
+    wall_time_s = round(time.monotonic() - wall_start, 3)
+    cpu_time_s = round(time.process_time() - cpu_start, 3)
+    _write_marker(
+        run_id,
+        f'{case_id}_finished.json',
+        {
+            'task_id': task_id,
+            'attempt': attempt,
+            'pid': os.getpid(),
+            'iterations': iterations,
+            'cpu_time_s': cpu_time_s,
+            'wall_time_s': wall_time_s,
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(
+        CpuBurnPayload(
+            task_id=task_id,
+            attempt=attempt,
+            case_id=case_id,
+            iterations=iterations,
+            cpu_time_s=cpu_time_s,
+            wall_time_s=wall_time_s,
+        ),
+    )
 
 
 app.discover_tasks(['faults.tier1.app.instance'])
