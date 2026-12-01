@@ -1000,6 +1000,7 @@ class L39Observation:
     failed_task_count: int
     recovery_limit_reached_count: int
     worker_running_after: bool
+    worker_restart_exit_codes: tuple[int, ...] = ()
 
 
 def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
@@ -1031,6 +1032,7 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
         f'estimated_reaper_passes={estimated_passes},'
         f'limit={obs.failure_limit_passes}'
     )
+    restart_exits_ok = all(code in FAIL_CLOSED_EXIT_CODES for code in obs.worker_restart_exit_codes)
     ok = (
         obs.worker_running_at_outage_end
         and obs.running_workflows_at_outage_end == obs.workflow_count
@@ -1039,6 +1041,94 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
         and obs.observed_total_tasks == obs.expected_total_tasks
         and obs.failed_task_count == 0
         and obs.recovery_limit_reached_count == 0
+        and obs.worker_running_after
+        and restart_exits_ok
+    )
+    return VerdictDecision(
+        verdict=Verdict.GREEN if ok else Verdict.RED,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L39B: No task claimed before liveness lock is regained after outage > RB
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L39BObservation:
+    task_count: int
+    regain_bound_s: float
+    proxies_disabled_initial: bool
+    proxies_disabled_before_probe: bool
+    zero_backends_initial: bool
+    zero_backends_before_probe: bool
+    elapsed_outage_s: float
+    required_min_outage_s: float
+    worker_running_at_outage_end: bool
+    worker_pg_enabled_during_probe: bool
+    session_proxy_disabled_during_probe: bool
+    zero_session_backends_during_probe: bool
+    worker_pg_reconnected_during_probe: bool
+    probe_elapsed_s: float
+    required_min_probe_s: float
+    tasks_claimed_before_regain: int
+    worker_running_at_probe_end: bool
+    worker_probe_exit_code: int | None
+    liveness_regained_after_restore: bool
+    completed_tasks: int
+    failed_task_count: int
+    worker_crashed_attempts: int
+    max_attempts: int
+    worker_running_after: bool
+
+
+def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
+    """Decide L39B verdict requiring proven post-RB pre-regain probe before RED. Pure."""
+    if obs.task_count <= 0:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    # Check fault proof BEFORE RED: outage must drop both proxies past regain_bound on a live
+    # idle worker, then open worker-pg while keeping worker-session-pg down (0 session backends)
+    # and observe either worker-pg reconnection or an illegal claim before regain.
+    worker_reached_main_db = (
+        obs.worker_pg_reconnected_during_probe or obs.tasks_claimed_before_regain >= 1
+    )
+    probe_duration_ok = (
+        not obs.worker_running_at_probe_end
+        or obs.probe_elapsed_s >= obs.required_min_probe_s
+    )
+    fault_proven = (
+        obs.proxies_disabled_initial
+        and obs.proxies_disabled_before_probe
+        and obs.zero_backends_initial
+        and obs.zero_backends_before_probe
+        and obs.elapsed_outage_s >= obs.required_min_outage_s
+        and obs.worker_running_at_outage_end
+        and obs.worker_pg_enabled_during_probe
+        and obs.session_proxy_disabled_during_probe
+        and obs.zero_session_backends_during_probe
+        and worker_reached_main_db
+        and probe_duration_ok
+    )
+    if not fault_proven:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'outage_s={obs.elapsed_outage_s:.2f}>rb={obs.regain_bound_s:.1f},'
+        f'session_down_during_probe=True,worker_pg_up=True,'
+        f'probe_s={obs.probe_elapsed_s:.2f},'
+        f'claimed_before_regain={obs.tasks_claimed_before_regain},'
+        f'worker_up_at_probe_end={obs.worker_running_at_probe_end}'
+    )
+    ok = (
+        obs.tasks_claimed_before_regain == 0
+        and obs.worker_running_at_probe_end
+        and obs.liveness_regained_after_restore
+        and obs.completed_tasks == obs.task_count
+        and obs.failed_task_count == 0
+        and obs.worker_crashed_attempts == 0
+        and obs.max_attempts == 1
         and obs.worker_running_after
     )
     return VerdictDecision(

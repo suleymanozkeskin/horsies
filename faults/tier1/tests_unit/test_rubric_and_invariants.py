@@ -66,6 +66,7 @@ from faults.tier1.harness.verdicts import (
     L36TaskBurstObservation,
     L36WorkflowBurstObservation,
     L38Observation,
+    L39BObservation,
     L39Observation,
     TaskExecutionKind,
     decide_l01_verdict,
@@ -81,6 +82,7 @@ from faults.tier1.harness.verdicts import (
     decide_l36_verdict,
     decide_l38_verdict,
     decide_l39_verdict,
+    decide_l39b_verdict,
     execution_mode_matches_marker,
 )
 
@@ -999,6 +1001,89 @@ def test_decide_l39_verdict_all_outcomes() -> None:
     assert decide_l39_verdict(replace(base, failed_task_count=1)).verdict is Verdict.RED
     assert decide_l39_verdict(replace(base, recovery_limit_reached_count=1)).verdict is Verdict.RED
     assert decide_l39_verdict(replace(base, worker_running_after=False)).verdict is Verdict.RED
+    # Documented fail-closed supervisor restart exit code (e.g. 79) stays GREEN; unexpected exit -> RED.
+    assert decide_l39_verdict(replace(base, worker_restart_exit_codes=(79,))).verdict is Verdict.GREEN
+    assert decide_l39_verdict(replace(base, worker_restart_exit_codes=(2,))).verdict is Verdict.RED
+
+
+def test_decide_l39b_verdict_all_outcomes() -> None:
+    base = L39BObservation(
+        task_count=4,
+        regain_bound_s=25.0,
+        proxies_disabled_initial=True,
+        proxies_disabled_before_probe=True,
+        zero_backends_initial=True,
+        zero_backends_before_probe=True,
+        elapsed_outage_s=28.0,
+        required_min_outage_s=26.0,
+        worker_running_at_outage_end=True,
+        worker_pg_enabled_during_probe=True,
+        session_proxy_disabled_during_probe=True,
+        zero_session_backends_during_probe=True,
+        worker_pg_reconnected_during_probe=True,
+        probe_elapsed_s=6.0,
+        required_min_probe_s=5.0,
+        tasks_claimed_before_regain=0,
+        worker_running_at_probe_end=True,
+        worker_probe_exit_code=None,
+        liveness_regained_after_restore=True,
+        completed_tasks=4,
+        failed_task_count=0,
+        worker_crashed_attempts=0,
+        max_attempts=1,
+        worker_running_after=True,
+    )
+    assert decide_l39b_verdict(replace(base, task_count=0)).verdict is Verdict.NOT_EXERCISED
+
+    green = decide_l39b_verdict(base)
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None and 'claimed_before_regain=0' in green.fault_proof
+
+    # Fault proof checked BEFORE RED.
+    assert decide_l39b_verdict(
+        replace(base, elapsed_outage_s=20.0, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, worker_running_at_outage_end=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, session_proxy_disabled_during_probe=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, zero_session_backends_during_probe=False, tasks_claimed_before_regain=4),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, worker_pg_reconnected_during_probe=False, tasks_claimed_before_regain=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39b_verdict(
+        replace(base, probe_elapsed_s=2.0, worker_running_at_probe_end=True),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Baseline bug: claimed before regain + worker exited 79 before probe elapsed -> proven RED!
+    baseline_red = decide_l39b_verdict(
+        replace(
+            base,
+            worker_pg_reconnected_during_probe=False,
+            probe_elapsed_s=0.8,
+            tasks_claimed_before_regain=4,
+            worker_running_at_probe_end=False,
+            worker_probe_exit_code=79,
+            liveness_regained_after_restore=False,
+            worker_crashed_attempts=4,
+            max_attempts=2,
+            worker_running_after=False,
+        ),
+    )
+    assert baseline_red.verdict is Verdict.RED
+    assert baseline_red.fault_proof is not None and 'claimed_before_regain=4' in baseline_red.fault_proof
+
+    # Other product violations with proven probe -> RED.
+    assert decide_l39b_verdict(replace(base, tasks_claimed_before_regain=1)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, liveness_regained_after_restore=False)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, completed_tasks=3, failed_task_count=1)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, worker_crashed_attempts=1)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, max_attempts=2)).verdict is Verdict.RED
+    assert decide_l39b_verdict(replace(base, worker_running_after=False)).verdict is Verdict.RED
 
 
 def test_decide_l36_verdict_all_outcomes() -> None:
