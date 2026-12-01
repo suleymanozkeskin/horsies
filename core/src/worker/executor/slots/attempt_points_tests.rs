@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use super::outcome::{read_attempt_end, EndView, EndWrites, ReadEnd};
+use super::outcome::{read_attempt_end, EndView, EndWrites, ReadEnd, ReadHolding};
 use super::scripted::{
     answer_runs, async_work, boot, idle_child, input, isolated_config, isolated_init, layout,
     ok_envelope, read_frame, result_frame, run_ref, shared_async_init, shared_config, shell,
@@ -43,6 +43,7 @@ const ATTEMPT_WAIT: Duration = Duration::from_secs(60);
 struct ScriptedWrites {
     settlement: Settlement,
     placements: Mutex<Vec<AttemptPlacement>>,
+    holding: crate::worker::end_write_span::EndHolding,
 }
 
 impl ScriptedWrites {
@@ -50,6 +51,7 @@ impl ScriptedWrites {
         Self {
             settlement,
             placements: Mutex::new(Vec::new()),
+            holding: super::outcome::test_holding(),
         }
     }
 
@@ -66,7 +68,15 @@ impl EndWrites for ScriptedWrites {
     type Read = ReadEnd;
 
     fn read_end(&self, task: &ClaimedTask, end: AttemptEnd) -> ReadEnd {
-        read_attempt_end(task, end, &PayloadPolicy::default())
+        read_attempt_end(
+            task,
+            end,
+            &PayloadPolicy::default(),
+            &ReadHolding {
+                holding: &self.holding,
+                telemetry: &WorkerTelemetry::Off,
+            },
+        )
     }
 
     fn view(read: &ReadEnd) -> EndView<'_> {
@@ -159,7 +169,7 @@ async fn run_scripted_attempt(
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(script)));
     let read = ClaimRead::now();
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
     let submitted = pool.submit_watched(
         task,
         input(),
@@ -339,7 +349,7 @@ async fn a_task_that_reaches_no_child_is_released_once_and_not_placed() {
         isolated_config(shell(&idle_child(&isolated_init()))),
     );
     board.begin_stop();
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
     let submitted = pool.submit_watched(
         &refused,
         input(),
@@ -468,7 +478,7 @@ async fn a_start_reported_by_a_shared_child_reaches_attempt_ended_with_its_time(
     let spawner = Spawner::start().unwrap();
     let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));
     let pool = start_shared(&spawner, &board, shared_config(shell(&script), init));
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
     let submitted = pool.submit_watched(&completed, input(), async_work(60_000, 1_000), watch);
     let writer = ScriptedWrites::settling(Settlement::Written(WrittenEnd::Terminal(
         TerminalState::Completed,
@@ -590,7 +600,7 @@ async fn a_timeout_that_a_shared_child_ended_is_reported_by_the_child() {
     let spawner = Spawner::start().unwrap();
     let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));
     let pool = start_shared(&spawner, &board, shared_config(shell(&script), init));
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
     let submitted = pool.submit_watched(&late, input(), async_work(1_000, 100), watch);
     let writer = ScriptedWrites::settling(Settlement::Written(WrittenEnd::Terminal(
         TerminalState::Failed,
@@ -637,7 +647,7 @@ async fn the_write_of_a_placed_attempt_gets_its_slot_wait_with_telemetry_off() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let read = ClaimRead::now();
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
     let submitted = pool.submit_watched(
         &completed,
         input(),

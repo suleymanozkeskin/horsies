@@ -328,6 +328,24 @@ impl PoolDeadlines {
         }
     }
 
+    fn end_write_bound(&self) -> Duration {
+        match self.loop_work {
+            LoopWork::NoLoops => self.checkout_wait,
+            LoopWork::WorkerParent {
+                runner_heartbeat_interval,
+            } => runner_heartbeat_interval,
+        }
+    }
+
+    fn end_write_deadline_within(&self, span_left: Duration) -> WorkDeadline {
+        match self.loop_work {
+            LoopWork::NoLoops => WorkDeadline::caller_work(self.checkout_wait.min(span_left)),
+            LoopWork::WorkerParent {
+                runner_heartbeat_interval,
+            } => WorkDeadline::end_write(runner_heartbeat_interval, span_left),
+        }
+    }
+
     fn leaf_creation_deadline(&self, lock_wait: Duration, lock_steps: NonZeroU32) -> WorkDeadline {
         let work = match self.loop_work {
             LoopWork::NoLoops => self.checkout_wait,
@@ -755,6 +773,23 @@ impl CorePool {
     /// the caller-work deadline on a pool without worker loops.
     pub(crate) fn end_write_deadline(&self) -> WorkDeadline {
         self.deadlines.end_write_deadline()
+    }
+
+    /// The bound of the end-write deadline of a send with no span cut: the
+    /// runner heartbeat interval on a worker pool, the caller-work bound on
+    /// a pool without worker loops. A send with less time left in its span
+    /// gets that time ([`CorePool::end_write_deadline_within`]).
+    pub(crate) fn end_write_bound(&self) -> Duration {
+        self.deadlines.end_write_bound()
+    }
+
+    /// The deadline of one send of a worker's end write that starts now with
+    /// `span_left` of its end-write span, before its checkout: the runner
+    /// heartbeat interval or `span_left`, whichever is shorter, on a worker
+    /// pool; the caller-work deadline, cut to `span_left`, on a pool without
+    /// worker loops.
+    pub(crate) fn end_write_deadline_within(&self, span_left: Duration) -> WorkDeadline {
+        self.deadlines.end_write_deadline_within(span_left)
     }
 
     /// The deadline of the creation of one partition leaf that starts now,
@@ -1518,6 +1553,42 @@ mod tests {
         let caller = plan.caller_work_deadline();
         assert_eq!(caller.class(), DeadlineClass::CallerWork);
         assert_eq!(caller.bound(), POOL_TIMEOUT);
+    }
+
+    /// One send of an end write has the runner interval, or the time left in
+    /// its span when that is shorter; a pool without worker loops cuts its
+    /// pool timeout to the span left.
+    #[test]
+    fn an_end_write_send_is_bounded_by_the_span_left() {
+        use super::super::deadline::DeadlineClass;
+
+        let worker = plan_with(LoopWork::WorkerParent {
+            runner_heartbeat_interval: RUNNER_INTERVAL,
+        });
+        let short = RUNNER_INTERVAL / 4;
+        let within = worker.end_write_deadline_within(short);
+        assert_eq!(within.class(), DeadlineClass::EndWrite);
+        assert_eq!(within.bound(), short);
+        let long = worker.end_write_deadline_within(RUNNER_INTERVAL * 4);
+        assert_eq!(long.bound(), RUNNER_INTERVAL);
+
+        assert_eq!(
+            worker.end_write_bound(),
+            worker.end_write_deadline().bound()
+        );
+
+        let no_loops = plan_with(LoopWork::NoLoops);
+        assert_eq!(
+            no_loops.end_write_bound(),
+            no_loops.end_write_deadline().bound()
+        );
+        let cut = no_loops.end_write_deadline_within(POOL_TIMEOUT / 2);
+        assert_eq!(cut.class(), DeadlineClass::CallerWork);
+        assert_eq!(cut.bound(), POOL_TIMEOUT / 2);
+        assert_eq!(
+            no_loops.end_write_deadline_within(POOL_TIMEOUT * 2).bound(),
+            POOL_TIMEOUT
+        );
     }
 
     /// A leaf creation waits at most the lock wait of the leaf function and

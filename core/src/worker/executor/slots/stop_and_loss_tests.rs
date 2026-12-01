@@ -139,6 +139,7 @@ fn unreachable_writer() -> OutcomeWriter {
         WORKER_ID.to_owned(),
         PayloadPolicy::default(),
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     )
 }
 
@@ -255,6 +256,7 @@ async fn a_crash_whose_exit_was_seen_fails_the_row_with_worker_crashed() {
         WORKER_ID.to_owned(),
         PayloadPolicy::default(),
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     );
     let claimed = ClaimedTask {
         task_id,

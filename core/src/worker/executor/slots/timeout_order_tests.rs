@@ -256,6 +256,7 @@ fn writer(pool: &TestPool) -> OutcomeWriter {
         WORKER_ID.to_owned(),
         PayloadPolicy::default(),
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     )
 }
 
@@ -582,8 +583,9 @@ async fn a_replayed_timeout_write_of_a_workflow_task_owes_phase_two_and_adds_no_
         crate::core::lifecycle::AttemptPlacement::NotObserved,
     );
 
-    let first = persist_unreported_attempt(&broker, &command, task.log(), true).await;
-    let replay = persist_unreported_attempt(&broker, &command, task.log(), true).await;
+    let deadline = || crate::worker::execution::test_end_write_deadline(&broker);
+    let first = persist_unreported_attempt(&broker, &command, task.log(), true, deadline()).await;
+    let replay = persist_unreported_attempt(&broker, &command, task.log(), true, deadline()).await;
 
     assert_eq!(phase_two_owed(first), PhaseTwoOwed::WithTheStep);
     assert_eq!(phase_two_owed(replay), PhaseTwoOwed::AsAReplay);

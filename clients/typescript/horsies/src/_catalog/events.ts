@@ -5,7 +5,7 @@ import type { BuiltInTaskCode } from "./task_code.ts";
 import type { DecodeResult, WireJson } from "./wire_json.ts";
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 10;
+export const EVENT_CONTRACT_VERSION = 11;
 
 export type StopReason =
   | "CLAIM_LOST"
@@ -167,6 +167,10 @@ export type AttemptEnd =
   | AttemptEndNotKnown
   | AttemptEndClaimLost;
 
+export type SpanEndState =
+  | "ROW_UNCHANGED"
+  | "COMMIT_UNKNOWN";
+
 export interface AttemptRecordCompleted {
   readonly kind: "completed";
 }
@@ -201,8 +205,9 @@ export interface AttemptRecordLeftToRecovery {
   readonly kind: "leftToRecovery";
 }
 
-export interface AttemptRecordRetriesExhausted {
-  readonly kind: "retriesExhausted";
+export interface AttemptRecordEndWriteSpanEnded {
+  readonly kind: "endWriteSpanEnded";
+  readonly lastSend: SpanEndState;
 }
 
 export interface AttemptRecordWriteFailed {
@@ -218,7 +223,7 @@ export type AttemptRecord =
   | AttemptRecordNotHeld
   | AttemptRecordRecordedByCancel
   | AttemptRecordLeftToRecovery
-  | AttemptRecordRetriesExhausted
+  | AttemptRecordEndWriteSpanEnded
   | AttemptRecordWriteFailed;
 
 export type RecoveryAction =
@@ -1331,6 +1336,15 @@ function readAttemptEnd(value: WireJson): DecodeResult<AttemptEnd, ValueRefusal>
   }
 }
 
+const SPAN_END_STATE_VALUES: ReadonlyArray<SpanEndState> = [
+  "ROW_UNCHANGED",
+  "COMMIT_UNKNOWN",
+];
+
+function readSpanEndState(value: WireJson): DecodeResult<SpanEndState, ValueRefusal> {
+  return readChoice(value, "SpanEndState", SPAN_END_STATE_VALUES);
+}
+
 function readAttemptRecordCompleted(
   fields: ReadonlyArray<WireJson>,
 ): DecodeResult<AttemptRecordCompleted, ValueRefusal> {
@@ -1429,14 +1443,25 @@ function readAttemptRecordLeftToRecovery(
   return accept(Object.freeze({ kind: "leftToRecovery" }));
 }
 
-function readAttemptRecordRetriesExhausted(
+function readAttemptRecordEndWriteSpanEnded(
   fields: ReadonlyArray<WireJson>,
-): DecodeResult<AttemptRecordRetriesExhausted, ValueRefusal> {
-  if (fields.length !== 0) {
-    return refuse({ kind: "itemCount", expected: 0, found: fields.length });
+): DecodeResult<AttemptRecordEndWriteSpanEnded, ValueRefusal> {
+  if (fields.length !== 1) {
+    return refuse({ kind: "itemCount", expected: 1, found: fields.length });
   }
 
-  return accept(Object.freeze({ kind: "retriesExhausted" }));
+  const decodedLastSend = readSpanEndState(itemAt(fields, 0));
+
+  if (!decodedLastSend.ok) {
+    return refuseInside("last_send", decodedLastSend.error);
+  }
+
+  return accept(
+    Object.freeze({
+      kind: "endWriteSpanEnded",
+      lastSend: decodedLastSend.value,
+    }),
+  );
 }
 
 function readAttemptRecordWriteFailed(
@@ -1475,8 +1500,8 @@ function readAttemptRecord(value: WireJson): DecodeResult<AttemptRecord, ValueRe
       return within("RecordedByCancel", readAttemptRecordRecordedByCancel(fields));
     case "LeftToRecovery":
       return within("LeftToRecovery", readAttemptRecordLeftToRecovery(fields));
-    case "RetriesExhausted":
-      return within("RetriesExhausted", readAttemptRecordRetriesExhausted(fields));
+    case "EndWriteSpanEnded":
+      return within("EndWriteSpanEnded", readAttemptRecordEndWriteSpanEnded(fields));
     case "WriteFailed":
       return within("WriteFailed", readAttemptRecordWriteFailed(fields));
     default:

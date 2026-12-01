@@ -79,6 +79,7 @@ async fn measure(pool: &TestPool, failure: Failure) -> (u32, FailedAttemptOutcom
         &proxied,
         StatementLog::Off,
         &command(Uuid::new_v4(), failure),
+        proxied.end_write_deadline(),
     )
     .await
     .expect("warm up");
@@ -93,9 +94,14 @@ async fn measure(pool: &TestPool, failure: Failure) -> (u32, FailedAttemptOutcom
     .await;
 
     proxy.reset_round_trips();
-    let outcome = finish_failed_attempt(&proxied, StatementLog::Off, &command(task_id, failure))
-        .await
-        .expect("failed attempt");
+    let outcome = finish_failed_attempt(
+        &proxied,
+        StatementLog::Off,
+        &command(task_id, failure),
+        proxied.end_write_deadline(),
+    )
+    .await
+    .expect("failed attempt");
     let round_trips = proxy.round_trips();
     proxied.close();
     (round_trips, outcome, task_id)

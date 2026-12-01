@@ -31,7 +31,7 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
     let spawner = Spawner::start().unwrap();
     let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let pid = serving(&board, 0).await;
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
     let before = tokio::time::Instant::now();
 
     let answer = queued(pool.submit_watched(
@@ -44,7 +44,8 @@ async fn a_watched_task_is_placed_once_on_the_child_that_took_it() {
     ));
     let placement = tokio::time::timeout(ANSWER_WAIT, receipt.placement())
         .await
-        .expect("the placement is told within the test wait");
+        .expect("the placement is told within the test wait")
+        .placement();
 
     match placement {
         ChildPlacement::Placed(placed) => {
@@ -70,7 +71,7 @@ async fn a_task_that_reaches_no_child_is_not_placed() {
         isolated_config(shell(&idle_child(&isolated_init()))),
     );
     board.begin_stop();
-    let (watch, receipt) = watched_placement();
+    let (watch, receipt) = super::pool::test_watched_placement();
 
     let submitted = pool.submit_watched(
         &refused,
@@ -91,7 +92,7 @@ async fn a_task_that_reaches_no_child_is_not_placed() {
         ),
         "{submitted:?}"
     );
-    assert_eq!(placement, ChildPlacement::NotPlaced);
+    assert_eq!(placement.placement(), ChildPlacement::NotPlaced);
     stop_pool(pool, spawner).await;
 }
 

@@ -715,7 +715,7 @@ async fn completion_equivalence_replays_from_history() {
     let success = |task_id: Uuid| FinishWorkflowSuccess {
         task_id,
         fence: owned_claim(),
-        result_json: RESULT.to_owned(),
+        result_json: RESULT.into(),
         placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
     };
 

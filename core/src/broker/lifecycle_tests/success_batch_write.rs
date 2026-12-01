@@ -24,7 +24,7 @@ fn success(task_id: Uuid) -> PlainSuccess {
     PlainSuccess {
         task_id,
         claimed_at: generation(),
-        result_json: r#"{"__type":"ok","value":1}"#.to_owned(),
+        result_json: r#"{"__type":"ok","value":1}"#.into(),
         placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
     }
 }
@@ -57,6 +57,7 @@ async fn each_row_gets_the_outcome_of_its_own_task_in_input_order() {
         StatementLog::Off,
         WORKER,
         &batch_of(&[theirs, absent, mine]),
+        core.end_write_deadline(),
     )
     .await
     .expect("the batch statement answers every row")
@@ -94,13 +95,25 @@ async fn a_replay_of_a_committed_batch_answers_already_applied() {
     let core = core_pool_for_test_url(pool.url());
     let batch = batch_of(&[first, second]);
 
-    let _written = complete_plain_successes(&core, StatementLog::Off, WORKER, &batch)
-        .await
-        .expect("the first write");
-    let replayed = complete_plain_successes(&core, StatementLog::Off, WORKER, &batch)
-        .await
-        .expect("the replay")
-        .into_outcomes();
+    let _written = complete_plain_successes(
+        &core,
+        StatementLog::Off,
+        WORKER,
+        &batch,
+        core.end_write_deadline(),
+    )
+    .await
+    .expect("the first write");
+    let replayed = complete_plain_successes(
+        &core,
+        StatementLog::Off,
+        WORKER,
+        &batch,
+        core.end_write_deadline(),
+    )
+    .await
+    .expect("the replay")
+    .into_outcomes();
 
     assert!(
         replayed
@@ -176,7 +189,15 @@ async fn a_batch_holds_its_connection_only_while_its_statement_runs() {
 
     let writer = Arc::clone(&core);
     let write = tokio::spawn(async move {
-        complete_plain_successes(&writer, StatementLog::Off, WORKER, &batch_of(&[task_id])).await
+        let deadline = writer.end_write_deadline();
+        complete_plain_successes(
+            &writer,
+            StatementLog::Off,
+            WORKER,
+            &batch_of(&[task_id]),
+            deadline,
+        )
+        .await
     });
     let mut in_use = 0;
     for _ in 0..POOL_WAIT_POLLS {

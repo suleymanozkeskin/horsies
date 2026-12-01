@@ -8,6 +8,7 @@ mod class_coverage_log;
 pub mod cli;
 pub mod config;
 pub mod connection_fit;
+pub(crate) mod end_write_span;
 pub mod error;
 pub mod execution;
 pub mod executor;
