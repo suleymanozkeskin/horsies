@@ -31,10 +31,10 @@ use uuid::Uuid;
 use crate::broker::client_family::{ClientFamily, RecordedFamily, UnknownStoredFamily};
 use crate::broker::installation::InstallationId;
 use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
+use crate::broker::BrokerRefusalCause;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabaseNotDeclared};
 use crate::core::history::identity::keys::IdempotencyKeyError;
 use crate::core::history::identity::uuid7::Uuid7Error;
-use crate::broker::BrokerRefusalCause;
 use crate::core::history::reads::detail::TaskAbsenceReason;
 use crate::core::task::send_in::{
     statement_retry, CallerStatementFailure, CallerTransactionAfter, CommandId, CommandReadError,
@@ -373,7 +373,9 @@ impl RerunRefused {
     /// Pure.
     pub fn transaction_after(&self) -> CallerTransactionAfter {
         match self {
-            Self::RetentionClassNotRegistered { .. } => CallerTransactionAfter::UsableNothingWritten,
+            Self::RetentionClassNotRegistered { .. } => {
+                CallerTransactionAfter::UsableNothingWritten
+            }
             Self::SourceLive { .. }
             | Self::SourceAbsent { .. }
             | Self::SourceCorrupt { .. }
@@ -1481,18 +1483,16 @@ pub fn rerun_command_result(
             answer_detail,
             source_task_id,
         } => match (command_kind.as_str(), source_task_id) {
-            ("TASK_RERUN", Some(source)) => rerun_answer(
-                &answer,
-                source,
-                subject_task_id,
-                answer_detail.as_deref(),
-            )
-            .ok_or_else(|| {
-                unreadable(format!(
+            ("TASK_RERUN", Some(source)) => {
+                rerun_answer(&answer, source, subject_task_id, answer_detail.as_deref()).ok_or_else(
+                    || {
+                        unreadable(format!(
                     "answer {answer:?} of kind TASK_RERUN with the subject {subject_task_id:?} \
                      and the detail {answer_detail:?}"
                 ))
-            }),
+                    },
+                )
+            }
             (kind, _) => Err(unreadable(format!(
                 "answer {answer:?} of kind {kind:?} with columns that no rerun answer has"
             ))),
@@ -1512,7 +1512,9 @@ fn rerun_answer(
     let refused = |refusal: RerunRefused| Some(CommandResult::Refused(refusal));
     match (answer, subject, detail) {
         ("KEY_REPLAYED", Some(existing_task_id), None) => {
-            Some(CommandResult::Applied(RerunApplied::KeyReplayed { existing_task_id }))
+            Some(CommandResult::Applied(RerunApplied::KeyReplayed {
+                existing_task_id,
+            }))
         }
         ("KEY_CONFLICT", Some(owner_task_id), None) => refused(RerunRefused::KeyConflict {
             source_task_id: source,
@@ -1529,12 +1531,14 @@ fn rerun_answer(
                 })
             })
         }
-        ("NOT_ELIGIBLE", None, Some(reason)) => NotEligibleReason::parse(reason).and_then(|reason| {
-            refused(RerunRefused::NotEligible {
-                source_task_id: source,
-                reason,
+        ("NOT_ELIGIBLE", None, Some(reason)) => {
+            NotEligibleReason::parse(reason).and_then(|reason| {
+                refused(RerunRefused::NotEligible {
+                    source_task_id: source,
+                    reason,
+                })
             })
-        }),
+        }
         ("SOURCE_CORRUPT", None, Some(detail)) => {
             RefusalDetail::of_recorded(detail).and_then(|detail| {
                 refused(RerunRefused::SourceCorrupt {

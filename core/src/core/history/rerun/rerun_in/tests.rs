@@ -434,6 +434,7 @@ fn each_answer_of_the_new_task_maps_onto_its_result() {
         )),
         Err(RerunInStop::Refused(
             RerunRefused::RetentionClassNotRegistered {
+                source_task_id: SOURCE,
                 class_key: CLASS.to_owned()
             }
         ))
@@ -461,6 +462,7 @@ fn each_answer_of_the_refusal_maps_onto_its_result() {
         )),
         Err(RerunInStop::Refused(
             RerunRefused::RetentionClassNotRegistered {
+                source_task_id: SOURCE,
                 class_key: CLASS.to_owned()
             }
         ))
@@ -868,7 +870,11 @@ fn a_refusal_detail_escapes_control_characters_and_stays_within_its_bound() {
     );
     let long = "é".repeat(REFUSAL_DETAIL_MAX_BYTES);
     let detail = RefusalDetail::of(&long);
-    assert!(detail.as_str().len() <= REFUSAL_DETAIL_MAX_BYTES, "{}", detail.as_str().len());
+    assert!(
+        detail.as_str().len() <= REFUSAL_DETAIL_MAX_BYTES,
+        "{}",
+        detail.as_str().len()
+    );
     assert!(detail.as_str().ends_with(" [truncated]"));
     let exact = "x".repeat(REFUSAL_DETAIL_MAX_BYTES);
     assert_eq!(RefusalDetail::of(&exact).as_str(), exact);
@@ -894,7 +900,10 @@ fn a_stored_disposition_outside_the_closed_set_is_a_corrupt_source() {
         InputDisposition::DeclinedByPolicy,
         InputDisposition::NeverEligible,
     ] {
-        assert_eq!(InputDisposition::parse(disposition.as_str()), Some(disposition));
+        assert_eq!(
+            InputDisposition::parse(disposition.as_str()),
+            Some(disposition)
+        );
     }
     assert_eq!(InputDisposition::parse("INLINE"), None);
 }

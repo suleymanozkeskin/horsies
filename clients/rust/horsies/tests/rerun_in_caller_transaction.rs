@@ -989,7 +989,8 @@ impl<C: CallerTransaction> CallerTransaction for CountingCaller<C> {
     fn query_one(
         &mut self,
         statement: &CallerStatement,
-    ) -> impl std::future::Future<Output = Result<horsies_core::CallerRow, Self::Error>> + Send {
+    ) -> impl std::future::Future<Output = Result<horsies_core::CallerRow, Self::Error>> + Send
+    {
         self.ran.push(statement.name());
         self.inner.query_one(statement)
     }
@@ -1095,11 +1096,27 @@ async fn until_a_session_waits(pool: &PgPool) {
     panic!("no session waited for the key reservation within the bound");
 }
 
-/// Begins a transaction on `pool` at `isolation` (an `SET TRANSACTION`
-/// level).
-async fn begin_at<'p>(pool: &'p PgPool, isolation: &str) -> sqlx::Transaction<'p, Postgres> {
+/// The isolation level of a caller's transaction in a test.
+#[derive(Clone, Copy)]
+enum Isolation {
+    ReadCommitted,
+    Serializable,
+}
+
+impl Isolation {
+    /// The statement that sets the level, first in the transaction.
+    fn statement(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+            Self::Serializable => "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        }
+    }
+}
+
+/// Begins a transaction on `pool` at `isolation`.
+async fn begin_at(pool: &PgPool, isolation: Isolation) -> sqlx::Transaction<'static, Postgres> {
     let mut transaction = pool.begin().await.unwrap();
-    let _isolation = sqlx::query(&format!("SET TRANSACTION ISOLATION LEVEL {isolation}"))
+    let _isolation = sqlx::query(isolation.statement())
         .execute(&mut *transaction)
         .await
         .unwrap();
@@ -1117,17 +1134,18 @@ async fn two_read_committed_transactions_with_one_rerun_key_make_one_task() {
     let source = seed_source(&pool).await;
     let (app, core) = app_on(database.url());
     let keyed = RerunCommand::new(source, None, Some("one-key".to_owned()));
+    let policy = policy();
     let _ping = app.ping_database().await.unwrap();
 
     for first_commits in [true, false] {
-        let mut first = begin_at(&pool, "READ COMMITTED").await;
-        let first_id = rerun_sqlx(&app, &mut first, &core, &keyed, &policy())
+        let mut first = begin_at(&pool, Isolation::ReadCommitted).await;
+        let first_id = rerun_sqlx(&app, &mut first, &core, &keyed, &policy)
             .await
             .unwrap()
             .command_id();
-        let mut second = begin_at(&pool, "READ COMMITTED").await;
+        let mut second = begin_at(&pool, Isolation::ReadCommitted).await;
         let (second_rerun, ()) = tokio::join!(
-            rerun_sqlx(&app, &mut second, &core, &keyed, &policy()),
+            rerun_sqlx(&app, &mut second, &core, &keyed, &policy),
             async {
                 until_a_session_waits(&pool).await;
                 match first_commits {
@@ -1156,10 +1174,7 @@ async fn two_read_committed_transactions_with_one_rerun_key_make_one_task() {
             }
             false => {
                 assert!(task_exists(&pool, second_id.as_uuid()).await);
-                assert_eq!(
-                    result_of(&app, &first_id).await,
-                    CommandResult::NotRecorded
-                );
+                assert_eq!(result_of(&app, &first_id).await, CommandResult::NotRecorded);
                 assert_eq!(
                     result_of(&app, &second_id).await,
                     CommandResult::Applied(RerunApplied::Enqueued {
@@ -1186,16 +1201,17 @@ async fn two_serializable_transactions_with_one_rerun_key_retry_the_second() {
     let source = seed_source(&pool).await;
     let (app, core) = app_on(database.url());
     let keyed = RerunCommand::new(source, None, Some("one-key".to_owned()));
+    let policy = policy();
     let _ping = app.ping_database().await.unwrap();
 
-    let mut first = begin_at(&pool, "SERIALIZABLE").await;
-    let first_id = rerun_sqlx(&app, &mut first, &core, &keyed, &policy())
+    let mut first = begin_at(&pool, Isolation::Serializable).await;
+    let first_id = rerun_sqlx(&app, &mut first, &core, &keyed, &policy)
         .await
         .unwrap()
         .command_id();
-    let mut second = begin_at(&pool, "SERIALIZABLE").await;
+    let mut second = begin_at(&pool, Isolation::Serializable).await;
     let (second_rerun, ()) = tokio::join!(
-        rerun_sqlx(&app, &mut second, &core, &keyed, &policy()),
+        rerun_sqlx(&app, &mut second, &core, &keyed, &policy),
         async {
             until_a_session_waits(&pool).await;
             first.commit().await.unwrap();
@@ -1214,8 +1230,8 @@ async fn two_serializable_transactions_with_one_rerun_key_retry_the_second() {
     assert_eq!(refused.transaction_after(), CallerTransactionAfter::Aborted);
     second.rollback().await.unwrap();
 
-    let mut retry = begin_at(&pool, "SERIALIZABLE").await;
-    let retried = rerun_sqlx(&app, &mut retry, &core, &keyed, &policy())
+    let mut retry = begin_at(&pool, Isolation::Serializable).await;
+    let retried = rerun_sqlx(&app, &mut retry, &core, &keyed, &policy)
         .await
         .unwrap()
         .command_id();
