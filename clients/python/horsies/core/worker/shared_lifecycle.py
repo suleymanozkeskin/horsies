@@ -39,13 +39,13 @@ from horsies.core.worker.child_runner import (
     _PRE_START_CONFIRM_ATTEMPTS,
     StartMissReason,
     _claim_lost,
-    _start_unconfirmed,
     _WorkflowResumedBeforeStart,
     attempt_elapsed_ms,
     expired_before_start_of,
     log_finalizing_record,
     marker_refused,
     start_ended_by,
+    start_failed_of,
     stopped_before_start_of,
 )
 from horsies.core.worker.run_return import (
@@ -138,7 +138,9 @@ async def _confirm_ownership_and_set_running(
     Same contract as the sync function of this name in ``child_runner``. A
     failure record of the core and a ``CoreError`` of the core boundary
     become ``OWNERSHIP_UNCONFIRMED``, except ``CoreStopped`` and
-    ``ForkedAfterCoreStart`` (``start_ended_by``). The core bounds each write of the
+    ``ForkedAfterCoreStart`` (``start_ended_by``), and a failed start
+    statement whose cause no resend clears, which raises ``StartDefect``
+    (``start_failed_of``). The core bounds each write of the
     attempt by ``RUNNING_ATTEMPT_TIMEOUT_S`` (its ``START_ATTEMPT_BOUND``): a
     start that waits on a row lock gets a cancel request at its bound and
     ends with a failure record, and it does not commit after the bound. The
@@ -186,6 +188,8 @@ async def _set_running(
         CoreError: the core of this process cannot run the call.
         CoreFailure: the expiry of the miss path failed (the core's class of
             the cause).
+        StartDefect: the start statement failed with a cause that no resend
+            clears (``start_failed_of``).
     """
     attempt_began = time.monotonic()
     record = await handle.start_attempt_async(
@@ -214,8 +218,8 @@ async def _set_running(
                 f'the start of task {task_id} sent no deadline and the core '
                 'answered DeadlineBeforeStart',
             )
-        case core.StartFailed(message=message):
-            return _start_unconfirmed(task_id, message)
+        case core.StartFailed() as failed:
+            return start_failed_of(task_id, failed)
         case _ as unreachable:
             assert_never(unreachable)
 

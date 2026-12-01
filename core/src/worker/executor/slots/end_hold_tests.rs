@@ -359,3 +359,51 @@ fn each_slot_takes_the_hand_over_while_it_holds_the_dispatch() {
         );
     }
 }
+
+/// The read of an unconfirmed start holds the release of its unstarted
+/// attempt as an end, with no bytes, for the span `Until`, and shows it as
+/// the stop it is; the hold drops with the read. No other stop before
+/// RUNNING is held.
+#[tokio::test]
+async fn the_read_of_an_unconfirmed_start_holds_its_release() {
+    use crate::worker::executor::protocol::StopReason;
+    let holding = super::outcome::test_holding();
+    let read = read_with(
+        &holding,
+        AttemptEnd::StoppedBeforeRunning(StopReason::OwnershipUnconfirmed),
+    );
+    let ReadEnd::StartNotConfirmed { hold } = &read else {
+        panic!("an unconfirmed start reads as the release of its unstarted attempt");
+    };
+    assert!(hold.hold().is_held());
+    assert_eq!(
+        hold.hold().span(),
+        EndWriteSpan::Until(super::outcome::TEST_END_WRITE_SPAN)
+    );
+    assert_eq!(holding.ends().held(), (1, ByteSize::from_bytes(0)));
+    assert_eq!(
+        read.view(),
+        EndView::StoppedBeforeRunning(StopReason::OwnershipUnconfirmed)
+    );
+    drop(read);
+    assert_eq!(holding.ends().held(), (0, ByteSize::from_bytes(0)));
+
+    for reason in [
+        StopReason::ClaimLost,
+        StopReason::WorkflowStopped,
+        StopReason::TaskExpired,
+        StopReason::NodeNotLinked,
+        StopReason::OrphanCancelled,
+    ] {
+        let read = read_with(&holding, AttemptEnd::StoppedBeforeRunning(reason));
+        assert!(
+            matches!(read, ReadEnd::StoppedBeforeRunning(read_reason) if read_reason == reason),
+            "{reason:?}"
+        );
+        assert_eq!(
+            holding.ends().held(),
+            (0, ByteSize::from_bytes(0)),
+            "{reason:?}"
+        );
+    }
+}

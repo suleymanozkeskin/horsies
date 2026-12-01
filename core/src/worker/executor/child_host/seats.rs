@@ -83,8 +83,9 @@ use super::link::FrameWriter;
 use super::panic::PanicRecord;
 use super::rss::read_rss;
 use super::run::{
-    async_body_in, kind_mismatch_end, mark_finalizing, prepare, refusal_end, result_end,
-    run_blocking_body, start_attempt, HostContext, Prepared, RunFacts, Started,
+    async_body_in, exit_for_start_defect, flush_for_start_defect, kind_mismatch_end,
+    mark_finalizing, prepare, refusal_end, result_end, run_blocking_body, start_attempt,
+    HostContext, Prepared, RunFacts, Started,
 };
 use super::run_work::{
     left_report, millis_since, stuck_report, Alive, CancelCause, Fire, PollsNow, RoundsEnd,
@@ -423,6 +424,10 @@ pub(super) async fn run_isolated(
             let after = RunAfter::ServesOn;
             return send_isolated_result(context, task_id, end, AttemptStart::NotReported, after)
                 .await;
+        }
+        Started::Defect(defect) => {
+            flush_for_start_defect(context, &defect).await;
+            exit_for_start_defect(context)
         }
     };
     match scope.cancel_state() {
@@ -1032,6 +1037,10 @@ async fn async_seat_run(
             AttemptStart::NotReported,
             RunAfter::ServesOn,
         ),
+        Started::Defect(defect) => {
+            flush_for_start_defect(context, &defect).await;
+            exit_for_start_defect(context)
+        }
         Started::Running {
             started_at,
             workflow,
@@ -1643,6 +1652,10 @@ fn thread_seat_run(
             AttemptStart::NotReported,
             RunAfter::ServesOn,
         ),
+        Started::Defect(defect) => {
+            runtime.block_on(flush_for_start_defect(context, &defect));
+            exit_for_start_defect(context)
+        }
         Started::Running {
             started_at,
             workflow,

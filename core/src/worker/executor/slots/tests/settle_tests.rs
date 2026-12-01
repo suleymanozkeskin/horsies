@@ -380,6 +380,66 @@ async fn a_release_that_cannot_reach_the_database_is_left_to_recovery() {
     assert!(span_ended.is_empty(), "{span_ended:?}");
 }
 
+/// The release of an unstarted attempt (an unconfirmed start) is a held
+/// end: on a database that cannot be reached it is sent again while its
+/// end-write span has time left, not for the three sends of a claim
+/// release, and the span that ends is `EndWriteSpanEnded` with the row
+/// unchanged, counted in `horsies.finalize.span_ended`; each send again
+/// counts in `horsies.finalize.retries` under `unstarted_release`; nothing
+/// counts as released.
+#[tokio::test]
+async fn an_unconfirmed_start_on_a_database_that_cannot_be_reached_is_sent_until_its_span_ends() {
+    let watched = crate::test_support::telemetry::WatchedTelemetry::new();
+    let span = crate::worker::executor::slots::outcome::TEST_END_WRITE_SPAN;
+    let started = std::time::Instant::now();
+    let settled = writer(unreachable_broker())
+        .with_telemetry(watched.telemetry.clone())
+        .settle(
+            &claimed_now(),
+            AttemptEnd::StoppedBeforeRunning(
+                crate::worker::executor::protocol::StopReason::OwnershipUnconfirmed,
+            ),
+        )
+        .await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(
+        settled,
+        Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged)
+    );
+    assert!(elapsed >= span, "{elapsed:?}");
+    assert!(
+        elapsed < span + Duration::from_secs_f64(phase_retry_delay(1)),
+        "{elapsed:?}"
+    );
+    assert_eq!(
+        crate::test_support::telemetry::series_of(
+            &watched.registry,
+            crate::telemetry::catalog::MetricId::FinalizeSpanEnded,
+        ),
+        vec![(
+            Vec::<String>::new(),
+            crate::telemetry::registry::SampleValue::Counter(1)
+        )]
+    );
+    let released = crate::test_support::telemetry::series_of(
+        &watched.registry,
+        crate::telemetry::catalog::MetricId::FinalizeUnstartedReleased,
+    );
+    assert!(released.is_empty(), "{released:?}");
+    let retries = crate::test_support::telemetry::series_of(
+        &watched.registry,
+        crate::telemetry::catalog::MetricId::FinalizeRetries,
+    );
+    match retries.as_slice() {
+        [(labels, crate::telemetry::registry::SampleValue::Counter(count))] => {
+            assert_eq!(labels, &vec!["unstarted_release".to_owned()]);
+            assert!(*count >= 1, "{count}");
+        }
+        other => panic!("each send again counts under unstarted_release: {other:?}"),
+    }
+}
+
 /// An end of a run whose task an operator cancelled sends no statement:
 /// the cancel statement recorded the attempt and moved the row. On a
 /// database that cannot be reached, any statement would end as
