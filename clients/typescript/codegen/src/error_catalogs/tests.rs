@@ -877,7 +877,7 @@ fn the_model_s_modules_convert_every_rendered_class_and_name_no_other() {
             }
         }
     }
-    assert_eq!(rendered_classes, 31);
+    assert_eq!(rendered_classes, 37);
 }
 
 #[test]
@@ -964,6 +964,7 @@ fn the_model_s_broker_module_has_the_subset_and_both_unions() {
     assert!(text.contains(
         "\nexport type DatabaseCoreEnqueueError =\n  | DatabaseEnqueueFailed\n  \
          | DatabasePayloadMismatch\n  | DatabaseIdempotencyKeyConflict\n  \
-         | DatabaseInvalidTaskOptions\n  | DatabaseInvalidInput;\n"
+         | DatabaseInvalidTaskOptions\n  | DatabaseInvalidInput\n  \
+         | DatabaseReleaseLineAdvanced\n  | DatabaseReleaseLineNotYetAdvanced;\n"
     ));
 }
