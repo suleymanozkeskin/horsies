@@ -46,6 +46,19 @@ const FINISH_CHARGE_SQL: &str = "
     )
 ";
 
+/// `horsies_finish_failed_attempt` under the rule `CHARGE`, with a retry
+/// that expects the retry count `$4`. Parameters: `$1` task id, `$2` worker
+/// id, `$3` claim generation, `$4` expected retry count.
+const FINISH_RETRY_CHARGE_SQL: &str = "
+    SELECT outcome
+    FROM horsies_finish_failed_attempt(
+        CAST($1 AS uuid), CAST($2 AS text), CAST($3 AS timestamptz),
+        'RETRY', CAST($4 AS integer), 1.0, 'SAME_CLASS', '{\"err\": 3}', 'START_REFUSED', NULL,
+        'FAILED', 'the start was refused', 'the start was refused', 'CHARGE', TRUE,
+        'NOT_OBSERVED', NULL
+    )
+";
+
 /// Clears the worker identity of the row `$1`, as a claim leaves it.
 const CLEAR_IDENTITY_SQL: &str = "
     UPDATE horsies_tasks
@@ -384,11 +397,7 @@ async fn a_retry_charge_at_another_retry_count_writes_no_identity() {
     )
     .await;
 
-    let outcome = row.get::<_, String>("outcome");
-    assert!(
-        !["APPLIED", "RETRY_SCHEDULED"].contains(&outcome.as_str()),
-        "a miss, not {outcome}"
-    );
+    assert_eq!(row.get::<_, String>("outcome"), "SOURCE_STATE_CONFLICT");
     assert_eq!(row_text(&session, task_id).await, before);
     assert_eq!(attempt_history(&session, task_id).await, Vec::new());
 }
@@ -481,6 +490,31 @@ async fn charge_on_a_claimed_row_with_no_identity_is_refused() {
         "is CLAIMED with no worker identity",
         "CHARGE",
     );
+    assert_eq!(row_text(&session, task_id).await, before);
+    assert_eq!(attempt_history(&session, task_id).await, Vec::new());
+}
+
+/// The rule `CHARGE` of `horsies_finish_failed_attempt` with a retry at
+/// another retry count, on a CLAIMED row of this claim with no identity, is
+/// a miss (`SOURCE_STATE_CONFLICT`), not a refusal, and writes nothing: the
+/// row is not charged, so it needs no identity.
+#[tokio::test]
+async fn charge_at_another_retry_count_on_a_claimed_row_with_no_identity_is_a_miss() {
+    let session = covered().await;
+    let task_id = claimed_row(&session, false).await;
+    let before = row_text(&session, task_id).await;
+    let another_retry_count: i32 = 5;
+
+    let row = session
+        .client()
+        .query_one(
+            FINISH_RETRY_CHARGE_SQL,
+            &[&task_id, &WORKER, &generation(), &another_retry_count],
+        )
+        .await
+        .unwrap_or_else(|error| panic!("charge at another retry count: {}", describe(&error)));
+
+    assert_eq!(row.get::<_, String>("outcome"), "SOURCE_STATE_CONFLICT");
     assert_eq!(row_text(&session, task_id).await, before);
     assert_eq!(attempt_history(&session, task_id).await, Vec::new());
 }

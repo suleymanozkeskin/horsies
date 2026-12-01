@@ -38,9 +38,10 @@
 --   clock of the statement), then the retry or the terminal failure (FAIL_RUNNING). A RUNNING row (the start
 --   committed, and its answer did not decode) is charged as under the other rules. Any other row is a miss, as under
 --   REFUSE.
--- - A CLAIMED row under CHARGE must hold the worker identity (worker_hostname, worker_pid, worker_process_name) that
---   the attempt row records; horsies_charge_refused_start writes it. One with no identity is refused (22023) and
---   nothing is written.
+-- - A CLAIMED row that CHARGE charges (this worker, this claim generation and, for a retry, the expected retry count)
+--   must hold the worker identity (worker_hostname, worker_pid, worker_process_name) that the attempt row records;
+--   horsies_charge_refused_start writes it. One with no identity is refused (22023) and nothing is written. A CLAIMED
+--   row of this claim at another retry count is a miss, with or without an identity, as a RUNNING row is.
 -- - The row of RETRY_SCHEDULED and APPLIED names the status that the statement locked (observed_status): CLAIMED or
 --   RUNNING.
 -- - RELEASE and REFUSE are unchanged.
@@ -179,12 +180,14 @@ BEGIN
         RETURN;
     END IF;
 
-    -- A CLAIMED row under CHARGE needs the identity of a worker process: no start wrote one.
+    -- A CLAIMED row that CHARGE charges needs the identity of a worker process: no start wrote one. At another
+    -- retry count the row is not charged, and the fence below answers its miss.
     IF FOUND
        AND p_claimed_row_rule = 'CHARGE'
        AND v_ctx.status = 'CLAIMED'
        AND v_ctx.claimed_by_worker_id = p_worker_id
        AND v_ctx.claimed_at = p_claimed_at
+       AND (NOT v_retry OR v_ctx.retry_count = p_expected_retry_count)
        AND num_nulls(v_ctx.worker_hostname, v_ctx.worker_pid, v_ctx.worker_process_name) <> 0 THEN
         RAISE EXCEPTION
             'horsies_finish_failed_attempt: task % is CLAIMED with no worker identity; a CLAIMED row is charged '
@@ -319,8 +322,8 @@ $$;
 -- - Then calls horsies_finish_failed_attempt with the claimed-row rule CHARGE, the attempt outcome FAILED and the wake
 --   TRUE, and returns its row: APPLIED (terminal), RETRY_SCHEDULED, or a miss. The caller computes the retry request
 --   from the task's retry policy for the code p_error_code, as for every failed attempt.
--- - A row in any other state, or at another retry count for a retry, is not touched by the identity write; the call
---   answers its miss.
+-- - A row in any other state, or at another retry count for a retry, is not touched by the identity write, and
+--   horsies_finish_failed_attempt answers its miss: the charge writes nothing.
 -- - After a lost reply the same call sent again answers as horsies_finish_failed_attempt does: ALREADY_APPLIED for a
 --   terminal failure that committed, LOST_CLAIM for a retry that committed.
 -- Arguments: the arguments of horsies_finish_failed_attempt less the attempt outcome, the rule and the wake, then the
