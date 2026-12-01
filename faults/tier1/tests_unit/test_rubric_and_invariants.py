@@ -496,34 +496,101 @@ def test_decide_l03_verdict_all_outcomes() -> None:
     assert decide_l03_verdict(L3Observation(20, 19, True, True, 1, 0, None, 3.5, 1, 2)).verdict is Verdict.RED
     assert decide_l03_verdict(L3Observation(20, 20, False, True, 1, 1, 4.0, 3.5, 0, 2)).verdict is Verdict.RED
 
-    # Lost-start-reply decider covers NOT_EXERCISED, INCONCLUSIVE, RED, and GREEN.
+    # Lost-start-reply decider covers SETUP_FAILED, NOT_EXERCISED, INCONCLUSIVE, RED, and GREEN.
+    base_start = L3StartReplyObservation(
+        total_tasks=20,
+        completed_tasks=20,
+        worker_running=True,
+        reset_toxic_proven=True,
+        dropped_backend_count=2,
+        metrics_scraped=True,
+        unstarted_released_from_running_delta=2,
+        unstarted_released_from_claimed_delta=1,
+        multi_claim_completed_count=2,
+        extra_claims_on_completed_tasks=2,
+        single_attempt_completed_count=20,
+        unstarted_crashed_count=0,
+        double_body_run_count=0,
+    )
+    assert decide_l3_start_reply_verdict(replace(base_start, setup_failed=True)).verdict is Verdict.SETUP_FAILED
+    assert decide_l3_start_reply_verdict(replace(base_start, total_tasks=0, completed_tasks=0)).verdict is Verdict.NOT_EXERCISED
+    assert decide_l3_start_reply_verdict(replace(base_start, reset_toxic_proven=False)).verdict is Verdict.NOT_EXERCISED
     assert decide_l3_start_reply_verdict(
-        L3StartReplyObservation(0, 0, True, True, 1, 0, 0, 0),
-    ).verdict is Verdict.NOT_EXERCISED
-    assert decide_l3_start_reply_verdict(
-        L3StartReplyObservation(20, 20, True, False, 1, 1, 0, 0),
-    ).verdict is Verdict.NOT_EXERCISED
-    assert decide_l3_start_reply_verdict(
-        L3StartReplyObservation(20, 18, True, True, 0, 2, 2, 0),
+        replace(base_start, dropped_backend_count=0, completed_tasks=18, unstarted_crashed_count=2),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l3_start_reply_verdict(
-        L3StartReplyObservation(20, 20, True, True, 2, 0, 0, 0),
+        replace(base_start, metrics_scraped=False, unstarted_released_from_running_delta=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Zero from="running" counter delta with no crashes/double runs stays NOT_EXERCISED.
+    assert decide_l3_start_reply_verdict(
+        replace(base_start, unstarted_released_from_running_delta=0, multi_claim_completed_count=0, extra_claims_on_completed_tasks=0),
     ).verdict is Verdict.NOT_EXERCISED
+    # Unstarted crash is RED even if from="running" delta is 0 or metrics were not scraped.
     red_start = decide_l3_start_reply_verdict(
-        L3StartReplyObservation(20, 18, True, True, 2, 2, 2, 0),
+        replace(
+            base_start,
+            completed_tasks=18,
+            unstarted_released_from_running_delta=0,
+            unstarted_crashed_count=2,
+        ),
     )
     assert red_start.verdict is Verdict.RED
     assert red_start.fault_proof is not None and 'unstarted_crashed=2' in red_start.fault_proof
-    green_start = decide_l3_start_reply_verdict(
-        L3StartReplyObservation(20, 20, True, True, 2, 2, 0, 0),
-    )
+    green_start = decide_l3_start_reply_verdict(base_start)
     assert green_start.verdict is Verdict.GREEN
+    assert green_start.fault_proof is not None
+    assert 'unstarted_released_running_delta=2' in green_start.fault_proof
+    assert 'multi_claim_completed=2' in green_start.fault_proof
+    # Same task released twice (delta=2, multi_claim=1 with claim_count=3 -> extra_claims=2) is GREEN.
     assert decide_l3_start_reply_verdict(
-        L3StartReplyObservation(20, 20, True, True, 2, 2, 0, 1),
+        replace(base_start, multi_claim_completed_count=1, extra_claims_on_completed_tasks=2),
+    ).verdict is Verdict.GREEN
+    # Missing multi-claim or extra_claims < running_delta -> RED.
+    assert decide_l3_start_reply_verdict(
+        replace(base_start, multi_claim_completed_count=0, extra_claims_on_completed_tasks=0),
     ).verdict is Verdict.RED
     assert decide_l3_start_reply_verdict(
-        L3StartReplyObservation(20, 20, False, True, 2, 2, 0, 0),
+        replace(base_start, multi_claim_completed_count=1, extra_claims_on_completed_tasks=1),
     ).verdict is Verdict.RED
+    # Extra attempt charged -> RED.
+    assert decide_l3_start_reply_verdict(
+        replace(base_start, single_attempt_completed_count=19),
+    ).verdict is Verdict.RED
+    # Double body run -> RED.
+    assert decide_l3_start_reply_verdict(
+        replace(base_start, double_body_run_count=1),
+    ).verdict is Verdict.RED
+    # Worker died -> RED (even if final metrics scrape failed because the worker exited).
+    assert decide_l3_start_reply_verdict(
+        replace(base_start, worker_running=False),
+    ).verdict is Verdict.RED
+    assert decide_l3_start_reply_verdict(
+        replace(
+            base_start,
+            worker_running=False,
+            metrics_scraped=False,
+            unstarted_released_from_running_delta=0,
+        ),
+    ).verdict is Verdict.RED
+    # Incomplete tasks -> RED.
+    assert decide_l3_start_reply_verdict(
+        replace(base_start, completed_tasks=19),
+    ).verdict is Verdict.RED
+
+
+def test_parse_unstarted_released_metrics() -> None:
+    from faults.tier1.harness.metrics import parse_unstarted_released
+
+    sample = '\n'.join(
+        [
+            '# HELP horsies_finalize_unstarted_released_total Released unstarted attempts.',
+            '# TYPE horsies_finalize_unstarted_released_total counter',
+            'horsies_finalize_unstarted_released_total{from="claimed"} 3',
+            'horsies_finalize_unstarted_released_total{from="running"} 2',
+        ],
+    )
+    assert parse_unstarted_released(sample) == {'claimed': 3, 'running': 2}
+    assert parse_unstarted_released('') == {'claimed': 0, 'running': 0}
 
 
 def test_decide_l04_verdict_all_outcomes() -> None:
@@ -2321,8 +2388,27 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
     )
     l3_red = replace(l3_green, completed_tasks=18, unstarted_crashed_count=2)
     l3_not_ex = replace(l3_green, orphaned_claimed_count=0, multi_claim_reclaim_count=0)
-    l3_start_green = L3StartReplyObservation(20, 20, True, True, 2, 2, 0, 0)
-    l3_start_red = L3StartReplyObservation(20, 18, True, True, 2, 2, 2, 0)
+    l3_start_green = L3StartReplyObservation(
+        total_tasks=20,
+        completed_tasks=20,
+        worker_running=True,
+        reset_toxic_proven=True,
+        dropped_backend_count=2,
+        metrics_scraped=True,
+        unstarted_released_from_running_delta=2,
+        unstarted_released_from_claimed_delta=0,
+        multi_claim_completed_count=2,
+        extra_claims_on_completed_tasks=2,
+        single_attempt_completed_count=20,
+        unstarted_crashed_count=0,
+        double_body_run_count=0,
+    )
+    l3_start_red = replace(
+        l3_start_green,
+        completed_tasks=18,
+        unstarted_released_from_running_delta=0,
+        unstarted_crashed_count=2,
+    )
     l5_sub_amber = L5SubcaseObservation(
         case_id='isolated_retryable',
         execution_mode=TaskExecutionKind.ISOLATED,

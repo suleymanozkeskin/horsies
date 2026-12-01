@@ -491,13 +491,13 @@ WorkingDirectory=/app
 ExecStart=/usr/bin/horsies worker myapp.instance:app --profile default
 Restart=always
 KillMode=mixed
-TimeoutStopSec=330
+TimeoutStopSec=720
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`KillMode=mixed` sends SIGTERM to the worker only, so subprocesses of running tasks are not stopped by the signal. `TimeoutStopSec` must be above the `drain_timeout` of the profile (300 seconds by default).
+`KillMode=mixed` sends SIGTERM to the worker only, so subprocesses of running tasks are not stopped by the signal. `TimeoutStopSec` must be at least the worker stop bound, which the worker logs at start: at most 717.5 seconds with the default `drain_timeout` and recovery config. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
 
 ### Docker
 
@@ -511,7 +511,7 @@ RUN pip install horsies
 CMD ["horsies", "worker", "myapp.instance:app", "--profile", "default"]
 ```
 
-Use this exec form. With the shell form, `sh` receives SIGTERM and the worker does not. Docker waits 10 seconds by default, so set the `drain_timeout` of the profile below that or raise `docker stop --time`.
+Use this exec form. With the shell form, `sh` receives SIGTERM and the worker does not. Docker waits 10 seconds by default, which is shorter than the worker stop bound, so raise `docker stop --time` to at least that bound. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
 
 ### Procfile
 

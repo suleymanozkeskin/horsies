@@ -49,7 +49,7 @@ from tests.e2e.tasks import instance_requeue_guard
 import subprocess
 import time
 from tests.broker_resources_support import current_resources
-from tests.integration.round_trip_proxy import RoundTripProxy
+from tests.integration.round_trip_proxy import RoundTripProxy, url_through_proxy
 
 DEFAULT_INSTANCE = 'tests.e2e.tasks.instance:app'
 CUSTOM_INSTANCE = 'tests.e2e.tasks.instance_custom:app'
@@ -1432,9 +1432,9 @@ def _proxy_in_front_of(database_url: str) -> RoundTripProxy:
 
 
 def _through_proxy(database_url: str, proxy: RoundTripProxy) -> str:
-    """``database_url`` with its server replaced by the proxy."""
-    proxied = make_url(database_url).set(host='127.0.0.1', port=proxy.port)
-    return proxied.render_as_string(hide_password=False)
+    """``database_url`` through the proxy, with ``sslmode=disable``: see
+    ``url_through_proxy``."""
+    return url_through_proxy(database_url, proxy)
 
 
 async def _wait_for_refusals(proxy: RoundTripProxy, timeout_s: float) -> tuple[str, ...]:

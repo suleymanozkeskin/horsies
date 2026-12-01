@@ -8,6 +8,65 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Python: repr and equality of a workflow node stay linear in the chain
+  length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
+  `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and
+  `workflow_context_from` by value, so the work doubled with each chained
+  node (a chain of 16 nodes gave a repr of 42 MB; a chain of 20 gave 674 MB
+  and an `==` of 6 s). A node now shows a linked node by target name and
+  `node_id`, and `==` compares the links by the same pair, one level deep.
+  Two nodes with different links, or with different `args_from` keys, are
+  still not equal. The repr text of a node changes: a linked node appears as
+  `task_name[node_id='...']` and no longer as a full nested repr. Nodes stay
+  unhashable.
+
+- **The worker stop waits for every end write (breaking for process
+  supervisors).** After the pools stop, the stop waits for the end writes
+  for the outcome write drain, in place of a fixed 30 s: the longer of the
+  end-write span of a held end (the smaller of the regain bound and
+  `finalizing_stale_threshold_ms`) and `runner_heartbeat_interval_ms`, plus
+  10 s for the cancel of the last statement; with no outage tolerance,
+  `runner_heartbeat_interval_ms` plus 10 s. Each end write stops by itself
+  within it: a held end at the end of its end-write span, and an end that is
+  not held after its one send. That one send must start and end within the
+  smaller of `runner_heartbeat_interval_ms` and
+  `finalizing_stale_threshold_ms` after the end is read: a plain success
+  that waits longer in the finalize batcher queue is answered as not sent,
+  and stale recovery ends its row. So a database outage during a stop no
+  longer drops a held end with no settlement. A write still running after
+  the drain is cancelled, and each cancelled end write is logged with its
+  task; when an end whose write did not settle is among them, the stop logs
+  a defect at error level. The finalize batcher close keeps 10 s, the cancel
+  end of a statement. A claim pass that runs at the stop now ends after the
+  statement it is in: the workflow filter, the class return and the start
+  count do not run, and no row of the pass is dispatched. After the outcome
+  write drain, the stop returns every row still claimed by the worker to
+  its queue, with a `ClaimReleased` event (`PoolStopping`) per row and one
+  wake per queue: the rows of a cut claim pass, of a claim statement whose
+  commit was unknown and that committed by then, and of a release that
+  failed. These rows no longer wait for their claim lease. A claim
+  statement whose cancel did not reach the server can still commit after
+  this release (core statements carry no server `statement_timeout`); its
+  rows wait for their claim lease (`claim_lease_ms`, 60 s by default), after
+  which any claim pass takes them again. The lock release bound that each
+  worker records in its liveness row is the claim statement in flight
+  (`runner_heartbeat_interval_ms` + 10 s for a claim budget up to 1,000
+  tasks) + `drain_timeout` + 60 s (a slot still running after the drain
+  timeout gets two kill waits of 30 s) + the outcome write drain + 10 s +
+  the release of the claimed rows (`runner_heartbeat_interval_ms` + 10 s for
+  a claim budget below 10,000 tasks) + 77.5 s (the handler child stop with
+  its two kill waits, the stop of the two watchdogs and the stop of the lock
+  holder); the worker stop bound adds 30 s for the reap of the children. The
+  worker logs both at start. Set the stop grace of the process supervisor
+  (for example Kubernetes `terminationGracePeriodSeconds`) to at least the
+  worker stop bound. With the default `drain_timeout` and recovery config it
+  is 597.5 s with no outage tolerance, 662.5 s with a 60 s tolerance on one
+  host, and at most 717.5 s for any tolerance. Breaking (Rust):
+  `worker::worker::OUTCOME_WRITE_DRAIN` is removed;
+  `finalize_batch::stop::drain_then_close` and `OutcomeWritesStopped` are no
+  longer public; `worker::claim_pass::claim_for_dispatch` takes the stop
+  token and returns `ClaimPassEnd` (`Ran` or `CutAtStop`).
+
 - **Worker: the claim lease of a child.** With `fail_stale_running` on, each
   child that holds a run has a claim lease: the run frame carries the first
   one, computed when the frame is sent, and after each covered runner beat

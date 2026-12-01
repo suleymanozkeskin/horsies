@@ -38,8 +38,9 @@ spec:
         app.kubernetes.io/name: myapp
         app.kubernetes.io/component: horsies-worker
     spec:
-      # Longer than the drain_timeout of the profile (300 s by default).
-      terminationGracePeriodSeconds: 330
+      # At least the worker stop bound (at most 717.5 s with the default
+      # drain_timeout and recovery config); see Graceful Shutdown on the worker architecture page.
+      terminationGracePeriodSeconds: 720
       containers:
         - name: worker
           image: registry.example.com/myapp:1.0
@@ -243,8 +244,9 @@ services:
       DATABASE_URL: postgresql://horsies:horsies@postgres:5432/horsies
     deploy:
       replicas: 2
-    # Longer than the drain_timeout of the profile (300 s by default).
-    stop_grace_period: 330s
+    # At least the worker stop bound (at most 717.5 s with the default
+    # drain_timeout and recovery config); see Graceful Shutdown on the worker architecture page.
+    stop_grace_period: 720s
     depends_on: [postgres]
 
   metrics:

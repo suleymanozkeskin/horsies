@@ -55,7 +55,7 @@ pub(crate) mod terminalization_matrix;
 pub mod wait_limit;
 #[cfg(test)]
 mod worker_state_read_tests;
-mod workflow_claim_settle;
+pub(crate) mod workflow_claim_settle;
 mod workflow_operations;
 pub mod workflow_phase2;
 mod workflow_reads;

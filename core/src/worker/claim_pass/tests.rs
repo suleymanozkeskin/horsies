@@ -189,6 +189,23 @@ impl ClaimPassSteps for ScriptedSteps {
     }
 }
 
+/// A pass with no stop asked: every step runs, and the pass gives its rows
+/// to dispatch.
+async fn claim_for_dispatch<S: ClaimPassSteps>(
+    steps: &S,
+    request: &ClaimPassRequest,
+    registered: &RegisteredClasses,
+    telemetry: &WorkerTelemetry,
+) -> Result<ClaimedForDispatch, BrokerError> {
+    let stop = CancellationToken::new();
+    match super::claim_for_dispatch(steps, request, registered, telemetry, &stop).await? {
+        ClaimPassEnd::Ran(claimed) => Ok(claimed),
+        ClaimPassEnd::CutAtStop { claimed } => {
+            panic!("a pass with no stop asked was cut after claiming {claimed} rows")
+        }
+    }
+}
+
 fn ids(rows: &[ClaimedRow]) -> Vec<Uuid> {
     rows.iter().map(|row| row.id).collect()
 }
@@ -637,4 +654,82 @@ async fn a_pass_with_no_workflow_task_runs_no_workflow_filter() {
     .expect("the scripted pass");
 
     assert!(steps.filtered().is_empty());
+}
+
+/// Steps that ask the stop while the claim statement runs, as a SIGTERM
+/// during the claim does.
+struct StopDuringClaim {
+    steps: ScriptedSteps,
+    stop: CancellationToken,
+}
+
+impl ClaimPassSteps for StopDuringClaim {
+    async fn claim(&self, request: &ClaimPassRequest) -> Result<ClaimPass, BrokerError> {
+        self.stop.cancel();
+        self.steps.claim(request).await
+    }
+
+    async fn non_runnable_workflow_tasks(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<Uuid>, BrokerError> {
+        self.steps.non_runnable_workflow_tasks(claims).await
+    }
+
+    async fn return_as_isolated(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
+        self.steps.return_as_isolated(claims).await
+    }
+}
+
+/// A stop asked during the claim statement cuts the pass after it: the
+/// workflow filter and the class return do not run, and no row is given to
+/// dispatch, though the pass took a workflow task and a row of another
+/// class.
+#[tokio::test]
+async fn a_stop_during_the_claim_skips_the_later_steps_of_the_pass() {
+    let steps = StopDuringClaim {
+        steps: ScriptedSteps::new(
+            vec![workflow_row("t1"), row("t2", "now_def", SHARED_ASYNC)],
+            ClaimTake::Full,
+        ),
+        stop: CancellationToken::new(),
+    };
+
+    let end = super::claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("node_task", ISOLATED), ("now_def", ISOLATED)]),
+        &WorkerTelemetry::Off,
+        &steps.stop,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert_eq!(end, ClaimPassEnd::CutAtStop { claimed: 2 });
+    assert!(steps.steps.filtered().is_empty());
+    assert!(steps.steps.returned().is_empty());
+}
+
+/// The same pass with no stop runs both later steps.
+#[tokio::test]
+async fn a_pass_with_no_stop_runs_the_workflow_filter_and_the_class_return() {
+    let steps = ScriptedSteps::new(
+        vec![workflow_row("t1"), row("t2", "now_def", SHARED_ASYNC)],
+        ClaimTake::Full,
+    );
+
+    let _claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("node_task", ISOLATED), ("now_def", ISOLATED)]),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert_eq!(steps.filtered().len(), 1);
+    assert_eq!(steps.returned().len(), 1);
 }
