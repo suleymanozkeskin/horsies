@@ -23,11 +23,10 @@ use crate::monitoring::{
 };
 use crate::{
     CallerTransactionAfter, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
-    HorsiesErrorCode, OperationalCode, OutcomeCode, RerunErrorCode, RerunInErrorCode, RetrievalCode,
-    SendInRetry,
-    TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode, TaskSendInErrorCode, TaskStatus,
-    TransactionNotUsableReason, WorkflowHandleErrorCode, WorkflowNodeStatus,
-    WorkflowStartErrorCode, WorkflowStatus,
+    HorsiesErrorCode, OperationalCode, OutcomeCode, RerunErrorCode, RerunInErrorCode,
+    RetrievalCode, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode,
+    TaskSendInErrorCode, TaskStatus, TransactionNotUsableReason, WorkflowHandleErrorCode,
+    WorkflowNodeStatus, WorkflowStartErrorCode, WorkflowStatus,
 };
 
 /// What the value of a member of a catalog is.

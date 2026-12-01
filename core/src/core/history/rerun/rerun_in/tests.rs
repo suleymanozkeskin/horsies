@@ -133,7 +133,12 @@ fn answer_read(answer: [StatementValue; 5]) -> CallerRow {
 }
 
 fn decide(row: &CallerRow) -> Result<RerunInWrite, RerunInStop> {
-    read().decide(row, &RegisteredTaskCodes::NONE, ClientFamily::Rust, sent_at())
+    read().decide(
+        row,
+        &RegisteredTaskCodes::NONE,
+        ClientFamily::Rust,
+        sent_at(),
+    )
 }
 
 /// A write row: outcome, subject, class key, found installation, then the
@@ -206,7 +211,11 @@ fn each_refusal_of_the_source_is_recorded_with_its_detail() {
         ),
         (located("ELSEWHERE", None), "SOURCE_CORRUPT", None),
         (
-            with(history_source(), "is_workflow_task", StatementValue::Bool(true)),
+            with(
+                history_source(),
+                "is_workflow_task",
+                StatementValue::Bool(true),
+            ),
             "NOT_ELIGIBLE",
             Some("WORKFLOW_TASK"),
         ),
@@ -236,7 +245,11 @@ fn each_refusal_of_the_source_is_recorded_with_its_detail() {
         assert_eq!(values[2], StatementValue::Uuid(COMMAND));
         assert_eq!(values[3], StatementValue::Text(CLASS.to_owned()));
         assert_eq!(values[4], StatementValue::Uuid(SOURCE));
-        assert_eq!(values[5], StatementValue::Text(answer.to_owned()), "{answer}");
+        assert_eq!(
+            values[5],
+            StatementValue::Text(answer.to_owned()),
+            "{answer}"
+        );
         match (detail, &values[6]) {
             (Some(expected), StatementValue::Text(stored)) => assert_eq!(stored, expected),
             (None, StatementValue::Null(_)) => assert_eq!(answer, "SOURCE_LIVE"),
@@ -248,7 +261,11 @@ fn each_refusal_of_the_source_is_recorded_with_its_detail() {
 
 #[test]
 fn the_checks_of_the_read_row_end_the_rerun_with_nothing_written() {
-    let unregistered = with(history_source(), "class_registered", StatementValue::Bool(false));
+    let unregistered = with(
+        history_source(),
+        "class_registered",
+        StatementValue::Bool(false),
+    );
     assert_eq!(
         decide(&source_read(unregistered)).expect_err("an unregistered class stops"),
         RerunInStop::Refused(RerunRefused::RetentionClassNotRegistered {
@@ -303,7 +320,10 @@ fn the_fence_and_the_installation_answers_of_the_read_stop_the_rerun() {
         StatementValue::Null(CallerType::Int4),
     ]);
     assert!(
-        matches!(decide(&advanced), Err(RerunInStop::ReleaseLineAdvanced { .. })),
+        matches!(
+            decide(&advanced),
+            Err(RerunInStop::ReleaseLineAdvanced { .. })
+        ),
         "{:?}",
         decide(&advanced)
     );
@@ -368,7 +388,11 @@ fn a_read_row_outside_the_contract_is_refused() {
         StatementValue::Null(CallerType::Int4),
         StatementValue::Null(CallerType::Int4),
     ]);
-    for row in [own, unknown, CallerRow::new(vec![StatementValue::Bool(true)])] {
+    for row in [
+        own,
+        unknown,
+        CallerRow::new(vec![StatementValue::Bool(true)]),
+    ] {
         assert!(
             matches!(decide(&row), Err(RerunInStop::RowRefused { .. })),
             "{:?}",
@@ -461,7 +485,10 @@ fn the_fence_answers_of_a_write_stop_the_rerun() {
         StatementValue::Null(CallerType::Int4),
     ]);
     assert!(
-        matches!(write.answer(&row), Err(RerunInStop::ReleaseLineAdvanced { .. })),
+        matches!(
+            write.answer(&row),
+            Err(RerunInStop::ReleaseLineAdvanced { .. })
+        ),
         "{:?}",
         write.answer(&row)
     );
@@ -650,8 +677,8 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
 
 #[test]
 fn a_stop_names_the_app_database_and_the_command_id() {
-    let error: RerunInError<&str> = RerunInStop::Refused(RerunRefused::SourceLive)
-        .into_error(database(), command_id());
+    let error: RerunInError<&str> =
+        RerunInStop::Refused(RerunRefused::SourceLive).into_error(database(), command_id());
     assert!(
         matches!(
             &error,
@@ -675,7 +702,10 @@ fn each_recorded_answer_reads_as_its_rerun_answer() {
         subject_task_id: Some(HOLDER),
         answer_detail: detail.map(str::to_owned),
     };
-    let cases: Vec<(RecordedRerunCommand, CommandResult<RerunApplied, RerunRefused>)> = vec![
+    let cases: Vec<(
+        RecordedRerunCommand,
+        CommandResult<RerunApplied, RerunRefused>,
+    )> = vec![
         (
             RecordedRerunCommand::Task {
                 rerun_of_task_id: Some(SOURCE),
@@ -733,7 +763,10 @@ fn each_recorded_answer_reads_as_its_rerun_answer() {
                 detail: "digest".to_owned(),
             }),
         ),
-        (RecordedRerunCommand::NotRecorded, CommandResult::NotRecorded),
+        (
+            RecordedRerunCommand::NotRecorded,
+            CommandResult::NotRecorded,
+        ),
     ];
     for (recorded, expected) in cases {
         assert_eq!(

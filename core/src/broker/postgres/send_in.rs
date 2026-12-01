@@ -12,17 +12,17 @@ use crate::broker::release_line::{
     missing_function_verdict, read_line_stage, MissingFunctionVerdict, StageReadError, RELEASE_LINE,
 };
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::rerun_in::{
-    rerun_command_result, RecordedRerunCommand, RerunApplied, RerunRefused,
-};
 use crate::core::history::rerun::caller::{
     CallerRow, CallerStatement, CallerType, SqlStateOf, StatementValue,
 };
+use crate::core::history::rerun::rerun_in::{
+    rerun_command_result, RecordedRerunCommand, RerunApplied, RerunRefused,
+};
 use crate::core::task::send_in::{
-    classify_send_in_failure, send_in_answer, CallerStatementFailure, task_send_result, CommandId, CommandIdInvalid,
-    CommandReadError, CommandReadHandleError, CommandResult, LineAdvanceSeen, LineReadFailure,
-    RecordedCommand, SendInFailure, SendInHandleError, SendInRefusal, TaskSendApplied,
-    TaskSendInError, TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
+    classify_send_in_failure, send_in_answer, task_send_result, CallerStatementFailure, CommandId,
+    CommandIdInvalid, CommandReadError, CommandReadHandleError, CommandResult, LineAdvanceSeen,
+    LineReadFailure, RecordedCommand, SendInFailure, SendInHandleError, SendInRefusal,
+    TaskSendApplied, TaskSendInError, TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
 };
 use crate::db::{CheckoutClass, ParameterType, Row, TypedStatement};
 

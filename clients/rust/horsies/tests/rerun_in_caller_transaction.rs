@@ -694,7 +694,10 @@ async fn a_family_row_that_holds_no_client_family_is_refused_by_the_handle() {
         ),
         "{refused:?}"
     );
-    assert_eq!(refused.transaction_after(), CallerTransactionAfter::Unchanged);
+    assert_eq!(
+        refused.transaction_after(),
+        CallerTransactionAfter::Unchanged
+    );
     transaction.rollback().await.unwrap();
 
     match app.rerun_task(command, policy()).await {

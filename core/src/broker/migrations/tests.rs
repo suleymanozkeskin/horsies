@@ -4682,7 +4682,10 @@ fn the_rerun_in_the_caller_transaction_is_the_twenty_second_migration() {
             "ALTER TABLE horsies_command_answers ADD CONSTRAINT horsies_command_answers_answer_shape CHECK (",
         ]
     );
-    assert!(text.contains("\n) NOT VALID;\n"), "the CHECK is added NOT VALID");
+    assert!(
+        text.contains("\n) NOT VALID;\n"),
+        "the CHECK is added NOT VALID"
+    );
     let created: Vec<&str> = starting("CREATE FUNCTION ")
         .iter()
         .map(|line| {

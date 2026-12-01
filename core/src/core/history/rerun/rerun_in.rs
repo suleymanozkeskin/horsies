@@ -43,8 +43,7 @@ use crate::core::task::send_in::{
 use crate::db::{ParameterType, Transience, TypedStatement};
 
 use super::caller::{
-    CallerColumn, CallerRow, CallerStatement, CallerType, SqlStateCode, SqlStateOf,
-    StatementValue,
+    CallerColumn, CallerRow, CallerStatement, CallerType, SqlStateCode, SqlStateOf, StatementValue,
 };
 use super::operations::{NotEligibleReason, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy};
 use super::steps::{decide_rerun_source, RerunRefusal, SourceDecision, RERUN_READ_COLUMNS};
@@ -113,12 +112,14 @@ impl fmt::Display for RerunRefused {
                 "the source task cannot be rerun ({})",
                 reason.as_str()
             ),
-            Self::InputUnavailable { disposition } => write!(
-                formatter,
-                "the source task stores no input ({disposition})"
-            ),
+            Self::InputUnavailable { disposition } => {
+                write!(formatter, "the source task stores no input ({disposition})")
+            }
             Self::InputCorrupt { detail } => {
-                write!(formatter, "the stored input of the source does not decode: {detail}")
+                write!(
+                    formatter,
+                    "the stored input of the source does not decode: {detail}"
+                )
             }
             Self::KeyConflict { owner_task_id } => write!(
                 formatter,
@@ -176,7 +177,9 @@ impl RerunRefused {
     /// Pure.
     pub fn transaction_after(&self) -> CallerTransactionAfter {
         match self {
-            Self::RetentionClassNotRegistered { .. } => CallerTransactionAfter::UsableNothingWritten,
+            Self::RetentionClassNotRegistered { .. } => {
+                CallerTransactionAfter::UsableNothingWritten
+            }
             Self::SourceLive
             | Self::SourceAbsent { .. }
             | Self::SourceCorrupt { .. }
@@ -392,9 +395,7 @@ impl<E, I> RerunInError<E, I> {
             Self::IdMintRefused(_) => RerunInErrorCode::IdMintRefused,
             Self::ReleaseLineAdvanced { .. } => RerunInErrorCode::ReleaseLineAdvanced,
             Self::ReleaseLineNotYetAdvanced { .. } => RerunInErrorCode::ReleaseLineNotYetAdvanced,
-            Self::TransactionOnOtherDatabase { .. } => {
-                RerunInErrorCode::TransactionOnOtherDatabase
-            }
+            Self::TransactionOnOtherDatabase { .. } => RerunInErrorCode::TransactionOnOtherDatabase,
             Self::Refused { .. } => RerunInErrorCode::Refused,
             Self::ClientFamilyMismatch { .. } => RerunInErrorCode::ClientFamilyMismatch,
             Self::UnknownStoredFamily(_) => RerunInErrorCode::UnknownStoredFamily,
@@ -758,7 +759,11 @@ pub enum RerunInStop {
 impl RerunInStop {
     /// The rerun error of this stop of the command `command_id`, on the app
     /// database `database`. Pure.
-    pub fn into_error<E>(self, database: AppDatabaseName, command_id: CommandId) -> RerunInError<E> {
+    pub fn into_error<E>(
+        self,
+        database: AppDatabaseName,
+        command_id: CommandId,
+    ) -> RerunInError<E> {
         match self {
             Self::Refused(refusal) => RerunInError::Refused {
                 command_id,
@@ -906,7 +911,9 @@ impl RerunInRead {
                     },
                 })
             }
-            SourceDecision::Refused(refusal) => Ok(self.refusal_write(RerunRefused::of_source(refusal))),
+            SourceDecision::Refused(refusal) => {
+                Ok(self.refusal_write(RerunRefused::of_source(refusal)))
+            }
             SourceDecision::ClassNotRegistered { class_key } => Err(RerunInStop::Refused(
                 RerunRefused::RetentionClassNotRegistered { class_key },
             )),
@@ -1007,7 +1014,13 @@ impl RerunInWrite {
         let subject = read("subject_task_id")?;
         let class_key = read("class_key")?;
         let plain = answer.no_stored_line() && answer.no_found_installation();
-        match (answer.outcome.as_str(), &self.kind, subject, class_key, plain) {
+        match (
+            answer.outcome.as_str(),
+            &self.kind,
+            subject,
+            class_key,
+            plain,
+        ) {
             (
                 "ENQUEUED",
                 RerunInWriteKind::Enqueue {
@@ -1153,7 +1166,9 @@ impl<'r> AnswerColumns<'r> {
                 Ok(stored) => RerunInStop::ReleaseLineNotYetAdvanced { stored },
                 Err(refused) => refused,
             },
-            ("OTHER_INSTALLATION", _, true) => other_installation(expected, self.found_installation_id),
+            ("OTHER_INSTALLATION", _, true) => {
+                other_installation(expected, self.found_installation_id)
+            }
             (other, _, _) => row_refused(format!(
                 "outcome {other:?} with columns the function does not set for it"
             )),

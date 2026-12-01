@@ -61,8 +61,8 @@ pub use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, EnqueueRetention,
     IdempotencyKeyError, NotEligibleReason, RecordedFamily, RegisteredTaskCodes, RerunApplied,
     RerunCommand, RerunEnqueuePolicy, RerunError, RerunInError, RerunInErrorCode, RerunOutcome,
-    RerunRefused, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
-    TaskAbsenceReason, UnknownStoredFamily, Uuid7Error,
+    RerunRefused, SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue, TaskAbsenceReason,
+    UnknownStoredFamily, Uuid7Error,
 };
 #[cfg(feature = "sqlx")]
 pub use sqlx_adapter::SqlxCaller;
