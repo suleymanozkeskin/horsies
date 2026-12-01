@@ -14,6 +14,7 @@ import socket
 import struct
 import time
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -383,6 +384,96 @@ class DockerCtl:
             return None
         val = out.strip()
         return None if (not val or val == 'GONE') else val
+
+    def find_network(self, network: str = 'fault_net') -> str:
+        """Return the Docker network ID for Compose ``network`` in this project."""
+        filters = json.dumps(
+            {
+                'label': [
+                    f'com.docker.compose.project={self._project}',
+                    f'com.docker.compose.network={network}',
+                ]
+            }
+        )
+        qs = urllib.parse.urlencode({'filters': filters})
+        networks = self._request_json('GET', f'/networks?{qs}')
+        if not networks:
+            raise RuntimeError(
+                f'No Docker network found for network={network!r} in project={self._project!r}'
+            )
+        return str(networks[0]['Id'])
+
+    def container_network_ids(self, service: str) -> set[str]:
+        """Return the set of Docker network IDs currently attached to ``service``."""
+        cid = self.find_service(service)
+        info = self._request_json('GET', f'/containers/{cid}/json')
+        nets = (info.get('NetworkSettings') or {}).get('Networks') or {}
+        ids: set[str] = set()
+        for entry in nets.values():
+            if isinstance(entry, dict):
+                net_id = str(entry.get('NetworkID', '')).strip()
+                if net_id:
+                    ids.add(net_id)
+        return ids
+
+    def is_connected_to_network(self, service: str, network_id: str) -> bool:
+        """Return whether ``service`` is currently connected to ``network_id``."""
+        return network_id in self.container_network_ids(service)
+
+    def disconnect_network(
+        self,
+        service: str,
+        *,
+        network: str = 'fault_net',
+        force: bool = False,
+    ) -> str:
+        """Disconnect ``service`` from Compose ``network`` (returning the network ID)."""
+        net_id = self.find_network(network)
+        cid = self.find_service(service)
+        self._request_json(
+            'POST',
+            f'/networks/{net_id}/disconnect',
+            body={'Container': cid, 'Force': force},
+            allowed_statuses=(200,),
+        )
+        return net_id
+
+    def connect_network(
+        self,
+        service: str,
+        *,
+        network: str = 'fault_net',
+        aliases: Sequence[str] | None = None,
+    ) -> str:
+        """Connect ``service`` to Compose ``network`` if not already connected."""
+        net_id = self.find_network(network)
+        if self.is_connected_to_network(service, net_id):
+            return net_id
+        cid = self.find_service(service)
+        endpoint_aliases = list(aliases) if aliases is not None else [service]
+        self._request_json(
+            'POST',
+            f'/networks/{net_id}/connect',
+            body={
+                'Container': cid,
+                'EndpointConfig': {'Aliases': endpoint_aliases},
+            },
+            allowed_statuses=(200,),
+        )
+        return net_id
+
+    def ensure_connected_to_network(
+        self,
+        service: str,
+        *,
+        network: str = 'fault_net',
+    ) -> bool:
+        """Reconnect ``service`` to ``network`` if detached; returns ``True`` if reconnected."""
+        net_id = self.find_network(network)
+        if self.is_connected_to_network(service, net_id):
+            return False
+        self.connect_network(service, network=network)
+        return True
 
 
 def _demux_docker_streams(raw: bytes) -> tuple[str, str]:

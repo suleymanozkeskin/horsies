@@ -2440,3 +2440,177 @@ def test_l37_verdict_and_client_mode_marker_helpers() -> None:
     }
     for pat, expected in ts_fast_checks.items():
         assert _extract_int(ts_src, pat) == expected, f'TypeScript drift for {pat}'
+
+
+def test_decide_l44_verdict_and_helpers() -> None:
+    from faults.tier1.harness.db import parse_pg_duration_ms
+    from faults.tier1.harness.silent_socket_probe import parse_proc_net_tcp_established_ports
+    from faults.tier1.harness.verdicts import (
+        L44Observation,
+        L44SocketObservation,
+        L44SubcaseObservation,
+        decide_l44_socket_verdict,
+        decide_l44_verdict,
+    )
+
+    # PostgreSQL duration parser handles raw integers and units.
+    assert parse_pg_duration_ms('0') == 0
+    assert parse_pg_duration_ms('5', default_unit='s') == 5_000
+    assert parse_pg_duration_ms('10s') == 10_000
+    assert parse_pg_duration_ms('10000ms') == 10_000
+    assert parse_pg_duration_ms('2min') == 120_000
+    with pytest.raises(ValueError, match='Unparseable'):
+        parse_pg_duration_ms('abc')
+
+    # /proc/net/tcp parser extracts only ESTABLISHED (01) sockets to port 5432 (0x1538).
+    sample_proc_net_tcp = (
+        '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n'
+        '   0: 0B00007F:AA03 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 100\n'
+        '   1: 030012AC:90D2 020012AC:1538 01 00000000:00000000 02:00000B97 00000000 0 0 101\n'
+        '   2: 030012AC:90D3 020012AC:1538 06 00000000:00000000 00:00000000 00000000 0 0 102\n'
+        '   3: 030012AC:90D4 020012AC:01BB 01 00000000:00000000 00:00000000 00000000 0 0 103\n'
+        '   4: 030012AC:A001 020012AC:1538 01 00000000:00000000 02:00000B97 00000000 0 0 104\n'
+    )
+    assert parse_proc_net_tcp_established_ports(sample_proc_net_tcp) == {0x90D2, 0xA001}
+
+    # L44 worker net-cut decider.
+    assert decide_l44_verdict(L44Observation(subcases=(), expect_keepalive_on_faster_recovery=False)).verdict is Verdict.NOT_EXERCISED
+
+    off_ok = L44SubcaseObservation(
+        case_id='server_keepalive_off',
+        server_keepalive_enabled=False,
+        network_disconnected_proven=True,
+        server_keepalive_config_proven=True,
+        advisory_lock_held_before_cut=True,
+        liveness_path_reachable=False,
+        worker_exited_during_fault=True,
+        worker_exit_code=79,
+        time_to_worker_exit_s=24.8,
+        worker_exit_upper_bound_s=45.0,
+        child_process_gone_during_fault=True,
+        attempt1_finished_normally=False,
+        child_stopped_after_fault_s=24.5,
+        child_kill_upper_bound_s=40.0,
+        reaper_running_after_fault=True,
+        recovered_status='COMPLETED',
+        attempts=(1, 2),
+        zero_overlap=True,
+        fenced_commits=(2,),
+        server_lock_released_before_recovery=False,
+        server_lock_release_s=None,
+        server_lock_release_bound_s=25.0,
+        time_to_recovery_s=51.4,
+        recovery_lower_bound_s=44.0,
+        recovery_upper_bound_s=76.0,
+    )
+    on_ok = replace(
+        off_ok,
+        case_id='server_keepalive_on',
+        server_keepalive_enabled=True,
+        worker_exit_code=1,
+        server_lock_released_before_recovery=True,
+        server_lock_release_s=10.4,
+        time_to_recovery_s=50.9,
+    )
+
+    fast_green = decide_l44_verdict(
+        L44Observation(subcases=(off_ok, on_ok), expect_keepalive_on_faster_recovery=False),
+    )
+    assert fast_green.verdict is Verdict.GREEN
+    assert fast_green.fault_proof is not None and 'lock_released@10.4s' in fast_green.fault_proof
+
+    # Missing either subcase -> INCONCLUSIVE.
+    assert decide_l44_verdict(
+        L44Observation(subcases=(off_ok,), expect_keepalive_on_faster_recovery=False),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Unproven disconnect, keepalive config, or lock release anomalies -> INCONCLUSIVE before RED.
+    assert decide_l44_verdict(
+        L44Observation(
+            subcases=(replace(off_ok, network_disconnected_proven=False, zero_overlap=False), on_ok),
+            expect_keepalive_on_faster_recovery=False,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l44_verdict(
+        L44Observation(
+            subcases=(replace(off_ok, server_lock_released_before_recovery=True), on_ok),
+            expect_keepalive_on_faster_recovery=False,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l44_verdict(
+        L44Observation(
+            subcases=(off_ok, replace(on_ok, server_lock_released_before_recovery=False, server_lock_release_s=None)),
+            expect_keepalive_on_faster_recovery=False,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l44_verdict(
+        L44Observation(
+            subcases=(off_ok, replace(on_ok, server_lock_release_s=30.0)),
+            expect_keepalive_on_faster_recovery=False,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Overlap, wrong exit code when isolated, or failure of keepalive-ON to beat OFF in default-bounds -> RED.
+    assert decide_l44_verdict(
+        L44Observation(
+            subcases=(off_ok, replace(on_ok, zero_overlap=False)),
+            expect_keepalive_on_faster_recovery=False,
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l44_verdict(
+        L44Observation(
+            subcases=(off_ok, replace(on_ok, liveness_path_reachable=True, worker_exit_code=1)),
+            expect_keepalive_on_faster_recovery=False,
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l44_verdict(
+        L44Observation(
+            subcases=(
+                replace(off_ok, time_to_recovery_s=305.0, recovery_lower_bound_s=265.0, recovery_upper_bound_s=355.0),
+                replace(on_ok, time_to_recovery_s=310.0, recovery_lower_bound_s=75.0, recovery_upper_bound_s=355.0),
+            ),
+            expect_keepalive_on_faster_recovery=True,
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l44_verdict(
+        L44Observation(
+            subcases=(
+                replace(off_ok, liveness_path_reachable=True, worker_exit_code=79, time_to_recovery_s=305.0, recovery_lower_bound_s=265.0, recovery_upper_bound_s=355.0),
+                replace(on_ok, liveness_path_reachable=True, worker_exit_code=79, time_to_recovery_s=112.0, recovery_lower_bound_s=75.0, recovery_upper_bound_s=185.0),
+            ),
+            expect_keepalive_on_faster_recovery=True,
+        ),
+    ).verdict is Verdict.GREEN
+
+    # L44-socket decider.
+    sock_ok = L44SocketObservation(
+        network_disconnected_proven=True,
+        backends_connected_before_cut=True,
+        established_sockets_before_cut=2,
+        active_write_failed=True,
+        active_write_retryable=True,
+        write_detect_s=30.25,
+        write_min_s=25.0,
+        write_max_s=36.0,
+        idle_socket_dropped=True,
+        idle_detect_since_last_pkt_s=40.53,
+        idle_detect_since_cut_s=39.89,
+        idle_min_s=28.0,
+        idle_max_s=46.0,
+    )
+    dec_sock = decide_l44_socket_verdict(sock_ok)
+    assert dec_sock.verdict is Verdict.GREEN
+    assert dec_sock.fault_proof is not None and 'write_detect_s=30.25' in dec_sock.fault_proof
+
+    # Missing fault proof or immediate reset below silent floor -> INCONCLUSIVE.
+    assert decide_l44_socket_verdict(replace(sock_ok, network_disconnected_proven=False)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l44_socket_verdict(replace(sock_ok, established_sockets_before_cut=1)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l44_socket_verdict(replace(sock_ok, write_detect_s=0.1)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l44_socket_verdict(replace(sock_ok, idle_detect_since_last_pkt_s=1.0)).verdict is Verdict.INCONCLUSIVE
+
+    # Missed bounds or non-retryable / missing error -> RED.
+    assert decide_l44_socket_verdict(replace(sock_ok, write_detect_s=45.0)).verdict is Verdict.RED
+    assert decide_l44_socket_verdict(replace(sock_ok, idle_detect_since_last_pkt_s=58.0)).verdict is Verdict.RED
+    assert decide_l44_socket_verdict(replace(sock_ok, idle_socket_dropped=False, idle_detect_since_last_pkt_s=None)).verdict is Verdict.RED
+    assert decide_l44_socket_verdict(replace(sock_ok, active_write_failed=False)).verdict is Verdict.RED
+    assert decide_l44_socket_verdict(replace(sock_ok, active_write_retryable=False)).verdict is Verdict.RED

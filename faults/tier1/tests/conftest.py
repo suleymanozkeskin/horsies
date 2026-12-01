@@ -29,6 +29,7 @@ from faults.tier1.app.config import (
 )
 from faults.tier1.harness.db import (
     ensure_external_tables,
+    reset_server_tcp_keepalives,
     truncate_all,
     wait_for_app_connection,
     wait_postgres,
@@ -69,6 +70,8 @@ DIAGNOSTIC_LOG_TAIL_LINES: Final = 400
 SETUP_LOG_TAIL_LINES: Final = 120
 HOOK_REASON_MAX_CHARS: Final = 240
 OPTIONAL_CLIENT_SERVICES: Final[tuple[str, ...]] = (
+    'worker-direct',
+    'client-direct',
     'worker-rust',
     'reaper-rust',
     'client-rust',
@@ -76,10 +79,20 @@ OPTIONAL_CLIENT_SERVICES: Final[tuple[str, ...]] = (
     'reaper-ts',
     'client-ts',
 )
+DIRECT_NETWORK_SERVICES: Final[tuple[str, ...]] = (
+    'worker-direct',
+    'client-direct',
+)
 
 
 def _stop_optional_client_services(docker: DockerCtl) -> None:
-    """Stop optional multi-client L37 containers when present in the Compose project."""
+    """Reconnect detached direct services and stop optional containers when present."""
+    for svc in DIRECT_NETWORK_SERVICES:
+        try:
+            if docker.has_service(svc):
+                docker.ensure_connected_to_network(svc)
+        except Exception:
+            pass
     for svc in OPTIONAL_CLIENT_SERVICES:
         try:
             if docker.has_service(svc):
@@ -740,6 +753,10 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
             except Exception:
                 pass
         _stop_optional_client_services(docker)
+        try:
+            reset_server_tcp_keepalives(direct_db_url)
+        except Exception:
+            pass
         try:
             toxiproxy.reset_all()
         except Exception:

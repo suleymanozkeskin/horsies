@@ -12,8 +12,10 @@ custom decoders of internal columns and no wait helpers.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 import psycopg
@@ -346,3 +348,146 @@ def terminate_backends(db_url: str, pids: Sequence[int]) -> list[tuple[int, bool
                 ok = bool(row[0]) if row is not None else False
                 results.append((pid, ok))
     return results
+
+
+def terminate_app_backends(db_url: str, *, application_names: Sequence[str]) -> int:
+    """Terminate all active PostgreSQL backends matching ``application_names``."""
+    names = [name for name in application_names if name]
+    if not names:
+        return 0
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM (
+                    SELECT pg_terminate_backend(pid) AS terminated
+                    FROM pg_stat_activity
+                    WHERE application_name = ANY(%s)
+                      AND pid <> pg_backend_pid()
+                ) t
+                WHERE t.terminated IS TRUE
+                """,
+                (names,),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row is not None else 0
+
+
+def list_advisory_lock_backend_pids(
+    db_url: str,
+    *,
+    application_name: str,
+) -> set[int]:
+    """Return active backend PIDs holding a granted advisory lock for ``application_name``."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT DISTINCT a.pid
+                FROM pg_locks l
+                JOIN pg_stat_activity a ON a.pid = l.pid
+                WHERE l.locktype = 'advisory'
+                  AND l.granted IS TRUE
+                  AND a.application_name = %s
+                  AND a.pid <> pg_backend_pid()
+                """,
+                (application_name,),
+            )
+            return {int(r[0]) for r in cur.fetchall()}
+
+
+_PG_DURATION_RE: Final = re.compile(r'^\s*(\d+)\s*(ms|s|min|h|d)?\s*$')
+_PG_DURATION_UNIT_TO_MS: Final[dict[str, int]] = {
+    'ms': 1,
+    's': 1_000,
+    'min': 60_000,
+    'h': 3_600_000,
+    'd': 86_400_000,
+}
+
+
+def parse_pg_duration_ms(raw: str, *, default_unit: str = 'ms') -> int:
+    """Parse PostgreSQL ``SHOW`` duration strings (e.g. ``'0'``, ``'10s'``, ``'10000ms'``) to ms. Pure."""
+    match = _PG_DURATION_RE.match(raw)
+    if match is None:
+        raise ValueError(f'Unparseable PostgreSQL duration value: {raw!r}')
+    value = int(match.group(1))
+    unit = match.group(2) or default_unit
+    factor = _PG_DURATION_UNIT_TO_MS.get(unit)
+    if factor is None:
+        raise ValueError(f'Unsupported PostgreSQL duration unit {unit!r} in {raw!r}')
+    return value * factor
+
+
+@dataclass(frozen=True, slots=True)
+class ServerTcpKeepaliveSettings:
+    """Effective server-side TCP keepalive / user-timeout values reported on a TCP session."""
+
+    idle_s: int
+    interval_s: int
+    count: int
+    user_timeout_ms: int
+
+
+def read_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
+    """Open a fresh TCP connection to PostgreSQL and read effective TCP keepalive settings."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SHOW tcp_keepalives_idle')
+            idle_raw = str((cur.fetchone() or ('0',))[0])
+            cur.execute('SHOW tcp_keepalives_interval')
+            interval_raw = str((cur.fetchone() or ('0',))[0])
+            cur.execute('SHOW tcp_keepalives_count')
+            count_raw = str((cur.fetchone() or ('0',))[0])
+            cur.execute('SHOW tcp_user_timeout')
+            user_timeout_raw = str((cur.fetchone() or ('0',))[0])
+    return ServerTcpKeepaliveSettings(
+        idle_s=parse_pg_duration_ms(idle_raw, default_unit='s') // 1_000,
+        interval_s=parse_pg_duration_ms(interval_raw, default_unit='s') // 1_000,
+        count=int(count_raw.strip()),
+        user_timeout_ms=parse_pg_duration_ms(user_timeout_raw, default_unit='ms'),
+    )
+
+
+def configure_server_tcp_keepalives(
+    db_url: str,
+    *,
+    idle_s: int,
+    interval_s: int,
+    count: int,
+    user_timeout_ms: int,
+) -> ServerTcpKeepaliveSettings:
+    """Apply server-side PostgreSQL TCP keepalive settings via ``ALTER SYSTEM`` + reload."""
+    if idle_s < 0 or interval_s < 0 or count < 0 or user_timeout_ms < 0:
+        raise ValueError(
+            f'TCP keepalive values must be non-negative: '
+            f'idle_s={idle_s}, interval_s={interval_s}, count={count}, '
+            f'user_timeout_ms={user_timeout_ms}',
+        )
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'ALTER SYSTEM SET tcp_keepalives_idle = {int(idle_s)}')
+            cur.execute(f'ALTER SYSTEM SET tcp_keepalives_interval = {int(interval_s)}')
+            cur.execute(f'ALTER SYSTEM SET tcp_keepalives_count = {int(count)}')
+            cur.execute(f'ALTER SYSTEM SET tcp_user_timeout = {int(user_timeout_ms)}')
+            cur.execute('SELECT pg_reload_conf()')
+            row = cur.fetchone()
+            if not (row and row[0] is True):
+                raise RuntimeError(f'pg_reload_conf() returned {row!r} after ALTER SYSTEM')
+    return read_server_tcp_keepalives(db_url)
+
+
+def reset_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
+    """Reset PostgreSQL server-side TCP keepalive settings to defaults and reload."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute('ALTER SYSTEM RESET tcp_keepalives_idle')
+            cur.execute('ALTER SYSTEM RESET tcp_keepalives_interval')
+            cur.execute('ALTER SYSTEM RESET tcp_keepalives_count')
+            cur.execute('ALTER SYSTEM RESET tcp_user_timeout')
+            cur.execute('SELECT pg_reload_conf()')
+            row = cur.fetchone()
+            if not (row and row[0] is True):
+                raise RuntimeError(f'pg_reload_conf() returned {row!r} after ALTER SYSTEM RESET')
+    return read_server_tcp_keepalives(db_url)
