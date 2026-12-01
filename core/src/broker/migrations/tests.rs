@@ -452,6 +452,7 @@ fn test_chain() -> Vec<EmbeddedMigration> {
             script: SqlScript::new("test_migration", "SELECT 1"),
             admitted_families: &[],
             readers: ReaderPublication::NotPublished,
+            locking: MigrationLocking::Online,
             exact_indexes: &[],
             retired_indexes: &[],
             checksum: [u8::try_from(version - 999).expect("a small test version"); CHECKSUM_BYTES],
@@ -770,7 +771,7 @@ fn a_deadlock_pause_stays_within_its_bounds() {
     for attempt in 1..INSTALL_MAX_ATTEMPTS {
         let longest = Duration::from_millis(50 + 200 * (1_u64 << (attempt - 1)));
         for _ in 0..32 {
-            let pause = deadlock_backoff(attempt);
+            let pause = run_again_backoff(attempt);
             assert!(
                 pause >= Duration::from_millis(50) && pause <= longest,
                 "attempt {attempt}: {pause:?}"
@@ -2214,6 +2215,7 @@ fn step_chain(script: SqlScript) -> Vec<EmbeddedMigration> {
             script: SqlScript::new("test_baseline", "SELECT 1"),
             admitted_families: &[],
             readers: ReaderPublication::NotPublished,
+            locking: MigrationLocking::Online,
             exact_indexes: &[],
             retired_indexes: &[],
             checksum: [0; CHECKSUM_BYTES],
@@ -2224,6 +2226,7 @@ fn step_chain(script: SqlScript) -> Vec<EmbeddedMigration> {
             script,
             admitted_families: &[],
             readers: ReaderPublication::NotPublished,
+            locking: MigrationLocking::Online,
             exact_indexes: &STEP_EXACT,
             retired_indexes: &STEP_RETIRED,
             checksum: [1; CHECKSUM_BYTES],
@@ -2270,7 +2273,12 @@ impl MigrationTestDatabase {
         drop(connection);
         drop(open);
         let _closed = handle.close().await;
-        applied
+        applied.map_err(|failure| match failure {
+            RunFailure::Install(error) => error,
+            lock_wait @ RunFailure::LockWaitMet { .. } => {
+                panic!("the index step migration met no lock wait: {lock_wait}")
+            }
+        })
     }
 
     /// The oid of the relation `name`, or `None` when no relation has it.
@@ -5472,5 +5480,794 @@ async fn a_default_statement_timeout_does_not_cancel_a_schema_change() {
     drop(transaction);
     drop(connection);
     pool.close();
+    database.drop().await;
+}
+
+// ---- Migration locking ----
+
+/// The locking that each migration of the chain declares, by version. A
+/// new migration adds its line; a change of a line is a contract change.
+#[test]
+fn each_migration_declares_how_it_locks() {
+    let declared: Vec<(i64, MigrationLocking)> = embedded_migrations()
+        .iter()
+        .map(|migration| (migration.version, migration.locking))
+        .collect();
+    let online = MigrationLocking::Online;
+    let exclusive = MigrationLocking::Exclusive;
+    assert_eq!(
+        declared,
+        vec![
+            (1000, online),
+            (1001, exclusive),
+            (1002, exclusive),
+            (1003, exclusive),
+            (1004, exclusive),
+            (1005, exclusive),
+            (1006, exclusive),
+            (1007, online),
+            (1008, online),
+            (1009, online),
+            (1010, online),
+            (1011, online),
+            (1012, exclusive),
+            (1013, online),
+        ]
+    );
+    assert_eq!(
+        exclusive_migration_versions(),
+        vec![1001, 1002, 1003, 1004, 1005, 1006, 1012]
+    );
+}
+
+#[test]
+fn the_online_lock_wait_is_the_smallest_live_tolerance_within_the_caller_bound() {
+    let caller = Duration::from_secs(30);
+    let wait = |live| online_lock_wait(live, caller).duration();
+    assert_eq!(wait(LiveWorkerTolerances::NoLiveWorker), caller);
+    assert_eq!(
+        wait(LiveWorkerTolerances::Recorded {
+            smallest: Duration::from_secs(8)
+        }),
+        Duration::from_secs(8)
+    );
+    assert_eq!(
+        wait(LiveWorkerTolerances::Recorded {
+            smallest: Duration::from_secs(60)
+        }),
+        caller
+    );
+}
+
+/// A tolerance of 0 (`none()`) and an unknown tolerance give 1 ms, never
+/// 0, which PostgreSQL reads as no limit.
+#[test]
+fn the_online_lock_wait_is_never_below_one_millisecond() {
+    let caller = Duration::from_secs(30);
+    for live in [
+        LiveWorkerTolerances::Recorded {
+            smallest: Duration::ZERO,
+        },
+        LiveWorkerTolerances::NotRecorded,
+    ] {
+        let wait = online_lock_wait(live, caller);
+        assert_eq!(wait.duration(), LOCK_WAIT_FLOOR, "{live:?}");
+        assert_eq!(wait.setting(), "1ms", "{live:?}");
+    }
+    assert_eq!(
+        online_lock_wait(LiveWorkerTolerances::NoLiveWorker, Duration::ZERO).duration(),
+        LOCK_WAIT_FLOOR
+    );
+}
+
+#[test]
+fn the_exclusive_lock_wait_is_the_caller_bound_within_the_server_bounds() {
+    assert_eq!(
+        exclusive_lock_wait(Duration::from_secs(30)).setting(),
+        "30000ms"
+    );
+    assert_eq!(
+        exclusive_lock_wait(Duration::ZERO).duration(),
+        LOCK_WAIT_FLOOR
+    );
+    assert_eq!(
+        exclusive_lock_wait(Duration::from_secs(u64::from(u32::MAX))).duration(),
+        LOCK_WAIT_SERVER_MAXIMUM
+    );
+    assert_eq!(
+        exclusive_lock_wait(Duration::from_micros(2_500)).setting(),
+        "2ms"
+    );
+}
+
+#[test]
+fn the_liveness_form_follows_the_position_of_migration_1012() {
+    let chain = embedded_migrations();
+    let line_position = chain
+        .iter()
+        .position(|migration| migration.version == RELEASE_LINE_MIGRATION_VERSION)
+        .expect("the chain holds migration 1012");
+    assert_eq!(liveness_shape_at(chain, 0), LivenessShape::NoTable);
+    assert_eq!(liveness_shape_at(chain, 1), LivenessShape::WithoutTolerance);
+    assert_eq!(
+        liveness_shape_at(chain, line_position),
+        LivenessShape::WithoutTolerance
+    );
+    assert_eq!(
+        liveness_shape_at(chain, line_position + 1),
+        LivenessShape::WithTolerance
+    );
+    assert_eq!(
+        release_line_schema_at(chain, line_position),
+        ReleaseLineSchema::NotYetCreated
+    );
+    assert_eq!(
+        release_line_schema_at(chain, line_position + 1),
+        ReleaseLineSchema::Created
+    );
+    assert_eq!(
+        liveness_shape_at(&test_chain(), 2),
+        LivenessShape::WithoutTolerance
+    );
+}
+
+#[test]
+fn each_live_worker_read_has_its_tolerances() {
+    assert_eq!(
+        live_worker_tolerances(0, 0, None),
+        Ok(LiveWorkerTolerances::NoLiveWorker)
+    );
+    assert_eq!(
+        live_worker_tolerances(3, 0, Some(8_000)),
+        Ok(LiveWorkerTolerances::Recorded {
+            smallest: Duration::from_secs(8)
+        })
+    );
+    assert_eq!(
+        live_worker_tolerances(3, 1, Some(8_000)),
+        Ok(LiveWorkerTolerances::NotRecorded)
+    );
+    assert_eq!(
+        live_worker_tolerances(2, 2, None),
+        Ok(LiveWorkerTolerances::NotRecorded)
+    );
+    for (live, absent, smallest) in [
+        (0, 0, Some(1)),
+        (2, 0, None),
+        (2, 3, None),
+        (2, 0, Some(-1)),
+        (-1, 0, None),
+    ] {
+        assert!(
+            live_worker_tolerances(live, absent, smallest).is_err(),
+            "{live} {absent} {smallest:?}"
+        );
+    }
+}
+
+#[test]
+fn only_a_line_settled_at_the_own_line_refuses_an_exclusive_migration() {
+    let line = |value: u16| ReleaseLine::from_stored(i32::from(value)).expect("a line");
+    let own = line(5);
+    assert_eq!(
+        exclusive_admission(LineStage::Settled { line: own }, own),
+        ExclusiveAdmission::ReleaseDefect
+    );
+    for stage in [
+        LineStage::NotSettled,
+        LineStage::Settled { line: line(4) },
+        LineStage::Settled { line: line(6) },
+        LineStage::AdvanceRequested {
+            from: line(4),
+            to: own,
+        },
+        LineStage::AdvanceRequested {
+            from: own,
+            to: line(6),
+        },
+        LineStage::Migrating {
+            from: line(4),
+            to: own,
+        },
+        LineStage::Migrating {
+            from: own,
+            to: line(6),
+        },
+    ] {
+        assert_eq!(
+            exclusive_admission(stage, own),
+            ExclusiveAdmission::Admitted,
+            "{stage:?}"
+        );
+    }
+}
+
+/// A failure that `after_run` carries without reading it.
+fn carried_failure() -> StatementFailure {
+    StatementFailure::NotSent {
+        statement: "migration_1014_test",
+        cause: NotSentCause::ConnectionClosed,
+    }
+}
+
+fn met_lock_wait() -> RunFailure {
+    RunFailure::LockWaitMet {
+        version: 1014,
+        lock_wait: MigrationLockWait::within_bounds(LOCK_WAIT_FLOOR),
+        failure: carried_failure(),
+    }
+}
+
+#[test]
+fn a_met_lock_wait_runs_the_install_again_until_the_last_run() {
+    for attempt in 1..INSTALL_MAX_ATTEMPTS {
+        match after_run(Err(met_lock_wait()), attempt) {
+            AfterRun::RunAgain(RunAgainCause::LockWaitMet { version, lock_wait }) => {
+                assert_eq!(version, 1014);
+                assert_eq!(lock_wait.duration(), LOCK_WAIT_FLOOR);
+            }
+            other => panic!("run {attempt}: expected another run, got {other:?}"),
+        }
+    }
+    match after_run(Err(met_lock_wait()), INSTALL_MAX_ATTEMPTS) {
+        AfterRun::Finished(Err(SchemaInstallError::LockWaitExhausted {
+            version,
+            lock_wait,
+            failure,
+        })) => {
+            assert_eq!(version, 1014);
+            assert_eq!(lock_wait, LOCK_WAIT_FLOOR);
+            assert_eq!(failure.statement(), "migration_1014_test");
+        }
+        other => panic!("expected LockWaitExhausted, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_run_without_a_lock_wait_or_a_deadlock_ends_the_install() {
+    assert!(matches!(after_run(Ok(()), 1), AfterRun::Finished(Ok(()))));
+    let other = RunFailure::Install(SchemaInstallError::Statement(carried_failure()));
+    assert!(matches!(
+        after_run(Err(other), 1),
+        AfterRun::Finished(Err(SchemaInstallError::Statement(_)))
+    ));
+}
+
+/// The failure is a real 55P03 server error, so the flag proves the
+/// classification of SQLSTATE class 55, not a retryable cause of its own.
+#[tokio::test]
+async fn an_exhausted_lock_wait_is_a_retryable_statement_failure_of_the_broker() {
+    let exhausted = SchemaInstallError::LockWaitExhausted {
+        version: 1014,
+        lock_wait: LOCK_WAIT_FLOOR,
+        failure: StatementFailure::StatementRefused {
+            statement: "migration_1014_test",
+            cause: RefusalCause::Server(Box::new(
+                crate::test_support::raised_server_error("55P03", "test lock wait").await,
+            )),
+        },
+    };
+    assert!(!exhausted.is_deadlock());
+    let message = exhausted.to_string();
+    assert!(message.contains("schema migration 1014"), "{message}");
+    assert!(message.contains("1 ms"), "{message}");
+    let broker = BrokerError::from(exhausted);
+    assert!(matches!(broker, BrokerError::Statement(_)), "{broker:?}");
+    assert!(broker.is_retryable());
+}
+
+/// Only a refusal with 55P03 is a met lock wait; it keeps the version and
+/// the wait, and it is carried under the script name of the migration,
+/// whichever statement of the transaction met the wait. Another refusal
+/// stays as it is.
+#[tokio::test]
+async fn only_a_lock_not_available_refusal_is_a_met_lock_wait() {
+    let refusal = |code: &'static str| async move {
+        StatementFailure::StatementRefused {
+            statement: "record_migration",
+            cause: RefusalCause::Server(Box::new(
+                crate::test_support::raised_server_error(code, "test refusal").await,
+            )),
+        }
+    };
+    let chain = chain_with_test_migration(MigrationLocking::Online, RECORD_LOCK_WAIT);
+    let migration = chain.last().expect("the chain holds the test migration");
+    let wait = MigrationLockWait::within_bounds(Duration::from_millis(8));
+    match lock_wait_met(
+        SchemaInstallError::Statement(refusal("55P03").await),
+        migration,
+        wait,
+    ) {
+        RunFailure::LockWaitMet {
+            version,
+            lock_wait,
+            failure,
+        } => {
+            assert_eq!(version, migration.version);
+            assert_eq!(lock_wait, wait);
+            assert_eq!(failure.statement(), migration.script.name());
+        }
+        other => panic!("expected a met lock wait, got {other}"),
+    }
+    for code in ["40P01", "57014", "23514"] {
+        match lock_wait_met(
+            SchemaInstallError::Statement(refusal(code).await),
+            migration,
+            wait,
+        ) {
+            RunFailure::Install(SchemaInstallError::Statement(failure)) => {
+                assert_eq!(failure.statement(), "record_migration", "{code}");
+            }
+            other => panic!("{code}: expected the refusal as it is, got {other}"),
+        }
+    }
+}
+
+/// The script of a test migration that records the `lock_timeout` of its
+/// transaction, in milliseconds.
+const RECORD_LOCK_WAIT: SqlScript = SqlScript::new(
+    "test_record_lock_wait",
+    "CREATE TABLE lock_wait_seen AS
+         SELECT setting::bigint AS lock_timeout_ms FROM pg_settings WHERE name = 'lock_timeout'",
+);
+
+/// The script of a test migration that counts its runs (a sequence is not
+/// rolled back) and then waits for ACCESS EXCLUSIVE on `horsies_tasks`.
+const ADD_COLUMN_TO_TASKS: SqlScript = SqlScript::new(
+    "test_add_column_to_tasks",
+    "SELECT nextval('lock_wait_runs');
+     ALTER TABLE horsies_tasks ADD COLUMN lock_wait_test integer",
+);
+
+/// The embedded chain and one test migration after it, of `locking`, with
+/// `script`.
+fn chain_with_test_migration(
+    locking: MigrationLocking,
+    script: SqlScript,
+) -> Vec<EmbeddedMigration> {
+    chain_with_test_migration_after(MIGRATION_SOURCES.len(), locking, script)
+}
+
+/// The first `prefix_len` migrations of the embedded chain and one test
+/// migration after them, of `locking`, with `script`. Its version is the
+/// newest of the whole embedded chain plus one, so it is never the version
+/// of an embedded migration.
+fn chain_with_test_migration_after(
+    prefix_len: usize,
+    locking: MigrationLocking,
+    script: SqlScript,
+) -> Vec<EmbeddedMigration> {
+    let mut chain: Vec<EmbeddedMigration> = MIGRATION_SOURCES[..prefix_len]
+        .iter()
+        .map(EmbeddedMigration::from_source)
+        .collect();
+    let mut checksum = [0_u8; CHECKSUM_BYTES];
+    checksum.copy_from_slice(Sha384::digest(script.sql().as_bytes()).as_slice());
+    chain.push(EmbeddedMigration {
+        version: newest_version(embedded_migrations()) + 1,
+        description: "migration locking test",
+        script,
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking,
+        exact_indexes: &[],
+        retired_indexes: &[],
+        checksum,
+    });
+    chain
+}
+
+/// The tolerance that a test liveness row records.
+#[derive(Clone, Copy, Debug)]
+enum RecordedTolerance {
+    /// The four values of a build from migration 1012 on, with this
+    /// tolerance in milliseconds.
+    Millis(i64),
+    /// None of them: a row of a build before migration 1012.
+    NotRecorded,
+}
+
+/// The caller work bound of the pools of a core handle on the test URL:
+/// the default `pool_timeout_seconds`.
+fn handle_caller_work_bound(database: &MigrationTestDatabase) -> Duration {
+    let seconds =
+        crate::core::config::PostgresConfig::from_database_url(database.url()).pool_timeout_seconds;
+    Duration::from_secs(u64::from(seconds))
+}
+
+impl MigrationTestDatabase {
+    /// A database with this build's whole chain installed.
+    async fn create_installed() -> Self {
+        let database = Self::create().await;
+        database
+            .install(ClientFamily::Rust, test_lock())
+            .await
+            .expect("install the chain");
+        database
+    }
+
+    /// Runs the install of `chain` through a new core handle
+    /// ([`install_chain_on`]), and closes the handle.
+    async fn install_chain(&self, chain: &[EmbeddedMigration]) -> Result<(), SchemaInstallError> {
+        let handle = core_handle(self.database.url());
+        let open = handle
+            .pools()
+            .expect("the statement layer accepts the test URL");
+        let installed = install_chain_on(
+            open.pools().session_work(),
+            chain,
+            ClientFamily::Rust,
+            test_lock(),
+            StatementLog::Off,
+        )
+        .await;
+        drop(open);
+        let _closed = handle.close().await;
+        installed
+    }
+
+    /// Writes a liveness row of `worker_id` that records `tolerance`; no
+    /// session holds its lock (a worker that ended).
+    async fn liveness_row(&self, worker_id: &str, tolerance: RecordedTolerance) {
+        let written = match tolerance {
+            RecordedTolerance::Millis(millis) => {
+                self.client()
+                    .execute(
+                        "INSERT INTO horsies_worker_liveness
+                             (worker_id, generation, release_line, regain_bound_ms,
+                              outage_tolerance_ms, lock_release_bound_ms)
+                         VALUES ($1, nextval('horsies_worker_liveness_generation'), $2, 60000,
+                                 $3, 60000)",
+                        &[&worker_id, &RELEASE_LINE.as_sql(), &millis],
+                    )
+                    .await
+            }
+            RecordedTolerance::NotRecorded => {
+                self.client()
+                    .execute(
+                        "INSERT INTO horsies_worker_liveness (worker_id, generation)
+                         VALUES ($1, nextval('horsies_worker_liveness_generation'))",
+                        &[&worker_id],
+                    )
+                    .await
+            }
+        };
+        let _rows: u64 = written.expect("write the liveness row");
+    }
+
+    /// A live worker: a liveness row of `worker_id` that records
+    /// `tolerance`, whose advisory lock the returned session holds until it
+    /// is dropped.
+    async fn live_worker(&self, worker_id: &str, tolerance: RecordedTolerance) -> Client {
+        self.liveness_row(worker_id, tolerance).await;
+        let holder = self.database.connect().await;
+        let _locked = holder
+            .execute(
+                "SELECT pg_advisory_lock(horsies_worker_liveness_key($1))",
+                &[&worker_id],
+            )
+            .await
+            .expect("take the liveness lock");
+        holder
+    }
+
+    /// The `lock_timeout` that the test migration recorded, in milliseconds.
+    async fn recorded_lock_wait(&self) -> Duration {
+        let millis: i64 = self
+            .client()
+            .query_one("SELECT lock_timeout_ms FROM lock_wait_seen", &[])
+            .await
+            .expect("read the recorded lock wait")
+            .get(0);
+        Duration::from_millis(millis.unsigned_abs())
+    }
+}
+
+/// Installs the test migration of `locking` that records its lock wait on
+/// an installed database, and returns the wait.
+async fn lock_wait_of_test_migration(
+    database: &MigrationTestDatabase,
+    locking: MigrationLocking,
+) -> Duration {
+    database
+        .install_chain(&chain_with_test_migration(locking, RECORD_LOCK_WAIT))
+        .await
+        .expect("install the test migration");
+    database.recorded_lock_wait().await
+}
+
+#[tokio::test]
+async fn an_online_migration_with_no_live_worker_waits_the_caller_bound() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let wait = lock_wait_of_test_migration(&database, MigrationLocking::Online).await;
+    assert_eq!(wait, handle_caller_work_bound(&database));
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn an_online_migration_waits_the_smallest_tolerance_of_the_live_workers() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let _first = database
+        .live_worker("worker-a", RecordedTolerance::Millis(8_000))
+        .await;
+    let _second = database
+        .live_worker("worker-b", RecordedTolerance::Millis(5_000))
+        .await;
+    let wait = lock_wait_of_test_migration(&database, MigrationLocking::Online).await;
+    assert_eq!(wait, Duration::from_secs(5));
+    database.drop().await;
+}
+
+/// A live worker that holds no results (`none()`, recorded as 0) gives the
+/// 1 ms floor, never `lock_timeout = 0`.
+#[tokio::test]
+async fn an_online_migration_beside_a_worker_of_tolerance_zero_waits_one_millisecond() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let _worker = database
+        .live_worker("worker-none", RecordedTolerance::Millis(0))
+        .await;
+    let wait = lock_wait_of_test_migration(&database, MigrationLocking::Online).await;
+    assert_eq!(wait, LOCK_WAIT_FLOOR);
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn an_online_migration_beside_a_worker_with_no_recorded_tolerance_waits_one_millisecond() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let _worker = database
+        .live_worker("worker-older", RecordedTolerance::NotRecorded)
+        .await;
+    let wait = lock_wait_of_test_migration(&database, MigrationLocking::Online).await;
+    assert_eq!(wait, LOCK_WAIT_FLOOR);
+    database.drop().await;
+}
+
+/// A database at the chain position before migration 1012 (liveness rows
+/// with no tolerance column) with a live worker: an Online migration reads
+/// the live workers with `READ_LIVE_WORKERS_WITHOUT_TOLERANCE`, finds no
+/// recorded tolerance, and waits the 1 ms floor.
+#[tokio::test]
+async fn an_online_migration_before_migration_1012_beside_a_live_worker_waits_one_millisecond() {
+    let database = MigrationTestDatabase::create().await;
+    let line_position = embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == RELEASE_LINE_MIGRATION_VERSION)
+        .expect("the chain holds migration 1012");
+    database
+        .install_first_migrations(ClientFamily::Rust, line_position)
+        .await;
+    assert!(!liveness_has_tolerance_column(&database).await);
+    let _worker = database
+        .live_worker("worker-before-1012", RecordedTolerance::NotRecorded)
+        .await;
+    database
+        .install_chain(&chain_with_test_migration_after(
+            line_position,
+            MigrationLocking::Online,
+            RECORD_LOCK_WAIT,
+        ))
+        .await
+        .expect("install the test migration");
+    assert_eq!(database.recorded_lock_wait().await, LOCK_WAIT_FLOOR);
+    database.drop().await;
+}
+
+async fn liveness_has_tolerance_column(database: &MigrationTestDatabase) -> bool {
+    database
+        .client()
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'horsies_worker_liveness'
+                   AND column_name = 'outage_tolerance_ms'
+             )",
+            &[],
+        )
+        .await
+        .expect("read the columns")
+        .get(0)
+}
+
+/// A liveness row whose lock no session holds belongs to a worker that
+/// ended; its tolerance does not count.
+#[tokio::test]
+async fn a_liveness_row_whose_lock_is_free_does_not_count() {
+    let database = MigrationTestDatabase::create_installed().await;
+    database
+        .liveness_row("worker-ended", RecordedTolerance::Millis(0))
+        .await;
+    let wait = lock_wait_of_test_migration(&database, MigrationLocking::Online).await;
+    assert_eq!(wait, handle_caller_work_bound(&database));
+    database.drop().await;
+}
+
+/// An Exclusive migration waits the installer's caller bound, whatever the
+/// live workers' tolerances, while the database migrates away from this
+/// build's line.
+#[tokio::test]
+async fn an_exclusive_migration_waits_the_caller_bound_beside_a_live_worker() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let own = RELEASE_LINE.as_sql();
+    let _moved: u64 = database
+        .client()
+        .execute(
+            "UPDATE horsies_release_line
+             SET state = 'MIGRATING', target_line = $1 + 1, requested_at = now(),
+                 requested_by = 'migration locking test', migrating_at = now()
+             WHERE settled_line = $1",
+            &[&own],
+        )
+        .await
+        .expect("move the stored line to MIGRATING");
+    let _worker = database
+        .live_worker("worker-none", RecordedTolerance::Millis(0))
+        .await;
+    let wait = lock_wait_of_test_migration(&database, MigrationLocking::Exclusive).await;
+    assert_eq!(wait, handle_caller_work_bound(&database));
+    database.drop().await;
+}
+
+/// An Exclusive migration pending on a database settled at this build's
+/// own line stops the install with a panic that names it, before its text
+/// runs.
+#[tokio::test]
+async fn an_exclusive_migration_at_the_own_settled_line_is_a_release_defect() {
+    let database = MigrationTestDatabase::create_installed().await;
+    let url = database.url().to_owned();
+    let installing = tokio::spawn(async move {
+        let handle = core_handle(&url);
+        let open = handle
+            .pools()
+            .expect("the statement layer accepts the test URL");
+        let chain = chain_with_test_migration(MigrationLocking::Exclusive, RECORD_LOCK_WAIT);
+        install_chain_on(
+            open.pools().session_work(),
+            &chain,
+            ClientFamily::Rust,
+            test_lock(),
+            StatementLog::Off,
+        )
+        .await
+    });
+    let joined = installing.await;
+    let panic = match joined {
+        Err(error) if error.is_panic() => error.into_panic(),
+        other => panic!("expected the install to panic, got {other:?}"),
+    };
+    let message = panic
+        .downcast::<String>()
+        .map(|message| *message)
+        .unwrap_or_default();
+    assert!(message.contains("release defect"), "{message}");
+    assert!(message.contains("schema migration 1014"), "{message}");
+    assert!(!relation_exists(&database, "lock_wait_seen").await);
+    database.drop().await;
+}
+
+/// A session that holds ACCESS SHARE on `horsies_tasks` in an open
+/// transaction until it is dropped or committed.
+async fn tasks_reader(database: &MigrationTestDatabase) -> Client {
+    let reader = database.database.connect().await;
+    reader
+        .batch_execute("BEGIN; LOCK TABLE horsies_tasks IN ACCESS SHARE MODE")
+        .await
+        .expect("hold horsies_tasks open");
+    reader
+}
+
+async fn lock_wait_runs(database: &MigrationTestDatabase) -> i64 {
+    database
+        .client()
+        .query_one(
+            "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM lock_wait_runs",
+            &[],
+        )
+        .await
+        .expect("read the run count")
+        .get(0)
+}
+
+async fn tasks_has_test_column(database: &MigrationTestDatabase) -> bool {
+    database
+        .client()
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'horsies_tasks' AND column_name = 'lock_wait_test'
+             )",
+            &[],
+        )
+        .await
+        .expect("read the columns")
+        .get(0)
+}
+
+/// A reader that stays: the Online migration meets its 1 ms wait on each
+/// run, rolls back each time, and the install ends with
+/// `LockWaitExhausted` after the last run.
+#[tokio::test]
+async fn a_lock_wait_met_on_every_run_ends_with_lock_wait_exhausted() {
+    let database = MigrationTestDatabase::create_installed().await;
+    database.execute("CREATE SEQUENCE lock_wait_runs").await;
+    let _worker = database
+        .live_worker("worker-none", RecordedTolerance::Millis(0))
+        .await;
+    let _reader = tasks_reader(&database).await;
+
+    let installed = database
+        .install_chain(&chain_with_test_migration(
+            MigrationLocking::Online,
+            ADD_COLUMN_TO_TASKS,
+        ))
+        .await;
+
+    match installed {
+        Err(SchemaInstallError::LockWaitExhausted {
+            version,
+            lock_wait,
+            failure,
+        }) => {
+            assert_eq!(version, newest_version(embedded_migrations()) + 1);
+            assert_eq!(lock_wait, LOCK_WAIT_FLOOR);
+            assert!(is_lock_wait_refusal(&failure), "{failure}");
+        }
+        other => panic!("expected LockWaitExhausted, got {other:?}"),
+    }
+    assert_eq!(
+        lock_wait_runs(&database).await,
+        i64::from(INSTALL_MAX_ATTEMPTS)
+    );
+    assert!(!tasks_has_test_column(&database).await);
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(embedded_migrations().len())
+    );
+    database.drop().await;
+}
+
+/// A reader that ends after the first met wait: the next run applies the
+/// migration.
+#[tokio::test]
+async fn a_lock_wait_that_clears_runs_the_install_again_and_installs() {
+    let database = MigrationTestDatabase::create_installed().await;
+    database.execute("CREATE SEQUENCE lock_wait_runs").await;
+    let _worker = database
+        .live_worker("worker-none", RecordedTolerance::Millis(0))
+        .await;
+    let reader = tasks_reader(&database).await;
+    let observer = database.database.connect().await;
+    let release = tokio::spawn(async move {
+        for _poll in 0..2_000 {
+            let runs: i64 = observer
+                .query_one(
+                    "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM lock_wait_runs",
+                    &[],
+                )
+                .await
+                .expect("read the run count")
+                .get(0);
+            if runs >= 1 {
+                reader
+                    .batch_execute("COMMIT")
+                    .await
+                    .expect("end the reader");
+                return;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the install never ran the test migration");
+    });
+
+    database
+        .install_chain(&chain_with_test_migration(
+            MigrationLocking::Online,
+            ADD_COLUMN_TO_TASKS,
+        ))
+        .await
+        .expect("a later run installs");
+    release.await.expect("the reader ended");
+
+    assert!(lock_wait_runs(&database).await >= 2);
+    assert!(tasks_has_test_column(&database).await);
     database.drop().await;
 }

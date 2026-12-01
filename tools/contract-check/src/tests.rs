@@ -463,3 +463,26 @@ fn the_committed_snapshot_holds_this_builds_protocol_items() {
         assert!(committed.items().contains(&item), "{}", item.render());
     }
 }
+
+/// The committed snapshot lists exactly the Exclusive migrations of this
+/// build's chain, one `migration <version> EXCLUSIVE` line each.
+#[test]
+fn the_committed_snapshot_holds_exactly_this_builds_exclusive_migrations() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/contract");
+    let text = std::fs::read_to_string(directory.join("contract.snapshot")).expect("snapshot");
+    let committed = Snapshot::parse(&text).expect("a canonical snapshot");
+    let mut listed: Vec<ContractItem> = committed
+        .items()
+        .iter()
+        .filter(|item| matches!(item, ContractItem::ExclusiveMigration { .. }))
+        .cloned()
+        .collect();
+    listed.sort_by_key(ContractItem::render);
+    let mut expected = exclusive_migration_items();
+    expected.sort_by_key(ContractItem::render);
+    assert!(
+        !expected.is_empty(),
+        "the chain declares Exclusive migrations"
+    );
+    assert_eq!(listed, expected);
+}

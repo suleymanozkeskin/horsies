@@ -22,7 +22,7 @@ use std::num::NonZeroU16;
 
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::error::BrokerError;
-use crate::db::{CheckoutClass, CorePool, StatementFailure, TypedStatement, WorkDeadline};
+use crate::db::{CheckoutClass, CorePool, Row, StatementFailure, TypedStatement, WorkDeadline};
 
 #[cfg(test)]
 mod tests;
@@ -216,7 +216,7 @@ pub(crate) fn missing_function_verdict(
 }
 
 /// `horsies_release_line_state()`, the stage columns only. No parameter.
-static RELEASE_LINE_STAGE: TypedStatement = TypedStatement::new(
+pub(crate) static RELEASE_LINE_STAGE: TypedStatement = TypedStatement::new(
     "release_line_state",
     "SELECT state, settled_line, target_line FROM horsies_release_line_state()",
     &[],
@@ -263,25 +263,32 @@ pub(crate) async fn read_line_stage(
         .query(CheckoutClass::Batch, &bound, deadline)
         .await
         .map_err(StageReadError::Statement)?;
-    let row = match rows.as_slice() {
+    line_stage_of_rows(&rows).map_err(StageReadError::RowDecode)
+}
+
+/// The stage of the rows of [`RELEASE_LINE_STAGE`]: no row is
+/// [`LineStage::NotSettled`]. Pure.
+///
+/// Errors: more than one row, a column that does not decode, or a row
+/// that [`LineStage::decode`] refuses.
+pub(crate) fn line_stage_of_rows(rows: &[Row]) -> Result<LineStage, RowDecodeError> {
+    let statement = &RELEASE_LINE_STAGE;
+    let row = match rows {
         [] => return Ok(LineStage::NotSettled),
         [row] => row,
         _ => {
-            return Err(StageReadError::RowDecode(RowDecodeError::Shape {
+            return Err(RowDecodeError::Shape {
                 statement: statement.name(),
                 reason: format!("{} rows; the function returns at most one", rows.len()),
-            }));
+            });
         }
     };
-    let state: String = column(row, statement, "state").map_err(StageReadError::RowDecode)?;
-    let settled: i32 = column(row, statement, "settled_line").map_err(StageReadError::RowDecode)?;
-    let target: Option<i32> =
-        column(row, statement, "target_line").map_err(StageReadError::RowDecode)?;
-    LineStage::decode(&state, settled, target).map_err(|reason| {
-        StageReadError::RowDecode(RowDecodeError::Shape {
-            statement: statement.name(),
-            reason,
-        })
+    let state: String = column(row, statement, "state")?;
+    let settled: i32 = column(row, statement, "settled_line")?;
+    let target: Option<i32> = column(row, statement, "target_line")?;
+    LineStage::decode(&state, settled, target).map_err(|reason| RowDecodeError::Shape {
+        statement: statement.name(),
+        reason,
     })
 }
 

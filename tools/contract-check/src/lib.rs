@@ -1320,6 +1320,15 @@ async fn require_empty_schema(client: &Client) -> Result<(), ComputeSnapshotErro
     }
 }
 
+/// One item per migration of the embedded chain that declares `Exclusive`
+/// locking ([`horsies_core::exclusive_migration_versions`]). Pure.
+pub fn exclusive_migration_items() -> Vec<ContractItem> {
+    horsies_core::exclusive_migration_versions()
+        .into_iter()
+        .map(|version| ContractItem::ExclusiveMigration { version })
+        .collect()
+}
+
 /// The snapshot of this build.
 ///
 /// The database at `url` must be empty: it gets the embedded migration chain
@@ -1336,6 +1345,7 @@ pub async fn compute_snapshot(url: &str) -> Result<Snapshot, ComputeSnapshotErro
     broker.close().await;
     migrated.map_err(|cause| ComputeSnapshotError::Migrate { cause })?;
     let mut items = read_catalog_items(&client).await?;
+    items.extend(exclusive_migration_items());
     items.extend(protocol_items());
     Snapshot::new(items).map_err(|cause| ComputeSnapshotError::Snapshot { cause })
 }
