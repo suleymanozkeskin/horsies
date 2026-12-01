@@ -1918,10 +1918,10 @@ async fn a_failed_migration_rolls_back_and_releases_the_lock() {
     let failed = database.install(ClientFamily::Rust, lock).await;
 
     match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            version: 1000,
+            failure: StatementFailure::StatementRefused { statement, cause },
+        }) => {
             assert_eq!(statement, "migration_1000_baseline");
             assert_eq!(cause.server_error().code(), &SqlState::DUPLICATE_TABLE);
         }
@@ -2111,9 +2111,10 @@ async fn a_deadlock_on_every_run_stops_after_the_last_attempt() {
         .await;
 
     match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            cause, ..
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            failure: StatementFailure::StatementRefused { cause, .. },
+            ..
+        }) => {
             assert!(is_deadlock_refusal(&cause), "{cause}");
         }
         other => panic!("expected the deadlock, got {other:?}"),
@@ -2247,10 +2248,10 @@ async fn a_failed_reader_publication_rolls_back_migration_1000() {
         .await;
 
     match failed {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            version: 1000,
+            failure: StatementFailure::StatementRefused { statement, cause },
+        }) => {
             assert_eq!(statement, "publish_history_readers");
             assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
         }
@@ -2583,7 +2584,7 @@ async fn a_failed_migration_keeps_the_indexes_that_it_retires() {
         .await;
 
     assert!(
-        matches!(failed, Err(SchemaInstallError::Statement(_))),
+        matches!(failed, Err(SchemaInstallError::InMigration { .. })),
         "{failed:?}"
     );
     assert!(database
@@ -6234,10 +6235,10 @@ async fn a_1004_database_with_claimed_rows_with_no_claim_generation_stops_at_100
         .await;
 
     let refusal = match stopped {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            version: 1005,
+            failure: StatementFailure::StatementRefused { statement, cause },
+        }) => {
             assert_eq!(statement, "migration_1005_claim_generation_by_status");
             cause.server_error().clone()
         }
@@ -6761,10 +6762,11 @@ fn assert_refused_as_a_schema_before_the_line(refused: &Result<(), SchemaInstall
 /// `position`, by [`fail_the_migration_at`].
 fn assert_stopped_at(stopped: Result<(), SchemaInstallError>, position: usize) {
     match stopped {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            version,
+            failure: StatementFailure::StatementRefused { statement, cause },
+        }) => {
+            assert_eq!(version, embedded_migrations()[position].version);
             assert_eq!(statement, embedded_migrations()[position].script.name());
             assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
         }
@@ -6892,10 +6894,10 @@ async fn a_refused_family_row_rolls_back_the_migration_that_admits_its_family() 
         .await;
 
     match refused {
-        Err(SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause,
-        })) => {
+        Err(SchemaInstallError::InMigration {
+            failure: StatementFailure::StatementRefused { statement, cause },
+            ..
+        }) => {
             assert_eq!(statement, RECORD_CLIENT_FAMILY.name());
             assert_eq!(cause.server_error().code(), &SqlState::RAISE_EXCEPTION);
         }
@@ -7279,6 +7281,33 @@ fn a_met_lock_wait_runs_the_install_again_until_the_last_run() {
         }
         other => panic!("expected LockWaitExhausted, got {other:?}"),
     }
+}
+
+/// A statement failure of a migration transaction carries the version of
+/// the migration; a met lock wait and every other failure stay as they are.
+#[test]
+fn a_statement_failure_of_a_migration_transaction_carries_its_version() {
+    match in_migration(
+        RunFailure::Install(SchemaInstallError::Statement(carried_failure())),
+        1024,
+    ) {
+        RunFailure::Install(SchemaInstallError::InMigration {
+            version: 1024,
+            failure,
+        }) => assert_eq!(failure.statement(), carried_failure().statement()),
+        other => panic!("expected InMigration, got {other}"),
+    }
+    assert!(matches!(
+        in_migration(met_lock_wait(), 1024),
+        RunFailure::LockWaitMet { version: 1014, .. }
+    ));
+    assert!(matches!(
+        in_migration(
+            RunFailure::Install(SchemaInstallError::ReleaseLineChanged),
+            1024
+        ),
+        RunFailure::Install(SchemaInstallError::ReleaseLineChanged)
+    ));
 }
 
 #[test]

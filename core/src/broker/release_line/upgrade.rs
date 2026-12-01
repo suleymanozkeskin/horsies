@@ -324,9 +324,13 @@ pub enum UpgradeError {
         stored: LineStage,
         own_line: ReleaseLine,
     },
-    /// Another run holds the advance. Nothing was written. Retryable after
-    /// that run ends.
-    #[error("another horsies upgrade holds the advance ({requested_by}); nothing was written")]
+    /// Another session holds the advance: a run of `horsies upgrade`, or a
+    /// worker of the target line that finishes it. Nothing was written.
+    /// Retryable after that session ends.
+    #[error(
+        "another session holds the advance (a running horsies upgrade, or a worker of the target \
+         line that finishes it; requested by {requested_by}); nothing was written"
+    )]
     AdvanceInProgress { requested_by: AdvanceRequester },
     /// An advance to another line has migrations committed; only a build of
     /// `migrating_to` finishes it. Nothing was written. Not retryable with
@@ -1020,11 +1024,16 @@ impl RecordAnswer {
 /// ([`run::finish_advance`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FinishEnd {
-    /// The advance settled at the worker's line (by this finish, or by
-    /// another process before it).
-    Settled,
-    /// Another session holds the advance holder lock: a running advance
-    /// finishes it. Nothing was written.
+    /// This finish ran the rest of the chain, or the settle alone: the
+    /// database is settled at the worker's line.
+    Finished,
+    /// The line read under the holder lock was already settled at the
+    /// worker's line: another process finished the advance first. Nothing
+    /// was written.
+    SettledBefore,
+    /// Another session holds the advance holder lock (a running `horsies
+    /// upgrade`, or another worker of the line that finishes the advance).
+    /// Nothing was written.
     HolderLive,
     /// A refused advance migration is recorded: no worker tries the advance
     /// again until `horsies upgrade` settles it. Nothing was written.
@@ -1032,6 +1041,35 @@ pub(crate) enum FinishEnd {
         failed_at: DateTime<Utc>,
         failure: MigrationFailure,
     },
+}
+
+/// Why a worker's finish of an advance to its own line did not end
+/// ([`run::finish_advance`]). Each variant states what remains true.
+#[derive(Debug)]
+pub(crate) enum FinishError {
+    /// The stored line changed while the finish ran: the line table is
+    /// gone, the line read under the holder lock is neither `MIGRATING` to
+    /// the worker's line nor settled at it, or the install or the settle
+    /// found another line. Nothing more was written. Retryable: a later
+    /// start reads the line again.
+    LineChanged,
+    /// A statement failed: the holder take, a read, the settle alone, or the
+    /// install outside a migration transaction. The migrations that
+    /// committed stay. Retryable when the failure is transient.
+    Statement(StatementFailure),
+    /// A row did not have the shape its reader requires. Not retryable.
+    RowDecode(RowDecodeError),
+    /// A migration met its lock wait on every run of the install; the
+    /// migrations before it stay. Retryable.
+    LockWaitExhausted {
+        version: i64,
+        lock_wait: Duration,
+        failure: StatementFailure,
+    },
+    /// The install failed: a migration transaction rolled back (a refused
+    /// migration is recorded first), the install lock was not taken, or the
+    /// stored schema refused this build. Retryable when `cause` is.
+    InstallFailed { cause: BrokerError },
 }
 
 /// How `horsies upgrade --withdraw` ended when it withdrew a request: the
@@ -1068,11 +1106,12 @@ pub enum WithdrawError {
     /// retryable: there is nothing to withdraw.
     #[error("no advance request is stored: the database is at {stored}; nothing was written")]
     NotRequested { stored: StoredLine },
-    /// A running `horsies upgrade` holds the request: it is not abandoned.
-    /// Nothing was written. Retryable after that run ends.
+    /// Another session holds the advance: a running `horsies upgrade` (the
+    /// request is not abandoned), or a worker of the target line that
+    /// finishes it. Nothing was written. Retryable after that session ends.
     #[error(
-        "a running horsies upgrade holds the advance request ({requested_by}); nothing was \
-         written"
+        "another session holds the advance (a running horsies upgrade, or a worker of the target \
+         line that finishes it; requested by {requested_by}); nothing was written"
     )]
     AdvanceInProgress { requested_by: AdvanceRequester },
     /// The migrations of the advance from `from` to `to` started: a

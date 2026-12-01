@@ -1192,32 +1192,6 @@ fn shipped_versions() -> Vec<i64> {
         .collect()
 }
 
-/// Which migration of the embedded chain a statement name belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ScriptMigration {
-    /// The name is the script name of migration `version`: the statement
-    /// is the text of that migration.
-    Migration { version: i64 },
-    /// No migration of the chain has this script name (a statement of the
-    /// install around the texts).
-    NotAMigration,
-}
-
-/// The migration whose script is named `statement`: each migration of the
-/// chain has its own script name (`migration_<version>_<description>`).
-/// Pure.
-pub(crate) fn migration_of_script(statement: &str) -> ScriptMigration {
-    match embedded_migrations()
-        .iter()
-        .find(|migration| migration.script.name() == statement)
-    {
-        Some(migration) => ScriptMigration::Migration {
-            version: migration.version,
-        },
-        None => ScriptMigration::NotAMigration,
-    }
-}
-
 /// The versions of the migrations of the embedded chain that declare
 /// [`MigrationLocking::Exclusive`], in apply order. The contract snapshot
 /// lists each one (`migration <version> EXCLUSIVE`). Pure.
@@ -1871,6 +1845,20 @@ pub enum SchemaInstallError {
     /// A row of the state read does not have its shape. Not retryable.
     #[error("schema install: {0}")]
     RowDecode(#[from] RowDecodeError),
+    /// A statement of the transaction of migration `version` failed: its
+    /// text, a statement that the install runs in the same transaction (the
+    /// reader publication, the bookkeeping row, the family row, the line
+    /// row) or its `COMMIT`. The migration rolled back, except after
+    /// `OutcomeUnknown` at `COMMIT`; the migrations before it stay
+    /// committed. Retryable when `failure` is. A lock wait met in the
+    /// transaction is [`SchemaInstallError::LockWaitExhausted`] after the last
+    /// run, and a failure of the index steps outside the transaction is
+    /// [`SchemaInstallError::Statement`].
+    #[error("schema migration {version}: {failure}")]
+    InMigration {
+        version: i64,
+        failure: StatementFailure,
+    },
     /// The transaction of migration `version` met its lock wait (SQLSTATE
     /// 55P03) on each of the [`INSTALL_MAX_ATTEMPTS`] runs of the install;
     /// `lock_wait` is the wait of the last run and `failure` its refusal,
@@ -1929,9 +1917,17 @@ impl SchemaInstallError {
             SchemaInstallError::Statement(StatementFailure::StatementRefused { cause, .. }) => {
                 is_deadlock_refusal(cause)
             }
+            SchemaInstallError::InMigration {
+                failure: StatementFailure::StatementRefused { cause, .. },
+                ..
+            } => is_deadlock_refusal(cause),
             SchemaInstallError::Statement(
                 StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
             )
+            | SchemaInstallError::InMigration {
+                failure: StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
+                ..
+            }
             | SchemaInstallError::Refused(_)
             | SchemaInstallError::OtherFamily { .. }
             | SchemaInstallError::UnknownStoredFamily(_)
@@ -1995,6 +1991,17 @@ impl From<SchemaInstallError> for BrokerError {
             }
             SchemaInstallError::Lock(failure) => BrokerError::InstallLock(failure),
             SchemaInstallError::Statement(failure) => BrokerError::Statement(failure),
+            // The clients see the statement failure, whose name is the
+            // migration's script name or the step that failed; the version
+            // is logged here.
+            SchemaInstallError::InMigration { version, failure } => {
+                tracing::error!(
+                    version,
+                    statement = failure.statement(),
+                    "a statement of a schema migration failed: {failure}",
+                );
+                BrokerError::Statement(failure)
+            }
             SchemaInstallError::RowDecode(error) => BrokerError::RowDecode(error),
             // The clients see the retryable statement failure of the last
             // run (class 55 is transient). Its statement name is the
@@ -2885,11 +2892,14 @@ async fn claim_in(
 ///   whole wait; this call changed nothing; retryable.
 /// - `Lock(OwnershipLost)`: the install completed and the release found no
 ///   lock; not retryable.
-/// - `Statement`: a statement failed, a deadlock on the last run included.
-///   Migrations committed before the failure stay. On a database with no
-///   family row, a failure before the migration that admits this client's
-///   family commits leaves none; the next install, of any client family,
-///   applies the rest of the chain and writes its own row.
+/// - `Statement`: a statement outside a migration transaction failed (the
+///   state read, the lock, the index steps).
+/// - `InMigration`: a statement of the transaction of migration `version`
+///   failed, a deadlock on the last run included. Migrations committed
+///   before the failure stay. On a database with no family row, a failure
+///   before the migration that admits this client's family commits leaves
+///   none; the next install, of any client family, applies the rest of the
+///   chain and writes its own row.
 /// - `RowDecode`: a row of the state read has another shape; not retryable.
 /// - `LockWaitExhausted`: a migration transaction met its lock wait on
 ///   every run; the migrations before it stay committed; retryable.
@@ -3534,9 +3544,13 @@ async fn apply_migration(
     log: StatementLog,
 ) -> Result<(), RunFailure> {
     let deadline = lock.step_deadline();
-    let mut transaction = connection
+    let mut transaction = match connection
         .begin(IsolationLevel::ReadCommitted, deadline)
-        .await?;
+        .await
+    {
+        Ok(transaction) => transaction,
+        Err(failure) => return Err(in_migration(failure.into(), migration.version)),
+    };
     let ran = match set_lock_wait(
         &mut transaction,
         lock,
@@ -3552,10 +3566,13 @@ async fn apply_migration(
             .map_err(|error| lock_wait_met(error, migration, lock_wait)),
         Err(error) => Err(RunFailure::Install(error)),
     };
-    match ran {
+    let ended = match ran {
         // The bookkeeping after the migration text and the COMMIT share one
         // deadline.
-        Ok(bookkeeping) => Ok(transaction.commit(bookkeeping).await?),
+        Ok(bookkeeping) => transaction
+            .commit(bookkeeping)
+            .await
+            .map_err(RunFailure::from),
         Err(failure) => {
             // The failure is the answer. A failed ROLLBACK discards the
             // connection, and the server rolls the transaction back when the
@@ -3564,6 +3581,20 @@ async fn apply_migration(
             let _rolled_back: RollbackOutcome = transaction.rollback(lock.step_deadline()).await;
             Err(failure)
         }
+    };
+    ended.map_err(|failure| in_migration(failure, migration.version))
+}
+
+/// The failure of the transaction of migration `version`: a statement
+/// failure carries the version ([`SchemaInstallError::InMigration`]); a met
+/// lock wait (which carries it already) and every other failure stay as
+/// they are. Pure.
+fn in_migration(failure: RunFailure, version: i64) -> RunFailure {
+    match failure {
+        RunFailure::Install(SchemaInstallError::Statement(failure)) => {
+            RunFailure::Install(SchemaInstallError::InMigration { version, failure })
+        }
+        other @ (RunFailure::LockWaitMet { .. } | RunFailure::Install(_)) => other,
     }
 }
 

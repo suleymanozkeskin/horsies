@@ -10,7 +10,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::database::{recorded_bound, sessions_admitted};
-use super::run::{finish_advance, run_upgrade, withdraw_advance, PortFailure, UpgradePort};
+use super::run::{
+    finish_advance, run_upgrade, withdraw_advance, InstallFailure, PortFailure, UpgradePort,
+};
 use super::*;
 use crate::broker::migrations::{AdvanceSettle, InstallRan};
 use crate::broker::release_line::boot::{AdvanceHolder, WithdrawAnswer};
@@ -133,7 +135,7 @@ struct ScriptedDatabase {
     /// The read that repeats once `waited` is empty.
     waited_after: Option<WaitedRead>,
     begins: VecDeque<BeginAnswer>,
-    installs: VecDeque<Result<InstallRan, PortFailure>>,
+    installs: VecDeque<Result<InstallRan, InstallFailure>>,
     settles: VecDeque<AdvanceSettle>,
     failure_reads: VecDeque<MigrationFailureRecord>,
     records: VecDeque<RecordAnswer>,
@@ -229,7 +231,7 @@ impl UpgradePort for ScriptedDatabase {
         Ok(next(&mut self.begins, "begin_migration"))
     }
 
-    async fn install(&mut self) -> Result<InstallRan, PortFailure> {
+    async fn install(&mut self) -> Result<InstallRan, InstallFailure> {
         self.record(Call::Install);
         next(&mut self.installs, "install")
     }
@@ -536,10 +538,11 @@ async fn an_abandoned_request_of_this_line_is_held_again_and_the_drain_continues
     );
 }
 
-/// The request again finds the line changed (withdrawn by an older worker
-/// after the read): the run ends with `LineChanged` and drains nothing.
+/// The request again finds a line that is no longer settled at `from`
+/// (another line moved it): the run ends with `LineChanged` and drains
+/// nothing.
 #[tokio::test(start_paused = true)]
-async fn an_abandoned_request_withdrawn_before_the_run_holds_it_again_is_a_changed_line() {
+async fn a_request_that_is_no_longer_at_from_is_a_changed_line() {
     let mut database = ScriptedDatabase {
         lines: VecDeque::from([requested(1, 2)]),
         requests: VecDeque::from([RequestAnswer::NotSettledAtFrom]),
@@ -840,14 +843,14 @@ async fn a_cut_read_never_ends_the_drain() {
 #[tokio::test(start_paused = true)]
 async fn an_install_that_met_its_lock_waits_ends_the_run_with_its_error() {
     let mut database = ScriptedDatabase {
-        installs: VecDeque::from([Err(PortFailure::Install(UpgradeError::LockWaitExhausted {
+        installs: VecDeque::from([Err(InstallFailure::LockWaitExhausted {
             version: 1021,
             lock_wait: Duration::from_secs(30),
             failure: crate::db::StatementFailure::NotSent {
                 statement: "migration_1021",
                 cause: crate::db::NotSentCause::ConnectionClosed,
             },
-        }))]),
+        })]),
         ..advance_from_line_one()
     };
     assert!(matches!(
@@ -913,7 +916,7 @@ async fn a_statement_that_fails_in_the_drain_names_the_request_that_stays() {
         async fn begin_migration(&mut self, to: ReleaseLine) -> Result<BeginAnswer, PortFailure> {
             self.0.begin_migration(to).await
         }
-        async fn install(&mut self) -> Result<InstallRan, PortFailure> {
+        async fn install(&mut self) -> Result<InstallRan, InstallFailure> {
             self.0.install().await
         }
         async fn settle_alone(&mut self, to: ReleaseLine) -> Result<AdvanceSettle, PortFailure> {
@@ -1475,6 +1478,34 @@ fn the_report_names_the_outcome_and_splits_success_from_refusal() {
     }
 }
 
+/// An older worker withdrew the abandoned request between the run's read and
+/// its request again: the request reads `SETTLED` at `from` under its row
+/// lock and writes a new request (`REQUESTED`); the run drains on it.
+#[tokio::test(start_paused = true)]
+async fn a_request_withdrawn_before_the_run_holds_it_again_is_requested_again_and_drained() {
+    let mut database = ScriptedDatabase {
+        lines: VecDeque::from([requested(1, 2), settled(2)]),
+        requests: VecDeque::from([RequestAnswer::Requested]),
+        ..advance_from_line_one()
+    };
+    let ended = run(&mut database).await;
+    assert!(
+        matches!(ended, Ok(UpgradeOutcome::Settled { .. })),
+        "{ended:?}"
+    );
+    assert_eq!(
+        database.writes(),
+        vec![
+            Call::Request {
+                from: line(1),
+                to: own()
+            },
+            Call::Begin,
+            Call::Install,
+        ]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The record of a refused advance migration
 // ---------------------------------------------------------------------------
@@ -1485,12 +1516,10 @@ fn refused_migration() -> MigrationFailure {
 }
 
 /// An install that the server refused for good: the error of the install.
-fn refused_install() -> PortFailure {
-    PortFailure::MigrationRefused {
+fn refused_install() -> InstallFailure {
+    InstallFailure::MigrationRefused {
         failure: refused_migration(),
-        error: UpgradeError::InstallFailed {
-            cause: BrokerError::ReleaseLineChanged,
-        },
+        cause: BrokerError::ReleaseLineChanged,
     }
 }
 
@@ -1521,7 +1550,7 @@ async fn a_refused_advance_migration_is_recorded_and_the_run_ends_with_the_insta
 #[tokio::test(start_paused = true)]
 async fn an_install_failure_that_may_clear_records_nothing() {
     let mut database = ScriptedDatabase {
-        installs: VecDeque::from([Err(PortFailure::Install(UpgradeError::LineChanged))]),
+        installs: VecDeque::from([Err(InstallFailure::LineChanged)]),
         ..advance_from_line_one()
     };
     assert!(matches!(
@@ -1581,7 +1610,7 @@ async fn a_worker_finishes_an_advance_with_no_pending_migration_by_the_settle_al
     };
     assert_eq!(
         finish_advance(&mut database, own()).await.unwrap(),
-        FinishEnd::Settled
+        FinishEnd::Finished
     );
     assert_eq!(database.writes(), vec![Call::Install, Call::Settle]);
 }
@@ -1598,7 +1627,7 @@ async fn a_worker_finishes_an_advance_with_pending_migrations_by_the_install() {
     };
     assert_eq!(
         finish_advance(&mut database, own()).await.unwrap(),
-        FinishEnd::Settled
+        FinishEnd::Finished
     );
     assert_eq!(database.writes(), vec![Call::Install]);
 }
@@ -1644,9 +1673,11 @@ async fn a_recorded_refused_migration_stops_the_finish_before_any_install() {
 }
 
 /// The line under the holder lock: settled at this line (another process
-/// finished) is settled with no write; any other line is a change.
+/// finished) is `SettledBefore` with no write (the worker's plain install
+/// follows, `PostgresBroker::install_after_admission`); any other line is a
+/// change.
 #[tokio::test]
-async fn the_line_under_the_holder_lock_decides_settled_or_changed() {
+async fn the_line_under_the_holder_lock_decides_settled_before_or_changed() {
     let mut finished = ScriptedDatabase {
         holder: VecDeque::from([HolderTake::Taken]),
         lines: VecDeque::from([settled(2)]),
@@ -1654,7 +1685,7 @@ async fn the_line_under_the_holder_lock_decides_settled_or_changed() {
     };
     assert_eq!(
         finish_advance(&mut finished, own()).await.unwrap(),
-        FinishEnd::Settled
+        FinishEnd::SettledBefore
     );
     assert!(finished.writes().is_empty());
     for reading in [requested(1, 2), migrating(1, 3), settled(1)] {
@@ -1666,7 +1697,7 @@ async fn the_line_under_the_holder_lock_decides_settled_or_changed() {
         assert!(
             matches!(
                 finish_advance(&mut changed, own()).await,
-                Err(UpgradeError::LineChanged)
+                Err(FinishError::LineChanged)
             ),
             "{reading:?}"
         );
@@ -1688,9 +1719,57 @@ async fn a_worker_whose_finish_meets_a_refused_migration_records_it() {
     };
     assert!(matches!(
         finish_advance(&mut database, own()).await,
-        Err(UpgradeError::InstallFailed { .. })
+        Err(FinishError::InstallFailed { .. })
     ));
     assert_eq!(database.recorded, vec![refused_migration()]);
+}
+
+/// Each failed install of a finish is a closed error of the finish: a
+/// database with no release line under the install lock (the line row or
+/// table went away after the read under the holder lock) and a line that
+/// changed are `LineChanged`; an exhausted lock wait keeps its version; any
+/// other failure is `InstallFailed`. A finish never panics on them.
+#[tokio::test]
+async fn each_failed_install_of_a_finish_is_a_closed_finish_error() {
+    let finish_with = |failure: InstallFailure| ScriptedDatabase {
+        holder: VecDeque::from([HolderTake::Taken]),
+        lines: VecDeque::from([migrating(1, 2)]),
+        failure_reads: VecDeque::from([MigrationFailureRecord::NotRecorded]),
+        installs: VecDeque::from([Err(failure)]),
+        ..ScriptedDatabase::default()
+    };
+    let mut pre_line = finish_with(InstallFailure::PreLineWorkersLive {
+        workers: vec!["w1".to_owned()],
+        reach: WorkerListReach::Complete,
+    });
+    assert!(matches!(
+        finish_advance(&mut pre_line, own()).await,
+        Err(FinishError::LineChanged)
+    ));
+    let mut changed = finish_with(InstallFailure::LineChanged);
+    assert!(matches!(
+        finish_advance(&mut changed, own()).await,
+        Err(FinishError::LineChanged)
+    ));
+    let mut lock_wait = finish_with(InstallFailure::LockWaitExhausted {
+        version: 1024,
+        lock_wait: Duration::from_secs(30),
+        failure: crate::db::StatementFailure::NotSent {
+            statement: "migration_1024",
+            cause: crate::db::NotSentCause::ConnectionClosed,
+        },
+    });
+    assert!(matches!(
+        finish_advance(&mut lock_wait, own()).await,
+        Err(FinishError::LockWaitExhausted { version: 1024, .. })
+    ));
+    let mut failed = finish_with(InstallFailure::Failed {
+        cause: BrokerError::ReleaseLineChanged,
+    });
+    assert!(matches!(
+        finish_advance(&mut failed, own()).await,
+        Err(FinishError::InstallFailed { .. })
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -1832,42 +1911,75 @@ fn the_withdraw_report_names_the_outcome_and_splits_success_from_refusal() {
     );
 }
 
-/// The install failure of a run: a refusal of the text of a migration of
-/// the chain with a permanent SQLSTATE is a refused migration, with its
-/// version and SQLSTATE; a transient refusal of that text, and a permanent
-/// refusal of a statement that is not the text of a migration, are not.
+/// The install failure of a run: a statement of a migration transaction
+/// that the server refused with a permanent SQLSTATE is a refused migration,
+/// with the version that the install error carries and the SQLSTATE; a
+/// transient refusal in a migration transaction, and a permanent refusal
+/// outside one, are not.
 #[tokio::test]
-async fn an_install_refused_in_a_migration_text_for_good_is_a_refused_migration() {
+async fn an_install_refused_in_a_migration_transaction_for_good_is_a_refused_migration() {
     use crate::broker::migrations::SchemaInstallError;
     use crate::db::{RefusalCause, StatementFailure};
     let unique = crate::test_support::raised_server_error("23505", "test refusal").await;
     let lock_wait = crate::test_support::raised_server_error("55P03", "test refusal").await;
-    let refused = |statement: &'static str, error: &tokio_postgres::error::DbError| {
-        SchemaInstallError::Statement(StatementFailure::StatementRefused {
-            statement,
-            cause: RefusalCause::Server(Box::new(error.clone())),
-        })
+    let refusal = |error: &tokio_postgres::error::DbError| StatementFailure::StatementRefused {
+        statement: "publish_history_readers",
+        cause: RefusalCause::Server(Box::new(error.clone())),
+    };
+    let in_migration = |error: &tokio_postgres::error::DbError| SchemaInstallError::InMigration {
+        version: 1024,
+        failure: refusal(error),
     };
 
-    match super::database::install_failure(refused("migration_1024_advance_self_healing", &unique))
-    {
-        PortFailure::MigrationRefused { failure, .. } => {
+    match super::database::install_failure(in_migration(&unique)) {
+        InstallFailure::MigrationRefused { failure, .. } => {
             assert_eq!(failure.version(), 1024);
             assert_eq!(failure.sqlstate(), "23505");
             assert!(failure.failure().contains("test refusal"), "{failure}");
         }
         other => panic!("expected a refused migration, got {other:?}"),
     }
-    for (statement, error) in [
-        ("migration_1024_advance_self_healing", &lock_wait),
-        ("publish_history_readers", &unique),
+    for error in [
+        in_migration(&lock_wait),
+        SchemaInstallError::Statement(refusal(&unique)),
     ] {
         assert!(
             matches!(
-                super::database::install_failure(refused(statement, error)),
-                PortFailure::Install(_)
+                super::database::install_failure(error),
+                InstallFailure::Failed { .. }
             ),
-            "{statement}"
+            "not a refused migration"
         );
+    }
+}
+
+/// A worker whose session pool admits fewer batch checkouts than the finish
+/// holds at once (the holder session and the install session) does not
+/// finish the advance: it is refused as not yet advanced before it connects.
+#[tokio::test]
+async fn a_worker_with_a_session_pool_below_two_connections_does_not_finish_the_advance() {
+    let pool = crate::broker::pools::session_core_pool_for_test_url(
+        "postgresql://horsies@127.0.0.1:1/horsies",
+        1,
+    );
+    let refused = super::database::finish_abandoned_advance(
+        &pool,
+        crate::broker::client_family::ClientFamily::Rust,
+        crate::broker::core_rows::StatementLog::Off,
+        line(1),
+    )
+    .await;
+    pool.close();
+
+    match refused {
+        Err(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::Stage(LineStage::Migrating { from, to }),
+            own_line,
+        })) => {
+            assert_eq!(from, line(1));
+            assert_eq!(to, crate::broker::release_line::RELEASE_LINE);
+            assert_eq!(own_line, crate::broker::release_line::RELEASE_LINE);
+        }
+        other => panic!("expected the refusal of a small pool, got {other:?}"),
     }
 }

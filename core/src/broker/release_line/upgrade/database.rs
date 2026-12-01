@@ -20,11 +20,12 @@ use tokio_util::sync::CancellationToken;
 use chrono::{DateTime, Utc};
 
 use super::run::{
-    finish_advance, requester_of, run_upgrade, withdraw_advance, PortFailure, UpgradePort,
+    finish_advance, requester_of, run_upgrade, withdraw_advance, InstallFailure, PortFailure,
+    UpgradePort,
 };
 use super::{
-    drain_observation_slack, AdvanceState, AdvanceWithdrawn, BeginAnswer, FinishEnd, HolderTake,
-    LinelessRead, LivenessLock, MigrationFailure, MigrationFailureRecord, RecordAnswer,
+    drain_observation_slack, AdvanceState, AdvanceWithdrawn, BeginAnswer, FinishEnd, FinishError,
+    HolderTake, LinelessRead, LivenessLock, MigrationFailure, MigrationFailureRecord, RecordAnswer,
     RequestAnswer, UpgradeError, UpgradeOutcome, WaitedRead, WaitedRecord, WaitedWorker,
     WithdrawError, WorkerListReach, LINELESS_WORKER_BATCH, RECORDED_BOUND_CEILING,
     UPGRADE_SESSIONS, WAITED_WORKER_BATCH,
@@ -32,9 +33,8 @@ use super::{
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::{column, one_row, query_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::migrations::{
-    exclusive_lock_wait, install_schema_on, is_lock_wait_cause, migration_of_script, AdvanceSettle,
-    InstallLineRule, InstallLockPlan, InstallRan, SchemaInstallError, ScriptMigration,
-    SETTLE_LINE_ADVANCE, SET_LOCAL_LOCK_TIMEOUT,
+    exclusive_lock_wait, install_schema_on, is_lock_wait_cause, AdvanceSettle, InstallLineRule,
+    InstallLockPlan, InstallRan, SchemaInstallError, SETTLE_LINE_ADVANCE, SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::release_line::boot::{WithdrawAnswer, WITHDRAW_LINE_ADVANCE};
 use crate::broker::release_line::{
@@ -226,15 +226,18 @@ async fn open_port<'a>(
 /// that found it `MIGRATING` with no holder ([`finish_advance`]), on
 /// `pool`, the session-work pool of the worker, with the install of
 /// `family`. The holder session is discarded at the end, so the holder lock
-/// ends with it.
+/// ends with it. `Ok` means that the database is settled at this build's
+/// line (by this finish or by another process); the caller then runs its
+/// plain install, which checks the client family and applies pending
+/// migrations of the line.
 ///
 /// Errors, as the worker start reads them:
 /// - a pool that admits fewer than [`UPGRADE_SESSIONS`] batch checkouts, a
 ///   live holder, and a recorded refused migration:
 ///   [`BrokerError::ReleaseLine`] with
 ///   [`ReleaseLineRefusal::NotYetAdvanced`] (`MIGRATING` from `from`), each
-///   logged with its cause: run `horsies upgrade`, or wait for the run that
-///   holds the advance;
+///   logged with its cause: run `horsies upgrade`, or wait for the session
+///   that holds the advance;
 /// - the errors of the finish ([`finish_error`]).
 ///
 /// # Panics
@@ -262,14 +265,30 @@ pub(crate) async fn finish_abandoned_advance(
         );
         return Err(not_yet());
     }
+    tracing::warn!(
+        from_line = %from,
+        target_line = %own,
+        "the advance from release line {from} to {own} migrates with no holder: this worker \
+         takes the advance holder lock and finishes it before it starts",
+    );
     let mut port = open_port(pool, family, log, &TRY_ADVANCE_HOLDER).await?;
     match finish_advance(&mut port, own).await {
-        Ok(FinishEnd::Settled) => {
+        Ok(FinishEnd::Finished) => {
             tracing::warn!(
                 from_line = %from,
                 target_line = %own,
-                "this worker found the advance from release line {from} to {own} migrating with \
-                 no holder and finished it: the database is settled at release line {own}",
+                "this worker finished the advance from release line {from} to {own}: the \
+                 database is settled at release line {own}",
+            );
+            Ok(())
+        }
+        Ok(FinishEnd::SettledBefore) => {
+            tracing::info!(
+                from_line = %from,
+                target_line = %own,
+                "another process finished the advance from release line {from} to {own} before \
+                 this worker took the advance holder lock: the database is settled at release \
+                 line {own}",
             );
             Ok(())
         }
@@ -277,8 +296,9 @@ pub(crate) async fn finish_abandoned_advance(
             tracing::warn!(
                 from_line = %from,
                 target_line = %own,
-                "the advance from release line {from} to {own} migrates and a running horsies \
-                 upgrade holds it; this worker starts after it settles",
+                "the advance from release line {from} to {own} migrates, and another session \
+                 holds the advance (a running horsies upgrade, or a worker of release line {own} \
+                 that finishes it); this worker starts after it settles",
             );
             Err(not_yet())
         }
@@ -300,29 +320,27 @@ pub(crate) async fn finish_abandoned_advance(
 }
 
 /// The broker error of a worker's finish that ended with `error`. Pure.
-///
-/// # Panics
-///
-/// On an error that the finish never gives (a request, a drain, a cancel,
-/// a pool check, another holder or another line): a defect of the finish.
-fn finish_error(error: UpgradeError) -> BrokerError {
+fn finish_error(error: FinishError) -> BrokerError {
     match error {
-        UpgradeError::InstallFailed { cause } => cause,
-        UpgradeError::LockWaitExhausted { failure, .. } => BrokerError::Statement(failure),
-        UpgradeError::DatabaseUnavailable { cause, .. } => BrokerError::Statement(cause),
-        UpgradeError::RowDecode(error) => BrokerError::RowDecode(error),
-        UpgradeError::LineChanged => BrokerError::ReleaseLineChanged,
-        other @ (UpgradeError::ReleaseLineNewer { .. }
-        | UpgradeError::AdvanceInProgress { .. }
-        | UpgradeError::AdvanceConflict { .. }
-        | UpgradeError::SessionPoolTooSmall { .. }
-        | UpgradeError::PoolSettingsRefused { .. }
-        | UpgradeError::WorkersWithoutReleaseLine { .. }
-        | UpgradeError::OlderLineWorkersLive { .. }
-        | UpgradeError::LineTableLockWaitExhausted { .. }
-        | UpgradeError::Interrupted { .. }) => {
-            unreachable!("the finish of an advance by a worker ended with {other}")
+        FinishError::LineChanged => BrokerError::ReleaseLineChanged,
+        FinishError::Statement(failure) => BrokerError::Statement(failure),
+        FinishError::RowDecode(error) => BrokerError::RowDecode(error),
+        // The worker start retries it by the class of the failure (class 55
+        // is transient); the version and the wait are logged here.
+        FinishError::LockWaitExhausted {
+            version,
+            lock_wait,
+            failure,
+        } => {
+            tracing::error!(
+                version,
+                lock_wait_ms = u64::try_from(lock_wait.as_millis()).unwrap_or(u64::MAX),
+                statement = failure.statement(),
+                "a schema migration of the advance met its lock wait on every run of the install",
+            );
+            BrokerError::Statement(failure)
         }
+        FinishError::InstallFailed { cause } => cause,
     }
 }
 
@@ -668,7 +686,7 @@ impl UpgradePort for DatabaseUpgrade<'_> {
         }
     }
 
-    async fn install(&mut self) -> Result<InstallRan, PortFailure> {
+    async fn install(&mut self) -> Result<InstallRan, InstallFailure> {
         install_schema_on(
             self.pool,
             self.family,
@@ -736,40 +754,72 @@ impl UpgradePort for DatabaseUpgrade<'_> {
     }
 }
 
-/// The port failure of an install that failed with `error`: a refusal of
-/// the text of a migration of the chain with a permanent SQLSTATE is
-/// [`PortFailure::MigrationRefused`] (the same text meets it again); every
-/// other error is [`PortFailure::Install`]. Pure.
-pub(super) fn install_failure(error: SchemaInstallError) -> PortFailure {
-    let refused = match &error {
-        SchemaInstallError::Statement(
-            failure @ StatementFailure::StatementRefused { statement, cause },
-        ) => match (failure.transience(), migration_of_script(statement)) {
-            (crate::db::Transience::Permanent, ScriptMigration::Migration { version }) => Some(
-                MigrationFailure::of_refusal(version, cause, &failure.to_string()),
-            ),
-            (crate::db::Transience::Transient, _)
-            | (crate::db::Transience::Permanent, ScriptMigration::NotAMigration) => None,
+/// The install failure of a run for `error`. A statement of the
+/// transaction of a migration that the server refused with a permanent
+/// SQLSTATE ([`SchemaInstallError::InMigration`]) is
+/// [`InstallFailure::MigrationRefused`]: the same migration meets the same
+/// refusal again. Pure.
+pub(super) fn install_failure(error: SchemaInstallError) -> InstallFailure {
+    match error {
+        SchemaInstallError::LockWaitExhausted {
+            version,
+            lock_wait,
+            failure,
+        } => InstallFailure::LockWaitExhausted {
+            version,
+            lock_wait,
+            failure,
         },
-        SchemaInstallError::Statement(
-            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. },
-        )
-        | SchemaInstallError::Refused(_)
+        SchemaInstallError::ReleaseLine(_) | SchemaInstallError::ReleaseLineChanged => {
+            InstallFailure::LineChanged
+        }
+        SchemaInstallError::PreLineWorkersLive { workers, reach, .. } => {
+            InstallFailure::PreLineWorkersLive { workers, reach }
+        }
+        SchemaInstallError::InMigration { version, failure } => {
+            let refusal = migration_refusal(version, &failure);
+            let cause = BrokerError::from(SchemaInstallError::InMigration { version, failure });
+            match refusal {
+                MigrationRefusal::Refused(failure) => {
+                    InstallFailure::MigrationRefused { failure, cause }
+                }
+                MigrationRefusal::NotForGood => InstallFailure::Failed { cause },
+            }
+        }
+        other @ (SchemaInstallError::Refused(_)
         | SchemaInstallError::OtherFamily { .. }
         | SchemaInstallError::UnknownStoredFamily(_)
         | SchemaInstallError::Lock(_)
-        | SchemaInstallError::RowDecode(_)
-        | SchemaInstallError::LockWaitExhausted { .. }
-        | SchemaInstallError::ReleaseLine(_)
-        | SchemaInstallError::ReleaseLineChanged
-        | SchemaInstallError::PreLineWorkersLive { .. } => None,
-    };
-    match refused {
-        Some(failure) => PortFailure::MigrationRefused {
-            failure,
-            error: install_error(error),
+        | SchemaInstallError::Statement(_)
+        | SchemaInstallError::RowDecode(_)) => InstallFailure::Failed {
+            cause: BrokerError::from(other),
         },
-        None => PortFailure::Install(install_error(error)),
+    }
+}
+
+/// Whether a failed statement of a migration transaction is a refusal for
+/// good.
+enum MigrationRefusal {
+    /// The server refused it with a permanent SQLSTATE.
+    Refused(MigrationFailure),
+    /// A transient refusal, or no refusal (not sent, outcome unknown).
+    NotForGood,
+}
+
+/// The refusal of migration `version` that `failure` is. Pure.
+fn migration_refusal(version: i64, failure: &StatementFailure) -> MigrationRefusal {
+    match (failure, failure.transience()) {
+        (StatementFailure::StatementRefused { cause, .. }, crate::db::Transience::Permanent) => {
+            MigrationRefusal::Refused(MigrationFailure::of_refusal(
+                version,
+                cause,
+                &failure.to_string(),
+            ))
+        }
+        (StatementFailure::StatementRefused { .. }, crate::db::Transience::Transient)
+        | (StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. }, _) => {
+            MigrationRefusal::NotForGood
+        }
     }
 }
 
@@ -800,39 +850,6 @@ fn migration_failure_of_row(
                  SQLSTATE {sqlstate:?}, text {failure:?}"
             ),
         }),
-    }
-}
-
-/// The error of the install of a run. Pure.
-fn install_error(error: SchemaInstallError) -> UpgradeError {
-    match error {
-        SchemaInstallError::LockWaitExhausted {
-            version,
-            lock_wait,
-            failure,
-        } => UpgradeError::LockWaitExhausted {
-            version,
-            lock_wait,
-            failure,
-        },
-        SchemaInstallError::ReleaseLine(_) | SchemaInstallError::ReleaseLineChanged => {
-            UpgradeError::LineChanged
-        }
-        SchemaInstallError::PreLineWorkersLive { workers, reach, .. } => {
-            UpgradeError::WorkersWithoutReleaseLine {
-                workers,
-                reach,
-                state: AdvanceState::NothingWritten,
-            }
-        }
-        other @ (SchemaInstallError::Refused(_)
-        | SchemaInstallError::OtherFamily { .. }
-        | SchemaInstallError::UnknownStoredFamily(_)
-        | SchemaInstallError::Lock(_)
-        | SchemaInstallError::Statement(_)
-        | SchemaInstallError::RowDecode(_)) => UpgradeError::InstallFailed {
-            cause: BrokerError::from(other),
-        },
     }
 }
 
