@@ -26,9 +26,7 @@
 //!   `INTERRUPTED`; an install that started runs to its end. A cancel
 //!   before the run ends the run at its first safe point.
 
-use horsies_core::{
-    upgrade_connect_failed_report, upgrade_report, withdraw_report, UpgradeReport,
-};
+use horsies_core::{upgrade_connect_failed_report, upgrade_report, withdraw_report, UpgradeReport};
 use napi::bindgen_prelude::Object;
 use napi::Env;
 use napi_derive::napi;
@@ -134,14 +132,9 @@ pub fn run_upgrade<'env>(
 /// advance request of the stored line when no run holds it. The record is
 /// the core's report: `WITHDRAWN` is done; every refusal names what stays.
 #[napi(ts_return_type = "Promise<NativeEnvelope<UpgradeEnded>>")]
-pub fn withdraw_upgrade<'env>(
-    env: &'env Env,
-    handle: &CoreHandle,
-) -> napi::Result<Object<'env>> {
+pub fn withdraw_upgrade<'env>(env: &'env Env, handle: &CoreHandle) -> napi::Result<Object<'env>> {
     let connection = handle.connection();
-    spawn_service_run(env, WITHDRAW_SUBJECT, move |_core| {
-        withdraw_run(connection)
-    })
+    spawn_service_run(env, WITHDRAW_SUBJECT, move |_core| withdraw_run(connection))
 }
 
 /// Connect the broker, withdraw the request, write the last record, and
