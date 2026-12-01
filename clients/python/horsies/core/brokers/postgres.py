@@ -35,7 +35,7 @@ from horsies._core import (
     DatabasePingRecord,
     Enqueued,
     EnqueueRequest,
-    KeyedSend,
+    SentKey,
     StartAfterDelay as CoreStartAfterDelay,
     StartAt as CoreStartAt,
     StartNow as CoreStartNow,
@@ -889,7 +889,7 @@ def _check_key_encodes(
             assert_never(unreachable)
 
 
-def _core_key(idempotency_key: SendKey | None) -> KeyedSend | None:
+def _core_key(idempotency_key: SendKey | None) -> SentKey | None:
     """The core's key of a send whose key encodes as UTF-8
     (`_check_key_encodes`). A horizon outside 1 microsecond to 1825 days
     raises `ValueError`: the client resolves a checked horizon
@@ -897,8 +897,8 @@ def _core_key(idempotency_key: SendKey | None) -> KeyedSend | None:
     match idempotency_key:
         case None:
             return None
-        case SendKey(key=key, horizon_us=horizon_us):
-            return KeyedSend(key=key, horizon_us=horizon_us)
+        case SendKey(key=key, horizon_micros=horizon_micros):
+            return SentKey(key=key, horizon_micros=horizon_micros)
 
 
 def _rerun_input_policy(retain_rerun_input: bool | None) -> RerunInputPolicy:

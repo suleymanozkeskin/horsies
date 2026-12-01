@@ -153,7 +153,7 @@ When the horsies instance uses asynchronous replication, design for a task body 
 
 - Make each effect outside horsies idempotent. Key the effect by a value of the task input. A send that is repeated after a lost send can carry a new task id.
 - Put `WORKER_CRASHED` in `retry_for` of a task that must run again, not end `FAILED`, after a lost task end. See [Retry Policy](/horsies/tasks/retry-policy/).
-- Keep the idempotency key of each send with its application write. After a failover, repeat the sends of the period before it with the same keys. A send whose task exists returns that task. A lost send enqueues its task again. This holds only inside the reservation window: see [Guarantees That End with Retention](/horsies/configuration/retention-config/#guarantees-that-end-with-retention).
+- Keep the idempotency key of each send with its application write. After a failover, repeat the sends of the period before it with the same keys. A send whose task exists returns that task. A lost send enqueues its task again. This holds only inside the key horizon: see [Guarantees That End with Retention](/horsies/configuration/retention-config/#guarantees-that-end-with-retention).
 - Start each workflow with a deterministic workflow id. After a failover, repeat the starts of the period before it with the same ids.
 
 ## Things to Avoid

@@ -953,7 +953,8 @@ TaskRuntime.for_test, AttemptNumber, direct call with a runtime -> /horsies/oper
 WorkflowDefinition, class-based workflow, build, build_with -> /horsies/concepts/workflows/subworkflows/
 ExceptionMapper, exception_mapper, error code mapping -> /horsies/tasks/error-handling/
 good_until, task expiry, deadline, with_options, TaskFunctionWithOptions -> /horsies/tasks/sending-tasks/
-delay, delay_seconds, delayed send, resend_on_transient_error, idempotency_reservation_window -> /horsies/tasks/sending-tasks/
+delay, delay_seconds, delayed send, resend_on_transient_error -> /horsies/tasks/sending-tasks/
+idempotency_key_horizon, IdempotencyKey, key horizon -> /horsies/tasks/sending-tasks/#the-key-horizon
 worker, child process, claim, execute -> /horsies/workers/worker-architecture/
 concurrency, max_concurrency, cluster_wide_cap, prefetch -> /horsies/workers/concurrency/
 heartbeat, crash, stale, worker recovery -> /horsies/workers/heartbeats-recovery/

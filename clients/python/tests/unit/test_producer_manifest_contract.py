@@ -442,7 +442,7 @@ def test_the_core_reads_the_postgresql_scheme(url: str) -> None:
 
 
 def test_the_send_section_holds_no_key_horizon() -> None:
-    """Each keyed send carries its own horizon (`KeyedSend`); the producer
+    """Each keyed send carries its own horizon (`SentKey`); the producer
     manifest of a handle holds none."""
     manifest = to_producer_manifest(
         PostgresConfig(database_url=SecretStr(MAIN_URL)),

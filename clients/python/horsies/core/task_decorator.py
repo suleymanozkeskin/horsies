@@ -1111,15 +1111,15 @@ def _keyed_send(payload: TaskSendPayload) -> SendKey | None:
     The send path sets both payload fields or neither (`_keyed_payload`); a
     payload with one of them is a defect and fails an assertion.
     """
-    match payload.idempotency_key, payload.idempotency_key_horizon_us:
+    match payload.idempotency_key, payload.idempotency_key_horizon_micros:
         case None, None:
             return None
-        case str() as key, int() as horizon_us:
-            return SendKey(key=key, horizon_us=horizon_us)
-        case key, horizon_us:
+        case str() as key, int() as horizon_micros:
+            return SendKey(key=key, horizon_micros=horizon_micros)
+        case key, horizon_micros:
             raise AssertionError(
                 'a send payload holds the key and its horizon together; '
-                f'got key={key!r}, horizon_us={horizon_us!r}'
+                f'got key={key!r}, horizon_micros={horizon_micros!r}'
             )
 
 
@@ -2586,7 +2586,7 @@ def create_task_wrapper(
         return dataclasses.replace(
             payload,
             idempotency_key=key_text,
-            idempotency_key_horizon_us=key_horizon_micros(horizon),
+            idempotency_key_horizon_micros=key_horizon_micros(horizon),
         )
 
     def _stamped_class(

@@ -472,6 +472,72 @@ async fn a_keyed_send_stores_its_horizon_exact_to_the_microsecond() {
     }
 }
 
+/// A repeat of a keyed send with another horizon is still a repeat: it
+/// answers the first task, and the reservation keeps the horizon of the
+/// first send.
+#[tokio::test]
+async fn a_repeat_with_another_horizon_replays_and_keeps_the_first_horizon() {
+    let pool = migrated_pool().await;
+    clear_enqueue_state(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let first_horizon = crate::KeyHorizon::from_micros(1_500_000).expect("inside the bounds");
+    let second_horizon = crate::KeyHorizon::from_days(2).expect("inside the bounds");
+    let sent_at = Some(Utc::now());
+    let mut answered = Vec::new();
+    for (task_id, horizon) in [
+        (
+            crate::core::history::identity::uuid7::mint_task_id().unwrap(),
+            first_horizon,
+        ),
+        (
+            crate::core::history::identity::uuid7::mint_task_id().unwrap(),
+            second_horizon,
+        ),
+    ] {
+        let sent = broker
+            .enqueue(
+                "p6_window_repeat",
+                "[1]",
+                "default",
+                50,
+                sent_at,
+                None,
+                None,
+                None,
+                Some(task_id),
+                None,
+                crate::SendKey::Keyed {
+                    key: "window-repeat",
+                    horizon,
+                },
+                EnqueueRetention::Default,
+                Some(false),
+                SendKind::First,
+            )
+            .await
+            .expect("the keyed send is admitted");
+        answered.push((task_id, sent));
+    }
+    let (first_id, first_answer) = answered[0];
+    let (second_id, second_answer) = answered[1];
+    assert_eq!(first_answer, first_id);
+    assert_ne!(second_id, first_id);
+    assert_eq!(second_answer, first_id, "the repeat answers the first task");
+
+    let stored: Vec<(String, i64)> = sql::query_as(
+        "SELECT task_id::text, (EXTRACT(EPOCH FROM reservation_window) * 1000000)::bigint
+         FROM horsies_key_reservations",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        vec![(first_id.to_string(), 1_500_000)],
+        "one reservation, with the first horizon"
+    );
+}
+
 #[tokio::test]
 async fn broker_retain_default_is_inherited_and_explicit_false_wins() {
     let pool = migrated_pool().await;

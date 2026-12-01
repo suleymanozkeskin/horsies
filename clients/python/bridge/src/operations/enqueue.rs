@@ -41,7 +41,7 @@ pub struct EnqueueCommand {
     start: StartRule,
     good_until: Option<DateTime<Utc>>,
     task_options_json: Option<String>,
-    idempotency_key: Option<KeyedSendValue>,
+    idempotency_key: Option<SentKeyValue>,
     retention_class_key: String,
     rerun_input: RerunInputPolicy,
     send_kind: SendKind,
@@ -50,7 +50,7 @@ pub struct EnqueueCommand {
 
 /// The key of one send and the horizon that the client resolved for it.
 #[derive(Clone, Debug)]
-pub struct KeyedSendValue {
+pub struct SentKeyValue {
     key: String,
     horizon: KeyHorizon,
 }
@@ -61,19 +61,19 @@ pub struct KeyedSendValue {
 /// raises `ValueError`: the client checks each declared horizon first, so it
 /// is a defect of the client.
 #[pyclass(module = "horsies._core", frozen)]
-pub struct KeyedSend {
-    value: KeyedSendValue,
+pub struct SentKey {
+    value: SentKeyValue,
 }
 
 #[pymethods]
-impl KeyedSend {
+impl SentKey {
     #[new]
-    #[pyo3(signature = (*, key, horizon_us))]
-    fn new(key: String, horizon_us: u64) -> PyResult<Self> {
-        let horizon = KeyHorizon::from_micros(horizon_us)
+    #[pyo3(signature = (*, key, horizon_micros))]
+    fn new(key: String, horizon_micros: u64) -> PyResult<Self> {
+        let horizon = KeyHorizon::from_micros(horizon_micros)
             .map_err(|refused| PyValueError::new_err(refused.to_string()))?;
         Ok(Self {
-            value: KeyedSendValue { key, horizon },
+            value: SentKeyValue { key, horizon },
         })
     }
 
@@ -85,14 +85,14 @@ impl KeyedSend {
 
     /// The key horizon, in microseconds.
     #[getter]
-    fn horizon_us(&self) -> u64 {
+    fn horizon_micros(&self) -> u64 {
         self.value.horizon.micros()
     }
 }
 
 /// A frozen send request. `None` for `good_until`, `task_options_json` or
 /// `idempotency_key` means no deadline, no options, no key; a key is a
-/// `KeyedSend` with its horizon.
+/// `SentKey` with its horizon.
 /// `retention_class_key` is the stored class key (`forever`, or
 /// `standard_<days>d`); the core checks it at the send. `send_kind` is
 /// `FIRST` for the first send of the task id and `REPEAT` for a send retry;
@@ -140,7 +140,7 @@ impl EnqueueRequest {
         start: StartArgument<'_>,
         good_until: Option<Bound<'_, PyAny>>,
         task_options_json: Option<String>,
-        idempotency_key: Option<Bound<'_, KeyedSend>>,
+        idempotency_key: Option<Bound<'_, SentKey>>,
         retention_class_key: String,
         rerun_input: &str,
         send_kind: &str,
@@ -260,7 +260,7 @@ pub async fn enqueue_operation(
 }
 
 /// The key of a send as the core's check takes it. Pure.
-fn send_key(keyed: Option<&KeyedSendValue>) -> SendKey<'_> {
+fn send_key(keyed: Option<&SentKeyValue>) -> SendKey<'_> {
     match keyed {
         None => SendKey::Unkeyed,
         Some(keyed) => SendKey::Keyed {

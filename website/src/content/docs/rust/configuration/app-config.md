@@ -43,7 +43,7 @@ See [Database Config](/horsies/configuration/broker-config/#schema-initializatio
 | `custom_queues` | `Option<Vec<CustomQueueConfig>>` (`name`, `priority`, `max_concurrency`) | [Queue Modes](/horsies/concepts/queue-modes/) |
 | `database` | `PostgresConfig` | [Database Config](/horsies/configuration/broker-config/) |
 | `database_outage_tolerance` | `OutageTolerance` (`OutageTolerance::none()` or `OutageTolerance::tolerate(duration, held_results_budget)?`), required | [Database Outage Tolerance](#database-outage-tolerance) |
-| `idempotency_key_horizon` | `KeyHorizon` (`KeyHorizon::from_days(n)?` and the other `from_*` constructors), 1 µs to 1825 days, required. A `?` on a refused horizon in a function that returns `HorsiesError` gives `KEY_HORIZON_INVALID` | [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) |
+| `idempotency_key_horizon` | `KeyHorizon` (`KeyHorizon::from_days(n)?` and the other `from_*` constructors), 1 µs to 1825 days, required. A `?` on a refused horizon in a function that returns `HorsiesError` gives `KEY_HORIZON_INVALID`. In JSON and TOML the key is `idempotency_key_horizon_micros`, a number of microseconds; a refused value names `KEY_HORIZON_INVALID` | [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) |
 | `cluster_wide_cap` | `ClusterCapSetting::ClusterCap { tasks }` or `ClusterCapSetting::NoClusterCap` (default) | [Concurrency](/horsies/workers/concurrency/) |
 | `prefetch_buffer` | `u32` | [Concurrency](/horsies/workers/concurrency/) |
 | `claim_lease_ms` | `Option<u32>` | [Concurrency](/horsies/workers/concurrency/) |

@@ -940,7 +940,7 @@ def _check_passed_lines(
         )
     lines.append(f'  idempotency key horizon: {_horizon_text(app_key_horizon)} (app)')
     lines.extend(
-        f'    {task_name}: {_horizon_text(task_horizon.horizon)} ({task_horizon.level})'
+        f'    {task_name}: {_horizon_text(task_horizon.horizon)} ({task_horizon.source})'
         for task_name, task_horizon in sorted(key_horizons.items())
     )
     return lines

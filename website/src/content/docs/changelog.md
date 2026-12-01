@@ -13,8 +13,8 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
-- **The idempotency key horizon (Python, Rust; migrations 1014 and 1015;
-  release line 3). Breaking: `idempotency_key_horizon` is required in
+- **The idempotency key horizon (Python, Rust; migrations 1014 and 1015).
+  Breaking: `idempotency_key_horizon` is required in
   `AppConfig`.** The key horizon is how long an idempotency key holds its
   task after the task ends. It is declared at three levels, and a send takes
   the key's, else the task's, else the app's: `AppConfig.idempotency_key_horizon`
@@ -32,7 +32,7 @@ there is no migration contract between pre-1.0 versions.
   (`KEY_HORIZON_ABOVE_RETENTION`, HRS-234). A send whose horizon is above the
   period of its own class is `VALIDATION_FAILED`, and nothing is written; a
   record kept forever caps the horizon at 1825 days. The send payload of a
-  resend carries the horizon (Python `TaskSendPayload.idempotency_key_horizon_us`).
+  resend carries the horizon (Python `TaskSendPayload.idempotency_key_horizon_micros`).
   `check` prints the app's horizon and the horizon of each task with the
   level that declares it. Removed: the 24-hour default, the Python
   `PostgresBroker(idempotency_reservation_window=...)` argument, the
@@ -40,8 +40,10 @@ there is no migration contract between pre-1.0 versions.
   window constructors (`connect_with_idempotency_reservation_window`) and
   `BrokerError::InvalidIdempotencyReservationWindow`. Rust
   `TaskSendOptions::idempotency_key` takes an `IdempotencyKey` (refusal
-  `IdempotencyKeyInvalid`), not a `String`. A JSON or TOML config needs the
-  key `idempotency_key_horizon` (microseconds). Migration 1014 raises the
+  `IdempotencyKeyInvalid`, which converts into `TaskSendError::ValidationFailed`
+  with `?`), not a `String`. A JSON or TOML config needs the key
+  `idempotency_key_horizon_micros` (a number of microseconds; a refused value
+  names `KEY_HORIZON_INVALID`). Migration 1014 raises the
   bound of `horsies_key_reservation_claim` and of the CHECK
   `horsies_key_reservations_window_range` from 30 days to 1825 days (the CHECK
   is added `NOT VALID`); migration 1015 validates the CHECK in its own

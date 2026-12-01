@@ -219,7 +219,7 @@ fn crash_rule_of_stored_options(py: Python<'_>, task_options: Option<&str>) -> P
     }
 }
 
-/// Why the core refuses the key horizon of `horizon_us` microseconds for
+/// Why the core refuses the key horizon of `horizon_micros` microseconds for
 /// task `task_name`, whose history record has the class
 /// `retention_class_key` (`None`: kept forever): the text of the refusal
 /// when the horizon is above the period of the class, `None` when it is at
@@ -227,13 +227,13 @@ fn crash_rule_of_stored_options(py: Python<'_>, task_options: Option<&str>) -> P
 /// microsecond to 1825 days and a text that is not a class key raise
 /// `ValueError`: the client checks both first. Pure.
 #[pyfunction]
-#[pyo3(signature = (task_name, horizon_us, retention_class_key))]
+#[pyo3(signature = (task_name, horizon_micros, retention_class_key))]
 fn key_horizon_refusal(
     task_name: &str,
-    horizon_us: u64,
+    horizon_micros: u64,
     retention_class_key: Option<&str>,
 ) -> PyResult<Option<String>> {
-    let horizon = horsies_core::KeyHorizon::from_micros(horizon_us)
+    let horizon = horsies_core::KeyHorizon::from_micros(horizon_micros)
         .map_err(|refused| PyValueError::new_err(refused.to_string()))?;
     let retention = match retention_class_key {
         None => horsies_core::EnqueueRetention::Forever,
@@ -247,13 +247,13 @@ fn key_horizon_refusal(
     )
 }
 
-/// The text of the key horizon of `horizon_us` microseconds, as `horsies
+/// The text of the key horizon of `horizon_micros` microseconds, as `horsies
 /// check` prints it in every client: the count in the largest whole unit
 /// (`d`, `h`, `min`, `s`, else `µs`). A horizon outside 1 microsecond to
 /// 1825 days raises `ValueError`. Pure.
 #[pyfunction]
-fn key_horizon_text(horizon_us: u64) -> PyResult<String> {
-    horsies_core::KeyHorizon::from_micros(horizon_us)
+fn key_horizon_text(horizon_micros: u64) -> PyResult<String> {
+    horsies_core::KeyHorizon::from_micros(horizon_micros)
         .map(|horizon| horizon.to_string())
         .map_err(|refused| PyValueError::new_err(refused.to_string()))
 }
@@ -353,7 +353,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::rerun::RerunEnqueuedRecord>()?;
     module.add_class::<operations::rerun::RerunKeyReplayRecord>()?;
     module.add_class::<operations::rerun::RerunKeyConflictRecord>()?;
-    module.add_class::<operations::enqueue::KeyedSend>()?;
+    module.add_class::<operations::enqueue::SentKey>()?;
     module.add_class::<operations::enqueue::EnqueueRequest>()?;
     module.add_class::<operations::enqueue::Enqueued>()?;
     module.add_class::<operations::expiry_and_orphans::PendingExpiryDrained>()?;

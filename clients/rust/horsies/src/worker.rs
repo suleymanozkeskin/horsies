@@ -430,7 +430,7 @@ mod tests {
     fn a_toml_profile_without_preload_starts() {
         let config: AppConfig = toml::from_str(
             r#"
-idempotency_key_horizon = 86400000000
+idempotency_key_horizon_micros = 86400000000
 
 [database_outage_tolerance]
 kind = "none"

@@ -44,7 +44,7 @@ async def send(
         sent_at=sent_at,
         idempotency_key=(
             None if idempotency_key is None
-            else SendKey(key=idempotency_key, horizon_us=86_400_000_000)
+            else SendKey(key=idempotency_key, horizon_micros=86_400_000_000)
         ),
     )
 

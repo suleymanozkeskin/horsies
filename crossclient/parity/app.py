@@ -68,6 +68,7 @@ from crossclient.parity.spec import (
     SHARED_TIMEOUT_MS as SHARED_TIMEOUT_MS,
     SHORT_TIMEOUT_MS as SHORT_TIMEOUT_MS,
     SLOT_TASK_NAME as SLOT_TASK_NAME,
+    TASK_KEY_HORIZON as TASK_KEY_HORIZON,
     WORKER_PROFILES as WORKER_PROFILES,
     ParityCode as ParityCode,
 )
@@ -120,6 +121,15 @@ app = Horsies(config)
 @app.task(name='parity.add')
 def add(*, a: int, b: int) -> Result[int, TaskError]:
     """A plain success."""
+    return Ok(a + b)
+
+
+@app.task(
+    name='parity.add_task_horizon',
+    idempotency_key_horizon=TASK_KEY_HORIZON,
+)
+def add_task_horizon(*, a: int, b: int) -> Result[int, TaskError]:
+    """A plain success whose keyed sends take the task's key horizon."""
     return Ok(a + b)
 
 

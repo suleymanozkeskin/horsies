@@ -144,7 +144,7 @@ impl TaskSendPayload {
                 ),
             ),
             field(
-                "idempotency_key_horizon_us",
+                "idempotency_key_horizon_micros",
                 RecordValue::OptionalInt(
                     self.idempotency_key
                         .as_ref()
