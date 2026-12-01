@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::postgres::SendCommand;
+use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::{BrokerError, RowDecodeError};
 use crate::db::{
     CheckoutClass, CorePool, ParameterType, Row, StatementFailure, Transience, TypedStatement,
@@ -112,7 +113,7 @@ SELECT row_kind, slot_at, task_id, slot_outcome
 FROM horsies_fire_schedule(
     $1::text, $2::timestamptz, $3::timestamptz, $4::timestamptz[], $5::text, $6::text,
     $7::integer, $8::text, $9::text, $10::text, $11::integer, $12::text, $13::boolean,
-    $14::smallint, $15::bytea
+    $14::smallint, $15::bytea, $16::integer
 )";
 
 /// [`FIRE_SCHEDULE_SQL`] with its parameter types, in argument order.
@@ -135,6 +136,7 @@ static FIRE_SCHEDULE: TypedStatement = TypedStatement::new(
         ParameterType::Bool,
         ParameterType::Int2,
         ParameterType::Bytea,
+        ParameterType::Int4,
     ],
 );
 
@@ -473,6 +475,7 @@ pub async fn fire_schedule(
 ) -> Result<ScheduleFireAnswer, ScheduleFireError> {
     let command = fire.command;
     let execution = command.execution.as_str();
+    let release_line = RELEASE_LINE.as_sql();
     let statement = &FIRE_SCHEDULE;
     let bound = statement
         .bind()
@@ -491,6 +494,7 @@ pub async fn fire_schedule(
         .value(&command.retain_rerun_input)
         .value(&command.fingerprint_version)
         .value(&command.fingerprint)
+        .value(&release_line)
         .finish();
     let rows = match query(pool, log, &bound).await {
         Ok(rows) => rows,

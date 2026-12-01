@@ -500,13 +500,18 @@ fn an_unkeyed_write_carries_the_source_lineage_and_no_key() {
 #[test]
 fn a_write_of_a_rerun_with_no_trace_carries_no_carrier() {
     let parameters = write(None).statement().parameters().to_vec();
-    assert_eq!(parameters.len(), 23);
+    assert_eq!(parameters.len(), 24);
     assert_eq!(
         parameters[20],
         StatementValue::Text("NO_CARRIER".to_owned())
     );
     assert_eq!(parameters[21], StatementValue::Null(CallerType::Text));
     assert_eq!(parameters[22], StatementValue::Null(CallerType::Bytea));
+    // The release line of the build, last (migration 1012).
+    assert_eq!(
+        parameters[23],
+        StatementValue::Int4(crate::broker::release_line::RELEASE_LINE.as_sql())
+    );
 }
 
 #[test]

@@ -2,13 +2,13 @@
 //! advisory lock for as long as its session lives.
 //!
 //! - [`LockSession::open`] connects with a [`ConnectPlan`] and runs the lock
-//!   statement: a statement that tries the lock with `pg_try_advisory_lock`
-//!   (no wait), takes one text argument and answers one boolean. A `true`
-//!   answer means this session holds the lock ([`LockTake::Taken`]); a
-//!   `false` answer means another session holds it
-//!   ([`LockTake::HeldElsewhere`]). An answer arrives only after the
-//!   statement's transaction committed. Nothing unlocks the lock: the server
-//!   releases it when the session ends.
+//!   statement ([`LockStatement`]): a statement that tries the lock with
+//!   `pg_try_advisory_lock` (no wait) and answers one row, which the
+//!   statement decodes into its own answer type (for example: this session
+//!   holds the lock, another session holds it, or the lock was not tried).
+//!   An answer arrives only after the statement's transaction committed.
+//!   Nothing unlocks the lock: the server releases it when the session
+//!   ends.
 //! - [`LockSession::probe`] confirms that the session still lives
 //!   (`SELECT 1`); [`LockSession::take`] runs the lock statement again.
 //! - Each statement ends within [`SESSION_LOCK_STATEMENT_BOUND`], the
@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tokio_postgres::Client;
+use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, Row};
 
 use super::connect::{open_connection, ConnectPlan};
 use super::failure::{sqlstate_transience, ConnectError, DriverErrorText, Transience};
@@ -42,13 +43,24 @@ pub const SESSION_LOCK_RECONNECT_LIMIT: Duration = RECONNECT_BACKOFF_LIMIT;
 /// The probe of a lock session.
 const PROBE_SQL: &str = "SELECT 1";
 
-/// What the lock statement answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LockTake {
-    /// This session holds the lock.
-    Taken,
-    /// Another session holds the lock; this session does not.
-    HeldElsewhere,
+/// The lock statement of a lock session: its text, its parameters, and the
+/// decode of its one row into the answer of the caller's type.
+pub trait LockStatement: Send + Sync + 'static {
+    /// What one run of the statement answered.
+    type Answer: Copy + Send + std::fmt::Debug;
+
+    /// The text of the statement. It tries the lock with
+    /// `pg_try_advisory_lock` (no wait) and answers one row.
+    fn sql(&self) -> &'static str;
+
+    /// The parameters of the statement, in order.
+    fn parameters(&self) -> Vec<&(dyn ToSql + Sync)>;
+
+    /// The answer of the statement's one row. Pure.
+    ///
+    /// Errors: the row breaks the statement's answer contract; the text
+    /// names the cause.
+    fn decode(&self, row: &Row) -> Result<Self::Answer, String>;
 }
 
 /// How the connection of a lock session ended.
@@ -81,15 +93,15 @@ pub enum SessionLockFailure {
         statement: &'static str,
         bound: Duration,
     },
-    /// The lock statement answered no single boolean.
-    #[error("the lock statement answered no boolean: {}", DriverErrorText(.0))]
-    Answer(tokio_postgres::Error),
+    /// The lock statement answered no row of its answer contract.
+    #[error("the lock statement answered outside its contract: {0}")]
+    Answer(String),
 }
 
 impl SessionLockFailure {
     /// Whether a later attempt may succeed. A server refusal follows its
     /// SQLSTATE class; a failed connection or a statement past its bound may
-    /// clear; an answer that is not one boolean does not.
+    /// clear; an answer outside the statement's contract does not.
     pub fn transience(&self) -> Transience {
         match self {
             Self::Connect(error) => error.transience(),
@@ -110,19 +122,16 @@ enum EndWatch {
 }
 
 /// One dedicated connection that holds, or waits for, one session advisory
-/// lock.
-pub struct LockSession {
+/// lock, taken by the lock statement `S`.
+pub struct LockSession<S: LockStatement> {
     client: Client,
     driver: JoinHandle<()>,
     ended: EndWatch,
-    lock_sql: &'static str,
-    argument: String,
+    statement: S,
 }
 
-impl LockSession {
-    /// Opens one connection with `plan` and runs `lock_sql` with `argument`
-    /// as its one text parameter. `lock_sql` tries the lock with
-    /// `pg_try_advisory_lock` and answers one boolean.
+impl<S: LockStatement> LockSession<S> {
+    /// Opens one connection with `plan` and runs `statement`.
     ///
     /// The driver of the connection runs as a task of the current runtime.
     ///
@@ -131,9 +140,8 @@ impl LockSession {
     /// the server releases it when the session ends.
     pub async fn open(
         plan: &ConnectPlan,
-        lock_sql: &'static str,
-        argument: String,
-    ) -> Result<(LockSession, LockTake), SessionLockFailure> {
+        statement: S,
+    ) -> Result<(LockSession<S>, S::Answer), SessionLockFailure> {
         let (client, connection) = open_connection(plan)
             .await
             .map_err(SessionLockFailure::Connect)?;
@@ -150,8 +158,7 @@ impl LockSession {
             client,
             driver,
             ended: EndWatch::Waiting(ended),
-            lock_sql,
-            argument,
+            statement,
         };
         let take = session.take().await?;
         Ok((session, take))
@@ -161,11 +168,12 @@ impl LockSession {
     ///
     /// Errors: [`SessionLockFailure::Statement`],
     /// [`SessionLockFailure::TimedOut`], [`SessionLockFailure::Answer`].
-    pub async fn take(&self) -> Result<LockTake, SessionLockFailure> {
+    pub async fn take(&self) -> Result<S::Answer, SessionLockFailure> {
         let statement = "lock";
+        let parameters = self.statement.parameters();
         let answer = tokio::time::timeout(
             SESSION_LOCK_STATEMENT_BOUND,
-            self.client.query_one(self.lock_sql, &[&self.argument]),
+            self.client.query_one(self.statement.sql(), &parameters),
         )
         .await;
         let row = match answer {
@@ -178,11 +186,9 @@ impl LockSession {
             Ok(Err(error)) => return Err(SessionLockFailure::Statement { statement, error }),
             Ok(Ok(row)) => row,
         };
-        match row.try_get::<_, bool>(0) {
-            Ok(true) => Ok(LockTake::Taken),
-            Ok(false) => Ok(LockTake::HeldElsewhere),
-            Err(error) => Err(SessionLockFailure::Answer(error)),
-        }
+        self.statement
+            .decode(&row)
+            .map_err(SessionLockFailure::Answer)
     }
 
     /// Confirms that the session lives: one `SELECT 1`.
@@ -225,7 +231,7 @@ impl LockSession {
     }
 }
 
-impl Drop for LockSession {
+impl<S: LockStatement> Drop for LockSession<S> {
     fn drop(&mut self) {
         // Ending the driver closes the socket; the server ends the session
         // and releases its lock.

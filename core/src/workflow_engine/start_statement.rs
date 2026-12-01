@@ -21,11 +21,12 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::RowDecodeError;
+use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::workflow_start::{ClientStartOutcome, ExistingRun, IdHolder};
 use crate::broker::PostgresBroker;
 use crate::core::workflow::node::SubWorkflowParameters;
 use crate::core::{AnyNode, OnError, OperationalCode, TaskError, TaskResult, WorkflowSpec};
-use crate::db::{BoundStatement, CheckoutClass, ParameterBinder, ParameterType, TypedStatement};
+use crate::db::{BoundStatement, ParameterBinder, ParameterType, TypedStatement};
 use crate::telemetry::trace_carrier::StoredTrace;
 use crate::workflow_engine::args_merge::{
     child_build_input, child_static_input, merge_args_from_sync, read_args_from, ArgsFromMerge,
@@ -42,21 +43,22 @@ use crate::workflow_engine::start::{
 };
 use crate::workflow_engine::start_fingerprint::{StartCommandV1, StartFingerprint, StartNodeV1};
 use crate::workflow_engine::steps::{
-    run_alone, run_in_transaction, step_row_select, step_rows, ChildStartSource,
-    OwedParentAdvances, StepContractError, StepDisposition,
+    run_producer_write_alone, run_producer_write_in_transaction, step_row_select, step_rows,
+    ChildStartSource, OwedParentAdvances, StepContractError, StepDisposition,
 };
 
 /// `horsies_workflow_start`: the workflow rows of the tree (top-level first),
 /// the start call time, the node rows, the failed-node records, the trace
-/// kind, carrier text and trace id (`StoredTrace::columns`), and the version
+/// kind, carrier text and trace id (`StoredTrace::columns`), the version
 /// and digest of the start command fingerprint of the top-level row
-/// ([`StartFingerprint`]).
+/// ([`StartFingerprint`]), and the release line of the build
+/// ([`RELEASE_LINE`]), which the function checks first.
 pub(crate) static START: TypedStatement = TypedStatement::new(
     "horsies_workflow_start",
     step_row_select!(
         "horsies_workflow_start($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
          $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, \
-         $33, $34, $35, $36, $37, $38, $39, $40)"
+         $33, $34, $35, $36, $37, $38, $39, $40, $41)"
     ),
     &[
         // Workflow rows.
@@ -105,6 +107,8 @@ pub(crate) static START: TypedStatement = TypedStatement::new(
         // Start command fingerprint.
         ParameterType::Int2,
         ParameterType::Bytea,
+        // Release line.
+        ParameterType::Int4,
     ],
 );
 
@@ -1105,8 +1109,12 @@ impl<'a> CommandColumns<'a> {
     }
 }
 
+/// The SQL value of the release line of this build, bound by reference.
+static START_RELEASE_LINE: i32 = RELEASE_LINE.as_sql();
+
 /// The bound start statement, with `sent_at` as the start call time, the
-/// trace parameters of `trace` and the start command fingerprint `command`.
+/// trace parameters of `trace`, the start command fingerprint `command` and
+/// the release line of this build.
 fn start_statement<'a>(
     arguments: &'a StartArguments,
     sent_at: &'a DateTime<Utc>,
@@ -1121,10 +1129,12 @@ fn start_statement<'a>(
         .value(&trace.trace_id)
         .value(&command.version)
         .value(&command.digest)
+        .value(&START_RELEASE_LINE)
         .finish()
 }
 
-/// Starts the tree as producer work ([`CheckoutClass::Batch`]), with
+/// Starts the tree as producer work ([`run_producer_write_alone`],
+/// [`run_producer_write_in_transaction`]), with
 /// `sent_at` as the start call time, `trace` as the trace of every workflow
 /// and task row of the tree, and `command` as the start command fingerprint
 /// of the top row ([`StartArguments::top_start_command`]).
@@ -1146,7 +1156,10 @@ fn start_statement<'a>(
 ///
 /// Errors: [`WorkflowError::Broker`] when a statement failed (nothing
 /// committed, or `OutcomeUnknown`: a resend with the same id and the same
-/// command meets `EXISTS`); [`WorkflowError::StepContract`] for a row outside
+/// command meets `EXISTS`; `HR001` when the database admits a newer release
+/// line, `55H02` when an older one or the advance migrations run;
+/// `ReleaseLineAdvanced` when an advance dropped the function that this
+/// build calls); [`WorkflowError::StepContract`] for a row outside
 /// the contract (owed child starts of the one-statement form included, and an
 /// `OTHER_NAME` row with no stored name); the refusal of the host build of an
 /// owed child (nothing committed).
@@ -1163,7 +1176,7 @@ pub(crate) async fn start_tree(
     let statement = start_statement(arguments, &sent_at, &trace, &command);
     let (disposition, detail, parent_advances) = match arguments.has_failed_records() {
         false => {
-            let rows = run_alone(broker, CheckoutClass::Batch, &statement).await?;
+            let rows = run_producer_write_alone(broker, &statement).await?;
             let step = step_rows::<StartDisposition>(&rows, &START)?;
             match step.owed_child_starts.len() {
                 0 => {}
@@ -1182,13 +1195,9 @@ pub(crate) async fn start_tree(
             )
         }
         true => {
-            let committed = run_in_transaction::<StartDisposition>(
-                broker,
-                CheckoutClass::Batch,
-                &statement,
-                build,
-            )
-            .await?;
+            let committed =
+                run_producer_write_in_transaction::<StartDisposition>(broker, &statement, build)
+                    .await?;
             (
                 committed.disposition,
                 committed.detail,

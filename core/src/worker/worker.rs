@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::broker::claims::{ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow};
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
+use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
 use crate::core::config::worker_profile::{describe_task_limit, SelectedProfile, TaskLimitSetting};
@@ -34,6 +35,7 @@ use crate::core::history::maintenance::coverage::{
 use crate::db::{
     ChannelName, CheckoutClass, ConnectPlan, ParameterType, PayloadEvent, PayloadFilter,
     PayloadSubscription, Reserve, TypedStatement, WakeEvent, WakeSubscription,
+    SESSION_LOCK_STATEMENT_BOUND,
 };
 use crate::process_exit::ProcessExit;
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
@@ -50,7 +52,7 @@ use crate::worker::claim_pass::{
 use crate::worker::config::WorkerConfig;
 use crate::worker::error::WorkerError;
 use crate::worker::executor::handler_child::{
-    HandlerChildMetrics, HandlerChildRun, HandlerChildStopped, HandlerChildView,
+    HandlerChildMetrics, HandlerChildRun, HandlerChildStopped, HandlerChildView, HANDLER_STOP_FLUSH,
 };
 use crate::worker::executor::placement::WorkerThreads;
 use crate::worker::executor::protocol::TaskInputText;
@@ -63,15 +65,16 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, PreloadUnsupported, Spawner, SpawnerHandle, SpawnerStopReport,
-    CHILD_KILL_WAIT,
+    CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
 };
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
 use crate::worker::finalize_batch::stop::drain_then_close;
-use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound};
+use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound, FINALIZE_BATCH_CLOSE_TIMEOUT};
 use crate::worker::heartbeat::spawn_claimer_heartbeat;
+use crate::worker::held_ends::{ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
-    liveness_connect_plan, start_liveness_lock, LivenessRule, LivenessStartError, RideThrough,
-    StartedLivenessLock,
+    liveness_connect_plan, start_liveness_lock, HeldWork, LivenessRecord, LivenessRule,
+    LivenessStartError, RideThrough, StartedLivenessLock,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -81,7 +84,7 @@ use crate::worker::retry::read_stored_options;
 use crate::worker::run_end::{run_end_of, RunPhase, WorkerRunEnd};
 use crate::worker::runner_beats::{
     launch_runner_beats, runner_beat_pool, BeatSender, FailClosedState, FailClosedStop,
-    LiveDispatches, RunnerBeatWatch, StaleRunningRecovery,
+    LiveDispatches, RunnerBeatWatch, StaleRunningRecovery, WATCH_INTERVAL as BEAT_WATCH_INTERVAL,
 };
 use crate::worker::worker_state::ClaimColumns;
 use crate::workflow_engine::child_spec::ChildSpecSource;
@@ -93,6 +96,35 @@ pub const OUTCOME_WRITE_DRAIN: Duration = Duration::from_secs(30);
 
 /// How long the stop waits for the spawner thread to reap every child.
 pub const SPAWNER_STOP_WAIT: Duration = CHILD_KILL_WAIT;
+
+/// The session statements of the stop after the batcher close and before
+/// the liveness lock is free: the delete of the own liveness row at an
+/// advance, then the release.
+const STOP_SESSION_STATEMENTS: u32 = 2;
+
+/// The steps of the stop after the batcher close until the liveness lock is
+/// free: the handler child stop (its flush, then its child stop), the join
+/// of the beat watchdog (one watch interval), and the session statements of
+/// [`STOP_SESSION_STATEMENTS`]. 2 s + 10 s + 0.25 s + 2 × 5 s = 22.25 s.
+const STOP_STEPS_AFTER_BATCHER_CLOSE: Duration = HANDLER_STOP_FLUSH
+    .saturating_add(CHILD_STOP_TIMEOUT)
+    .saturating_add(BEAT_WATCH_INTERVAL)
+    .saturating_add(SESSION_LOCK_STATEMENT_BOUND.saturating_mul(STOP_SESSION_STATEMENTS));
+
+/// The lock release bound of a worker whose profile drains for
+/// `drain_timeout`: the longest time from its stop until its liveness lock
+/// is free. The drain of the running tasks, the outcome write drain
+/// ([`OUTCOME_WRITE_DRAIN`]), the batcher close
+/// ([`FINALIZE_BATCH_CLOSE_TIMEOUT`]) and the steps after it
+/// ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]), in the order of the stop. The worker
+/// writes it into its liveness row at each take; the drain wait of a
+/// release line advance reads it there. Pure.
+pub(crate) const fn lock_release_bound(drain_timeout: Duration) -> Duration {
+    drain_timeout
+        .saturating_add(OUTCOME_WRITE_DRAIN)
+        .saturating_add(FINALIZE_BATCH_CLOSE_TIMEOUT)
+        .saturating_add(STOP_STEPS_AFTER_BATCHER_CLOSE)
+}
 
 /// The error text of a failed start hook (Python `_HOOK_FAILURE_MESSAGE`).
 pub const CHILD_HOOK_FAILURE_MESSAGE: &str = "on_child_start hook failed in a worker \
@@ -462,6 +494,49 @@ async fn wait_for_claim_wake(
         () = board.child_ready() => ClaimWake::ChildReady,
         event = claim_wakes.next() => ClaimWake::from_listener(event),
         _ = tokio::time::sleep(poll_interval) => ClaimWake::PollElapsed,
+    }
+}
+
+/// Whether the claim loop last found its gate open or closed: the gate is
+/// logged when it changes, not at each turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateSeen {
+    Open,
+    Closed,
+}
+
+/// Log the change from `previous` to `gate`, and return what was seen now.
+/// A closed gate that changes its cause is not logged again.
+fn note_claim_gate(previous: GateSeen, gate: ClaimGate) -> GateSeen {
+    match (previous, gate) {
+        (GateSeen::Open, ClaimGate::Open) => GateSeen::Open,
+        (GateSeen::Closed, ClaimGate::Open) => {
+            tracing::info!("the held ends left room again; the worker claims again");
+            GateSeen::Open
+        }
+        (GateSeen::Open, ClaimGate::HeldEndsFull { held }) => {
+            tracing::warn!(
+                held_ends = held.get(),
+                "the worker holds {held} ends whose writes wait, its most; it claims nothing \
+                 until one is written or given up",
+            );
+            GateSeen::Closed
+        }
+        (GateSeen::Open, ClaimGate::HeldBytesFull { held_bytes, budget }) => {
+            tracing::warn!(
+                held_bytes = held_bytes.size_bytes(),
+                budget_bytes = budget.size().size_bytes(),
+                "the held ends hold {} of {} bytes of results whose writes wait; the free part \
+                 of held_results_budget is below one seat's share, so the worker claims nothing \
+                 until results are written or given up",
+                held_bytes.size_bytes(),
+                budget.size().size_bytes(),
+            );
+            GateSeen::Closed
+        }
+        (GateSeen::Closed, ClaimGate::HeldEndsFull { .. } | ClaimGate::HeldBytesFull { .. }) => {
+            GateSeen::Closed
+        }
     }
 }
 
@@ -1759,6 +1834,11 @@ impl Worker {
     /// may have left work no wake announces runs again at once. A retryable
     /// error backs off and claims again; any other error, or a retryable one
     /// after the backoff, is returned and stops the worker.
+    ///
+    /// Each turn reads the gate of `held_ends` first. While it is closed the
+    /// turn runs no pass: no claim, and no start of a row held for its queue
+    /// cap. The end of an outcome write wakes the loop, so the gate is read
+    /// again when a held end leaves.
     async fn claim_loop(
         &self,
         children: &WorkerChildren,
@@ -1766,62 +1846,71 @@ impl Worker {
         writes: &mut JoinSet<()>,
         hold: &mut QueueCapHold,
         claim_wakes: &ClaimWakes,
+        held_ends: &HeldEnds,
     ) -> Option<WorkerError> {
         let steps = BrokerClaimSteps::new(Arc::clone(&self.broker), self.worker_id.clone());
         let mut claim_backoff = RetryBackoff::from_config(&self.app_config.resilience);
         let mut short_passes: u32 = 0;
         let poll_interval =
             Duration::from_millis(self.app_config.resilience.notify_poll_interval_ms);
+        let mut gate_seen = GateSeen::Open;
         loop {
             if self.cancel.is_cancelled() {
                 return None;
             }
             self.endpoint.claim_turn_within(Duration::ZERO);
             reap_finished(writes);
-            let pass = self
-                .claim_and_dispatch(&steps, children, writer, writes, hold)
-                .await;
-            self.telemetry.claim_pass(match &pass {
-                Ok(counts) if counts.claimed > 0 => ClaimPassResult::Claimed,
-                Ok(_) => ClaimPassResult::Empty,
-                Err(_) => ClaimPassResult::Failed,
-            });
-            match pass {
-                Ok(counts) => {
-                    claim_backoff.reset();
-                    let repass =
-                        counts.left_unannounced_work(self.claim_batch_limit(), short_passes);
-                    short_passes = counts.short_passes_after(short_passes);
-                    if repass {
-                        continue;
+            let gate = held_ends.claim_gate();
+            gate_seen = note_claim_gate(gate_seen, gate);
+            match gate {
+                ClaimGate::Open => {
+                    let pass = self
+                        .claim_and_dispatch(&steps, children, writer, writes, hold)
+                        .await;
+                    self.telemetry.claim_pass(match &pass {
+                        Ok(counts) if counts.claimed > 0 => ClaimPassResult::Claimed,
+                        Ok(_) => ClaimPassResult::Empty,
+                        Err(_) => ClaimPassResult::Failed,
+                    });
+                    match pass {
+                        Ok(counts) => {
+                            claim_backoff.reset();
+                            let repass = counts
+                                .left_unannounced_work(self.claim_batch_limit(), short_passes);
+                            short_passes = counts.short_passes_after(short_passes);
+                            if repass {
+                                continue;
+                            }
+                        }
+                        Err(error) if error.is_retryable() && claim_backoff.can_retry() => {
+                            let delay = claim_backoff.next_delay_seconds();
+                            tracing::warn!(
+                                error = %error,
+                                attempt = claim_backoff.attempts(),
+                                delay_s = format!("{:.2}", delay),
+                                "Worker loop error: {error}. Retrying in {delay:.1}s (attempt {})",
+                                claim_backoff.attempts(),
+                            );
+                            let wait = Duration::from_secs_f64(delay);
+                            self.endpoint.claim_turn_within(wait);
+                            tokio::select! {
+                                _ = self.cancel.cancelled() => return None,
+                                _ = tokio::time::sleep(wait) => {}
+                            }
+                            continue;
+                        }
+                        Err(error) => {
+                            tracing::error!(
+                                error = %error,
+                                attempts = claim_backoff.attempts(),
+                                retryable = error.is_retryable(),
+                                "claim error with no retry left: {error}; shutting down",
+                            );
+                            return Some(error);
+                        }
                     }
                 }
-                Err(error) if error.is_retryable() && claim_backoff.can_retry() => {
-                    let delay = claim_backoff.next_delay_seconds();
-                    tracing::warn!(
-                        error = %error,
-                        attempt = claim_backoff.attempts(),
-                        delay_s = format!("{:.2}", delay),
-                        "Worker loop error: {error}. Retrying in {delay:.1}s (attempt {})",
-                        claim_backoff.attempts(),
-                    );
-                    let wait = Duration::from_secs_f64(delay);
-                    self.endpoint.claim_turn_within(wait);
-                    tokio::select! {
-                        _ = self.cancel.cancelled() => return None,
-                        _ = tokio::time::sleep(wait) => {}
-                    }
-                    continue;
-                }
-                Err(error) => {
-                    tracing::error!(
-                        error = %error,
-                        attempts = claim_backoff.attempts(),
-                        retryable = error.is_retryable(),
-                        "claim error with no retry left: {error}; shutting down",
-                    );
-                    return Some(error);
-                }
+                ClaimGate::HeldEndsFull { .. } | ClaimGate::HeldBytesFull { .. } => {}
             }
             self.endpoint.claim_turn_within(poll_interval);
             match wait_for_claim_wake(
@@ -1907,11 +1996,25 @@ impl Worker {
             }
         };
 
+        // The ends whose writes wait, bounded by the seats and the held
+        // results budget: the liveness watchdog counts them as held tasks,
+        // and the claim loop reads their gate.
+        let held_ends = HeldEnds::new(
+            HeldEndsCapacity::of_profile(&self.profile.profile),
+            liveness_setup.ride_through.held_results(),
+            self.telemetry.clone(),
+        );
         // The liveness lock is held before the first claim, until every task
         // of the stop ended: a peer that finds it free in two passes far
         // enough apart recovers this worker's rows.
         let liveness_start = self
-            .start_liveness_with_resilience(&live, &liveness_setup)
+            .start_liveness_with_resilience(
+                &HeldWork {
+                    dispatches: live.clone(),
+                    ends: held_ends.clone(),
+                },
+                &liveness_setup,
+            )
             .await;
         let StartedLivenessLock {
             running: liveness,
@@ -2016,7 +2119,14 @@ impl Worker {
             &self.worker_config.queue_max_concurrency,
         ));
         let fatal_claim_error = self
-            .claim_loop(&children, &writer, &mut writes, &mut hold, &claim_wakes)
+            .claim_loop(
+                &children,
+                &writer,
+                &mut writes,
+                &mut hold,
+                &claim_wakes,
+                &held_ends,
+            )
             .await;
         self.endpoint.stopping();
 
@@ -2338,18 +2448,25 @@ impl Worker {
     /// for a failure that can clear after the retry budget.
     async fn start_liveness_with_resilience(
         &self,
-        live: &LiveDispatches,
+        held: &HeldWork,
         setup: &LivenessSetup,
     ) -> Result<Option<StartedLivenessLock>, WorkerError> {
         let plan = Arc::clone(&setup.plan);
         let rule = LivenessRule::of_config(&self.app_config.recovery, &setup.ride_through);
+        let record = LivenessRecord {
+            release_line: RELEASE_LINE,
+            regain_bound: setup.ride_through.regain_bound(),
+            outage_tolerance: setup.ride_through.outage().outage(),
+            lock_release_bound: lock_release_bound(self.profile.profile.drain_timeout.get()),
+        };
         let mut backoff = RetryBackoff::from_config(&self.app_config.resilience);
         loop {
             let started = start_liveness_lock(
                 Arc::clone(&plan),
                 &self.worker_id,
+                record,
                 rule,
-                live.clone(),
+                held.clone(),
                 self.process_exit.clone(),
             )
             .await;
@@ -3890,7 +4007,7 @@ mod tests {
                 .find(text)
                 .unwrap_or_else(|| panic!("{text} in serve"))
         };
-        let claim_loop = at(".claim_loop(&children");
+        let claim_loop = at(".claim_loop(");
         let cancel = at("self.cancel.cancel();\n        let drain");
         let pools = at("RunningChildren::stop_pools(children, drain).await");
         let held = at("return_held_rows(&mut hold, &writer, &mut writes, &self.telemetry);");
@@ -3905,6 +4022,45 @@ mod tests {
         assert!(writes < handler);
         assert!(handler < beats);
         assert!(beats < spawner);
+    }
+
+    /// Each turn of the claim loop reads the gate of the held ends first,
+    /// and runs its pass only on an open gate; serve gives the loop the
+    /// registry that the liveness watchdog reads.
+    #[test]
+    fn the_claim_loop_reads_the_held_ends_gate_before_each_pass() {
+        let source = include_str!("worker.rs");
+        let section = |start: &str| {
+            &source[source
+                .find(start)
+                .unwrap_or_else(|| panic!("{start} in worker.rs"))..]
+        };
+        let claim_loop = section("async fn claim_loop(");
+        let at = |text: &str| {
+            claim_loop
+                .find(text)
+                .unwrap_or_else(|| panic!("{text} in claim_loop"))
+        };
+        let turn = at("loop {");
+        let gate = at("let gate = held_ends.claim_gate();");
+        let open = at("ClaimGate::Open => {");
+        let pass = at(".claim_and_dispatch(");
+        let closed = at("ClaimGate::HeldEndsFull { .. } | ClaimGate::HeldBytesFull { .. } => {}");
+        assert!(turn < gate);
+        assert!(gate < open);
+        assert!(open < pass);
+        assert!(pass < closed);
+        let serve = section("async fn serve(");
+        let liveness = serve
+            .find("ends: held_ends.clone(),")
+            .expect("the liveness start gets the held ends");
+        let loop_call = serve.find(".claim_loop(").expect("the claim loop");
+        let loop_held_ends = serve[loop_call..]
+            .find(".await")
+            .map(|end| &serve[loop_call..loop_call + end])
+            .expect("the claim loop call ends with its await");
+        assert!(loop_held_ends.contains("&held_ends,"), "{loop_held_ends}");
+        assert!(liveness < loop_call);
     }
 
     /// The handler child starts once the first generation of the task
@@ -3933,7 +4089,7 @@ mod tests {
         let serving = serve
             .find("self.serving.store(true, Ordering::Release)")
             .expect("serve marks the worker serving");
-        let claim_loop = serve.find(".claim_loop(&children").expect("the claim loop");
+        let claim_loop = serve.find(".claim_loop(").expect("the claim loop");
         assert!(first_boot < serving);
         assert!(serving < claim_loop);
     }

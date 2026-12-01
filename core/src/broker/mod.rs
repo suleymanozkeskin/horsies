@@ -34,6 +34,7 @@ mod pgbouncer_contract_tests;
 pub mod pools;
 pub mod postgres;
 pub mod process_listener;
+pub(crate) mod release_line;
 pub mod result_types;
 pub mod row;
 pub(crate) mod run_claim_states;
