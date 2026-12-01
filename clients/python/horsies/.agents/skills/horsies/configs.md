@@ -213,11 +213,15 @@ children (more isolation than the row asks, never less); otherwise not claimed
 children never take a class that has children of its own. Priority holds within
 one class: each (queue, class) is its own stream; a budget of several classes
 reads their merge in `(priority, enqueued_at, id)` order. Usage per budget is
-this worker's RUNNING + live CLAIMED rows of its classes. Worker capacity (for
-HRS-218 and `claimed_per_worker`) = sum over budgets + `prefetch_buffer`; with
-isolated children only, the sum is `count`, and every class goes to the
-`ISOLATED` budget. `ClaimLimits` apply to the worker as a whole; soft cap mode
-lets each budget prefetch up to `prefetch_buffer`, within the worker total.
+the greater of this worker's RUNNING + live CLAIMED rows of its classes and the
+children or seats of the budget that a task takes on the worker (a run whose
+row recovery moved keeps its child or seat until it ends). A pass takes no row
+of a task that a run on the worker still holds, also in the grace of its stop.
+Worker capacity (for HRS-218 and `claimed_per_worker`) = sum over budgets +
+`prefetch_buffer`; with isolated children only, the sum is `count`, and every
+class goes to the `ISOLATED` budget. `ClaimLimits` apply to the worker as a
+whole; soft cap mode lets each budget prefetch up to `prefetch_buffer`, within
+the worker total.
 In soft cap mode a claimed row of a capped queue starts only while the queue's
 RUNNING rows plus the rows that the worker started and that are not RUNNING yet
 are under `max_concurrency`, and a child that runs rows of its class has a free
