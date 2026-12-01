@@ -410,6 +410,7 @@ services:
       - ./out:/fault-out
       - ../../website/src/content/docs:/workspace/website/src/content/docs:ro
       - ../../core/src:/workspace/core/src:ro
+      - ../../core/migrations:/workspace/core/migrations:ro
     depends_on:
       postgres:
         condition: service_healthy

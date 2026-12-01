@@ -6114,25 +6114,58 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     assert l1_lock['kind'] == 'ROW'
     assert 'no second attempt' in l1_lock['note']
 
-    l5_crash_after = by_cell_id[('crash-at-most-once/stalled-parent', 'L5-after-beats')]
+    l5_stale_after = by_cell_id[('task-end-once/stale-attempt', 'L5-after-beats-isolated-retryable')]
+    assert l5_stale_after['runner'] == 'harness-row'
+    assert l5_stale_after['client'] == 'python'
+    assert 'code 83' in l5_stale_after['note']
+
+    l5_stale_before = by_cell_id[('task-end-once/stale-attempt', 'L5-before-first-beat-isolated-retryable')]
+    assert l5_stale_before['runner'] == 'harness-row'
+    assert l5_stale_before['client'] == 'python'
+    assert '0 runner heartbeats' in l5_stale_before['note']
+
+    l5_crash_after = by_cell_id[('crash-at-most-once/stalled-parent', 'L5-after-beats-isolated-default')]
     assert l5_crash_after['runner'] == 'harness-row'
     assert l5_crash_after['client'] == 'python'
-    assert 'renewed claim lease' in l5_crash_after['note']
+    assert 'default no-retry' in l5_crash_after['note']
 
-    l5_crash_before = by_cell_id[('crash-at-most-once/stalled-parent', 'L5-before-first-beat')]
+    l5_crash_before = by_cell_id[('crash-at-most-once/stalled-parent', 'L5-before-first-beat-isolated-default')]
     assert l5_crash_before['runner'] == 'harness-row'
     assert l5_crash_before['client'] == 'python'
     assert '0 runner heartbeats' in l5_crash_before['note']
 
-    l5_modes_after = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', 'L5-after-beats')]
-    assert l5_modes_after['runner'] == 'harness-row'
-    assert l5_modes_after['client'] == 'python'
-    assert 'zero overlap' in l5_modes_after['note']
+    l5_overlap_after = by_cell_id[('no-overlapping-attempts/stalled-parent', 'L5-after-beats-isolated-retryable')]
+    assert l5_overlap_after['runner'] == 'harness-row'
+    assert l5_overlap_after['client'] == 'python'
+    assert 'ISOLATED retryable' in l5_overlap_after['note']
 
-    l5_modes_before = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', 'L5-before-first-beat')]
-    assert l5_modes_before['runner'] == 'harness-row'
-    assert l5_modes_before['client'] == 'python'
-    assert 'SharedRun' in l5_modes_before['note']
+    l5_overlap_before = by_cell_id[('no-overlapping-attempts/stalled-parent', 'L5-before-first-beat-isolated-retryable')]
+    assert l5_overlap_before['runner'] == 'harness-row'
+    assert l5_overlap_before['client'] == 'python'
+    assert 'ISOLATED retryable' in l5_overlap_before['note']
+
+    for mode_suffix in ('shared-async', 'shared-thread'):
+        m_after = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', f'L5-after-beats-{mode_suffix}')]
+        assert m_after['runner'] == 'harness-row'
+        assert m_after['client'] == 'python'
+        assert 'zero overlap' in m_after['note']
+        m_before = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', f'L5-before-first-beat-{mode_suffix}')]
+        assert m_before['runner'] == 'harness-row'
+        assert m_before['client'] == 'python'
+        assert 'SharedRun' in m_before['note']
+
+    l5_fence_after = by_cell_id[('fencing-token/stalled-overlap', 'L5-after-beats-isolated-retryable')]
+    assert l5_fence_after['runner'] == 'harness-row'
+    l5_fence_before = by_cell_id[('fencing-token/stalled-overlap', 'L5-before-first-beat-isolated-retryable')]
+    assert l5_fence_before['runner'] == 'harness-row'
+
+    # Ensure each L5 cell maps strictly to its claimed mode(s) with no cross-mode shared row ID.
+    crash_ids = {str(e['id']) for e in entries if e['cell'] == 'crash-at-most-once/stalled-parent'}
+    modes_ids = {str(e['id']) for e in entries if e['cell'] == 'no-overlapping-attempts/stalled-parent-modes'}
+    stalled_ids = {str(e['id']) for e in entries if e['cell'] == 'no-overlapping-attempts/stalled-parent'}
+    assert crash_ids.isdisjoint(modes_ids)
+    assert crash_ids.isdisjoint(stalled_ids)
+    assert modes_ids.isdisjoint(stalled_ids)
 
     l7_frozen = by_cell_id[('worker-fails-closed/frozen-server', 'L7')]
     assert l7_frozen['runner'] == 'harness-row'
@@ -6150,7 +6183,11 @@ def test_decide_l05_claim_lease_phases_all_paths() -> None:
         retryable: bool,
         beats: int,
         exit_s: float = 24.5,
+        lower_s: float = 21.7,
+        exit_db: float = 1024.5,
+        att2_db: float | None = 1050.0,
     ) -> L5SubcaseObservation:
+        is_after = beats > 0
         return L5SubcaseObservation(
             case_id=case_id,
             execution_mode=mode,
@@ -6171,9 +6208,52 @@ def test_decide_l05_claim_lease_phases_all_paths() -> None:
             attempt1_finished_while_parent_stopped=False,
             attempt1_resumed_while_parent_stopped=False,
             runner_beats_before_sigstop=beats,
-            child_exited_while_stopped=True,
+            child_initial_state=ChildProcState.RUNNING,
+            child_exit_proc_state=ChildProcState.GONE,
+            child_exit_raw_code='Z',
+            child_exit_code=83,
+            child_exit_term_signal=None,
             child_exit_elapsed_s=exit_s,
-            child_exited_before_attempt2=True if retryable else None,
+            child_exit_db_epoch=exit_db,
+            attempt2_started_db_epoch=att2_db if retryable else None,
+            lease_exit_lower_bound_s=lower_s,
+            beat_head_gap_s=0.4 if is_after else None,
+            beat_tail_gap_s=0.3 if is_after else None,
+            initial_hold_s=None if is_after else 0.4,
+            beats_stable_while_stopped=True,
+            attempt1_history_unchanged_after_sigcont=True,
+        )
+
+    def _obs(
+        subs: tuple[L5SubcaseObservation, ...],
+        *,
+        phase: L5LeasePhase = L5LeasePhase.AFTER_BEATS,
+        running: bool = False,
+        exit_code: int | None = 79,
+        restarts: int = 0,
+        parent_after: ChildProcState = ChildProcState.GONE,
+        cleanup_err: str | None = None,
+        upper_s: float | None = 27.75,
+        margin_s: float = 0.5,
+    ) -> L5Observation:
+        is_after = phase is L5LeasePhase.AFTER_BEATS
+        return L5Observation(
+            parent_stopped_proven=True,
+            post_sigcont_worker_running=running,
+            post_sigcont_worker_exit_code=exit_code,
+            subcases=subs,
+            lease_phase=phase,
+            min_beats_required=3 if is_after else 0,
+            max_beats_allowed=9 if is_after else 0,
+            lease_exit_upper_bound_s=upper_s,
+            post_sigcont_worker_restart_count=restarts,
+            parent_state_after_sigcont=parent_after,
+            sigcont_cleanup_error=cleanup_err,
+            min_beat_head_gap_s=-0.5,
+            max_beat_head_gap_s=3.0,
+            max_beat_tail_gap_s=3.0,
+            max_initial_hold_s=3.0,
+            stop_before_attempt2_margin_s=margin_s,
         )
 
     after_subs = (
@@ -6182,136 +6262,179 @@ def test_decide_l05_claim_lease_phases_all_paths() -> None:
         _clean_sub('shared_async', TaskExecutionKind.SHARED_ASYNC, retryable=True, beats=3),
         _clean_sub('shared_thread', TaskExecutionKind.SHARED_THREAD, retryable=True, beats=3),
     )
-    before_subs = tuple(replace(s, runner_beats_before_sigstop=0) for s in after_subs)
+    before_subs = tuple(
+        _clean_sub(s.case_id, s.execution_mode, retryable=s.retryable, beats=0)
+        for s in after_subs
+    )
 
-    # GREEN for both AFTER_BEATS and BEFORE_FIRST_BEAT.
-    res_after = decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            after_subs,
-            lease_phase=L5LeasePhase.AFTER_BEATS,
-            min_beats_required=3,
-            lease_exit_upper_bound_s=27.45,
+    # Independent single-subcase and batch GREEN for both phases.
+    for sub in after_subs:
+        res = decide_l05_verdict(_obs((sub,), phase=L5LeasePhase.AFTER_BEATS))
+        assert res.verdict is Verdict.GREEN
+        assert res.fault_proof is not None and 'code=83' in res.fault_proof and 'exit=79' in res.fault_proof
+    for sub in before_subs:
+        res = decide_l05_verdict(_obs((sub,), phase=L5LeasePhase.BEFORE_FIRST_BEAT))
+        assert res.verdict is Verdict.GREEN
+        assert res.fault_proof is not None and 'phase=BEFORE_FIRST_BEAT' in res.fault_proof
+
+    # INCONCLUSIVE paths (probe failure, not sampled, beat bounds/head/tail/hold, missing DB clocks, cleanup).
+    inconclusive_cases = [
+        _obs((replace(after_subs[0], child_exit_proc_state=ChildProcState.PROBE_FAILED),)),
+        _obs((replace(after_subs[0], child_exit_proc_state=ChildProcState.NOT_SAMPLED),)),
+        _obs((replace(after_subs[0], child_initial_state=ChildProcState.PROBE_FAILED),)),
+        _obs((replace(after_subs[0], runner_beats_before_sigstop=2),)),
+        _obs((replace(after_subs[0], runner_beats_before_sigstop=10),)),
+        _obs((replace(after_subs[0], beats_stable_while_stopped=False),)),
+        _obs((replace(after_subs[0], beat_head_gap_s=3.5),)),
+        _obs((replace(after_subs[0], beat_tail_gap_s=3.5),)),
+        _obs((replace(before_subs[0], runner_beats_before_sigstop=1),), phase=L5LeasePhase.BEFORE_FIRST_BEAT),
+        _obs((replace(before_subs[0], initial_hold_s=4.0),), phase=L5LeasePhase.BEFORE_FIRST_BEAT),
+        _obs((after_subs[0],), upper_s=None),
+        _obs((after_subs[0],), cleanup_err='SIGCONT failed'),
+        _obs((after_subs[0],), parent_after=ChildProcState.STOPPED_OR_ZOMBIE),
+        _obs((after_subs[0],), parent_after=ChildProcState.PROBE_FAILED),
+        _obs((replace(after_subs[0], attempt2_entry_seen=False),)),
+        _obs((replace(after_subs[0], child_exit_db_epoch=None),)),
+        _obs((replace(after_subs[0], attempt2_started_db_epoch=None),)),
+        _obs((replace(after_subs[0], attempt1_history_unchanged_after_sigcont=None),)),
+        _obs((replace(after_subs[0], child_exit_raw_code='Z', child_exit_code=None, child_exit_term_signal=None),)),
+    ]
+    for case_obs in inconclusive_cases:
+        assert decide_l05_verdict(case_obs).verdict is Verdict.INCONCLUSIVE
+
+    # INCONCLUSIVE strictly precedes RED across multi-subcase observations (lease and legacy).
+    red_plus_inconclusive = _obs(
+        (
+            replace(after_subs[0], child_exit_elapsed_s=2.0),  # would be RED
+            replace(after_subs[2], attempt2_entry_seen=False),  # INCONCLUSIVE
+        ),
+        exit_code=1,  # post-SIGCONT would also be RED
+    )
+    assert decide_l05_verdict(red_plus_inconclusive).verdict is Verdict.INCONCLUSIVE
+    red_plus_probe_fail = _obs(
+        (
+            replace(after_subs[0], status='FAILED'),  # RED
+            replace(after_subs[2], child_exit_proc_state=ChildProcState.PROBE_FAILED),  # INCONCLUSIVE
         ),
     )
-    assert res_after.verdict is Verdict.GREEN
-    assert res_after.fault_proof is not None and 'phase=AFTER_BEATS' in res_after.fault_proof
+    assert decide_l05_verdict(red_plus_probe_fail).verdict is Verdict.INCONCLUSIVE
+    legacy_red_plus_inconclusive = L5Observation(
+        parent_stopped_proven=True,
+        post_sigcont_worker_running=False,
+        post_sigcont_worker_exit_code=1,
+        subcases=(
+            replace(after_subs[0], status='FAILED'),
+            replace(after_subs[2], attempt2_entry_seen=False),
+        ),
+        lease_phase=L5LeasePhase.UNSPECIFIED,
+    )
+    assert decide_l05_verdict(legacy_red_plus_inconclusive).verdict is Verdict.INCONCLUSIVE
 
-    res_before = decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            before_subs,
-            lease_phase=L5LeasePhase.BEFORE_FIRST_BEAT,
-            min_beats_required=0,
-            lease_exit_upper_bound_s=27.45,
+    # Exact post-SIGCONT exit 79 and restart_count == 0 required (running / 0 / 1 / 77 / restart -> RED).
+    for bad_running, bad_code, bad_restarts in [
+        (True, None, 0),
+        (False, 0, 0),
+        (False, 1, 0),
+        (False, 77, 0),
+        (False, 137, 0),
+        (False, 79, 1),
+    ]:
+        bad_res = decide_l05_verdict(
+            _obs((after_subs[0],), running=bad_running, exit_code=bad_code, restarts=bad_restarts),
+        )
+        assert bad_res.verdict is Verdict.RED
+        assert bad_res.fault_proof is not None and f'restarts={bad_restarts}' in bad_res.fault_proof
+
+    # Single DB clock comparison with margin: gap <= margin -> RED, gap > margin -> GREEN.
+    assert decide_l05_verdict(
+        _obs((replace(after_subs[0], child_exit_db_epoch=1049.6, attempt2_started_db_epoch=1050.0),), margin_s=0.5),
+    ).verdict is Verdict.RED
+    assert decide_l05_verdict(
+        _obs((replace(after_subs[0], child_exit_db_epoch=1049.4, attempt2_started_db_epoch=1050.0),), margin_s=0.5),
+    ).verdict is Verdict.GREEN
+
+    # RED paths: alive at deadline, below lower bound, above upper bound, wrong exit code, signal kill,
+    # attempt-1 history mutated after SIGCONT, retryable task never retried, overlap/resume.
+    red_cases = [
+        _obs((replace(after_subs[0], child_exit_proc_state=ChildProcState.RUNNING, child_exit_elapsed_s=None),)),
+        _obs((replace(after_subs[0], child_exit_proc_state=ChildProcState.STOPPED_OR_ZOMBIE, child_exit_elapsed_s=None),)),
+        _obs((replace(after_subs[0], child_exit_elapsed_s=2.0),)),
+        _obs((replace(before_subs[2], child_exit_elapsed_s=31.0),), phase=L5LeasePhase.BEFORE_FIRST_BEAT),
+        _obs((replace(after_subs[0], child_exit_code=1),)),
+        _obs((replace(after_subs[0], child_exit_code=None, child_exit_term_signal=9),)),
+        _obs((replace(after_subs[0], attempt1_history_unchanged_after_sigcont=False),)),
+        _obs((replace(after_subs[0], status='FAILED', attempts=(1,), attempt2_entry_seen=False),)),
+        _obs((replace(after_subs[0], attempt1_resumed_while_parent_stopped=True, unfenced_attempts=(2, 1)),)),
+    ]
+    for red_obs in red_cases:
+        assert decide_l05_verdict(red_obs).verdict is Verdict.RED
+
+
+def test_parse_proc_stat_sample_and_poll_preserves_first_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.docker_ctl import ProcStatSample, parse_proc_stat_sample
+    from faults.tier1.tests import test_l05_worker_sigstop_zombie as l5_mod
+
+    def _stat_line(comm: str, state: str, raw_exit: int = 0) -> str:
+        # Fields 3..52 after "(comm) " -> 50 fields total (index 0 = state, index 49 = exit_code).
+        middle = ' '.join(['0'] * 48)
+        return f'42 ({comm}) {state} {middle} {raw_exit}\n'
+
+    assert parse_proc_stat_sample(1, '').state is ChildProcState.PROBE_FAILED
+    assert parse_proc_stat_sample(0, 'malformed').state is ChildProcState.PROBE_FAILED
+    assert parse_proc_stat_sample(0, 'GONE\n') == ProcStatSample(state=ChildProcState.GONE)
+    assert parse_proc_stat_sample(0, '') == ProcStatSample(state=ChildProcState.GONE)
+
+    z83 = parse_proc_stat_sample(0, _stat_line('python 3 (worker)', 'Z', 83 << 8))
+    assert z83 == ProcStatSample(state=ChildProcState.GONE, raw_code='Z', exit_code=83, term_signal=None)
+
+    z1 = parse_proc_stat_sample(0, _stat_line('python', 'Z', 1 << 8))
+    assert z1 == ProcStatSample(state=ChildProcState.GONE, raw_code='Z', exit_code=1, term_signal=None)
+
+    zsig = parse_proc_stat_sample(0, _stat_line('python', 'Z', 9))
+    assert zsig == ProcStatSample(state=ChildProcState.GONE, raw_code='Z', exit_code=None, term_signal=9)
+
+    assert parse_proc_stat_sample(0, _stat_line('horsies', 'T', 0)) == ProcStatSample(
+        state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T',
+    )
+    assert parse_proc_stat_sample(0, _stat_line('python', 'S', 0)) == ProcStatSample(
+        state=ChildProcState.RUNNING, raw_code='S',
+    )
+
+    # First GONE is preserved and never overwritten by a later PROBE_FAILED; deadline PROBE_FAILED stays PROBE_FAILED.
+    seq_a = iter([z83, ProcStatSample(state=ChildProcState.PROBE_FAILED)])
+    seq_b = iter(
+        [
+            ProcStatSample(state=ChildProcState.RUNNING, raw_code='S'),
+            ProcStatSample(state=ChildProcState.PROBE_FAILED),
+            ProcStatSample(state=ChildProcState.PROBE_FAILED),
+        ],
+    )
+
+    def _fake_sample(_svc: str, pid: int) -> ProcStatSample:
+        return next(seq_a if pid == 101 else seq_b, ProcStatSample(state=ChildProcState.PROBE_FAILED))
+
+    monkeypatch.setattr(l5_mod, 'fetch_pg_clock_epoch', lambda _url: 1234.5)
+    monkeypatch.setattr(l5_mod, 'L5_LEASE_POLL_S', 0.01)
+    fake_env = SimpleNamespace(
+        direct_db_url='postgresql://unused',
+        docker=SimpleNamespace(sample_proc_stat=_fake_sample),
+    )
+    recs = asyncio.run(
+        l5_mod._poll_children_lease_exit_while_stopped(
+            fake_env,  # type: ignore[arg-type]
+            child_pids={'a': 101, 'b': 202},
+            t_sigstop=time.monotonic(),
+            lease_upper_bound_s=0.05,
         ),
     )
-    assert res_before.verdict is Verdict.GREEN
-    assert res_before.fault_proof is not None and 'phase=BEFORE_FIRST_BEAT' in res_before.fault_proof
-
-    # INCONCLUSIVE when beat precondition unmet or upper bound absent.
-    assert decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            (replace(after_subs[0], runner_beats_before_sigstop=2), *after_subs[1:]),
-            lease_phase=L5LeasePhase.AFTER_BEATS,
-            min_beats_required=3,
-            lease_exit_upper_bound_s=27.45,
-        ),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            (replace(before_subs[0], runner_beats_before_sigstop=1), *before_subs[1:]),
-            lease_phase=L5LeasePhase.BEFORE_FIRST_BEAT,
-            min_beats_required=0,
-            lease_exit_upper_bound_s=27.45,
-        ),
-    ).verdict is Verdict.INCONCLUSIVE
-    assert decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            after_subs,
-            lease_phase=L5LeasePhase.AFTER_BEATS,
-            min_beats_required=3,
-            lease_exit_upper_bound_s=None,
-        ),
-    ).verdict is Verdict.INCONCLUSIVE
-    # Missing harness attempt-2 marker even though attempt 2 completed -> INCONCLUSIVE.
-    assert decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            (replace(after_subs[0], attempt2_entry_seen=False), *after_subs[1:]),
-            lease_phase=L5LeasePhase.AFTER_BEATS,
-            min_beats_required=3,
-            lease_exit_upper_bound_s=27.45,
-        ),
-    ).verdict is Verdict.INCONCLUSIVE
-
-    # RED when child failed to exit via claim lease, exited past bound, overlapped attempt 2, or resumed.
-    assert decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            (replace(after_subs[0], child_exited_while_stopped=False), *after_subs[1:]),
-            lease_phase=L5LeasePhase.AFTER_BEATS,
-            min_beats_required=3,
-            lease_exit_upper_bound_s=27.45,
-        ),
-    ).verdict is Verdict.RED
-    assert decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            (replace(before_subs[2], child_exit_elapsed_s=31.0), *before_subs[:2], before_subs[3]),
-            lease_phase=L5LeasePhase.BEFORE_FIRST_BEAT,
-            min_beats_required=0,
-            lease_exit_upper_bound_s=27.45,
-        ),
-    ).verdict is Verdict.RED
-    assert decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            (replace(after_subs[0], child_exited_before_attempt2=False), *after_subs[1:]),
-            lease_phase=L5LeasePhase.AFTER_BEATS,
-            min_beats_required=3,
-            lease_exit_upper_bound_s=27.45,
-        ),
-    ).verdict is Verdict.RED
-    assert decide_l05_verdict(
-        L5Observation(
-            True,
-            False,
-            79,
-            (
-                replace(
-                    after_subs[0],
-                    attempt1_resumed_while_parent_stopped=True,
-                    unfenced_attempts=(2, 1),
-                ),
-                *after_subs[1:],
-            ),
-            lease_phase=L5LeasePhase.AFTER_BEATS,
-            min_beats_required=3,
-            lease_exit_upper_bound_s=27.45,
-        ),
-    ).verdict is Verdict.RED
+    assert recs['a'].proc_state is ChildProcState.GONE
+    assert recs['a'].exit_code == 83
+    assert recs['a'].exit_db_epoch == 1234.5
+    assert recs['b'].proc_state is ChildProcState.PROBE_FAILED
+    assert recs['b'].exit_elapsed_s is None
 
 
 def test_l5_claim_lease_constants_match_core_and_bounds() -> None:
@@ -6319,12 +6442,24 @@ def test_l5_claim_lease_constants_match_core_and_bounds() -> None:
 
     from faults.tier1.app.config import (
         CLAIM_LEASE_END_LOG_BOUND_MS,
+        CLAIM_LEASE_ENDED_EXIT_CODE,
         CLAIM_LEASE_WATCH_TICK_MS,
         DEFAULT_BOUNDS_TIMING,
         FAIL_CLOSED_KILL_MARGIN_MS,
+        FAIL_CLOSED_WINDOW_DIVISOR,
         FAST_TIMING,
+        RUNNER_BEAT_LANDING_ALLOWANCE_MS,
     )
-    from faults.tier1.tests.test_l05_worker_sigstop_zombie import derive_l5_lease_exit_upper_bound_s
+    from faults.tier1.harness.verdicts import (
+        CLAIM_LEASE_ENDED_EXIT_CODE as VERDICT_CLAIM_LEASE_CODE,
+    )
+    from faults.tier1.tests.test_l05_worker_sigstop_zombie import (
+        derive_l5_after_beats_bounds,
+        derive_l5_before_first_beat_max_hold_s,
+        derive_l5_lease_exit_lower_bound_s,
+        derive_l5_lease_exit_upper_bound_s,
+        derive_l5_row_total_timeout_s,
+    )
 
     repo_root = Path(__file__).resolve().parents[3]
     claim_lease_rs = (
@@ -6333,30 +6468,49 @@ def test_l5_claim_lease_constants_match_core_and_bounds() -> None:
     runner_beats_rs = (
         repo_root / 'core' / 'src' / 'worker' / 'runner_beats.rs'
     ).read_text(encoding='utf-8')
+    recovery_rs = (
+        repo_root / 'core' / 'src' / 'core' / 'config' / 'recovery.rs'
+    ).read_text(encoding='utf-8')
+    exit_codes_rs = (
+        repo_root / 'core' / 'src' / 'worker' / 'executor' / 'protocol' / 'exit_codes.rs'
+    ).read_text(encoding='utf-8')
 
     tick_match = re.search(r'const LEASE_WATCH_TICK:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', claim_lease_rs)
     log_match = re.search(r'const LEASE_END_LOG_BOUND:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', claim_lease_rs)
     margin_match = re.search(r'const FAIL_CLOSED_KILL_MARGIN:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', runner_beats_rs)
+    div_match = re.search(r'pub const FAIL_CLOSED_WINDOW_DIVISOR:\s*u64\s*=\s*(\d+);', recovery_rs)
+    landing_match = re.search(r'pub const RUNNER_BEAT_LANDING_ALLOWANCE_MS:\s*u64\s*=\s*([\d_]+);', recovery_rs)
+    lease_code_match = re.search(r'pub const CLAIM_LEASE_ENDED_EXIT_CODE:\s*i32\s*=\s*(\d+);', exit_codes_rs)
+
     assert tick_match is not None and int(tick_match.group(1)) == CLAIM_LEASE_WATCH_TICK_MS
     assert log_match is not None and int(log_match.group(1)) == CLAIM_LEASE_END_LOG_BOUND_MS
     assert margin_match is not None and int(margin_match.group(1)) == FAIL_CLOSED_KILL_MARGIN_MS
+    assert CLAIM_LEASE_WATCH_TICK_MS + CLAIM_LEASE_END_LOG_BOUND_MS <= FAIL_CLOSED_KILL_MARGIN_MS
+    assert div_match is not None and int(div_match.group(1)) == FAIL_CLOSED_WINDOW_DIVISOR
+    assert landing_match is not None and int(landing_match.group(1).replace('_', '')) == RUNNER_BEAT_LANDING_ALLOWANCE_MS
+    assert lease_code_match is not None and int(lease_code_match.group(1)) == CLAIM_LEASE_ENDED_EXIT_CODE
+    assert VERDICT_CLAIM_LEASE_CODE == CLAIM_LEASE_ENDED_EXIT_CODE
 
-    fast_bound = derive_l5_lease_exit_upper_bound_s(FAST_TIMING)
-    default_bound = derive_l5_lease_exit_upper_bound_s(DEFAULT_BOUNDS_TIMING)
-    assert FAST_TIMING.fail_closed_window_s < fast_bound < FAST_TIMING.running_stale_s
-    assert DEFAULT_BOUNDS_TIMING.fail_closed_window_s < default_bound < DEFAULT_BOUNDS_TIMING.running_stale_s
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        upper = derive_l5_lease_exit_upper_bound_s(timing)
+        lower = derive_l5_lease_exit_lower_bound_s(timing, lease_age_at_sigstop_s=1.0)
+        assert 0.0 < lower < timing.fail_closed_window_s < upper < timing.running_stale_s
+        beat_bounds = derive_l5_after_beats_bounds(timing)
+        assert 2 <= beat_bounds.min_passes < beat_bounds.max_passes
+        assert beat_bounds.max_head_gap_s > timing.runner_heartbeat_s
+        assert beat_bounds.max_tail_gap_s > timing.runner_heartbeat_s
+        assert 0.0 < derive_l5_before_first_beat_max_hold_s(timing) < timing.fail_closed_window_s
+        for phase in (L5LeasePhase.AFTER_BEATS, L5LeasePhase.BEFORE_FIRST_BEAT):
+            assert derive_l5_row_total_timeout_s(timing, phase) > upper
 
-    from faults.tier1.harness.verdicts import L5LeasePhase
-    from faults.tier1.tests.test_l05_worker_sigstop_zombie import derive_l5_row_total_timeout_s
 
-    for phase in (L5LeasePhase.AFTER_BEATS, L5LeasePhase.BEFORE_FIRST_BEAT):
-        assert derive_l5_row_total_timeout_s(FAST_TIMING, phase) > fast_bound
-        assert derive_l5_row_total_timeout_s(DEFAULT_BOUNDS_TIMING, phase) > default_bound
-
-
-def test_l5_evaluate_single_subcase_reads_external_write_summary_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_l5_evaluate_single_subcase_and_attempt1_history_immutability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from types import SimpleNamespace
 
+    from faults.tier1.app.config import FAST_TIMING
+    from faults.tier1.harness.docker_ctl import ProcStatSample
     from faults.tier1.tests import test_l05_worker_sigstop_zombie as l5_mod
 
     spec = l5_mod.L5_SUBCASES[0]
@@ -6370,6 +6524,7 @@ def test_l5_evaluate_single_subcase_reads_external_write_summary_keys(monkeypatc
 
     fake_env = SimpleNamespace(
         direct_db_url='postgresql://unused',
+        timing=FAST_TIMING,
         read_marker_if_exists=lambda _run_id, _name: {
             'execution': 'ISOLATED',
             'host': 'reaper',
@@ -6393,17 +6548,51 @@ def test_l5_evaluate_single_subcase_reads_external_write_summary_keys(monkeypatc
         topology_valid=True,
         attempt1_mode_ok={spec.case_id: True},
     )
-    detail = SimpleNamespace(
-        task_row=SimpleNamespace(status='COMPLETED', error_code=None),
-        attempts=[SimpleNamespace(attempt=1), SimpleNamespace(attempt=2)],
+    setup = l5_mod._L5SetupResult(
+        batch=batch,
+        t_sigstop=10.0,
+        sigstop_db_epoch=1004.0,
+        parent_sample_stopped=ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T'),
+        child_initial_samples={spec.case_id: ProcStatSample(state=ChildProcState.RUNNING, raw_code='S')},
+        beats_after_sigstop={spec.case_id: [1001.5, 1002.5, 1003.5]},
+        setup_attempts=1,
     )
+    t_att1 = datetime.fromtimestamp(1001.0, tz=timezone.utc)
+    t_att1_end = datetime.fromtimestamp(1050.0, tz=timezone.utc)
+    t_att2 = datetime.fromtimestamp(1051.0, tz=timezone.utc)
+    t_att2_end = datetime.fromtimestamp(1052.0, tz=timezone.utc)
+    att1 = SimpleNamespace(
+        attempt=1, outcome='WORKER_CRASHED', will_retry=True, error_code='WORKER_CRASHED',
+        error_message='stale', failed_reason='BEAT_AGE', worker_hostname='worker',
+        started_at=t_att1, finished_at=t_att1_end, phases=('reaper',),
+    )
+    att2 = SimpleNamespace(
+        attempt=2, outcome='COMPLETED', will_retry=False, error_code=None,
+        error_message=None, failed_reason=None, worker_hostname='reaper',
+        started_at=t_att2, finished_at=t_att2_end, phases=('reaper',),
+    )
+    task_row = SimpleNamespace(
+        status='COMPLETED', error_code=None, failed_reason=None,
+        retry_count=1, completed_at=t_att2_end, failed_at=None, started_at=t_att1,
+    )
+    detail = SimpleNamespace(task_row=task_row, attempts=[att1, att2])
+    mutated_att1 = SimpleNamespace(**{**att1.__dict__, 'failed_reason': 'CHILD_EXIT'})
+    mutated_detail = SimpleNamespace(task_row=task_row, attempts=[mutated_att1, att2])
+    assert l5_mod.attempt1_history_unchanged(detail, detail) is True  # type: ignore[arg-type]
+    assert l5_mod.attempt1_history_unchanged(detail, mutated_detail) is False  # type: ignore[arg-type]
+    assert l5_mod.attempt1_history_unchanged(
+        SimpleNamespace(task_row=task_row, attempts=[]),  # type: ignore[arg-type]
+        detail,  # type: ignore[arg-type]
+    ) is None
+
+    # Include a reaper attempt-2 heartbeat after att2 started_at; beats_stable_while_stopped must ignore it.
     obs, metrics = l5_mod._evaluate_single_l5_subcase(
         fake_env,  # type: ignore[arg-type]
         spec=spec,
-        batch=batch,
-        child_states_while_stopped={spec.case_id: 'S'},
-        beat_counts={spec.case_id: 3},
-        lease_rec=l5_mod._L5LeaseExitRecord(True, 25.2, 75.2, 'Z'),
+        lease_phase=L5LeasePhase.AFTER_BEATS,
+        setup=setup,
+        lease_rec=l5_mod._L5LeaseExitRecord(ChildProcState.GONE, 'Z', 83, None, 25.1, 1029.1),
+        beats_before_sigcont=[1001.5, 1002.5, 1003.5, 1051.5],
         pre_detail=detail,  # type: ignore[arg-type]
         post_detail=detail,  # type: ignore[arg-type]
         attempt1_resumed=False,
@@ -6412,8 +6601,176 @@ def test_l5_evaluate_single_subcase_reads_external_write_summary_keys(monkeypatc
     assert obs.committed_attempts == (2,)
     assert obs.refused_attempts == (1,)
     assert obs.unfenced_attempts == (2,)
-    assert obs.child_exited_before_attempt2 is True
+    assert obs.beats_stable_while_stopped is True
+    assert obs.beat_head_gap_s == 0.5
+    assert obs.beat_tail_gap_s == 0.5
+    assert obs.attempt2_started_db_epoch == 1051.0
+    assert obs.attempt1_history_unchanged_after_sigcont is True
     assert metrics['refused_attempts'] == [1]
+    assert metrics['stop_to_attempt2_gap_s'] == 21.9
+
+
+def test_l5_before_first_beat_retry_loop_setup_failed_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.app.config import FAST_TIMING
+    from faults.tier1.harness.docker_ctl import ProcStatSample
+    from faults.tier1.harness.report import BaselineReporter
+    from faults.tier1.tests import test_l05_worker_sigstop_zombie as l5_mod
+
+    # 1. Retry loop retries when beats > 0 on attempt 1, sends SIGCONT + read-back, then succeeds on attempt 2.
+    signals_sent: list[tuple[str, int, str]] = []
+    gates_written: list[tuple[str, str]] = []
+    injected_labels: list[str] = []
+    beat_responses = iter(
+        [
+            {s.case_id: [1001.0] for s in l5_mod.L5_SUBCASES},
+            {s.case_id: [] for s in l5_mod.L5_SUBCASES},
+        ],
+    )
+    sample_seq = iter(
+        [
+            ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T'),  # attempt 1 parent
+            *[ProcStatSample(state=ChildProcState.RUNNING, raw_code='S') for _ in l5_mod.L5_SUBCASES],
+            ProcStatSample(state=ChildProcState.RUNNING, raw_code='S'),  # attempt 1 SIGCONT read-back
+            ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T'),  # attempt 2 parent
+            *[ProcStatSample(state=ChildProcState.RUNNING, raw_code='S') for _ in l5_mod.L5_SUBCASES],
+        ],
+    )
+
+    def _fake_signal(svc: str, pid: int, sig: str) -> None:
+        signals_sent.append((svc, pid, sig))
+
+    fake_env = SimpleNamespace(
+        direct_db_url='postgresql://unused',
+        timing=FAST_TIMING,
+        docker=SimpleNamespace(
+            signal_pid=_fake_signal,
+            sample_proc_stat=lambda _s, _p: next(sample_seq),
+            inspect=lambda _s: SimpleNamespace(running=True, exit_code=0),
+        ),
+        new_run_id=lambda p: f'{p}_id',
+        write_gate=lambda rid, g: gates_written.append((rid, g)),
+        mark_fault_injected=lambda lbl: injected_labels.append(lbl),
+    )
+
+    async def _fake_dispatch(_env: Any, *, run_id: str, hold_timeout_s: float, expected_task_ids: list[str]) -> Any:
+        return l5_mod._L5DispatchedBatch(
+            run_id=run_id,
+            handles={s.case_id: SimpleNamespace(task_id=f'{run_id}_{s.case_id}') for s in l5_mod.L5_SUBCASES},  # type: ignore[dict-item]
+            entered_markers={},
+            child_pids={s.case_id: 10 + i for i, s in enumerate(l5_mod.L5_SUBCASES)},
+            parent_pid=7,
+            topology_valid=True,
+            attempt1_mode_ok={s.case_id: True for s in l5_mod.L5_SUBCASES},
+        )
+
+    async def _fake_beats(_url: str, _handles: Any) -> dict[str, list[float]]:
+        return next(beat_responses)
+
+    async def _fake_wait_detail(_app: Any, _handle: Any, *, timeout_s: float) -> tuple[None, None]:
+        return None, None
+
+    monkeypatch.setattr(l5_mod, '_dispatch_l5_batch', _fake_dispatch)
+    monkeypatch.setattr(l5_mod, '_read_runner_beat_series', _fake_beats)
+    monkeypatch.setattr(l5_mod, 'wait_task_handle_detail', _fake_wait_detail)
+    monkeypatch.setattr(l5_mod, 'fetch_pg_clock_epoch', lambda _url: 2000.0)
+    monkeypatch.setattr(l5_mod, 'SIGSTOP_SETTLE_S', 0.0)
+    monkeypatch.setattr(l5_mod, 'L5_BEFORE_FIRST_BEAT_PHASE_ALIGN_S', 0.0)
+
+    guard = l5_mod._L5SigstopGuard()
+    res = asyncio.run(
+        l5_mod._prepare_and_sigstop_for_phase(
+            fake_env,  # type: ignore[arg-type]
+            phase_label='L5-before-first-beat',
+            lease_phase=L5LeasePhase.BEFORE_FIRST_BEAT,
+            hold_timeout_s=90.0,
+            expected_task_ids=[],
+            guard=guard,
+        ),
+    )
+    assert res.setup_attempts == 2
+    assert signals_sent == [('worker', 7, 'SIGSTOP'), ('worker', 7, 'SIGCONT'), ('worker', 7, 'SIGSTOP')]
+    assert len(injected_labels) == 1 and guard.cleanup_errors == []
+
+    # 2. Cleanup error recorded (never swallowed) when SIGCONT fails or parent stays stopped;
+    #    container exiting 79 during SIGCONT settle classifies parent read-back as GONE cleanly.
+    guard_err = l5_mod._L5SigstopGuard(active_parent_pid=99)
+    fail_docker = SimpleNamespace(
+        signal_pid=lambda _s, _p, _sig: (_ for _ in ()).throw(RuntimeError('exec down')),
+        sample_proc_stat=lambda _s, _p: ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T'),
+        inspect=lambda _s: SimpleNamespace(running=True, exit_code=0),
+    )
+    asyncio.run(l5_mod._send_sigcont_and_readback(SimpleNamespace(docker=fail_docker), guard_err))  # type: ignore[arg-type]
+    assert len(guard_err.cleanup_errors) == 2
+    assert 'SIGCONT pid=99 failed' in guard_err.cleanup_errors[0]
+    assert 'remained stopped' in guard_err.cleanup_errors[1]
+
+    guard_exited = l5_mod._L5SigstopGuard(active_parent_pid=7)
+    exited_docker = SimpleNamespace(
+        signal_pid=lambda _s, _p, _sig: None,
+        sample_proc_stat=lambda _s, _p: ProcStatSample(state=ChildProcState.PROBE_FAILED),
+        inspect=lambda _s: SimpleNamespace(running=False, exit_code=79),
+    )
+    asyncio.run(l5_mod._send_sigcont_and_readback(SimpleNamespace(docker=exited_docker), guard_exited))  # type: ignore[arg-type]
+    assert guard_exited.cleanup_errors == []
+    assert guard_exited.active_parent_pid is None
+    assert guard_exited.parent_after_sigcont == ProcStatSample(state=ChildProcState.GONE, exit_code=79)
+
+    # 3. Pre-fault operational error (e.g. marker timeout or signal_pid error) records SETUP_FAILED on all 4 rows.
+    reporter = BaselineReporter(out_dir=tmp_path, profile='fast')
+    sigcont_calls: list[int] = []
+
+    async def _fake_start_worker() -> None:
+        return None
+
+    async def _boom_prepare(*_args: Any, guard: l5_mod._L5SigstopGuard, **_kwargs: Any) -> Any:
+        guard.active_parent_pid = 55
+        raise TimeoutError('entered markers timed out')
+
+    monkeypatch.setattr(l5_mod, '_prepare_and_sigstop_for_phase', _boom_prepare)
+    env_fail = SimpleNamespace(
+        timing=FAST_TIMING,
+        fault_injected=False,
+        assert_all_green=False,
+        reporter=reporter,
+        start_worker_ready=_fake_start_worker,
+        capture_logs=lambda _row: None,
+        write_gate=lambda _rid, _g: None,
+        docker=SimpleNamespace(
+            signal_pid=lambda _s, pid, _sig: sigcont_calls.append(pid),
+            sample_proc_stat=lambda _s, _p: ProcStatSample(state=ChildProcState.RUNNING, raw_code='S'),
+            inspect=lambda _s: SimpleNamespace(running=True, exit_code=0),
+        ),
+        record_setup_failed=lambda **kw: reporter.record(
+            RowRecord(
+                row=kw['row'], fault=kw['fault'], invariant=kw['invariant'],
+                clients=kw['clients'], precondition=kw['precondition'],
+                verdict=Verdict.SETUP_FAILED, calibrated=False, summary=kw['reason'],
+                duration_s=kw['duration_s'], invariants_ok=False,
+            ),
+        ),
+    )
+    asyncio.run(l5_mod._run_l5_lease_phase(env_fail, lease_phase=L5LeasePhase.BEFORE_FIRST_BEAT))  # type: ignore[arg-type]
+    assert sigcont_calls == [55]
+    recorded = {r.row: r.verdict for r in reporter._rows.values()}
+    expected_rows = {l5_mod.l5_row_id_for(L5LeasePhase.BEFORE_FIRST_BEAT, s) for s in l5_mod.L5_SUBCASES}
+    assert set(recorded.keys()) == expected_rows
+    assert all(v is Verdict.SETUP_FAILED for v in recorded.values())
+
+
+def test_l5_stacked_fault_row_markers_resolve_and_hook_records_all() -> None:
+    from faults.runner.resolve import _extract_fault_row_markers
+    from faults.tier1.tests import test_l05_worker_sigstop_zombie as l5_mod
+
+    markers = _extract_fault_row_markers(REPO_ROOT)
+    for phase in (L5LeasePhase.AFTER_BEATS, L5LeasePhase.BEFORE_FIRST_BEAT):
+        for spec in l5_mod.L5_SUBCASES:
+            rid = l5_mod.l5_row_id_for(phase, spec)
+            assert rid in markers, f'missing @pytest.mark.fault_row({rid!r})'
 
 
 def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
