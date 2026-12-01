@@ -14,7 +14,6 @@ import importlib
 import ipaddress
 import logging
 import os
-import random
 import signal
 import sys
 import uuid
@@ -35,9 +34,6 @@ from horsies._core import (
 )
 from horsies.core.app import Horsies, LiveCheckPassed
 from horsies.core.banner import print_banner
-from horsies.core.brokers.postgres import PostgresBroker
-from horsies.core.brokers.result_types import DatabaseOperationError
-from horsies.core.types.error_detail import NoCause
 from horsies.core.errors import (
     ConfigurationError,
     HorsiesErrorCode,
@@ -56,7 +52,6 @@ from horsies.core.installation import (
 from horsies.core.logging import TEXT_LOGS, get_logger
 from horsies.core.models.key_horizon import TaskKeyHorizon, key_horizon_micros
 from horsies.core.models.log_format import JsonLogs, TextLogs
-from horsies.core.models.resilience import WorkerResilienceConfig
 from horsies.core.models.schema_mode import AppRole, SchemaMode
 from horsies.core.models.tracing import NoTracing, OtelTracing, tracing_label
 from horsies.core.models.worker_profile import (
@@ -66,77 +61,11 @@ from horsies.core.models.worker_profile import (
 from horsies.core.scheduler import Scheduler
 from horsies.core.upgrade import UpgradeExit, left_exit, upgrade_database, upgrade_exit
 from horsies.core.worker.core_run import EXIT_STOPPED, WorkerLaunch, run_core_worker
-from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
+from horsies.core.types.result import Err, Ok, Result
 from horsies.core.utils.imports import (
     import_file_path,
     setup_sys_path_from_cwd,
 )
-
-
-def _raise_schema_error(err: DatabaseOperationError) -> NoReturn:
-    """Raise ``RuntimeError(err.message)``, chained from the cause when there is one."""
-    match err.failure_cause():
-        case NoCause():
-            raise RuntimeError(err.message)
-        case cause:
-            raise RuntimeError(err.message) from cause
-
-
-async def _ensure_schema_with_retry(
-    broker: PostgresBroker,
-    resilience: WorkerResilienceConfig,
-    logger: logging.Logger,
-) -> None:
-    """Initialize the schema, backoff-retrying retryable broker errors.
-
-    Raises:
-        RuntimeError: a non-retryable initialization error, or a retryable
-            one after the retry budget — chained from the broker error.
-            Both command paths log it and exit 1; nothing was claimed or
-            started yet, so there is no partial state to recover.
-    """
-    attempts = 0
-    while True:
-        result = await broker.ensure_schema_initialized()
-        if is_ok(result):
-            return
-
-        err = result.err_value
-        if not err.retryable:
-            _raise_schema_error(err)
-
-        attempts += 1
-        match resilience.database_retry_max_attempts:
-            case 0:
-                should_retry = True
-            case _:
-                should_retry = attempts <= resilience.database_retry_max_attempts
-
-        if not should_retry:
-            logger.error(
-                f'Database initialization failed after {attempts} attempts: {err.message}'
-            )
-            _raise_schema_error(err)
-
-        exponent = max(0, attempts - 1)
-        base_ms = min(
-            resilience.database_retry_max_ms,
-            int(resilience.database_retry_initial_ms * (2**exponent)),
-        )
-        jitter_range = base_ms * 0.25
-        delay_ms = base_ms + random.uniform(-jitter_range, jitter_range)
-        delay_s = max(0.1, delay_ms / 1000.0)
-        logger.error(
-            f'Database initialization failed: {err.message}. Retrying in {delay_s:.1f}s '
-            f'(attempt {attempts}/{resilience.database_retry_max_attempts or "inf"})'
-        )
-        await asyncio.sleep(delay_s)
-
-
-async def _close_broker(broker: Any, logger: logging.Logger) -> None:
-    close_result = await broker.close_async()
-    if is_err(close_result):
-        logger.error(f'Broker close failed: {close_result.err_value.message}')
 
 
 def _resolve_module_argument(args: argparse.Namespace) -> str:
@@ -583,8 +512,11 @@ def scheduler_command(args: argparse.Namespace) -> None:
     """Handle scheduler command.
 
     Exit contract (supervisor-facing): 0 only on operator-initiated stop;
-    any failure — discovery, config/validation, schema init, scheduler
-    crash — logs and exits 1.
+    any failure — discovery, config/validation, a refused schedule, a start
+    that failed (an error that does not clear, or an error that can clear
+    after the retry budget of ``resilience``), scheduler crash — logs and
+    exits 1. The core tries the start again after a database error that can
+    clear (no limit by default); a stop signal during the start exits 0.
     """
     logger = get_logger('cli')
 
@@ -651,17 +583,17 @@ def scheduler_command(args: argparse.Namespace) -> None:
     try:
 
         async def run_scheduler() -> None:
+            # The core starts the scheduler: the connect, the schema install,
+            # the client family check and the state rows, tried again after a
+            # database error that can clear, with the backoff of
+            # `app.config.resilience`. A stop signal at any time asks the
+            # scheduler to stop: during the start it ends the start, after it
+            # the run ends at its next tick boundary.
             loop = asyncio.get_running_loop()
-            run_task = asyncio.current_task()
-            broker: Any | None = None
-            scheduler: Scheduler | None = None
+            scheduler = Scheduler(app)
 
             def signal_handler() -> None:
                 logger.info('Received interrupt signal, stopping scheduler...')
-                if scheduler is None:
-                    if run_task is not None:
-                        run_task.cancel()
-                    return
                 scheduler.request_stop()
 
             for sig in (signal.SIGTERM, signal.SIGINT):
@@ -671,33 +603,9 @@ def scheduler_command(args: argparse.Namespace) -> None:
                     pass
 
             try:
-                # Ensure schema exists with retry, same as worker path
-                broker = app.get_broker()
-                logger.info('Ensuring Postgres schema and triggers are initialized...')
-                await _ensure_schema_with_retry(
-                    broker,
-                    app.config.resilience,
-                    logger,
-                )
-
-            except asyncio.CancelledError:
-                logger.info('Scheduler startup interrupted')
-                if broker is not None:
-                    await _close_broker(broker, logger)
-                return
-            except Exception as e:
-                logger.error(f'Scheduler error: {e}', exc_info=True)
-                if broker is not None:
-                    await _close_broker(broker, logger)
-                raise
-
-            try:
-                scheduler = Scheduler(app)
                 await scheduler.run_forever()
             except Exception as e:
                 logger.error(f'Scheduler error: {e}', exc_info=True)
-                if scheduler is None and broker is not None:
-                    await _close_broker(broker, logger)
                 raise
 
         try:

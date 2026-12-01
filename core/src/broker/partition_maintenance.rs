@@ -2,9 +2,11 @@
 //! (`core/baseline/0008_history_maintenance_functions.sql`):
 //!
 //! - [`PostgresBroker::ensure_partition_coverage`]: one coverage pass (Python
-//!   `maintain_partition_coverage`): gated at worker startup and at the end
-//!   of the schema install (`PostgresBroker::cover_after_install`), ungated
-//!   in the reaper's periodic pass.
+//!   `maintain_partition_coverage`): gated at the end of the schema install
+//!   (`PostgresBroker::cover_after_install`), ungated in the reaper's
+//!   periodic pass.
+//! - [`PostgresBroker::ensure_startup_coverage`]: the gated pass of a worker
+//!   start and its verdict.
 //! - [`PostgresBroker::prune_expired_partitions`]: one pruning pass (Python
 //!   `prune_expired_partitions`), the reaper's detach and drop of the expired
 //!   leaves (`0006_history_functions.sql`).
@@ -21,7 +23,8 @@ use crate::broker::postgres::PostgresBroker;
 use crate::core::config::retention::RetentionConfig;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::maintenance::coverage::{
-    run_coverage_pass, CoverageOutcome, CoverageRequest, CoverageSerialization,
+    run_coverage_pass, run_startup_coverage_pass, CoverageOutcome, CoverageRequest,
+    CoverageSerialization, StartupCoverageOutcome,
 };
 use crate::core::history::maintenance::pruning::{self, PrunePass};
 
@@ -147,6 +150,33 @@ impl PostgresBroker {
         )
         .await
         .map_err(CoveragePassError::History)
+    }
+
+    /// The coverage pass of a worker start on the session-work core pool:
+    /// the gated pass of `request`, then its verdict
+    /// ([`crate::core::history::maintenance::coverage::startup_verdict`]).
+    /// Writes (DDL and catalog rows).
+    ///
+    /// Errors: [`CoveragePassError::Broker`] as
+    /// [`PostgresBroker::ensure_partition_coverage`], with nothing sent to the
+    /// history tables; [`CoveragePassError::History`] when a probe, the gate,
+    /// the registration or the final publication failed, or when the
+    /// transaction of a heartbeat leaf failed and no heartbeat leaf covers
+    /// the present instant. The leaf transactions that committed before the
+    /// error stay.
+    pub(crate) async fn ensure_startup_coverage(
+        &self,
+        request: &CoverageRequest,
+    ) -> Result<StartupCoverageOutcome, CoveragePassError> {
+        self.ensure_client_family_for_write()
+            .await
+            .map_err(CoveragePassError::Broker)?;
+        let (open, _write) = self
+            .core_pools_for_write()
+            .map_err(CoveragePassError::Broker)?;
+        run_startup_coverage_pass(open.pools().session_work(), self.statement_log(), request)
+            .await
+            .map_err(CoveragePassError::History)
     }
 
     /// The coverage pass at the end of the schema install

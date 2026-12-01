@@ -119,7 +119,7 @@ async function downSlots(app: Horsies): Promise<void> {
 | `queuePriorities`, `queueMaxConcurrency` | `ReadonlyMap<string, bigint>` |
 | `recoveryConfig` | `RecoveryConfigSnapshot`: the recovery settings and the health of the maintenance passes, as the worker wrote them (a JSON object) |
 | `memoryUsageMb`, `memoryPercent`, `cpuPercent`, `childrenMemoryMb` | `Measure`: `{ kind: "measured", value }` or `{ kind: "notMeasured" }`. `memoryUsageMb` is the resident memory of the worker process only; `childrenMemoryMb` is the sum over its children |
-| `slotHealth` | `{ kind: "allSlotsServing" }` or `{ kind: "slotsDown", slots }`. Each `DownSlot` has `slot`, `cause` (`{ kind: "resourceShortage", errno }` or `{ kind: "threadStartRefused" }`), `detail`, `downSince` and `failedBoots` (`bigint`) |
+| `slotHealth` | `{ kind: "allSlotsServing" }` or `{ kind: "slotsDown", slots }`. Each `DownSlot` has `slot`, `cause` (`{ kind: "resourceShortage", errno }`, `{ kind: "threadStartRefused" }`, `{ kind: "childPoolSetupFailed" }` or `{ kind: "notReadyInTime" }`), `detail`, `downSince` and `failedBoots` (`bigint`) |
 | `executionClassBudgets` | `readonly ExecutionClassBudget[]`: each claim budget with its `budget` execution class, its `capacity` (`bigint`) and the execution classes it `serves` |
 | `profile` | `SnapshotProfile`: `{ kind: "named", name }`, or `{ kind: "notRecorded" }` for a snapshot that holds no profile name |
 

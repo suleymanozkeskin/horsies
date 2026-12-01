@@ -345,7 +345,7 @@ fn a_cause_that_can_clear_counts_when_every_other_slot_is_down() {
 fn a_spared_attempt_starts_the_count_again() {
     let mut counts = BootCounts::default();
     assert!(matches!(
-        counts.after_failure(BootFailureCause::NotReadyInTime, POOL_SERVING, 0),
+        counts.after_failure(BootFailureCause::AppLoadFailed, POOL_SERVING, 0),
         BootDecision::Retry { counted: 1, .. }
     ));
     assert!(matches!(
@@ -353,9 +353,71 @@ fn a_spared_attempt_starts_the_count_again() {
         BootDecision::SlotDown { counted: 0, .. }
     ));
     assert!(matches!(
-        counts.after_failure(BootFailureCause::NotReadyInTime, POOL_SERVING, 0),
+        counts.after_failure(BootFailureCause::AppLoadFailed, POOL_SERVING, 0),
         BootDecision::Retry { counted: 1, .. }
     ));
+}
+
+/// A pool setup that failed and a ready frame that did not come in time
+/// put only the slot down while another child serves: the slot boots again
+/// after the slot-down wait, the count starts again, and the pool never
+/// fails for them.
+#[test]
+fn a_pool_setup_or_ready_miss_puts_only_the_slot_down_while_another_child_serves() {
+    for cause in [
+        BootFailureCause::ChildPoolSetupFailed,
+        BootFailureCause::NotReadyInTime,
+    ] {
+        let mut counts = BootCounts::default();
+        for failed_before in 0..10_u32 {
+            let failed_boots = NonZeroU32::new(failed_before + 1).unwrap();
+            assert_eq!(
+                counts.after_failure(cause, POOL_SERVING, failed_before),
+                BootDecision::SlotDown {
+                    counted: 0,
+                    failed_boots,
+                    wait: slot_down_delay(failed_boots),
+                },
+                "{cause}"
+            );
+        }
+    }
+}
+
+/// With no other child serving, a pool setup that failed and a ready frame
+/// that did not come in time repeat: each counts one attempt, and the last
+/// one fails the pool.
+#[test]
+fn a_pool_setup_or_ready_miss_counts_to_the_bound_when_no_other_child_serves() {
+    let no_other_child = PoolAtFailure {
+        first_generation_in: true,
+        another_child_serves: false,
+        every_other_slot_down: true,
+    };
+    for pool in [POOL_ALONE_AT_START, no_other_child] {
+        for cause in [
+            BootFailureCause::ChildPoolSetupFailed,
+            BootFailureCause::NotReadyInTime,
+        ] {
+            let mut counts = BootCounts::default();
+            assert!(matches!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Retry { counted: 1, .. }
+            ));
+            assert!(matches!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Retry { counted: 2, .. }
+            ));
+            assert_eq!(
+                counts.after_failure(cause, pool, 0),
+                BootDecision::Exhausted {
+                    attempts: CHILD_BOOT_ATTEMPTS,
+                    last: LastRecord::AttemptFailed,
+                },
+                "{cause}"
+            );
+        }
+    }
 }
 
 #[test]

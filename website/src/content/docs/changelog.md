@@ -13,6 +13,72 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a worker start no longer gives up on a fault that can clear.**
+  The 30 s limit of a start attempt now applies only to the checks that
+  run no DDL: the client family read, and the release line read of a
+  handle that installs no schema. The schema install has no limit of the
+  start: each of its steps keeps its own (the install lock wait of 300 s,
+  the lock wait of each migration, the deadline of each statement other
+  than the migration text), and a migration or an index build runs as long
+  as it needs. Before, a migration longer than 30 s was cut and tried
+  again at each attempt. A stop request during a start attempt now ends
+  the start at once; the server rolls back the migration that was running,
+  and the next install replaces an index build that the stop cut. A
+  heartbeat partition whose lock another session holds at the start is
+  tried again with the start backoff (the log line
+  `Worker start waits for the heartbeat leaf ...`), and a database error
+  while the start creates a heartbeat partition follows its own retry
+  rule. Before, both refused the start as a config error (exit 1). Only a
+  conflict between the partition catalog and the tables still refuses the
+  start. A heartbeat partition that stays locked past the retry budget
+  ends the start with the new `WorkerError::HeartbeatLeafBusy` (boot cause
+  `DATABASE_UNAVAILABLE`). An install whose connection lost the install
+  lock (`InstallLockFailure::OwnershipLost`) is now retryable, also for a
+  send (`ENQUEUE_FAILED` with `retryable` true): each migration commits
+  with its record, so the next install runs only what did not commit.
+
+- **Core: a child whose connection pool setup fails, or that is not ready
+  in time, takes only its slot down while another child serves
+  (breaking).** Such a slot takes no task and boots again after the
+  slot-down wait (1 s, doubling, at most 60 s). The worker and its other
+  slots go on, and these failures no longer count toward the three boot
+  attempts. With no other child in service, both causes still count, and
+  the third failure stops the worker as before. A down slot can now hold
+  the causes `ChildPoolSetupFailed` and `NotReadyInTime`:
+  `ClearableBootCause` gains both variants (Python: `ChildPoolSetupFailed()`
+  and the new `NotReadyInTime()`, both exported from `horsies`;
+  TypeScript: `{ kind: "childPoolSetupFailed" }` and
+  `{ kind: "notReadyInTime" }`); the `slots_down` column stores them as
+  `child_pool_setup_failed` and `not_ready_in_time`; the `SlotDown` event
+  carries them as `SlotDownCause` variants, and the event contract version
+  is 14. A match on `ClearableBootCause` or `SlotDownCause` needs the two
+  new arms.
+
+- **Scheduler: the start retries a database error that can clear
+  (breaking for the core, Python and Rust APIs).** The scheduler command
+  of the Python, Rust and TypeScript clients starts through one core
+  function, `SchedulerService::start_with_retries`. It first checks the
+  schedules with no database call, so a refused schedule now ends the
+  start before the connect, and a scheduler with no schedule connects to
+  nothing. Then it connects, installs the schema, checks the client family
+  and writes the state rows of new and changed schedules. An attempt that
+  fails with an error that can clear is tried again after the backoff of
+  the `resilience` section (`database_retry_initial_ms`,
+  `database_retry_max_ms`, `database_retry_max_attempts`; no limit by
+  default), with the rule of the worker start and one error line per try.
+  An error that does not clear, a refusal of the release line, or the last
+  error after the budget ends the start with exit 1. A stop signal during
+  the start exits 0 and writes no state. A failed read or write of the
+  state rows at start is now an error of the start; before, it was logged
+  and the start went on. Before, the Rust and TypeScript commands exited 1
+  at the first failed connect, and the Python command retried only the
+  schema install. The scheduler manifest has the new member `resilience`
+  (the resilience section of the app config, in the form of the worker
+  manifest); `SchedulerStartError` has the new variants `Connect` and
+  `ScheduleSync` and the method `is_retryable`; `SchedulerStartEnd` is
+  new; `CoreScheduler.start_async` answers `SchedulerStopped` when a stop
+  request ends the start.
+
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with
   `{ kind: "superseded", toLine, reason, exitCode }` next to

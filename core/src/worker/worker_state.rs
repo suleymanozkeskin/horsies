@@ -54,7 +54,9 @@ INSERT INTO horsies_worker_states (
 )";
 
 /// The JSON of the cause of a down slot (Python `boot_cause_json`). A slot
-/// goes down only for a cause that can clear, so any other cause is a
+/// goes down only for a cause that can clear: a resource shortage, a thread
+/// that the OS refused, and, while another child serves, a pool setup that
+/// failed or a ready frame that did not come in time. Any other cause is a
 /// defect of the board.
 fn down_cause_json(slot: usize, cause: &BootFailureCause) -> serde_json::Value {
     match cause {
@@ -64,12 +66,14 @@ fn down_cause_json(slot: usize, cause: &BootFailureCause) -> serde_json::Value {
         BootFailureCause::ThreadStartRefused => {
             serde_json::json!({ "kind": "thread_start_refused" })
         }
+        BootFailureCause::ChildPoolSetupFailed => {
+            serde_json::json!({ "kind": "child_pool_setup_failed" })
+        }
+        BootFailureCause::NotReadyInTime => serde_json::json!({ "kind": "not_ready_in_time" }),
         BootFailureCause::AppLoadFailed
-        | BootFailureCause::ChildPoolSetupFailed
         | BootFailureCause::TaskLoopCreateFailed
         | BootFailureCause::SpawnFailed
         | BootFailureCause::LostBeforeReady { .. }
-        | BootFailureCause::NotReadyInTime
         | BootFailureCause::ProtocolMismatch(_) => {
             panic!("slot {slot} is down for a cause that repeats: {cause}")
         }
@@ -1039,6 +1043,14 @@ mod tests {
             (
                 BootFailureCause::ThreadStartRefused,
                 ClearableBootCause::ThreadStartRefused,
+            ),
+            (
+                BootFailureCause::ChildPoolSetupFailed,
+                ClearableBootCause::ChildPoolSetupFailed,
+            ),
+            (
+                BootFailureCause::NotReadyInTime,
+                ClearableBootCause::NotReadyInTime,
             ),
         ] {
             let column = slots_down_json(&[(

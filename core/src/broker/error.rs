@@ -431,17 +431,21 @@ pub enum InstallLockFailure {
     WaitBoundReached { waited: std::time::Duration },
     /// The unlock did not release a lock that this connection held: the
     /// session lost the lock during the install. The install may or may not
-    /// have completed. Not retryable.
+    /// have completed. Retryable: each migration commits with its
+    /// bookkeeping row, so a later install reads the state again under the
+    /// lock and runs only what did not commit.
     #[error("the lock was no longer held at the unlock; ownership was lost")]
     OwnershipLost,
 }
 
 impl InstallLockFailure {
-    /// Whether a later install can succeed.
+    /// Whether a later install can succeed: both causes can clear. The
+    /// other installer ends; a lost session is replaced by a new one, whose
+    /// install reads the committed state again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::WaitBoundReached { .. } => true,
-            Self::OwnershipLost => false,
+            Self::OwnershipLost => true,
         }
     }
 }

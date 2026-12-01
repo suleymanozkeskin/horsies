@@ -317,4 +317,4 @@ The meaning of each field is on [Snapshot Fields](/horsies/monitoring/worker-hea
 | `execution_class_budgets` | `ExecutionClassBudgets(budgets)`, where `budgets` holds one `ExecutionClassBudget(budget, capacity, serves)` per budget, in `Execution` order |
 | `profile` | `SnapshotProfileNamed(name)` or `SnapshotProfileNotRecorded()` |
 
-`DownSlot` fields: `slot` (index), `cause` (`ResourceShortage(errno)` or `ThreadStartRefused()`), `detail` (`str`), `down_since` (aware `datetime`), `failed_boots` (`int`, at least 1).
+`DownSlot` fields: `slot` (index), `cause` (`ResourceShortage(errno)`, `ThreadStartRefused()`, `ChildPoolSetupFailed()` or `NotReadyInTime()`), `detail` (`str`), `down_since` (aware `datetime`), `failed_boots` (`int`, at least 1). `ChildPoolSetupFailed()` and `NotReadyInTime()` keep a slot down only while another child of the worker serves.

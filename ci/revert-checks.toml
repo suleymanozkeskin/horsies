@@ -1312,9 +1312,7 @@ file = "core/src/worker/worker.rs"
 find = '''                // The release line refuses at once, also a line that the
                 // database does not admit yet (retryable for a producer): an
                 // orchestrator restarts the worker after the settle.
-                Ok(Err(
-                    error @ WorkerError::Broker(crate::broker::BrokerError::ReleaseLine(_)),
-                )) => return Err(error),
+                Err(error @ WorkerError::Broker(BrokerError::ReleaseLine(_))) => return Err(error),
 '''
 replace = ""
 command = "cargo test -p horsies-core --lib --features web -- a_worker_start_on_a_database_of_an_older_line_is_refused_at_once"
@@ -1756,3 +1754,225 @@ replace = '    let command_id = CommandId::mint().expect("mint");'
 command = "cargo test -p horsies-typescript --lib -- sends::rerun_in::tests::the_facts_build_the_read_with_the_installation_the_source_and_the_command_id"
 expect = "fail"
 timeout_minutes = 45
+
+# Revert checks of the start resilience of workers and schedulers.
+
+[[check]]
+id = "recovery-b-schema-install-cut-at-check-bound"
+file = "core/src/worker/worker.rs"
+find = '            SchemaInitializationMode::MigrateAndValidate => Ok(schema.await?),'
+replace = '            SchemaInitializationMode::MigrateAndValidate => bounded_start_check(check_bound, schema).await,'
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::the_schema_install_of_a_start_is_not_cut_at_the_start_check_bound'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-start-check-not-bounded"
+file = "core/src/worker/worker.rs"
+find = '''    match tokio::time::timeout(bound, check).await {
+        Ok(checked) => Ok(checked?),
+        Err(_elapsed) => Err(WorkerError::StartTimedOut { bound }),
+    }'''
+replace = '''    let _not_bounded = bound;
+    Ok(check.await?)'''
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::a_start_check_over_its_bound_is_cut'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-start-attempt-ignores-stop"
+file = "core/src/worker/worker.rs"
+find = '''                () = self.cancel.cancelled() => return Ok(StartOutcome::StopRequested),
+                attempt = self.start_database(START_CHECK_TIMEOUT) => attempt,'''
+replace = '''                attempt = self.start_database(START_CHECK_TIMEOUT) => attempt,'''
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::a_stop_during_a_start_attempt_ends_the_start'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-heartbeat-leaf-busy-verdict-refused"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '''        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Busy { leaf_name })) => {
+            Ok(StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name })
+        }'''
+replace = '''        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Busy { .. })) => {
+            Ok(gate_busy_or_refused(outcome))
+        }'''
+command = 'cargo test -p horsies-core --lib -- core::history::maintenance::coverage::gate_rule_tests::a_busy_heartbeat_leaf_with_no_present_heartbeat_leaf_is_the_heartbeat_leaf_busy_verdict core::history::partitions::tests::coverage_ports::startup_waits_while_the_current_heartbeat_leaf_is_busy'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-heartbeat-leaf-error-verdict-refused"
+file = "core/src/core/history/maintenance/coverage.rs"
+find = '        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Failed(error))) => Err(error),'
+replace = '        (false, HeartbeatRepair::Stopped(HeartbeatLeafStop::Failed(_))) => Ok(gate_busy_or_refused(outcome)),'
+command = 'cargo test -p horsies-core --lib -- core::history::maintenance::coverage::gate_rule_tests::a_failed_heartbeat_leaf_transaction_with_no_present_heartbeat_leaf_is_its_error'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-worker-heartbeat-leaf-busy-is-config"
+file = "core/src/worker/worker.rs"
+find = '''            StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name } => {
+                Ok(DatabaseStart::HeartbeatLeafBusy { leaf_name })
+            }'''
+replace = '''            StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name } => {
+                Err(WorkerError::Config(leaf_name))
+            }'''
+command = 'cargo test -p horsies-core --lib -- worker::worker::tests::a_start_whose_heartbeat_leaf_stays_busy_past_the_budget_ends_retryable worker::worker::tests::a_start_that_finds_the_heartbeat_leaf_busy_starts_once_the_lock_is_released'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-lost-install-lock-not-retryable"
+file = "core/src/broker/error.rs"
+find = '            Self::OwnershipLost => true,'
+replace = '            Self::OwnershipLost => false,'
+command = 'cargo test -p horsies-core --lib -- broker::migrations::tests::a_lost_lock_and_a_busy_lock_are_retryable broker::migrations::tests::each_install_error_keeps_its_meaning_as_a_broker_error core::task::send_types::tests::a_lost_install_lock_is_a_retryable_enqueue_failure'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-pool-setup-miss-slot-down"
+file = "core/src/worker/executor/supervisor/boot.rs"
+find = '                true => CauseKind::CanClear,'
+replace = '                true => CauseKind::Repeats,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_puts_only_the_slot_down_while_another_child_serves worker::executor::slots::boot_tests::a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-down-cause-stored-kind"
+file = "core/src/worker/worker_state.rs"
+find = '            serde_json::json!({ "kind": "child_pool_setup_failed" })'
+replace = '            serde_json::json!({ "kind": "app_load_failed" })'
+command = 'cargo test -p horsies-core --lib -- worker::worker_state::tests::each_cause_that_can_clear_round_trips_through_the_column'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-down-cause-decoded"
+file = "core/src/broker/slot_health.rs"
+find = '        Some("not_ready_in_time") => Ok(ClearableBootCause::NotReadyInTime),'
+replace = ''
+command = 'cargo test -p horsies-core --lib -- broker::slot_health::tests::a_pool_setup_or_ready_miss_reads_back_as_a_down_cause'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-slot-down-event-cause"
+file = "core/src/telemetry/worker/slot_points.rs"
+find = '        BootFailureCause::ChildPoolSetupFailed => Some(SlotDownCause::ChildPoolSetupFailed),'
+replace = '        BootFailureCause::ChildPoolSetupFailed => None,'
+command = 'cargo test -p horsies-core --lib -- telemetry::worker::slot_points::tests::each_cause_that_puts_a_slot_down_gives_its_event_cause'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-python-down-cause-record"
+file = "clients/python/horsies/core/brokers/worker_state_records.py"
+find = "            return NotReadyInTime()"
+replace = "            return ThreadStartRefused()"
+command = "cd clients/python && uv run pytest tests/unit/test_broker_worker_reads_in_core.py::TestWorkerStates::test_a_pool_setup_or_ready_miss_record_becomes_its_down_cause -q"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "recovery-b-scheduler-start-retry-ends-at-once"
+file = "core/src/worker/scheduler/service/start.rs"
+find = "            AfterFailedAttempt::RetryAfter(Duration::from_secs_f64(backoff.next_delay_seconds()))"
+replace = "            AfterFailedAttempt::EndTheStart"
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::start::tests::a_failed_connect_is_retried_and_a_stop_during_the_wait_ends_the_start worker::scheduler::service::start::tests::an_error_that_can_clear_is_retried_while_the_budget_lasts"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-scheduler-release-line-retried"
+file = "core/src/worker/scheduler/service/start.rs"
+find = "        SchedulerStartError::Connect(BrokerError::ReleaseLine(_))"
+replace = "        SchedulerStartError::Connect(BrokerError::ListenerClosed)"
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::start::tests::a_refusal_of_the_release_line_ends_the_start_also_when_it_can_clear"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-scheduler-start-read-error-swallowed"
+file = "core/src/worker/scheduler/service.rs"
+find = '''    let read = state::read_start_states(pool, log)
+        .await
+        .map_err(SchedulerStartError::ScheduleSync)?;'''
+replace = '''    let Ok(read) = state::read_start_states(pool, log).await else {
+        return Ok(());
+    };'''
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::tests::run_loop_tests::a_failed_start_read_is_an_error_of_the_start_that_can_clear"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-scheduler-start-write-error-swallowed"
+file = "core/src/worker/scheduler/service.rs"
+find = '''    let written = state::store_start_states(pool, log, &writes)
+        .await
+        .map_err(SchedulerStartError::ScheduleSync)?;
+    log_start_writes(&writes, &written, &stored);'''
+replace = '''    if let Ok(written) = state::store_start_states(pool, log, &writes).await {
+        log_start_writes(&writes, &written, &stored);
+    }'''
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::tests::run_loop_tests::a_failed_start_write_is_an_error_of_the_start"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-rust-scheduler-resilience-limit"
+file = "clients/rust/horsies/src/config/scheduler_manifest.rs"
+find = '''        0 => json!({"kind": "NO_LIMIT"}),'''
+replace = '''        0 => json!({"kind": "ATTEMPTS", "attempts": 1}),'''
+command = "cargo test -p horsies --lib -- config::scheduler_manifest::tests::the_resilience_section_of_the_config_is_the_backoff_of_the_start"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-rust-scheduler-start-failed-flag"
+file = "clients/rust/horsies/src/scheduler.rs"
+find = "            retryable: error.is_retryable(),"
+replace = "            retryable: false,"
+command = "cargo test -p horsies --lib -- scheduler::tests::a_failed_start_step_is_a_start_failure_with_its_retry_rule"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-python-bridge-stop-during-start"
+file = "clients/python/bridge/src/scheduler.rs"
+find = "        Ok(SchedulerStartEnd::StopRequested) => StartOutcome::Stopped(SchedulerStopped {}),"
+replace = "        Ok(SchedulerStartEnd::StopRequested) => StartOutcome::Started(SchedulerStarted {}),"
+command = "cargo test -p horsies-python --lib -- scheduler::tests::a_stop_before_the_start_ends_the_start_and_leaves_it_not_started"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-ts-bridge-start-failed-flag"
+file = "clients/typescript/bridge/src/scheduler/run.rs"
+find = "            retryable: error.is_retryable(),"
+replace = "            retryable: false,"
+command = "cargo test -p horsies-typescript --lib -- scheduler::run::tests::a_failed_connect_install_or_state_start_is_a_start_failure_with_its_cause"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-python-scheduler-resilience-limit"
+file = "clients/python/horsies/core/scheduler/manifest.py"
+find = "            return RetryAttemptLimitNoLimit()"
+replace = "            return RetryAttemptLimitAttempts(attempts=1)"
+command = "cd clients/python && uv run pytest tests/unit/test_scheduler_facade.py::TestToSchedulerManifest::test_the_resilience_section_of_the_app_config_is_the_backoff_of_the_start -q"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "recovery-b-python-cli-signal-stops-scheduler"
+file = "clients/python/horsies/core/cli.py"
+find = "                scheduler.request_stop()"
+replace = "                pass"
+command = "cd clients/python && uv run pytest tests/unit/test_cli.py::TestRunSchedulerCoroutine::test_a_stop_signal_during_the_run_asks_the_scheduler_to_stop -q"
+expect = "fail"
+timeout_minutes = 20

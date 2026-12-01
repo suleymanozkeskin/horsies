@@ -313,7 +313,9 @@ from .core.models.health_reads import (
     WorkerHistoryLimitNewest,
 )
 from .core.models.boot_failure import (
+    ChildPoolSetupFailed,
     ClearableBootCause,
+    NotReadyInTime,
     ResourceShortage,
     ShortageErrno,
     SpawnFailed,
@@ -741,7 +743,9 @@ __all__ = [
     'BoundedTaskListTruncated',
     'StaleTaskRow',
     'ExpiredTaskRow',
+    'ChildPoolSetupFailed',
     'ClearableBootCause',
+    'NotReadyInTime',
     'ResourceShortage',
     'ShortageErrno',
     'SpawnFailed',

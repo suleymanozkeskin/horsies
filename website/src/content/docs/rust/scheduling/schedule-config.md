@@ -215,7 +215,7 @@ The check runs without a database. A worker skips it: a worker never sends a sch
 |--------|------|
 | `app.scheduler()` | `Result<PreparedScheduler, SchedulerRunError>`: the checks and the scheduler manifest, with no I/O |
 | `prepared.stop_handle()` | The `SchedulerStop` of the scheduler. `request_stop()` ends the run; a fire in flight runs to its end |
-| `prepared.run().await` | `Result<SchedulerStopped, SchedulerRunError>`: connects, installs the schema once, starts the schedule state, then checks the schedules at once and every `check_interval_seconds` until a stop request. A failed check is logged and the next one runs |
+| `prepared.run().await` | `Result<SchedulerStopped, SchedulerRunError>`: checks the schedules with no I/O, then connects, installs the schema once, checks the client family and starts the schedule state. A database error that can clear makes the start try again after the backoff of `AppConfig.resilience` (no limit by default). Then it checks the schedules at once and every `check_interval_seconds` until a stop request. A failed check is logged and the next one runs. A stop request during the start ends the run with no state written |
 | `app.run_scheduler().await` | `scheduler()` and `run()`, stopped by `SIGTERM` or `SIGINT` |
 
 | `SchedulerRunError` | When |
@@ -224,8 +224,8 @@ The check runs without a database. A worker skips it: a worker never sends a sch
 | `Disabled` | `schedule.enabled` is `false`. Nothing started |
 | `CheckRefused(ValidationReport)` | The check refused a task's options or a schedule. Nothing started |
 | `ManifestRefused { cause }` | The core refused the scheduler manifest: a value outside its bound, a pattern that breaks its rules, or a repeated schedule name. Nothing started |
-| `StartRefused { schedule, reason }` | The start refused `schedule` before any state write: a time zone that the core does not know, a send that the rules refuse, or a pattern with no slot after the database time |
-| `StartFailed { message, retryable }` | The connect, the schema install or the client family check failed. No schedule state was written |
+| `StartRefused { schedule, reason }` | The start refused `schedule` before any state write: a time zone that the core does not know or a send that the rules refuse (before the connect), or a pattern with no slot after the database time |
+| `StartFailed { message, retryable }` | The connect, the schema install, the client family check or the schedule state start failed with an error that does not clear, or with an error that can clear after `database_retry_max_attempts` tries. No schedule state was written |
 | `RuntimeStartFailed(RuntimeStartFailed)` | The operating system refused the threads of the core's process runtime, which listens for the stop signals. Nothing started; a later run tries the start again. In a fork, `run_scheduler` panics: see [Process-State Refusals](/horsies/tasks/error-types/#process-state-refusals) |
 
 Several schedulers can run against one database: each fire locks the state row of its schedule, so a second scheduler writes nothing for a slot that the first one fired.

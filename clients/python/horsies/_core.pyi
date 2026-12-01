@@ -539,10 +539,11 @@ class CoreScheduler:
     call while another is in flight raises RuntimeError.
     """
     def __init__(self, handle: CoreHandle, manifest_json: str) -> None: ...
-    def start_async(self) -> asyncio.Future[SchedulerStarted | SchedulerStartRefused | SchedulerStartFailed]:
-        """Connect, install the schema once per handle, and start the scheduler: the start checks,
-        the client family check and the state start. Writes. A start that completed before
-        answers SchedulerStarted at once.
+    def start_async(self) -> asyncio.Future[SchedulerStarted | SchedulerStopped | SchedulerStartRefused | SchedulerStartFailed]:
+        """Start the scheduler with the core's retries: the start checks, then the connect, the
+        schema install once per handle, the client family check and the state start, tried again
+        after a database error that can clear. Writes. A stop request before the start completes
+        answers SchedulerStopped. A start that completed before answers SchedulerStarted at once.
         """
     def tick_async(self) -> asyncio.Future[SchedulerTicked | SchedulerTickFailed]:
         """One tick: the due read, the existence heal on its cadence, one fire per due schedule.
@@ -1624,8 +1625,9 @@ class SchedulerStartRefused:
 
 @final
 class SchedulerStartFailed:
-    """The start failed before the state start: the connect, the schema install or the client
-    family check. No schedule state was written.
+    """The start failed: the connect, the schema install, the client family check or the state
+    start met an error that does not clear, or an error that can clear after the retry budget
+    of the resilience section. No schedule state was written.
     """
     @property
     def message(self) -> str: ...
@@ -1649,7 +1651,7 @@ class SchedulerTickFailed:
 
 @final
 class SchedulerStopped:
-    """The run ended at a stop request."""
+    """The run ended at a stop request, or a stop request ended the start before it completed."""
 
 
 @final
@@ -1834,7 +1836,7 @@ class DownSlotRecord:
     @property
     def slot(self) -> int: ...
     @property
-    def cause(self) -> ResourceShortageRecord | Literal['THREAD_START_REFUSED']: ...
+    def cause(self) -> ResourceShortageRecord | Literal['THREAD_START_REFUSED', 'CHILD_POOL_SETUP_FAILED', 'NOT_READY_IN_TIME']: ...
     @property
     def detail(self) -> str: ...
     @property

@@ -46,14 +46,14 @@ The worker state read returns the latest snapshot of each worker, **including id
 
 ### Which slots are down?
 
-`slot_health` says whether any slot of the worker was down when it wrote the snapshot. A slot is down when its last child start failed for a cause that can clear, such as `EMFILE`. It takes no task, and the worker starts a new child for it after a growing wait. See [Child Start Failures](/horsies/workers/worker-architecture/#child-start-failures).
+`slot_health` says whether any slot of the worker was down when it wrote the snapshot. A slot is down when its last child start failed for a cause that can clear, such as `EMFILE`. A connection pool that the child cannot set up, and a child that is not ready in time, also take only the slot down while another child of the worker serves. A down slot takes no task, and the worker starts a new child for it after a growing wait. See [Child Start Failures](/horsies/workers/worker-architecture/#child-start-failures).
 
 | `slot_health` | Meaning |
 | ------------- | ------- |
 | All slots serving | No slot was down |
 | Slots down | The worker is degraded. It holds one entry per slot that was down, in slot order |
 
-A down slot has its slot index, its cause (a resource shortage with its errno name, or a refused thread start), the error text of its last failed start (at most 2400 characters), the time it went down, and the number of failed starts since then (at least 1).
+A down slot has its slot index, its cause (a resource shortage with its errno name, a refused thread start, a connection pool that the child could not set up, or a child that was not ready in time), the error text of its last failed start (at most 2400 characters), the time it went down, and the number of failed starts since then (at least 1).
 
 ### Which classes does a worker serve?
 

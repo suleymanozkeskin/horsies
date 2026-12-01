@@ -4,7 +4,10 @@
 //!
 //! A service is built from a client's scheduler manifest, whose send facts
 //! the client resolved ([`SchedulerService::from_manifest`]). The start gives
-//! each enabled schedule with its send command.
+//! each enabled schedule with its send command. The scheduler command of a
+//! client starts with [`SchedulerService::start_with_retries`]: the connect,
+//! the schema install and the start, tried again after a database error that
+//! can clear (`start`).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -30,6 +33,10 @@ use super::config_digest::config_digest;
 use super::state::{
     self, DueSchedule, FiredSlot, ScheduleFire, ScheduleFireAnswer, ScheduleFireError, SlotOutcome,
 };
+
+mod start;
+
+pub use start::SchedulerStartEnd;
 
 /// Wall-clock target between missing-row existence checks while every state
 /// row is present and initialized. The check guards rare conditions (startup
@@ -93,7 +100,8 @@ struct EnabledSchedule {
     max_catch_up_runs: u32,
 }
 
-/// Why the scheduler refused to start. Nothing is written before a refusal.
+/// Why the scheduler did not start. Nothing is written before a refusal or a
+/// failure.
 #[derive(Debug, thiserror::Error)]
 pub enum SchedulerStartError {
     /// An enabled schedule's pattern has no slot after the start time, so its
@@ -120,6 +128,12 @@ pub enum SchedulerStartError {
          that the core knows"
     )]
     UnknownTimezone { schedule: String, timezone: String },
+    /// The connect or the schema install of the scheduler's handle failed
+    /// ([`crate::handle::CoreConnection::initialized_broker`]). No schedule
+    /// state was written. [`BrokerError::is_retryable`] tells whether a
+    /// later start may pass.
+    #[error("the connect or the schema install failed: {0}")]
+    Connect(#[source] BrokerError),
     /// The client family check before the first schedule-state write
     /// failed: `BrokerError::ClientFamilyMismatch` when the database records
     /// another family or none (not retryable), or the error of the family
@@ -127,6 +141,28 @@ pub enum SchedulerStartError {
     /// pass).
     #[error("the client family check before the first schedule write failed: {0}")]
     ClientFamily(#[source] BrokerError),
+    /// The state start failed: the core pools could not open, or the read
+    /// or the write of the state rows failed. No schedule state was
+    /// written. [`BrokerError::is_retryable`] tells whether a later start
+    /// may pass.
+    #[error("the schedule state start failed: {0}")]
+    ScheduleSync(#[source] BrokerError),
+}
+
+impl SchedulerStartError {
+    /// Whether a later start may pass: never after a refused schedule (its
+    /// zone, its send or its pattern must change); after a database error,
+    /// by the error's own rule. Pure.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::NoNextSlot { .. }
+            | Self::CommandRefused { .. }
+            | Self::UnknownTimezone { .. } => false,
+            Self::Connect(cause) | Self::ClientFamily(cause) | Self::ScheduleSync(cause) => {
+                cause.is_retryable()
+            }
+        }
+    }
 }
 
 /// Refuse an enabled schedule whose pattern has no slot after
@@ -181,8 +217,12 @@ impl SchedulerStop {
 
 /// The scheduler of one manifest, before its start.
 ///
-/// - [`Self::start`]: the start checks, the client family check and the
-///   state start. A refusal writes nothing.
+/// - [`Self::start_with_retries`]: the start of the scheduler command of a
+///   client: the start checks, then the connect, the schema install, the
+///   client family check and the state start, tried again after a database
+///   error that can clear.
+/// - [`Self::start`]: one attempt on a connected broker: the start checks,
+///   the client family check and the state start. A refusal writes nothing.
 /// - [`ActiveScheduler::tick`]: one tick: the due read, the existence heal
 ///   on its cadence, one fire per due schedule.
 /// - [`Self::run`]: the start, then one tick at once and one per
@@ -279,7 +319,8 @@ impl SchedulerService {
         }
     }
 
-    /// Start the scheduler:
+    /// Start the scheduler once, with no retry (one attempt of
+    /// [`Self::start_with_retries`] on a connected broker):
     /// 1. With the master switch off or no schedule: [`SchedulerStarted::Idle`].
     /// 2. The start checks of the manifest, with no database call: its
     ///    enabled schedules name zones that the core knows. Then the send
@@ -287,10 +328,10 @@ impl SchedulerService {
     /// 3. The client family check of the broker.
     /// 4. The state start: one read with the database time; a refusal of an
     ///    enabled pattern with no slot after that time; one write of the new
-    ///    and changed rows. A failed read or write is logged and the start
-    ///    goes on: the tick's existence heal creates the missing rows.
+    ///    and changed rows.
     ///
-    /// Failure exits: [`SchedulerStartError`]. A refusal writes nothing.
+    /// Failure exits: [`SchedulerStartError`] (not `Connect`: the broker is
+    /// connected). A refusal or a failure writes no schedule state.
     pub async fn start(self) -> Result<SchedulerStarted, SchedulerStartError> {
         let Self {
             broker,
@@ -304,38 +345,11 @@ impl SchedulerService {
             }
             StartPlan::Active(plan) => plan,
         };
-        // The state start is the first schedule-state write; the fire writes
-        // the slot tasks without a second family check.
-        broker
-            .ensure_client_family_for_write()
-            .await
-            .map_err(SchedulerStartError::ClientFamily)?;
-        match broker.core_pools_for_write() {
-            Ok((open, _write)) => {
-                initialize_schedules(
-                    open.main(),
-                    broker.statement_log(),
-                    &plan.configured_names,
-                    &plan.schedules,
-                )
-                .await?;
-            }
-            Err(error) => tracing::error!(
-                %error,
-                "the scheduler pools could not open at start: {error}; the existence heal \
-                 creates missing rows",
-            ),
-        }
-        let existence_cadence = ExistenceCheckCadence::new(plan.check_interval_seconds);
+        start::start_on(&broker, &plan).await?;
         tracing::info!("scheduler started");
-        Ok(SchedulerStarted::Active(ActiveScheduler {
-            broker,
-            schedules: plan.schedules,
-            commands: plan.commands,
-            check_interval_seconds: plan.check_interval_seconds,
-            existence_cadence,
-            stop,
-        }))
+        Ok(SchedulerStarted::Active(start::active_scheduler(
+            broker, plan, stop,
+        )))
     }
 
     /// The start, then the tick loop until a stop request. Failure exits:
@@ -501,26 +515,20 @@ fn manifest_command(send: &ScheduleSendManifest) -> Result<SendCommand, BrokerEr
 ///
 /// Rows of names that are not in this config are kept and logged. An
 /// enabled schedule whose pattern has no run after the database time is
-/// refused before the write ([`SchedulerStartError::NoNextSlot`]). A
-/// database error of either statement is logged and start goes on: the
-/// tick's existence heal creates the missing rows.
+/// refused before the write ([`SchedulerStartError::NoNextSlot`]).
+///
+/// Errors: [`SchedulerStartError::NoNextSlot`];
+/// [`SchedulerStartError::ScheduleSync`] when the read or the write failed.
+/// After a failed read nothing is written; a failed write writes no row.
 async fn initialize_schedules(
     pool: &CorePool,
     log: StatementLog,
     configured_names: &HashSet<String>,
     schedules: &[EnabledSchedule],
 ) -> Result<(), SchedulerStartError> {
-    let read = match state::read_start_states(pool, log).await {
-        Ok(read) => read,
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                "Failed to read schedule state rows at start: {e}; the tick loop creates missing \
-                 rows",
-            );
-            return Ok(());
-        }
-    };
+    let read = state::read_start_states(pool, log)
+        .await
+        .map_err(SchedulerStartError::ScheduleSync)?;
     check_next_slots(schedules, read.database_now)?;
 
     // Schedule-state rows whose name is absent from this process's config are
@@ -547,14 +555,10 @@ async fn initialize_schedules(
     if writes.is_empty() {
         return Ok(());
     }
-    match state::store_start_states(pool, log, &writes).await {
-        Ok(written) => log_start_writes(&writes, &written, &stored),
-        Err(e) => tracing::error!(
-            error = %e,
-            "Failed to store schedule state rows at start: {e}; the tick loop creates missing \
-             rows",
-        ),
-    }
+    let written = state::store_start_states(pool, log, &writes)
+        .await
+        .map_err(SchedulerStartError::ScheduleSync)?;
+    log_start_writes(&writes, &written, &stored);
     Ok(())
 }
 

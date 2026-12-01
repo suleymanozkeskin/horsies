@@ -50,7 +50,8 @@ pub enum MismatchSeen {
 pub enum BootFailureCause {
     /// Repeats: the app or a task module could not be imported.
     AppLoadFailed,
-    /// Repeats: the child could not set up its connection pool.
+    /// Repeats: the child could not set up its connection pool. Can clear
+    /// while another child serves (`kind_at_failure`).
     ChildPoolSetupFailed,
     /// Repeats: the child could not create the event loop for async tasks.
     TaskLoopCreateFailed,
@@ -61,7 +62,8 @@ pub enum BootFailureCause {
     /// failure frame.
     LostBeforeReady { loss: LossCause, exit: ChildExit },
     /// Repeats: no frame within the ready bound of the child
-    /// ([`CHILD_READY_TIMEOUT`] for a slot's child).
+    /// ([`CHILD_READY_TIMEOUT`] for a slot's child). Can clear while another
+    /// child serves (`kind_at_failure`).
     NotReadyInTime,
     /// Repeats: the child speaks another protocol version. A package upgrade
     /// under a running worker gives this; the process supervisor restarts the
@@ -345,7 +347,8 @@ impl BootCounts {
                 wait: outside_kill_delay(self.outside_kills),
             };
         }
-        let counts = match cause.kind() {
+        let kind = kind_at_failure(cause, pool);
+        let counts = match kind {
             CauseKind::Repeats => true,
             CauseKind::CanClear => pool.every_other_slot_down,
         };
@@ -355,7 +358,7 @@ impl BootCounts {
         };
         let exhausted = self.counted >= CHILD_BOOT_ATTEMPTS;
         let failed_boots = NonZeroU32::MIN.saturating_add(failed_boots_while_down);
-        match (exhausted, cause.kind()) {
+        match (exhausted, kind) {
             (true, CauseKind::Repeats) => BootDecision::Exhausted {
                 attempts: self.counted,
                 last: LastRecord::AttemptFailed,
@@ -377,6 +380,34 @@ impl BootCounts {
                 wait: slot_down_delay(failed_boots),
             },
         }
+    }
+}
+
+/// The kind of `cause` at a failed boot of one slot while the rest of the
+/// pool is `pool`. Pure.
+///
+/// A pool setup that failed and a ready frame that did not come in time can
+/// clear while another child serves: that child booted the same code with
+/// the same settings, so the cause is the moment (a connection limit of the
+/// database, a CPU spike), not the code. The slot goes down and boots again
+/// after the slot-down wait; the worker and its other slots go on. With no
+/// other child serving, they repeat. Every other cause has its own kind
+/// ([`BootFailureCause::kind`]).
+fn kind_at_failure(cause: BootFailureCause, pool: PoolAtFailure) -> CauseKind {
+    match cause {
+        BootFailureCause::ChildPoolSetupFailed | BootFailureCause::NotReadyInTime => {
+            match pool.another_child_serves {
+                true => CauseKind::CanClear,
+                false => CauseKind::Repeats,
+            }
+        }
+        BootFailureCause::AppLoadFailed
+        | BootFailureCause::TaskLoopCreateFailed
+        | BootFailureCause::SpawnFailed
+        | BootFailureCause::LostBeforeReady { .. }
+        | BootFailureCause::ProtocolMismatch(_)
+        | BootFailureCause::ResourceShortage(_)
+        | BootFailureCause::ThreadStartRefused => cause.kind(),
     }
 }
 

@@ -1337,7 +1337,7 @@ const LOCKED_ACTION_BOUND: usize = 2;
 /// The session advisory lock key of every installer, Python's and the
 /// core's: the first 8 bytes of SHA-256 of [`INSTALL_LOCK_NAME`], read as a
 /// big-endian signed integer.
-fn install_lock_key() -> i64 {
+pub(crate) fn install_lock_key() -> i64 {
     let digest = Sha256::digest(INSTALL_LOCK_NAME.as_bytes());
     let mut first = [0_u8; 8];
     first.copy_from_slice(&digest[..8]);
@@ -2791,7 +2791,7 @@ async fn claim_in(
 /// - `Lock(WaitBoundReached)`: another installer held the lock for the
 ///   whole wait; this call changed nothing; retryable.
 /// - `Lock(OwnershipLost)`: the install completed and the release found no
-///   lock; not retryable.
+///   lock; retryable: the next install reads the committed state again.
 /// - `Statement`: a statement failed, a deadlock on the last run included.
 ///   Migrations committed before the failure stay. On a database with no
 ///   family row, a failure before the migration that admits this client's

@@ -22,13 +22,19 @@ pub use crate::core::boot_failure::{ShortageErrno, MAX_BOOT_FAILURE_DETAIL_CHARS
 
 /// A boot failure cause that can clear by itself. Only these causes keep a
 /// slot down (Python `ClearableBootCause`,
-/// `clients/python/horsies/core/models/boot_failure.py:167`).
+/// `clients/python/horsies/core/models/boot_failure.py`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClearableBootCause {
     /// A boot step failed with an errno of a resource limit.
     ResourceShortage(ShortageErrno),
     /// The OS refused a thread that the child starts at boot.
     ThreadStartRefused,
+    /// The child could not set up its database connection pool while
+    /// another child of the worker served.
+    ChildPoolSetupFailed,
+    /// The child sent no ready frame within its ready bound while another
+    /// child of the worker served.
+    NotReadyInTime,
 }
 
 /// The cause as short text, as Python's `describe_boot_cause`
@@ -42,6 +48,10 @@ impl fmt::Display for ClearableBootCause {
                 errno.as_str()
             ),
             Self::ThreadStartRefused => formatter.write_str("the OS refused a thread of the child"),
+            Self::ChildPoolSetupFailed => {
+                formatter.write_str("the child could not set up its database connection pool")
+            }
+            Self::NotReadyInTime => formatter.write_str("the child was not ready in time"),
         }
     }
 }
@@ -237,12 +247,11 @@ fn clearable_cause(
             shortage_errno(cause).map(ClearableBootCause::ResourceShortage)
         }
         Some("thread_start_refused") => Ok(ClearableBootCause::ThreadStartRefused),
-        Some(
-            kind @ ("app_load_failed"
-            | "child_pool_setup_failed"
-            | "task_loop_create_failed"
-            | "spawn_failed"),
-        ) => Err(unreadable(format!("cause {kind} cannot keep a slot down"))),
+        Some("child_pool_setup_failed") => Ok(ClearableBootCause::ChildPoolSetupFailed),
+        Some("not_ready_in_time") => Ok(ClearableBootCause::NotReadyInTime),
+        Some(kind @ ("app_load_failed" | "task_loop_create_failed" | "spawn_failed")) => {
+            Err(unreadable(format!("cause {kind} cannot keep a slot down")))
+        }
         _ => Err(unreadable(format!(
             "cause: unknown cause kind {}",
             stored_value_text(cause.get("kind"))
@@ -452,16 +461,31 @@ mod tests {
     /// refusal names the cause.
     #[test]
     fn each_cause_that_repeats_cannot_keep_a_slot_down() {
-        for kind in [
-            "app_load_failed",
-            "child_pool_setup_failed",
-            "task_loop_create_failed",
-            "spawn_failed",
-        ] {
+        for kind in ["app_load_failed", "task_loop_create_failed", "spawn_failed"] {
             assert_eq!(
                 reason(&with_field("cause", json!({"kind": kind})), 2),
                 format!("cause {kind} cannot keep a slot down")
             );
+        }
+    }
+
+    /// A pool setup that failed and a ready frame that did not come in time
+    /// keep a slot down while another child serves: the stored kinds read
+    /// back as their causes.
+    #[test]
+    fn a_pool_setup_or_ready_miss_reads_back_as_a_down_cause() {
+        for (kind, cause) in [
+            (
+                "child_pool_setup_failed",
+                ClearableBootCause::ChildPoolSetupFailed,
+            ),
+            ("not_ready_in_time", ClearableBootCause::NotReadyInTime),
+        ] {
+            let stored = with_field("cause", json!({"kind": kind}));
+            let Ok(SlotHealth::SlotsDown { slots }) = parse_slot_health(&stored, 2) else {
+                panic!("one down slot of {kind}");
+            };
+            assert_eq!(slots.as_slice()[0].cause, cause, "{kind}");
         }
     }
 
@@ -480,6 +504,14 @@ mod tests {
         assert_eq!(
             ClearableBootCause::ThreadStartRefused.to_string(),
             "the OS refused a thread of the child"
+        );
+        assert_eq!(
+            ClearableBootCause::ChildPoolSetupFailed.to_string(),
+            "the child could not set up its database connection pool"
+        );
+        assert_eq!(
+            ClearableBootCause::NotReadyInTime.to_string(),
+            "the child was not ready in time"
         );
     }
 }

@@ -87,6 +87,8 @@ horsies scheduler myapp.instance:app
 horsies scheduler myapp.instance:app --log-level=DEBUG
 ```
 
+The start tries again after a database error that can clear, with the backoff of `AppConfig.resilience` (no limit by default): a database that is down at the start does not stop the scheduler. A refused schedule, an error that does not clear, or the last error after `database_retry_max_attempts` tries exits with code 1. A stop signal during the start exits with code 0. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/#start).
+
 ### horsies check
 
 Validate configuration, task registration, workflow structure, and optionally broker connectivity without starting services. Runs the same validation that workers and schedulers perform at startup.

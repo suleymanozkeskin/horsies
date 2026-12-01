@@ -260,8 +260,8 @@ pub use crate::worker::{
     cli::LogLevel,
     config::WorkerConfig,
     scheduler::service::{
-        ActiveScheduler, SchedulerService, SchedulerStartError, SchedulerStarted, SchedulerStop,
-        SchedulerTickError,
+        ActiveScheduler, SchedulerService, SchedulerStartEnd, SchedulerStartError,
+        SchedulerStarted, SchedulerStop, SchedulerTickError,
     },
     worker::{OnStarted, Worker, WorkerStop},
     WorkerError,

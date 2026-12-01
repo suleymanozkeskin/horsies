@@ -49,6 +49,17 @@ The API is on the client pages: [Schedule Config](/horsies/scheduling/schedule-c
 
 Run the scheduler as its own process, separate from the workers. One scheduler per cluster is sufficient. The Python command is `horsies scheduler`: see the [CLI Reference](/horsies/cli/#horsies-scheduler).
 
+### Start
+
+The scheduler command of each client starts the scheduler in the same steps:
+
+1. It checks the schedules, with no database call: the timezone of each enabled schedule and the send of its task. A refused schedule stops the start before the connect.
+2. It connects, installs the schema, checks the client family of the database, and writes the state rows of new and changed schedules.
+3. When a step of 2 fails with a database error that can clear (the database is down or restarts), the scheduler tries the steps again after a wait. The wait and the number of tries come from the `resilience` section of the app config, the same rule as the worker start: the first wait is `database_retry_initial_ms`, each wait doubles up to `database_retry_max_ms`, and `database_retry_max_attempts` limits the tries (0, the default, tries with no limit). Each failed try writes one error line.
+4. An error that does not clear, a refusal of the release line, or the last error after the tries ends the start, and the command exits with code 1.
+
+A stop signal during the start ends the start and the command exits with code 0. No state row is written then. A schedule section with no schedule connects to nothing.
+
 ## Key Concepts
 
 ### Schedule Name
@@ -120,14 +131,14 @@ Either way the slot already has its task, so the scheduler counts the slot as fi
 
 ### Self-healing state rows
 
-State rows are created at scheduler startup. If a schedule's row
-creation fails there (for example a transient database error during
-`start()`), the schedule is logged as failed and the **tick loop
-recreates the missing row on a later tick** — each tick checks for
-enabled schedules without a state row and re-runs their initialization.
-The same check recovers a row deleted externally. The recreated row's
-`next_run_at` is computed from the database time of the tick, so no
-missed-slot backlog is replayed.
+State rows are created at scheduler startup. If the read or the write of
+the state rows fails there, the start fails, and a database error that can
+clear makes the start try again (see [Start](#start)). After the start, the
+**tick loop recreates a missing row on a later tick**: each tick checks for
+enabled schedules without a state row and creates their rows. This check
+recovers a row deleted externally. The recreated row's `next_run_at` is
+computed from the database time of the tick, so no missed-slot backlog is
+replayed.
 
 ## Configuration Changes
 

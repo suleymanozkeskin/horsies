@@ -47,6 +47,12 @@ fn manifest_of(enabled: bool, schedules: &Value) -> SchedulerManifest {
         "manifest_version": 1,
         "enabled": enabled,
         "check_interval_seconds": 1,
+        "resilience": {
+            "database_retry_initial_ms": 500,
+            "database_retry_max_ms": 30_000,
+            "database_retry_max_attempts": {"kind": "NO_LIMIT"},
+            "notify_poll_interval_ms": 5_000
+        },
         "schedules": schedules
     });
     parse_scheduler_manifest(&document.to_string())

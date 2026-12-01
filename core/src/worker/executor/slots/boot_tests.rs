@@ -398,6 +398,51 @@ async fn one_slot_short_of_resources_is_down_while_the_other_serves() {
     stop_pool(pool, spawner).await;
 }
 
+/// A child whose pool setup fails while another child serves takes only
+/// its slot down: the slot holds the cause, the other slot serves, and the
+/// pool does not fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down() {
+    let dir = TestDir::new();
+    let init = isolated_init();
+    let no_pool = boot_failed(
+        ReportedBootCause::ChildPoolSetupFailed,
+        "OperationalError",
+        "too many connections",
+    );
+    let script = format!(
+        "{}case $n in 1) {};; *) {};; esac",
+        ticket(&dir),
+        idle_child(&init),
+        fail_boot(&init, &no_pool),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 2, isolated_config(shell(&script)));
+
+    until(
+        "the slot whose pool setup fails is down and the other serves",
+        STATE_WAIT,
+        &[Shown::Board(&board), Shown::Tickets(&dir)],
+        || {
+            let phases = board.phases_of(ExecutionClass::Isolated);
+            phases
+                .iter()
+                .any(|phase| matches!(phase, SlotPhase::Down(_)))
+                && phases
+                    .iter()
+                    .any(|phase| matches!(phase, SlotPhase::Serving { .. }))
+        },
+    )
+    .await;
+
+    let down = board.down_slots();
+    assert_eq!(down.len(), 1);
+    assert_eq!(down[0].1.cause, BootFailureCause::ChildPoolSetupFailed);
+    assert_eq!(isolated_capacity(&pool.service()), 1);
+    assert_eq!(board.health(), PoolHealth::Serving);
+    stop_pool(pool, spawner).await;
+}
+
 /// Python `TestDownSlots::test_the_first_start_stops_when_no_slot_boots`:
 /// every slot is down, so the failed boots count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

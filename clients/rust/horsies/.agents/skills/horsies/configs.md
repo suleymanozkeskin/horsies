@@ -417,7 +417,7 @@ fn main() -> ExitCode {
 | Command | Does |
 |---|---|
 | `<binary> worker --profile <name> [--log-level LEVEL] [--metrics-listen HOST:PORT]` | Starts a worker of one profile. A missing or unknown `--profile` exits 1 and lists the profile names. The check without the schedules runs first. `--metrics-listen` serves `GET /metrics`, `GET /livez` and `GET /readyz` (no default; `WorkerRunOptions::with_metrics_listen(ListenAddress)` in a binary that owns its `main`) |
-| `<binary> scheduler [--log-level LEVEL]` | Starts the scheduler of `AppConfig.schedule`. Exits 1 when there is no schedule section or `schedule.enabled` is `false` |
+| `<binary> scheduler [--log-level LEVEL]` | Starts the scheduler of `AppConfig.schedule`. Exits 1 when there is no schedule section or `schedule.enabled` is `false`. The start tries again after a database error that can clear, with the backoff of `AppConfig.resilience` (no limit by default) |
 | `<binary> check [--live] [--log-level LEVEL]` | Checks the app. `--log-level` default `WARNING` |
 | `<binary> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` (Prometheus text format 0.0.4). `--metrics-listen` is required: `HOST:PORT` or `[IPV6]:PORT`. Reads at start, then at most once per 15 s; a scrape never reads. Exits 1 when the config does not build a handle or the address does not bind |
 
