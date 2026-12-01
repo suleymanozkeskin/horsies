@@ -46,6 +46,8 @@ mod claim_lost_stop_tests;
 #[cfg(test)]
 mod claim_plan_tests;
 #[cfg(test)]
+mod end_hold_tests;
+#[cfg(test)]
 mod exit_not_seen_tests;
 #[cfg(test)]
 mod held_dispatch_tests;
@@ -119,9 +121,10 @@ pub use dispatch::{CancelEnd, TimeoutCancel};
 #[cfg(test)]
 pub(crate) use outcome::test_successes;
 pub use outcome::OutcomeWriter;
+pub(crate) use pool::watched_placement;
 pub use pool::{
-    watched_placement, ChildPlacement, ExitNotSeen, IsolatedPool, IsolatedPoolConfig, MemoryLimit,
-    Placed, PlacementReceipt, PlacementWatch, PoolStopReport, Submitted, TaskLimit,
+    ChildPlacement, ExitNotSeen, IsolatedPool, IsolatedPoolConfig, MemoryLimit, Placed,
+    PlacementReceipt, PlacementWatch, PoolStopReport, Submitted, TaskLimit,
 };
 pub use route::{
     describe_claim_plan, dispatch_route, unserved_classes_line, ClaimRoute, DispatchRoute,

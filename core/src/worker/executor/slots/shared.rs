@@ -329,7 +329,7 @@ impl SharedPool {
     /// the pool's kind is a defect of the route: it crashes loud.
     #[cfg(test)]
     pub fn submit(&self, task: &ClaimedTask, input: TaskInputText, work: SharedWork) -> Submitted {
-        let (watch, _receipt) = super::pool::watched_placement();
+        let (watch, _receipt) = super::pool::test_watched_placement();
         self.submit_watched(task, input, work, watch)
     }
 

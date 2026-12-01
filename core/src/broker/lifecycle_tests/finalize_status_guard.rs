@@ -250,7 +250,7 @@ async fn workflow_success_blocks_on_ownership_mismatch() {
             worker_id: worker_id.to_owned(),
             claimed_at: generation(),
         },
-        result_json: r#"{"ok": 1}"#.to_owned(),
+        result_json: r#"{"ok": 1}"#.into(),
         placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
     };
 

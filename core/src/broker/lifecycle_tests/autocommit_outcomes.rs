@@ -292,7 +292,7 @@ async fn a_dead_connection_fails_phase_two_as_retryable() {
     match result {
         Err(error) => {
             assert_eq!(error.stage, FinalizeStage::Phase2Workflow);
-            assert!(error.retryable, "{error}");
+            assert!(error.retryable(), "{error}");
         }
         Ok(()) => panic!("the wake succeeded on a dead connection"),
     }

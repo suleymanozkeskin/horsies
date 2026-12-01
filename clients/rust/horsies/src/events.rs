@@ -31,8 +31,8 @@ pub use horsies_core::events::{
     AttemptRecord, AttemptRecorded, AttemptStart, ChildReplaced, ChildResult, ChildStarted,
     ClaimReleased, CustomCodeText, LostClaimEnd, OperatorCancelEnd, Priority, QueueName,
     RecoveryAction, ReleaseReason, ReplaceReason, RetryCount, RunTrace, ShortageErrno, SlotDown,
-    SlotDownCause, SlotIndex, SlotRecovered, StopReason, TaskClaimed, TaskName, TaskRecovered,
-    TraceCarrierText, UnionEvent, WorkerDecision, WorkerIdText, WorkflowPlace,
+    SlotDownCause, SlotIndex, SlotRecovered, SpanEndState, StopReason, TaskClaimed, TaskName,
+    TaskRecovered, TraceCarrierText, UnionEvent, WorkerDecision, WorkerIdText, WorkflowPlace,
 };
 pub use horsies_core::{
     HandlerError, HANDLER_DRAIN, HANDLER_ERROR_LOG_EVERY, HANDLER_QUEUE_EVENTS,

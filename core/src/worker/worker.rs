@@ -50,6 +50,7 @@ use crate::worker::claim_pass::{
     claim_for_dispatch, BrokerClaimSteps, ClaimBatchLimit, ClaimPassCounts, RegisteredClasses,
 };
 use crate::worker::config::WorkerConfig;
+use crate::worker::end_write_span::{EndHolding, HeldSpan};
 use crate::worker::error::WorkerError;
 use crate::worker::executor::handler_child::{
     HandlerChildMetrics, HandlerChildRun, HandlerChildStopped, HandlerChildView, HANDLER_STOP_FLUSH,
@@ -921,6 +922,12 @@ fn claimed_of(row: ClaimedRow) -> Claimed {
 /// of the task; the attempt row of the end keeps the slot wait from `read`
 /// to the placement (`ChildPlacement::attempt_placement`). Returns how the
 /// write settled.
+///
+/// A placed attempt comes with its hand-over of the held ends, taken when
+/// the child took the run. It drops only after `writer` read the end and
+/// took its hold: so from the dispatch to the end of the write, the liveness
+/// watchdog sees the attempt held at every moment. The hold of the end drops
+/// inside the write, so it is given back before this returns.
 pub(crate) async fn follow_attempt<W: EndWrites>(
     writer: &W,
     telemetry: &WorkerTelemetry,
@@ -929,10 +936,14 @@ pub(crate) async fn follow_attempt<W: EndWrites>(
     receipt: PlacementReceipt,
     submitted: Submitted,
 ) -> Settlement {
-    let placement = receipt.placement().await;
+    let received = receipt.placement().await;
+    let placement = received.placement();
     telemetry.attempt_placed(task, read, &placement);
     let end = attempt_end(submitted).await;
     let read_end = writer.read_end(task, end);
+    // The end is held (or will get its one send) from here on: the hand-over
+    // ends after the read.
+    drop(received);
     let noted = telemetry.attempt_ended(task, &placement, W::view(&read_end));
     let settled = writer
         .write_end(task, read_end, placement.attempt_placement(read))
@@ -1648,7 +1659,8 @@ impl Worker {
 
     /// The finalize batcher of the plain successes, on the worker pool of
     /// the broker: as many flushers as its batch connections leave after the
-    /// claim pass, and a queue bound of the pending limit.
+    /// claim pass, a queue bound of the pending limit, and the uncut
+    /// end-write deadline of the pool as its statement bound.
     ///
     /// Errors: [`WorkerError::Broker`] when the broker's core pools cannot
     /// be built; [`WorkerError::Config`] when its main pool keeps no reserve
@@ -1675,6 +1687,7 @@ impl Worker {
             .map_err(|refused| WorkerError::Config(refused.to_string()))?;
         Ok(FinalizeBatcher::new(
             WorkerPoolSuccessWrite::new(Arc::clone(&self.broker), self.worker_id.clone()),
+            open.main().end_write_bound(),
             pending_task_limit(&self.profile.profile, self.app_config.prefetch_buffer),
             flushers,
         ))
@@ -1840,7 +1853,7 @@ impl Worker {
         let claimed = claimed_of(row);
         let task = claimed.task.clone();
         let telemetry = self.telemetry.clone();
-        let (watch, receipt) = watched_placement();
+        let (watch, receipt) = watched_placement(writer.held_ends());
         let submitted = children.submit_watched(claimed, watch);
         let writer = Arc::clone(writer);
         let released = Arc::clone(&self.capacity_released);
@@ -2087,6 +2100,18 @@ impl Worker {
             self.cancel.clone(),
         );
 
+        // Each end is held from its read for min(RB, F), or gets one send
+        // when it is not held.
+        let finalizing_stale_threshold =
+            Duration::from_millis(self.app_config.recovery.finalizing_stale_threshold_ms);
+        let holding = EndHolding::new(
+            held_ends.clone(),
+            HeldSpan::of_config(
+                liveness_setup.ride_through.regain_bound(),
+                finalizing_stale_threshold,
+            ),
+            finalizing_stale_threshold,
+        );
         let writer = Arc::new(
             OutcomeWriter::new(
                 Arc::clone(&self.broker),
@@ -2094,6 +2119,7 @@ impl Worker {
                 self.worker_id.clone(),
                 self.app_config.payload.clone(),
                 batcher.clone(),
+                holding,
             )
             .with_telemetry(self.telemetry.clone()),
         );
@@ -4616,6 +4642,7 @@ mod tests {
             "worker-1".to_owned(),
             crate::core::config::payload::PayloadPolicy::default(),
             crate::worker::executor::slots::test_successes(broker, "worker-1"),
+            crate::worker::executor::slots::outcome::test_holding(),
         );
         // The in-process run reports no start; the writer does not read it.
         let reported = AttemptEnd::reported(end.clone(), crate::events::AttemptStart::NotReported);
@@ -4670,6 +4697,7 @@ mod tests {
             fence,
             is_workflow_task,
             crate::core::lifecycle::AttemptPlacement::NotObserved,
+            crate::worker::execution::test_end_write_deadline(broker),
         )
         .await
         {
@@ -5552,7 +5580,7 @@ mod tests {
         };
 
         assert_eq!(err.stage, FinalizeStage::Phase1Persist);
-        assert!(err.retryable);
+        assert!(err.retryable());
 
         let (status, result, error_code) = fetch_task_state(&pool, &task_id).await;
         assert_eq!(status, "RUNNING");
@@ -6589,3 +6617,6 @@ mod metrics_endpoint_tests;
 
 #[cfg(test)]
 mod start_tests;
+
+#[cfg(test)]
+mod end_hold_wake_tests;

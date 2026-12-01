@@ -24,6 +24,8 @@
 //! retry ended the claim generation), and a committed release as `LostClaim`
 //! or a new `Released` when the row was claimed again by this worker.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
@@ -31,7 +33,7 @@ use crate::core::lifecycle::{
     decode_failed_attempt_row, decode_workflow_success_row, AttemptPlacement, FailedAttemptOutcome,
     OwnedClaim, RetryRefusal, UnreportedAttemptOutcome, WorkflowSuccessOutcome,
 };
-use crate::db::{CheckoutClass, CorePool, ParameterType, Row, TypedStatement};
+use crate::db::{CheckoutClass, CorePool, ParameterType, Row, TypedStatement, WorkDeadline};
 use crate::log_targets::{FAILED_ATTEMPT, WORKFLOW_SUCCESS};
 
 use super::error::BrokerError;
@@ -184,12 +186,13 @@ impl ClaimedRowRule {
 
 /// The success of a RUNNING workflow task, for one statement. `placement`
 /// is the placement of the attempt that the phase record of the attempt row
-/// keeps.
+/// keeps. The result envelope is shared: a send again clones the pointer,
+/// not the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishWorkflowSuccess {
     pub task_id: Uuid,
     pub fence: OwnedClaim,
-    pub result_json: String,
+    pub result_json: Arc<str>,
     pub placement: AttemptPlacement,
 }
 
@@ -208,8 +211,9 @@ pub(crate) async fn finish_failed_attempt(
     pool: &CorePool,
     log: StatementLog,
     command: &FinishFailedAttempt,
+    deadline: WorkDeadline,
 ) -> Result<FailedAttemptOutcome, BrokerError> {
-    match run_failed_attempt(pool, log, command, ClaimedRowRule::Refuse).await? {
+    match run_failed_attempt(pool, log, command, ClaimedRowRule::Refuse, deadline).await? {
         UnreportedAttemptOutcome::Failed(outcome) => {
             log_failed_attempt(command, &outcome);
             Ok(outcome)
@@ -237,8 +241,9 @@ pub(crate) async fn finish_unreported_attempt(
     pool: &CorePool,
     log: StatementLog,
     command: &FinishFailedAttempt,
+    deadline: WorkDeadline,
 ) -> Result<UnreportedAttemptOutcome, BrokerError> {
-    let outcome = run_failed_attempt(pool, log, command, ClaimedRowRule::Release).await?;
+    let outcome = run_failed_attempt(pool, log, command, ClaimedRowRule::Release, deadline).await?;
     match &outcome {
         UnreportedAttemptOutcome::Failed(failed) => log_failed_attempt(command, failed),
         UnreportedAttemptOutcome::Released(released) => tracing::debug!(
@@ -254,12 +259,14 @@ pub(crate) async fn finish_unreported_attempt(
     Ok(outcome)
 }
 
-/// Run `horsies_finish_failed_attempt` under `rule` and decode its one row.
+/// Run `horsies_finish_failed_attempt` under `rule` within `deadline` and
+/// decode its one row.
 async fn run_failed_attempt(
     pool: &CorePool,
     log: StatementLog,
     command: &FinishFailedAttempt,
     rule: ClaimedRowRule,
+    deadline: WorkDeadline,
 ) -> Result<UnreportedAttemptOutcome, BrokerError> {
     let (retry_kind, expected_retry_count, delay_seconds, placement) = match command.retry {
         RetryRequest::NoRetry => ("NONE", None, None, None),
@@ -304,7 +311,7 @@ async fn run_failed_attempt(
         .finish();
     log.log(statement);
     let rows = pool
-        .query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
+        .query(CheckoutClass::Reserved, &bound, deadline)
         .await?;
     let row = exactly_one(rows, statement, command.task_id)?;
     decode_failed_attempt_row(&row).map_err(|error| {
@@ -322,22 +329,24 @@ pub(crate) async fn finish_workflow_success(
     pool: &CorePool,
     log: StatementLog,
     command: &FinishWorkflowSuccess,
+    deadline: WorkDeadline,
 ) -> Result<WorkflowSuccessOutcome, BrokerError> {
     let placement_kind = command.placement.kind_sql();
     let slot_wait_us = command.placement.slot_wait_us();
+    let result_json: &str = &command.result_json;
     let statement = &FINISH_WORKFLOW_SUCCESS;
     let bound = statement
         .bind()
         .value(&command.task_id)
         .value(&command.fence.worker_id)
         .value(&command.fence.claimed_at)
-        .value(&command.result_json)
+        .value(&result_json)
         .value(&placement_kind)
         .value(&slot_wait_us)
         .finish();
     log.log(statement);
     let rows = pool
-        .query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
+        .query(CheckoutClass::Reserved, &bound, deadline)
         .await?;
     let row = exactly_one(rows, statement, command.task_id)?;
     let outcome = decode_workflow_success_row(&row).map_err(|error| {

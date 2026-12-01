@@ -1090,7 +1090,7 @@ async fn a_refused_wake_of_a_plain_task_is_a_phase_two_error_not_retried() {
     match result {
         Err(error) => {
             assert_eq!(error.stage, FinalizeStage::Phase2Workflow);
-            assert!(!error.retryable, "{error}");
+            assert!(!error.retryable(), "{error}");
             assert!(error.message.contains("channel name too long"), "{error}");
         }
         Ok(()) => panic!("phase 2 returned Ok for a refused wake"),
@@ -1169,7 +1169,7 @@ async fn a_transient_error_at_the_consume_is_a_retryable_phase_two_error() {
     match result {
         Err(error) => {
             assert_eq!(error.stage, FinalizeStage::Phase2Workflow);
-            assert!(error.retryable, "{error}");
+            assert!(error.retryable(), "{error}");
         }
         Ok(()) => panic!("phase 2 returned Ok while the workflow row was locked"),
     }
