@@ -1919,6 +1919,7 @@ impl OutcomeWriter {
                     &self.broker,
                     &task.queue_name,
                     task.task_id,
+                    task.log(),
                     reclaim_wait,
                 );
                 Settlement::Written(WrittenEnd::ClaimReleased)

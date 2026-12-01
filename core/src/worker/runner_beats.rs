@@ -1490,7 +1490,7 @@ async fn renew_child_lease(
         LeaseRenewal::WriteFailed(kind) => tracing::debug!(
             pid = child.pid.get(),
             error = ?kind,
-            "the claim lease of a child was not renewed: its socket is closed",
+            "the claim lease of a child was not renewed: its socket is closed ({kind:?})",
         ),
         LeaseRenewal::WriteStalled => {
             tracing::error!(
