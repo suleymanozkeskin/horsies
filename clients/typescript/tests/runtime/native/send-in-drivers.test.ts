@@ -35,7 +35,7 @@ const receipt = defineTask({ name: "send_in_receipt_probe", input: { orderId: h.
 /** A retention period that no install of the tests registers. */
 const UNREGISTERED_DAYS = 1777;
 
-type SendOutcome = Result<Queued<TaskSendApplied<null, never>, TaskSendRefused>, TaskSendInError>;
+type SendOutcome = Result<Queued<TaskSendApplied<null, string>, TaskSendRefused>, TaskSendInError>;
 
 /** The part of a `pg` client that the tests call. */
 interface PgTestClient {
@@ -175,7 +175,7 @@ const DRIVERS: readonly { readonly name: string; readonly run: typeof inPg }[] =
 ];
 
 /** The command id of a queued send. */
-function queued(outcome: SendOutcome): CommandId<TaskSendApplied<null, never>, TaskSendRefused> {
+function queued(outcome: SendOutcome): CommandId<TaskSendApplied<null, string>, TaskSendRefused> {
   assert.ok(outcome.ok, JSON.stringify(outcome));
 
   return outcome.value.commandId;
@@ -197,6 +197,7 @@ describe("app.sendIn with a database", () => {
       const commandId = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
         app.sendIn({ transaction, database: "core" }, receipt, { orderId: 1 }),
       ));
+
       const answer = await app.commandResult(commandId);
 
       assert.ok(answer.ok && answer.value.kind === "commandApplied", JSON.stringify(answer));
@@ -225,9 +226,11 @@ describe("app.sendIn with a database", () => {
 
     test(`${driver.name}: a key that another command holds is refused at the call, and the transaction stays usable`, async () => {
       const key = `send-in-key-${randomUUID()}`;
+
       const holder = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
         app.sendIn({ transaction, database: "core" }, receipt, { orderId: 4 }, { idempotencyKey: key }),
       ));
+
       const refused = await driver.run(testDatabaseUrl(), "commit", async (transaction) => {
         const outcome = await app.sendIn({ transaction, database: "core" }, receipt, { orderId: 5 }, { idempotencyKey: key });
         const usable = await transaction.queryOne({ name: "probe", sql: "SELECT 1::text", parameters: [], columns: [{ name: "text", type: "text" }] });

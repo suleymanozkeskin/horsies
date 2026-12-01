@@ -43,7 +43,7 @@ export type SendInFailureRead = { readonly kind: "failed"; readonly error: SendI
 
 /** The core operations of a send in the caller's transaction, in the form of any thread. */
 export interface SendInCore {
-  prepare(request: EnqueueRequest, trace: TraceArgument): Promise<SendInPreparation | SeatRelayFullOutcome>;
+  prepare(request: EnqueueRequest, trace: TraceArgument, database: string): Promise<SendInPreparation | SeatRelayFullOutcome>;
   answer(row: SendInRow): Promise<SendInAnswerRecord | SeatRelayFullOutcome>;
   failure(database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead | SeatRelayFullOutcome>;
   commandResult(commandId: string): Promise<CommandRead | SeatRelayFullOutcome>;
@@ -51,7 +51,7 @@ export interface SendInCore {
 
 /** One operation that a seat isolate asks its child's main thread for. */
 export type SendInSeatOperation =
-  | { readonly kind: "prepare"; readonly request: EnqueueRequest; readonly trace: TraceArgument }
+  | { readonly kind: "prepare"; readonly request: EnqueueRequest; readonly trace: TraceArgument; readonly database: string }
   | { readonly kind: "answer"; readonly row: SendInRow }
   | { readonly kind: "failure"; readonly database: string; readonly sqlState: SqlStateRecord }
   | { readonly kind: "commandResult"; readonly commandId: string };
@@ -86,7 +86,8 @@ export function sendInCoreOf(core: CoreAccess): SendInCore {
 /** The operations on the addon of a main thread, with the app's core handle. */
 export function addonSendInCore(handle: CoreHandle): SendInCore {
   return Object.freeze({
-    prepare: async (request: EnqueueRequest, trace: TraceArgument) => prepareSendIn(handle, request, trace),
+    prepare: async (request: EnqueueRequest, trace: TraceArgument, database: string) =>
+      prepareSendIn(handle, request, trace, database),
     answer: async (row: SendInRow) =>
       sendInAnswer(handle, row.request, row.trace, row.installationId, row.database, row.row),
     failure: async (database: string, sqlState: SqlStateRecord): Promise<SendInFailureRead> => ({
@@ -115,8 +116,8 @@ function relayedSendInCore(relay: SeatRelay): SendInCore {
   };
 
   return Object.freeze({
-    prepare: async (request: EnqueueRequest, trace: TraceArgument) => {
-      const reply = await ask({ kind: "prepare", request, trace });
+    prepare: async (request: EnqueueRequest, trace: TraceArgument, database: string) => {
+      const reply = await ask({ kind: "prepare", request, trace, database });
 
       return reply.kind === "prepare" ? reply.prepared : relayFullOr(reply, "prepare");
     },
@@ -154,7 +155,7 @@ function relayFullOr(
 export async function serveSendInSeatOperation(core: SendInCore, operation: SendInSeatOperation): Promise<SendInSeatReply> {
   switch (operation.kind) {
     case "prepare":
-      return { kind: "prepare", prepared: mainThreadAnswer(await core.prepare(operation.request, operation.trace)) };
+      return { kind: "prepare", prepared: mainThreadAnswer(await core.prepare(operation.request, operation.trace, operation.database)) };
     case "answer":
       return { kind: "answer", answer: mainThreadAnswer(await core.answer(operation.row)) };
     case "failure":

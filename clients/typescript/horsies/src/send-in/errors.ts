@@ -112,7 +112,10 @@ interface SendInErrorFields<K extends string, C extends TaskSendInErrorCode> {
   readonly retry: SendInRetry;
 }
 
-/** The app declares no app database `database`. No statement ran. */
+/**
+ * The app declares no app database `database`. No statement ran. The call checks the name against the app's config,
+ * and the handle that sends (in a task child, the child's producer handle) checks it a second time.
+ */
 export interface TaskSendInAppDatabaseNotDeclared
   extends SendInErrorFields<"appDatabaseNotDeclared", typeof TaskSendInErrorCode.APP_DATABASE_NOT_DECLARED> {
   readonly database: string;
@@ -300,6 +303,14 @@ function detailError(detail: SendInErrorDetail, fields: RecordFields, driverErro
   const code = TaskSendInErrorCode;
 
   switch (detail.kind) {
+    case "appDatabaseNotDeclared":
+      return {
+        kind: detail.kind,
+        code: code.APP_DATABASE_NOT_DECLARED,
+        ...fields,
+        database: detail.database,
+        declared: Object.freeze([...detail.declared]),
+      };
     case "handleConnectFailed":
       return { kind: detail.kind, code: code.HANDLE_CONNECT_FAILED, ...fields, cause: coreFailureOf(detail.cause) };
     case "releaseLineAdvanced":

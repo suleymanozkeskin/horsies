@@ -11,12 +11,23 @@ import { sendTaskIn } from "../../../horsies/src/send-in/send-in.ts";
 import { operationLane } from "../../../horsies/src/seats/lanes.ts";
 import { AddonOutsideMainThread } from "../../../horsies/src/thrown-errors.ts";
 import { TASK_ID } from "../app/support.ts";
-import { fakeSendInCore, fakeTransaction, PREPARED_SEND_IN, QUEUED, RELAY_FULL, receipt, sendInHarness } from "./support.ts";
+import {
+  fakeSendInCore,
+  fakeTransaction,
+  PREPARED_SEND_IN,
+  QUEUED,
+  RELAY_FULL,
+  receipt,
+  REQUEST,
+  SEND_IN_ROW,
+  sendInHarness,
+} from "./support.ts";
 
 /** A relay that serves each send-in operation on `served` (the main thread's core) and records it. */
 function servingRelay(): { readonly relay: SeatRelay; readonly sent: SendInSeatOperation[] } {
   const served = fakeSendInCore().core;
   const sent: SendInSeatOperation[] = [];
+
   const relay: SeatRelay = {
     request: async <A extends keyof SeatOperationMap>(area: A, operation: SeatOperationMap[A]["operation"]) => {
       assert.equal(area, "sendIn");
@@ -62,8 +73,8 @@ describe("a send in the caller's transaction from a seat isolate", () => {
   });
 
   test("the answer of the row is answered at once; the other operations wait for I/O", () => {
-    const request = { kind: "prepare", request: {} as never, trace: { kind: "noCarrier" } } as const;
-    const answer = { kind: "answer", row: {} as never } as const;
+    const request = { kind: "prepare", request: REQUEST, trace: { kind: "noCarrier" }, database: "core" } as const;
+    const answer = { kind: "answer", row: SEND_IN_ROW } as const;
 
     assert.equal(operationLane({ area: "sendIn", operation: answer }), "answeredAtOnce");
     assert.equal(operationLane({ area: "sendIn", operation: request }), "waitsForIo");
@@ -74,11 +85,11 @@ describe("a send in the caller's transaction from a seat isolate", () => {
   test("the main thread serves each operation with a reply of its kind", async () => {
     const { core } = fakeSendInCore();
 
-    assert.deepEqual(await serveSendInSeatOperation(core, { kind: "prepare", request: {} as never, trace: { kind: "noCarrier" } }), {
+    assert.deepEqual(await serveSendInSeatOperation(core, { kind: "prepare", request: REQUEST, trace: { kind: "noCarrier" }, database: "core" }), {
       kind: "prepare",
       prepared: PREPARED_SEND_IN,
     });
-    assert.deepEqual(await serveSendInSeatOperation(core, { kind: "answer", row: {} as never }), { kind: "answer", answer: QUEUED });
+    assert.deepEqual(await serveSendInSeatOperation(core, { kind: "answer", row: SEND_IN_ROW }), { kind: "answer", answer: QUEUED });
     assert.deepEqual(await serveSendInSeatOperation(core, { kind: "commandResult", commandId: TASK_ID }), {
       kind: "commandResult",
       read: { kind: "read", result: { kind: "commandNotRecorded" } },
@@ -89,6 +100,6 @@ describe("a send in the caller's transaction from a seat isolate", () => {
 test("a worker thread with no core throws AddonOutsideMainThread at each operation", async () => {
   const core = sendInCoreOf({ kind: "noCore" });
 
-  await assert.rejects(core.prepare({} as never, { kind: "noCarrier" }), AddonOutsideMainThread);
+  await assert.rejects(core.prepare(REQUEST, { kind: "noCarrier" }, "core"), AddonOutsideMainThread);
   await assert.rejects(core.commandResult(TASK_ID), AddonOutsideMainThread);
 });

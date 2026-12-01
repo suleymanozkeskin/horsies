@@ -11,6 +11,7 @@
 // The rules are the core's (`core/src/core/config/app_databases.rs`). They are checked here in TypeScript because the
 // config of a seat isolate is parsed without the addon; the bridge checks the name again at each send.
 
+import { isObjectLike } from "../codec/values.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 
 /** The longest app database name in bytes: `NAMEDATALEN` - 1 of PostgreSQL. */
@@ -224,7 +225,27 @@ export function lookupAppDatabase(databases: AppDatabases, name: string): AppDat
   return declared.has(name) ? { kind: "declared", name } : { kind: "notDeclared", declared: databases.names };
 }
 
+/** The manifest text of one location (the core's `AppDatabaseManifest`). */
+const LOCATION_KIND: { readonly [K in AppDatabaseLocation["kind"]]: string } = {
+  sameAsHorsiesDatabase: "SAME_AS_HORSIES_DATABASE",
+};
+
+/**
+ * The core's JSON form of a set: the manifest map of the core's `AppConfig.app_databases`,
+ * `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}`. A set that `AppDatabases.parse` did not make is a defect of the
+ * caller's code: `TypeError`. Pure.
+ */
+export function appDatabasesManifest(databases: AppDatabases): { readonly [name: string]: { readonly kind: string } } {
+  const declared = DECLARED.get(databases);
+
+  if (declared === undefined) {
+    throw new TypeError("appDatabases: the value is not made by AppDatabases.parse or AppDatabases.none");
+  }
+
+  return Object.fromEntries([...declared].map(([name, location]) => [name, { kind: LOCATION_KIND[location.kind] }]));
+}
+
 /** Whether `value` is a set that `AppDatabases.parse` or `AppDatabases.none` made. Pure. */
 export function isAppDatabases(value: unknown): value is AppDatabases {
-  return typeof value === "object" && value !== null && DECLARED.has(value);
+  return isObjectLike(value) && DECLARED.has(value);
 }

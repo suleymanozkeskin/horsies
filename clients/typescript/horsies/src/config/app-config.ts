@@ -3,9 +3,10 @@
 //
 // - A field that the config leaves out is left out of the text, so the core's default applies: each default has one
 //   source.
-// - `schemaMode`, `logFormat`, `tracing` and `appDatabases` are not fields of the core's `AppConfig`: the parsed config
-//   keeps the first two with their defaults filled (`process-settings.ts`), `Horsies.create` reads `tracing`, and
-//   `app.sendIn` reads `appDatabases` (`AppDatabases.parse` checked its entries).
+// - `schemaMode`, `logFormat` and `tracing` are not fields of the core's `AppConfig`: the parsed config keeps the first
+//   two with their defaults filled (`process-settings.ts`), and `Horsies.create` reads `tracing`.
+// - `appDatabases` is the core's `app_databases`, written as its manifest map; `AppDatabases.parse` checked its entries,
+//   and the parsed config keeps the set for `app.sendIn`.
 // - The parse checks only what the core's config reader needs before it can read the text (`checked.ts`); the core
 //   checks every rule of the config (the bridge's `checkAppConfig`).
 // - A refusal of the cluster cap has the code `HRS-201`; a refusal of a claim field has the code of the prefetch
@@ -46,7 +47,12 @@ import { type ResilienceConfigInput, resilienceJson } from "./resilience.ts";
 import { type RetentionConfigInput, retentionJson } from "./retention.ts";
 import type { EnvironmentRead } from "./secret.ts";
 import { type WorkerProfileInput, workerProfilesJson } from "./worker-profiles.ts";
-import { type AppDatabases, AppDatabases as AppDatabasesParser, isAppDatabases } from "../send-in/app-databases.ts";
+import {
+  type AppDatabases,
+  AppDatabases as AppDatabasesParser,
+  appDatabasesManifest,
+  isAppDatabases,
+} from "../send-in/app-databases.ts";
 
 /**
  * How a worker claims tasks:
@@ -159,14 +165,15 @@ const SOFT_CAP_PREFETCH_BUFFER: IntegerBound = Object.freeze({
  */
 export function parseAppConfig(input: AppConfigInput, environment: EnvironmentRead): Result<AppConfig, readonly HorsiesError[]> {
   const horizon = checkedKeyHorizon(input.idempotencyKeyHorizon, "idempotencyKeyHorizon");
-  const parsed = coreConfigObject(input, environment, horizon);
+  const appDatabases = appDatabasesOf(input.appDatabases);
+  const parsed = coreConfigObject(input, environment, horizon, appDatabases);
 
   switch (parsed.kind) {
     case "refused":
       return err(parsed.refusals);
     case "accepted":
       // The object holds the member of the horizon, so an accepted object comes with an accepted horizon.
-      return horizon.kind === "accepted" ? ok(appConfigOf(input, parsed.value, horizon.value)) : err(horizon.refusals);
+      return horizon.kind === "accepted" ? ok(appConfigOf(input, parsed.value, horizon.value, appDatabases)) : err(horizon.refusals);
     default:
       return unreachable(parsed, "parseAppConfig");
   }
@@ -201,6 +208,7 @@ function coreConfigObject(
   input: AppConfigInput,
   environment: EnvironmentRead,
   horizon: Checked<KeyHorizonMicros>,
+  appDatabases: AppDatabases,
 ): Checked<ConfigObject> {
   return checkedObject([
     queueEntries(input),
@@ -224,6 +232,7 @@ function coreConfigObject(
       workerProfilesJson(profiles, "workerProfiles"),
     ),
     entry("resend_on_transient_error", accepted(input.resendOnTransientError === true)),
+    optionalEntry("app_databases", input.appDatabases, () => accepted(appDatabasesManifest(appDatabases))),
   ]);
 }
 
@@ -273,7 +282,12 @@ function claimEntries(claim: ClaimMode | undefined, path: string): Checked<reado
 }
 
 /** The parsed config of an accepted input, its core object and its key horizon. Pure. */
-function appConfigOf(input: AppConfigInput, core: ConfigObject, keyHorizon: KeyHorizonMicros): AppConfig {
+function appConfigOf(
+  input: AppConfigInput,
+  core: ConfigObject,
+  keyHorizon: KeyHorizonMicros,
+  appDatabases: AppDatabases,
+): AppConfig {
   const config = {
     queues: queueSetupOf(input),
     resendOnTransientError: input.resendOnTransientError === true,
@@ -281,7 +295,7 @@ function appConfigOf(input: AppConfigInput, core: ConfigObject, keyHorizon: KeyH
     logFormat: logFormatOf(input.logFormat),
     keyHorizon,
     coreConfigJson: JSON.stringify(core),
-    appDatabases: appDatabasesOf(input.appDatabases),
+    appDatabases,
   };
 
   return Object.freeze(Object.defineProperty(config, "coreConfigJson", { enumerable: false }));

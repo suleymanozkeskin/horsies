@@ -1,8 +1,9 @@
 //! The send of a task in a transaction that the caller owns, and the read of
 //! a command's answer.
 //!
-//! - `prepareSendIn`: the core's checks of the send that need no connection
-//!   (`CheckedSend::check`), then what the app's handle gives the send
+//! - `prepareSendIn`: the app database as the sending handle declares it
+//!   (a second check after the package's), the core's checks of the send
+//!   that need no connection (`CheckedSend::check`), then what the app's handle gives the send
 //!   (`PostgresBroker::send_in_installation`: the schema install by the
 //!   handle's schema mode, the client family check, the installation id),
 //!   then the statement (`CheckedSend::send_in_statement`). The package runs
@@ -24,10 +25,11 @@
 //! value; a value that the package should have refused first throws
 //! `CLIENT_DEFECT`.
 
-use horsies_core::core::config::app_databases::AppDatabaseName;
+use horsies_core::core::config::app_databases::{AppDatabaseLocation, AppDatabaseName};
 use horsies_core::db::Transience;
+use horsies_core::handle::CoreConnection as LazyHandle;
 use horsies_core::{
-    BrokerError, CallerTransactionAfter, CommandId, CommandReadError, CommandResult, FailureCause,
+    CallerTransactionAfter, CommandId, CommandReadError, CommandResult, FailureCause,
     FoundInstallation, InstallationId, LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine,
     SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied,
     TaskSendInError, TaskSendRefused,
@@ -53,6 +55,17 @@ use crate::values::boundary::{text_of_uuid, uuid_of_text, BoundaryRefusal};
 use crate::values::catalog_values::RawCatalogError;
 use crate::values::core_failures::{CauseRecord, CoreFailureSource};
 use crate::values::trace_carrier::TraceArgument;
+
+/// The driver error of a failed statement: the package keeps the error of
+/// the caller's driver, and the bridge gets only its SQLSTATE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptByCaller;
+
+impl std::fmt::Display for KeptByCaller {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the driver error stays with the caller")
+    }
+}
 
 /// The subject of the calls of a send in the caller's transaction.
 const SEND_IN_SUBJECT: &str = "send_in";
@@ -283,6 +296,10 @@ impl From<TaskSendApplied> for TaskSendAppliedRecord {
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendInErrorDetail {
+    AppDatabaseNotDeclared {
+        database: String,
+        declared: Vec<String>,
+    },
     HandleConnectFailed {
         cause: CauseRecord,
     },
@@ -434,17 +451,32 @@ pub fn prepare_send_in<'env>(
     handle: &CoreHandle,
     request: EnqueueRequest,
     trace: TraceArgument,
+    database: String,
 ) -> napi::Result<Object<'env>> {
     let producer = ProducerHandle::of_process(handle);
     let command = guarded_start(SEND_IN_SUBJECT, || {
-        send_in_command(request, trace).map_err(NativeThrown::from)
+        prepare_arguments(request, trace, &database).map_err(NativeThrown::from)
     });
     match command {
         Err(thrown) => thrown_now::<SendInPreparation>(env, thrown),
-        Ok(command) => spawn_operation(env, SEND_IN_SUBJECT, CallKind::Write, move |_core| {
-            prepare_operation(producer, command)
-        }),
+        Ok((command, database)) => {
+            spawn_operation(env, SEND_IN_SUBJECT, CallKind::Write, move |_core| {
+                prepare_operation(producer, command, database)
+            })
+        }
     }
+}
+
+/// The checked command and the app database name of a prepare. Pure.
+fn prepare_arguments(
+    request: EnqueueRequest,
+    trace: TraceArgument,
+    database: &str,
+) -> Result<(EnqueueCommand, AppDatabaseName), BoundaryRefusal> {
+    Ok((
+        send_in_command(request, trace)?,
+        app_database_name(database)?,
+    ))
 }
 
 /// The checked command of a send in the caller's transaction: a first send
@@ -459,9 +491,22 @@ fn send_in_command(
     Ok(command)
 }
 
-/// The prepare on the core runtime.
-async fn prepare_operation(producer: ProducerHandle, command: EnqueueCommand) -> SendInPreparation {
+/// The prepare on the core runtime, in the order of the Rust client's
+/// `send_in`: the app database as the sending handle declares it (in a task
+/// child, the child host's producer handle, whose manifest carries the
+/// app's app databases), the core's check of the send, the open of the
+/// handle, then what the handle gives the send.
+async fn prepare_operation(
+    producer: ProducerHandle,
+    command: EnqueueCommand,
+    database: AppDatabaseName,
+) -> SendInPreparation {
     let handle = producer.lazy_handle();
+    if let Err(not_declared) = declared_on(handle, &database) {
+        return SendInPreparation::Failed {
+            error: error_record(not_declared),
+        };
+    }
     let send = match checked_send(handle.manifest().send.retain_rerun_input_default, &command) {
         Ok(send) => send,
         Err(error) => {
@@ -470,19 +515,11 @@ async fn prepare_operation(producer: ProducerHandle, command: EnqueueCommand) ->
             }
         }
     };
-    let broker = match handle.broker().await {
-        Ok(broker) => broker,
-        Err(error) => {
-            return SendInPreparation::Failed {
-                error: connect_failed(&error),
-            }
-        }
-    };
-    let installation = match broker.send_in_installation().await {
+    let installation = match installation_of(handle).await {
         Ok(installation) => installation,
         Err(error) => {
             return SendInPreparation::Failed {
-                error: error_record(TaskSendInError::<()>::HandleConnectFailed(error)),
+                error: error_record(TaskSendInError::<KeptByCaller>::HandleConnectFailed(error)),
             }
         }
     };
@@ -493,6 +530,28 @@ async fn prepare_operation(producer: ProducerHandle, command: EnqueueCommand) ->
     }
 }
 
+/// The app database `database` as `handle` declares it. Pure.
+///
+/// Errors: [`TaskSendInError::AppDatabaseNotDeclared`]. Nothing ran.
+fn declared_on(
+    handle: &LazyHandle,
+    database: &AppDatabaseName,
+) -> Result<(), TaskSendInError<KeptByCaller>> {
+    let declared = handle
+        .app_database(database.as_str())
+        .map_err(TaskSendInError::AppDatabaseNotDeclared)?;
+    match declared.location() {
+        // The statement joins the caller's transaction directly.
+        AppDatabaseLocation::SameAsHorsiesDatabase => Ok(()),
+    }
+}
+
+/// The open of `handle`, then the installation id that it gives a send.
+async fn installation_of(handle: &LazyHandle) -> Result<InstallationId, SendInHandleError> {
+    let broker = handle.broker().await.map_err(SendInHandleError::Connect)?;
+    broker.send_in_installation().await
+}
+
 /// The statement of `send` on `installation`. Panics when the task id is
 /// not a UUIDv7: `send_in_command` checked it before.
 fn send_in_statement(
@@ -501,22 +560,6 @@ fn send_in_statement(
 ) -> SendInStatement {
     send.send_in_statement(installation)
         .unwrap_or_else(|refused| panic!("the checked task id is a command id: {refused}"))
-}
-
-/// The record of a connect of the app's handle that failed: no statement
-/// ran. Pure.
-fn connect_failed(error: &BrokerError) -> SendInErrorRecord {
-    SendInErrorRecord {
-        message: format!("the app's handle could not connect: {error}"),
-        transaction_after: TransactionAfterName::Unchanged,
-        retry: match error.is_retryable() {
-            true => SendInRetryName::WhenCauseClears,
-            false => SendInRetryName::Never,
-        },
-        error: SendInErrorDetail::HandleConnectFailed {
-            cause: CauseRecord::of(SEND_IN_SUBJECT, error),
-        },
-    }
 }
 
 /// The answer of `row`, the one row that the caller's driver gave for the
@@ -573,7 +616,7 @@ fn answer_of(
     })?;
     let statement = send_in_statement(&send, installation);
     let refused = |detail: String| SendInAnswerRecord::Failed {
-        error: error_record(TaskSendInError::<()>::RowRefused {
+        error: error_record(TaskSendInError::<KeptByCaller>::RowRefused {
             database: database.clone(),
             detail,
         }),
@@ -587,7 +630,7 @@ fn answer_of(
             command_id: command_id.to_string(),
         },
         Err(refusal) => SendInAnswerRecord::Failed {
-            error: error_record(refusal.into_error::<()>(database)),
+            error: error_record(refusal.into_error::<KeptByCaller>(database)),
         },
     })
 }
@@ -650,7 +693,7 @@ async fn failure_operation(
     sql_state: SqlStateOf,
 ) -> SendInErrorRecord {
     match producer.lazy_handle().broker().await {
-        Ok(broker) => error_record(broker.send_in_failure(database, sql_state, ()).await),
+        Ok(broker) => error_record(broker.send_in_failure(database, sql_state, KeptByCaller).await),
         Err(error) => panic!(
             "the prepare of the send connected this handle, and a handle keeps its connected broker: {error}"
         ),
@@ -694,15 +737,7 @@ fn command_id_of(text: &str) -> Result<CommandId, BoundaryRefusal> {
 async fn command_operation(producer: ProducerHandle, command_id: CommandId) -> CommandRead {
     let broker = match producer.lazy_handle().broker().await {
         Ok(broker) => broker,
-        Err(error) => {
-            return CommandRead::Failed {
-                message: format!("the app's handle could not connect: {error}"),
-                retryable: error.is_retryable(),
-                error: CommandReadErrorDetail::HandleConnectFailed {
-                    cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, &error),
-                },
-            }
-        }
+        Err(error) => return command_read_failed(&CommandReadError::Connect(error)),
     };
     match broker.task_send_command_result(command_id).await {
         Ok(result) => CommandRead::Read {
@@ -731,9 +766,11 @@ fn command_result_record(
 /// The record of a failed read of a command's answer. Pure.
 fn command_read_failed(error: &CommandReadError) -> CommandRead {
     let detail = match error {
-        CommandReadError::HandleConnectFailed(_) => CommandReadErrorDetail::HandleConnectFailed {
-            cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
-        },
+        CommandReadError::Connect(_) | CommandReadError::HandleConnectFailed(_) => {
+            CommandReadErrorDetail::HandleConnectFailed {
+                cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
+            }
+        }
         CommandReadError::ReadFailed(_) => CommandReadErrorDetail::ReadFailed {
             cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
         },
@@ -764,7 +801,7 @@ fn is_transient(transience: Transience) -> bool {
 ///
 /// Panics for a variant that only a client gives, before any statement: the
 /// bridge builds none of them.
-fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
+fn error_record(error: TaskSendInError<KeptByCaller>) -> SendInErrorRecord {
     SendInErrorRecord {
         message: error.to_string(),
         transaction_after: error.transaction_after().into(),
@@ -774,8 +811,18 @@ fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
 }
 
 /// The facts of `error`. Pure. Panics as [`error_record`].
-fn error_detail(error: TaskSendInError<()>) -> SendInErrorDetail {
+fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
     match error {
+        TaskSendInError::AppDatabaseNotDeclared(not_declared) => {
+            SendInErrorDetail::AppDatabaseNotDeclared {
+                database: not_declared.database,
+                declared: not_declared
+                    .declared
+                    .iter()
+                    .map(|name| name.as_str().to_owned())
+                    .collect(),
+            }
+        }
         TaskSendInError::HandleConnectFailed(cause) => SendInErrorDetail::HandleConnectFailed {
             cause: CauseRecord::of(SEND_IN_SUBJECT, &cause),
         },
@@ -830,7 +877,7 @@ fn error_detail(error: TaskSendInError<()>) -> SendInErrorDetail {
         TaskSendInError::StatementFailed {
             database,
             sql_state,
-            driver_error: (),
+            driver_error: KeptByCaller,
         } => SendInErrorDetail::StatementFailed {
             database: database.as_str().to_owned(),
             sql_state: SqlStateRecord::of(sql_state),
@@ -843,7 +890,6 @@ fn error_detail(error: TaskSendInError<()>) -> SendInErrorDetail {
         | TaskSendInError::AsyncContext
         | TaskSendInError::ValidationFailed { .. }
         | TaskSendInError::PayloadTooLarge { .. }
-        | TaskSendInError::AppDatabaseNotDeclared(_)
         | TaskSendInError::TransactionNotUsable { .. } => {
             panic!("the bridge gives only the send errors of the statement and of the app's handle; got: {error}")
         }
@@ -863,7 +909,9 @@ fn found_installation(found: FoundInstallation) -> FoundInstallationRecord {
 impl CoreFailureSource for SendInHandleError {
     fn cause_class(&self) -> FailureCause {
         match self {
-            Self::ClientFamily(error) | Self::SchemaInstall(error) => error.failure_cause(),
+            Self::Connect(error) | Self::ClientFamily(error) | Self::SchemaInstall(error) => {
+                error.failure_cause()
+            }
             Self::InstallationRead(failure) => installation_read_cause(failure),
             Self::InstallationNotRecorded | Self::NoInstallationTable => {
                 FailureCause::PreconditionFailed
@@ -905,6 +953,7 @@ impl CoreFailureSource for CommandReadError {
     fn cause_class(&self) -> FailureCause {
         match self {
             Self::ReadFailed(failure) => failure.failure_cause(),
+            Self::Connect(error) => error.failure_cause(),
             Self::HandleConnectFailed(_) => FailureCause::PreconditionFailed,
             Self::AnswerUnreadable { .. } => FailureCause::ContractViolation,
         }

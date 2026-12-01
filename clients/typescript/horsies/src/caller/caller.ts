@@ -10,6 +10,7 @@
 import type { Result } from "../wire/result.ts";
 import { err, ok } from "../wire/result.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
+import { isString } from "../codec/values.ts";
 
 /** The text form of one SQL value: its PostgreSQL text input or output, or `null` for SQL NULL. */
 export type SqlText = string | null;
@@ -145,13 +146,13 @@ const SQL_STATE_RULE = /^[0-9A-Z]{5}$/u;
 export function driverSqlState(error: Error): SqlStateOf {
   const severity: unknown = Reflect.get(error, "severity");
 
-  if (typeof severity !== "string") {
+  if (!isString(severity)) {
     return NOT_A_DATABASE_ERROR;
   }
 
   const code: unknown = Reflect.get(error, "code");
 
-  if (typeof code !== "string") {
+  if (!isString(code)) {
     return Object.freeze({ kind: "databaseCodeAbsent" });
   }
 

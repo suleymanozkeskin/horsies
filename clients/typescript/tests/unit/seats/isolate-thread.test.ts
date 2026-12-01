@@ -64,6 +64,8 @@ function answerOf(request: SeatRequest): SeatAnswer {
           };
     case "workflows":
       return assert.fail("the fixture entry sends no workflows operation");
+    case "sendIn":
+      return assert.fail("the fixture entry sends no send-in operation");
     default:
       return assert.fail("an operation of an unknown area");
   }
@@ -78,6 +80,8 @@ function operationName(request: SeatRequest): string {
       return `facades ${request.operation.part} ${request.operation.call.method}`;
     case "workflows":
       return `workflows ${request.operation.kind}`;
+    case "sendIn":
+      return `sendIn ${request.operation.kind}`;
     default:
       return assert.fail("an operation of an unknown area");
   }

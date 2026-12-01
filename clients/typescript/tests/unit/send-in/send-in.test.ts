@@ -62,6 +62,7 @@ describe("a send whose statement the core answers", () => {
     assert.equal(ran, 1);
     assert.equal(calls.prepares[0]?.request.taskId, TASK_ID);
     assert.deepEqual(calls.prepares[0]?.trace, TRACE);
+    assert.equal(calls.prepares[0]?.database, "core");
     assert.deepEqual(calls.answers[0], {
       request: calls.prepares[0]?.request,
       trace: TRACE,
@@ -75,7 +76,9 @@ describe("a send whose statement the core answers", () => {
     const { context } = sendInHarness();
     const { transaction, ran } = fakeTransaction();
 
-    await sendTaskIn(context, { transaction, database: "core" }, receipt, { orderId: 1 }, {});
+    const sent = await sendTaskIn(context, { transaction, database: "core" }, receipt, { orderId: 1 }, {});
+
+    assert.ok(sent.ok);
     assert.deepEqual(ran, [
       { name: STATEMENT.name, sql: STATEMENT.sql, parameters: ["1"], columns: [{ name: "outcome", type: "text" }] },
     ]);
@@ -87,6 +90,7 @@ describe("a send whose statement the core answers", () => {
       "usableAnswerWritten",
       "never",
     );
+
     const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
 
     assert.deepEqual(error, {
@@ -105,6 +109,7 @@ describe("a send whose statement the core answers", () => {
       "usableNothingWritten",
       "inNewTransaction",
     );
+
     const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
 
     assert.equal(error.kind, "refused");
@@ -119,6 +124,7 @@ describe("a send whose statement the core answers", () => {
       "usableNothingWritten",
       "never",
     );
+
     const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
 
     assert.deepEqual(error, {
@@ -139,6 +145,7 @@ describe("a send whose statement the core answers", () => {
       "usableNothingWritten",
       "afterLineSettles",
     );
+
     const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
 
     assert.equal(error.kind, "releaseLineNotYetAdvanced");
@@ -156,6 +163,7 @@ describe("a send whose statement the core answers", () => {
       "usableNothingWritten",
       "never",
     );
+
     const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
 
     assert.equal(error.kind, "transactionOnOtherDatabase");
@@ -188,11 +196,13 @@ describe("a statement that the caller's driver fails", () => {
       kind: "result",
       result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "40001" } } },
     };
+
     const record = errorRecord(
       { kind: "statementFailed", database: "core", sqlState: { kind: "database", code: "40001" } },
       "aborted",
       "wholeTransaction",
     );
+
     const { sent, calls } = await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer);
     const error = errorOf(sent);
 
@@ -208,6 +218,7 @@ describe("a statement that the caller's driver fails", () => {
       kind: "result",
       result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "42883" } } },
     };
+
     const record = errorRecord({ kind: "horsiesSchemaMissing", database: "core", sqlState: "42883" }, "aborted", "never");
     const error = errorOf((await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer)).sent);
 
@@ -227,6 +238,7 @@ describe("a statement that the caller's driver fails", () => {
       kind: "result",
       result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "42883" } } },
     };
+
     const record = errorRecord(
       {
         kind: "releaseLineAdvanced",
@@ -237,6 +249,7 @@ describe("a statement that the caller's driver fails", () => {
       "aborted",
       "never",
     );
+
     const error = errorOf((await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer)).sent);
 
     assert.deepEqual(error.kind === "releaseLineAdvanced" ? error.seen : {}, { kind: "missingFunction", sqlState: "42883" });
@@ -247,6 +260,7 @@ describe("a statement that the caller's driver fails", () => {
       kind: "result",
       result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "42P01" } } },
     };
+
     const record = errorRecord(
       {
         kind: "releaseLineNotRead",
@@ -257,6 +271,7 @@ describe("a statement that the caller's driver fails", () => {
       "aborted",
       "whenCauseClears",
     );
+
     const error = errorOf((await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer)).sent);
 
     assert.equal(error.kind, "releaseLineNotRead");
@@ -286,6 +301,7 @@ describe("a statement that the caller's driver fails", () => {
       kind: "result",
       result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "notADatabaseError" } } },
     };
+
     const error = errorOf((await sendIn({ script: { failure: RELAY_FULL } }, answer)).sent);
 
     assert.equal(error.code, "SEAT_RELAY_FULL");
@@ -318,6 +334,7 @@ describe("a caller's connection that cannot hold the statement", () => {
       kind: "result",
       result: { ok: false, error: { kind: "resultNotText", column: "outcome", format: "binary" } },
     };
+
     const error = errorOf((await sendIn({}, answer)).sent);
 
     assert.equal(error.kind === "transactionNotUsable" ? error.reason : "", "RESULT_NOT_TEXT");
@@ -384,11 +401,22 @@ describe("a send refused before any statement", () => {
       "unchanged",
       "whenCauseClears",
     );
+
     const { sent, ran } = await sendIn({ script: { prepare: { kind: "failed", error: record } } });
     const error = errorOf(sent);
 
     assert.equal(error.kind, "handleConnectFailed");
     assert.equal(error.kind === "handleConnectFailed" ? error.retry : "", "whenCauseClears");
+    assert.equal(ran, 0);
+  });
+
+  test("a name that the sending handle does not declare is APP_DATABASE_NOT_DECLARED, and nothing ran", async () => {
+    const record = errorRecord({ kind: "appDatabaseNotDeclared", database: "core", declared: [] }, "unchanged", "never");
+    const { sent, ran } = await sendIn({ script: { prepare: { kind: "failed", error: record } } });
+    const error = errorOf(sent);
+
+    assert.equal(error.kind, "appDatabaseNotDeclared");
+    assert.deepEqual(error.kind === "appDatabaseNotDeclared" ? error.declared : undefined, []);
     assert.equal(ran, 0);
   });
 
@@ -408,6 +436,7 @@ describe("the answer of a command", () => {
     const { core, calls } = fakeSendInCore({
       read: { kind: "read", result: { kind: "commandApplied", answer: { kind: "taskEnqueued", taskId: TASK_ID } } },
     });
+
     const result = await readCommandResult(core, access, commandId);
 
     assert.deepEqual(calls.reads, [TASK_ID]);
@@ -420,6 +449,7 @@ describe("the answer of a command", () => {
     const { core } = fakeSendInCore({
       read: { kind: "read", result: { kind: "commandApplied", answer: { kind: "taskKeyReplayed", taskId: HOLDER_TASK_ID } } },
     });
+
     const result = await readCommandResult(core, access, commandId);
 
     assert.ok(result.ok && result.value.kind === "commandApplied");
@@ -455,6 +485,7 @@ describe("the answer of a command", () => {
         error: { kind: "readFailed", cause: { kind: "connection", subject: "command_result", message: "lost", retryable: true } },
       },
     });
+
     const result = await readCommandResult(core, access, commandId);
 
     assert.ok(!result.ok);
@@ -471,6 +502,7 @@ describe("the answer of a command", () => {
         error: { kind: "answerUnreadable", commandId: TASK_ID, detail: "answer \"LATER\"" },
       },
     });
+
     const result = await readCommandResult(core, access, commandId);
 
     assert.ok(!result.ok);
@@ -478,6 +510,7 @@ describe("the answer of a command", () => {
   });
 
   test("a command id that no send and no parse made is a TypeError", () => {
+    // SAFETY: a JavaScript caller can pass any value; the test passes a plain object on purpose.
     const forged = { text: TASK_ID, toString: () => TASK_ID } as CommandId<never, never>;
 
     assert.throws(() => readFormOfCommand(forged), TypeError);

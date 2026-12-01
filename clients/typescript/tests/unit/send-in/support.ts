@@ -80,7 +80,7 @@ export type CoreScript = {
 
 /** The calls that the fake core recorded. */
 export type CoreCalls = {
-  readonly prepares: { readonly request: EnqueueRequest; readonly trace: TraceArgument }[];
+  readonly prepares: { readonly request: EnqueueRequest; readonly trace: TraceArgument; readonly database: string }[];
   readonly answers: SendInRow[];
   readonly failures: { readonly database: string; readonly sqlState: SqlStateRecord }[];
   readonly reads: string[];
@@ -89,9 +89,10 @@ export type CoreCalls = {
 /** A send-in core that answers from `script` and records each call. */
 export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendInCore; readonly calls: CoreCalls } {
   const calls: CoreCalls = { prepares: [], answers: [], failures: [], reads: [] };
+
   const core: SendInCore = {
-    prepare: async (request, trace) => {
-      calls.prepares.push({ request, trace });
+    prepare: async (request, trace, database) => {
+      calls.prepares.push({ request, trace, database });
 
       return script.prepare ?? PREPARED_SEND_IN;
     },
@@ -125,6 +126,7 @@ export function fakeTransaction(
   answer: TransactionAnswer = { kind: "result", result: { ok: true, value: ROW } },
 ): { readonly transaction: CallerTransaction; readonly ran: CallerStatement[] } {
   const ran: CallerStatement[] = [];
+
   const transaction: CallerTransaction = {
     queryOne: async (statement) => {
       ran.push(statement);
@@ -176,7 +178,9 @@ export function sendInHarness(parts: HarnessParts = {}): { readonly context: Sen
     pause: async () => {},
     now: () => Temporal.Instant.fromEpochNanoseconds(SENT_AT_MICROS * 1000n),
   };
+
   const { core, calls } = fakeSendInCore(parts.script);
+
   const context: SendInContext = {
     send,
     appDatabases: parts.appDatabases ?? coreDatabases(),
@@ -186,6 +190,30 @@ export function sendInHarness(parts: HarnessParts = {}): { readonly context: Sen
 
   return { context, calls };
 }
+
+/** A request of a send, as the prepare of a plain send gives it. */
+export const REQUEST: EnqueueRequest = {
+  taskId: TASK_ID,
+  taskName: "send_receipt",
+  queueName: "default",
+  priority: 100,
+  inputJson: '{"orderId":1}',
+  sentAtMicros: SENT_AT_MICROS,
+  deadline: { kind: "noDeadline" },
+  delay: { kind: "noDelay" },
+  taskOptions: { kind: "none" },
+  idempotencyKey: { kind: "unkeyed" },
+  retention: { kind: "forever" },
+};
+
+/** The row answer of `REQUEST`. */
+export const SEND_IN_ROW: SendInRow = {
+  request: REQUEST,
+  trace: TRACE,
+  installationId: INSTALLATION_ID,
+  database: "core",
+  row: { cells: [{ kind: "text", text: "ENQUEUED" }] },
+};
 
 /** The relay at its bound. */
 export const RELAY_FULL: SeatRelayFullOutcome = { kind: "seatRelayFull", error: seatRelayFull("the relay holds its bound; retry") };

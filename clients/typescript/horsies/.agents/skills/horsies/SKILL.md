@@ -1,6 +1,6 @@
 ---
 name: horsies
-description: Guidance for the horsies npm package, the TypeScript client of the horsies task queue and workflow engine (PostgreSQL broker), for Node and Bun. Use when code imports from `horsies`, `horsies/zod`, `horsies/caller/pg` or `horsies/caller/postgres`, or uses `defineTask`, `defineWorkflow`, `Horsies.create`, `app.implement`, the `h.*` wire types, `TaskOutcome` or `cli.run`, or when the user works on horsies tasks, workflows, configuration, workers or monitoring in TypeScript.
+description: Guidance for the horsies npm package, the TypeScript client of the horsies task queue and workflow engine (PostgreSQL broker), for Node and Bun. Use when code imports from `horsies`, `horsies/zod`, `horsies/caller/pg` or `horsies/caller/postgres`, or uses `app.sendIn`, `defineTask`, `defineWorkflow`, `Horsies.create`, `app.implement`, the `h.*` wire types, `TaskOutcome` or `cli.run`, or when the user works on horsies tasks, workflows, configuration, workers or monitoring in TypeScript.
 ---
 
 # horsies (TypeScript) — Quick Reference
@@ -20,7 +20,7 @@ folder only when the task needs it:
 
 | File | When to open |
 |---|---|
-| `tasks.md` | `defineTask`, the `h.*` wire types, the zod adapter, the stored input, `app.implement`, `ok` and `err` of the body's second argument, the exception map, `TaskRuntime`, the fencing token, the cancel signal, `runtime.spawn`, app state, retry policies, `app.send`, `TaskSendError`, `resend`, `TaskHandle`, `TaskOutcome`, `ReadError`, tests of a body |
+| `tasks.md` | `defineTask`, the `h.*` wire types, the zod adapter, the stored input, `app.implement`, `ok` and `err` of the body's second argument, the exception map, `TaskRuntime`, the fencing token, the cancel signal, `runtime.spawn`, app state, retry policies, `app.send`, `TaskSendError`, `resend`, `app.sendIn` and `app.commandResult`, `TaskHandle`, `TaskOutcome`, `ReadError`, tests of a body |
 | `workflows.md` | `defineWorkflow`, the builder `w`, a value or an upstream node per parameter, `h.taskOutcome`, joins, the workflow context (`runtime.workflowContext`), the success policy, check cases, sub-workflows, `app.start`, `WorkflowStartError`, `resendStart`, `WorkflowHandle`, `app.workflowHandle` |
 | `configs.md` | `Horsies.create` and its refusals, the broker, queues, schedules, worker profiles and shared thread seats, recovery, retention, tracing, `cli.run` and its commands |
 | `monitoring.md` | `app.pingDatabase`, `app.pingWorkers`, `app.monitoring`, the operator cancel, `createMonitoringHandler`, `app.rerunTask` and `app.rerunTaskIn`, event handlers (`app.onEvent`, `app.onHandlerChildStart`) |
@@ -31,8 +31,8 @@ The package has four entry points. The `exports` map allows no deep import:
 |---|---|
 | `horsies` | The app, the contracts, the wire types, sends, reads, workflows, monitoring, `cli` |
 | `horsies/zod` | `hz`: zod codecs for the Temporal types and `Decimal`, and `hz.wire` |
-| `horsies/caller/pg` | The rerun adapter for a `pg` transaction |
-| `horsies/caller/postgres` | The rerun adapter for a postgres.js transaction |
+| `horsies/caller/pg` | The adapter of a `pg` transaction that the caller owns, for `app.sendIn` and `app.rerunTaskIn` |
+| `horsies/caller/postgres` | The adapter of a postgres.js transaction that the caller owns, for `app.sendIn` and `app.rerunTaskIn` |
 
 The docs site is `https://suleymanozkeskin.github.io/horsies/`. The shared
 pages there state the behaviour of the core for every client.

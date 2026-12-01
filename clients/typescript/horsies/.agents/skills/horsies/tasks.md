@@ -767,6 +767,62 @@ With `resendOnTransientError: true` in the config, a retryable
 `ENQUEUE_FAILED` is sent again up to 3 times, after 200, 400 and 800 ms, as
 a repeat. A key conflict is never sent again.
 
+## Send in the Caller's Transaction
+
+`app.sendIn({ transaction, database }, contract, input, options?)` sends a
+task with one statement in a transaction that the caller owns, so the task
+commits or rolls back with the caller's own writes. It commits nothing and
+changes no setting. The horsies tables must be in the database of that
+transaction. `database` names an `appDatabases` entry of the config:
+
+<!-- ts-check: alone -->
+```ts
+import type { PoolClient } from "pg";
+import { AppDatabase, AppDatabases, defineTask, h, type Horsies } from "horsies";
+import { pgTransaction } from "horsies/caller/pg";
+
+const sendReceipt = defineTask({ name: "send_receipt", input: { orderId: h.int() }, output: h.null() });
+
+// In the config of Horsies.create: appDatabases: declared.value
+export const declared = AppDatabases.parse({ core: AppDatabase.sameAsHorsiesDatabase() });
+
+export async function placeOrder(app: Horsies, client: PoolClient, orderId: number): Promise<string | undefined> {
+  await client.query("BEGIN");
+  await client.query("INSERT INTO orders (id) VALUES ($1)", [orderId]);
+
+  const sent = await app.sendIn({ transaction: pgTransaction(client), database: "core" }, sendReceipt, { orderId });
+
+  if (!sent.ok) {
+    await client.query("ROLLBACK");
+    return undefined;
+  }
+
+  await client.query("COMMIT");
+
+  const answer = await app.commandResult(sent.value.commandId);
+
+  return answer.ok ? answer.value.kind : undefined;
+}
+```
+
+- `Queued.commandId` is the id of the new task; `commandId.text` is its
+  canonical UUID text, and `app.parseCommandId(contract, text)` restores it.
+- `app.commandResult(commandId)`: `commandApplied` (`taskEnqueued` or
+  `taskKeyReplayed`, each with a handle), `commandRefused`
+  (`taskKeyConflict`), or `commandNotRecorded` (not committed, rolled back,
+  or past retention). A send in the horsies database is never
+  `commandPending`.
+- A key that another command holds is `REFUSED` at the call; the
+  transaction stays usable. Every `TaskSendInError` of the send-in catalog
+  has `transactionAfter` and `retry`: after `aborted` or `mayHaveWritten`,
+  roll back; `wholeTransaction` means run the whole transaction again. The
+  call never resends.
+- The adapters are `horsies/caller/pg` and `horsies/caller/postgres`
+  (`monitoring.md`, Rerun). A `pg` client with no `BEGIN` is
+  `TRANSACTION_NOT_USABLE` `NO_OPEN_TRANSACTION`.
+- A database with no horsies schema is `HORSIES_SCHEMA_MISSING`; another
+  horsies database is `TRANSACTION_ON_OTHER_DATABASE`.
+
 ## Reads
 
 ```ts
@@ -995,6 +1051,9 @@ import {
   type SpawnRefused, type StateKey, type WorkflowTaskRuntime, type StoredWorkflowContext,
   // Sends
   type TaskSendOptions, type IdempotencyKey, type SendRetention, type TaskSendError, type RetryableSendError,
+  // Sends in the caller's transaction
+  AppDatabase, AppDatabases, type AppTransaction, type Queued, type CommandId, type CommandResult,
+  type TaskSendApplied, type TaskSendRefused, type TaskSendInError, type CommandReadError,
   // Reads
   TaskId, type TaskHandle, type ReadError, type TaskInfo, type TaskAttempt, type Recorded,
 } from "horsies";

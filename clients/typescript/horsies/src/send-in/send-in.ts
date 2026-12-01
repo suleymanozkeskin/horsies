@@ -108,7 +108,7 @@ async function sendPrepared(
   request: EnqueueRequest,
 ): Promise<Result<string, TaskSendInError>> {
   const trace = context.activeCarrier();
-  const prepared = await context.core.prepare(request, trace);
+  const prepared = await context.core.prepare(request, trace, transaction.database);
 
   switch (prepared.kind) {
     case "prepared":

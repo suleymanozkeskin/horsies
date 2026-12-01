@@ -2,7 +2,7 @@
 // their records, and the wrappers through the call wrapper. Hand-kept declarations of
 // `bridge/src/sends/send_in.rs`.
 //
-// - `prepareSendIn`: the core's checks of the send, the installation id of the app's handle (the handle installs the
+// - `prepareSendIn`: the app database as the sending handle declares it, the core's checks of the send, the installation id of the app's handle (the handle installs the
 //   schema once by its schema mode, as for a send), and the statement. Starts the core of the process at the first call.
 // - `sendInAnswer`: the answer of the statement's row, from the same request, trace and installation id. Does no I/O.
 // - `sendInFailure`: the error of a driver failure of the statement by its SQLSTATE; a missing function or table reads
@@ -72,6 +72,7 @@ export type TaskSendAppliedRecord =
 
 /** The facts of a send error that the core decides, from the statement on. */
 export type SendInErrorDetail =
+  | { readonly kind: "appDatabaseNotDeclared"; readonly database: string; readonly declared: string[] }
   | { readonly kind: "handleConnectFailed"; readonly cause: CauseRecord }
   | {
       readonly kind: "releaseLineAdvanced";
@@ -140,6 +141,7 @@ export interface SendInAddon {
     handle: NativeCoreHandle,
     request: EnqueueRequest,
     trace: TraceArgument,
+    database: string,
   ): Promise<NativeEnvelope<SendInPreparation>>;
   sendInAnswer(
     handle: NativeCoreHandle,
@@ -161,11 +163,17 @@ export function sendInAddon(): SendInAddon {
 }
 
 /**
- * The prepare of one send in the caller's transaction on `handle`. Writes: the schema install of the handle under
- * `MIGRATE_AND_VALIDATE`, on the handle's own connections.
+ * The prepare of one send in the caller's transaction on the app database `database` of `handle`: the handle that
+ * sends checks the name a second time. Writes: the schema install of the handle under `MIGRATE_AND_VALIDATE`, on the
+ * handle's own connections.
  */
-export async function prepareSendIn(handle: CoreHandle, request: EnqueueRequest, trace: TraceArgument): Promise<SendInPreparation> {
-  return nativeValueAsync("prepareSendIn", () => sendInAddon().prepareSendIn(handle.native, request, trace));
+export async function prepareSendIn(
+  handle: CoreHandle,
+  request: EnqueueRequest,
+  trace: TraceArgument,
+  database: string,
+): Promise<SendInPreparation> {
+  return nativeValueAsync("prepareSendIn", () => sendInAddon().prepareSendIn(handle.native, request, trace, database));
 }
 
 /** The answer of the statement's row, from the same request, trace and installation id. Pure. */

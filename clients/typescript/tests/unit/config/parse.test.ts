@@ -9,6 +9,7 @@ import type { EnvironmentRead } from "../../../horsies/src/config/secret.ts";
 import type { LogFormat, SchemaMode } from "../../../horsies/src/config/process-settings.ts";
 import type { WorkerProfileInput } from "../../../horsies/src/config/worker-profiles.ts";
 import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
+import { AppDatabase, type AppDatabases, AppDatabases as AppDatabasesParser } from "../../../horsies/src/send-in/app-databases.ts";
 
 const DATABASE_URL = "postgresql://horsies:secret@127.0.0.1:55432/horsies";
 
@@ -346,8 +347,37 @@ describe("parseAppConfig", () => {
     }
 
     assert.equal(Object.isFrozen(parsed.value), true);
-    assert.deepEqual(Object.keys(parsed.value), ["queues", "resendOnTransientError", "schemaMode", "logFormat", "keyHorizon"]);
+    assert.deepEqual(Object.keys(parsed.value), ["queues", "resendOnTransientError", "schemaMode", "logFormat", "keyHorizon", "appDatabases"]);
     assert.equal(JSON.stringify(parsed.value).includes("secret"), false);
     assert.match(parsed.value.coreConfigJson, /secret/);
+  });
+});
+
+describe("the app databases of a config", () => {
+  test("a declared set is the core's app_databases manifest map, and the parsed config keeps the set", () => {
+    const declared = AppDatabasesParser.parse({ core: AppDatabase.sameAsHorsiesDatabase() });
+
+    assert.ok(declared.ok);
+
+    const parsed = parseAppConfig(configWith({ appDatabases: declared.value }), NO_ENVIRONMENT);
+
+    assert.ok(parsed.ok);
+    assert.deepEqual(JSON.parse(parsed.value.coreConfigJson).app_databases, { core: { kind: "SAME_AS_HORSIES_DATABASE" } });
+    assert.equal(parsed.value.appDatabases, declared.value);
+  });
+
+  test("a config that leaves them out declares none, and its text leaves the field to the core's default", () => {
+    const parsed = parseAppConfig(configWith({}), NO_ENVIRONMENT);
+
+    assert.ok(parsed.ok);
+    assert.equal("app_databases" in JSON.parse(parsed.value.coreConfigJson), false);
+    assert.deepEqual(parsed.value.appDatabases.names, []);
+  });
+
+  test("a value that AppDatabases.parse did not make is a TypeError", () => {
+    // SAFETY: a JavaScript caller can pass any value; the test passes a plain object on purpose.
+    const forged = { names: ["core"] } as unknown as AppDatabases;
+
+    assert.throws(() => parseAppConfig(configWith({ appDatabases: forged }), NO_ENVIRONMENT), TypeError);
   });
 });
