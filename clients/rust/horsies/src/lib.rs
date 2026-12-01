@@ -189,13 +189,7 @@ pub mod __private {
     pub fn send_in_function<A, T, E, D>(
         app: &crate::Horsies,
         task_name: &str,
-    ) -> Result<
-        crate::TaskFunction<A, T, E>,
-        crate::TaskSendInError<
-            D,
-            crate::CommandId<crate::TaskSendApplied<T, E>, crate::TaskSendRefused>,
-        >,
-    >
+    ) -> Result<crate::TaskFunction<A, T, E>, crate::send::TaskSendInFailure<T, E, D>>
     where
         A: serde::Serialize + serde::de::DeserializeOwned + 'static,
         T: serde::Serialize + serde::de::DeserializeOwned + 'static,
