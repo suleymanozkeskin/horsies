@@ -966,21 +966,21 @@ note = "Planned fault row L12 (gha host) not built yet"
 cell = "worker-fails-closed/below-tolerance"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L22"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L22 (gha host) not built yet"
+note = "ACCESS EXCLUSIVE lock on horsies_tasks and docker pause postgres with O < fault < T (< RB) (calibrated at default-bounds 45s vs O=35s, T=60s, RB=95s; fast T=8s <= O=17s reports INCONCLUSIVE when passing and RED on real defects): no fail-closed stop, beats cancel within [I-0.25s, I+E] and resume after fault"
 
 [[entry]]
 cell = "worker-fails-closed/ddl-behind-reader"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L23"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L23 (gha host) not built yet"
+note = "Open reader holding AccessShareLock on horsies_key_reservations while embedded Online migration 1014 waits: DDL gives up with SQLSTATE 55P03 across 5 bounded episodes, unblocks queued keyed send, retries on reader release, exhausts with LockWaitExhausted, and clamps T=0 (worker subprocess inside pinned Compose runner container) to 1ms floor ([0.2s, 10s]); runner beats and Exclusive migrations touching horsies_tasks are not exercised"
 
 [[entry]]
 cell = "worker-fails-closed/exit-codes"

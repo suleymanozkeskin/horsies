@@ -2335,10 +2335,25 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
     for path in targets:
         text = path.read_text(encoding='utf-8')
         for token in forbidden_everywhere:
-            if token in ('horsies_key_reservations', 'horsies_schedule_state') and path.name == 'db.py':
+            if token == 'horsies_schedule_state' and path.name == 'db.py':
                 # Allowed only inside TRUNCATE list of db.py
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
                 assert token not in non_truncate, f'{path.name} must not query {token!r}'
+                continue
+            if token == 'horsies_key_reservations' and path.name == 'db.py':
+                # Allowed only in TRUNCATE and ONLINE_DDL_LOCK_TARGET_TABLE (LOCK TABLE ...
+                # IN ACCESS SHARE MODE and pg_locks to_regclass for L23); zero row reads/writes.
+                non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
+                assert token not in non_truncate, f'{path.name} must not query {token!r}'
+                assert not re.search(
+                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+horsies_key_reservations\b',
+                    text,
+                    re.IGNORECASE,
+                ), f'{path.name} must never query rows of {token!r}'
+                assert text.count(token) == 2, (
+                    f'{path.name} may reference {token!r} only in ONLINE_DDL_LOCK_TARGET_TABLE '
+                    f'and truncate_all (found {text.count(token)} occurrences)'
+                )
                 continue
             assert token not in text, f'{path.relative_to(REPO_ROOT)} must not use {token!r}'
 
@@ -4961,3 +4976,693 @@ def test_count_live_tasks_passes_task_status_enums(monkeypatch: pytest.MonkeyPat
     total = asyncio.run(pub_mod.count_live_tasks(object()))  # type: ignore[arg-type]
     assert total == 2
     assert seen_statuses == [[TaskStatus.PENDING, TaskStatus.CLAIMED, TaskStatus.RUNNING]]
+
+
+# --------------------------------------------------------------------------- #
+# L22 & L23: Below-tolerance lock/pause and online migration DDL behind reader
+# --------------------------------------------------------------------------- #
+
+
+def test_analyze_cancelled_beat_waiters_and_ddl_episode_helpers() -> None:
+    from faults.tier1.harness.verdicts import (
+        CancelledBeatWaiter,
+        DdlWaitEpisode,
+        analyze_cancelled_beat_waiters,
+    )
+
+    empty = analyze_cancelled_beat_waiters([], beat_interval_s=1.0)
+    assert empty.count == 0
+    assert empty.min_lifetime_s is None
+    assert empty.max_cancel_to_reply_s is None
+
+    stats = analyze_cancelled_beat_waiters(
+        [
+            CancelledBeatWaiter(pid=101, query_start_epoch=1000.0, gone_epoch=1001.045),
+            CancelledBeatWaiter(pid=102, query_start_epoch=1001.5, gone_epoch=1002.620),
+        ],
+        beat_interval_s=1.0,
+    )
+    assert stats.count == 2
+    assert stats.lifetimes_s == (1.045, 1.12)
+    assert stats.cancel_to_reply_samples_s == (0.045, 0.12)
+    assert stats.min_lifetime_s == 1.045
+    assert stats.max_lifetime_s == 1.12
+    assert stats.min_cancel_to_reply_s == 0.045
+    assert stats.max_cancel_to_reply_s == 0.12
+
+    ep_with_q = DdlWaitEpisode(
+        pid=201,
+        xact_start_epoch=1000.0,
+        query_start_epoch=1000.01,
+        first_seen_epoch=1000.04,
+        last_seen_epoch=1008.00,
+        gone_epoch=1008.05,
+    )
+    assert ep_with_q.duration_s == 8.04
+    assert ep_with_q.observed_span_s == 7.96
+
+    ep_fallback = DdlWaitEpisode(
+        pid=202,
+        xact_start_epoch=1000.0,
+        query_start_epoch=None,
+        first_seen_epoch=1000.05,
+        last_seen_epoch=1008.00,
+        gone_epoch=1008.06,
+    )
+    assert ep_fallback.duration_s == 8.01
+
+
+def test_l22_align_before_next_beat_if_needed_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from faults.tier1.tests import test_l22_l23_lock_and_ddl as l22_mod
+
+    slept: list[float] = []
+    clock_reads = 0
+    fake_now = 1010.0
+
+    def _fake_clock(_db_url: str) -> float:
+        nonlocal clock_reads
+        clock_reads += 1
+        return fake_now
+
+    async def _fake_sleep(seconds: float) -> None:
+        slept.append(round(seconds, 3))
+
+    monkeypatch.setattr(l22_mod, 'fetch_pg_clock_epoch', _fake_clock)
+    monkeypatch.setattr(l22_mod.asyncio, 'sleep', _fake_sleep)
+
+    # Short heartbeat interval (I=1s <= 6s): skips alignment without reading clock or sleeping.
+    asyncio.run(
+        l22_mod._align_before_next_beat_if_needed(
+            'postgresql://unused',
+            last_beat_epoch=1000.0,
+            runner_heartbeat_s=1.0,
+        ),
+    )
+    assert clock_reads == 0
+    assert slept == []
+
+    # Long heartbeat interval (I=30s): target is last_beat + 27s = 1027s; now=1010s -> sleeps 17s.
+    asyncio.run(
+        l22_mod._align_before_next_beat_if_needed(
+            'postgresql://unused',
+            last_beat_epoch=1000.0,
+            runner_heartbeat_s=30.0,
+        ),
+    )
+    assert clock_reads == 1
+    assert slept == [17.0]
+
+    # Long heartbeat interval when already past target (now=1028s > 1027s): no sleep.
+    fake_now = 1028.0
+    slept.clear()
+    asyncio.run(
+        l22_mod._align_before_next_beat_if_needed(
+            'postgresql://unused',
+            last_beat_epoch=1000.0,
+            runner_heartbeat_s=30.0,
+        ),
+    )
+    assert clock_reads == 2
+    assert slept == []
+
+
+def test_extract_schema_init_failure_structured_sqlstate_only() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.verdicts import extract_schema_init_failure
+
+    ok_55p03 = SimpleNamespace(
+        code=SimpleNamespace(value='SCHEMA_INIT_FAILED'),
+        retryable=True,
+        failure_cause=lambda: SimpleNamespace(sqlstate='55P03'),
+    )
+    res = extract_schema_init_failure(ok_55p03)
+    assert res.is_schema_init_failed is True
+    assert res.retryable is True
+    assert res.sqlstate == '55P03'
+
+    # Error message containing '55P03' without structured sqlstate must NOT match.
+    text_only = SimpleNamespace(
+        code=SimpleNamespace(value='SCHEMA_INIT_FAILED'),
+        retryable=True,
+        message='SQLSTATE 55P03 lock not available',
+        failure_cause=lambda: RuntimeError('55P03'),
+    )
+    res_text = extract_schema_init_failure(text_only)
+    assert res_text.is_schema_init_failed is True
+    assert res_text.sqlstate is None
+
+    wrong_sqlstate = SimpleNamespace(
+        code=SimpleNamespace(value='SCHEMA_INIT_FAILED'),
+        retryable=True,
+        failure_cause=lambda: SimpleNamespace(sqlstate='57014'),
+    )
+    assert extract_schema_init_failure(wrong_sqlstate).sqlstate == '57014'
+
+    none_res = extract_schema_init_failure(None)
+    assert none_res.is_schema_init_failed is False
+    assert none_res.retryable is False
+    assert none_res.sqlstate is None
+
+
+def test_l22_l23_constants_pinned_to_core(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pathlib import Path
+
+    from horsies import OutageTolerance
+
+    from faults.tier1.app import config as cfg
+    from faults.tier1.tests import test_l22_l23_lock_and_ddl as l22_l23_mod
+
+    repo_root = Path(__file__).resolve().parents[3]
+    core_src = repo_root / 'core' / 'src'
+    assert core_src.is_dir(), f'Expected core/src mount at {core_src}'
+
+    stmt_rs = (core_src / 'db' / 'statement.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub const CANCEL_GRACE: Duration = Duration::from_secs({cfg.CANCEL_GRACE_MS // 1_000});'
+        in stmt_rs
+    )
+    assert (
+        f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({cfg.CANCEL_REQUEST_BOUND_MS // 1_000});'
+        in stmt_rs
+    )
+
+    beats_rs = (core_src / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
+    assert (
+        f'const BEAT_RETRY_FIRST_DELAY: Duration = Duration::from_millis({cfg.BEAT_RETRY_FIRST_DELAY_MS});'
+        in beats_rs
+    )
+    assert (
+        f'pub(crate) const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
+        in beats_rs
+    )
+    assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in beats_rs
+
+    migrations_rs = (core_src / 'broker' / 'migrations.rs').read_text(encoding='utf-8')
+    assert f'pub const INSTALL_MAX_ATTEMPTS: u32 = {cfg.MIGRATION_INSTALL_MAX_ATTEMPTS};' in migrations_rs
+    assert (
+        f'const LOCK_WAIT_FLOOR: Duration = Duration::from_millis({cfg.MIGRATION_LOCK_WAIT_FLOOR_MS});'
+        in migrations_rs
+    )
+    assert f'0..={cfg.MIGRATION_RETRY_JITTER_MAX_MS}_u64' in migrations_rs
+    assert f'Duration::from_millis({cfg.MIGRATION_RETRY_BASE_BACKOFF_MS} + jitter_ms)' in migrations_rs
+    assert cfg.MIGRATION_EXHAUSTED_MIN_BACKOFF_S == 0.2
+    assert cfg.MIGRATION_EXHAUSTED_MAX_BACKOFF_S == 3.2
+    assert '"migration_1014_key_horizon"' in migrations_rs
+    assert 'locking: MigrationLocking::Online,' in migrations_rs
+
+    # Verify _resolve_outage_tolerance across env unset, none/whitespace, override, and invalid text.
+    monkeypatch.delenv('FAULT_OUTAGE_TOLERANCE', raising=False)
+    assert cfg._resolve_outage_tolerance(cfg.FAST_TIMING, None) == cfg.FAST_TIMING.outage_tolerance()
+    monkeypatch.setenv('FAULT_OUTAGE_TOLERANCE', ' NONE ')
+    assert cfg._resolve_outage_tolerance(cfg.FAST_TIMING, None) == OutageTolerance.none()
+    none_cfg = cfg.build_app_config(profile_name='fast')
+    assert none_cfg.database_outage_tolerance == OutageTolerance.none()
+    # Explicit override wins over env value.
+    explicit = cfg.DEFAULT_BOUNDS_TIMING.outage_tolerance()
+    assert cfg._resolve_outage_tolerance(cfg.FAST_TIMING, explicit) == explicit
+    monkeypatch.setenv('FAULT_OUTAGE_TOLERANCE', 'bogus')
+    with pytest.raises(
+        ValueError,
+        match=r'Unknown FAULT_OUTAGE_TOLERANCE=.*expected "" or "none"',
+    ):
+        cfg.build_app_config(profile_name='fast')
+
+
+def _sample_l22_base() -> tuple[Any, Any]:
+    from faults.tier1.harness.db import PostgresProbeResult
+    from faults.tier1.harness.verdicts import (
+        L22LockSubcaseObservation,
+        L22PauseSubcaseObservation,
+    )
+
+    # Default-bounds separated baseline: O=35s < 45.05s < T=60s < RB=95s.
+    lock_ok = L22LockSubcaseObservation(
+        lock_target_s=45.0,
+        actual_lock_s=45.05,
+        outage_tolerance_s=60.0,
+        no_tolerance_regain_bound_s=35.0,
+        regain_bound_s=95.0,
+        lock_duration_tolerance_s=0.35,
+        lock_overflow_max_s=5.0,
+        declared_tolerance_margin_s=1.0,
+        regain_bound_margin_s=1.0,
+        lock_granted_proven=True,
+        worker_blocked_on_lock=True,
+        mode_proven=True,
+        pre_fault_beats_count=2,
+        min_pre_fault_beats=1,
+        beats_during_lock_count=0,
+        post_unlock_beats_count=2,
+        min_post_unlock_beats=1,
+        cancelled_beats_count=2,
+        min_cancelled_beats=1,
+        min_cancelled_lifetime_s=30.01,
+        max_cancelled_lifetime_s=30.06,
+        cancelled_lifetime_lower_bound_s=29.75,
+        cancelled_lifetime_upper_bound_s=40.0,
+        max_cancel_to_reply_s=0.06,
+        first_beat_after_unlock_s=0.45,
+        beat_resume_upper_bound_s=8.0,
+        worker_running_throughout=True,
+        worker_exit_code=None,
+        worker_restart_count=0,
+        reaper_running_after=True,
+        reaper_restart_count=0,
+        task_status='COMPLETED',
+        task_result_matched=True,
+        task_attempts=1,
+    )
+    pause_ok = L22PauseSubcaseObservation(
+        pause_target_s=45.0,
+        actual_pause_s=45.12,
+        outage_tolerance_s=60.0,
+        no_tolerance_regain_bound_s=35.0,
+        regain_bound_s=95.0,
+        pause_duration_tolerance_s=0.35,
+        pause_overflow_max_s=5.0,
+        declared_tolerance_margin_s=1.0,
+        regain_bound_margin_s=1.0,
+        paused_initial=True,
+        paused_before_unpause=True,
+        probe_initial=PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT,
+        probe_before_unpause=PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT,
+        mode_proven=True,
+        pre_fault_beats_count=2,
+        min_pre_fault_beats=1,
+        beats_during_pause_count=0,
+        post_unpause_beats_count=2,
+        min_post_unpause_beats=1,
+        first_beat_after_unpause_s=0.52,
+        beat_resume_upper_bound_s=18.0,
+        worker_running_throughout=True,
+        worker_exit_code=None,
+        worker_restart_count=0,
+        reaper_running_after=True,
+        reaper_restart_count=0,
+        task_status='COMPLETED',
+        task_result_matched=True,
+        task_attempts=1,
+    )
+    return lock_ok, pause_ok
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'lock_patch', 'pause_patch', 'expected'),
+    [
+        ('green', {}, {}, Verdict.GREEN),
+        ('both_none_setup_failed', None, None, Verdict.SETUP_FAILED),
+        ('lock_none_setup_failed', None, {}, Verdict.SETUP_FAILED),
+        ('pause_none_setup_failed', {}, None, Verdict.SETUP_FAILED),
+        ('lock_not_granted', {'lock_granted_proven': False}, {}, Verdict.INCONCLUSIVE),
+        ('lock_worker_not_blocked', {'worker_blocked_on_lock': False}, {}, Verdict.INCONCLUSIVE),
+        ('lock_beats_during_lock', {'beats_during_lock_count': 1}, {}, Verdict.INCONCLUSIVE),
+        ('lock_too_short', {'actual_lock_s': 44.0}, {}, Verdict.INCONCLUSIVE),
+        ('lock_past_declared_tolerance', {'lock_target_s': 59.0, 'actual_lock_s': 59.5}, {}, Verdict.INCONCLUSIVE),
+        ('lock_past_regain_bound', {'regain_bound_s': 45.5}, {}, Verdict.INCONCLUSIVE),
+        (
+            'fast_profile_lock_below_no_tolerance_bound',
+            {
+                'lock_target_s': 6.0,
+                'actual_lock_s': 6.05,
+                'outage_tolerance_s': 8.0,
+                'no_tolerance_regain_bound_s': 17.0,
+                'regain_bound_s': 25.0,
+            },
+            {},
+            Verdict.INCONCLUSIVE,
+        ),
+        (
+            'fast_profile_pause_below_no_tolerance_bound',
+            {},
+            {
+                'pause_target_s': 6.0,
+                'actual_pause_s': 6.08,
+                'outage_tolerance_s': 8.0,
+                'no_tolerance_regain_bound_s': 17.0,
+                'regain_bound_s': 25.0,
+            },
+            Verdict.INCONCLUSIVE,
+        ),
+        (
+            'fast_profile_real_defect_still_red',
+            {
+                'lock_target_s': 6.0,
+                'actual_lock_s': 6.05,
+                'outage_tolerance_s': 8.0,
+                'no_tolerance_regain_bound_s': 17.0,
+                'regain_bound_s': 25.0,
+                'worker_running_throughout': False,
+                'worker_exit_code': 77,
+            },
+            {
+                'pause_target_s': 6.0,
+                'actual_pause_s': 6.08,
+                'outage_tolerance_s': 8.0,
+                'no_tolerance_regain_bound_s': 17.0,
+                'regain_bound_s': 25.0,
+            },
+            Verdict.RED,
+        ),
+        ('lock_external_sigkill_137', {'worker_running_throughout': False, 'worker_exit_code': 137}, {}, Verdict.INCONCLUSIVE),
+        ('lock_reaper_down', {'reaper_running_after': False}, {}, Verdict.INCONCLUSIVE),
+        ('pause_not_paused', {}, {'paused_before_unpause': False}, Verdict.INCONCLUSIVE),
+        ('pause_probe_answered', {}, {'probe_initial': PostgresProbeResult.ANSWERED}, Verdict.INCONCLUSIVE),
+        ('pause_beats_during_pause', {}, {'beats_during_pause_count': 1}, Verdict.INCONCLUSIVE),
+        ('pause_past_regain_bound', {}, {'regain_bound_s': 45.5}, Verdict.INCONCLUSIVE),
+        ('pause_external_sigkill_137', {}, {'worker_running_throughout': False, 'worker_exit_code': 137}, Verdict.INCONCLUSIVE),
+        ('lock_red_beats_pause_inconclusive', {'worker_running_throughout': False, 'worker_exit_code': 77}, {'paused_initial': False}, Verdict.RED),
+        ('pause_red_beats_lock_setup_failed', None, {'worker_running_throughout': False, 'worker_exit_code': 77}, Verdict.RED),
+        ('lock_red_fail_closed', {'worker_running_throughout': False, 'worker_exit_code': 77}, {}, Verdict.RED),
+        ('lock_red_restarted', {'worker_restart_count': 1}, {}, Verdict.RED),
+        ('lock_red_too_few_cancels', {'cancelled_beats_count': 0}, {}, Verdict.RED),
+        ('lock_red_cancel_too_early', {'min_cancelled_lifetime_s': 20.0}, {}, Verdict.RED),
+        ('lock_red_cancel_past_deadline_plus_e', {'max_cancelled_lifetime_s': 42.5}, {}, Verdict.RED),
+        ('lock_red_resume_too_slow', {'first_beat_after_unlock_s': 9.5}, {}, Verdict.RED),
+        ('lock_red_task_failed', {'task_status': 'FAILED'}, {}, Verdict.RED),
+        ('lock_red_result_mismatch', {'task_result_matched': False}, {}, Verdict.RED),
+        ('lock_red_multiple_attempts', {'task_attempts': 2}, {}, Verdict.RED),
+        ('pause_red_fail_closed', {}, {'worker_running_throughout': False, 'worker_exit_code': 79}, Verdict.RED),
+        ('pause_red_resume_too_slow', {}, {'first_beat_after_unpause_s': 20.0}, Verdict.RED),
+        ('pause_red_task_failed', {}, {'task_status': 'FAILED'}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l22_verdict_all_paths(
+    case_id: str,
+    lock_patch: dict[str, Any] | None,
+    pause_patch: dict[str, Any] | None,
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import L22Observation, decide_l22_verdict
+
+    lock_ok, pause_ok = _sample_l22_base()
+    dec = decide_l22_verdict(
+        L22Observation(
+            lock_case=None if lock_patch is None else replace(lock_ok, **lock_patch),
+            pause_case=None if pause_patch is None else replace(pause_ok, **pause_patch),
+        ),
+    )
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert dec.fault_proof is not None
+        assert 'below_tolerance:' in dec.fault_proof
+
+
+def _sample_l23_base() -> tuple[Any, Any, Any]:
+    from faults.tier1.harness.verdicts import (
+        L23ExhaustedSubcaseObservation,
+        L23RetrySubcaseObservation,
+        L23ZeroToleranceSubcaseObservation,
+    )
+
+    exhausted_ok = L23ExhaustedSubcaseObservation(
+        expected_lock_wait_s=8.0,
+        install_max_attempts=5,
+        elapsed_lower_bound_s=38.7,
+        elapsed_upper_bound_s=46.2,
+        elapsed_s=41.5,
+        rewound_to_version=1013,
+        expected_rewound_version=1013,
+        reader_lock_granted=True,
+        live_worker_tolerances_ms=(8_000, 8_000),
+        expected_live_worker_tolerance_ms=8_000,
+        ddl_wait_episodes_observed=5,
+        ddl_episode_durations_s=(8.02, 8.05, 8.01, 8.03, 8.04),
+        episode_duration_lower_bound_s=7.5,
+        episode_duration_upper_bound_s=9.5,
+        queued_keyed_send_blocked_proven=True,
+        queued_keyed_send_succeeded=True,
+        queued_keyed_send_elapsed_s=8.1,
+        queued_keyed_send_upper_bound_s=14.0,
+        install_returned_err=True,
+        install_failure_is_schema_init=True,
+        install_failure_retryable=True,
+        install_failure_sqlstate='55P03',
+        migrations_max_version_after=1013,
+        worker_running_throughout=True,
+        worker_exit_code=None,
+        reaper_running_after=True,
+        reaper_restart_count=0,
+    )
+    retry_ok = L23RetrySubcaseObservation(
+        rewound_to_version=1013,
+        expected_rewound_version=1013,
+        reader_lock_granted=True,
+        first_wait_episode_completed_before_release=True,
+        install_succeeded=True,
+        migrations_max_version_after=1019,
+        expected_final_version=1019,
+    )
+    zero_ok = L23ZeroToleranceSubcaseObservation(
+        rewound_to_version=1013,
+        expected_rewound_version=1013,
+        reader_lock_granted=True,
+        zero_tol_worker_live_and_recorded_zero=True,
+        install_returned_err=True,
+        install_failure_is_schema_init=True,
+        install_failure_retryable=True,
+        install_failure_sqlstate='55P03',
+        elapsed_s=1.4,
+        floor_elapsed_lower_bound_s=0.2,
+        floor_elapsed_upper_bound_s=10.0,
+        migrations_max_version_after=1013,
+        zero_tol_worker_exit_code=0,
+    )
+    return exhausted_ok, retry_ok, zero_ok
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'ex_patch', 'ret_patch', 'zero_patch', 'expected'),
+    [
+        ('green', {}, {}, {}, Verdict.GREEN),
+        ('all_none_setup_failed', None, None, None, Verdict.SETUP_FAILED),
+        ('retry_none_setup_failed', {}, None, {}, Verdict.SETUP_FAILED),
+        ('ex_rewind_failed', {'rewound_to_version': 1019}, {}, {}, Verdict.INCONCLUSIVE),
+        ('ex_reader_not_granted', {'reader_lock_granted': False}, {}, {}, Verdict.INCONCLUSIVE),
+        ('ex_wrong_live_tolerance', {'live_worker_tolerances_ms': (0,)}, {}, {}, Verdict.INCONCLUSIVE),
+        ('ex_zero_wait_episodes', {'ddl_wait_episodes_observed': 0}, {}, {}, Verdict.INCONCLUSIVE),
+        ('ex_queued_send_not_blocked', {'queued_keyed_send_blocked_proven': False}, {}, {}, Verdict.INCONCLUSIVE),
+        ('ex_external_sigkill_137', {'worker_running_throughout': False, 'worker_exit_code': 137}, {}, {}, Verdict.INCONCLUSIVE),
+        ('ret_first_wait_not_done', {}, {'first_wait_episode_completed_before_release': False}, {}, Verdict.INCONCLUSIVE),
+        ('zero_worker_not_live', {}, {}, {'zero_tol_worker_live_and_recorded_zero': False}, Verdict.INCONCLUSIVE),
+        ('ex_red_beats_zero_inconclusive', {'install_failure_sqlstate': '57014'}, {}, {'reader_lock_granted': False}, Verdict.RED),
+        ('ex_red_wrong_sqlstate_57014', {'install_failure_sqlstate': '57014'}, {}, {}, Verdict.RED),
+        ('ex_red_not_retryable', {'install_failure_retryable': False}, {}, {}, Verdict.RED),
+        ('ex_red_too_few_episodes', {'ddl_wait_episodes_observed': 3}, {}, {}, Verdict.RED),
+        ('ex_red_too_many_episodes', {'ddl_wait_episodes_observed': 6}, {}, {}, Verdict.RED),
+        ('ex_red_episode_duration_below_lower', {'ddl_episode_durations_s': (6.0, 8.0, 8.0, 8.0, 8.0)}, {}, {}, Verdict.RED),
+        ('ex_red_episode_duration_above_upper', {'ddl_episode_durations_s': (8.0, 8.0, 11.0, 8.0, 8.0)}, {}, {}, Verdict.RED),
+        ('ex_red_episode_duration_count_mismatch', {'ddl_episode_durations_s': (8.0, 8.0, 8.0, 8.0)}, {}, {}, Verdict.RED),
+        ('ex_red_elapsed_below_lower', {'elapsed_s': 20.0}, {}, {}, Verdict.RED),
+        ('ex_red_elapsed_above_upper', {'elapsed_s': 60.0}, {}, {}, Verdict.RED),
+        ('ex_red_queued_send_failed', {'queued_keyed_send_succeeded': False}, {}, {}, Verdict.RED),
+        ('ret_red_did_not_install', {}, {'install_succeeded': False}, {}, Verdict.RED),
+        ('ret_red_wrong_final_version', {}, {'migrations_max_version_after': 1013}, {}, Verdict.RED),
+        ('zero_red_sqlstate_57014_lock_timeout_zero', {}, {}, {'install_failure_sqlstate': '57014'}, Verdict.RED),
+        ('zero_red_below_floor_lower_bound', {}, {}, {'elapsed_s': 0.05}, Verdict.RED),
+        ('zero_red_exceeded_floor_bound', {}, {}, {'elapsed_s': 25.0}, Verdict.RED),
+        ('zero_red_worker_nonzero_exit', {}, {}, {'zero_tol_worker_exit_code': 1}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l23_verdict_all_paths(
+    case_id: str,
+    ex_patch: dict[str, Any] | None,
+    ret_patch: dict[str, Any] | None,
+    zero_patch: dict[str, Any] | None,
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import L23Observation, decide_l23_verdict
+
+    ex_ok, ret_ok, zero_ok = _sample_l23_base()
+    dec = decide_l23_verdict(
+        L23Observation(
+            exhausted_case=None if ex_patch is None else replace(ex_ok, **ex_patch),
+            retry_case=None if ret_patch is None else replace(ret_ok, **ret_patch),
+            zero_tol_case=None if zero_patch is None else replace(zero_ok, **zero_patch),
+        ),
+    )
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert dec.fault_proof is not None
+        assert 'ddl_behind_reader:' in dec.fault_proof
+
+
+def test_l22_l23_manifest_entries_registered() -> None:
+    import tomllib
+    from pathlib import Path
+
+    manifest_path = Path(__file__).resolve().parents[2] / 'manifest.toml'
+    entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
+    by_id = {str(e['id']): e for e in entries}
+
+    assert by_id['L22']['cell'] == 'worker-fails-closed/below-tolerance'
+    assert by_id['L22']['guarantee'] == 'worker-fails-closed'
+    assert by_id['L22']['client'] == 'python'
+    assert by_id['L22']['runner'] == 'harness-row'
+    assert by_id['L22']['kind'] == 'ROW'
+    assert by_id['L22']['requires'] == ['docker-toxiproxy']
+
+    assert by_id['L23']['cell'] == 'worker-fails-closed/ddl-behind-reader'
+    assert by_id['L23']['guarantee'] == 'worker-fails-closed'
+    assert by_id['L23']['client'] == 'python'
+    assert by_id['L23']['runner'] == 'harness-row'
+    assert by_id['L23']['kind'] == 'ROW'
+    assert by_id['L23']['requires'] == ['docker-toxiproxy']
+
+
+def test_l22_and_l23_post_fault_operational_errors_map_to_inconclusive() -> None:
+    from faults.tier1.harness.verdicts import (
+        L22Observation,
+        L23Observation,
+        decide_l22_verdict,
+        decide_l23_verdict,
+    )
+
+    lock_ok, pause_ok = _sample_l22_base()
+    # Post-fault error (including RuntimeError) in one L22 sub-case -> INCONCLUSIVE (not SETUP_FAILED).
+    assert decide_l22_verdict(
+        L22Observation(lock_case=None, pause_case=pause_ok, lock_post_fault_error='RuntimeError: pg clock'),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l22_verdict(
+        L22Observation(lock_case=lock_ok, pause_case=None, pause_post_fault_error='MonitoringReadError: read'),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Both post-fault errors -> INCONCLUSIVE.
+    assert decide_l22_verdict(
+        L22Observation(
+            lock_case=None,
+            pause_case=None,
+            lock_post_fault_error='TimeoutError',
+            pause_post_fault_error='RuntimeError',
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Sibling RED still beats post-fault operational INCONCLUSIVE.
+    assert decide_l22_verdict(
+        L22Observation(
+            lock_case=replace(lock_ok, worker_running_throughout=False, worker_exit_code=77),
+            pause_case=None,
+            pause_post_fault_error='RuntimeError',
+        ),
+    ).verdict is Verdict.RED
+
+    ex_ok, ret_ok, zero_ok = _sample_l23_base()
+    assert decide_l23_verdict(
+        L23Observation(
+            exhausted_case=None,
+            retry_case=ret_ok,
+            zero_tol_case=zero_ok,
+            exhausted_post_fault_error='RuntimeError: pg clock',
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l23_verdict(
+        L23Observation(
+            exhausted_case=ex_ok,
+            retry_case=None,
+            zero_tol_case=zero_ok,
+            retry_post_fault_error='psycopg.OperationalError: dropped',
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l23_verdict(
+        L23Observation(
+            exhausted_case=ex_ok,
+            retry_case=ret_ok,
+            zero_tol_case=None,
+            zero_tol_post_fault_error='OSError: proc',
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Sibling RED still beats post-fault INCONCLUSIVE.
+    assert decide_l23_verdict(
+        L23Observation(
+            exhausted_case=replace(ex_ok, install_failure_sqlstate='57014'),
+            retry_case=None,
+            zero_tol_case=zero_ok,
+            retry_post_fault_error='RuntimeError',
+        ),
+    ).verdict is Verdict.RED
+
+
+def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -> None:
+    from faults.tier1.app.config import MIGRATION_ONLINE_LOCK_VERSION
+    from faults.tier1.harness.db import (
+        RESTORE_VERIFY_INDEXES,
+        REWIND_DROP_FUNCTIONS,
+        REWIND_DROP_TABLES,
+    )
+
+    migrations_dir = REPO_ROOT / 'core' / 'migrations'
+    assert migrations_dir.is_dir()
+
+    listed_tables = {name for _ver, name in REWIND_DROP_TABLES}
+    listed_funcs = {name for _ver, name in REWIND_DROP_FUNCTIONS}
+    listed_indexes = {name for _ver, name in RESTORE_VERIFY_INDEXES}
+
+    for path in sorted(migrations_dir.glob('*.sql')):
+        prefix = path.name.split('_', 1)[0]
+        if not prefix.isdigit() or int(prefix) < MIGRATION_ONLINE_LOCK_VERSION:
+            continue
+        sql_text = path.read_text(encoding='utf-8')
+        for match in re.finditer(
+            r'^\s*CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS\b)([a-zA-Z_][a-zA-Z0-9_]*)',
+            sql_text,
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            table_name = match.group(1)
+            assert table_name in listed_tables, (
+                f'{path.name} creates table {table_name!r} without IF NOT EXISTS; '
+                'add it to REWIND_DROP_TABLES in faults/tier1/harness/db.py'
+            )
+        for match in re.finditer(
+            r'^\s*CREATE\s+FUNCTION\s+([a-zA-Z_][a-zA-Z0-9_]*)',
+            sql_text,
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            func_name = match.group(1)
+            assert func_name in listed_funcs, (
+                f'{path.name} creates function {func_name!r} without OR REPLACE; '
+                'add it to REWIND_DROP_FUNCTIONS in faults/tier1/harness/db.py'
+            )
+        for match in re.finditer(
+            r'^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?!IF\s+NOT\s+EXISTS\b)'
+            r'([a-zA-Z_][a-zA-Z0-9_]*)\s+ON\s+([a-zA-Z_][a-zA-Z0-9_]*)',
+            sql_text,
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            idx_name, idx_table = match.group(1), match.group(2)
+            assert idx_name in listed_indexes, (
+                f'{path.name} creates index {idx_name!r} without IF NOT EXISTS; '
+                'add it to RESTORE_VERIFY_INDEXES in faults/tier1/harness/db.py'
+            )
+            assert idx_table in listed_tables, (
+                f'{path.name} creates index {idx_name!r} on table {idx_table!r} not in '
+                'REWIND_DROP_TABLES; add explicit DROP INDEX handling in rewind_migrations_from'
+            )
+        for match in re.finditer(
+            r'^\s*CREATE\s+TRIGGER\s+([a-zA-Z_][a-zA-Z0-9_]*)',
+            sql_text,
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            raise AssertionError(
+                f'{path.name} creates trigger {match.group(1)!r} without OR REPLACE; '
+                'add explicit DROP TRIGGER handling in rewind_migrations_from',
+            )
+        for match in re.finditer(
+            r'^\s*CREATE\s+TYPE\s+([a-zA-Z_][a-zA-Z0-9_]*)',
+            sql_text,
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            raise AssertionError(
+                f'{path.name} creates type {match.group(1)!r}; '
+                'add explicit DROP TYPE handling in rewind_migrations_from',
+            )
+        for match in re.finditer(
+            r'^\s*ALTER\s+TABLE\s+[a-zA-Z_][a-zA-Z0-9_]*\s+ADD\s+(?:COLUMN\s+)?(?!IF\s+NOT\s+EXISTS\b)(?!CONSTRAINT\b)([a-zA-Z_][a-zA-Z0-9_]*)',
+            sql_text,
+            re.IGNORECASE | re.MULTILINE,
+        ):
+            raise AssertionError(
+                f'{path.name} adds column {match.group(1)!r} without IF NOT EXISTS; '
+                'add explicit DROP COLUMN handling in rewind_migrations_from',
+            )
