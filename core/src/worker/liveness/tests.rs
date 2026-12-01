@@ -1820,6 +1820,7 @@ async fn start_watched(
         Arc::new(test_plan(url)),
         worker_id,
         test_record(),
+        &test_capability(),
         line_watch_rule(),
         no_held_work(),
         ProcessExit::Standard,

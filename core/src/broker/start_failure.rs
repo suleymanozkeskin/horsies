@@ -66,6 +66,8 @@ impl StartFailureKind {
             | BrokerError::ListenerClosed
             | BrokerError::ProcessRuntime(_)
             | BrokerError::ReleaseLineAdvanced { .. }
+            | BrokerError::ReleaseLine(_)
+            | BrokerError::ReleaseLineChanged
             | BrokerError::ClientFamilyMismatch { .. }
             | BrokerError::UnknownStoredFamily(_)
             | BrokerError::SchemaRefused(_)
