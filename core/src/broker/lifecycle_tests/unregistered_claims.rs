@@ -1,5 +1,5 @@
 //! The return of claims of task names that the claiming worker does not
-//! register (`horsies_release_unregistered_claims`, migration 1018), the
+//! register (`horsies_release_unregistered_claims`, migration 1020), the
 //! drain flag (`horsies_mark_worker_draining`) and the sweep of ended
 //! workers that keeps a worker in its grace, run against the test database.
 //!

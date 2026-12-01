@@ -1,5 +1,5 @@
 //! The lock statement of the liveness lock (`horsies_take_worker_liveness`,
-//! migrations 1012 and 1018): the worker's id, release line, bounds and
+//! migrations 1012 and 1020): the worker's id, release line, bounds and
 //! capability, and the closed answer of each take.
 
 use std::time::Duration;

@@ -14,7 +14,7 @@
 //!   of migration 1016: the return of the row of an attempt whose child ran
 //!   no task code, CLAIMED or RUNNING with no finalizing marker.
 //! - [`release_unregistered_claims`], with
-//!   `horsies_release_unregistered_claims` of migration 1018: the return of
+//!   `horsies_release_unregistered_claims` of migration 1020: the return of
 //!   claims of task names that the worker does not register, while a live
 //!   worker that can run them exists.
 //!

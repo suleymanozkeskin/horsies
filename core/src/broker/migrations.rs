@@ -58,7 +58,7 @@
 //!   `horsies_release_unstarted_attempt`, the release of an attempt whose
 //!   child ran no task code, from CLAIMED or from RUNNING with no
 //!   finalizing marker.
-//!   Version 1018 (`1018_worker_capabilities.sql`) adds the capability of
+//!   Version 1020 (`1020_worker_capabilities.sql`) adds the capability of
 //!   each live worker (`horsies_worker_capabilities`, named from its
 //!   liveness row with each take), its drain flag, and
 //!   `horsies_release_unregistered_claims`, the return of claims of task
@@ -278,8 +278,8 @@ pub(crate) const RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION: i64 = 1016;
 
 /// Version of the migration that adds the capability of each live worker
 /// and the return of unregistered claims
-/// (`core/migrations/1018_worker_capabilities.sql`).
-pub(crate) const WORKER_CAPABILITIES_MIGRATION_VERSION: i64 = 1018;
+/// (`core/migrations/1020_worker_capabilities.sql`).
+pub(crate) const WORKER_CAPABILITIES_MIGRATION_VERSION: i64 = 1020;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
@@ -369,8 +369,8 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 17] = [
     ),
     (
         WORKER_CAPABILITIES_MIGRATION_VERSION,
-        "1018_worker_capabilities.sql",
-        include_str!("../../migrations/1018_worker_capabilities.sql"),
+        "1020_worker_capabilities.sql",
+        include_str!("../../migrations/1020_worker_capabilities.sql"),
     ),
 ];
 
@@ -833,7 +833,7 @@ const MIGRATION_SOURCES: [MigrationSource; 18] = [
         version: LATER_MIGRATION_FILES[16].0,
         description: "worker capabilities",
         script: SqlScript::new(
-            "migration_1018_worker_capabilities",
+            "migration_1020_worker_capabilities",
             LATER_MIGRATION_FILES[16].2,
         ),
         admitted_families: &[],

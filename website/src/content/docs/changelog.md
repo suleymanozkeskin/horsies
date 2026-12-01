@@ -21,7 +21,7 @@ there is no migration contract between pre-1.0 versions.
   `WORKER_RESOLUTION_ERROR` also while another live worker could run it. Now
   each worker publishes its capability with each take of its liveness lock,
   before its first claim: the task names it registers, the queues it claims
-  and the execution classes it serves (migration 1018: the table
+  and the execution classes it serves (migration 1020: the table
   `horsies_worker_capabilities`, one row per distinct capability, and the
   columns `capability_hash`, `draining` and `lock_free_seen_at` on
   `horsies_worker_liveness`; `horsies_take_worker_liveness` takes three more

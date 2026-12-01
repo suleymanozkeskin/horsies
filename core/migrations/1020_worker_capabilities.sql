@@ -1,9 +1,9 @@
--- horsies schema migration 1018: what each live worker can run, and the return of a claim of a task name that the
+-- horsies schema migration 1020: what each live worker can run, and the return of a claim of a task name that the
 -- claiming worker does not register while a worker that can run it lives.
 --
 -- The install applies this text after the migration before it in the chain (MIGRATION_SOURCES,
 -- core/src/broker/migrations.rs), in one READ COMMITTED transaction with its bookkeeping row. A database that applied
--- an older text of migration 1018 is refused by the checksum.
+-- an older text of migration 1020 is refused by the checksum.
 --
 -- A claim selects rows by queue, class, status and due time, not by task name. Two builds of one release line can
 -- register different task sets (a rolling deploy, or worker images that discover different tasks), so a worker can

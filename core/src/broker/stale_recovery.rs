@@ -9,7 +9,7 @@
 //!   takes no lock.
 //! - `horsies_forget_ended_worker_liveness`: one bounded batch of liveness
 //!   rows of ended workers, deleted.
-//! - `horsies_mark_worker_draining` (migration 1018): the drain flag of a
+//! - `horsies_mark_worker_draining` (migration 1020): the drain flag of a
 //!   worker whose stop began.
 //! - `horsies_stale_running_scan`: the candidates of one stale RUNNING pass,
 //!   with the facts that the retry decision and the crash result need. It
