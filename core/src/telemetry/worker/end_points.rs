@@ -11,6 +11,7 @@
 //! | [`WorkerTelemetry::held_ends_changed`] | none | `horsies.finalize.held_ends`, `horsies.finalize.held_bytes` |
 //! | [`WorkerTelemetry::end_not_held`] | none | `horsies.finalize.unheld_ends` |
 //! | [`WorkerTelemetry::end_write_span_ended`] | none | `horsies.finalize.span_ended` |
+//! | [`WorkerTelemetry::unstarted_released`] | none | `horsies.finalize.unstarted_released` |
 //!
 //! A run whose task an operator cancelled counts with the outcome
 //! `CANCELLED` and the code `TASK_CANCELLED`, whether its child reported the
@@ -22,6 +23,7 @@ use chrono::Utc;
 use tokio::time::Instant;
 
 use super::{TelemetryOn, WorkerTelemetry};
+use crate::broker::claims::UnstartedReleased;
 use crate::core::config::ByteSize;
 use crate::core::task::error::{error_code_label, OperationalCode, OutcomeCode, TaskErrorCode};
 use crate::events::{
@@ -330,6 +332,17 @@ impl WorkerTelemetry {
             Self::Off => {}
             Self::On(on) => {
                 let _recorded = on.metrics.finalize_span_ended.add((), 1);
+            }
+        }
+    }
+
+    /// The row of an attempt whose child ran no task code went back to the
+    /// queue from the state `released`.
+    pub(crate) fn unstarted_released(&self, released: UnstartedReleased) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.finalize_unstarted_released.add((released,), 1);
             }
         }
     }

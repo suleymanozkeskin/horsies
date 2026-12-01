@@ -13,6 +13,9 @@
 //!   with one coverage pass ([`covered`]) and seeds its rows. It calls the
 //!   writer with its own SQL and decodes the one outcome row with the
 //!   decoder of the core ([`decode_outcome_row`]).
+//! - The claim state of each run (`horsies_run_claim_states`) and the
+//!   release of an attempt whose child ran no task code
+//!   (`horsies_release_unstarted_attempt`).
 
 use chrono::{DateTime, TimeZone, Utc};
 use tokio_postgres::error::SqlState;
@@ -33,6 +36,7 @@ mod cancel_task;
 mod fail_locked;
 mod fail_stale;
 mod refusals;
+mod release_unstarted_attempt;
 mod run_claim_states;
 
 const WORKER: &str = "terminalization-test-worker";

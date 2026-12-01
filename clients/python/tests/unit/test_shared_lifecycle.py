@@ -189,7 +189,26 @@ class TestSetRunning:
 
         assert handle.names() == ['start_attempt_async']
 
-    def test_a_failed_start_is_ownership_unconfirmed(self) -> None:
+    def test_a_start_whose_cause_may_clear_is_ownership_unconfirmed(self) -> None:
+        handle = _Handle(
+            starts=[
+                _record(
+                    core.StartFailed,
+                    message='statement `start_attempt` has an unknown outcome',
+                    retryable=True,
+                ),
+            ],
+        )
+
+        assert _confirm(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
+
+    def test_a_start_whose_answer_does_not_decode_is_a_defect_not_a_release(self) -> None:
+        """A start that no resend clears raises ``StartDefect``: it escapes
+        the seat runner, the child ends, and the worker records the attempt
+        ``WORKER_CRASHED`` under the retry policy, instead of releasing a row
+        that the next claim takes again at once."""
+        from horsies.core.worker.child_runner import StartDefect
+
         handle = _Handle(
             starts=[
                 _record(
@@ -200,7 +219,9 @@ class TestSetRunning:
             ],
         )
 
-        assert _confirm(handle) == StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
+        with pytest.raises(StartDefect, match='returned 0 rows'):
+            _confirm(handle)
+        assert handle.names() == ['start_attempt_async']
 
     def test_a_core_that_cannot_run_the_call_is_ownership_unconfirmed(self) -> None:
         handle = MagicMock()

@@ -39,17 +39,19 @@ pub enum ReportedBootCause {
     ThreadStartRefused,
 }
 
-/// Why a child stopped before it set its row RUNNING. No task code ran. The
-/// start's miss path wrote what each case needs, except for
-/// `OwnershipUnconfirmed`, whose claim the parent releases.
+/// Why a child stopped before it ran task code. The start's miss path wrote
+/// what each case needs, except for `OwnershipUnconfirmed`, whose unstarted
+/// attempt the parent releases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum StopReason {
     /// The row is not CLAIMED by this worker at this claim generation.
     ClaimLost,
-    /// The start was not confirmed: the start statement raised (a database
-    /// error, or its bound cancelled it), or a resume raced the start on
-    /// each attempt. The parent releases the claim at once with the fenced
-    /// release.
+    /// The start was not confirmed: the start statement failed with an error
+    /// that may clear (a lost reply, or its bound cancelled it), its miss
+    /// path failed, or a resume raced the start on each attempt. The start
+    /// may have committed, so the row is CLAIMED or RUNNING. The parent
+    /// returns the unstarted attempt to the queue with no attempt charged,
+    /// fenced on the claim generation.
     OwnershipUnconfirmed,
     /// The workflow of the task is PAUSED or CANCELLED.
     WorkflowStopped,

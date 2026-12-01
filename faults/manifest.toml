@@ -640,11 +640,11 @@ kind = "ROW (CALIBRATION)"
 cell = "no-overlapping-attempts/net-cut"
 guarantee = "no-overlapping-attempts"
 client = "python"
-runner = "missing"
-id = "L44"
+runner = "harness-row"
+id = "L44-net-cut"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L44 (gha host) not built yet"
+note = "Direct worker docker network disconnect with server keepalive off/on; proves child stop before attempt 2 start and fail-closed exit"
 
 [[entry]]
 cell = "no-overlapping-attempts/peer-threshold"
@@ -863,11 +863,11 @@ kind = "LINK"
 cell = "crash-detected/silent-peer"
 guarantee = "crash-detected"
 client = "python"
-runner = "missing"
-id = "L44"
-requires = ["docker-toxiproxy"]
+runner = "harness-row"
+id = "L44-silent-peer"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L44 (gha host) not built yet"
+note = "Direct worker docker network disconnect; server keepalive off (4.5-5.5 min stale fallback) vs on (earlier lock release and recovery)"
 
 [[entry]]
 cell = "crash-detected/power-off"
@@ -2877,11 +2877,11 @@ note = "Planned fault row L40 (gha host) not built yet"
 cell = "connection-bounds/silent-socket"
 guarantee = "connection-bounds"
 client = "python"
-runner = "missing"
-id = "L44"
+runner = "harness-row"
+id = "L44-socket"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L44 (gha host) not built yet"
+note = "Direct Python Horsies client docker network disconnect; active write (~30s) and idle socket (~40s) detection bounds"
 
 [[entry]]
 cell = "connection-bounds/refused-settings"
