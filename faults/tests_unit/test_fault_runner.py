@@ -130,6 +130,12 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.SUITE_GAP
     assert cell_kind_by_cell['task-end-survives-outage/kill-in-finalize'] is CellKind.ROW
 
+    # Retired monolithic L1 id must not linger on any manifest entry; lock cell uses L1-lock.
+    assert all(e.id != 'L1' for e in manifest.entries)
+    lock_entries = [e for e in manifest.entries if e.cell == 'task-end-survives-outage/lock']
+    assert len(lock_entries) == 1
+    assert lock_entries[0].id == 'L1-lock'
+
 
 def test_derive_cell_kind_uses_every_entry() -> None:
     link_py = _sample_entry(

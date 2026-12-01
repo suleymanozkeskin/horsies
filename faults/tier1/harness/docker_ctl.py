@@ -46,6 +46,7 @@ class ContainerState:
     pid: int
     started_at: str
     finished_at: str
+    restart_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +252,7 @@ class DockerCtl:
             pid=int(state.get('Pid', 0)),
             started_at=str(state.get('StartedAt', '')),
             finished_at=str(state.get('FinishedAt', '')),
+            restart_count=int(info.get('RestartCount', 0)),
         )
 
     def container_env(self, service: str) -> dict[str, str]:
