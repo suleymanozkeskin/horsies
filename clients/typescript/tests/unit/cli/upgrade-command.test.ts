@@ -1,0 +1,331 @@
+// The `upgrade` command with fakes: its flags and usage errors, the exit code and the stream of each outcome of the
+// core's report, the refusal of the core of this process, and the run on a handle of its own with the cancel of the
+// stop signals.
+
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { describe, test } from "node:test";
+
+import type { SchemaMode } from "../../../horsies/src/_catalog/manifest.ts";
+import { cancelOnSignals, type SignalSource, type StopSignalName } from "../../../horsies/src/cli/signals.ts";
+import {
+  CORE_CALL_REFUSED,
+  parseUpgradeFlags,
+  runUpgradeCommand,
+  type UpgradeCommandDeps,
+  type UpgradeCommandEnd,
+  upgradeEnd,
+  type UpgradeNative,
+  upgradeOnOwnHandle,
+  UPGRADE_SCHEMA_MODE,
+} from "../../../horsies/src/cli/upgrade-command.ts";
+import type { CommandOutput } from "../../../horsies/src/cli/usage.ts";
+import type { WorkerLogLevel } from "../../../horsies/src/_catalog/worker_manifest.ts";
+import type { AppConfigCheck } from "../../../horsies/src/native/sends/addon.ts";
+import type { UpgradeEnded } from "../../../horsies/src/native/upgrade/addon.ts";
+import { ClientDefect, CoreStopped, ForkedAfterCoreStart, RuntimeStartFailed, TooManyPendingCalls } from "../../../horsies/src/thrown-errors.ts";
+import { ok } from "../../../horsies/src/wire/result.ts";
+import { fakeSendRules } from "../app/support.ts";
+import { contextOf, testApp } from "../worker/support.ts";
+
+function recordingOutput(): CommandOutput & { readonly out: string[]; readonly errors: string[] } {
+  const out: string[] = [];
+  const errors: string[] = [];
+
+  return { out, errors, writeOut: (line) => out.push(line), writeError: (line) => errors.push(line) };
+}
+
+/** Deps whose run gives `end`; the levels set and the runs are recorded. */
+function fakeDeps(end: () => Promise<UpgradeCommandEnd>): UpgradeCommandDeps & {
+  readonly output: ReturnType<typeof recordingOutput>;
+  readonly levels: WorkerLogLevel[];
+  readonly runs: number[];
+} {
+  const levels: WorkerLogLevel[] = [];
+  const runs: number[] = [];
+
+  return {
+    output: recordingOutput(),
+    levels,
+    runs,
+    setLogLevel: (level) => levels.push(level),
+    upgrade: async () => {
+      runs.push(1);
+
+      return end();
+    },
+  };
+}
+
+/** The core's report text of `outcome`: `horsies upgrade: <NAME>: <text>`. */
+function reportText(outcome: string): string {
+  return `horsies upgrade: ${outcome}: the text of the core`;
+}
+
+/** The outcome names of a done report: the database is at this build's line. */
+const DONE_OUTCOMES = ["SETTLED", "FIRST_LINE_SETTLED", "ALREADY_SETTLED"] as const;
+
+/** The outcome names of a refused report, the connect failure of the handle included. */
+const REFUSED_OUTCOMES = [
+  "RELEASE_LINE_NEWER",
+  "ADVANCE_IN_PROGRESS",
+  "ADVANCE_CONFLICT",
+  "WORKERS_WITHOUT_RELEASE_LINE",
+  "OLDER_LINE_WORKERS_LIVE",
+  "LOCK_WAIT_EXHAUSTED",
+  "INSTALL_FAILED",
+  "LINE_CHANGED",
+  "INTERRUPTED",
+  "DATABASE_UNAVAILABLE",
+  "ROW_DECODE",
+  "CONNECT_FAILED",
+] as const;
+
+describe("the flags of upgrade", () => {
+  test("no flag: INFO; --log-level in any case and in both forms", () => {
+    assert.deepEqual(parseUpgradeFlags([]), ok({ logLevel: "INFO" }));
+    assert.deepEqual(parseUpgradeFlags(["--log-level", "debug"]), ok({ logLevel: "DEBUG" }));
+    assert.deepEqual(parseUpgradeFlags(["--log-level=Warning"]), ok({ logLevel: "WARNING" }));
+  });
+
+  for (const args of [["--line", "3"], ["app.ts"], ["--log-level", "loud"], ["--log-level"]]) {
+    test(`${JSON.stringify(args)} is a usage error: exit 2, the usage line, and no run`, async () => {
+      const deps = fakeDeps(async () => ({ kind: "done", outcome: "SETTLED", text: reportText("SETTLED") }));
+
+      assert.equal(await runUpgradeCommand(args, deps), 2);
+      assert.equal(deps.output.errors[0], "usage: <entry> upgrade [--log-level LEVEL]");
+      assert.match(deps.output.errors[1] ?? "", /^horsies upgrade: error: /u);
+      assert.deepEqual(deps.output.out, []);
+      assert.deepEqual(deps.runs, []);
+      assert.deepEqual(deps.levels, []);
+    });
+  }
+});
+
+describe("the exit of upgrade", () => {
+  for (const outcome of DONE_OUTCOMES) {
+    test(`${outcome}: the core's report on stdout, exit 0`, async () => {
+      const deps = fakeDeps(async () => ({ kind: "done", outcome, text: reportText(outcome) }));
+
+      assert.equal(await runUpgradeCommand(["--log-level", "error"], deps), 0);
+      assert.deepEqual(deps.output.out, [reportText(outcome)]);
+      assert.deepEqual(deps.output.errors, []);
+      assert.deepEqual(deps.levels, ["ERROR"]);
+    });
+  }
+
+  for (const outcome of REFUSED_OUTCOMES) {
+    test(`${outcome}: the core's report on stderr, exit 1`, async () => {
+      const deps = fakeDeps(async () => ({ kind: "refused", outcome, text: reportText(outcome) }));
+
+      assert.equal(await runUpgradeCommand([], deps), 1);
+      assert.deepEqual(deps.output.errors, [reportText(outcome)]);
+      assert.deepEqual(deps.output.out, []);
+      assert.deepEqual(deps.levels, ["INFO"]);
+    });
+  }
+
+  test("a core of this process that refused the run: CORE_CALL_REFUSED with the error on stderr, exit 1", async () => {
+    const refused = new CoreStopped({ subject: "thread horsies-log-forwarder", cause: "planned panic", stateAfter: "outcomeUnknown" });
+    const deps = fakeDeps(async () => ({ kind: "coreRefused", error: refused }));
+
+    assert.equal(await runUpgradeCommand([], deps), 1);
+    assert.deepEqual(deps.output.errors, [`horsies upgrade: ${CORE_CALL_REFUSED}: CoreStopped: ${refused.message}`]);
+    assert.deepEqual(deps.output.out, []);
+  });
+
+  test("a CoreError of the run is the core refusal; a defect passes on", async () => {
+    const forked = new ForkedAfterCoreStart({ corePid: 10, thisPid: 11 });
+
+    assert.deepEqual(
+      await upgradeEnd(async () => {
+        throw forked;
+      }),
+      { kind: "coreRefused", error: forked },
+    );
+
+    const defect = new ClientDefect({ subject: "upgrade", rule: "a planned defect" });
+
+    await assert.rejects(
+      upgradeEnd(async () => {
+        throw defect;
+      }),
+      defect,
+    );
+  });
+});
+
+/** A signal source over an event emitter, so a test can send a signal. */
+function fakeSource(): SignalSource & { send(signal: StopSignalName): void } {
+  const emitter = new EventEmitter();
+
+  return {
+    on: (signal, listener) => {
+      emitter.on(signal, listener);
+    },
+    send: (signal) => {
+      emitter.emit(signal);
+    },
+  };
+}
+
+/** A run that waits until its cancel, then ends as the core ends a cancelled run in the drain. */
+const INTERRUPTED: UpgradeEnded = { kind: "refused", outcome: "INTERRUPTED", text: reportText("INTERRUPTED") };
+
+/**
+ * A fake addon over the handle `own-handle` and the cancel `run-cancel`. The run waits until the cancel of
+ * `run-cancel`, unless `run` answers first.
+ */
+function fakeUpgradeNative(answers: {
+  readonly config: AppConfigCheck["kind"];
+  readonly run?: () => Promise<UpgradeEnded>;
+  readonly close?: () => Promise<undefined>;
+}): UpgradeNative<string, string> & { readonly calls: string[] } {
+  const calls: string[] = [];
+  const cancelled = Promise.withResolvers<UpgradeEnded>();
+
+  return {
+    calls,
+    checkAppConfig: (_json: string, schemaMode: SchemaMode): AppConfigCheck => {
+      calls.push(`checkAppConfig ${schemaMode}`);
+
+      return answers.config === "accepted"
+        ? {
+            kind: "accepted",
+            rules: fakeSendRules(),
+            manifestJson: "observe-manifest",
+            installCoverage: { historyHorizonDays: 7, heartbeatHorizonHours: 24, declaredPeriodDays: [] },
+          }
+        : { kind: "refused", refusals: [] };
+    },
+    buildHandle: (manifestJson) => {
+      calls.push(`buildHandle ${manifestJson}`);
+
+      return "own-handle";
+    },
+    newCancel: () => {
+      calls.push("newCancel");
+
+      return "run-cancel";
+    },
+    cancel: (cancel) => {
+      calls.push(`cancel ${cancel}`);
+      cancelled.resolve(INTERRUPTED);
+    },
+    run: async (handle, cancel) => {
+      calls.push(`run ${handle} ${cancel}`);
+
+      return answers.run === undefined ? cancelled.promise : answers.run();
+    },
+    close: async (handle) => {
+      calls.push(`close ${handle}`);
+
+      return answers.close === undefined ? undefined : answers.close();
+    },
+    warn: (message) => {
+      calls.push(`warn ${message}`);
+    },
+  };
+}
+
+describe("the run of upgrade on its own handle", () => {
+  test("OBSERVE_ONLY whatever the app's mode; the cancel and the signals before the run; the close after it", async () => {
+    for (const schemaMode of ["MIGRATE_AND_VALIDATE", "OBSERVE_ONLY", "ASSUME_INITIALIZED"] as const) {
+      const done: UpgradeEnded = { kind: "done", outcome: "ALREADY_SETTLED", text: reportText("ALREADY_SETTLED") };
+      const native = fakeUpgradeNative({ config: "accepted", run: async () => done });
+      const installed: string[] = [];
+
+      assert.deepEqual(
+        await upgradeOnOwnHandle(contextOf(testApp({ schemaMode })).config, native, () => {
+          installed.push(native.calls.at(-1) ?? "none");
+        }),
+        done,
+      );
+      assert.equal(UPGRADE_SCHEMA_MODE, "OBSERVE_ONLY");
+      assert.deepEqual(native.calls, [
+        "checkAppConfig OBSERVE_ONLY",
+        "buildHandle observe-manifest",
+        "newCancel",
+        "run own-handle run-cancel",
+        "close own-handle",
+      ]);
+      // The signals are installed after the cancel exists and before the run starts.
+      assert.deepEqual(installed, ["newCancel"]);
+    }
+  });
+
+  test("SIGTERM during the run cancels the run's own cancel once; the run's report stands and the handle closes", async () => {
+    const native = fakeUpgradeNative({ config: "accepted" });
+    const source = fakeSource();
+    const lines: string[] = [];
+
+    const running = upgradeOnOwnHandle(contextOf(testApp()).config, native, (cancel) => {
+      cancelOnSignals(source, "upgrade", cancel, (line) => lines.push(line));
+    });
+
+    // The run has started and waits for its cancel.
+    await Promise.resolve();
+    assert.equal(native.calls.at(-1), "run own-handle run-cancel");
+
+    source.send("SIGTERM");
+    source.send("SIGINT");
+
+    assert.deepEqual(await running, INTERRUPTED);
+    assert.deepEqual(native.calls.filter((call) => call.startsWith("cancel")), ["cancel run-cancel"]);
+    assert.equal(native.calls.at(-1), "close own-handle");
+    assert.deepEqual(lines, [
+      "horsies upgrade: SIGTERM received; the run ends at its next safe point",
+      "horsies upgrade: SIGINT received; the cancel asked by SIGTERM goes on",
+    ]);
+  });
+
+  test("a run that rejects still closes the handle, and the rejection passes on", async () => {
+    const refusedByCore = new RuntimeStartFailed({ cause: "no threads" });
+
+    const native = fakeUpgradeNative({
+      config: "accepted",
+      run: async () => {
+        throw refusedByCore;
+      },
+    });
+
+    await assert.rejects(upgradeOnOwnHandle(contextOf(testApp()).config, native, () => undefined), refusedByCore);
+    assert.equal(native.calls.at(-1), "close own-handle");
+  });
+
+  test("a close that the core cannot run is a warning, and the report stands", async () => {
+    const done: UpgradeEnded = { kind: "done", outcome: "SETTLED", text: reportText("SETTLED") };
+
+    const native = fakeUpgradeNative({
+      config: "accepted",
+      run: async () => done,
+      close: async () => {
+        throw new TooManyPendingCalls({ subject: "close", bound: 4096 });
+      },
+    });
+
+    assert.deepEqual(await upgradeOnOwnHandle(contextOf(testApp()).config, native, () => undefined), done);
+    assert.match(native.calls.at(-1) ?? "", /^warn the core handle of the upgrade did not close: TooManyPendingCalls: /u);
+  });
+
+  test("a close that finds the core stopped passes on", async () => {
+    const stopped = new CoreStopped({ subject: "close", cause: "planned panic", stateAfter: "noChange" });
+
+    const native = fakeUpgradeNative({
+      config: "accepted",
+      run: async () => INTERRUPTED,
+      close: async () => {
+        throw stopped;
+      },
+    });
+
+    await assert.rejects(upgradeOnOwnHandle(contextOf(testApp()).config, native, () => undefined), stopped);
+  });
+
+  test("a config that the core refuses again is a defect, and nothing is built or run", async () => {
+    const native = fakeUpgradeNative({ config: "refused" });
+
+    await assert.rejects(upgradeOnOwnHandle(contextOf(testApp()).config, native, () => undefined), ClientDefect);
+    assert.deepEqual(native.calls, ["checkAppConfig OBSERVE_ONLY"]);
+  });
+});

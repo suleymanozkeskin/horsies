@@ -42,11 +42,12 @@ import {
 } from "./usage.ts";
 import { processMetricsCommandDeps, runMetricsCommand } from "./metrics-command.ts";
 import { processSchedulerCommandDeps, runSchedulerCommand } from "./scheduler-command.ts";
+import { processUpgradeCommandDeps, runUpgradeCommand } from "./upgrade-command.ts";
 import { processWebCommandDeps, runWebCommand } from "./web-command.ts";
 import { processWorkerCommandDeps, runWorkerCommand } from "./worker-command.ts";
 
 /** The commands of `cli.run`. */
-export type CommandName = "worker" | "check" | "scheduler" | "web" | "metrics";
+export type CommandName = "worker" | "check" | "scheduler" | "web" | "metrics" | "upgrade";
 
 /** Each command name, by itself: the record names each member of `CommandName` once. */
 const COMMAND_NAME_SET: { readonly [Name in CommandName]: Name } = {
@@ -55,6 +56,7 @@ const COMMAND_NAME_SET: { readonly [Name in CommandName]: Name } = {
   scheduler: "scheduler",
   web: "web",
   metrics: "metrics",
+  upgrade: "upgrade",
 };
 
 /** The command names. */
@@ -73,6 +75,7 @@ export const COMMANDS: CommandTable = {
   scheduler: async (app, args) => runSchedulerCommand(args, processSchedulerCommandDeps(appInternals(app))),
   web: async (app, args) => runWebCommand(args, processWebCommandDeps(appInternals(app))),
   metrics: async (app, args) => runMetricsCommand(args, processMetricsCommandDeps(appInternals(app))),
+  upgrade: async (app, args) => runUpgradeCommand(args, processUpgradeCommandDeps(appInternals(app))),
 };
 
 /** The usage line of `cli.run` with no command or an unknown one. */

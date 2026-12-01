@@ -49,6 +49,18 @@ and there is no migration contract between pre-1.0 versions.
   migration 1012) with `ReleaseLineRefusal::NotYetAdvanced`, in every schema
   mode; an empty database still installs and settles the build's line.
 
+- **TypeScript: `<entry> upgrade`.** `cli.run(app)` runs `horsies upgrade` as
+  the command `upgrade [--log-level LEVEL]` (default `INFO`): the core
+  operation on a core handle of its own (schema mode `OBSERVE_ONLY`; the run
+  does its own install), closed at the end. The command prints the core's
+  report: on stdout with exit code 0 for `SETTLED`, `FIRST_LINE_SETTLED` and
+  `ALREADY_SETTLED`, on stderr with exit code 1 for every other outcome, and
+  `CORE_CALL_REFUSED` with exit code 1 when the core of the process refuses
+  the run. The core writes the outcome name in the last record of the run
+  (logger `horsies.cli`). The first `SIGTERM` or `SIGINT` cancels the run at
+  its next safe point; a later signal writes one line and changes nothing. The
+  `horsies` bin refuses `upgrade` and names the entry.
+
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
   send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's
