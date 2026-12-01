@@ -346,6 +346,19 @@ pub enum AttemptEnd {
     ClaimLost { end: LostClaimEnd },
 }
 
+/// The state of a task row after the sends of an end write whose span
+/// ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::EventSchema)]
+pub enum SpanEndState {
+    /// No send reached the database with a lost answer: each send was not
+    /// sent, or the database refused it in a way that may clear. The row is
+    /// as before.
+    RowUnchanged,
+    /// At least one send reached the database and its answer was lost: it
+    /// may have committed, whatever the sends after it gave.
+    CommitUnknown,
+}
+
 /// What the worker recorded for the end of an attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum AttemptRecord {
@@ -374,9 +387,11 @@ pub enum AttemptRecord {
     /// Nothing was written: stale recovery or the claim lease decides the
     /// task.
     LeftToRecovery,
-    /// Every retry of the write failed with an error that a retry can clear;
-    /// the task waits for recovery.
-    RetriesExhausted,
+    /// The end-write span ended before a send applied: every send failed
+    /// with an error that may clear, or the one send of an end that the
+    /// worker did not hold failed. The task waits for recovery; `last_send`
+    /// says what the sends of the end left.
+    EndWriteSpanEnded { last_send: SpanEndState },
     /// The write failed with an error that no retry can clear; the task
     /// waits for recovery.
     WriteFailed,

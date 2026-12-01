@@ -441,21 +441,80 @@ def test_decide_l02_verdict_all_outcomes() -> None:
         L2Observation(True, True, 137, 137, 'FAILED', 'WORKER_CRASHED', 'COMPLETED', (1, 2), 1),
     )
     assert amber.verdict is Verdict.AMBER and amber.doc_limit_ref == L2_DOC_LIMIT_REF
+    # Fault proof checked BEFORE RED: missed pre-commit window, missing returning marker,
+    # or non-SIGKILL exit code -> INCONCLUSIVE (never RED).
     assert decide_l02_verdict(
         L2Observation(False, True, 137, 137, 'FAILED', 'WORKER_CRASHED', 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l02_verdict(
+        L2Observation(
+            True,
+            True,
+            137,
+            137,
+            'COMPLETED',
+            None,
+            'FAILED',
+            (1,),
+            0,
+            once_returning_seen=False,
+        ),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l02_verdict(
         L2Observation(True, True, 0, 137, 'FAILED', 'WORKER_CRASHED', 'COMPLETED', (1, 2), 1),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Proven SIGKILL in finalize + wrong product outcome -> RED.
+    assert decide_l02_verdict(
+        L2Observation(True, True, 137, 137, 'COMPLETED', None, 'COMPLETED', (1, 2), 1),
+    ).verdict is Verdict.RED
+    assert decide_l02_verdict(
+        L2Observation(True, True, 137, 137, 'FAILED', 'WORKER_CRASHED', 'COMPLETED', (1, 2), 2),
     ).verdict is Verdict.RED
 
 
 def test_decide_l03_verdict_all_outcomes() -> None:
-    assert decide_l03_verdict(L3Observation(20, 20, True, False, 0, 0, None, 3.5, 0)).verdict is Verdict.NOT_EXERCISED
-    assert decide_l03_verdict(L3Observation(20, 20, True, True, 0, 0, None, 3.5, 0)).verdict is Verdict.NOT_EXERCISED
-    assert decide_l03_verdict(L3Observation(20, 20, True, True, 1, 0, None, 3.5, 0)).verdict is Verdict.INCONCLUSIVE
-    assert decide_l03_verdict(L3Observation(20, 20, True, True, 1, 1, 4.0, 3.5, 0)).verdict is Verdict.GREEN
-    assert decide_l03_verdict(L3Observation(20, 19, True, True, 1, 0, None, 3.5, 1)).verdict is Verdict.RED
-    assert decide_l03_verdict(L3Observation(20, 20, False, True, 1, 1, 4.0, 3.5, 0)).verdict is Verdict.RED
+    from faults.tier1.harness.verdicts import (
+        L3StartReplyObservation,
+        decide_l3_start_reply_verdict,
+    )
+
+    assert decide_l03_verdict(L3Observation(20, 20, True, False, 0, 0, None, 3.5, 0, 1)).verdict is Verdict.NOT_EXERCISED
+    # Zero dropped backends -> INCONCLUSIVE even when unstarted_crashed > 0.
+    assert decide_l03_verdict(L3Observation(20, 19, True, True, 1, 0, None, 3.5, 1, 0)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l03_verdict(L3Observation(20, 20, True, True, 0, 0, None, 3.5, 0, 1)).verdict is Verdict.NOT_EXERCISED
+    assert decide_l03_verdict(L3Observation(20, 20, True, True, 1, 0, None, 3.5, 0, 1)).verdict is Verdict.INCONCLUSIVE
+    assert decide_l03_verdict(L3Observation(20, 20, True, True, 1, 1, 4.0, 3.5, 0, 2)).verdict is Verdict.GREEN
+    assert decide_l03_verdict(L3Observation(20, 19, True, True, 1, 0, None, 3.5, 1, 2)).verdict is Verdict.RED
+    assert decide_l03_verdict(L3Observation(20, 20, False, True, 1, 1, 4.0, 3.5, 0, 2)).verdict is Verdict.RED
+
+    # Lost-start-reply decider covers NOT_EXERCISED, INCONCLUSIVE, RED, and GREEN.
+    assert decide_l3_start_reply_verdict(
+        L3StartReplyObservation(0, 0, True, True, 1, 0, 0, 0),
+    ).verdict is Verdict.NOT_EXERCISED
+    assert decide_l3_start_reply_verdict(
+        L3StartReplyObservation(20, 20, True, False, 1, 1, 0, 0),
+    ).verdict is Verdict.NOT_EXERCISED
+    assert decide_l3_start_reply_verdict(
+        L3StartReplyObservation(20, 18, True, True, 0, 2, 2, 0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l3_start_reply_verdict(
+        L3StartReplyObservation(20, 20, True, True, 2, 0, 0, 0),
+    ).verdict is Verdict.NOT_EXERCISED
+    red_start = decide_l3_start_reply_verdict(
+        L3StartReplyObservation(20, 18, True, True, 2, 2, 2, 0),
+    )
+    assert red_start.verdict is Verdict.RED
+    assert red_start.fault_proof is not None and 'unstarted_crashed=2' in red_start.fault_proof
+    green_start = decide_l3_start_reply_verdict(
+        L3StartReplyObservation(20, 20, True, True, 2, 2, 0, 0),
+    )
+    assert green_start.verdict is Verdict.GREEN
+    assert decide_l3_start_reply_verdict(
+        L3StartReplyObservation(20, 20, True, True, 2, 2, 0, 1),
+    ).verdict is Verdict.RED
+    assert decide_l3_start_reply_verdict(
+        L3StartReplyObservation(20, 20, False, True, 2, 2, 0, 0),
+    ).verdict is Verdict.RED
 
 
 def test_decide_l04_verdict_all_outcomes() -> None:
@@ -2010,3 +2069,374 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
         assert 'diagnostic_logs' not in path.read_text(encoding='utf-8'), (
             f'{path.relative_to(REPO_ROOT)} must not read container logs'
         )
+
+
+def test_l37_verdict_and_client_mode_marker_helpers() -> None:
+    import re
+    import struct
+
+    from faults.tier1.app import instance
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING, FAST_TIMING
+    from faults.tier1.harness.docker_ctl import _demux_docker_streams
+    from faults.tier1.harness.invariants import evaluate_client_inv2_details
+    from faults.tier1.harness.report import DOC_LIMIT_REF_RE
+    from faults.tier1.harness.verdicts import (
+        L2_DOC_LIMIT_REF,
+        L5_DOC_LIMIT_REF,
+        RUST_SEAT_THREAD_NAME,
+        L2Observation,
+        L3Observation,
+        L3StartReplyObservation,
+        L5Observation,
+        L5SubcaseObservation,
+        L37Client,
+        L37ClientSuiteObservation,
+        L37Observation,
+        TaskExecutionKind,
+        client_execution_mode_matches_marker,
+        decide_l37_verdict,
+    )
+
+    # Docker stream demux separates stdout (1) and stderr (2) cleanly.
+    stdout_payload = b'{"ok":true}\n'
+    stderr_payload = b'INFO worker log\n'
+    framed = (
+        struct.pack('>B3sI', 2, b'\x00\x00\x00', len(stderr_payload))
+        + stderr_payload
+        + struct.pack('>B3sI', 1, b'\x00\x00\x00', len(stdout_payload))
+        + stdout_payload
+    )
+    out_s, err_s = _demux_docker_streams(framed)
+    assert out_s == '{"ok":true}\n'
+    assert err_s == 'INFO worker log\n'
+
+    # Unknown / non-enum client rejected.
+    assert not client_execution_mode_matches_marker(
+        'python',  # type: ignore[arg-type]
+        TaskExecutionKind.ISOLATED,
+        {'mode_tag': 'ISOLATED', 'body_kind': 'blocking', 'has_running_loop': True, 'thread_name': 't'},
+        'ISOLATED',
+    )
+
+    # Rust execution mode markers.
+    assert client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.ISOLATED,
+        {
+            'mode_tag': 'ISOLATED',
+            'body_kind': 'blocking',
+            'has_running_loop': True,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'ISOLATED',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.ISOLATED,
+        {
+            'mode_tag': 'ISOLATED',
+            'body_kind': 'async',
+            'has_running_loop': True,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'ISOLATED',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.ISOLATED,
+        {
+            'mode_tag': 'ISOLATED',
+            'body_kind': 'blocking',
+            'has_running_loop': False,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'ISOLATED',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.ISOLATED,
+        {
+            'mode_tag': 'ISOLATED',
+            'body_kind': 'blocking',
+            'has_running_loop': True,
+            'thread_name': '',
+        },
+        'ISOLATED',
+    )
+    assert client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.SHARED_ASYNC,
+        {
+            'mode_tag': 'SHARED_ASYNC',
+            'body_kind': 'async',
+            'has_running_loop': True,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'SHARED_ASYNC',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.SHARED_ASYNC,
+        {
+            'mode_tag': 'SHARED_ASYNC',
+            'body_kind': 'async',
+            'has_running_loop': False,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'SHARED_ASYNC',
+    )
+    assert client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.SHARED_THREAD,
+        {
+            'mode_tag': 'SHARED_THREAD',
+            'body_kind': 'blocking',
+            'has_running_loop': False,
+            'thread_name': RUST_SEAT_THREAD_NAME,
+        },
+        'SHARED_THREAD',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.SHARED_THREAD,
+        {
+            'mode_tag': 'SHARED_THREAD',
+            'body_kind': 'blocking',
+            'has_running_loop': False,
+            'thread_name': 'wrong-thread',
+        },
+        'SHARED_THREAD',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.SHARED_THREAD,
+        {
+            'mode_tag': 'SHARED_THREAD',
+            'body_kind': 'blocking',
+            'has_running_loop': True,
+            'thread_name': RUST_SEAT_THREAD_NAME,
+        },
+        'SHARED_THREAD',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.RUST,
+        TaskExecutionKind.SHARED_THREAD,
+        {
+            'mode_tag': 'SHARED_THREAD',
+            'body_kind': 'blocking',
+            'has_running_loop': False,
+            'thread_name': RUST_SEAT_THREAD_NAME,
+        },
+        'ISOLATED',
+    )
+
+    # TypeScript execution mode markers (worker_threads check for SHARED_THREAD + bool thread_id guard).
+    assert client_execution_mode_matches_marker(
+        L37Client.TYPESCRIPT,
+        TaskExecutionKind.ISOLATED,
+        {'mode_tag': 'ISOLATED', 'is_main_thread': True, 'thread_id': 0},
+        'ISOLATED',
+    )
+    assert client_execution_mode_matches_marker(
+        L37Client.TYPESCRIPT,
+        TaskExecutionKind.SHARED_ASYNC,
+        {'mode_tag': 'SHARED_ASYNC', 'is_main_thread': True, 'thread_id': 0},
+        'SHARED_ASYNC',
+    )
+    assert client_execution_mode_matches_marker(
+        L37Client.TYPESCRIPT,
+        TaskExecutionKind.SHARED_THREAD,
+        {'mode_tag': 'SHARED_THREAD', 'is_main_thread': False, 'thread_id': 2},
+        'SHARED_THREAD',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.TYPESCRIPT,
+        TaskExecutionKind.SHARED_THREAD,
+        {'mode_tag': 'SHARED_THREAD', 'is_main_thread': True, 'thread_id': 0},
+        'SHARED_THREAD',
+    )
+    assert not client_execution_mode_matches_marker(
+        L37Client.TYPESCRIPT,
+        TaskExecutionKind.SHARED_THREAD,
+        {'mode_tag': 'SHARED_THREAD', 'is_main_thread': False, 'thread_id': True},
+        'SHARED_THREAD',
+    )
+
+    # Pure INV-2 client detail validation.
+    assert evaluate_client_inv2_details(
+        client_label='rust',
+        expected_task_ids=['t1', 't2'],
+        public_details_by_id={
+            't1': {'max_retries': 0, 'attempts': [{'attempt': 1}]},
+            't2': {'max_retries': 1, 'attempts': [{'attempt': 1}, {'attempt': 2}]},
+        },
+    ) == []
+    inv2_bad = evaluate_client_inv2_details(
+        client_label='ts',
+        expected_task_ids=['missing', 'malformed', 'bad_entry', 'too_many', 'gap'],
+        public_details_by_id={
+            'missing': None,
+            'malformed': {'max_retries': True, 'attempts': []},
+            'bad_entry': {'max_retries': 1, 'attempts': [{'attempt': '1'}]},
+            'too_many': {'max_retries': 0, 'attempts': [{'attempt': 1}, {'attempt': 2}]},
+            'gap': {'max_retries': 2, 'attempts': [{'attempt': 1}, {'attempt': 3}]},
+        },
+    )
+    assert len(inv2_bad) == 5
+
+    # L37 verdict aggregation across clients and L2/L3/L3-start/L5.
+    assert decide_l37_verdict(L37Observation(suites=())).verdict is Verdict.NOT_EXERCISED
+
+    l2_amber = L2Observation(
+        once_hit_before_commit=True,
+        retry_hit_before_commit=True,
+        once_kill_exit_code=137,
+        retry_kill_exit_code=137,
+        once_status='FAILED',
+        once_error_code='WORKER_CRASHED',
+        retry_status='COMPLETED',
+        retry_attempts=(1, 2),
+        retry_fenced_commits=1,
+    )
+    l3_green = L3Observation(
+        total_tasks=20,
+        completed_tasks=20,
+        worker_running=True,
+        reset_toxic_proven=True,
+        orphaned_claimed_count=4,
+        multi_claim_reclaim_count=4,
+        min_reclaim_delay_s=4.2,
+        reclaim_floor_s=3.5,
+        unstarted_crashed_count=0,
+        dropped_backend_count=2,
+    )
+    l3_red = replace(l3_green, completed_tasks=18, unstarted_crashed_count=2)
+    l3_not_ex = replace(l3_green, orphaned_claimed_count=0, multi_claim_reclaim_count=0)
+    l3_start_green = L3StartReplyObservation(20, 20, True, True, 2, 2, 0, 0)
+    l3_start_red = L3StartReplyObservation(20, 18, True, True, 2, 2, 2, 0)
+    l5_sub_amber = L5SubcaseObservation(
+        case_id='isolated_retryable',
+        execution_mode=TaskExecutionKind.ISOLATED,
+        retryable=True,
+        mode_proven=True,
+        child_running_while_stopped=True,
+        attempt2_entry_seen=True,
+        attempt2_distinct_host=True,
+        attempt2_token_strictly_greater=True,
+        status='COMPLETED',
+        error_code=None,
+        post_sigcont_status='COMPLETED',
+        post_sigcont_attempts=(1, 2),
+        attempts=(1, 2),
+        committed_attempts=(2,),
+        refused_attempts=(1,),
+        unfenced_attempts=(2, 1),
+        attempt1_finished_while_parent_stopped=True,
+        attempt1_resumed_while_parent_stopped=True,
+    )
+    l5_amber = L5Observation(
+        parent_stopped_proven=True,
+        post_sigcont_worker_running=False,
+        post_sigcont_worker_exit_code=79,
+        subcases=(l5_sub_amber,),
+    )
+
+    rust_ok = L37ClientSuiteObservation(
+        client=L37Client.RUST,
+        l2=l2_amber,
+        l3=l3_green,
+        l3_start=l3_start_green,
+        l5=l5_amber,
+    )
+    ts_ok = L37ClientSuiteObservation(
+        client=L37Client.TYPESCRIPT,
+        l2=l2_amber,
+        l3=l3_green,
+        l3_start=l3_start_green,
+        l5=l5_amber,
+    )
+
+    # All AMBER + GREEN -> AMBER preserving BOTH L2 and L5 doc_limit_refs.
+    dec_amber = decide_l37_verdict(L37Observation(suites=(rust_ok, ts_ok)))
+    assert dec_amber.verdict is Verdict.AMBER
+    assert dec_amber.fault_proof is not None and 'rust_l2=AMBER' in dec_amber.fault_proof
+    assert dec_amber.doc_limit_ref is not None and DOC_LIMIT_REF_RE.fullmatch(dec_amber.doc_limit_ref)
+    assert dec_amber.all_doc_limit_refs == (L2_DOC_LIMIT_REF, L5_DOC_LIMIT_REF)
+
+    # Any RED overrides AMBER/GREEN and also overrides INCONCLUSIVE (RED wins).
+    ts_red = replace(ts_ok, l3=l3_red)
+    dec_red = decide_l37_verdict(L37Observation(suites=(rust_ok, ts_red)))
+    assert dec_red.verdict is Verdict.RED
+    assert dec_red.fault_proof is not None and 'typescript_l3_claim=RED' in dec_red.fault_proof
+
+    ts_start_red = replace(ts_ok, l3_start=l3_start_red)
+    assert decide_l37_verdict(L37Observation(suites=(rust_ok, ts_start_red))).verdict is Verdict.RED
+
+    rust_inc = replace(rust_ok, l2=replace(l2_amber, once_hit_before_commit=False))
+    assert decide_l37_verdict(L37Observation(suites=(rust_inc, ts_red))).verdict is Verdict.RED
+
+    # SETUP_FAILED beats INCONCLUSIVE and AMBER, loses to RED.
+    rust_setup = replace(rust_ok, setup_failed=True)
+    assert decide_l37_verdict(L37Observation(suites=(rust_setup, ts_ok))).verdict is Verdict.SETUP_FAILED
+    assert decide_l37_verdict(L37Observation(suites=(rust_setup, ts_red))).verdict is Verdict.RED
+
+    # INCONCLUSIVE without RED or SETUP_FAILED -> INCONCLUSIVE.
+    assert decide_l37_verdict(L37Observation(suites=(rust_inc, ts_ok))).verdict is Verdict.INCONCLUSIVE
+
+    # Sub-verdict NOT_EXERCISED without RED/SETUP_FAILED/INCONCLUSIVE -> NOT_EXERCISED.
+    rust_not_ex = replace(rust_ok, l3=l3_not_ex)
+    assert decide_l37_verdict(L37Observation(suites=(rust_not_ex, ts_ok))).verdict is Verdict.NOT_EXERCISED
+
+    # Fast-profile and shared-timeout parity across Python, Rust, and TypeScript clients.
+    rust_src = (REPO_ROOT / 'faults' / 'tier1' / 'clients' / 'rust' / 'src' / 'lib.rs').read_text(
+        encoding='utf-8',
+    )
+    ts_src = (REPO_ROOT / 'faults' / 'tier1' / 'clients' / 'typescript' / 'app.ts').read_text(
+        encoding='utf-8',
+    )
+
+    def _extract_int(src: str, pattern: str) -> int:
+        m = re.search(pattern, src)
+        assert m is not None, f'pattern {pattern!r} not found'
+        return int(m.group(1).replace('_', ''))
+
+    # Shared task timeout parity (> default-bounds L5 hold window 420 s).
+    expected_l5_timeout_ms = instance.L5_SHARED_TIMEOUT_MS
+    assert expected_l5_timeout_ms == 600_000
+    assert expected_l5_timeout_ms > int((DEFAULT_BOUNDS_TIMING.running_stale_s + 120.0) * 1_000)
+    assert _extract_int(rust_src, r'L5_SHARED_TIMEOUT_MS:\s*u64\s*=\s*([0-9_]+)') == expected_l5_timeout_ms
+    assert len(re.findall(r'timeout_ms\s*=\s*600_000', rust_src)) == 2
+    assert _extract_int(ts_src, r'L5_SHARED_TIMEOUT_MS\s*=\s*([0-9_]+)') == expected_l5_timeout_ms
+
+    # Fast-profile RecoveryConfig + claim + notify + outage tolerance parity.
+    rust_fast_checks = {
+        r'claim_lease_ms\s*=\s*Some\(([0-9_]+)\)': FAST_TIMING.claim_lease_ms,
+        r'max_claim_renew_age_ms\s*=\s*([0-9_]+)': FAST_TIMING.max_claim_renew_age_ms,
+        r'runner_heartbeat_interval_ms:\s*([0-9_]+)': FAST_TIMING.runner_heartbeat_interval_ms,
+        r'claimer_heartbeat_interval_ms:\s*([0-9_]+)': FAST_TIMING.claimer_heartbeat_interval_ms,
+        r'running_stale_threshold_ms:\s*([0-9_]+)': FAST_TIMING.running_stale_threshold_ms,
+        r'finalizing_stale_threshold_ms:\s*([0-9_]+)': FAST_TIMING.finalizing_stale_threshold_ms,
+        r'claimed_stale_threshold_ms:\s*([0-9_]+)': FAST_TIMING.claimed_stale_threshold_ms,
+        r'check_interval_ms:\s*([0-9_]+)': FAST_TIMING.check_interval_ms,
+        r'crashed_worker_recovery_grace_ms:\s*([0-9_]+)': FAST_TIMING.crashed_worker_recovery_grace_ms,
+        r'worker_state_snapshot_interval_ms:\s*([0-9_]+)': FAST_TIMING.worker_state_snapshot_interval_ms,
+        r'notify_poll_interval_ms\s*=\s*([0-9_]+)': FAST_TIMING.notify_poll_interval_ms,
+    }
+    for pat, expected in rust_fast_checks.items():
+        assert _extract_int(rust_src, pat) == expected, f'Rust drift for {pat}'
+
+    ts_fast_checks = {
+        r'leaseMs:\s*([0-9_]+)': FAST_TIMING.claim_lease_ms,
+        r'maxClaimRenewAgeMs:\s*([0-9_]+)': FAST_TIMING.max_claim_renew_age_ms,
+        r'runnerHeartbeatIntervalMs:\s*([0-9_]+)': FAST_TIMING.runner_heartbeat_interval_ms,
+        r'claimerHeartbeatIntervalMs:\s*([0-9_]+)': FAST_TIMING.claimer_heartbeat_interval_ms,
+        r'runningStaleThresholdMs:\s*([0-9_]+)': FAST_TIMING.running_stale_threshold_ms,
+        r'finalizingStaleThresholdMs:\s*([0-9_]+)': FAST_TIMING.finalizing_stale_threshold_ms,
+        r'claimedStaleThresholdMs:\s*([0-9_]+)': FAST_TIMING.claimed_stale_threshold_ms,
+        r'checkIntervalMs:\s*([0-9_]+)': FAST_TIMING.check_interval_ms,
+        r'crashedWorkerRecoveryGraceMs:\s*([0-9_]+)': FAST_TIMING.crashed_worker_recovery_grace_ms,
+        r'workerStateSnapshotIntervalMs:\s*([0-9_]+)': FAST_TIMING.worker_state_snapshot_interval_ms,
+        r'notifyPollIntervalMs:\s*([0-9_]+)': FAST_TIMING.notify_poll_interval_ms,
+    }
+    for pat, expected in ts_fast_checks.items():
+        assert _extract_int(ts_src, pat) == expected, f'TypeScript drift for {pat}'

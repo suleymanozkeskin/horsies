@@ -1308,6 +1308,7 @@ pub(super) async fn worker_phase_one(
                 fence,
                 true,
                 crate::core::lifecycle::AttemptPlacement::NotObserved,
+                crate::worker::execution::test_end_write_deadline(broker),
             )
             .await
         }
@@ -1327,7 +1328,14 @@ pub(super) async fn worker_phase_one(
                 },
                 placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
             };
-            persist_failed_attempt(broker, &failure, AttemptLog::FIRST_UNTRACED, true).await
+            persist_failed_attempt(
+                broker,
+                &failure,
+                AttemptLog::FIRST_UNTRACED,
+                true,
+                crate::worker::execution::test_end_write_deadline(broker),
+            )
+            .await
         }
     };
     match written {

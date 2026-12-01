@@ -528,6 +528,25 @@ def parse_harness_report_rows(
     return parsed
 
 
+def _harness_row_pytest_targets(
+    row_markers: Mapping[str, set[str]],
+    unique_rows: Sequence[str],
+) -> tuple[list[str], set[str]]:
+    """Map selected manifest row IDs to container pytest node IDs (and missing IDs). Pure."""
+    test_nodes: list[str] = []
+    missing_rows: set[str] = set()
+    for row_id in unique_rows:
+        nodes = row_markers.get(row_id)
+        if not nodes:
+            missing_rows.add(row_id)
+            continue
+        for node in sorted(nodes):
+            container_node = f'/workspace/{node}'
+            if container_node not in test_nodes:
+                test_nodes.append(container_node)
+    return test_nodes, missing_rows
+
+
 def _run_harness_rows_batch(
     repo_root: Path,
     entries: Sequence[ManifestEntry],
@@ -539,24 +558,13 @@ def _run_harness_rows_batch(
     """Run all selected Tier 1 harness rows in one isolated Compose lifecycle."""
     row_markers = _extract_fault_row_markers(repo_root)
     unique_rows = sorted({e.id for e in entries})
-    test_files: list[str] = []
-    missing_rows: set[str] = set()
-    for row_id in unique_rows:
-        nodes = row_markers.get(row_id)
-        if not nodes:
-            missing_rows.add(row_id)
-            continue
-        for node in sorted(nodes):
-            rel_file = node.split('::', 1)[0]
-            container_path = f'/workspace/{rel_file}'
-            if container_path not in test_files:
-                test_files.append(container_path)
+    test_nodes, missing_rows = _harness_row_pytest_targets(row_markers, unique_rows)
 
     outcomes: dict[str, tuple[Verdict, float, str, str | None]] = {
         row_id: (Verdict.SETUP_FAILED, 0.0, f'row {row_id!r} has no @pytest.mark.fault_row test', None)
         for row_id in missing_rows
     }
-    if not test_files:
+    if not test_nodes:
         return outcomes
 
     compose_file = repo_root / 'faults' / 'tier1' / 'compose.yaml'
@@ -572,9 +580,20 @@ def _run_harness_rows_batch(
     setup_error: str | None = None
     try:
         dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
+        build_services: list[str] = []
+        create_services: list[str] = ['worker', 'reaper']
         if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+            build_services.append('worker')
+        if (dist_dir / 'rust' / 'horsies-fault-rust').is_file():
+            build_services.append('worker-rust')
+            create_services.extend(['worker-rust', 'reaper-rust', 'client-rust'])
+        if (dist_dir / 'ts' / 'horsies.linux-x64-gnu.node').is_file():
+            build_services.append('worker-ts')
+            create_services.extend(['worker-ts', 'reaper-ts', 'client-ts'])
+
+        if build_services:
             build = subprocess.run(
-                [*base_cmd, 'build', 'worker'],
+                [*base_cmd, 'build', *build_services],
                 cwd=str(repo_root),
                 env=compose_env,
                 capture_output=True,
@@ -600,7 +619,7 @@ def _run_harness_rows_batch(
 
         if setup_error is None:
             create = subprocess.run(
-                [*base_cmd, 'create', 'worker', 'reaper'],
+                [*base_cmd, 'create', *create_services],
                 cwd=str(repo_root),
                 env=compose_env,
                 capture_output=True,
@@ -628,7 +647,7 @@ def _run_harness_rows_batch(
                 '/workspace/faults/tier1/pytest.ini',
                 '-v',
                 '--tb=short',
-                *test_files,
+                *test_nodes,
             ]
             run_proc = subprocess.run(
                 run_cmd,

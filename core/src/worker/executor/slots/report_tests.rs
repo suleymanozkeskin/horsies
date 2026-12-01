@@ -253,7 +253,7 @@ fn a_task_error_keeps_its_own_code_payload_and_message() {
         &claimed_plain(),
         WORKER,
         &error,
-        &envelope,
+        envelope.clone(),
         crate::core::lifecycle::AttemptPlacement::NotObserved,
     );
 
@@ -297,7 +297,7 @@ fn each_failure_stores_the_spelling_of_its_code() {
         &claimed,
         WORKER,
         &own,
-        &error_envelope(&own),
+        error_envelope(&own),
         crate::core::lifecycle::AttemptPlacement::NotObserved,
     );
 
@@ -346,14 +346,14 @@ fn the_write_of_a_report_is_the_same_for_the_same_report() {
             &claimed,
             WORKER,
             &error,
-            &envelope,
+            envelope.clone(),
             crate::core::lifecycle::AttemptPlacement::NotObserved
         ),
         task_error_write(
             &claimed,
             WORKER,
             &error,
-            &envelope,
+            envelope.clone(),
             crate::core::lifecycle::AttemptPlacement::NotObserved
         )
     );
@@ -410,7 +410,7 @@ fn each_failure_write_carries_the_claim_of_its_dispatch() {
             &claimed,
             WORKER,
             &error,
-            &error_envelope(&error),
+            error_envelope(&error),
             crate::core::lifecycle::AttemptPlacement::NotObserved
         )
         .fence,
@@ -594,6 +594,7 @@ fn writer(pool: &TestPool) -> OutcomeWriter {
         WORKER.to_owned(),
         PayloadPolicy::default(),
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     )
 }
 

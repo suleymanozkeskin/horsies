@@ -206,6 +206,41 @@ fn a_held_end_alone_is_a_task_at_risk() {
     assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
 }
 
+/// The read order of the liveness watchdog: it reads the dispatches, then
+/// the ends. An attempt that moves from its dispatch to its hand-over
+/// between the two reads (the hand-over is taken while the dispatch is held,
+/// then the dispatch drops) is found held by the second read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attempt_that_moves_from_its_dispatch_to_its_hand_over_between_the_reads_is_held() {
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (spawned, child) = sleeping_child(&spawner).await;
+    let held = no_held_work();
+    let dispatch = held
+        .dispatches
+        .hold(
+            Uuid::new_v4(),
+            Utc::now(),
+            AttemptLog::FIRST_UNTRACED,
+            child,
+        )
+        .expect("the registry is open");
+    let hand_over = std::sync::Mutex::new(None);
+
+    // Before the first read the hand-over is not taken; between the reads
+    // the slot takes it and drops the dispatch, as `child_took_it` and the
+    // slot do.
+    let at_risk = held.tasks_at_risk_between(|| {
+        let taken = held.ends.hand_over();
+        drop(dispatch);
+        *hand_over.lock().expect("the hand-over lock") = Some(taken);
+    });
+
+    assert_eq!(at_risk, TasksAtRisk::Held);
+    drop(hand_over);
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
+    end_child(spawner, spawned).await;
+}
+
 /// How long a test waits for a regain wake that must not come.
 const NO_WAKE_WAIT: Duration = Duration::from_millis(200);
 
@@ -288,7 +323,7 @@ async fn a_finalizing_task_never_enters_the_beat_set() {
         held.dispatches.request_stop(
             task_id,
             claimed_at,
-            crate::worker::runner_beats::StopCause::OperatorCancel
+            crate::worker::runner_beats::StopCause::OperatorCancel,
         ),
         crate::worker::runner_beats::StopRouting::NotHeld
     ));
@@ -1187,6 +1222,7 @@ fn test_holder(url: &str, worker_id: &str) -> Holder {
         release_line: record.release_line,
         probe_interval: PROBE_INTERVAL,
         shared: SharedConfirmation::new(Instant::now()),
+        regained: crate::worker::held_ends::test_held_ends(),
         cancel: CancellationToken::new(),
     }
 }
@@ -1585,4 +1621,35 @@ fn an_immediate_fail_closed_exit_of_the_liveness_watch_gives_79() {
         .expect("the probe process runs");
     assert_eq!(status.code(), Some(LIVENESS_LOCK_LOST_EXIT_CODE));
     assert_eq!(LIVENESS_LOCK_LOST_EXIT_CODE, 79);
+}
+
+/// The longest wait for the wake of the held ends in the regain test.
+const REGAIN_WAKE_WAIT: Duration = Duration::from_secs(5);
+/// How long the regain test lets a waiter run to show that it stays asleep.
+const STAYS_ASLEEP: Duration = Duration::from_millis(50);
+
+/// A confirmation of the lock after a loss wakes the held ends that wait
+/// between two sends; a confirmation while the lock is held wakes nothing.
+#[tokio::test]
+async fn a_confirmation_after_a_loss_wakes_the_held_ends() {
+    let holder = test_holder("postgresql://horsies@127.0.0.1:1/horsies", "regain-worker");
+    let ends = holder.regained.clone();
+    let waiter = tokio::spawn(async move { ends.lock_regained().await });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+
+    holder.confirm(Instant::now());
+    tokio::time::sleep(STAYS_ASLEEP).await;
+    assert!(
+        !waiter.is_finished(),
+        "a confirmation while held woke the ends"
+    );
+
+    holder.shared.lose("the session was lost".to_owned());
+    holder.confirm(Instant::now());
+    tokio::time::timeout(REGAIN_WAKE_WAIT, waiter)
+        .await
+        .expect("the regain wakes the held ends")
+        .expect("the waiter ends");
 }

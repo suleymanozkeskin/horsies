@@ -140,8 +140,49 @@ and there is no migration contract between pre-1.0 versions.
   the held ends are at the seat count or the free part of the budget is below
   one seat's share. New gauge `horsies.finalize.held_bytes` (Prometheus
   `horsies_finalize_held_bytes`). A Prometheus name whose metric name ends
-  with its unit no longer repeats the unit. The outcome writer does not hold
-  its ends yet, so the gauge stays 0 and the gate stays open in this build.
+  with its unit no longer repeats the unit.
+
+- **A finished task's end survives a database outage up to the declared
+  tolerance (breaking).** The outcome writer reads each end once, builds its
+  stored envelope once, and holds the end in the held ends with the byte
+  length of its stored payload. A held end is sent again for its end-write
+  span, `min(regain bound, finalizing_stale_threshold_ms)` from the read, in
+  place of three retries (about 3.5 s). Each send has the end-write deadline
+  `min(runner_heartbeat_interval_ms, time left in the span)`; the wait between
+  sends starts at 0.5 s, doubles up to 5 s, and ends early when the liveness
+  lock is confirmed again after a loss. An end that is not held
+  (`OutageTolerance.none()`, the held ends at the seat count, or a result
+  larger than the free part of `held_results_budget`) gets one send at once,
+  whose deadline is `min(runner_heartbeat_interval_ms,
+  finalizing_stale_threshold_ms)`; it is never dropped before that send. In
+  the finalize batcher, a plain success whose span ended while it waited for
+  its batch is not sent, and a row with less than
+  `runner_heartbeat_interval_ms` of its span left is written alone, so no
+  row cuts the deadline of another row. A `TASK_TIMEOUT` write hands over to
+  its crash-recovery form after four failed sends, within the same span; the
+  crash-recovery form sends nothing when the span ended first. An attempt
+  counts as held for the liveness watchdog from the moment its child takes
+  the run to the end of its write, with no gap, also when its end is not
+  held and gets its one send. The hold of an end is given back when phase 1
+  of its write ends, before phase 2 of a workflow task and before the claim
+  loop is woken. The claim gate counts an end on its way from its slot to
+  its writer as a held end. The event value `AttemptRecord.RetriesExhausted`
+  is renamed `AttemptRecord.EndWriteSpanEnded` with the field `last_send`
+  (`ROW_UNCHANGED`, or `COMMIT_UNKNOWN` once any send of the end may have
+  committed; the new closed type `SpanEndState`) (event contract version 11;
+  Python `AttemptRecordEndWriteSpanEnded`, Rust
+  `AttemptRecord::EndWriteSpanEnded { last_send }`; TypeScript
+  `AttemptRecordEndWriteSpanEnded`, `SpanEndState`). The release of a claim
+  that no child took keeps its three sends; when they fail it records
+  `AttemptRecord.LeftToRecovery` in place of `RetriesExhausted`, and the
+  claim lease returns the row. New gauge `horsies.finalize.held_ends` and
+  counters `horsies.finalize.unheld_ends` and `horsies.finalize.span_ended`
+  (Prometheus `horsies_finalize_held_ends`,
+  `horsies_finalize_unheld_ends_total`, `horsies_finalize_span_ended_total`).
+  While the claim gate of the held ends is closed, the worker also starts
+  none of the rows that wait for their queue cap. Breaking (Rust):
+  `FinishWorkflowSuccess.result_json` and `PlainSuccess.result_json` are
+  `Arc<str>`: a send again shares the text.
 
 - **Core: the release line (migration 1012). Breaking: a cluster runs one
   release line.** The release line is the number of the cluster contract

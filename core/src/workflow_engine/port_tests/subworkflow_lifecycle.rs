@@ -481,6 +481,7 @@ async fn fail_attempt(pool: &TestPool, task_id: Uuid) -> FailedAttempt {
             },
             placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
         },
+        core_pool_for_test_url(pool.url()).end_write_deadline(),
     )
     .await
     .expect("the failed attempt write");

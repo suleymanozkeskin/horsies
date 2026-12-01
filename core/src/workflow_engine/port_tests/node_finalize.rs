@@ -290,9 +290,10 @@ async fn a_replay_of_a_committed_success_runs_phase_two() {
                 worker_id: WORKER.to_owned(),
                 claimed_at: node_a.claimed_at(),
             },
-            result_json: ok_json(),
+            result_json: ok_json().into(),
             placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
         },
+        core_pool_for_test_url(pool.url()).end_write_deadline(),
     )
     .await
     .expect("the success write");
@@ -356,9 +357,10 @@ async fn a_lost_reply_is_retried_and_the_replay_runs_phase_two() {
                     worker_id: WORKER.to_owned(),
                     claimed_at: Utc::now(),
                 },
-                result_json: ok_json(),
+                result_json: ok_json().into(),
                 placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
             },
+            open.main().end_write_deadline(),
         )
         .await
         .expect("warm up")
@@ -378,7 +380,7 @@ async fn a_lost_reply_is_retried_and_the_replay_runs_phase_two() {
     match &first {
         Err(error) => {
             assert_eq!(error.stage, FinalizeStage::Phase1Persist, "{error}");
-            assert!(error.retryable, "{error}");
+            assert!(error.retryable(), "{error}");
         }
         Ok(_) => panic!("finalize succeeded on a reply that was lost"),
     }
@@ -611,7 +613,7 @@ async fn a_failure_in_the_advancement_is_a_phase_two_error_that_is_not_retryable
     let result = phase_two(&db.pool, task_id, WAKE_QUEUE, true).await;
 
     let error = assert_a_phase_two_error(&result);
-    assert!(!error.retryable, "{error}");
+    assert!(!error.retryable(), "{error}");
     assert_eq!(node(&db.pool, workflow_id, 0).await.status, "RUNNING");
     assert_eq!(pending_rows(&db.pool, task_id).await, 1);
     db.drop().await;
@@ -643,7 +645,7 @@ async fn a_database_error_in_the_advancement_that_is_not_a_connection_error_is_n
     let result = phase_two(&db.pool, task_id, WAKE_QUEUE, true).await;
 
     let error = assert_a_phase_two_error(&result);
-    assert!(!error.retryable, "{error}");
+    assert!(!error.retryable(), "{error}");
     db.drop().await;
 }
 

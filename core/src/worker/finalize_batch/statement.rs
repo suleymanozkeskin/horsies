@@ -19,13 +19,15 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{BatchOutcomes, BatchWriteError, SuccessBatch, SuccessBatchWrite};
+use super::{BatchOutcomes, BatchWriteError, SpanEnd, SuccessBatch, SuccessBatchWrite};
 use crate::broker::core_rows::{column, RowDecodeError, StatementLog};
 use crate::broker::terminalization::log_terminalization_outcome;
 use crate::broker::PostgresBroker;
 use crate::core::lifecycle::outcomes::{decode_raw, RawOutcomeRow};
 use crate::core::lifecycle::TerminalizationOutcome;
-use crate::db::{CheckoutClass, CorePool, ParameterType, Row, Transience, TypedStatement};
+use crate::db::{
+    CheckoutClass, CorePool, ParameterType, Row, Transience, TypedStatement, WorkDeadline,
+};
 
 /// `horsies_complete_tasks_fused`. Parameters in order: task ids, claim
 /// generations, result texts (one element per row, in input order), worker
@@ -58,7 +60,8 @@ const OUTCOME_COLUMNS: [&str; 10] = [
     "observed_guard",
 ];
 
-/// Write `batch` for `worker_id` in one statement on `pool`.
+/// Write `batch` for `worker_id` in one statement on `pool`, within
+/// `deadline`.
 ///
 /// Outcomes: `Ok` with one outcome per row in input order. `Applied` rows
 /// committed with the statement; a refused row (`AlreadyApplied`,
@@ -74,15 +77,12 @@ pub(crate) async fn complete_plain_successes(
     log: StatementLog,
     worker_id: &str,
     batch: &SuccessBatch,
+    deadline: WorkDeadline,
 ) -> Result<BatchOutcomes, BatchWriteError> {
     let task_ids: Vec<Uuid> = batch.rows().iter().map(|row| row.task_id).collect();
     let claimed_ats: Vec<chrono::DateTime<chrono::Utc>> =
         batch.rows().iter().map(|row| row.claimed_at).collect();
-    let results: Vec<&str> = batch
-        .rows()
-        .iter()
-        .map(|row| row.result_json.as_str())
-        .collect();
+    let results: Vec<&str> = batch.rows().iter().map(|row| &*row.result_json).collect();
     let placement_kinds: Vec<&str> = batch
         .rows()
         .iter()
@@ -105,7 +105,7 @@ pub(crate) async fn complete_plain_successes(
         .finish();
     log.log(statement);
     let rows = pool
-        .query(CheckoutClass::Batch, &bound, pool.end_write_deadline())
+        .query(CheckoutClass::Batch, &bound, deadline)
         .await
         .map_err(|failure| BatchWriteError::from(&failure))?;
     let outcomes = outcomes_in_input_order(&rows, batch.rows().len())?;
@@ -215,9 +215,16 @@ impl WorkerPoolSuccessWrite {
 }
 
 impl SuccessBatchWrite for WorkerPoolSuccessWrite {
+    /// The deadline is the end-write deadline of the worker pool with the
+    /// time left to `span_end` (none left: the statement is not sent).
+    ///
     /// Errors: as [`complete_plain_successes`]; the core pools that cannot
     /// be built are [`BatchWriteError::NotSent`], with nothing sent.
-    async fn write(&self, batch: &SuccessBatch) -> Result<BatchOutcomes, BatchWriteError> {
+    async fn write(
+        &self,
+        batch: &SuccessBatch,
+        span_end: SpanEnd,
+    ) -> Result<BatchOutcomes, BatchWriteError> {
         let (open, _write) =
             self.broker
                 .core_pools_for_write()
@@ -229,11 +236,13 @@ impl SuccessBatchWrite for WorkerPoolSuccessWrite {
                     detail: error.to_string(),
                     cause: error.failure_cause(),
                 })?;
+        let span_left = span_end.saturating_duration_since(tokio::time::Instant::now());
         complete_plain_successes(
             open.main(),
             self.broker.statement_log(),
             &self.worker_id,
             batch,
+            open.main().end_write_deadline_within(span_left),
         )
         .await
     }

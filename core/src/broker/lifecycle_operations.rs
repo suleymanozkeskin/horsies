@@ -246,7 +246,13 @@ impl PostgresBroker {
     ) -> Result<FailedAttemptOutcome, BrokerError> {
         self.ensure_client_family_for_write().await?;
         let (open, _write) = self.core_pools_for_write()?;
-        attempt_writes::finish_failed_attempt(open.main(), self.statement_log(), command).await
+        attempt_writes::finish_failed_attempt(
+            open.main(),
+            self.statement_log(),
+            command,
+            open.main().end_write_deadline(),
+        )
+        .await
     }
 
     /// Write the end of an attempt whose child ended without a result
@@ -264,7 +270,13 @@ impl PostgresBroker {
     ) -> Result<UnreportedAttemptOutcome, BrokerError> {
         self.ensure_client_family_for_write().await?;
         let (open, _write) = self.core_pools_for_write()?;
-        attempt_writes::finish_unreported_attempt(open.main(), self.statement_log(), command).await
+        attempt_writes::finish_unreported_attempt(
+            open.main(),
+            self.statement_log(),
+            command,
+            open.main().end_write_deadline(),
+        )
+        .await
     }
 
     /// Write the plain successes of one worker:
@@ -300,7 +312,14 @@ impl PostgresBroker {
             .await
             .map_err(not_sent)?;
         let (open, _write) = self.core_pools_for_write().map_err(not_sent)?;
-        complete_plain_successes(open.main(), self.statement_log(), worker_id, batch).await
+        complete_plain_successes(
+            open.main(),
+            self.statement_log(),
+            worker_id,
+            batch,
+            open.main().end_write_deadline(),
+        )
+        .await
     }
 
     /// Write phase 1 of a workflow task's success:
@@ -321,7 +340,13 @@ impl PostgresBroker {
     ) -> Result<WorkflowSuccessOutcome, BrokerError> {
         self.ensure_client_family_for_write().await?;
         let (open, _write) = self.core_pools_for_write()?;
-        attempt_writes::finish_workflow_success(open.main(), self.statement_log(), command).await
+        attempt_writes::finish_workflow_success(
+            open.main(),
+            self.statement_log(),
+            command,
+            open.main().end_write_deadline(),
+        )
+        .await
     }
 
     /// One claim pass of one worker (Python `ClaimMixin._claim_and_dispatch_all`,
