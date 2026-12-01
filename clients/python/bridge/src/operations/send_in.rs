@@ -975,6 +975,10 @@ pub fn app_databases_check(names: &[String]) -> AppDatabasesCheck {
 /// `AppDatabasesAccepted`, or `AppDatabasesRefusedRecord` with the rule
 /// that an entry breaks. Pure: starts no runtime.
 #[pyfunction(name = "check_app_databases")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "PyO3 extracts a Python list into an owned `Vec`, not into a slice"
+)]
 pub fn check_app_databases_function(names: Vec<String>) -> PyResult<AppDatabasesCheck> {
     pure_call_allowed()?;
     Ok(app_databases_check(&names))
