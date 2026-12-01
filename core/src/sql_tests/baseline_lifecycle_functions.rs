@@ -159,7 +159,7 @@ const SESSION_KEY_RESERVATIONS_SQL: &str = "SELECT count(*) FROM horsies_key_res
 
 const CLAIM_SQL: &str = r#"SELECT row_kind, short_by FROM horsies_claim(
     'w1', '["q_skip"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 1}'::jsonb,
-    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 60000, '[]'::jsonb)"#;
+    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 60000, '[]'::jsonb, ARRAY[]::text[])"#;
 
 const WAKE_SEND_SQL: &str = "SELECT * FROM horsies_enqueue_task(
     $1::uuid, 'lc.task', 'q_wake', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(), 'NOW', NULL,
@@ -186,7 +186,7 @@ const START_ROWS_SQL: &str =
 /// The take at the line of this build (`build_release_line()`), with its
 /// bounds.
 const TAKE_LIVENESS_SQL: &str = "SELECT outcome FROM horsies_take_worker_liveness(
-    $1::text, build_release_line(), 60000, 25000, 400000)";
+    $1::text, build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])";
 const LIVENESS_GENERATION_SQL: &str =
     "SELECT generation FROM horsies_worker_liveness WHERE worker_id = $1::text";
 

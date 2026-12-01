@@ -430,7 +430,7 @@ async fn an_unstarted_release_sent_again_after_a_lost_reply_is_not_held() {
             broker.statement_log(),
             task_id,
             &claim,
-            crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_DELAY,
+            crate::worker::retry::RECLAIM_FLOOR,
             crate::test_support::test_deadline(),
         )
         .await
@@ -458,12 +458,7 @@ async fn an_unstarted_release_sent_again_after_a_lost_reply_is_not_held() {
     };
 
     let settled = writer
-        .release_unstarted_with(
-            &task,
-            hold,
-            crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_DELAY,
-            send,
-        )
+        .release_unstarted_with(&task, hold, crate::worker::retry::RECLAIM_FLOOR, send)
         .await;
 
     assert_eq!(settled, Settlement::NotHeld);
@@ -899,7 +894,8 @@ async fn a_refused_start_whose_charge_is_refused_waits_for_the_claim_lease() {
 /// count stays 0, and no attempt row is written.
 #[tokio::test]
 async fn an_unconfirmed_start_is_not_charged_and_waits_before_the_next_claim() {
-    use crate::worker::unstarted_reclaim::{UNSTARTED_RECLAIM_DELAY, UNSTARTED_RECLAIM_WINDOW};
+    use crate::worker::retry::RECLAIM_FLOOR;
+    use crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_WINDOW;
     let pool = migrated_pool().await;
     let task_id = Uuid::new_v4();
     let generation = seed_claimed(&pool, task_id).await;
@@ -922,7 +918,7 @@ async fn an_unconfirmed_start_is_not_charged_and_waits_before_the_next_claim() {
     .expect("read the released row");
     assert_eq!(retry_count, 0);
     assert!(
-        wait_s >= UNSTARTED_RECLAIM_DELAY.as_secs_f64() - 0.05
+        wait_s >= RECLAIM_FLOOR.as_secs_f64() - 0.05
             && wait_s <= UNSTARTED_RECLAIM_WINDOW.as_secs_f64() + 0.05,
         "the next claim waits {wait_s} s"
     );
@@ -943,7 +939,8 @@ const MAX_WAKES_READ: usize = 4;
 #[tokio::test]
 async fn the_releases_of_one_queue_share_one_wake_per_reclaim_window() {
     use crate::test_support::sql::TestListener;
-    use crate::worker::unstarted_reclaim::{UNSTARTED_RECLAIM_DELAY, UNSTARTED_RECLAIM_WINDOW};
+    use crate::worker::retry::RECLAIM_FLOOR;
+    use crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_WINDOW;
     // Timer and delivery slack of one wake.
     const SLACK: std::time::Duration = std::time::Duration::from_millis(50);
     let pool = migrated_pool().await;
@@ -986,7 +983,7 @@ async fn the_releases_of_one_queue_share_one_wake_per_reclaim_window() {
     };
     assert_eq!(*first_payload, first.to_string());
     assert!(
-        *first_after >= UNSTARTED_RECLAIM_DELAY,
+        *first_after >= RECLAIM_FLOOR,
         "the queue was woken {first_after:?} after the releases"
     );
     match rest {

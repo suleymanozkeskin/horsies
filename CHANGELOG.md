@@ -169,6 +169,96 @@ and there is no migration contract between pre-1.0 versions.
   functions, replaces `horsies_key_reservation_claim` in place and changes no
   table: `Online`.
 
+- **Core: the release line check at the first operation, and the line watch
+  of a running worker. Breaking.** Every handle reads the stored release line
+  once, before any migration, in every schema mode. For a Rust or TypeScript
+  handle the read runs at its first send, workflow start, result read, task
+  or workflow info read, or health read; for a Python handle at
+  `ensure_schema_initialized` or its first operation; for a worker at its
+  start. A database at a newer line, an older line, an advance from an older
+  or a newer line, or (for a handle that does not install) no line refuses
+  the process at once with `BrokerError::ReleaseLine`
+  (`ReleaseLineRefusal::Newer`, `NotYetAdvanced` or `Superseded`), not
+  retryable; an advance from the build's line that migrates refuses every
+  process as `Superseded`. A requested advance from the build's line refuses
+  a worker while the advance holder lock is held; when no session holds it
+  (the advance was abandoned) the worker withdraws the request
+  (`horsies_withdraw_line_advance`) and starts; producers continue during the
+  drain and withdraw nothing. A stored line that changes during the check
+  gives `BrokerError::ReleaseLineChanged` (retryable).
+  - `ObserveOnly` and `AssumeInitialized` handles still run no schema
+    statement, but they now read the line: such a handle is now refused on an
+    empty database, on a database before migration 1012, on a database of
+    another line, and while an advance from its line migrates, where before
+    it ran. The Python and TypeScript `install_schema` of those modes now
+    connect: a database that cannot be reached gives `SCHEMA_INIT_FAILED`
+    (retryable) where it gave `SchemaInstallNotRun` / `notRun`. The Python
+    scheduler with `ASSUME_INITIALIZED` now waits for the database at its
+    start (`horsies scheduler` retries the schema step with the worker
+    resilience settings), where before it started at once.
+  - An install reads the line before it waits for the install lock, and again
+    under the lock before its first migration: an install that waited while
+    another installer settled another line is refused and applies nothing. An
+    install into a database with no line table (no schema, or a schema before
+    migration 1012) or with no settled line still runs and settles the
+    build's line.
+  - The liveness probe of a running worker reads the stored line (one
+    statement every 5 s, in place of `SELECT 1`; the new function
+    `horsies_release_line_stage()` of migration 1012 reads no `pg_locks`). A
+    server refusal of that read keeps the lock confirmed; a connection failure
+    or a timeout is a lost lock, as before. An advance requested from the
+    worker's line stops the worker: it stops claiming, drains, deletes its own
+    liveness row while it holds the lock (only after a clean stop: every end
+    written, no claimed row left, the runner heartbeats not failed closed;
+    `horsies_end_worker_liveness` now answers `OWNS_ROWS` and keeps the row of
+    a worker that owns a CLAIMED or RUNNING row), releases the lock and exits
+    with code 82 ("superseded, do not restart"); a stop that ends with an
+    error exits with that error. A database at no settled line or at a line
+    below the worker's (the line moved back, for example a restore) stops the
+    worker the same way: it stops claiming, drains, keeps its liveness row and
+    ends with `BrokerError::ReleaseLine` (`NotYetAdvanced`), exit code 1. A
+    database that moved past the worker's line while it ran (it missed the
+    request) makes the worker fail closed with exit code 82: every child that
+    holds a task is killed and the process ends with no drain. A worker
+    refused at its start still ends with the boot cause `DATABASE_REFUSED` and
+    exit code 1.
+
+- **A claim of a task name that the worker does not register waits for a
+  worker that can run it.** A claim selects rows by queue and class, not by
+  task name, so during a rolling deploy (or with worker images that register
+  different task sets) a worker can claim a row of a name that it does not
+  register. Before, it ran the row and the row failed with
+  `WORKER_RESOLUTION_ERROR` also while another live worker could run it. Now
+  each worker publishes its capability with each take of its liveness lock,
+  before its first claim: the task names it registers, the queues it claims
+  and the execution classes it serves (migration 1020: the table
+  `horsies_worker_capabilities`, one row per distinct capability, and the
+  columns `capability_hash`, `draining` and `lock_free_seen_at` on
+  `horsies_worker_liveness`; `horsies_take_worker_liveness` takes three more
+  arguments, at most 100,000 task names and 100,000 queues). A row of an
+  unregistered name goes back to its queue with no attempt charged and is
+  not claimed again for one to two seconds (a random wait per row), while a
+  live worker that is not draining registers the name, claims the row's
+  queue and serves the row's class (`horsies_release_unregistered_claims`).
+  The returning worker then skips that task name in its claims for 30
+  seconds (`horsies_claim`, `horsies_claim_plan` and
+  `horsies_claim_candidates` take `p_skip_task_names`, at most 256 names),
+  so the rows go to the workers that can run them. The wait of such a row
+  is not bounded by the one to two seconds: it ends when a worker that can
+  run it claims it. A worker whose liveness lock is free counts for its
+  regain bound from the first return or sweep of ended workers that found
+  the lock free; the sweep deletes such a liveness row only after that
+  bound. With no such worker the claiming worker runs the row, and it fails
+  with `WORKER_RESOLUTION_ERROR` as before. A worker marks its liveness row
+  draining when its stop begins (`horsies_mark_worker_draining`), and its
+  stop waits for that write before it frees the lock. A return does not
+  make the claim pass run again at once. A failed return statement does not
+  hold back the registered rows of the pass: they are dispatched. New
+  release reason `registered_elsewhere` (`ReleaseReason::RegisteredElsewhere`,
+  event value `REGISTERED_ELSEWHERE`; event contract version 13). Docs:
+  Deploying Code Changes describes the rolling deploy, the skip and the
+  costs, and gives worker images with different task sets their own queues.
+
 - **Python: repr and equality of a workflow node stay linear in the chain
   length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
   `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and
@@ -598,6 +688,17 @@ and there is no migration contract between pre-1.0 versions.
   duration above its maximum (`OUTAGE_TOLERANCE_ABOVE_MAXIMUM`, `HRS-228`, with
   the maximum). A config with `running_stale_threshold_ms` below 70 s (one
   host, defaults) is now refused at the start of the worker.
+- **The reaper judges each worker by the regain bound that the worker
+  recorded.** A reaper judges a worker gone when two of its passes find the
+  worker's liveness lock free at one generation, the later pass at least the
+  worker's owner-gone span after the earlier one. The span is the regain
+  bound that the worker recorded in its liveness row at its last acquisition
+  of the lock, plus 15 s. With one host and the default thresholds it is
+  110 s for a 60 s duration, 75 s for a 25 s duration and 50 s for
+  `OutageTolerance.none()`. In 0.8.x every worker had a regain bound of 60 s
+  and the span was 75 s for every worker. A liveness row of a 0.8.x worker records no bound;
+  such a worker is judged after 75 s, because those builds fail closed at
+  60 s.
 
 ## [0.8.2] - 2026-11-30
 

@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1019).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1020).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -24,7 +24,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1009 | `core/migrations/1009_outputless_plain_result.sql` | The stored result of a `COMPLETED` workflow with no output node: the plain envelope `{"__h_task_result__":true,"ok":null,"err":null}` (`horsies_workflow_try_complete`). The function `horsies_workflow_outputless_result` is dropped, and the result kind `OUTPUTLESS` is removed from `horsies_workflow_result_kind`, `horsies_workflow_err_slot` and `horsies_workflow_child_node_result` |
 | 1010 | `core/migrations/1010_terminalization_miss_claim_generation.sql` | The miss classification of a terminal write fenced on its claim generation: `horsies_terminalization_miss` answers `LOST_CLAIM` when history holds an end of the same class from another claim generation or another worker. The function is replaced in place; no row is written |
 | 1011 | `core/migrations/1011_run_claim_states.sql` | The claim state of each run that a worker holds: `horsies_run_claim_states` returns `HELD` (`NOT_STARTED`, `RUNNING` or `FINALIZING`), `ENDED_BY_THIS_CLAIM` (`IN_HISTORY`), `CANCELLED_BY_OPERATOR` (`CANCEL_ADMIN`) or `CLAIM_LOST` (`LIVE_AT_OTHER_CLAIM`, `IN_HISTORY` or `NOT_FOUND`) for each task id and claim generation. It writes nothing |
-| 1012 | `core/migrations/1012_release_line.sql` | The release line: the table `horsies_release_line` (one row; the install writes it, settled at the line of the installing build, with the last migration it applies: `horsies_settle_first_line`), its write fence (`horsies_release_line_fence`) and its transitions (`horsies_request_line_advance`, `horsies_begin_line_migration`, `horsies_settle_line_advance`, `horsies_withdraw_line_advance`). Four nullable columns on `horsies_worker_liveness` (the worker's release line and bounds), written by `horsies_take_worker_liveness`, which now takes them and answers a closed text. `horsies_unheld_worker_owners` returns each owner's recorded regain bound. The producer functions `horsies_enqueue_task`, `horsies_fire_schedule`, `horsies_workflow_start`, `horsies_cancel_task`, `horsies_workflow_pause`, `horsies_workflow_resume` and `horsies_workflow_cancel` take the writer's release line as their last argument and refuse a line that the database does not admit (SQLSTATE `HR001` or `55H02`) |
+| 1012 | `core/migrations/1012_release_line.sql` | The release line: the table `horsies_release_line` (one row; the install writes it, settled at the line of the installing build, with the last migration it applies: `horsies_settle_first_line`), its write fence (`horsies_release_line_fence`) and its transitions (`horsies_request_line_advance`, `horsies_begin_line_migration`, `horsies_settle_line_advance`, `horsies_withdraw_line_advance`). Four nullable columns on `horsies_worker_liveness` (the worker's release line and bounds), written by `horsies_take_worker_liveness`, which now takes them and answers a closed text. `horsies_unheld_worker_owners` returns each owner's recorded regain bound. The producer functions `horsies_enqueue_task`, `horsies_fire_schedule`, `horsies_workflow_start`, `horsies_cancel_task`, `horsies_workflow_pause`, `horsies_workflow_resume` and `horsies_workflow_cancel` take the writer's release line as their last argument and refuse a line that the database does not admit (SQLSTATE `HR001` or `55H02`). `horsies_release_line_state` reads the stored line and whether an advance holds its holder lock; `horsies_release_line_stage` reads the stored line only (no `pg_locks` read), for the liveness probe of each worker. `horsies_end_worker_liveness` deletes the liveness row of a worker that holds its lock and owns no CLAIMED or RUNNING row (`ENDED`), and keeps it otherwise (`OWNS_ROWS`, `NOT_HELD`) |
 | 1013 | `core/migrations/1013_installation.sql` | The installation id: the table `horsies_installation` (one row, an id from `gen_random_uuid()`) and its reset (`horsies_reset_installation`) |
 | 1014 | `core/migrations/1014_key_horizon.sql` | The key horizon: `horsies_key_reservation_claim` and the CHECK `horsies_key_reservations_window_range` admit a reservation window up to 1825 days (the CHECK added `NOT VALID`) |
 | 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
@@ -32,6 +32,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1017 | `core/migrations/1017_workflow_settle_ended_node.sql` | The settle of a `RUNNING` node of a `CANCELLED` or `EXPIRED` workflow: `horsies_workflow_settle_ended_node` writes the node `SKIPPED` when its task ended with a workflow-cancel kind (`SKIPPED_TASK_CANCELLED`, at the task's terminal time), its task's record is past retention (`SKIPPED_TASK_RECORD_ABSENT`), or its child workflow was `CANCELLED` or `EXPIRED` (`SKIPPED_CHILD_ENDED`); a `COMPLETED` or `FAILED` child gives the node the row of the parent advance (`CHILD_RESULT_APPLIED`); a live task, a live child or a phase-2 record leaves it unchanged. Replaced in place, same arguments and results: `horsies_workflow_phase2_record_raise` fails the node of a record at the attempt bound when its workflow has ended (limit outcome `WORKFLOW_ENDED`); `horsies_start_attempt` misses a task of an `EXPIRED` workflow with `WORKFLOW_EXPIRED`; `horsies_workflow_claimed_tasks_settle` and `horsies_workflow_task_stop_before_start` cancel a task of an `EXPIRED` workflow as one of a `CANCELLED` workflow |
 | 1018 | `core/migrations/1018_start_refusal.sql` | The charge of a start refused for good: `horsies_finish_failed_attempt` gains the claimed-row rule `CHARGE` (a `CLAIMED` row of the caller's claim is charged as a `RUNNING` row is), and the new `horsies_charge_refused_start` records the identity of the worker that holds the claim on a `CLAIMED` row, then writes the attempt with the retry or the terminal failure. `horsies_release_unstarted_attempt` takes a fourth argument, the reclaim wait (the worker sends 1 s to 1.25 s): the released row gets `next_retry_at` = now + the wait and is not claimed before it; `enqueued_at` and the retry count are kept |
 | 1019 | `core/migrations/1019_send_in.sql` | The send of a task in the caller's transaction: `horsies_send_in` (the release-line fence, then the installation id of the caller's handle, then the refusal of a command id that a task or an answer holds already with `23505`, then the retention class, then the send, each answer a returned row), the table `horsies_command_answers` (the answer of a key replay or a key conflict; it expires after the retention period of the send's class), `horsies_command_result` (the answer of a command: its answer row, else its task, else `NOT_RECORDED`) and `horsies_command_answer_cleanup`; `horsies_key_reservation_claim` reads a found reservation `FOR KEY SHARE` (it read it `FOR UPDATE`), so the end of the key's task does not wait for a transaction that replayed the key or was refused by it |
+| 1020 | `core/migrations/1020_worker_capabilities.sql` | The capability of each live worker: the table `horsies_worker_capabilities` (one row per distinct set of registered task names, claimed queues and served execution classes, keyed by its SHA-256), and three columns on `horsies_worker_liveness` (`capability_hash`, `draining`, `lock_free_seen_at`). `horsies_take_worker_liveness` takes the capability and writes it with the generation. `horsies_mark_worker_draining` sets the drain flag. `horsies_release_unregistered_claims` returns claims of task names that the claiming worker does not register to the queue, with a reclaim delay, while a live worker that is not draining can run them, and answers `NO_CAPABLE_WORKER` otherwise. `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_skip_task_names`, the task names whose rows the pass neither plans nor takes. `horsies_forget_ended_worker_liveness` marks an ended worker at its first sweep, deletes its row after its regain bound, and deletes capabilities that no worker names |
 
 The files of migration 1000:
 
@@ -500,9 +501,34 @@ see one generation; see [Worker Liveness Lock](/horsies/workers/heartbeats-recov
 | `regain_bound_ms` | `bigint` | The worker's liveness regain bound in milliseconds: the longest it runs a task without a confirmed hold of its lock |
 | `outage_tolerance_ms` | `bigint` | The duration of the app's declared outage tolerance in milliseconds, 0 to 3600000 (0 for none) |
 | `lock_release_bound_ms` | `bigint` | The longest time from the worker's stop until its lock is free, in milliseconds |
+| `capability_hash` | `bytea` | The worker's row of `horsies_worker_capabilities`, written by each acquisition (migration 1020). NULL in a row that a worker of an earlier build wrote: such a worker counts as able to run nothing |
+| `draining` | `boolean` | `true` from the start of the worker's stop (`horsies_mark_worker_draining`); an acquisition during the stop keeps it (migration 1020) |
+| `lock_free_seen_at` | `timestamptz` | The first time a return of an unregistered claim, or a sweep of ended workers, found this worker's lock free at this generation; each acquisition clears it (migration 1020) |
 
 The four columns of migration 1012 are written by each acquisition, all four or none: a row that a worker of an
 earlier build wrote holds none of them.
+
+## horsies_worker_capabilities
+
+What a live worker can run, stored once per distinct capability (migration 1020). Workers of one build and one
+config share one row; each acquisition of a liveness lock writes or touches the row of its worker in the same
+transaction, so a worker is never live without its capability.
+
+| Column | Type | Description |
+| ------ | ---- | ----------- |
+| `capability_hash` | `bytea` PK | SHA-256 of the jsonb text of `[task_names, queues, classes]`, 32 bytes |
+| `task_names` | `text[]` | The task names that the worker registers, sorted, each once |
+| `queues` | `text[]` | The queues that the worker claims, sorted, each once |
+| `classes` | `text[]` | The execution classes whose rows the worker claims (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`), sorted, each once |
+| `last_taken_at` | `timestamptz` | The latest acquisition that named this row |
+
+A worker that claims a row of a task name that it does not register returns the row to its queue, with a reclaim
+delay of one to two seconds and no attempt charged, while a worker can run it: its liveness row is not draining, its
+capability holds the task name, the queue and the class of the row, and its lock is held, or its lock is free and
+was first found free less than its regain bound ago (the grace of a brief lock loss). The returning worker then skips
+the task name in its claims for 30 seconds (`p_skip_task_names` of `horsies_claim`). Otherwise the claiming worker
+runs the row, and it fails with `WORKER_RESOLUTION_ERROR`. The return matches each row once per distinct capability
+that a live or graced worker names, not once per worker.
 
 ## horsies_release_line
 
@@ -611,7 +637,8 @@ ahead of writes. A deployment that withholds it must run an external coverage jo
 | Heartbeats | Hourly partition drop, `heartbeat_leaf_horizon_hours` after the hour ends | `heartbeat_leaf_horizon_hours` |
 | Terminal workflow records (`horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_events`) | Batched row delete by the reaper sweep | `terminal_record_retention_hours` |
 | Worker states | Batched row delete, same sweep | `worker_state_retention_hours` |
-| Worker liveness generations (`horsies_worker_liveness`) | Batched row delete, same sweep: rows of workers that own no CLAIMED or RUNNING row and whose lock no session holds | none |
+| Worker liveness generations (`horsies_worker_liveness`) | Batched row delete, same sweep: rows of workers that own no CLAIMED or RUNNING row and whose lock no session holds. The first sweep that finds such a row marks it (`lock_free_seen_at`) and keeps it; a sweep after the mark is the row's regain bound old deletes it. A row with no recorded regain bound is deleted at once | none |
+| Worker capabilities (`horsies_worker_capabilities`) | Batched row delete, same sweep: rows that no liveness row names and that no acquisition named for a day | none |
 
 Workflow-record deletes run in batches of `retention_delete_batch_size` rows (default 500), one transaction per
 batch. A batch counts the node rows and the event rows of its workflows, and always takes its first workflow, so a

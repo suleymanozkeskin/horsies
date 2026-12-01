@@ -86,8 +86,9 @@ pub use crate::broker::{
     WorkerStateSnapshot, WorkflowRow, WorkflowTaskRow, MIGRATIONS_TABLE, WORKER_PING_CHANNEL,
 };
 pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
-// The release line of a build and of a database (`BrokerError::ReleaseLineAdvanced`).
-pub use crate::broker::release_line::{LineStage, ReleaseLine};
+// The release line of a build and of a database (`BrokerError::ReleaseLineAdvanced`,
+// `BrokerError::ReleaseLine`).
+pub use crate::broker::release_line::{LineStage, ReleaseLine, ReleaseLineRefusal, StoredLine};
 // The node read of a task by its id: the workflow facts of the span of an
 // attempt that the worker ended, read in the handler child.
 pub use crate::broker::{
@@ -129,8 +130,8 @@ pub use crate::broker::child_writes::{
 pub use crate::broker::claims::{
     ClaimClasses, ClaimPass, ClaimPassRequest, ClaimRead, ClaimTake, ClaimedRow, QueueStartCheck,
     QueueStarts, ReleaseBatch, ReleaseBatchError, ReleaseClaims, ReleaseOutcome, ReleasePlacement,
-    RunWorkflow, StartAttempt, StartMiss, StartOutcome, StartWindow, UnheldBudget, WindowedStart,
-    WorkflowNodeIndex, MAX_RELEASED_CLAIMS, MAX_WORKFLOW_NODE_INDEX,
+    RunWorkflow, SkippedTaskNames, StartAttempt, StartMiss, StartOutcome, StartWindow,
+    UnheldBudget, WindowedStart, WorkflowNodeIndex, MAX_RELEASED_CLAIMS, MAX_WORKFLOW_NODE_INDEX,
 };
 pub use crate::broker::expiry_and_orphans::{
     OrphanAuditPage, PendingExpiryFailed, PendingExpiryPass, TaskRowEnd, ORPHAN_AUDIT_PAGE_ROWS,

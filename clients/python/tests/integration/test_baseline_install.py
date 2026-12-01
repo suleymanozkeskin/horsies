@@ -68,6 +68,7 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1017: 'workflow settle ended node',
     1018: 'start refusal',
     1019: 'send in',
+    1020: 'worker capabilities',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""
@@ -413,7 +414,15 @@ async def test_an_install_that_stopped_before_the_publication_is_completed(
 
 @pytest.mark.asyncio(loop_scope='function')
 async def test_migrations_off_runs_no_statement(database_url: str) -> None:
-    assert await _initialize(database_url, schema_mode=SchemaMode.OBSERVE_ONLY) == Ok(None)
+    """OBSERVE_ONLY runs no schema statement. Its first operation reads the
+    release line, and a database with no line table does not admit it; the
+    database stays empty."""
+    match await _initialize(database_url, schema_mode=SchemaMode.OBSERVE_ONLY):
+        case Err(message):
+            assert 'is not yet admitted' in message
+            assert 'no release line' in message
+        case Ok():
+            pytest.fail('a database with no release line admitted an OBSERVE_ONLY broker')
     connection = await _connect(database_url)
     try:
         assert await _fetch_one(connection, _OBJECT_COUNT_SQL) == (0, 0)

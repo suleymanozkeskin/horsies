@@ -119,6 +119,7 @@ async fn claim_once(pool: &TestPool, worker_id: &str) -> Vec<Uuid> {
         cluster_wide_cap: None,
         claim_lease_ms: std::num::NonZeroU32::new(60_000).expect("a positive lease"),
         lock_keys: Vec::new(),
+        skipped_task_names: crate::broker::claims::SkippedTaskNames::none(),
     };
     claim_pass(
         &core_pool_for_test_url(pool.url()),

@@ -14,6 +14,10 @@
 //!   of migration 1018: the return of the row of an attempt whose child ran
 //!   no task code, CLAIMED or RUNNING with no finalizing marker, which no
 //!   claim takes again before its reclaim wait.
+//! - [`release_unregistered_claims`], with
+//!   `horsies_release_unregistered_claims` of migration 1020: the return of
+//!   claims of task names that the worker does not register, while a live
+//!   worker that can run them exists.
 //!
 //! And one read with no 0004 function:
 //! - [`count_queue_starts`]: the start check of soft-cap mode, the count of
@@ -50,17 +54,19 @@ use crate::db::{
 };
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
+use crate::worker::retry::RECLAIM_FLOOR;
 
 /// The most rows one release statement takes (the bound of
 /// `horsies_release_claims`).
 pub const MAX_RELEASED_CLAIMS: usize = 1000;
 
-/// `horsies_claim`. Parameters in order: worker id, queues, queue
-/// priorities, queue caps, hard cap mode, budgets, routes, prefetch buffer,
-/// claims per worker, claim batch, cluster cap, lease in ms, lock keys.
+/// `horsies_claim` (migration 1020). Parameters in order: worker id,
+/// queues, queue priorities, queue caps, hard cap mode, budgets, routes,
+/// prefetch buffer, claims per worker, claim batch, cluster cap, lease in
+/// ms, lock keys, skipped task names.
 static CLAIM_PASS: TypedStatement = TypedStatement::new(
     "claim_pass",
-    "SELECT * FROM horsies_claim($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+    "SELECT * FROM horsies_claim($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     &[
         ParameterType::Text,
         ParameterType::Jsonb,
@@ -75,6 +81,7 @@ static CLAIM_PASS: TypedStatement = TypedStatement::new(
         ParameterType::Int4,
         ParameterType::Int8,
         ParameterType::Jsonb,
+        ParameterType::TextArray,
     ],
 );
 
@@ -105,6 +112,25 @@ static RELEASE_CLAIMS: TypedStatement = TypedStatement::new(
         ParameterType::Text,
     ],
 );
+
+/// `horsies_release_unregistered_claims`. Parameters in order: task ids,
+/// claim generations, worker id, reclaim delays in seconds.
+static RELEASE_UNREGISTERED_CLAIMS: TypedStatement = TypedStatement::new(
+    "release_unregistered_claims",
+    "SELECT * FROM horsies_release_unregistered_claims($1, $2, $3, $4)",
+    &[
+        ParameterType::UuidArray,
+        ParameterType::TimestamptzArray,
+        ParameterType::Text,
+        ParameterType::Float8Array,
+    ],
+);
+
+/// The widest random part added to [`RECLAIM_FLOOR`] in the wait of a row
+/// that the return of an unregistered claim sent back, drawn per
+/// row. The rows of one return come back spread over this span, not at one
+/// instant, so they do not reach the next claims as one block.
+pub(crate) const UNREGISTERED_RECLAIM_JITTER: Duration = Duration::from_secs(1);
 
 /// `horsies_release_unstarted_attempt`. Parameters in order: task id, claim
 /// generation, worker id, reclaim delay in seconds.
@@ -243,6 +269,63 @@ pub struct ClaimPassRequest {
     /// The advisory keys of the cap accounting; the function takes them in
     /// ascending order.
     pub lock_keys: Vec<i64>,
+    /// The task names whose rows the pass neither plans nor takes.
+    pub skipped_task_names: SkippedTaskNames,
+}
+
+/// The most task names that one claim pass skips: the bound of
+/// `p_skip_task_names` of `horsies_claim` (migration 1020).
+pub(crate) const MAX_SKIPPED_TASK_NAMES: usize = 256;
+
+/// The task names that one claim pass does not take
+/// (`p_skip_task_names` of `horsies_claim`): rows of these names are
+/// neither planned nor taken, from either arm. At most 256 names
+/// (`MAX_SKIPPED_TASK_NAMES`), each once. A worker skips a name for a
+/// bounded span after it returned a row of that name to the queue because
+/// another worker can run it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedTaskNames {
+    names: Vec<String>,
+}
+
+/// More distinct task names than one claim pass skips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a claim pass skips at most {MAX_SKIPPED_TASK_NAMES} task names, not {given}")]
+pub(crate) struct TooManySkippedTaskNames {
+    pub(crate) given: usize,
+}
+
+impl SkippedTaskNames {
+    /// A pass that skips no task name.
+    pub fn none() -> SkippedTaskNames {
+        SkippedTaskNames { names: Vec::new() }
+    }
+
+    /// The distinct names of `names`, in their first order. Pure.
+    ///
+    /// Errors: [`TooManySkippedTaskNames`] for more than
+    /// [`MAX_SKIPPED_TASK_NAMES`] distinct names.
+    pub(crate) fn of_names(
+        names: impl IntoIterator<Item = String>,
+    ) -> Result<SkippedTaskNames, TooManySkippedTaskNames> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let distinct: Vec<String> = names
+            .into_iter()
+            .filter(|name| seen.insert(name.clone()))
+            .collect();
+        match distinct.len() <= MAX_SKIPPED_TASK_NAMES {
+            true => Ok(SkippedTaskNames { names: distinct }),
+            false => Err(TooManySkippedTaskNames {
+                given: distinct.len(),
+            }),
+        }
+    }
+
+    /// The names, each once.
+    #[cfg(test)]
+    pub(crate) fn names(&self) -> &[String] {
+        &self.names
+    }
 }
 
 /// One row the pass claimed: everything the worker needs to dispatch it and
@@ -383,6 +466,7 @@ pub(crate) async fn claim_pass(
         .value(&cluster_wide_cap)
         .value(&lease_ms)
         .value(&lock_keys)
+        .value(&request.skipped_task_names.names)
         .finish();
     log.log(statement);
     let rows = pool
@@ -1200,7 +1284,22 @@ fn decode_release(
     task_ids: &[Uuid],
     rows: Vec<(i64, Uuid, String)>,
 ) -> Result<Vec<(Uuid, ReleaseOutcome)>, String> {
-    let mut by_position: Vec<Option<ReleaseOutcome>> = vec![None; task_ids.len()];
+    decode_by_position(task_ids, rows, |outcome| match outcome {
+        "RELEASED" => Ok(ReleaseOutcome::Released),
+        "NOT_HELD" => Ok(ReleaseOutcome::NotHeld),
+        other => Err(format!("unknown release outcome {other:?}")),
+    })
+}
+
+/// One outcome per input row, in the input order, each decoded from its
+/// text by `decode`: rows of `(ordinality, task id, outcome)` that answer
+/// each input row exactly once. Pure.
+fn decode_by_position<T: Copy>(
+    task_ids: &[Uuid],
+    rows: Vec<(i64, Uuid, String)>,
+    decode: impl Fn(&str) -> Result<T, String>,
+) -> Result<Vec<(Uuid, T)>, String> {
+    let mut by_position: Vec<Option<T>> = vec![None; task_ids.len()];
     for (ordinality, task_id, outcome) in rows {
         let position = usize::try_from(ordinality)
             .ok()
@@ -1213,11 +1312,7 @@ fn decode_release(
                 task_ids[position]
             ));
         }
-        let decoded = match outcome.as_str() {
-            "RELEASED" => ReleaseOutcome::Released,
-            "NOT_HELD" => ReleaseOutcome::NotHeld,
-            other => return Err(format!("unknown release outcome {other:?}")),
-        };
+        let decoded = decode(outcome.as_str())?;
         if by_position[position].replace(decoded).is_some() {
             return Err(format!("ordinality {ordinality} answered twice"));
         }
@@ -1231,6 +1326,115 @@ fn decode_release(
             None => Err(format!("ordinality {} has no answer", position + 1)),
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Return of unregistered claims
+// ---------------------------------------------------------------------------
+
+/// The wait of one returned row before its next claim (its
+/// `next_retry_at`): [`RECLAIM_FLOOR`] plus `jitter_fraction` of
+/// [`UNREGISTERED_RECLAIM_JITTER`], in seconds. Without a wait, the row is
+/// at the head of the claim order, and the next pass of a worker that does
+/// not register its name takes it again at once. The wait is not a bound on
+/// the row's latency: the row goes to the first worker that claims it after
+/// the wait, and a worker that cannot run it skips its name for
+/// [`crate::worker::claim_skips::SKIP_SPAN`] after the return. Pure.
+///
+/// Panics: a fraction outside `0.0..=1.0`, a defect of the caller's draw.
+pub(crate) fn unregistered_reclaim_delay_seconds(jitter_fraction: f64) -> f64 {
+    assert!(
+        (0.0..=1.0).contains(&jitter_fraction),
+        "the jitter fraction {jitter_fraction} is outside 0..=1"
+    );
+    RECLAIM_FLOOR.as_secs_f64() + jitter_fraction * UNREGISTERED_RECLAIM_JITTER.as_secs_f64()
+}
+
+/// The return of claims of task names that the worker does not register:
+/// each row with its wait before the next claim, in seconds, in the order
+/// of the batch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReturnUnregistered {
+    pub worker_id: String,
+    pub batch: ReleaseBatch,
+    pub reclaim_delays_s: Vec<f64>,
+}
+
+/// What the return of an unregistered claim did with one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnregisteredReturn {
+    /// `RELEASED`: a live, not draining worker that registers the name,
+    /// claims the queue and serves the class exists (or one whose lock is
+    /// free within its regain bound): the row is PENDING again, not claimed
+    /// before its wait, with no attempt charged.
+    Released,
+    /// `NO_CAPABLE_WORKER`: no worker can run the row; this worker keeps the
+    /// claim and dispatches it, and the child fails it as before.
+    NoCapableWorker,
+    /// `NOT_HELD`: the row is absent, or is not CLAIMED by this worker at
+    /// this claim generation. It was not touched.
+    NotHeld,
+}
+
+/// Return claims of unregistered task names:
+/// `horsies_release_unregistered_claims` on `pool`, as a per-task write with
+/// the bounds of the pool and the connection. Writes no attempt row.
+/// Returns one outcome per input row, in the input order.
+///
+/// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
+/// [`BrokerError::ClaimContract`] when the rows do not answer each input
+/// row exactly once, or the batch and the delays differ in length. After
+/// `OutcomeUnknown` the rows may be returned; the same return sent again
+/// answers `NotHeld` for each returned row.
+pub(crate) async fn release_unregistered_claims(
+    pool: &CorePool,
+    log: StatementLog,
+    command: &ReturnUnregistered,
+) -> Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError> {
+    if command.reclaim_delays_s.len() != command.batch.task_ids.len() {
+        return Err(BrokerError::ClaimContract(format!(
+            "the return of {} unregistered claims carries {} reclaim delays",
+            command.batch.task_ids.len(),
+            command.reclaim_delays_s.len(),
+        )));
+    }
+    let statement = &RELEASE_UNREGISTERED_CLAIMS;
+    let bound = statement
+        .bind()
+        .value(&command.batch.task_ids)
+        .value(&command.batch.claimed_ats)
+        .value(&command.worker_id)
+        .value(&command.reclaim_delays_s)
+        .finish();
+    log.log(statement);
+    let rows = pool
+        .query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
+        .await?;
+    let wire = rows
+        .iter()
+        .map(|row| -> Result<(i64, Uuid, String), BrokerError> {
+            Ok((
+                column::<i64>(row, statement, "ordinality")?,
+                column::<Uuid>(row, statement, "task_id")?,
+                column::<String>(row, statement, "outcome")?,
+            ))
+        })
+        .collect::<Result<Vec<_>, BrokerError>>()?;
+    decode_unregistered_return(&command.batch.task_ids, wire).map_err(BrokerError::ClaimContract)
+}
+
+/// One outcome per input row of a return of unregistered claims, in the
+/// input order. Pure.
+fn decode_unregistered_return(
+    task_ids: &[Uuid],
+    rows: Vec<(i64, Uuid, String)>,
+) -> Result<Vec<(Uuid, UnregisteredReturn)>, String> {
+    decode_by_position(task_ids, rows, |outcome| match outcome {
+        "RELEASED" => Ok(UnregisteredReturn::Released),
+        "NO_CAPABLE_WORKER" => Ok(UnregisteredReturn::NoCapableWorker),
+        "NOT_HELD" => Ok(UnregisteredReturn::NotHeld),
+        other => Err(format!("unknown unregistered return outcome {other:?}")),
+    })
 }
 
 // ---------------------------------------------------------------------------

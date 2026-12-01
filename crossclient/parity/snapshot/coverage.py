@@ -42,6 +42,7 @@ class DatabaseType(Enum):
     JSONB = 'jsonb'
     OID = 'oid'
     TEXT = 'text'
+    TEXT_ARRAY = '_text'
     TIMESTAMPTZ = 'timestamptz'
     UUID = 'uuid'
     VARCHAR = 'varchar'

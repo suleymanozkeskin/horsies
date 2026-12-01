@@ -87,17 +87,17 @@ The worker confirms the lock every 5 seconds. After a lost connection, it opens 
 
 - With `fail_stale_running=True` (the default) and a task held, the worker fails closed: it kills every child that holds a task and exits with code 79 at once, with no drain. A supervisor restarts it.
 - With no task held, no task is at risk. The worker logs it, runs on, and keeps taking the lock again. A task that it starts before the lock is held again makes it fail closed.
-- With `fail_stale_running=False`, no reaper recovers a RUNNING row, so the worker logs it and runs on.
+- With `fail_stale_running=False`, the worker logs it and runs on. No reaper recovers a RUNNING row only when every process on the database has `fail_stale_running=False`.
 
 A worker that is alive but stalled, for example a process paused by `SIGSTOP`, keeps its connection and so keeps its lock. Its children run on, and the task of such a child can be retried while it runs. The late writes of that attempt to horsies tables are refused; for its writes to other systems, use the [fencing token](/horsies/concepts/fencing-token/).
 
-Each reaper pass reads the owners of CLAIMED and RUNNING rows whose lock no session holds, each with the generation of its last acquisition. The read takes no lock. An owner is gone when all of these are true:
+Each acquisition also records the regain bound of the worker in its row. Each reaper pass reads the owners of CLAIMED and RUNNING rows whose lock no session holds, each with the generation of its last acquisition and the regain bound that acquisition recorded. The read takes no lock. The owner-gone span of an owner is its recorded regain bound plus a margin of 15 seconds. The margin holds the kill of the children, the exit of the worker and the two reads, so the reaper never judges a worker gone before that worker would have failed closed. An owner is gone when all of these are true:
 
-- Two passes of one reaper find its lock free at least 75 seconds apart (60 seconds and a margin of 15 seconds), both at the same generation.
+- Two passes of one reaper find its lock free, both at the same generation, and the later pass starts at least the owner-gone span after the end of the earlier one.
 - No pass of that reaper between them finds the lock held, or finds another generation.
 - A read of the generation after the second pass still finds that generation.
 
-A worker that takes its lock again between two passes writes a new generation, so the reaper never counts two losses of the lock, with a hold between them, as one loss. An owner with no recorded generation is not judged gone by this rule: the heartbeat thresholds apply to its rows. At each retention sweep (`retention_sweep_interval_seconds`), the reaper deletes the generation rows of workers that own no CLAIMED or RUNNING row and whose lock no session holds.
+A worker that takes its lock again between two passes writes a new generation, so the reaper never counts two losses of the lock, with a hold between them, as one loss. An owner with no recorded generation is not judged gone by this rule: the heartbeat thresholds apply to its rows. A row of a 0.8.x worker has a generation and no recorded regain bound; its owner-gone span is 75 seconds, because those workers fail closed after 60 seconds. At each retention sweep (`retention_sweep_interval_seconds`), the reaper deletes the generation rows of workers that own no CLAIMED or RUNNING row and whose lock no session holds.
 
 The reaper then recovers the rows that the gone worker claimed before the first of the two passes:
 
@@ -247,7 +247,15 @@ Fast tasks can use tighter detection: for example, `runner_heartbeat_interval_ms
 
 A child process crash is detected at once (see [Child Process Crash](#child-process-crash)). When the whole worker process or its machine stops, its children stop too, and its CLAIMED and RUNNING tasks are recovered by the reaper, which runs inside workers.
 
-When the worker process ends and its machine runs on, the server releases its [liveness lock](#worker-liveness-lock) at once. A reaper finds the lock free at its next pass (`check_interval_ms`), and recovers the tasks at its first pass 75 seconds or more after that. With the default reaper pass every 30 s, the passes are 90 seconds apart, so recovery happens about 1.5 to 2 minutes after the worker stops.
+When the worker process ends and its machine runs on, the server releases its [liveness lock](#worker-liveness-lock) at once. A reaper finds the lock free at its next pass (`check_interval_ms`), and recovers the tasks at its first pass at least the owner-gone span of that worker after that: its regain bound plus 15 seconds. The regain bound follows the declared [outage tolerance](/horsies/configuration/app-config/#regain-bound). With one host in the session URL, the default thresholds and the default reaper pass every 30 s:
+
+| `database_outage_tolerance` | Regain bound | Owner-gone span | Recovery after the worker stops |
+|-----------------------------|--------------|-----------------|---------------------------------|
+| `OutageTolerance.none()` | 35 s | 50 s | 1 to 1.5 minutes (passes 60 s apart) |
+| `tolerate(duration=25 s, ...)` | 60 s | 75 s | 1.5 to 2 minutes (passes 90 s apart) |
+| `tolerate(duration=60 s, ...)` | 95 s | 110 s | 2 to 2.5 minutes (passes 120 s apart) |
+
+A larger tolerance rides through a longer database outage and recovers the tasks of a dead worker later. Each worker is judged by its own recorded bound, so workers with different outage tolerances on one database each get their own span. The recorded bound does not say whether the worker fails closed: give every process that shares a database the same `fail_stale_running` (see [When the Worker Cannot Write Heartbeats](#when-the-worker-cannot-write-heartbeats)).
 
 When the server does not see the session end, for example when the machine of the worker lost power or its network, the lock stays held until the server's TCP keepalive or `tcp_user_timeout` ends the session. Set `tcp_keepalives_idle`, `tcp_keepalives_interval` and `tcp_keepalives_count`, or `tcp_user_timeout`, on the server (the PostgreSQL settings) to bound that time. Until then the heartbeat thresholds apply: the reaper treats a task as stale `running_stale_threshold_ms` after its last runner heartbeat and acts on it at its next pass. With the defaults (heartbeat every 30 s, threshold 300 s, reaper pass every 30 s), recovery happens 4.5 to 5.5 minutes after the worker stops.
 
@@ -330,11 +338,17 @@ With `fail_stale_running` on, a worker that cannot write runner heartbeats kills
 
 Raise `running_stale_threshold_ms`, for example to 600,000 (10 minutes).
 
-The [liveness lock](#worker-liveness-lock) does not recover the tasks of a paused worker: it keeps its lock. When the reaper retries such a task while the first attempt still runs, the [fencing token](/horsies/concepts/fencing-token/) lets your store refuse the late writes of the first attempt. With `fail_stale_running=True`, the lock does not recover the tasks of a live worker either. A worker whose lock is not held for 60 seconds ends before a reaper can judge it gone. A worker that takes its lock again writes a new generation, so two losses of its lock do not count as one.
+The [liveness lock](#worker-liveness-lock) does not recover the tasks of a paused worker: it keeps its lock. When the reaper retries such a task while the first attempt still runs, the [fencing token](/horsies/concepts/fencing-token/) lets your store refuse the late writes of the first attempt. With `fail_stale_running=True`, the lock does not recover the tasks of a live worker either. A worker whose lock is not held for its regain bound ends before a reaper can judge it gone: the reaper waits that bound plus 15 seconds. A worker that takes its lock again writes a new generation, so two losses of its lock do not count as one.
 
 ### Worker Exits With Code 79
 
 The worker held a task, and its liveness lock was not held for its regain bound (the declared outage duration plus the regain overhead; see [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance)). The log names the last cause: a connection that ended, or a new connection or lock statement that failed. Check the connectivity of the worker host to the session URL.
+
+### Worker Exits With Code 82
+
+The worker's release line was superseded: an advance of the database to a newer release line was requested from the worker's line, so the worker stopped claiming, drained, and exited with code 82 ("superseded, do not restart"). A worker that read a database already past its line (it missed the request) kills every child that holds a task and exits with code 82 at once, with no drain. Replace the worker with a build of the newer line.
+
+With `RestartPreventExitStatus=82` (systemd) or any supervisor that does not restart after code 82, an abandoned advance request (the command that requested the advance was killed during its wait) stops every worker of the older line, and nothing withdraws the request until an operator starts a worker of the older line, which withdraws it at its start, or runs the advance again. A supervisor that restarts the worker (for example a Kubernetes pod) withdraws the abandoned request at the restart, and the worker claims again.
 
 ### Worker Exits With a Runner Heartbeat Error
 

@@ -78,6 +78,13 @@
 //!   (`horsies_command_answer_cleanup`), and replaces
 //!   `horsies_key_reservation_claim` in place: it reads a found reservation
 //!   `FOR KEY SHARE`.
+//!   Version 1020 (`1020_worker_capabilities.sql`) adds the capability of
+//!   each live worker (`horsies_worker_capabilities`, named from its
+//!   liveness row with each take), its drain flag, and
+//!   `horsies_release_unregistered_claims`, the return of claims of task
+//!   names that the claiming worker does not register while a live worker
+//!   can run them, and the task names that a claim skips
+//!   (`p_skip_task_names` of `horsies_claim`).
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -93,9 +100,13 @@
 //!    family gets no lock and no write. A database that this build does not
 //!    know is refused with a [`SchemaRefusal`], and a database of another
 //!    client family is refused; neither is changed.
-//! 3. Otherwise take the install lock on a session-work connection, read the
-//!    state again on it (another installer may have finished during the
-//!    wait), and act until the state is current or refused:
+//! 3. Otherwise take the install lock on a session-work connection. On it,
+//!    read the stored release line again before any migration, with the
+//!    decision of the first operation ([`line_verdict_under_install_lock`]):
+//!    another installer may have settled another line during the wait, and
+//!    that line refuses this install. Then read the state again on it
+//!    (another installer may have finished during the wait), and act until
+//!    the state is current or refused:
 //!    - each pending migration runs in its own READ COMMITTED transaction
 //!      with its bookkeeping row; the transaction of migration 1000 also
 //!      publishes the history readers (`horsies_publish_history_readers`),
@@ -158,7 +169,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::broker::release_line::{
-    line_stage_of_rows, LineStage, ReleaseLine, RELEASE_LINE, RELEASE_LINE_STAGE,
+    line_reading_of_rows, line_stage_of_rows, line_verdict_under_install_lock,
+    names_a_missing_object, LineReading, LineRole, LineStage, LockedLineVerdict, ReleaseLine,
+    ReleaseLineRefusal, RELEASE_LINE, RELEASE_LINE_READING, RELEASE_LINE_STAGE,
 };
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
@@ -300,13 +313,17 @@ pub(crate) const START_REFUSAL_MIGRATION_VERSION: i64 = 1018;
 /// Version of the migration that adds the send of a task in the caller's
 /// transaction and the answers of commands (`core/migrations/1019_send_in.sql`).
 pub(crate) const SEND_IN_MIGRATION_VERSION: i64 = 1019;
+/// Version of the migration that adds the capability of each live worker
+/// and the return of unregistered claims
+/// (`core/migrations/1020_worker_capabilities.sql`).
+pub(crate) const WORKER_CAPABILITIES_MIGRATION_VERSION: i64 = 1020;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 19] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 20] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -401,6 +418,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 19] = [
         SEND_IN_MIGRATION_VERSION,
         "1019_send_in.sql",
         include_str!("../../migrations/1019_send_in.sql"),
+    ),
+    (
+        WORKER_CAPABILITIES_MIGRATION_VERSION,
+        "1020_worker_capabilities.sql",
+        include_str!("../../migrations/1020_worker_capabilities.sql"),
     ),
 ];
 
@@ -522,8 +544,10 @@ enum ReaderPublication {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MigrationLocking {
     /// Changes that hold ACCESS EXCLUSIVE on an existing table only for a
-    /// catalog change (a nullable column with no default, a function
-    /// replaced or added, a new table), and concurrent index steps. Runs
+    /// catalog change (a nullable column with no default, or a column with
+    /// a constant default, which PostgreSQL 11 and later keep in the
+    /// catalog with no rewrite and no scan; a function replaced or added; a
+    /// new table), and concurrent index steps. Runs
     /// beside live workers; each lock wait of its transaction is at most
     /// the online lock wait ([`online_lock_wait`]).
     Online,
@@ -566,7 +590,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 20] = [
+const MIGRATION_SOURCES: [MigrationSource; 21] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -893,6 +917,28 @@ const MIGRATION_SOURCES: [MigrationSource; 20] = [
         version: LATER_MIGRATION_FILES[18].0,
         description: "send in",
         script: SqlScript::new("migration_1019_send_in", LATER_MIGRATION_FILES[18].2),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration adds the table horsies_worker_capabilities, three
+    // columns to horsies_worker_liveness (two nullable with no default, and
+    // draining NOT NULL with the constant default false, which PostgreSQL 11
+    // and later keep in the catalog with no rewrite and no scan), and
+    // functions; it builds no index and adds no CHECK to an existing table.
+    // It replaces horsies_take_worker_liveness, horsies_claim,
+    // horsies_claim_candidates and horsies_claim_plan with new signatures
+    // (DROP, then CREATE). Online: the ACCESS EXCLUSIVE of the ADD COLUMN is
+    // a catalog change only.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[19].0,
+        description: "worker capabilities",
+        script: SqlScript::new(
+            "migration_1020_worker_capabilities",
+            LATER_MIGRATION_FILES[19].2,
+        ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,
@@ -1636,6 +1682,20 @@ pub enum SchemaInstallError {
         lock_wait: Duration,
         failure: StatementFailure,
     },
+    /// The stored release line, read again under the install lock before
+    /// any migration, refuses this build: another installer settled another
+    /// line while this install waited for the lock, or an advance began.
+    /// Nothing was changed. Not retryable.
+    #[error("schema install refused: {0}")]
+    ReleaseLine(ReleaseLineRefusal),
+    /// The read under the install lock found an abandoned advance request of
+    /// the worker's line that the check before the lock had not found.
+    /// Nothing was changed. Retryable: a later check reads the line again.
+    #[error(
+        "schema install: the stored release line changed between the check before the install \
+         lock and the read under it; nothing was written"
+    )]
+    ReleaseLineChanged,
 }
 
 fn family_name(family: &ClientFamily) -> &'static str {
@@ -1658,7 +1718,9 @@ impl SchemaInstallError {
             | SchemaInstallError::UnknownStoredFamily(_)
             | SchemaInstallError::Lock(_)
             | SchemaInstallError::RowDecode(_)
-            | SchemaInstallError::LockWaitExhausted { .. } => false,
+            | SchemaInstallError::LockWaitExhausted { .. }
+            | SchemaInstallError::ReleaseLine(_)
+            | SchemaInstallError::ReleaseLineChanged => false,
         }
     }
 }
@@ -1733,6 +1795,8 @@ impl From<SchemaInstallError> for BrokerError {
                 );
                 BrokerError::Statement(failure)
             }
+            SchemaInstallError::ReleaseLine(refusal) => BrokerError::ReleaseLine(refusal),
+            SchemaInstallError::ReleaseLineChanged => BrokerError::ReleaseLineChanged,
         }
     }
 }
@@ -2600,6 +2664,12 @@ async fn claim_in(
 /// - `RowDecode`: a row of the state read has another shape; not retryable.
 /// - `LockWaitExhausted`: a migration transaction met its lock wait on
 ///   every run; the migrations before it stay committed; retryable.
+/// - `ReleaseLine`: the stored release line, read again under the install
+///   lock before any migration, refuses a process of this build in `role`;
+///   nothing was changed; not retryable.
+/// - `ReleaseLineChanged`: that read found an abandoned advance request of
+///   a worker's line that the check before the lock had not found; nothing
+///   was changed; retryable.
 ///
 /// # Panics
 ///
@@ -2609,10 +2679,11 @@ async fn claim_in(
 pub(crate) async fn install_schema_on(
     pool: &CorePool,
     own: ClientFamily,
+    role: LineRole,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    install_chain_on(pool, embedded_migrations(), own, lock, log).await
+    install_chain_on(pool, embedded_migrations(), own, role, lock, log).await
 }
 
 /// How one run of the install failed.
@@ -2717,12 +2788,13 @@ async fn install_chain_on(
     pool: &CorePool,
     chain: &[EmbeddedMigration],
     own: ClientFamily,
+    role: LineRole,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
     let mut attempt: u32 = 1;
     loop {
-        let outcome = install_once(pool, chain, own, lock, log).await;
+        let outcome = install_once(pool, chain, own, role, lock, log).await;
         let cause = match after_run(outcome, attempt) {
             AfterRun::Finished(result) => return result,
             AfterRun::RunAgain(cause) => cause,
@@ -2763,6 +2835,7 @@ async fn install_once(
     pool: &CorePool,
     chain: &[EmbeddedMigration],
     own: ClientFamily,
+    role: LineRole,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
@@ -2778,6 +2851,7 @@ async fn install_once(
         &session.held,
         chain,
         own,
+        role,
         log,
     )
     .await;
@@ -2825,8 +2899,9 @@ async fn checkout(
         })
 }
 
-/// Reads the state on the connection that holds the lock and acts until the
-/// state is current or refused (Python `_install_under_lock`).
+/// Reads the stored release line on the connection that holds the lock
+/// ([`check_line_under_lock`]), then reads the state on it and acts until
+/// the state is current or refused (Python `_install_under_lock`).
 ///
 /// # Panics
 ///
@@ -2838,8 +2913,10 @@ async fn install_under_lock(
     lock: &InstallLockHeld,
     chain: &[EmbeddedMigration],
     own: ClientFamily,
+    role: LineRole,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
+    check_line_under_lock(connection, role, log, lock.step_deadline()).await?;
     let mut state = read_state(connection, chain, log, lock.step_deadline()).await?;
     for _action in 0..LOCKED_ACTION_BOUND {
         match decide(&state, own) {
@@ -2861,6 +2938,40 @@ async fn install_under_lock(
             "the schema install still decides {action:?} for {state:?} after \
              {LOCKED_ACTION_BOUND} actions under the install lock"
         ),
+    }
+}
+
+/// Reads the stored release line once on `connection`, which holds the
+/// install lock, before `deadline`, and applies the decision of the first
+/// operation for a process of this build in `role`
+/// ([`line_verdict_under_install_lock`]). A database with no
+/// `horsies_release_line_state` (no schema, or a schema before migration
+/// 1012) and a table with no row admit the install. Writes nothing.
+///
+/// The check before the lock ran on another connection, and this install
+/// may have waited for the lock since: another installer can have settled
+/// its own line in that time. Without this read, the install would apply
+/// this build's migrations to a database settled at that line.
+///
+/// Errors: `ReleaseLine` and `ReleaseLineChanged` from the decision
+/// ([`LockedLineVerdict`]); `Statement` (every failure other than a missing
+/// function or table); `RowDecode`.
+async fn check_line_under_lock(
+    connection: &mut PooledConnection,
+    role: LineRole,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), SchemaInstallError> {
+    let statement = &RELEASE_LINE_READING;
+    let reading = match query_on(connection, log, &statement.bind().finish(), deadline).await {
+        Ok(rows) => line_reading_of_rows(&rows)?,
+        Err(failure) if names_a_missing_object(&failure) => LineReading::NoLineTable,
+        Err(failure) => return Err(SchemaInstallError::Statement(failure)),
+    };
+    match line_verdict_under_install_lock(reading, RELEASE_LINE, role) {
+        LockedLineVerdict::Continue => Ok(()),
+        LockedLineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
+        LockedLineVerdict::Changed => Err(SchemaInstallError::ReleaseLineChanged),
     }
 }
 
@@ -3064,7 +3175,7 @@ async fn admit_exclusive(
         lock.step_deadline(),
     )
     .await?;
-    let stage = line_stage_of_rows(&rows)?;
+    let stage = line_stage_of_rows(&rows, statement)?;
     match exclusive_admission(stage, own) {
         ExclusiveAdmission::Admitted => Ok(()),
         ExclusiveAdmission::ReleaseDefect => panic!(

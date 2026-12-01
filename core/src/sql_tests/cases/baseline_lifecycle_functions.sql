@@ -705,18 +705,28 @@ SELECT lc_expect(
 );
 SELECT lc_expect_sqlstate('claim: a lease of 0 ms', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
-    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 0, '[]'::jsonb)$q$, '22023');
+    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 0, '[]'::jsonb, ARRAY[]::text[])$q$, '22023');
 SELECT lc_expect_sqlstate('claim: a NULL lease', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
-    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, NULL, '[]'::jsonb)$q$, '22023');
+    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, NULL, '[]'::jsonb, ARRAY[]::text[])$q$, '22023');
 SELECT lc_expect_sqlstate('claim: a route to a budget that does not exist', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
-    '{"ISOLATED": "SHARED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb)$q$, '22023');
+    '{"ISOLATED": "SHARED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[])$q$, '22023');
+SELECT lc_expect_sqlstate('claim: NULL skipped task names', $q$SELECT * FROM horsies_claim(
+    'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
+    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, NULL)$q$, '22023');
+SELECT lc_expect_sqlstate('claim: a NULL skipped task name', $q$SELECT * FROM horsies_claim(
+    'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
+    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[NULL]::text[])$q$, '22023');
+SELECT lc_expect_sqlstate('claim: more than 256 skipped task names', $q$SELECT * FROM horsies_claim(
+    'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
+    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb,
+    ARRAY(SELECT 'lc.skip.' || n FROM generate_series(1, 257) n))$q$, '22023');
 
 CREATE TEMP TABLE lc_claimed ON COMMIT DROP AS
 SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
-    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 45000, '[]'::jsonb
+    '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 45000, '[]'::jsonb, ARRAY[]::text[]
 );
 SELECT lc_expect(
     'claim: due rows and the expired claim, in priority order, with the retry facts',
@@ -759,7 +769,7 @@ SELECT lc_expect(
     'claim: a worker at its per-worker limit takes nothing',
     (SELECT count(*)::text FROM horsies_claim(
         'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
-        '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 3, 5, NULL, 45000, '[]'::jsonb)),
+        '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 3, 5, NULL, 45000, '[]'::jsonb, ARRAY[]::text[])),
     '0'
 );
 
@@ -773,7 +783,7 @@ WHERE id BETWEEN '00000000-0000-7000-8000-00000000c110' AND '00000000-0000-7000-
 CREATE TEMP TABLE lc_budget_claimed ON COMMIT DROP AS
 SELECT * FROM horsies_claim(
     'wb', '["q_budget"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 1, "SHARED_ASYNC": 2}'::jsonb,
-    '{"ISOLATED": "ISOLATED", "SHARED_ASYNC": "SHARED_ASYNC"}'::jsonb, 0, 10, 10, NULL, 45000, '[]'::jsonb
+    '{"ISOLATED": "ISOLATED", "SHARED_ASYNC": "SHARED_ASYNC"}'::jsonb, 0, 10, 10, NULL, 45000, '[]'::jsonb, ARRAY[]::text[]
 );
 SELECT lc_expect(
     'claim (#711): each class takes its own budget, an unrouted class stays',
@@ -791,9 +801,47 @@ SELECT lc_expect(
     'claim (#711): a full budget takes nothing more of its class',
     (SELECT count(*)::text FROM horsies_claim(
         'wb', '["q_budget"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 1, "SHARED_ASYNC": 2}'::jsonb,
-        '{"ISOLATED": "ISOLATED", "SHARED_ASYNC": "SHARED_ASYNC"}'::jsonb, 0, 10, 10, NULL, 45000, '[]'::jsonb)),
+        '{"ISOLATED": "ISOLATED", "SHARED_ASYNC": "SHARED_ASYNC"}'::jsonb, 0, 10, 10, NULL, 45000, '[]'::jsonb, ARRAY[]::text[])),
     '0'
 );
+
+-- The skipped task names: the queue q_skip_names holds a due row of lc.skipped at the head (priority 10) and a due row
+-- of lc.task behind it. A pass of budget 2 that skips lc.skipped plans and takes the lc.task row only, with no SHORT
+-- row: the plan leaves the skipped rows out too, so it plans one row, not two; a CLAIMED row of lc.skipped whose
+-- lease expired is not taken either.
+SELECT lc_task('00000000-0000-7000-8000-00000000c201', 'PENDING');
+SELECT lc_task('00000000-0000-7000-8000-00000000c202', 'PENDING');
+SELECT lc_task('00000000-0000-7000-8000-00000000c203', 'CLAIMED', 'w9');
+UPDATE horsies_tasks SET queue_name = 'q_skip_names'
+WHERE id BETWEEN '00000000-0000-7000-8000-00000000c201' AND '00000000-0000-7000-8000-00000000c203';
+UPDATE horsies_tasks SET task_name = 'lc.skipped', priority = 10
+WHERE id IN ('00000000-0000-7000-8000-00000000c201', '00000000-0000-7000-8000-00000000c203');
+UPDATE horsies_tasks SET claim_expires_at = now() - interval '1 second'
+WHERE id = '00000000-0000-7000-8000-00000000c203';
+SELECT lc_expect(
+    'claim: a skipped task name is not planned or taken, and the pass is not short for it',
+    (SELECT string_agg(row_kind || ':' || COALESCE(right(id::text, 3), '-'), ',') FROM horsies_claim(
+        'ws', '["q_skip_names"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 2}'::jsonb,
+        '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 2, 2, NULL, 45000, '[]'::jsonb, ARRAY['lc.skipped'])),
+    'CLAIMED:202'
+);
+SELECT lc_expect(
+    'claim: the rows of a skipped task name stay PENDING and CLAIMED by their owner',
+    (SELECT string_agg(right(id::text, 3) || ':' || status || ':' || COALESCE(claimed_by_worker_id, '-'), ','
+         ORDER BY id)
+     FROM horsies_tasks
+     WHERE id IN ('00000000-0000-7000-8000-00000000c201', '00000000-0000-7000-8000-00000000c203')),
+    '201:PENDING:-,203:CLAIMED:w9'
+);
+SELECT lc_expect(
+    'claim: with no skipped name the head row is taken',
+    (SELECT string_agg(row_kind || ':' || COALESCE(right(id::text, 3), '-'), ',') FROM horsies_claim(
+        'wt', '["q_skip_names"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 1}'::jsonb,
+        '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 45000, '[]'::jsonb, ARRAY[]::text[])),
+    'CLAIMED:201'
+);
+DELETE FROM horsies_tasks
+WHERE id BETWEEN '00000000-0000-7000-8000-00000000c201' AND '00000000-0000-7000-8000-00000000c203';
 
 ------------------------------------------------------------------------------------------------------------------------
 -- horsies_start_attempt
@@ -1795,7 +1843,7 @@ SELECT lc_expect(
 -- release_line_cases.sql.
 SELECT lc_expect(
     'take liveness: a free lock is taken',
-    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000)),
+    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])),
     'TAKEN'
 );
 CREATE TEMP TABLE lc_liveness_first AS
@@ -1814,7 +1862,7 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'take liveness: a lock that this session holds is taken again',
-    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000)),
+    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])),
     'TAKEN'
 );
 SELECT lc_expect(
@@ -1824,7 +1872,7 @@ SELECT lc_expect(
     'true'
 );
 SELECT lc_expect_sqlstate('take liveness: a NULL worker id',
-    $q$SELECT * FROM horsies_take_worker_liveness(NULL, build_release_line(), 60000, 25000, 400000)$q$, '22023');
+    $q$SELECT * FROM horsies_take_worker_liveness(NULL, build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
 -- The session took the lock of M-a twice: two releases free it.
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-a'));
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-a'));
@@ -1863,12 +1911,34 @@ SELECT lc_expect_sqlstate('liveness generations: more than 10000 ids',
     $q$SELECT * FROM horsies_worker_liveness_generations(array_fill('M-a'::text, ARRAY[10001]))$q$, '22023');
 
 -- M-c and M-d own no row and their locks are free; M-b takes its lock and holds it; M-a owns e001.
-SELECT * FROM horsies_take_worker_liveness('M-c', build_release_line(), 60000, 25000, 400000);
-SELECT * FROM horsies_take_worker_liveness('M-d', build_release_line(), 60000, 25000, 400000);
+SELECT * FROM horsies_take_worker_liveness('M-c', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]);
+SELECT * FROM horsies_take_worker_liveness('M-d', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]);
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-c'));
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-d'));
-SELECT * FROM horsies_take_worker_liveness('M-b', build_release_line(), 60000, 25000, 400000);
+SELECT * FROM horsies_take_worker_liveness('M-b', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]);
 DELETE FROM horsies_tasks WHERE id = '00000000-0000-7000-8000-00000000e002';
+-- The first sweep that finds an ended worker marks its free lock and keeps the row: the grace of a brief lock loss
+-- starts there. M-c and M-d recorded a regain bound of 60000 ms.
+SELECT lc_expect(
+    'forget liveness: the first sweep of an ended worker marks it and deletes nothing',
+    horsies_forget_ended_worker_liveness(10000)::text,
+    '0'
+);
+SELECT lc_expect(
+    'forget liveness: the ended workers are marked, the others are not',
+    (SELECT string_agg(r.worker_id || ':' || (r.lock_free_seen_at IS NOT NULL)::text, ','
+         ORDER BY r.worker_id COLLATE "C")
+     FROM horsies_worker_liveness r WHERE r.worker_id LIKE 'M-%'),
+    'M-a:false,M-b:false,M-c:true,M-d:true'
+);
+SELECT lc_expect(
+    'forget liveness: a sweep within the regain bound keeps a marked row',
+    horsies_forget_ended_worker_liveness(10000)::text,
+    '0'
+);
+-- The marks age past the regain bound.
+UPDATE horsies_worker_liveness SET lock_free_seen_at = lock_free_seen_at - interval '61 seconds'
+WHERE worker_id IN ('M-c', 'M-d');
 SELECT lc_expect(
     'forget liveness: the batch bound counts the deleted rows',
     horsies_forget_ended_worker_liveness(1)::text,

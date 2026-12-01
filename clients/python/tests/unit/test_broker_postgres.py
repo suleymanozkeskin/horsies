@@ -1905,6 +1905,36 @@ class TestEnsureSchemaInitialized:
         assert broker._initialized is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'schema_mode', [SchemaMode.OBSERVE_ONLY, SchemaMode.ASSUME_INITIALIZED],
+    )
+    async def test_a_broker_that_installs_nothing_calls_the_core_once_for_the_release_line(
+        self, schema_mode: SchemaMode,
+    ) -> None:
+        """The core's schema step reads the stored release line in every
+        schema mode, so a broker of ``OBSERVE_ONLY`` or ``ASSUME_INITIALIZED``
+        calls it once, as an installing broker does."""
+        from pydantic import SecretStr
+
+        from horsies.core.models.broker import PostgresConfig
+        from horsies.core.brokers.postgres import PostgresBroker
+
+        broker = PostgresBroker(
+            PostgresConfig(database_url=SecretStr('postgresql://u:p@localhost/db')),
+            schema_mode=schema_mode,
+        )
+        assert broker._initialized is False
+        handle = MagicMock()
+        handle.install_schema_async = AsyncMock(return_value=MagicMock(spec=SchemaInstallNotRun))
+        broker._core_handle = handle
+
+        first = await broker.ensure_schema_initialized()
+        second = await broker.ensure_schema_initialized()
+
+        assert (first, second) == (Ok(None), Ok(None))
+        handle.install_schema_async.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
     async def test_a_failed_install_is_schema_init_failed_and_runs_again(self) -> None:
         broker = self._uninitialized(
             DatabaseOperationFailed(code=DatabaseErrorCode.SCHEMA_INIT_FAILED, message='the database was installed by the RUST client', retryable=False, cause=_FAMILY_MISMATCH),

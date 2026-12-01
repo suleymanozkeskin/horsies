@@ -818,9 +818,33 @@ _WORKER_LIVENESS: Final = TableRules(
         ('regain_bound_ms', EXACT),
         ('outage_tolerance_ms', EXACT),
         ('lock_release_bound_ms', EXACT),
+        ('capability_hash', EXACT),
+        ('draining', EXACT),
+        (
+            'lock_free_seen_at',
+            Ignored(
+                reason=(
+                    'the database clock of the first return of an unregistered claim that '
+                    'found the lock of this worker free, which follows the run time'
+                ),
+            ),
+        ),
     ),
     order_by=('worker_id',),
     identity=('worker_id',),
+)
+
+_WORKER_CAPABILITIES: Final = TableRules(
+    name='horsies_worker_capabilities',
+    columns=_columns(
+        ('capability_hash', EXACT),
+        ('task_names', EXACT),
+        ('queues', EXACT),
+        ('classes', EXACT),
+        ('last_taken_at', RUN_CLOCK),
+    ),
+    order_by=('capability_hash',),
+    identity=('capability_hash',),
 )
 
 _PHASE2_QUARANTINE: Final = TableRules(
@@ -1016,6 +1040,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _HEARTBEATS,
         _WORKER_STATES,
         _WORKER_LIVENESS,
+        _WORKER_CAPABILITIES,
         _PHASE2_QUARANTINE,
         _PHASE2_PENDING,
         _WORKFLOW_EVENTS,
@@ -1027,7 +1052,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _SCHEDULE_STATE,
     ),
 )
-"""The rules of the 25 tables of the migration chain, in labelling order."""
+"""The rules of the 26 tables of the migration chain, in labelling order."""
 
 
 # ---- Notifications ----

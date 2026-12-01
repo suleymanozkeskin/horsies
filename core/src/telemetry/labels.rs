@@ -390,10 +390,13 @@ pub enum ReleaseReason {
     WorkflowNotRunnable,
     /// The claim pass returned a row of another class as `ISOLATED`.
     ReturnedAsIsolated,
+    /// The claim pass returned a row of a task name that this worker does
+    /// not register, while another worker can run it.
+    RegisteredElsewhere,
 }
 
 impl ReleaseReason {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::PoolStopping,
         Self::PoolFailed,
         Self::QueueFull,
@@ -402,6 +405,7 @@ impl ReleaseReason {
         Self::HeldForQueueCap,
         Self::WorkflowNotRunnable,
         Self::ReturnedAsIsolated,
+        Self::RegisteredElsewhere,
     ];
 }
 
@@ -415,6 +419,7 @@ impl LabelValue for ReleaseReason {
         "held_for_queue_cap",
         "workflow_not_runnable",
         "returned_as_isolated",
+        "registered_elsewhere",
     ])]);
 
     fn position(self) -> u32 {
@@ -427,6 +432,7 @@ impl LabelValue for ReleaseReason {
             Self::HeldForQueueCap => 5,
             Self::WorkflowNotRunnable => 6,
             Self::ReturnedAsIsolated => 7,
+            Self::RegisteredElsewhere => 8,
         }
     }
 }
@@ -977,6 +983,7 @@ mod tests {
             StopReason::TaskExpired,
             StopReason::NodeNotLinked,
             StopReason::OrphanCancelled,
+            StopReason::StartRefused,
         ]);
         assert_positions(&[
             WriteStage::PhaseOne,
