@@ -335,8 +335,13 @@ def test_tier2_compose_workflow_and_manifest_contracts() -> None:
     )
     assert 'fsync=on' in compose_text
     assert 'synchronous_commit=on' in compose_text
-    assert 'synchronous_standby_names=FIRST 1 (pg_standby)' in compose_text
+    assert 'pg_isready -h 127.0.0.1 -p 5432' in compose_text
     assert 'profiles: ["pooler"]' in compose_text
+
+    primary_init_text = (REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'primary-init.sh').read_text(
+        encoding='utf-8',
+    )
+    assert "synchronous_standby_names = 'FIRST 1 (pg_standby)'" in primary_init_text
 
     wf_path = REPO_ROOT / '.github' / 'workflows' / 'group-verify.yml'
     if wf_path.is_file():

@@ -16,7 +16,7 @@ if [ -f "${MARKER}" ] || [ ! -f "${PGDATA}/PG_VERSION" ]; then
 
   backed_up=0
   for _ in $(seq 1 60); do
-    if pg_isready -h "${REPL_HOST}" -p "${REPL_PORT}" -U "${REPL_USER}" -q; then
+    if pg_isready -h "${REPL_HOST}" -p "${REPL_PORT}" -U "${REPL_USER}" -d "${POSTGRES_DB:-horsies_faults}" -q; then
       find "${PGDATA}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
       chown -R postgres:postgres "${PGDATA}"
       chmod 0700 "${PGDATA}"

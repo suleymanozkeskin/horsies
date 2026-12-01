@@ -23,3 +23,9 @@ cat >> "${PGDATA}/pg_hba.conf" <<'HBA'
 host replication replicator all scram-sha-256
 host all all all scram-sha-256
 HBA
+
+# Enable synchronous replication AFTER initdb and slot creation finish so the
+# temporary initdb server does not deadlock waiting for pg_standby to connect.
+cat >> "${PGDATA}/postgresql.conf" <<'CONF'
+synchronous_standby_names = 'FIRST 1 (pg_standby)'
+CONF
