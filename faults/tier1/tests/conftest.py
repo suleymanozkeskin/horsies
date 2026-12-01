@@ -74,6 +74,7 @@ SETUP_LOG_TAIL_LINES: Final = 120
 HOOK_REASON_MAX_CHARS: Final = 240
 OPTIONAL_CLIENT_SERVICES: Final[tuple[str, ...]] = (
     'worker-direct',
+    'worker-oom',
     'client-direct',
     'worker-rust',
     'reaper-rust',

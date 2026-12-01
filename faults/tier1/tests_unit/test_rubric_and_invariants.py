@@ -5713,6 +5713,501 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
                 )
 
 
+def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
+    from faults.tier1.app.config import (
+        CHILD_CHANNEL_LOST_GRACE_MS,
+        CHILD_CRASH_DETECT_BOUND_MS,
+        CHILD_DRAIN_DEADLINE_MS,
+        CHILD_POLLED_EXIT_INTERVAL_MS,
+        DEFAULT_BOUNDS_TIMING,
+        FAST_TIMING,
+    )
+    from faults.tier1.harness.docker_ctl import (
+        CGROUP_V2_ABSENT_EXIT_CODE,
+        CgroupMemorySnapshot,
+        CgroupV2Absent,
+        ContainerMemoryLimits,
+        DockerCtl,
+        parse_cgroup_memory_snapshot,
+    )
+    from faults.tier1.tests.test_l06_child_oom import (
+        L6_MAX_SAFE_MEMORY_LIMIT_BYTES,
+        L6_SERVICE,
+        L6_SESSION_APP_NAME,
+        _compute_min_livez_samples,
+        _verify_cgroup_safety,
+        _verify_sole_worker_state,
+        derive_l6_immediate_crash_bound_s,
+    )
+
+    raw_capped = (
+        'memory.max=1073741824\n'
+        'memory.swap.max=0\n'
+        'memory.oom.group=0\n'
+        'memory.current=412345678\n'
+        '---EVENTS---\n'
+        'low 0\n'
+        'high 0\n'
+        'max 12\n'
+        'oom 1\n'
+        'oom_kill 2\n'
+        'oom_group_kill 0\n'
+    )
+    snap = parse_cgroup_memory_snapshot(raw_capped)
+    assert isinstance(snap, CgroupMemorySnapshot)
+    assert snap.memory_max_bytes == 1073741824
+    assert snap.swap_max_bytes == 0
+    assert snap.oom_group == 0
+    assert snap.memory_current_bytes == 412345678
+    assert snap.oom_events == 1
+    assert snap.oom_kill_events == 2
+    assert snap.oom_group_kill_events == 0
+
+    raw_uncapped = (
+        'memory.max=max\n'
+        'memory.swap.max=max\n'
+        'memory.oom.group=0\n'
+        'memory.current=123456\n'
+        '---EVENTS---\n'
+        'oom 0\n'
+        'oom_kill 0\n'
+        'oom_group_kill 0\n'
+    )
+    snap_uncapped = parse_cgroup_memory_snapshot(raw_uncapped)
+    assert isinstance(snap_uncapped, CgroupMemorySnapshot)
+    assert snap_uncapped.memory_max_bytes is None
+    assert snap_uncapped.swap_max_bytes is None
+
+    # Missing memory.events section or missing oom_kill key returns CgroupV2Absent.
+    assert isinstance(
+        parse_cgroup_memory_snapshot('memory.max=1073741824\nmemory.swap.max=0\n'),
+        CgroupV2Absent,
+    )
+    assert isinstance(
+        parse_cgroup_memory_snapshot(
+            'memory.max=1073741824\nmemory.swap.max=0\n---EVENTS---\noom 0\n',
+        ),
+        CgroupV2Absent,
+    )
+
+    # Cgroup v1 host (exec exits 2 because /sys/fs/cgroup/memory.events is absent) -> CgroupV2Absent.
+    ctl = DockerCtl.__new__(DockerCtl)
+    ctl.exec_run = lambda service, cmd, timeout=30.0: (CGROUP_V2_ABSENT_EXIT_CODE, '')  # type: ignore[method-assign]
+    v1_read = ctl.read_cgroup_memory(L6_SERVICE)
+    assert isinstance(v1_read, CgroupV2Absent)
+    assert 'cgroup v1' in v1_read.reason
+
+    ok_limits = ContainerMemoryLimits(
+        memory_bytes=1073741824,
+        memory_swap_bytes=1073741824,
+        oom_killed=False,
+    )
+    assert _verify_cgroup_safety(ok_limits, snap) == (True, 'ok')
+    assert not _verify_cgroup_safety(replace(ok_limits, memory_bytes=0), snap)[0]
+    assert not _verify_cgroup_safety(
+        replace(ok_limits, memory_bytes=L6_MAX_SAFE_MEMORY_LIMIT_BYTES + 1),
+        snap,
+    )[0]
+    assert not _verify_cgroup_safety(replace(ok_limits, memory_swap_bytes=2 * 1073741824), snap)[0]
+    assert not _verify_cgroup_safety(ok_limits, snap_uncapped)[0]
+    assert not _verify_cgroup_safety(ok_limits, replace(snap, swap_max_bytes=1024))[0]
+    assert not _verify_cgroup_safety(ok_limits, replace(snap, oom_group=1))[0]
+
+    # Sole-worker safety gate checks both Compose services and PostgreSQL liveness locks.
+    ok_services = ('postgres', 'toxiproxy', L6_SERVICE)
+    ok_rows = [('worker-1', L6_SESSION_APP_NAME)]
+    assert _verify_sole_worker_state(ok_services, ok_rows) == (True, 'ok')
+    assert not _verify_sole_worker_state((*ok_services, 'worker-direct'), ok_rows)[0]
+    assert not _verify_sole_worker_state(('postgres', 'toxiproxy'), ok_rows)[0]
+    assert not _verify_sole_worker_state(ok_services, [])[0]
+    assert not _verify_sole_worker_state(
+        ok_services,
+        [('worker-1', L6_SESSION_APP_NAME), ('worker-2', 'fault_worker_direct_session')],
+    )[0]
+    assert not _verify_sole_worker_state(ok_services, [('worker-1', 'fault_worker_session')])[0]
+
+    # Derived crash bound stays strictly below stale-running threshold and matches core constants.
+    fast_bound = derive_l6_immediate_crash_bound_s(FAST_TIMING)
+    default_bound = derive_l6_immediate_crash_bound_s(DEFAULT_BOUNDS_TIMING)
+    assert 0.0 < fast_bound < FAST_TIMING.running_stale_s
+    assert 0.0 < default_bound < DEFAULT_BOUNDS_TIMING.running_stale_s
+    assert CHILD_CRASH_DETECT_BOUND_MS == (
+        CHILD_POLLED_EXIT_INTERVAL_MS + CHILD_CHANNEL_LOST_GRACE_MS + CHILD_DRAIN_DEADLINE_MS
+    )
+
+    exit_watch_rs = (
+        REPO_ROOT / 'core' / 'src' / 'worker' / 'executor' / 'supervisor' / 'exit_watch.rs'
+    ).read_text(encoding='utf-8')
+    channel_rs = (
+        REPO_ROOT / 'core' / 'src' / 'worker' / 'executor' / 'supervisor' / 'channel.rs'
+    ).read_text(encoding='utf-8')
+    assert f'POLLED_EXIT_INTERVAL: Duration = Duration::from_millis({CHILD_POLLED_EXIT_INTERVAL_MS})' in exit_watch_rs
+    assert f'CHANNEL_LOST_GRACE: Duration = Duration::from_millis({CHILD_CHANNEL_LOST_GRACE_MS})' in channel_rs
+    assert f'DRAIN_DEADLINE: Duration = Duration::from_secs({CHILD_DRAIN_DEADLINE_MS // 1000})' in channel_rs
+
+    assert _compute_min_livez_samples(0.5) == 2
+    assert _compute_min_livez_samples(10.0) == 5
+
+
+@pytest.mark.asyncio
+async def test_l6_wait_children_replaced_returns_on_timeout_and_tracks_final_scrape() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.docker_ctl import ChildProcState
+    from faults.tier1.tests.test_l06_child_oom import _wait_children_replaced_and_proc_gone
+
+    class _FakeDocker:
+        def sample_proc_state(self, service: str, pid: int) -> ChildProcState:
+            return ChildProcState.RUNNING
+
+    class _FailingMetrics:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get_metrics_text(self) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                return 'horsies_worker_children_replaced_total{execution="ISOLATED",reason="child_died"} 0\n'
+            raise TimeoutError('metrics scrape timeout')
+
+    fake_env = SimpleNamespace(docker=_FakeDocker())
+    metrics = _FailingMetrics()
+    delta, state, ok_count, fail_count, final_ok = await _wait_children_replaced_and_proc_gone(
+        fake_env,  # type: ignore[arg-type]
+        metrics_client=metrics,  # type: ignore[arg-type]
+        execution='ISOLATED',
+        replaced_before=0,
+        killed_pid=1234,
+        timeout_s=0.05,
+        poll_s=0.01,
+    )
+    assert delta == 0
+    assert state is ChildProcState.RUNNING
+    assert ok_count == 1
+    assert fail_count >= 1
+    assert final_ok is False
+
+
+def test_parse_children_replaced_and_catalog_pin() -> None:
+    from faults.tier1.harness.metrics import parse_children_replaced
+
+    sample = (
+        '# TYPE horsies_worker_children_replaced_total counter\n'
+        'horsies_worker_children_replaced_total{execution="ISOLATED",reason="child_died"} 1\n'
+        'horsies_worker_children_replaced_total{execution="ISOLATED",reason="channel_lost"} 2\n'
+        'horsies_worker_children_replaced_total{execution="SHARED_ASYNC",reason="child_died"} 4\n'
+    )
+    assert parse_children_replaced('', execution='ISOLATED') == 0
+    assert parse_children_replaced(sample, execution='ISOLATED') == 3
+    assert parse_children_replaced(sample, execution='SHARED_ASYNC') == 4
+    assert parse_children_replaced(sample, execution='SHARED_THREAD') == 0
+
+    catalog_path = REPO_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+    assert catalog_path.is_file()
+    assert 'horsies_worker_children_replaced_total' in catalog_path.read_text(encoding='utf-8')
+
+
+def _sample_l6_base() -> tuple[Any, Any]:
+    from faults.tier1.harness.docker_ctl import ChildProcState
+    from faults.tier1.harness.verdicts import (
+        HttpProbeOutcome,
+        L6IsolatedSubcaseObservation,
+        L6SharedAsyncSubcaseObservation,
+    )
+
+    iso = L6IsolatedSubcaseObservation(
+        expected_siblings=3,
+        immediate_crash_bound_s=20.25,
+        mode_proven=True,
+        marker_ids_match_sent=True,
+        distinct_pids_count=4,
+        parent_pid_shared=True,
+        started_before_fault_proven=True,
+        worker_running_throughout=True,
+        worker_running_after=True,
+        worker_parent_proc_state_after=ChildProcState.RUNNING,
+        worker_container_pid_unchanged=True,
+        worker_exit_code=None,
+        worker_restart_count=0,
+        watchdog_triggered=False,
+        oom_kill_delta=1,
+        oom_group_kill_delta=0,
+        metrics_scrape_ok_count=2,
+        metrics_scrape_failed_count=0,
+        metrics_final_scrape_ok=True,
+        children_replaced_delta=1,
+        worker_livez_ok_count=4,
+        worker_livez_non_200_count=0,
+        worker_livez_probe_failed_count=0,
+        min_worker_livez_samples=2,
+        worker_livez_and_readyz_after=HttpProbeOutcome.OK,
+        rogue_status='FAILED',
+        rogue_error_code='WORKER_CRASHED',
+        rogue_attempts_count=1,
+        rogue_single_started_at_proven=True,
+        rogue_start_markers_count=1,
+        rogue_recorded_by='worker',
+        rogue_time_to_terminal_s=2.4,
+        rogue_proc_state_after=ChildProcState.GONE,
+        sibling_proc_states_after=(
+            ChildProcState.RUNNING,
+            ChildProcState.RUNNING,
+            ChildProcState.RUNNING,
+        ),
+        siblings_completed_count=3,
+        siblings_value_matched_count=3,
+        siblings_single_attempt_count=3,
+        siblings_same_pid_count=3,
+        followup_isolated_succeeded=True,
+    )
+    sa = L6SharedAsyncSubcaseObservation(
+        expected_tasks=4,
+        immediate_crash_bound_s=20.25,
+        mode_proven=True,
+        marker_ids_match_sent=True,
+        shared_distinct_pids_count=1,
+        parent_pid_shared=True,
+        started_before_fault_proven=True,
+        worker_running_throughout=True,
+        worker_running_after=True,
+        worker_parent_proc_state_after=ChildProcState.RUNNING,
+        worker_container_pid_unchanged=True,
+        worker_exit_code=None,
+        worker_restart_count=0,
+        watchdog_triggered=False,
+        oom_kill_delta=1,
+        oom_group_kill_delta=0,
+        metrics_scrape_ok_count=2,
+        metrics_scrape_failed_count=0,
+        metrics_final_scrape_ok=True,
+        children_replaced_delta=1,
+        worker_livez_ok_count=4,
+        worker_livez_non_200_count=0,
+        worker_livez_probe_failed_count=0,
+        min_worker_livez_samples=2,
+        worker_livez_and_readyz_after=HttpProbeOutcome.OK,
+        failed_worker_crashed_count=4,
+        single_attempt_tasks_count=4,
+        single_started_at_tasks_count=4,
+        single_start_marker_tasks_count=4,
+        worker_recorded_tasks_count=4,
+        max_time_to_terminal_s=2.1,
+        shared_proc_state_after=ChildProcState.GONE,
+        followup_shared_async_succeeded=True,
+        followup_shared_async_new_pid=True,
+    )
+    return iso, sa
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'safety', 'sole', 'iso_patch', 'extra', 'expected'),
+    [
+        ('green', True, True, {}, {}, Verdict.GREEN),
+        ('unsafe_cgroup_not_exercised', False, True, {}, {}, Verdict.NOT_EXERCISED),
+        ('not_sole_worker_not_exercised', True, False, {}, {}, Verdict.NOT_EXERCISED),
+        ('setup_error_before_not_exercised', False, False, None, {'setup_error': 'boot failed'}, Verdict.SETUP_FAILED),
+        ('post_fault_error_inconclusive', True, True, None, {'post_fault_error': 'pg'}, Verdict.INCONCLUSIVE),
+        ('none_case_not_exercised', True, True, None, {}, Verdict.NOT_EXERCISED),
+        ('mode_proven_false', True, True, {'mode_proven': False}, {}, Verdict.INCONCLUSIVE),
+        ('marker_ids_mismatch', True, True, {'marker_ids_match_sent': False}, {}, Verdict.INCONCLUSIVE),
+        ('wrong_distinct_pids', True, True, {'distinct_pids_count': 3}, {}, Verdict.INCONCLUSIVE),
+        ('parent_pid_not_shared', True, True, {'parent_pid_shared': False}, {}, Verdict.INCONCLUSIVE),
+        ('started_before_fault_false', True, True, {'started_before_fault_proven': False}, {}, Verdict.INCONCLUSIVE),
+        ('no_oom_kill', True, True, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('oom_group_kill', True, True, {'oom_group_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('zero_metrics_scrapes', True, True, {'metrics_scrape_ok_count': 0}, {}, Verdict.INCONCLUSIVE),
+        ('final_scrape_failed_with_zero_replaced_inconclusive', True, True, {'children_replaced_delta': 0, 'metrics_final_scrape_ok': False}, {}, Verdict.INCONCLUSIVE),
+        ('final_scrape_failed_with_replaced_ge_1_green', True, True, {'children_replaced_delta': 1, 'metrics_final_scrape_ok': False}, {}, Verdict.GREEN),
+        ('too_few_livez_ok_due_to_probe_failed', True, True, {'worker_livez_ok_count': 1, 'worker_livez_probe_failed_count': 3}, {}, Verdict.INCONCLUSIVE),
+        ('livez_non_200_red', True, True, {'worker_livez_ok_count': 1, 'worker_livez_non_200_count': 1}, {}, Verdict.RED),
+        ('after_probe_failed_inconclusive', True, True, {'worker_livez_and_readyz_after': 'PROBE_FAILED'}, {}, Verdict.INCONCLUSIVE),
+        ('after_not_sampled_inconclusive', True, True, {'worker_livez_and_readyz_after': 'NOT_SAMPLED'}, {}, Verdict.INCONCLUSIVE),
+        ('after_not_ok_status_red', True, True, {'worker_livez_and_readyz_after': 'NOT_OK_STATUS'}, {}, Verdict.RED),
+        ('parent_proc_probe_failed_inconclusive', True, True, {'worker_parent_proc_state_after': 'PROBE_FAILED'}, {}, Verdict.INCONCLUSIVE),
+        ('rogue_proc_probe_failed_inconclusive', True, True, {'rogue_proc_state_after': 'PROBE_FAILED'}, {}, Verdict.INCONCLUSIVE),
+        ('sibling_proc_probe_failed_inconclusive', True, True, {'sibling_proc_states_after': ('RUNNING', 'PROBE_FAILED', 'RUNNING')}, {}, Verdict.INCONCLUSIVE),
+        ('parent_pid_changed_red', True, True, {'worker_container_pid_unchanged': False}, {}, Verdict.RED),
+        ('worker_restarted_red', True, True, {'worker_restart_count': 1}, {}, Verdict.RED),
+        ('rogue_completed_red', True, True, {'rogue_status': 'COMPLETED', 'rogue_error_code': None}, {}, Verdict.RED),
+        ('rogue_single_started_at_false_red', True, True, {'rogue_single_started_at_proven': False}, {}, Verdict.RED),
+        ('rogue_two_starts_red', True, True, {'rogue_start_markers_count': 2}, {}, Verdict.RED),
+        ('rogue_stale_recovery_red', True, True, {'rogue_recorded_by': 'recovery'}, {}, Verdict.RED),
+        ('rogue_slow_crash_red', True, True, {'rogue_time_to_terminal_s': 25.0}, {}, Verdict.RED),
+        ('not_replaced_red', True, True, {'children_replaced_delta': 0}, {}, Verdict.RED),
+        ('sibling_killed_red', True, True, {'siblings_completed_count': 2}, {}, Verdict.RED),
+        ('sibling_pid_changed_red', True, True, {'siblings_same_pid_count': 2}, {}, Verdict.RED),
+        ('followup_failed_red', True, True, {'followup_isolated_succeeded': False}, {}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l06_isolated_verdict_all_paths(
+    case_id: str,
+    safety: bool,
+    sole: bool,
+    iso_patch: dict[str, Any] | None,
+    extra: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.docker_ctl import ChildProcState
+    from faults.tier1.harness.verdicts import (
+        HttpProbeOutcome,
+        L6IsolatedRowObservation,
+        decide_l06_isolated_verdict,
+    )
+
+    iso_ok, _ = _sample_l6_base()
+    patched = None
+    if iso_patch is not None:
+        norm = dict(iso_patch)
+        if isinstance(norm.get('worker_livez_and_readyz_after'), str):
+            norm['worker_livez_and_readyz_after'] = HttpProbeOutcome(norm['worker_livez_and_readyz_after'])
+        for k in ('worker_parent_proc_state_after', 'rogue_proc_state_after'):
+            if isinstance(norm.get(k), str):
+                norm[k] = ChildProcState(norm[k])
+        if 'sibling_proc_states_after' in norm:
+            norm['sibling_proc_states_after'] = tuple(ChildProcState(s) for s in norm['sibling_proc_states_after'])
+        patched = replace(iso_ok, **norm)
+
+    dec = decide_l06_isolated_verdict(
+        L6IsolatedRowObservation(
+            cgroup_safety_proven=safety,
+            sole_worker_proven=sole,
+            memory_max_bytes=1024 * 1024 * 1024,
+            swap_max_bytes=0,
+            oom_group=0,
+            case=patched,
+            **extra,
+        ),
+    )
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert dec.fault_proof is not None
+        assert dec.fault_proof.startswith('child_oom_cgroup(')
+        assert 'harness_starts=' in dec.fault_proof
+        assert 'started_at1=' in dec.fault_proof
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'safety', 'sole', 'sa_patch', 'extra', 'expected'),
+    [
+        ('green', True, True, {}, {}, Verdict.GREEN),
+        ('unsafe_cgroup_not_exercised', False, True, {}, {}, Verdict.NOT_EXERCISED),
+        ('not_sole_worker_not_exercised', True, False, {}, {}, Verdict.NOT_EXERCISED),
+        ('setup_error_before_not_exercised', False, False, None, {'setup_error': 'boot failed'}, Verdict.SETUP_FAILED),
+        ('post_fault_error_inconclusive', True, True, None, {'post_fault_error': 'pg'}, Verdict.INCONCLUSIVE),
+        ('mode_proven_false', True, True, {'mode_proven': False}, {}, Verdict.INCONCLUSIVE),
+        ('marker_ids_mismatch', True, True, {'marker_ids_match_sent': False}, {}, Verdict.INCONCLUSIVE),
+        ('not_colocated', True, True, {'shared_distinct_pids_count': 2}, {}, Verdict.INCONCLUSIVE),
+        ('parent_pid_not_shared', True, True, {'parent_pid_shared': False}, {}, Verdict.INCONCLUSIVE),
+        ('started_before_fault_false', True, True, {'started_before_fault_proven': False}, {}, Verdict.INCONCLUSIVE),
+        ('no_oom_kill', True, True, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('oom_group_kill', True, True, {'oom_group_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_without_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_1_with_oom_inconclusive', True, True, {'worker_running_throughout': False, 'worker_exit_code': 1, 'oom_kill_delta': 1}, {}, Verdict.INCONCLUSIVE),
+        ('container_exit_137_with_oom_red', True, True, {'worker_running_throughout': False, 'worker_exit_code': 137, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('watchdog_without_oom_inconclusive', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
+        ('watchdog_with_oom_red', True, True, {'watchdog_triggered': True, 'oom_kill_delta': 1}, {}, Verdict.RED),
+        ('zero_metrics_scrapes', True, True, {'metrics_scrape_ok_count': 0}, {}, Verdict.INCONCLUSIVE),
+        ('final_scrape_failed_zero_replaced_inconclusive', True, True, {'children_replaced_delta': 0, 'metrics_final_scrape_ok': False}, {}, Verdict.INCONCLUSIVE),
+        ('too_few_livez_ok', True, True, {'worker_livez_ok_count': 1, 'worker_livez_probe_failed_count': 3}, {}, Verdict.INCONCLUSIVE),
+        ('livez_non_200_red', True, True, {'worker_livez_ok_count': 1, 'worker_livez_non_200_count': 1}, {}, Verdict.RED),
+        ('after_probe_failed_inconclusive', True, True, {'worker_livez_and_readyz_after': 'PROBE_FAILED'}, {}, Verdict.INCONCLUSIVE),
+        ('after_not_ok_status_red', True, True, {'worker_livez_and_readyz_after': 'NOT_OK_STATUS'}, {}, Verdict.RED),
+        ('parent_proc_probe_failed_inconclusive', True, True, {'worker_parent_proc_state_after': 'PROBE_FAILED'}, {}, Verdict.INCONCLUSIVE),
+        ('shared_proc_probe_failed_inconclusive', True, True, {'shared_proc_state_after': 'PROBE_FAILED'}, {}, Verdict.INCONCLUSIVE),
+        ('parent_pid_changed_red', True, True, {'worker_container_pid_unchanged': False}, {}, Verdict.RED),
+        ('worker_restarted_red', True, True, {'worker_restart_count': 1}, {}, Verdict.RED),
+        ('neighbor_survived_red', True, True, {'failed_worker_crashed_count': 3}, {}, Verdict.RED),
+        ('single_started_at_short_red', True, True, {'single_started_at_tasks_count': 3}, {}, Verdict.RED),
+        ('double_start_red', True, True, {'single_start_marker_tasks_count': 3}, {}, Verdict.RED),
+        ('not_replaced_red', True, True, {'children_replaced_delta': 0}, {}, Verdict.RED),
+        ('followup_failed_red', True, True, {'followup_shared_async_succeeded': False}, {}, Verdict.RED),
+        ('followup_same_pid_red', True, True, {'followup_shared_async_new_pid': False}, {}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l06_shared_async_verdict_all_paths(
+    case_id: str,
+    safety: bool,
+    sole: bool,
+    sa_patch: dict[str, Any] | None,
+    extra: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.docker_ctl import ChildProcState
+    from faults.tier1.harness.verdicts import (
+        HttpProbeOutcome,
+        L6SharedAsyncRowObservation,
+        decide_l06_shared_async_verdict,
+    )
+
+    _, sa_ok = _sample_l6_base()
+    patched = None
+    if sa_patch is not None:
+        norm = dict(sa_patch)
+        if isinstance(norm.get('worker_livez_and_readyz_after'), str):
+            norm['worker_livez_and_readyz_after'] = HttpProbeOutcome(norm['worker_livez_and_readyz_after'])
+        for k in ('worker_parent_proc_state_after', 'shared_proc_state_after'):
+            if isinstance(norm.get(k), str):
+                norm[k] = ChildProcState(norm[k])
+        patched = replace(sa_ok, **norm)
+
+    dec = decide_l06_shared_async_verdict(
+        L6SharedAsyncRowObservation(
+            cgroup_safety_proven=safety,
+            sole_worker_proven=sole,
+            memory_max_bytes=1024 * 1024 * 1024,
+            swap_max_bytes=0,
+            oom_group=0,
+            case=patched,
+            **extra,
+        ),
+    )
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert dec.fault_proof is not None
+        assert dec.fault_proof.startswith('child_oom_cgroup(')
+        assert 'harness_starts1=' in dec.fault_proof
+        assert 'started_at1=' in dec.fault_proof
+
+
+def test_l6_manifest_entries_and_compose_cap_configured() -> None:
+    import tomllib
+
+    manifest_path = Path(__file__).resolve().parents[2] / 'manifest.toml'
+    entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
+    by_cell_id = {(str(e['cell']), str(e['id'])): e for e in entries}
+
+    for cell in ('crash-at-most-once/oom', 'child-containment/oom'):
+        assert (cell, 'L6') not in by_cell_id
+        for row_id in ('L6-isolated', 'L6-shared-async'):
+            entry = by_cell_id[(cell, row_id)]
+            assert entry['runner'] == 'harness-row'
+            assert entry['client'] == 'python'
+            assert entry['kind'] == 'ROW'
+            assert entry['requires'] == ['docker-toxiproxy']
+            assert 'Linux cgroup v2' in entry['note']
+
+    compose_text = (Path(__file__).resolve().parents[1] / 'compose.yaml').read_text(encoding='utf-8')
+    assert 'worker-oom:' in compose_text
+    assert 'mem_limit: 1024m' in compose_text
+    assert 'memswap_limit: 1024m' in compose_text
+
+
+def test_l6_extract_error_code_str_reads_task_error_code() -> None:
+    from horsies import OperationalCode, TaskError
+
+    from faults.tier1.tests.test_l06_child_oom import _extract_error_code_str
+
+    assert _extract_error_code_str(TaskError(code=OperationalCode.WORKER_CRASHED, message='oom')) == 'WORKER_CRASHED'
+    assert _extract_error_code_str(TaskError(code='CUSTOM', message='c')) == 'CUSTOM'
+
+
 def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
     from faults.tier1.harness.metrics import (
         parse_finalize_span_ended_total,
