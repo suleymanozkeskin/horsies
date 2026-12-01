@@ -1,6 +1,7 @@
 // The facade calls of a seat isolate: the monitoring reads, the health reads, the database ping, the schema install,
-// the cancel and the rerun in the app's transaction. A seat isolate never loads the addon, so each call of a facade there goes through the
-// seat relay to the main thread of its child, which runs the same addon function with its own core handle.
+// the cancel and the rerun in the app's transaction. A seat isolate never loads the addon, so each call of a facade
+// there goes through the seat relay to the main thread of its child, which runs the same addon function with its own
+// core handle.
 //
 // - The operation is plain data: the part of the addon, the function, and its arguments after the core handle. The
 //   reply is the envelope that the function resolved with. The facade code of the isolate reads it as it reads the
@@ -42,7 +43,7 @@ type DatabasePingAnswer = Awaited<ReturnType<NativeCoreHandle["pingDatabase"]>>;
 /** The envelope of the schema install of a core handle. */
 type InstallSchemaAnswer = Awaited<ReturnType<NativeCoreHandle["installSchema"]>>;
 
-/** A call of the main thread's core handle itself: the database ping, or the schema install. Neither takes an argument. */
+/** A call of the main thread's core handle itself: the database ping or the schema install, with no argument. */
 export type DatabaseHandleCall =
   | { readonly method: "pingDatabase"; readonly args: [] }
   | { readonly method: "installSchema"; readonly args: [] };
