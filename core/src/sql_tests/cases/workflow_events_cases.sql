@@ -302,7 +302,7 @@ BEGIN
         NULL, 0, NULL
     );
     PERFORM we_check('plain move: the cancel of a plain task applies',
-        (SELECT outcome FROM horsies_cancel_task(v_plain, TRUE)) = 'APPLIED');
+        (SELECT outcome FROM horsies_cancel_task(v_plain, TRUE, 2)) = 'APPLIED');
     PERFORM we_check('plain move: a plain task writes no event',
         wft_moved(v_plain) = 'CANCELLED:CANCEL_ADMIN'
         AND NOT EXISTS (SELECT 1 FROM horsies_workflow_events WHERE task_id = v_plain));

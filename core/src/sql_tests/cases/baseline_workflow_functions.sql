@@ -160,7 +160,7 @@ BEGIN
             ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[0], ARRAY['ISOLATED'],
             ARRAY[NULL::timestamptz], ARRAY['forever'], ARRAY[FALSE], ARRAY[NULL::text], ARRAY[NULL::text],
             ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[], 'NO_CARRIER', NULL, NULL,
-            1::smallint, sha256('arrays'::bytea))
+            1::smallint, sha256('arrays'::bytea), 2)
     $q$, '22023', 'start refuses node arrays of different lengths');
     PERFORM wft_refused($q$
         SELECT * FROM wft_start1('00000000-0000-7000-8000-000000000102', 'fail', '[{"idx":0},{"idx":0}]')
@@ -1837,7 +1837,7 @@ BEGIN
             ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::integer], ARRAY[NULL::text],
             ARRAY[NULL::timestamptz], ARRAY[NULL::text], ARRAY[TRUE], ARRAY['child.wf'], ARRAY['child.key'],
             ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[], 'NO_CARRIER', NULL, NULL,
-            1::smallint, sha256('params'::bytea))
+            1::smallint, sha256('params'::bytea), 2)
     $q$, '23514', 'start refuses a sub-workflow node with no params choice (table CHECK)');
 END $$;
 

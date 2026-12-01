@@ -64,9 +64,10 @@ reason are the failed reason, as the pass writes them."""
 
 _CANCEL_LIVE_TASK_SQL: Final = text(
     'SELECT outcome FROM horsies_cancel_task('
-    'CAST(:task_id AS uuid), CAST(:include_running AS BOOLEAN))'
+    'CAST(:task_id AS uuid), CAST(:include_running AS BOOLEAN), 2)'
 )
-"""The administrative cancel of one plain task."""
+"""The administrative cancel of one plain task, as a writer of release
+line 2 (the line that migration 1012 settles)."""
 
 
 @dataclass(frozen=True, slots=True)

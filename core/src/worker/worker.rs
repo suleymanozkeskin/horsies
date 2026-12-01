@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::broker::claims::{ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow};
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
+use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
 use crate::core::config::worker_profile::{describe_task_limit, SelectedProfile, TaskLimitSetting};
@@ -34,6 +35,7 @@ use crate::core::history::maintenance::coverage::{
 use crate::db::{
     ChannelName, CheckoutClass, ConnectPlan, ParameterType, PayloadEvent, PayloadFilter,
     PayloadSubscription, Reserve, TypedStatement, WakeEvent, WakeSubscription,
+    SESSION_LOCK_STATEMENT_BOUND,
 };
 use crate::process_exit::ProcessExit;
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
@@ -50,7 +52,7 @@ use crate::worker::claim_pass::{
 use crate::worker::config::WorkerConfig;
 use crate::worker::error::WorkerError;
 use crate::worker::executor::handler_child::{
-    HandlerChildMetrics, HandlerChildRun, HandlerChildStopped, HandlerChildView,
+    HandlerChildMetrics, HandlerChildRun, HandlerChildStopped, HandlerChildView, HANDLER_STOP_FLUSH,
 };
 use crate::worker::executor::placement::WorkerThreads;
 use crate::worker::executor::protocol::TaskInputText;
@@ -63,15 +65,15 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, PreloadUnsupported, Spawner, SpawnerHandle, SpawnerStopReport,
-    CHILD_KILL_WAIT,
+    CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
 };
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
 use crate::worker::finalize_batch::stop::drain_then_close;
-use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound};
+use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound, FINALIZE_BATCH_CLOSE_TIMEOUT};
 use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::liveness::{
-    liveness_connect_plan, start_liveness_lock, LivenessRule, LivenessStartError, RideThrough,
-    StartedLivenessLock,
+    liveness_connect_plan, start_liveness_lock, LivenessRecord, LivenessRule, LivenessStartError,
+    RideThrough, StartedLivenessLock,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -81,7 +83,7 @@ use crate::worker::retry::read_stored_options;
 use crate::worker::run_end::{run_end_of, RunPhase, WorkerRunEnd};
 use crate::worker::runner_beats::{
     launch_runner_beats, runner_beat_pool, BeatSender, FailClosedState, FailClosedStop,
-    LiveDispatches, RunnerBeatWatch, StaleRunningRecovery,
+    LiveDispatches, RunnerBeatWatch, StaleRunningRecovery, WATCH_INTERVAL as BEAT_WATCH_INTERVAL,
 };
 use crate::worker::worker_state::ClaimColumns;
 use crate::workflow_engine::child_spec::ChildSpecSource;
@@ -93,6 +95,35 @@ pub const OUTCOME_WRITE_DRAIN: Duration = Duration::from_secs(30);
 
 /// How long the stop waits for the spawner thread to reap every child.
 pub const SPAWNER_STOP_WAIT: Duration = CHILD_KILL_WAIT;
+
+/// The session statements of the stop after the batcher close and before
+/// the liveness lock is free: the delete of the own liveness row at an
+/// advance, then the release.
+const STOP_SESSION_STATEMENTS: u32 = 2;
+
+/// The steps of the stop after the batcher close until the liveness lock is
+/// free: the handler child stop (its flush, then its child stop), the join
+/// of the beat watchdog (one watch interval), and the session statements of
+/// [`STOP_SESSION_STATEMENTS`]. 2 s + 10 s + 0.25 s + 2 × 5 s = 22.25 s.
+const STOP_STEPS_AFTER_BATCHER_CLOSE: Duration = HANDLER_STOP_FLUSH
+    .saturating_add(CHILD_STOP_TIMEOUT)
+    .saturating_add(BEAT_WATCH_INTERVAL)
+    .saturating_add(SESSION_LOCK_STATEMENT_BOUND.saturating_mul(STOP_SESSION_STATEMENTS));
+
+/// The lock release bound of a worker whose profile drains for
+/// `drain_timeout`: the longest time from its stop until its liveness lock
+/// is free. The drain of the running tasks, the outcome write drain
+/// ([`OUTCOME_WRITE_DRAIN`]), the batcher close
+/// ([`FINALIZE_BATCH_CLOSE_TIMEOUT`]) and the steps after it
+/// ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]), in the order of the stop. The worker
+/// writes it into its liveness row at each take; the drain wait of a
+/// release line advance reads it there. Pure.
+pub(crate) const fn lock_release_bound(drain_timeout: Duration) -> Duration {
+    drain_timeout
+        .saturating_add(OUTCOME_WRITE_DRAIN)
+        .saturating_add(FINALIZE_BATCH_CLOSE_TIMEOUT)
+        .saturating_add(STOP_STEPS_AFTER_BATCHER_CLOSE)
+}
 
 /// The error text of a failed start hook (Python `_HOOK_FAILURE_MESSAGE`).
 pub const CHILD_HOOK_FAILURE_MESSAGE: &str = "on_child_start hook failed in a worker \
@@ -2340,11 +2371,18 @@ impl Worker {
     ) -> Result<Option<StartedLivenessLock>, WorkerError> {
         let plan = Arc::clone(&setup.plan);
         let rule = LivenessRule::of_config(&self.app_config.recovery, &setup.ride_through);
+        let record = LivenessRecord {
+            release_line: RELEASE_LINE,
+            regain_bound: setup.ride_through.regain_bound(),
+            outage_tolerance: setup.ride_through.outage().outage(),
+            lock_release_bound: lock_release_bound(self.profile.profile.drain_timeout.get()),
+        };
         let mut backoff = RetryBackoff::from_config(&self.app_config.resilience);
         loop {
             let started = start_liveness_lock(
                 Arc::clone(&plan),
                 &self.worker_id,
+                record,
                 rule,
                 live.clone(),
                 self.process_exit.clone(),

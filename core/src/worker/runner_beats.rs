@@ -59,7 +59,7 @@ use crate::worker::thread_dispatch::with_starter_dispatch;
 pub const RUNNER_HEARTBEAT_LOST_EXIT_CODE: i32 = 77;
 
 /// How often the watchdog reads the time since the last beat.
-const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 /// After it failed closed and asked the worker to stop, the watchdog waits
 /// this long for the stop, then ends the process (Python

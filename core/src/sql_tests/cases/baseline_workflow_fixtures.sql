@@ -151,7 +151,7 @@ RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
         a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
         a.failed_results, CASE WHEN p_trace_id IS NULL THEN 'NO_CARRIER' ELSE 'CARRIER' END, p_trace_carrier,
-        p_trace_id, 1::smallint, wft_command(p_workflows, p_nodes, p_failed)
+        p_trace_id, 1::smallint, wft_command(p_workflows, p_nodes, p_failed), 2
     ) AS s
 $$;
 
@@ -201,7 +201,7 @@ RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
         a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
         a.failed_results, p_trace_kind, p_trace_carrier, p_trace_id, 1::smallint,
-        sha256(convert_to(p_id::text, 'UTF8'))
+        sha256(convert_to(p_id::text, 'UTF8')), 2
     ) AS s
 $$;
 
@@ -219,7 +219,7 @@ RETURNS SETOF horsies_workflow_step_row LANGUAGE sql AS $$
         a.node_join_types, a.node_min_successes, a.node_task_options, a.node_max_retries, a.node_executions,
         a.node_good_untils, a.node_retention_class_keys, a.node_is_subworkflow, a.node_sub_workflow_names,
         a.node_sub_definition_keys, a.node_sub_workflow_params, a.failed_workflow_ids, a.failed_task_indexes,
-        a.failed_results, 'NO_CARRIER', NULL, NULL, p_version, p_fingerprint
+        a.failed_results, 'NO_CARRIER', NULL, NULL, p_version, p_fingerprint, 2
     ) AS s
 $$;
 

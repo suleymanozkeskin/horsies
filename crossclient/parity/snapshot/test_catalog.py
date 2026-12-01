@@ -118,6 +118,8 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1001: the new table horsies_workflow_events', 9),
     ('migration 1002: horsies_workflows', 2),
     ('migration 1004: horsies_worker_states', 1),
+    ('migration 1012: the new table horsies_release_line', 8),
+    ('migration 1012: horsies_worker_liveness', 4),
     ('tableoid of the two partitioned parents', 2),
 )
 """The columns that the baseline catalog has a rule for, by the migration
@@ -126,8 +128,9 @@ no column. A migration that adds a column adds a line here."""
 
 
 def test_baseline_catalog_has_a_rule_for_each_column_of_the_migration_chain() -> None:
-    # The 21 tables of migration 1000 and horsies_workflow_events of migration 1001.
-    assert len(BASELINE_CATALOG.tables) == 22
+    # The 21 tables of migration 1000, horsies_workflow_events of migration
+    # 1001 and horsies_release_line of migration 1012.
+    assert len(BASELINE_CATALOG.tables) == 23
     assert sum(len(table.columns) for table in BASELINE_CATALOG.tables) == sum(
         count for _, count in BASELINE_COLUMNS_BY_SOURCE
     )

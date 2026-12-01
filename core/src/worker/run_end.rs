@@ -200,6 +200,11 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
         WorkerError::LivenessLock(
             LivenessStartError::Plan(_) | LivenessStartError::WatchThread(_),
         ) => WorkerBootCause::ConfigRefused,
+        // The database is not settled at this build's release line: the same
+        // build is refused again until the line changes.
+        WorkerError::LivenessLock(LivenessStartError::ReleaseLine(_)) => {
+            WorkerBootCause::DatabaseRefused
+        }
         // `run_end_of` maps these before it asks for a boot cause.
         WorkerError::ServiceLoopDied { .. }
         | WorkerError::RunnerHeartbeatLost { .. }

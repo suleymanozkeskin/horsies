@@ -165,10 +165,11 @@ async def complete_locked(
 
 async def cancel_admin(connection: AsyncConnection, task_id: str) -> Any:
     """A member of a different class — CANCEL_ADMIN stands alone
-    (``horsies_cancel_task``, a RUNNING row included)."""
+    (``horsies_cancel_task``, a RUNNING row included). The writer's release
+    line is 2, the line that migration 1012 settles."""
     return (
         await connection.execute(
-            text('SELECT * FROM horsies_cancel_task(CAST(:task_id AS uuid), TRUE)'),
+            text('SELECT * FROM horsies_cancel_task(CAST(:task_id AS uuid), TRUE, 2)'),
             {'task_id': task_id},
         )
     ).one()

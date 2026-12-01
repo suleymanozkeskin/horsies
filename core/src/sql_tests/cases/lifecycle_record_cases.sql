@@ -169,7 +169,7 @@ CREATE FUNCTION lr_send(p_id uuid, p_queue text, p_lineage text) RETURNS text LA
         p_lineage,
         CASE WHEN p_lineage = 'RERUN' THEN '00000000-0000-7000-8000-0000000effff'::uuid END,
         CASE WHEN p_lineage = 'RERUN' THEN '00000000-0000-7000-8000-0000000efffe'::uuid END,
-        'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL
+        'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2
     )
 $$;
 
@@ -354,7 +354,7 @@ CREATE TEMP TABLE lr_fired AS
     SELECT f.task_id FROM horsies_fire_schedule(
         'lr-schedule', now() - interval '1 minute', now() + interval '1 hour', ARRAY[now() - interval '1 minute'],
         'lr.task', 'q_lr_fire', 100, '{}', NULL, 'ISOLATED', 1, 'forever', TRUE, 1::smallint,
-        sha256('lr-schedule'::bytea)
+        sha256('lr-schedule'::bytea), 2
     ) AS f
     WHERE f.row_kind = 'SLOT';
 SELECT lr_check(
@@ -733,7 +733,7 @@ UPDATE horsies_tasks SET finalizing_at = now() - interval '100 milliseconds', fi
 WHERE id = '00000000-0000-7000-8000-0000000e0411';
 SELECT lr_check(
     'move by cancel: applied',
-    (SELECT outcome FROM horsies_cancel_task('00000000-0000-7000-8000-0000000e0411', TRUE)) = 'APPLIED'
+    (SELECT outcome FROM horsies_cancel_task('00000000-0000-7000-8000-0000000e0411', TRUE, 2)) = 'APPLIED'
 );
 SELECT lr_check(
     'move by cancel: the cancelled attempt with its claims and its finalizing marker, recorded by the cancel',

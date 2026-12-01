@@ -133,6 +133,18 @@ fn rule(recovery: LivenessRecovery) -> LivenessRule {
     }
 }
 
+/// The values each take of a test worker writes: this build's line, the
+/// regain bound of [`rule`], no outage tolerance, and the lock release bound
+/// of a 300 s drain.
+fn test_record() -> LivenessRecord {
+    LivenessRecord {
+        release_line: crate::broker::release_line::RELEASE_LINE,
+        regain_bound: Duration::from_secs(60),
+        outage_tolerance: Duration::ZERO,
+        lock_release_bound: crate::worker::worker::lock_release_bound(Duration::from_secs(300)),
+    }
+}
+
 /// The watchdog acts only past the regain bound, and fails closed only with
 /// stale running recovery on and a task held; otherwise nothing is at risk.
 #[test]
@@ -294,6 +306,7 @@ async fn liveness_probe_process() {
     let started = start_liveness_lock(
         Arc::new(test_plan(&url)),
         &worker_id,
+        test_record(),
         probe_rule,
         live,
         ProcessExit::Standard,
@@ -860,6 +873,7 @@ async fn a_stopped_liveness_lock_is_released() {
     let started = start_liveness_lock(
         Arc::new(test_plan(&url)),
         &worker_id,
+        test_record(),
         rule(LivenessRecovery::LogOnly),
         LiveDispatches::default(),
         ProcessExit::Standard,
@@ -876,6 +890,105 @@ async fn a_stopped_liveness_lock_is_released() {
         tokio::time::sleep(PASS_INTERVAL).await;
     }
     drop(started.holder);
+}
+
+/// The row of a started worker records its release line and its bounds in
+/// whole milliseconds, next to its generation.
+#[tokio::test]
+async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let record = LivenessRecord {
+        outage_tolerance: Duration::from_secs(25),
+        ..test_record()
+    };
+    let started = start_liveness_lock(
+        Arc::new(test_plan(&url)),
+        &worker_id,
+        record,
+        rule(LivenessRecovery::LogOnly),
+        LiveDispatches::default(),
+        ProcessExit::Standard,
+    )
+    .await
+    .expect("the lock is taken");
+
+    let stored: (i32, i64, i64, i64) = sql::query_as(
+        "SELECT release_line, regain_bound_ms, outage_tolerance_ms, lock_release_bound_ms
+         FROM horsies_worker_liveness WHERE worker_id = $1",
+    )
+    .bind(&worker_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the liveness row");
+    assert_eq!(
+        stored,
+        (
+            crate::broker::release_line::RELEASE_LINE.as_sql(),
+            60_000,
+            25_000,
+            // 300 s drain + 30 s outcome write drain + 10 s batcher close +
+            // 22.25 s of the steps after it.
+            362_250,
+        )
+    );
+    started.running.stop().await;
+    drop(started.holder);
+}
+
+/// A worker whose release line is not the settled line is refused at its
+/// start: the take tries no lock and writes no row, and the start error is
+/// not retryable.
+#[tokio::test]
+async fn a_start_on_a_database_of_another_line_tries_no_lock() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let own = crate::broker::release_line::RELEASE_LINE.as_sql();
+    let requested: String = sql::query_scalar(
+        "SELECT outcome FROM horsies_request_line_advance($1, $1 + 1, 'liveness test')",
+    )
+    .bind(own)
+    .fetch_one(&pool)
+    .await
+    .expect("request an advance away from this build's line");
+    assert_eq!(requested, "REQUESTED");
+    let worker_id = Uuid::new_v4().to_string();
+
+    let refused = start_liveness_lock(
+        Arc::new(test_plan(&url)),
+        &worker_id,
+        test_record(),
+        rule(LivenessRecovery::LogOnly),
+        LiveDispatches::default(),
+        ProcessExit::Standard,
+    )
+    .await
+    .err()
+    .expect("a worker of the line that drains is refused");
+
+    assert!(
+        matches!(
+            refused,
+            LivenessStartError::ReleaseLine(LivenessLineRefusal::Superseded { own: line, stored })
+                if line.as_sql() == own
+                    && stored == crate::broker::release_line::LineStage::AdvanceRequested {
+                        from: line,
+                        to: crate::broker::release_line::ReleaseLine::from_stored(own + 1)
+                            .unwrap(),
+                    }
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+    assert_eq!(holder_backend(&pool, &worker_id).await, None);
+    let rows: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_worker_liveness WHERE worker_id = $1")
+            .bind(&worker_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count the liveness rows");
+    assert_eq!(rows, 0);
 }
 
 /// The sequence of #1923 on a live worker: a read finds its lock free (loss

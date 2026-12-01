@@ -38,6 +38,7 @@ use crate::broker::health::{
     WorkerPongPayload, WorkerStateSnapshot, WORKER_PING_CHANNEL,
 };
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
+use crate::broker::release_line::{classify_producer_failure, RELEASE_LINE};
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
     RawResultRecord, StoredEnvelopeText, TaskInfoRead, WorkerPingStep,
@@ -1634,7 +1635,10 @@ impl PostgresBroker {
     /// Errors: those of [`PostgresBroker::enqueue`] after its check:
     /// `IdempotencyKeyConflict`, `PayloadMismatch`,
     /// `EnqueueConflictUnverifiable`, the client family check's errors,
-    /// `PoolSettings`, `Statement`, `RowDecode`.
+    /// `PoolSettings`, `Statement` (`HR001` when the database admits a newer
+    /// release line, `55H02` when an older one or the advance migrations
+    /// run), `ReleaseLineAdvanced` (an advance dropped the function this
+    /// build calls), `RowDecode`.
     ///
     /// Panics: as [`PostgresBroker::enqueue`].
     pub async fn enqueue_checked(
@@ -1659,6 +1663,7 @@ impl PostgresBroker {
         let key_digest = key.digest();
         let send_kind_text = send_kind.as_sql();
         let (trace_kind, trace_carrier, trace_id) = send.trace.columns();
+        let release_line = RELEASE_LINE.as_sql();
         let statement = &ENQUEUE_TASK;
         let bound = statement
             .bind()
@@ -1687,16 +1692,21 @@ impl PostgresBroker {
             .value(&trace_kind)
             .value(&trace_carrier)
             .value(&trace_id)
+            .value(&release_line)
             .finish();
         self.log_statement(statement);
-        let rows = open
+        let sent = open
             .main()
             .query(
                 CheckoutClass::Batch,
                 &bound,
                 open.main().caller_work_deadline(),
             )
-            .await?;
+            .await;
+        let rows = match sent {
+            Ok(rows) => rows,
+            Err(failure) => return Err(classify_producer_failure(open.main(), failure).await),
+        };
         let [row] = rows.as_slice() else {
             panic!(
                 "horsies_enqueue_task returned {} rows for task {task_id}; it returns one",

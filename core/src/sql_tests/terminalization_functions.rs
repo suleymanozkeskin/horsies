@@ -225,7 +225,7 @@ const CANCEL_TASK_SQL: &str = "
     SELECT task_id, ordinality, outcome, terminal_at, terminalization_kind,
            observed_status, observed_worker_id, observed_claimed_at,
            guard_kind, observed_guard
-    FROM horsies_cancel_task(CAST($1 AS uuid), CAST($2 AS BOOLEAN))
+    FROM horsies_cancel_task(CAST($1 AS uuid), CAST($2 AS BOOLEAN), 2)
 ";
 
 /// Sets the row's started_at to `$2` and finalizing_at to `$3`; NULL clears

@@ -45,12 +45,13 @@ async def cancel_admin(
     include_running: bool,
 ) -> Any:
     """The administrative cancel (``horsies_cancel_task``); a RUNNING row
-    only with ``include_running``."""
+    only with ``include_running``. The writer's release line is 2, the line
+    that migration 1012 settles."""
     return (
         await connection.execute(
             text(
                 'SELECT * FROM horsies_cancel_task('
-                'CAST(:task_id AS uuid), CAST(:include_running AS BOOLEAN))'
+                'CAST(:task_id AS uuid), CAST(:include_running AS BOOLEAN), 2)'
             ),
             {'task_id': task_id, 'include_running': include_running},
         )

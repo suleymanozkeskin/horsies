@@ -43,7 +43,11 @@
 //!   for the miss of a terminal write fenced on its claim generation when
 //!   history holds an end of its class from another claim generation. Version
 //!   1011 (`1011_run_claim_states.sql`) adds `horsies_run_claim_states`, the
-//!   claim state of each run that a worker holds.
+//!   claim state of each run that a worker holds. Version 1012
+//!   (`1012_release_line.sql`) adds the release line (`horsies_release_line`),
+//!   its write fence and its transitions, records the release line and the
+//!   bounds of each worker in its liveness row, and gives the producer
+//!   functions the writer's release line.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -207,12 +211,17 @@ pub(crate) const TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION: i64 = 
 /// worker holds (`core/migrations/1011_run_claim_states.sql`).
 pub(crate) const RUN_CLAIM_STATES_MIGRATION_VERSION: i64 = 1011;
 
+/// Version of the migration that adds the release line, its write fence and
+/// the release line of each live worker
+/// (`core/migrations/1012_release_line.sql`).
+pub(crate) const RELEASE_LINE_MIGRATION_VERSION: i64 = 1012;
+
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 11] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 12] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -267,6 +276,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 11] = [
         RUN_CLAIM_STATES_MIGRATION_VERSION,
         "1011_run_claim_states.sql",
         include_str!("../../migrations/1011_run_claim_states.sql"),
+    ),
+    (
+        RELEASE_LINE_MIGRATION_VERSION,
+        "1012_release_line.sql",
+        include_str!("../../migrations/1012_release_line.sql"),
     ),
 ];
 
@@ -371,7 +385,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 12] = [
+const MIGRATION_SOURCES: [MigrationSource; 13] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`).
@@ -543,6 +557,22 @@ const MIGRATION_SOURCES: [MigrationSource; 12] = [
             "migration_1011_run_claim_states",
             LATER_MIGRATION_FILES[10].2,
         ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index and publishes no reader. It creates the
+    // one-row table horsies_release_line and writes its row (SETTLED at line
+    // 2), adds four nullable columns and three CHECKs (NOT VALID, then
+    // validated) to horsies_worker_liveness, adds the functions of the line,
+    // and replaces horsies_take_worker_liveness, horsies_unheld_worker_owners
+    // and the four producer functions with new signatures (DROP, then
+    // CREATE).
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[11].0,
+        description: "release line",
+        script: SqlScript::new("migration_1012_release_line", LATER_MIGRATION_FILES[11].2),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         exact_indexes: &[],

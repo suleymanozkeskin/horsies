@@ -1,0 +1,289 @@
+//! The release line: the number of the cluster contract
+//! (`core/contract/release_line`), and the line that a database admits
+//! (`horsies_release_line`, migration 1012).
+//!
+//! - [`RELEASE_LINE`] is the line of this build. It is read from the
+//!   committed file at compile time; a missing file or a value outside
+//!   1..=65535 fails the build. The clients use the core, so they share it.
+//! - Every producer write passes [`RELEASE_LINE`] to its SQL function, which
+//!   calls the write fence first: SQLSTATE `HR001` when the line is older
+//!   than the line the database admits (permanent by the class rule), and
+//!   `55H02` when it is newer or the advance migrations run (transient by
+//!   the class rule).
+//! - An advance can drop a producer function signature. A write that meets
+//!   a missing function (SQLSTATE `42883` or `42P01`) reads the stored line
+//!   once ([`classify_producer_failure`]): when the database moved past this
+//!   build's line, the failure is [`BrokerError::ReleaseLineAdvanced`]; else
+//!   it stays as it was.
+
+use std::fmt;
+use std::num::NonZeroU16;
+
+use crate::broker::core_rows::{column, RowDecodeError};
+use crate::broker::error::BrokerError;
+use crate::db::{CheckoutClass, CorePool, StatementFailure, TypedStatement};
+
+#[cfg(test)]
+mod tests;
+
+/// A release line: 1 to 65535. Frozen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReleaseLine(NonZeroU16);
+
+impl ReleaseLine {
+    /// The value of the line.
+    pub const fn get(self) -> u16 {
+        self.0.get()
+    }
+
+    /// The SQL value of the line (`integer`).
+    pub(crate) const fn as_sql(self) -> i32 {
+        // A u16 always fits an i32.
+        self.0.get() as i32
+    }
+
+    /// The line of a stored `integer` column. Pure.
+    ///
+    /// Errors: the value is outside 1..=65535 (the column CHECKs refuse it,
+    /// so it is a defect of the stored row).
+    pub(crate) fn from_stored(value: i32) -> Result<Self, String> {
+        u16::try_from(value)
+            .ok()
+            .and_then(NonZeroU16::new)
+            .map(Self)
+            .ok_or_else(|| format!("release line {value} is outside 1 to 65535"))
+    }
+
+    /// Parses the text of `core/contract/release_line` at compile time:
+    /// ASCII digits, one optional final newline, value 1 to 65535. A text
+    /// outside that form panics, which fails the build in a const context.
+    const fn parse_committed(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let end = match bytes {
+            [.., b'\n'] => bytes.len() - 1,
+            _ => bytes.len(),
+        };
+        assert!(end > 0, "core/contract/release_line holds no digit");
+        let mut value: u32 = 0;
+        let mut index = 0;
+        while index < end {
+            let byte = bytes[index];
+            assert!(
+                byte.is_ascii_digit(),
+                "core/contract/release_line holds a byte that is not a digit"
+            );
+            value = value * 10 + (byte - b'0') as u32;
+            assert!(
+                value <= u16::MAX as u32,
+                "core/contract/release_line is above 65535"
+            );
+            index += 1;
+        }
+        match NonZeroU16::new(value as u16) {
+            Some(line) => Self(line),
+            None => panic!("core/contract/release_line is 0; a line is 1 to 65535"),
+        }
+    }
+}
+
+impl fmt::Display for ReleaseLine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+/// The release line of this build: the committed `core/contract/release_line`.
+pub(crate) const RELEASE_LINE: ReleaseLine =
+    ReleaseLine::parse_committed(include_str!("../../contract/release_line"));
+
+/// The stage of the stored release line, without its times
+/// (`horsies_release_line.state`, `settled_line`, `target_line`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineStage {
+    /// `SETTLED`: `line` is admitted.
+    Settled { line: ReleaseLine },
+    /// `ADVANCE_REQUESTED`: the workers of `from` drain; writers of `from`
+    /// are still admitted.
+    AdvanceRequested { from: ReleaseLine, to: ReleaseLine },
+    /// `MIGRATING`: the advance migrations run; no line is admitted.
+    Migrating { from: ReleaseLine, to: ReleaseLine },
+}
+
+impl LineStage {
+    /// The stage of the three stored values. Pure.
+    ///
+    /// Errors: an unknown state, a line outside 1..=65535, or a target that
+    /// is present in `SETTLED` or absent in the other states (the table's
+    /// CHECKs refuse each, so each is a defect of the stored row).
+    pub(crate) fn decode(state: &str, settled: i32, target: Option<i32>) -> Result<Self, String> {
+        let settled = ReleaseLine::from_stored(settled)?;
+        let target = target.map(ReleaseLine::from_stored).transpose()?;
+        match (state, target) {
+            ("SETTLED", None) => Ok(Self::Settled { line: settled }),
+            ("ADVANCE_REQUESTED", Some(to)) => Ok(Self::AdvanceRequested { from: settled, to }),
+            ("MIGRATING", Some(to)) => Ok(Self::Migrating { from: settled, to }),
+            ("SETTLED", Some(to)) => Err(format!("state SETTLED with a target line {to}")),
+            (other @ ("ADVANCE_REQUESTED" | "MIGRATING"), None) => {
+                Err(format!("state {other} with no target line"))
+            }
+            (other, _) => Err(format!("unknown release line state {other:?}")),
+        }
+    }
+}
+
+impl fmt::Display for LineStage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Settled { line } => write!(formatter, "release line {line}, settled"),
+            Self::AdvanceRequested { from, to } => write!(
+                formatter,
+                "release line {from}, with an advance to {to} requested"
+            ),
+            Self::Migrating { from, to } => {
+                write!(formatter, "release line {from}, migrating to {to}")
+            }
+        }
+    }
+}
+
+/// What a missing producer function means for this build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MissingFunctionVerdict {
+    /// The database moved past `own`: `stored` is the line it settled, or
+    /// the line it migrates to when it migrates from `own`.
+    LineAdvanced { stored: ReleaseLine },
+    /// The database did not move past `own`: the missing function has
+    /// another cause, and the failure stays as it was.
+    NotAdvanced,
+}
+
+/// The verdict for a producer write of line `own` that met a missing
+/// function, from the stored stage. Pure.
+///
+/// - A settled line above `own` (in any state): the line advanced past
+///   `own`; `stored` is the settled line.
+/// - `MIGRATING` from `own`: the advance away from `own` runs; `stored` is
+///   its target.
+/// - Every other stage (settled at or below `own`, a request from `own`,
+///   an advance from a line below `own`): not advanced.
+pub(crate) fn missing_function_verdict(
+    stage: LineStage,
+    own: ReleaseLine,
+) -> MissingFunctionVerdict {
+    match stage {
+        LineStage::Settled { line: settled }
+        | LineStage::AdvanceRequested { from: settled, .. }
+        | LineStage::Migrating { from: settled, .. }
+            if settled > own =>
+        {
+            MissingFunctionVerdict::LineAdvanced { stored: settled }
+        }
+        LineStage::Migrating { from, to } if from == own => {
+            MissingFunctionVerdict::LineAdvanced { stored: to }
+        }
+        LineStage::Settled { .. }
+        | LineStage::AdvanceRequested { .. }
+        | LineStage::Migrating { .. } => MissingFunctionVerdict::NotAdvanced,
+    }
+}
+
+/// `horsies_release_line_state()`, the stage columns only. No parameter.
+static RELEASE_LINE_STAGE: TypedStatement = TypedStatement::new(
+    "release_line_state",
+    "SELECT state, settled_line, target_line FROM horsies_release_line_state()",
+    &[],
+);
+
+/// SQLSTATEs of a statement that names a function or a table that the
+/// database does not have: `undefined_function` and `undefined_table`.
+const MISSING_OBJECT_SQLSTATES: [&str; 2] = ["42883", "42P01"];
+
+/// Whether `failure` is the server's refusal of a missing function or
+/// table. Pure.
+pub(crate) fn names_a_missing_object(failure: &StatementFailure) -> bool {
+    match failure {
+        StatementFailure::StatementRefused { cause, .. } => {
+            MISSING_OBJECT_SQLSTATES.contains(&cause.server_error().code().code())
+        }
+        StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+    }
+}
+
+/// Why the stored stage could not be read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StageReadError {
+    /// The statement failed (a database before migration 1012 has no
+    /// `horsies_release_line_state`, which is a refusal too).
+    #[error("{0}")]
+    Statement(StatementFailure),
+    /// The row does not decode.
+    #[error("{0}")]
+    RowDecode(RowDecodeError),
+}
+
+/// One read of the stored stage on `pool`, as caller work with the pool's
+/// caller deadline. Reads only.
+///
+/// Errors: [`StageReadError`].
+pub(crate) async fn read_line_stage(pool: &CorePool) -> Result<LineStage, StageReadError> {
+    let statement = &RELEASE_LINE_STAGE;
+    let bound = statement.bind().finish();
+    let rows = pool
+        .query(CheckoutClass::Batch, &bound, pool.caller_work_deadline())
+        .await
+        .map_err(StageReadError::Statement)?;
+    let [row] = rows.as_slice() else {
+        return Err(StageReadError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("{} rows; the function returns one", rows.len()),
+        }));
+    };
+    let state: String = column(row, statement, "state").map_err(StageReadError::RowDecode)?;
+    let settled: i32 = column(row, statement, "settled_line").map_err(StageReadError::RowDecode)?;
+    let target: Option<i32> =
+        column(row, statement, "target_line").map_err(StageReadError::RowDecode)?;
+    LineStage::decode(&state, settled, target).map_err(|reason| {
+        StageReadError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason,
+        })
+    })
+}
+
+/// The error of a producer write of this build that failed with `failure`.
+///
+/// A refusal of a missing function or table (`42883`, `42P01`) reads the
+/// stored stage once on `pool`: [`BrokerError::ReleaseLineAdvanced`] when
+/// the database moved past [`RELEASE_LINE`]
+/// ([`missing_function_verdict`]). Every other failure, a stage that did
+/// not move past this line, and a stage read that failed keep
+/// [`BrokerError::Statement`] with `failure`; a failed read is logged.
+///
+/// Call it only after a write in autocommit: inside a caller's transaction
+/// the refusal aborted the transaction, and the read cannot run there.
+pub(crate) async fn classify_producer_failure(
+    pool: &CorePool,
+    failure: StatementFailure,
+) -> BrokerError {
+    if !names_a_missing_object(&failure) {
+        return BrokerError::Statement(failure);
+    }
+    match read_line_stage(pool).await {
+        Ok(stage) => match missing_function_verdict(stage, RELEASE_LINE) {
+            MissingFunctionVerdict::LineAdvanced { stored } => BrokerError::ReleaseLineAdvanced {
+                stored,
+                own: RELEASE_LINE,
+                cause: failure,
+            },
+            MissingFunctionVerdict::NotAdvanced => BrokerError::Statement(failure),
+        },
+        Err(read) => {
+            tracing::warn!(
+                statement = failure.statement(),
+                %read,
+                "a producer write met a missing function, and the release line read failed: {read}",
+            );
+            BrokerError::Statement(failure)
+        }
+    }
+}

@@ -1,0 +1,281 @@
+//! The lock statement of the liveness lock (`horsies_take_worker_liveness`,
+//! migration 1012): the worker's id, release line and bounds, and the
+//! closed answer of each take.
+
+use std::time::Duration;
+
+use tokio_postgres::types::ToSql;
+use tokio_postgres::Row;
+
+use crate::broker::release_line::{LineStage, ReleaseLine};
+use crate::db::LockStatement;
+
+/// The take: one text parameter (the worker id), the release line
+/// (`integer`) and three bounds in whole milliseconds (`bigint`). It reads
+/// the line row first and tries the lock only when the database is settled
+/// at the worker's line; when it took the lock, it writes a new generation
+/// with the line and the bounds in the same transaction. An answer means
+/// that the transaction committed: the driver returns the row after the
+/// server reported the end of the statement's transaction.
+const LIVENESS_LOCK_SQL: &str = "SELECT outcome, state, settled_line, target_line \
+     FROM horsies_take_worker_liveness($1, $2, $3, $4, $5)";
+
+/// What each take writes into the worker's liveness row next to its
+/// generation. Resolved once, before the worker starts; frozen after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LivenessRecord {
+    /// The release line of this build.
+    pub(crate) release_line: ReleaseLine,
+    /// The worker's regain bound (`RideThrough::regain_bound`).
+    pub(crate) regain_bound: Duration,
+    /// The duration of the app's declared outage tolerance; zero for none.
+    pub(crate) outage_tolerance: Duration,
+    /// The longest time from the worker's stop until its liveness lock is
+    /// free (`crate::worker::worker::lock_release_bound`).
+    pub(crate) lock_release_bound: Duration,
+}
+
+/// Whole milliseconds of `duration`, rounded up, as the `bigint` of a
+/// bound: a bound that a reader waits for is never written shorter than it
+/// is. Pure.
+///
+/// Panics: a duration above `i64::MAX` milliseconds, which no resolved
+/// bound reaches (each is a sum of declared values of at most days).
+fn bound_millis(duration: Duration) -> i64 {
+    let whole = duration.as_millis();
+    let rounded = match duration.subsec_nanos() % 1_000_000 {
+        0 => whole,
+        _ => whole + 1,
+    };
+    i64::try_from(rounded).expect("a resolved liveness bound fits i64 milliseconds")
+}
+
+/// The lock statement of one worker's liveness lock.
+#[derive(Debug, Clone)]
+pub(crate) struct LivenessTakeStatement {
+    worker_id: String,
+    release_line: i32,
+    regain_bound_ms: i64,
+    outage_tolerance_ms: i64,
+    lock_release_bound_ms: i64,
+}
+
+impl LivenessTakeStatement {
+    /// The take of `worker_id` with the values of `record`.
+    pub(crate) fn new(worker_id: &str, record: LivenessRecord) -> Self {
+        Self {
+            worker_id: worker_id.to_owned(),
+            release_line: record.release_line.as_sql(),
+            regain_bound_ms: bound_millis(record.regain_bound),
+            outage_tolerance_ms: bound_millis(record.outage_tolerance),
+            lock_release_bound_ms: bound_millis(record.lock_release_bound),
+        }
+    }
+}
+
+/// What one take answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LivenessTake {
+    /// This session took the lock, and its generation committed.
+    Taken,
+    /// Another session holds the lock; this session does not.
+    HeldElsewhere,
+    /// The worker's line is below the settled line, or an advance from it
+    /// is requested or migrating. No lock was tried.
+    LineSuperseded { stored: LineStage },
+    /// The worker's line is above the settled line. No lock was tried.
+    LineNotYetAdvanced { stored: LineStage },
+}
+
+/// The release line refused a take of the liveness lock: no lock was tried,
+/// and nothing was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LivenessLineRefusal {
+    /// The database moved past the worker's line, or an advance away from
+    /// it runs: this worker must not run on this database.
+    #[error(
+        "release line {own} is superseded: the database is at {stored}; run a build of the \
+         database's line"
+    )]
+    Superseded { own: ReleaseLine, stored: LineStage },
+    /// The database runs an older line: the advance to the worker's line
+    /// has not settled.
+    #[error(
+        "release line {own} is not yet admitted: the database is at {stored}; advance the \
+         database with this build first"
+    )]
+    NotYetAdvanced { own: ReleaseLine, stored: LineStage },
+}
+
+/// The lock part of a take that was not refused by the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockTake {
+    /// This session holds the lock.
+    Taken,
+    /// Another session holds the lock; this session does not.
+    HeldElsewhere,
+}
+
+impl LivenessTake {
+    /// The lock part of the answer, or the line refusal of a worker of
+    /// line `own`. Pure.
+    pub(crate) fn lock_take(self, own: ReleaseLine) -> Result<LockTake, LivenessLineRefusal> {
+        match self {
+            Self::Taken => Ok(LockTake::Taken),
+            Self::HeldElsewhere => Ok(LockTake::HeldElsewhere),
+            Self::LineSuperseded { stored } => Err(LivenessLineRefusal::Superseded { own, stored }),
+            Self::LineNotYetAdvanced { stored } => {
+                Err(LivenessLineRefusal::NotYetAdvanced { own, stored })
+            }
+        }
+    }
+
+    /// The answer of the outcome text and the stored line stage. Pure.
+    ///
+    /// Errors: an unknown outcome, or a stored stage that does not decode.
+    pub(crate) fn decode(
+        outcome: &str,
+        state: &str,
+        settled: i32,
+        target: Option<i32>,
+    ) -> Result<Self, String> {
+        let stored = LineStage::decode(state, settled, target)?;
+        match outcome {
+            "TAKEN" => Ok(Self::Taken),
+            "HELD_ELSEWHERE" => Ok(Self::HeldElsewhere),
+            "LINE_SUPERSEDED" => Ok(Self::LineSuperseded { stored }),
+            "LINE_NOT_YET_ADVANCED" => Ok(Self::LineNotYetAdvanced { stored }),
+            other => Err(format!("horsies_take_worker_liveness answered {other:?}")),
+        }
+    }
+}
+
+impl LockStatement for LivenessTakeStatement {
+    type Answer = LivenessTake;
+
+    fn sql(&self) -> &'static str {
+        LIVENESS_LOCK_SQL
+    }
+
+    fn parameters(&self) -> Vec<&(dyn ToSql + Sync)> {
+        vec![
+            &self.worker_id,
+            &self.release_line,
+            &self.regain_bound_ms,
+            &self.outage_tolerance_ms,
+            &self.lock_release_bound_ms,
+        ]
+    }
+
+    fn decode(&self, row: &Row) -> Result<LivenessTake, String> {
+        let outcome: String = row
+            .try_get("outcome")
+            .map_err(|error| format!("column outcome: {error}"))?;
+        let state: String = row
+            .try_get("state")
+            .map_err(|error| format!("column state: {error}"))?;
+        let settled: i32 = row
+            .try_get("settled_line")
+            .map_err(|error| format!("column settled_line: {error}"))?;
+        let target: Option<i32> = row
+            .try_get("target_line")
+            .map_err(|error| format!("column target_line: {error}"))?;
+        LivenessTake::decode(&outcome, &state, settled, target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::release_line::RELEASE_LINE;
+
+    fn line(value: i32) -> ReleaseLine {
+        ReleaseLine::from_stored(value).unwrap()
+    }
+
+    #[test]
+    fn each_outcome_text_is_its_answer_and_an_unknown_one_is_refused() {
+        let settled = LineStage::Settled { line: line(2) };
+        assert_eq!(
+            LivenessTake::decode("TAKEN", "SETTLED", 2, None),
+            Ok(LivenessTake::Taken)
+        );
+        assert_eq!(
+            LivenessTake::decode("HELD_ELSEWHERE", "SETTLED", 2, None),
+            Ok(LivenessTake::HeldElsewhere)
+        );
+        assert_eq!(
+            LivenessTake::decode("LINE_SUPERSEDED", "SETTLED", 2, None),
+            Ok(LivenessTake::LineSuperseded { stored: settled })
+        );
+        assert_eq!(
+            LivenessTake::decode("LINE_NOT_YET_ADVANCED", "MIGRATING", 2, Some(3)),
+            Ok(LivenessTake::LineNotYetAdvanced {
+                stored: LineStage::Migrating {
+                    from: line(2),
+                    to: line(3),
+                },
+            })
+        );
+        let unknown = LivenessTake::decode("TAKEN_AGAIN", "SETTLED", 2, None)
+            .expect_err("an unknown outcome is refused");
+        assert!(unknown.contains("\"TAKEN_AGAIN\""), "{unknown}");
+        let broken = LivenessTake::decode("TAKEN", "SETTLED", 2, Some(3))
+            .expect_err("a settled stage with a target is refused");
+        assert!(broken.contains("SETTLED"), "{broken}");
+    }
+
+    #[test]
+    fn a_refused_take_names_the_worker_line_and_the_stored_stage() {
+        let stored = LineStage::AdvanceRequested {
+            from: line(2),
+            to: line(3),
+        };
+        assert_eq!(LivenessTake::Taken.lock_take(line(2)), Ok(LockTake::Taken));
+        assert_eq!(
+            LivenessTake::HeldElsewhere.lock_take(line(2)),
+            Ok(LockTake::HeldElsewhere)
+        );
+        assert_eq!(
+            LivenessTake::LineSuperseded { stored }.lock_take(line(2)),
+            Err(LivenessLineRefusal::Superseded {
+                own: line(2),
+                stored,
+            })
+        );
+        assert_eq!(
+            LivenessTake::LineNotYetAdvanced { stored }.lock_take(line(4)),
+            Err(LivenessLineRefusal::NotYetAdvanced {
+                own: line(4),
+                stored,
+            })
+        );
+    }
+
+    #[test]
+    fn the_bounds_are_whole_milliseconds_rounded_up() {
+        assert_eq!(bound_millis(Duration::ZERO), 0);
+        assert_eq!(bound_millis(Duration::from_millis(437_250)), 437_250);
+        assert_eq!(bound_millis(Duration::from_micros(1_001)), 2);
+        assert_eq!(bound_millis(Duration::from_nanos(1)), 1);
+    }
+
+    #[test]
+    fn the_statement_carries_the_record_in_whole_milliseconds() {
+        let statement = LivenessTakeStatement::new(
+            "worker-1",
+            LivenessRecord {
+                release_line: RELEASE_LINE,
+                regain_bound: Duration::from_secs(95),
+                outage_tolerance: Duration::from_secs(60),
+                lock_release_bound: Duration::from_millis(437_250),
+            },
+        );
+        assert_eq!(statement.worker_id, "worker-1");
+        assert_eq!(statement.release_line, RELEASE_LINE.as_sql());
+        assert_eq!(statement.regain_bound_ms, 95_000);
+        assert_eq!(statement.outage_tolerance_ms, 60_000);
+        assert_eq!(statement.lock_release_bound_ms, 437_250);
+        assert_eq!(statement.parameters().len(), 5);
+    }
+}
