@@ -131,7 +131,7 @@ from horsies.core.worker.run_cancel import (
 from horsies.core.telemetry.attempt_span import (
     AttemptSubject,
     BodyEndOrder,
-    OperatorCancelFirst,
+    ParentStopFirst,
     attempt_spans_of,
     isolated_body_end,
     run_in_attempt_span,
@@ -1987,11 +1987,11 @@ def _run_isolated_after_running(
 
 
 def _isolated_order(cancel: RunCancel) -> BodyEndOrder:
-    """The order of an isolated run when its steps return: an operator
-    cancel came first, or the steps did (``isolated_body_end``)."""
-    match cancel.operator_requested():
+    """The order of an isolated run when its steps return: a stop that the
+    parent sent came first, or the steps did (``isolated_body_end``)."""
+    match cancel.parent_requested():
         case True:
-            return OperatorCancelFirst()
+            return ParentStopFirst()
         case False:
             return isolated_body_end()
 

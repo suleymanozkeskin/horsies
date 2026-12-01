@@ -41,6 +41,7 @@ use crate::operations::expiry_and_orphans::{
 use crate::operations::failed_attempt::{
     finish_ended_attempt_operation, finish_failed_attempt_operation, FinishFailedAttemptRequest,
 };
+use crate::operations::installation::{read_installation_operation, reset_installation_operation};
 use crate::operations::monitoring_reads::{
     list_tasks_operation, schedules_operation, task_breakdown_operation, task_detail_operation,
     task_facets_operation, task_status_counts_operation, workflow_names_operation,
@@ -357,6 +358,40 @@ impl CoreHandle {
             "CoreHandle.check_connectivity",
             CallKind::Read,
             check_connectivity_operation(self.connection()),
+        )
+    }
+
+    /// The installation id of the database (`PostgresBroker::installation`):
+    /// `InstallationRecorded`, `InstallationNotRecorded`,
+    /// `NoInstallationTable`, or `InstallationQueryFailed`. The handle keeps
+    /// a recorded id for its life. Reads only; no schema step. Blocking
+    /// only: its callers, `Horsies.check_live` and the CLI, are sync.
+    fn read_installation(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.read_installation",
+            CallKind::Read,
+            read_installation_operation(self.connection()),
+        )
+    }
+
+    /// Give the database a new installation id when it stores `current`
+    /// (`PostgresBroker::reset_installation`): `InstallationReset`,
+    /// `InstallationCurrentDiffers`, `InstallationNotRecorded`,
+    /// `NoInstallationTable`, `InstallationQueryFailed` (nothing was written) or
+    /// `InstallationResetOutcomeUnknown`. Writes only the
+    /// installation row; no schema step. Blocking only: its caller, the CLI,
+    /// is sync.
+    fn reset_installation(&self, py: Python<'_>, current: Uuid) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.reset_installation",
+            CallKind::Write,
+            reset_installation_operation(self.connection(), current),
         )
     }
 

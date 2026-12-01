@@ -883,3 +883,90 @@ async fn the_start_writes_the_tree_in_one_statement() {
         ("ENQUEUED", "PENDING")
     );
 }
+
+/// The two forms of the start: one statement in autocommit (no failed-node
+/// record), and a transaction (a sub-workflow root whose child has no
+/// registration gives a failed-node record).
+fn start_forms() -> [(&'static str, WorkflowSpec); 2] {
+    [
+        (
+            "one statement",
+            spec_of("line_one_statement", vec![task_node(0, vec![])]),
+        ),
+        (
+            "transaction",
+            spec_of("line_transaction", vec![subworkflow_root(0)]),
+        ),
+    ]
+}
+
+/// The error of a start of `spec` by a client with no registered child.
+async fn refused_start(broker: &PostgresBroker, spec: &WorkflowSpec) -> WorkflowError {
+    let children = TestChildSpecs::empty();
+    broker
+        .start_client_workflow(
+            &children.client_spec(spec),
+            Uuid::new_v4(),
+            chrono::Utc::now(),
+            crate::telemetry::trace_carrier::SendTrace::NoCarrier,
+            false,
+            &children,
+        )
+        .await
+        .expect_err("the start function is gone")
+        .into_workflow_error()
+}
+
+/// A start in either form that meets the start function that an advance
+/// dropped is `ReleaseLineAdvanced`: one read of the line, within the
+/// deadline of the start.
+#[tokio::test]
+async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line_advanced() {
+    let pool = crate::test_support::migrated_pool().await;
+    crate::test_support::begin_advance_past_this_build(&pool).await;
+    sql::raw_sql(
+        "ALTER FUNCTION horsies_workflow_start RENAME TO horsies_workflow_start_of_next_line",
+    )
+    .execute(&pool)
+    .await
+    .expect("drop this build's signature, as an advance migration would");
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    for (form, spec) in start_forms() {
+        let refused = refused_start(&broker, &spec).await;
+        assert!(
+            matches!(
+                &refused,
+                WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineAdvanced { own, .. })
+                    if *own == RELEASE_LINE
+            ),
+            "{form}: {refused:?}"
+        );
+        assert!(!refused.is_retryable(), "{form}");
+    }
+}
+
+/// A start in either form that meets a missing start function while the
+/// database is settled at this build's line keeps the server's refusal.
+#[tokio::test]
+async fn a_start_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal() {
+    let pool = crate::test_support::migrated_pool().await;
+    sql::raw_sql(
+        "ALTER FUNCTION horsies_workflow_start RENAME TO horsies_workflow_start_elsewhere",
+    )
+    .execute(&pool)
+    .await
+    .expect("drop the start function");
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+
+    for (form, spec) in start_forms() {
+        let refused = refused_start(&broker, &spec).await;
+        let WorkflowError::Broker(crate::broker::BrokerError::Statement(
+            crate::db::StatementFailure::StatementRefused { cause, .. },
+        )) = &refused
+        else {
+            panic!("{form}: expected a refused statement, got {refused:?}");
+        };
+        assert_eq!(cause.server_error().code().code(), "42883", "{form}");
+    }
+}

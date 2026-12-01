@@ -9,9 +9,13 @@
 //!   never holds the key of its earlier process.
 //! - The worker takes the lock before its first claim and holds it until the
 //!   end of its stop, after every task ended. Each acquisition writes a new
-//!   generation for the worker id in the same transaction
-//!   (`horsies_take_worker_liveness`), and the worker counts it only after
-//!   that transaction committed. The holder probes the connection every
+//!   generation for the worker id in the same transaction, with the worker's
+//!   release line, regain bound, outage tolerance and lock release bound
+//!   ([`LivenessRecord`], `horsies_take_worker_liveness`), and the worker
+//!   counts it only after that transaction committed. A take is admitted
+//!   only while the database is settled at the worker's release line; a
+//!   refused take tries no lock ([`LivenessLineRefusal`]): at the start it
+//!   ends the start, and after a loss the hold stays lost. The holder probes the connection every
 //!   [`LIVENESS_PROBE_INTERVAL`] with the listener's statement bound, and
 //!   opens it again after a loss with the listener's reconnect backoff.
 //! - A lock that another session holds counts as held: only this worker
@@ -27,10 +31,17 @@
 //!   with stale running recovery on and a task held, the worker fails closed
 //!   as for a lost heartbeat: it kills every child that holds a task and ends
 //!   the process with [`LIVENESS_LOCK_LOST_EXIT_CODE`], with no drain of its
-//!   tasks, before a peer can judge it gone. The process ends through the
-//!   worker's [`ProcessExit`]. With no task held, no task is at risk: it runs
-//!   on and keeps taking the lock again; a task that it starts while the
-//!   lock is still not held makes it fail closed at the next watch.
+//!   tasks, before a peer can judge it gone. A task is held while its
+//!   dispatch is held, and while its end is held for its write
+//!   ([`HeldWork`]); the kill reads the dispatches only, because a held end
+//!   has no child. The process ends through the worker's [`ProcessExit`].
+//!   With no task held, no task is at risk: it runs
+//!   on and keeps taking the lock again.
+//! - The claim pass claims nothing while the lock is not confirmed held
+//!   ([`LockHoldView`], read by the claim gate of the worker): a worker
+//!   never claims a task that its lock does not cover. The gate opens again
+//!   at the first confirmation after the loss, which also wakes the claim
+//!   loop ([`LockHoldView::regained`]).
 //! - Peers judge an owner gone when two reaper reads at least
 //!   [`OWNER_GONE_SPAN`] apart find its lock free at one generation
 //!   ([`crate::worker::recovery`]). Each hold that the worker counts commits
@@ -39,27 +50,33 @@
 //!   connection, so it keeps its lock and is never judged gone.
 
 mod ride_through;
+mod take;
 
 pub use ride_through::RideThrough;
+pub use take::LivenessLineRefusal;
+pub(crate) use take::LivenessRecord;
+use take::{LivenessTakeStatement, LockTake};
 
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 
+use crate::broker::release_line::ReleaseLine;
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectionEnvironment, EnvironmentError,
-    LockSession, LockTake, SessionLockFailure, Transience, UrlError, SESSION_LOCK_RECONNECT_FIRST,
+    LockSession, SessionLockFailure, Transience, UrlError, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 use crate::process_exit::ProcessExit;
+use crate::worker::held_ends::HeldEnds;
 use crate::worker::runner_beats::{kill_held_children, LiveDispatches};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
@@ -94,13 +111,6 @@ const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 const UNCONFIRMED_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
 const WATCH_THREAD_NAME: &str = "horsies-liveness-watch";
-
-/// The lock statement: one text parameter, the worker id. It takes the lock
-/// with no wait and, when it took it, writes a new generation in the same
-/// transaction; it answers whether it took the lock. An answer means that
-/// the transaction committed: the driver returns the row after the server
-/// reported the end of the statement's transaction.
-const LIVENESS_LOCK_SQL: &str = "SELECT horsies_take_worker_liveness($1)";
 
 /// The cause that the watchdog names while another session holds the lock
 /// and a lock statement of this worker failed since its last acquisition.
@@ -190,6 +200,10 @@ pub enum LivenessStartError {
     Plan(LivenessPlanError),
     #[error("the liveness lock could not be taken: {0}")]
     Lock(SessionLockFailure),
+    /// The release line of the database refused the take: no lock was
+    /// tried. The same build is refused again until the line changes.
+    #[error("the liveness lock was not tried: {0}")]
+    ReleaseLine(LivenessLineRefusal),
     #[error("the liveness watchdog thread did not start: {0}")]
     WatchThread(std::io::Error),
 }
@@ -198,7 +212,7 @@ impl LivenessStartError {
     /// Whether a later start can succeed: a lock failure that may clear.
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::Plan(_) | Self::WatchThread(_) => false,
+            Self::Plan(_) | Self::WatchThread(_) | Self::ReleaseLine(_) => false,
             Self::Lock(failure) => match failure.transience() {
                 Transience::Transient => true,
                 Transience::Permanent => false,
@@ -284,42 +298,93 @@ struct Confirmation {
     hold: Hold,
 }
 
+struct ConfirmationState {
+    confirmation: Mutex<Confirmation>,
+    /// Woken at each change from a lost hold to a confirmed one. It keeps
+    /// one wake when no reader waits.
+    regained: Notify,
+}
+
 #[derive(Clone)]
-struct SharedConfirmation(Arc<Mutex<Confirmation>>);
+struct SharedConfirmation(Arc<ConfirmationState>);
 
 impl SharedConfirmation {
     fn new(confirmed_at: Instant) -> Self {
-        Self(Arc::new(Mutex::new(Confirmation {
-            confirmed_at,
-            hold: Hold::Confirmed,
-        })))
+        Self::with_hold(confirmed_at, Hold::Confirmed)
+    }
+
+    /// The record at the start of the lock, from what the first answer
+    /// meant: a confirmation, or a loss until the first statement that takes
+    /// the lock. `confirmed_at` is `started` in both cases, so the watchdog
+    /// clock is the same.
+    fn started(started: Instant, verdict: TakeVerdict) -> Self {
+        match verdict {
+            TakeVerdict::Confirms => Self::new(started),
+            TakeVerdict::Unconfirmed => Self::with_hold(
+                started,
+                Hold::Lost {
+                    cause: UNRECORDED_HOLDER_CAUSE.to_owned(),
+                },
+            ),
+        }
+    }
+
+    fn with_hold(confirmed_at: Instant, hold: Hold) -> Self {
+        Self(Arc::new(ConfirmationState {
+            confirmation: Mutex::new(Confirmation { confirmed_at, hold }),
+            regained: Notify::new(),
+        }))
     }
 
     fn read(&self) -> Confirmation {
         self.0
+            .confirmation
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    /// A statement that started at `started` confirmed the lock.
+    /// A statement that started at `started` confirmed the lock. A hold
+    /// that was lost wakes [`SharedConfirmation::regained`].
     fn confirm(&self, started: Instant) {
-        let mut confirmation = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        *confirmation = Confirmation {
-            confirmed_at: confirmation.confirmed_at.max(started),
-            hold: Hold::Confirmed,
-        };
+        let mut confirmation = self
+            .0
+            .confirmation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let confirmed_at = confirmation.confirmed_at.max(started);
+        let was = std::mem::replace(
+            &mut *confirmation,
+            Confirmation {
+                confirmed_at,
+                hold: Hold::Confirmed,
+            },
+        );
+        drop(confirmation);
+        match was.hold {
+            Hold::Confirmed => {}
+            Hold::Lost { .. } => self.0.regained.notify_one(),
+        }
     }
 
     /// The lock is not confirmed since the last confirmation, for `cause`.
     fn lose(&self, cause: String) {
-        let mut confirmation = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut confirmation = self
+            .0
+            .confirmation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         confirmation.hold = Hold::Lost { cause };
+    }
+
+    /// Returns at the next change from a lost hold to a confirmed one, or at
+    /// once when one happened since the last return.
+    async fn regained(&self) {
+        self.0.regained.notified().await;
     }
 }
 
 /// Whether the liveness lock is held now, as the holder last found it.
-#[cfg(feature = "metrics-endpoint")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LockHold {
     /// The last lock statement confirmed the lock.
@@ -330,13 +395,12 @@ pub(crate) enum LockHold {
     NotHeld { cause: String },
 }
 
-/// A read of what the holder of the liveness lock last found: the readiness
-/// probe of the worker endpoint reads it. Clones read one holder.
-#[cfg(feature = "metrics-endpoint")]
+/// A read of what the holder of the liveness lock last found: the claim
+/// gate of the worker and the readiness probe of the worker endpoint read
+/// it. Clones read one holder.
 #[derive(Clone)]
 pub(crate) struct LockHoldView(SharedConfirmation);
 
-#[cfg(feature = "metrics-endpoint")]
 impl LockHoldView {
     /// Whether the lock is held now. Takes the lock of the shared record for
     /// one copy; never waits on the database.
@@ -345,6 +409,12 @@ impl LockHoldView {
             Hold::Confirmed => LockHold::Held,
             Hold::Lost { cause } => LockHold::NotHeld { cause },
         }
+    }
+
+    /// Returns when a lost hold is confirmed again: at the next such change,
+    /// or at once when one happened since the last return. Cancel-safe.
+    pub(crate) async fn regained(&self) {
+        self.0.regained().await;
     }
 
     /// A view of a lock held now, for the tests of its readers.
@@ -367,6 +437,29 @@ impl LockHoldView {
 enum TasksAtRisk {
     Held,
     NoneHeld,
+}
+
+/// The tasks of a worker whose rows a peer must not recover while the
+/// worker runs: the held dispatches and the held ends. Clones read the same
+/// two registries.
+#[derive(Clone)]
+pub(crate) struct HeldWork {
+    /// The dispatches that children run. The fail-closed kill reads only
+    /// these.
+    pub(crate) dispatches: LiveDispatches,
+    /// The ends whose writes wait. They have no child and no beat.
+    pub(crate) ends: HeldEnds,
+}
+
+impl HeldWork {
+    /// [`TasksAtRisk::Held`] when a dispatch or an end is held. Takes the
+    /// lock of each registry once, one after the other.
+    fn tasks_at_risk(&self) -> TasksAtRisk {
+        match (self.dispatches.holds_any(), self.ends.holds_any()) {
+            (true, _) | (_, true) => TasksAtRisk::Held,
+            (false, false) => TasksAtRisk::NoneHeld,
+        }
+    }
 }
 
 /// What one watch found.
@@ -395,7 +488,7 @@ fn watch_verdict(unconfirmed: Duration, rule: LivenessRule, tasks: TasksAtRisk) 
 struct WatchContext {
     shared: SharedConfirmation,
     rule: LivenessRule,
-    live: LiveDispatches,
+    held: HeldWork,
     /// How the watchdog ends the process when it fails closed.
     exit: ProcessExit,
 }
@@ -403,8 +496,8 @@ struct WatchContext {
 /// A running liveness lock: its holder task, its watchdog thread, and the
 /// signal that the holder closed its connection.
 pub(crate) struct RunningLivenessLock {
-    /// What the holder last found, for the readiness probe.
-    #[cfg(feature = "metrics-endpoint")]
+    /// What the holder last found, for the claim gate and the readiness
+    /// probe.
     shared: SharedConfirmation,
     holder_cancel: CancellationToken,
     released: oneshot::Receiver<()>,
@@ -420,37 +513,46 @@ pub(crate) struct StartedLivenessLock {
 }
 
 /// Take the liveness lock of `worker_id` on a new connection of `plan` (one
-/// attempt), then start its holder on the current runtime and its watchdog
-/// on its own thread. The watchdog acts by `rule` on the tasks of `live`,
-/// and ends the process through `exit` when it fails closed.
+/// attempt), with `record` written next to each generation, then start its
+/// holder on the current runtime and its watchdog on its own thread. The
+/// watchdog acts by `rule` on the tasks of `held`, and ends the process
+/// through `exit` when it fails closed.
 ///
 /// Errors: [`LivenessStartError::Lock`] when the connection or the lock
 /// statement failed (its transience tells whether a later attempt can
-/// succeed); [`LivenessStartError::WatchThread`] when the OS refused the
-/// thread. On an error the connection is closed, so no lock is held.
+/// succeed); [`LivenessStartError::ReleaseLine`] when the database is not
+/// settled at `record.release_line` (no lock was tried);
+/// [`LivenessStartError::WatchThread`] when the OS refused the thread. On an
+/// error the connection is closed, so no lock is held.
 pub(crate) async fn start_liveness_lock(
     plan: Arc<ConnectPlan>,
     worker_id: &str,
+    record: LivenessRecord,
     rule: LivenessRule,
-    live: LiveDispatches,
+    held: HeldWork,
     exit: ProcessExit,
 ) -> Result<StartedLivenessLock, LivenessStartError> {
     let started = Instant::now();
-    let (session, take) = LockSession::open(&plan, LIVENESS_LOCK_SQL, worker_id.to_owned())
+    let statement = LivenessTakeStatement::new(worker_id, record);
+    let (session, answer) = LockSession::open(&plan, statement.clone())
         .await
         .map_err(LivenessStartError::Lock)?;
+    // A refused take tried no lock: dropping the session holds nothing.
+    let take = answer
+        .lock_take(record.release_line)
+        .map_err(LivenessStartError::ReleaseLine)?;
     // An earlier start of this process may have left a session that holds
     // the lock: until this worker takes the lock itself, a lock held
-    // elsewhere confirms nothing. The start counts as the first
-    // confirmation in both cases: the worker claims no row before the start
-    // returns, so every peer read that returns this worker comes after it.
-    let (dropped, _start_verdict) = DroppedSessions::MayHoldUnrecorded.after_answer(take);
-    let shared = SharedConfirmation::new(started);
+    // elsewhere confirms nothing. The start is the first confirmation only
+    // when the answer confirms the lock; otherwise the hold starts lost, so
+    // the claim gate stays closed until a statement takes the lock.
+    let (dropped, start_verdict) = DroppedSessions::MayHoldUnrecorded.after_answer(take);
+    let shared = SharedConfirmation::started(started, start_verdict);
     let (watch_stop, stop_received) = std::sync::mpsc::channel::<()>();
     let context = WatchContext {
         shared: shared.clone(),
         rule,
-        live,
+        held,
         exit,
     };
     let watch = std::thread::Builder::new()
@@ -462,10 +564,11 @@ pub(crate) async fn start_liveness_lock(
     tracing::info!(
         worker_id,
         held = ?take,
+        release_line = %record.release_line,
         regain_bound_s = rule.regain_bound.as_secs_f64(),
+        lock_release_bound_s = record.lock_release_bound.as_secs_f64(),
         "the worker liveness lock is held",
     );
-    #[cfg(feature = "metrics-endpoint")]
     let view = shared.clone();
     let holder_cancel = CancellationToken::new();
     let (released_sender, released) = oneshot::channel();
@@ -474,6 +577,8 @@ pub(crate) async fn start_liveness_lock(
             Holder {
                 plan,
                 worker_id: worker_id.to_owned(),
+                statement,
+                release_line: record.release_line,
                 probe_interval: rule.probe_interval,
                 shared,
                 cancel: holder_cancel.clone(),
@@ -487,7 +592,6 @@ pub(crate) async fn start_liveness_lock(
     );
     Ok(StartedLivenessLock {
         running: RunningLivenessLock {
-            #[cfg(feature = "metrics-endpoint")]
             shared: view,
             holder_cancel,
             released,
@@ -499,8 +603,8 @@ pub(crate) async fn start_liveness_lock(
 }
 
 impl RunningLivenessLock {
-    /// A read of what the holder last found, for the readiness probe.
-    #[cfg(feature = "metrics-endpoint")]
+    /// A read of what the holder last found, for the claim gate and the
+    /// readiness probe.
     pub(crate) fn hold_view(&self) -> LockHoldView {
         LockHoldView(self.shared.clone())
     }
@@ -547,6 +651,10 @@ impl RunningLivenessLock {
 struct Holder {
     plan: Arc<ConnectPlan>,
     worker_id: String,
+    /// The lock statement of every session of the worker.
+    statement: LivenessTakeStatement,
+    /// The release line that each take states.
+    release_line: ReleaseLine,
     probe_interval: Duration,
     shared: SharedConfirmation,
     cancel: CancellationToken,
@@ -563,7 +671,7 @@ enum HoldEnd {
 /// Hold the lock until the stop, then report that the connection is closed.
 async fn hold_then_release(
     holder: Holder,
-    session: LockSession,
+    session: LockSession<LivenessTakeStatement>,
     take: LockTake,
     dropped: DroppedSessions,
     released: oneshot::Sender<()>,
@@ -576,7 +684,12 @@ async fn hold_then_release(
 /// Hold the lock: probe the session; after a loss, open a new one with the
 /// reconnect backoff, until the stop. Each session is closed when it is
 /// dropped. `dropped` starts as the state of the first session's answer.
-async fn hold(holder: &Holder, first: LockSession, first_take: LockTake, dropped: DroppedSessions) {
+async fn hold(
+    holder: &Holder,
+    first: LockSession<LivenessTakeStatement>,
+    first_take: LockTake,
+    dropped: DroppedSessions,
+) {
     let mut held = Some((first, first_take));
     let mut dropped = dropped;
     let mut delay = SESSION_LOCK_RECONNECT_FIRST;
@@ -604,14 +717,19 @@ async fn hold(holder: &Holder, first: LockSession, first_take: LockTake, dropped
                 let started = Instant::now();
                 let opened = tokio::select! {
                     () = holder.cancel.cancelled() => return,
-                    opened = LockSession::open(
-                        &holder.plan,
-                        LIVENESS_LOCK_SQL,
-                        holder.worker_id.clone(),
-                    ) => opened,
+                    opened = LockSession::open(&holder.plan, holder.statement.clone()) => opened,
                 };
+                let opened = opened
+                    .map(|(session, answer)| (session, answer.lock_take(holder.release_line)));
                 match opened {
-                    Ok((session, take)) => {
+                    Ok((session, Err(refusal))) => {
+                        // The take tried no lock: the session holds nothing.
+                        // The hold stays lost until a take is admitted.
+                        drop(session);
+                        holder.shared.lose(refusal.to_string());
+                        delay = delay.saturating_mul(2).min(SESSION_LOCK_RECONNECT_LIMIT);
+                    }
+                    Ok((session, Ok(take))) => {
                         let (next, verdict) = dropped.after_answer(take);
                         dropped = next;
                         match verdict {
@@ -645,7 +763,7 @@ async fn hold(holder: &Holder, first: LockSession, first_take: LockTake, dropped
 /// earlier session holds it, read by `dropped`), until the stop or a loss.
 async fn hold_session(
     holder: &Holder,
-    session: &mut LockSession,
+    session: &mut LockSession<LivenessTakeStatement>,
     take: LockTake,
     dropped: &mut DroppedSessions,
 ) -> HoldEnd {
@@ -663,7 +781,13 @@ async fn hold_session(
                 Err(failure) => return HoldEnd::Lost(failure.to_string()),
             },
             LockTake::HeldElsewhere => match session.take().await {
-                Ok(now_held) => {
+                Ok(answer) => {
+                    // A refused take tried no lock, so it changes no
+                    // earlier session's state.
+                    let now_held = match answer.lock_take(holder.release_line) {
+                        Ok(now_held) => now_held,
+                        Err(refusal) => return HoldEnd::Lost(refusal.to_string()),
+                    };
                     let (next, verdict) = dropped.after_answer(now_held);
                     *dropped = next;
                     match verdict {
@@ -695,11 +819,7 @@ fn run_watch(context: &WatchContext, stop: &Receiver<()>) {
         let confirmation = context.shared.read();
         let now = Instant::now();
         let unconfirmed = now.saturating_duration_since(confirmation.confirmed_at);
-        let tasks = match context.live.holds_any() {
-            true => TasksAtRisk::Held,
-            false => TasksAtRisk::NoneHeld,
-        };
-        match watch_verdict(unconfirmed, context.rule, tasks) {
+        match watch_verdict(unconfirmed, context.rule, context.held.tasks_at_risk()) {
             WatchVerdict::WithinBound => last_log = None,
             WatchVerdict::PastBoundRunOn => {
                 let due = last_log
@@ -729,9 +849,10 @@ fn describe(hold: &Hold) -> String {
 
 /// The lock was not confirmed for `unconfirmed`, past the regain bound,
 /// while a task is held: a peer may judge this worker gone and recover the
-/// task. Close the registry, kill every child that holds a task, and end
-/// the process at once through the worker's [`ProcessExit`], with no drain
-/// of its tasks. A panic while killing also ends the process.
+/// task. Close the dispatch registry, kill every child that holds a
+/// dispatch, and end the process at once through the worker's
+/// [`ProcessExit`], with no drain of its tasks. A held end has no child: the
+/// exit ends its write. A panic while killing also ends the process.
 fn fail_closed(context: &WatchContext, unconfirmed: Duration, hold: &Hold) -> ! {
     tracing::error!(
         exit_code = LIVENESS_LOCK_LOST_EXIT_CODE,
@@ -742,7 +863,9 @@ fn fail_closed(context: &WatchContext, unconfirmed: Duration, hold: &Hold) -> ! 
          that holds a task is killed and the process ends, so no peer recovers a task that \
          still runs",
     );
-    match std::panic::catch_unwind(AssertUnwindSafe(|| kill_held_children(&context.live))) {
+    match std::panic::catch_unwind(AssertUnwindSafe(|| {
+        kill_held_children(&context.held.dispatches);
+    })) {
         Ok(()) => {}
         Err(_panic) => {
             tracing::error!("killing the children panicked; ending the process");

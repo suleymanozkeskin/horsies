@@ -34,6 +34,7 @@ use crate::test_support::sql::{self, TestPool};
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::executor::slots::dispatch::AttemptLog;
 use crate::worker::executor::supervisor::Spawner;
+use crate::worker::held_ends::{HeldEndTicket, HeldEndsCapacity, Reservation};
 use crate::worker::recovery::owner_gone::OwnerGoneStep;
 use crate::worker::recovery::{owner_gone_step, UnheldOwners};
 use crate::worker::runner_beats::{end_child, sleeping_child};
@@ -65,6 +66,12 @@ const LOSS_TWO_BEFORE_READ: Duration = Duration::from_secs(2);
 const PROBE_URL_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_URL";
 const PROBE_WORKER_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_WORKER";
 const PROBE_BOUND_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_BOUND_MS";
+/// What the probe holds: [`PROBE_HOLDS_DISPATCH`] or [`PROBE_HOLDS_END`].
+const PROBE_HOLDS_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_HOLDS";
+/// The probe holds one dispatch, which a sleeping child runs.
+const PROBE_HOLDS_DISPATCH: &str = "dispatch";
+/// The probe holds one end whose write waits, and no dispatch.
+const PROBE_HOLDS_END: &str = "end";
 const PROBE_TEST: &str = "worker::liveness::tests::liveness_probe_process";
 
 /// The backend that holds the liveness lock of `$1` in this database.
@@ -131,6 +138,165 @@ fn rule(recovery: LivenessRecovery) -> LivenessRule {
         probe_interval: LIVENESS_PROBE_INTERVAL,
         recovery,
     }
+}
+
+/// The values each take of a test worker writes: this build's line, the
+/// regain bound of [`rule`], no outage tolerance, and the lock release bound
+/// of a 300 s drain.
+fn test_record() -> LivenessRecord {
+    LivenessRecord {
+        release_line: crate::broker::release_line::RELEASE_LINE,
+        regain_bound: Duration::from_secs(60),
+        outage_tolerance: Duration::ZERO,
+        lock_release_bound: crate::worker::worker::lock_release_bound(Duration::from_secs(300)),
+    }
+}
+
+/// Held ends of a test: 4 ends and a budget of 1 MiB, telemetry off.
+fn test_held_ends() -> HeldEnds {
+    HeldEnds::new(
+        HeldEndsCapacity::of_count(std::num::NonZeroUsize::new(4).expect("four")),
+        crate::core::config::ResolvedHeldResults::Budget(
+            crate::core::config::HeldResultsBudget::new(
+                crate::core::config::ByteSize::from_mebibytes(1),
+            )
+            .expect("a budget in its bound"),
+        ),
+        WorkerTelemetry::Off,
+    )
+}
+
+/// No dispatch and no end held.
+fn no_held_work() -> HeldWork {
+    HeldWork {
+        dispatches: LiveDispatches::default(),
+        ends: test_held_ends(),
+    }
+}
+
+/// Hold one end of `bytes` in `ends`.
+fn hold_end(ends: &HeldEnds, bytes: u64) -> HeldEndTicket {
+    match ends.reserve(crate::core::config::ByteSize::from_bytes(bytes)) {
+        Reservation::Held(ticket) => ticket,
+        other => panic!("the test end was not held: {other:?}"),
+    }
+}
+
+/// A held end alone is a task at risk: past the regain bound, with stale
+/// running recovery on, the watchdog fails closed for it as for a held
+/// dispatch. With neither held, nothing is at risk.
+#[test]
+fn a_held_end_alone_is_a_task_at_risk() {
+    let past = Duration::from_millis(60_001);
+    let held = no_held_work();
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
+
+    let ticket = hold_end(&held.ends, 512);
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::Held);
+    assert_eq!(
+        watch_verdict(
+            past,
+            rule(LivenessRecovery::FailClosed),
+            held.tasks_at_risk()
+        ),
+        WatchVerdict::FailClosed,
+    );
+
+    drop(ticket);
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
+}
+
+/// How long a test waits for a regain wake that must not come.
+const NO_WAKE_WAIT: Duration = Duration::from_millis(200);
+
+/// The view of the hold follows the holder: a loss reads not held until the
+/// next confirmation. Only a confirmation after a loss wakes `regained`,
+/// and the wake is kept when no reader waits; a confirmation of a held lock
+/// wakes nothing.
+#[tokio::test]
+async fn the_hold_view_reads_a_loss_until_the_next_confirmation_and_wakes_at_the_regain() {
+    let shared = SharedConfirmation::new(Instant::now());
+    let view = LockHoldView(shared.clone());
+    assert_eq!(view.hold(), LockHold::Held);
+    shared.confirm(Instant::now());
+    let woken = tokio::time::timeout(NO_WAKE_WAIT, view.regained()).await;
+    assert!(
+        woken.is_err(),
+        "a confirmation of a held lock woke the reader"
+    );
+
+    shared.lose("the session ended".to_owned());
+    assert_eq!(
+        view.hold(),
+        LockHold::NotHeld {
+            cause: "the session ended".to_owned(),
+        },
+    );
+    shared.confirm(Instant::now());
+    assert_eq!(view.hold(), LockHold::Held);
+    tokio::time::timeout(WAIT, view.regained())
+        .await
+        .expect("the regain before the wait is kept for the reader");
+}
+
+/// A start whose answer is unconfirmed reads `LivenessNotHeld` from the claim
+/// gate until a confirmation; a confirmed start reads the gate of the held
+/// ends.
+#[tokio::test]
+async fn an_unconfirmed_start_closes_the_claim_gate_until_a_confirmation() {
+    use crate::worker::held_ends::{claim_gate, ClaimGate};
+    let ends = test_held_ends();
+    let started = Instant::now();
+
+    let view = LockHoldView(SharedConfirmation::started(started, TakeVerdict::Confirms));
+    assert_eq!(claim_gate(&view, &ends), ends.claim_gate());
+
+    let unconfirmed = SharedConfirmation::started(started, TakeVerdict::Unconfirmed);
+    let view = LockHoldView(unconfirmed.clone());
+    assert_eq!(claim_gate(&view, &ends), ClaimGate::LivenessNotHeld);
+    assert_eq!(unconfirmed.read().confirmed_at, started);
+    unconfirmed.confirm(Instant::now());
+    view.regained().await;
+    assert_eq!(claim_gate(&view, &ends), ends.claim_gate());
+}
+
+/// The end of a run that the slot read leaves the dispatch registry: the
+/// runner beats, the beat misses and the stop routing never see it, while
+/// the liveness watchdog still counts it until its ticket drops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finalizing_task_never_enters_the_beat_set() {
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (spawned, child) = sleeping_child(&spawner).await;
+    let held = no_held_work();
+    let task_id = Uuid::new_v4();
+    let claimed_at = Utc::now();
+    let dispatch = held
+        .dispatches
+        .hold(task_id, claimed_at, AttemptLog::FIRST_UNTRACED, child)
+        .expect("the registry is open");
+    assert_eq!(held.dispatches.held_task_ids(), vec![task_id]);
+
+    // The slot read the end: the end is held for its write, then the
+    // dispatch guard drops, as the slot drops it when it reads the end.
+    let end = hold_end(&held.ends, 2_048);
+    drop(dispatch);
+
+    assert_eq!(held.dispatches.held_task_ids(), Vec::<Uuid>::new());
+    assert!(held.dispatches.stop_candidates().is_empty());
+    assert_eq!(held.dispatches.held_child_pids(), Vec::new());
+    assert!(matches!(
+        held.dispatches.request_stop(
+            task_id,
+            claimed_at,
+            crate::worker::runner_beats::StopCause::OperatorCancel
+        ),
+        crate::worker::runner_beats::StopRouting::NotHeld
+    ));
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::Held);
+
+    drop(end);
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
+    end_child(spawner, spawned).await;
 }
 
 /// The watchdog acts only past the regain bound, and fails closed only with
@@ -275,17 +441,26 @@ async fn liveness_probe_process() {
         .expect("the probe names its bound")
         .parse()
         .expect("the bound is whole milliseconds");
+    let holds = std::env::var(PROBE_HOLDS_ENV).expect("the probe names what it holds");
     let spawner = Spawner::start().expect("the spawner starts");
     let (spawned, child) = sleeping_child(&spawner).await;
-    let live = LiveDispatches::default();
-    let _held = live
-        .hold(
-            Uuid::new_v4(),
-            Utc::now(),
-            AttemptLog::FIRST_UNTRACED,
-            child,
-        )
-        .expect("the registry is open");
+    let held = no_held_work();
+    let (_dispatch, _end) = match holds.as_str() {
+        PROBE_HOLDS_DISPATCH => {
+            let dispatch = held
+                .dispatches
+                .hold(
+                    Uuid::new_v4(),
+                    Utc::now(),
+                    AttemptLog::FIRST_UNTRACED,
+                    child,
+                )
+                .expect("the registry is open");
+            (Some(dispatch), None)
+        }
+        PROBE_HOLDS_END => (None, Some(hold_end(&held.ends, 4_096))),
+        other => panic!("the probe does not know what to hold: {other}"),
+    };
     let probe_rule = LivenessRule {
         regain_bound: Duration::from_millis(bound_ms),
         probe_interval: PROBE_INTERVAL,
@@ -294,8 +469,9 @@ async fn liveness_probe_process() {
     let started = start_liveness_lock(
         Arc::new(test_plan(&url)),
         &worker_id,
+        test_record(),
         probe_rule,
-        live,
+        held,
         ProcessExit::Standard,
     )
     .await
@@ -311,11 +487,18 @@ async fn liveness_probe_process() {
 struct Probe(Child);
 
 impl Probe {
+    /// A probe that holds one dispatch.
     fn start(url: &str, worker_id: &str, bound: Duration) -> Probe {
+        Probe::start_holding(url, worker_id, bound, PROBE_HOLDS_DISPATCH)
+    }
+
+    /// A probe that holds what `holds` names ([`PROBE_HOLDS_ENV`]).
+    fn start_holding(url: &str, worker_id: &str, bound: Duration, holds: &str) -> Probe {
         let child = Command::new(std::env::current_exe().expect("the test binary"))
             .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
             .env(PROBE_URL_ENV, url)
             .env(PROBE_WORKER_ENV, worker_id)
+            .env(PROBE_HOLDS_ENV, holds)
             .env(PROBE_BOUND_ENV, bound.as_millis().to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -810,11 +993,26 @@ async fn a_lock_lost_and_regained_within_the_bound_causes_no_recovery() {
 #[tokio::test]
 #[serial(timing)]
 async fn a_lock_lost_past_the_bound_makes_the_worker_fail_closed() {
+    fails_closed_past_the_bound(PROBE_HOLDS_DISPATCH).await;
+}
+
+/// The same with only an end held, whose write waits: the worker fails
+/// closed for it, before a peer can judge it gone.
+#[tokio::test]
+#[serial(timing)]
+async fn a_lock_lost_past_the_bound_with_only_a_held_end_makes_the_worker_fail_closed() {
+    fails_closed_past_the_bound(PROBE_HOLDS_END).await;
+}
+
+/// A probe that holds what `holds` names loses its lock and can open no new
+/// connection: it ends with [`LIVENESS_LOCK_LOST_EXIT_CODE`], not before its
+/// bound.
+async fn fails_closed_past_the_bound(holds: &str) {
     let pool = migrated_pool().await;
     let url = migrated_database_url().await;
     let worker_id = Uuid::new_v4().to_string();
     let bound = Duration::from_secs(1);
-    let mut probe = Probe::start(&url, &worker_id, bound);
+    let mut probe = Probe::start_holding(&url, &worker_id, bound, holds);
     let holder = wait_for_holder(&pool, &worker_id, None).await;
     let database: String = sql::query_scalar("SELECT current_database()::text")
         .fetch_one(&pool)
@@ -860,8 +1058,9 @@ async fn a_stopped_liveness_lock_is_released() {
     let started = start_liveness_lock(
         Arc::new(test_plan(&url)),
         &worker_id,
+        test_record(),
         rule(LivenessRecovery::LogOnly),
-        LiveDispatches::default(),
+        no_held_work(),
         ProcessExit::Standard,
     )
     .await
@@ -876,6 +1075,255 @@ async fn a_stopped_liveness_lock_is_released() {
         tokio::time::sleep(PASS_INTERVAL).await;
     }
     drop(started.holder);
+}
+
+/// The row of a started worker records its release line and its bounds in
+/// whole milliseconds, next to its generation.
+#[tokio::test]
+async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let record = LivenessRecord {
+        outage_tolerance: Duration::from_secs(25),
+        ..test_record()
+    };
+    let started = start_liveness_lock(
+        Arc::new(test_plan(&url)),
+        &worker_id,
+        record,
+        rule(LivenessRecovery::LogOnly),
+        no_held_work(),
+        ProcessExit::Standard,
+    )
+    .await
+    .expect("the lock is taken");
+
+    let stored: (i32, i64, i64, i64) = sql::query_as(
+        "SELECT release_line, regain_bound_ms, outage_tolerance_ms, lock_release_bound_ms
+         FROM horsies_worker_liveness WHERE worker_id = $1",
+    )
+    .bind(&worker_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the liveness row");
+    assert_eq!(
+        stored,
+        (
+            crate::broker::release_line::RELEASE_LINE.as_sql(),
+            60_000,
+            25_000,
+            // 300 s drain + 30 s outcome write drain + 10 s batcher close +
+            // 22.25 s of the steps after it.
+            362_250,
+        )
+    );
+    started.running.stop().await;
+    drop(started.holder);
+}
+
+/// A worker whose release line is not the settled line is refused at its
+/// start: the take tries no lock and writes no row, and the start error is
+/// not retryable.
+#[tokio::test]
+async fn a_start_on_a_database_of_another_line_tries_no_lock() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let own = crate::broker::release_line::RELEASE_LINE.as_sql();
+    let requested: String = sql::query_scalar(
+        "SELECT outcome FROM horsies_request_line_advance($1, $1 + 1, 'liveness test')",
+    )
+    .bind(own)
+    .fetch_one(&pool)
+    .await
+    .expect("request an advance away from this build's line");
+    assert_eq!(requested, "REQUESTED");
+    let worker_id = Uuid::new_v4().to_string();
+
+    let refused = start_liveness_lock(
+        Arc::new(test_plan(&url)),
+        &worker_id,
+        test_record(),
+        rule(LivenessRecovery::LogOnly),
+        no_held_work(),
+        ProcessExit::Standard,
+    )
+    .await
+    .err()
+    .expect("a worker of the line that drains is refused");
+
+    assert!(
+        matches!(
+            refused,
+            LivenessStartError::ReleaseLine(LivenessLineRefusal::Superseded { own: line, stored })
+                if line.as_sql() == own
+                    && stored == crate::broker::release_line::LineStage::AdvanceRequested {
+                        from: line,
+                        to: crate::broker::release_line::ReleaseLine::from_stored(own + 1)
+                            .unwrap(),
+                    }
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
+    assert_eq!(holder_backend(&pool, &worker_id).await, None);
+    let rows: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_worker_liveness WHERE worker_id = $1")
+            .bind(&worker_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count the liveness rows");
+    assert_eq!(rows, 0);
+}
+
+/// A holder of `worker_id` on `url`, outside a started lock: the values of
+/// [`test_record`] and the probe interval of the tests.
+fn test_holder(url: &str, worker_id: &str) -> Holder {
+    let record = test_record();
+    Holder {
+        plan: Arc::new(test_plan(url)),
+        worker_id: worker_id.to_owned(),
+        statement: LivenessTakeStatement::new(worker_id, record),
+        release_line: record.release_line,
+        probe_interval: PROBE_INTERVAL,
+        shared: SharedConfirmation::new(Instant::now()),
+        cancel: CancellationToken::new(),
+    }
+}
+
+/// Requests the advance from this build's line to the next on `pool`: the
+/// takes of this build are refused as superseded from then on.
+async fn request_advance_away_from_this_line(pool: &TestPool) -> LivenessLineRefusal {
+    let own = crate::broker::release_line::RELEASE_LINE;
+    let requested: String = sql::query_scalar(
+        "SELECT outcome FROM horsies_request_line_advance($1, $1 + 1, 'liveness test')",
+    )
+    .bind(own.as_sql())
+    .fetch_one(pool)
+    .await
+    .expect("request an advance away from this build's line");
+    assert_eq!(requested, "REQUESTED");
+    LivenessLineRefusal::Superseded {
+        own,
+        stored: crate::broker::release_line::LineStage::AdvanceRequested {
+            from: own,
+            to: crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
+                .expect("the next line is a line"),
+        },
+    }
+}
+
+/// The cause of the hold, or `None` while it is confirmed.
+fn lost_cause(shared: &SharedConfirmation) -> Option<String> {
+    match shared.read().hold {
+        Hold::Confirmed => None,
+        Hold::Lost { cause } => Some(cause),
+    }
+}
+
+/// After a loss, a new session whose take the release line refuses holds
+/// nothing, writes no generation, and keeps the hold lost with the refusal
+/// as its cause: the worker never counts it as a regain.
+#[tokio::test]
+async fn a_line_refusal_after_a_loss_keeps_the_hold_lost() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let holder = test_holder(&url, &worker_id);
+    let (session, answer) = LockSession::open(&holder.plan, holder.statement.clone())
+        .await
+        .expect("open the first session");
+    let take = answer
+        .lock_take(holder.release_line)
+        .expect("the settled line is admitted");
+    assert_eq!(take, LockTake::Taken);
+    let first = wait_for_holder(&pool, &worker_id, None).await;
+    let generation = wait_for_generation(&pool, &worker_id, None).await;
+    let refusal = request_advance_away_from_this_line(&pool).await;
+
+    let observed = async {
+        terminate(&pool, first).await;
+        let until = Instant::now() + WAIT;
+        while lost_cause(&holder.shared) != Some(refusal.to_string()) {
+            assert!(
+                Instant::now() < until,
+                "no new session met the refusal: {:?}",
+                lost_cause(&holder.shared)
+            );
+            tokio::time::sleep(PASS_INTERVAL).await;
+        }
+        let refused_at = holder.shared.read().confirmed_at;
+        // More reconnects pass; each one is refused again.
+        tokio::time::sleep(SESSION_LOCK_RECONNECT_FIRST * 4).await;
+        let after = holder.shared.read();
+        let backend = holder_backend(&pool, &worker_id).await;
+        let generation_after = committed_generation(&pool, &worker_id).await;
+        holder.cancel.cancel();
+        (refused_at, after, backend, generation_after)
+    };
+    let ((), (refused_at, after, backend, generation_after)) = tokio::join!(
+        hold(&holder, session, take, DroppedSessions::Recorded),
+        observed,
+    );
+
+    assert_eq!(
+        after.hold,
+        Hold::Lost {
+            cause: refusal.to_string()
+        }
+    );
+    assert_eq!(
+        after.confirmed_at, refused_at,
+        "a refused take confirms nothing"
+    );
+    assert_eq!(backend, None, "a refused take holds no lock");
+    assert_eq!(generation_after, Some(generation));
+}
+
+/// A session whose lock another session holds takes it again at each probe;
+/// once the release line refuses the take, the session ends as lost with the
+/// refusal as its cause, and the take neither took the lock nor wrote a row.
+#[tokio::test]
+async fn a_line_refusal_while_another_session_holds_the_lock_ends_the_session() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let holder = test_holder(&url, &worker_id);
+    let blocker = crate::test_support::connect(&url).await;
+    let blocker_pid: i32 = blocker
+        .query_one(
+            "SELECT pg_advisory_lock(horsies_worker_liveness_key($1))::text, pg_backend_pid()",
+            &[&worker_id],
+        )
+        .await
+        .expect("a session of the test takes the worker's lock")
+        .get(1);
+    let (mut session, answer) = LockSession::open(&holder.plan, holder.statement.clone())
+        .await
+        .expect("open the worker's session");
+    let take = answer
+        .lock_take(holder.release_line)
+        .expect("the settled line is admitted");
+    assert_eq!(take, LockTake::HeldElsewhere);
+    let refusal = request_advance_away_from_this_line(&pool).await;
+    let mut dropped = DroppedSessions::Recorded;
+
+    let end = tokio::time::timeout(
+        WAIT,
+        hold_session(&holder, &mut session, take, &mut dropped),
+    )
+    .await
+    .expect("the refused take ends the session");
+
+    match end {
+        HoldEnd::Lost(cause) => assert_eq!(cause, refusal.to_string()),
+        HoldEnd::Stopped => panic!("the session ended without a stop being asked for"),
+    }
+    assert_eq!(dropped, DroppedSessions::Recorded);
+    assert_eq!(holder_backend(&pool, &worker_id).await, Some(blocker_pid));
+    assert_eq!(committed_generation(&pool, &worker_id).await, None);
+    drop(session);
+    drop(blocker);
 }
 
 /// The sequence of #1923 on a live worker: a read finds its lock free (loss
@@ -1105,7 +1553,7 @@ fn immediate_exit_probe() {
     let context = WatchContext {
         shared: SharedConfirmation::new(Instant::now()),
         rule: rule(LivenessRecovery::FailClosed),
-        live: LiveDispatches::default(),
+        held: no_held_work(),
         exit: ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly),
     };
     let _watch = std::thread::spawn(move || {

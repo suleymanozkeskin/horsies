@@ -104,7 +104,7 @@ from horsies.core.telemetry.attempt_span import (
     BodyEndOrder,
     BodyFirst,
     DeadlineFirst,
-    OperatorCancelFirst,
+    ParentStopFirst,
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import NoFrameYet, ParentFrameInbox
@@ -161,6 +161,7 @@ from horsies.core.worker.run_cancel import (
     EndCancelled,
     EndNotCancelled,
     RunCancel,
+    parent_stop_cause,
 )
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
 from horsies.core.worker.run_mark import (
@@ -621,7 +622,7 @@ class SeatLoop:
         """Take frames from ``inbox`` until the stop frame. Returns then.
 
         Each run frame runs on ``started``. A cancel frame goes to its run
-        (``_operator_cancel``). A run frame when every seat is taken, a
+        (``_parent_stop``). A run frame when every seat is taken, a
         dispatch number in use, a stop frame while runs are in flight, or a
         frame of an isolated child is a parent defect: the process ends with
         ``BAD_PARENT_FRAME_EXIT_CODE``.
@@ -636,7 +637,7 @@ class SeatLoop:
                 case core.SharedRunFrame():
                     self._start(frame, started)
                 case core.CancelRunFrame():
-                    self._operator_cancel(frame)
+                    self._parent_stop(frame)
                 case core.StopFrame():
                     if self._seats:
                         _exit_for_defect(
@@ -710,11 +711,12 @@ class SeatLoop:
         )
         task.add_done_callback(functools.partial(self._finish, frame.dispatch))
 
-    def _operator_cancel(self, frame: core.CancelRunFrame) -> None:
-        """An operator cancelled the task of a run.
+    def _parent_stop(self, frame: core.CancelRunFrame) -> None:
+        """The parent stopped a run: an operator cancelled its task, or its
+        claim is lost (``frame.cause``).
 
         A run before its deadline whose coroutine has not returned takes
-        the cancel (``RunCancel.request_operator``): with its body running,
+        the cancel with its cause (``RunCancel.request_stop``): with its body running,
         its task is cancelled, ``CancelFiredFrame`` goes out, and the cancel
         grace starts; with its start write in flight, the body will not
         start. Its deadline no longer applies. Any other run ignores the
@@ -748,7 +750,7 @@ class SeatLoop:
                     seat.stop,
                 )
                 return
-        match seat.cancel.request_operator():
+        match seat.cancel.request_stop(parent_stop_cause(frame.cause)):
             case CancelToBody():
                 seat.task.cancel()
                 self._signalled(dispatch, seat)
@@ -825,7 +827,7 @@ class SeatLoop:
             case _Stop.CANCELLED | _Stop.SECOND_CANCEL | _Stop.STUCK:
                 return DeadlineFirst()
             case _Cancelled():
-                return OperatorCancelFirst()
+                return ParentStopFirst()
             case (
                 _Stop.NO_DEADLINE
                 | _Stop.BEFORE_DEADLINE

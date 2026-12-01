@@ -16,12 +16,23 @@
 //! - With it off, no reaper fails a RUNNING row: late beats are logged and
 //!   the worker runs on. A writer that dies is logged once, and the worker
 //!   runs on without runner beats.
-//! - The registry of held dispatches also routes an operator cancel to the
-//!   slot that holds the run ([`LiveDispatches::request_cancel`]). A
-//!   dispatch whose task was cancelled gets no beat: the cancel moved its
-//!   row to history. A held dispatch whose beat did not land is a beat miss
-//!   ([`LiveDispatches::next_beat_misses`]): the cancel router reads whether
-//!   an operator cancelled it, for a cancel notice that the listener lost.
+//! - The registry of held dispatches also routes a stop to the slot that
+//!   holds the run ([`LiveDispatches::request_stop`]): an operator cancel,
+//!   or the loss of the claim ([`StopCause`]). A dispatch with a stop gets
+//!   no beat: its row is in history or at another claim. A held dispatch
+//!   whose beat did not land is a beat miss
+//!   ([`LiveDispatches::next_beat_misses`]): the cancel router reads its
+//!   claim state.
+//! - The beat statement also answers, on the beat connection, for each sent
+//!   run that the fence gives no beat while its claim holds: a row that is
+//!   CLAIMED (not started), or RUNNING with the finalizing marker, at this
+//!   worker and claim generation (`HELD_WITHOUT_BEAT`).
+//! - A beat pass covers the held runs for the fail-closed watchdog when each
+//!   run that it sent got its beat or was answered as held without a beat.
+//!   Only a run with neither answer is a miss, and the pass is covered once
+//!   the claim state of each miss was read ([`PassCoverage::confirm`]). So
+//!   a healthy worker whose runs are held needs no read on the main pool to
+//!   stay covered: a starved main pool cannot fail it closed.
 
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
@@ -36,9 +47,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
-use crate::broker::cancelled_runs::RunClaim;
-use crate::broker::core_rows::column;
+use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::pools::PoolSettingsError;
+use crate::broker::run_claim_states::{LostEvidence, RunClaim};
 use crate::core::config::recovery::{RecoveryConfig, FAIL_CLOSED_WINDOW_DIVISOR};
 use crate::core::PostgresConfig;
 use crate::db::{
@@ -59,7 +70,7 @@ use crate::worker::thread_dispatch::with_starter_dispatch;
 pub const RUNNER_HEARTBEAT_LOST_EXIT_CODE: i32 = 77;
 
 /// How often the watchdog reads the time since the last beat.
-const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 /// After it failed closed and asked the worker to stop, the watchdog waits
 /// this long for the stop, then ends the process (Python
@@ -101,26 +112,44 @@ const DEAD_WRITER_LINE: &str = "the runner heartbeat writer died";
 /// like every other write of a dispatch: this worker, and the claim
 /// generation of the dispatch. A row with the finalizing marker gets no beat:
 /// its attempt has ended, and the reaper reads the marker for that row.
-/// Returns the task id and the claim generation of each dispatch whose beat
-/// landed; the insert runs to its end whatever the outer select reads.
+///
+/// Returns one row per sent run whose claim holds, with its answer:
+/// - `LANDED`: the row is RUNNING with no finalizing marker, and its beat
+///   landed.
+/// - `HELD_WITHOUT_BEAT`: the row is CLAIMED (not started), or RUNNING with
+///   the finalizing marker, at this worker and claim generation. The fence
+///   gives it no beat, and this answer proves on the beat connection that
+///   its claim holds.
+///
+/// A sent run with no row is a beat miss. The insert runs to its end
+/// whatever the outer select reads.
 const INSERT_RUNNER_HEARTBEATS_SQL: &str = "\
-WITH due AS (
-    SELECT t.id, d.claimed_at
+WITH held AS (
+    SELECT t.id, d.claimed_at, t.status, t.finalizing_at
     FROM unnest($4::uuid[], $5::timestamptz[]) AS d(task_id, claimed_at)
     JOIN horsies_tasks t ON t.id = d.task_id
-    WHERE t.status = 'RUNNING'
+    WHERE t.status IN ('CLAIMED', 'RUNNING')
       AND t.claimed_by_worker_id = $1::varchar
       AND t.claimed_at = d.claimed_at
-      AND t.finalizing_at IS NULL
+), due AS (
+    SELECT held.id, held.claimed_at
+    FROM held
+    WHERE held.status = 'RUNNING'
+      AND held.finalizing_at IS NULL
 ), landed AS (
     INSERT INTO horsies_heartbeats (task_id, sender_id, role, sent_at, hostname, pid)
     SELECT due.id, $1::varchar, 'runner', NOW(), $2::varchar, $3::integer
     FROM due
     RETURNING task_id
 )
-SELECT due.id AS task_id, due.claimed_at AS claimed_at
+SELECT due.id AS task_id, due.claimed_at AS claimed_at, 'LANDED'::text AS answer
 FROM due
-JOIN landed ON landed.task_id = due.id";
+JOIN landed ON landed.task_id = due.id
+UNION ALL
+SELECT held.id AS task_id, held.claimed_at AS claimed_at, 'HELD_WITHOUT_BEAT'::text AS answer
+FROM held
+WHERE held.status = 'CLAIMED'
+   OR held.finalizing_at IS NOT NULL";
 
 /// [`INSERT_RUNNER_HEARTBEATS_SQL`] with its parameter types: worker id,
 /// hostname, pid, task ids, claim generations.
@@ -144,8 +173,7 @@ pub const BEAT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The child process of the executor that runs a held dispatch: what the
 /// fail-closed watchdog needs to mark it and kill its session, and the bell
-/// of the slot that serves it, which an operator cancel of the dispatch
-/// rings.
+/// of the slot that serves it, which a stop of the dispatch rings.
 #[derive(Clone)]
 pub struct HeldChild {
     pub id: ChildId,
@@ -155,10 +183,10 @@ pub struct HeldChild {
     pub cancel_bell: CancelBell,
 }
 
-/// Wakes the slot of a held dispatch when an operator cancel is routed to
-/// the dispatch. A ring while the slot does not wait is kept: the next
+/// Wakes the slot of a held dispatch when a stop is routed to the dispatch.
+/// A ring while the slot does not wait is kept: the next
 /// [`CancelBell::rung`] completes at once. A slot that wakes reads which of
-/// its dispatches have a cancel with [`HeldDispatch::take_cancel`].
+/// its dispatches have a stop with [`HeldDispatch::take_stop`].
 #[derive(Clone, Default)]
 pub struct CancelBell(Arc<Notify>);
 
@@ -174,14 +202,25 @@ impl CancelBell {
     }
 }
 
-/// Whether an operator cancel was routed to a held dispatch.
+/// Why the run of a held dispatch must stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CancelMark {
+pub enum StopCause {
+    /// An operator cancelled the task with the policy `INCLUDE_RUNNING`: the
+    /// cancel statement recorded the attempt and moved the row to history.
+    OperatorCancel,
+    /// The claim of the run is lost, for good: recovery or another claim
+    /// took the task. The run writes nothing; its fenced writes are refused.
+    ClaimLost(LostEvidence),
+}
+
+/// Whether a stop was routed to a held dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopMark {
     NotRequested,
-    /// The router routed a cancel; the slot has not taken it.
-    Requested,
-    /// The slot took the cancel.
-    Taken,
+    /// The router routed a stop; the slot has not taken it.
+    Requested(StopCause),
+    /// The slot took the stop.
+    Taken(StopCause),
 }
 
 /// One dispatch the registry holds.
@@ -193,29 +232,29 @@ struct LiveDispatch {
     /// The log fields of the attempt that the dispatch runs.
     log: AttemptLog,
     child: HeldChild,
-    cancel: CancelMark,
+    stop: StopMark,
 }
 
-/// What [`LiveDispatches::request_cancel`] did with a cancel of a run. A
-/// held run names the log fields of its attempt.
+/// What [`LiveDispatches::request_stop`] did with a stop of a run. A held
+/// run names the log fields of its attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CancelRouting {
+pub enum StopRouting {
     /// The dispatch of the run is held: its slot was told.
     Routed { log: AttemptLog },
     /// No dispatch of this task at this claim generation is held: it ended,
     /// it runs on another worker, or the registry was closed.
     NotHeld,
-    /// A cancel of the run was routed already.
-    AlreadyRequested { log: AttemptLog },
+    /// A stop of the run was routed already, for `first`; this stop changed
+    /// nothing.
+    AlreadyRequested { log: AttemptLog, first: StopCause },
 }
 
-/// Whether a held dispatch has an operator cancel that its slot has not
-/// taken.
+/// Whether a held dispatch has a stop that its slot has not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CancelTake {
-    /// A cancel was routed to the dispatch; this read took it. Later reads
-    /// give `NoRequest`.
-    Requested,
+pub enum StopTake {
+    /// A stop was routed to the dispatch for `cause`; this read took it.
+    /// Later reads give `NoRequest`.
+    Requested(StopCause),
     NoRequest,
 }
 
@@ -234,10 +273,40 @@ struct Registry {
     /// dispatch cannot remove a later dispatch of the same task.
     held: BTreeMap<u64, LiveDispatch>,
     next_ticket: u64,
-    /// The held dispatches with no cancel whose beat did not land in the
-    /// last beat pass, until the cancel router takes them. At most the held
-    /// dispatches.
-    beat_misses: Vec<RunClaim>,
+    /// The misses of the last beat pass that had any, until the cancel
+    /// router takes them. At most the held dispatches.
+    beat_misses: NotedMisses,
+}
+
+/// The misses of a beat pass that wait for the cancel router.
+enum NotedMisses {
+    /// No pass with misses waits.
+    NoneNoted,
+    Noted(BeatMisses),
+}
+
+/// The held runs with no stop whose beat did not land in one beat pass, and
+/// the coverage of that pass, which the read of their claim states confirms.
+pub struct BeatMisses {
+    pub runs: Vec<RunClaim>,
+    pub pass: PassCoverage,
+}
+
+/// The coverage of a beat pass whose misses wait for the read of their claim
+/// states: confirmed, the pass counts as covered from `counts_from`.
+/// Dropped unconfirmed, it counts for nothing.
+pub struct PassCoverage {
+    coverage: SharedCoverage,
+    counts_from: Instant,
+}
+
+impl PassCoverage {
+    /// The pass covers the held runs from its window start: every run that it
+    /// sent got its beat, or the claim state of each miss was read. A
+    /// coverage that a later pass moved further stays.
+    pub fn confirm(self) {
+        self.coverage.record_confirmed(self.counts_from);
+    }
 }
 
 /// The runner heartbeats failed closed: no beat covers a new dispatch. The
@@ -247,7 +316,7 @@ struct Registry {
 pub struct RegistryClosed;
 
 /// The dispatches this worker holds: task id, claim generation and the
-/// child that runs each, with the operator cancel of each.
+/// child that runs each, with the stop of each.
 ///
 /// A dispatch is held from its send until its end is read, a kill is sent
 /// to its child, or its child's exit is seen; the [`HeldDispatch`] guard
@@ -267,7 +336,7 @@ impl Default for LiveDispatches {
                 state: RegistryState::Open,
                 held: BTreeMap::new(),
                 next_ticket: 1,
-                beat_misses: Vec::new(),
+                beat_misses: NotedMisses::NoneNoted,
             })),
             beat_misses_noted: Arc::new(Notify::new()),
         }
@@ -313,7 +382,7 @@ impl LiveDispatches {
                 claimed_at,
                 log,
                 child,
-                cancel: CancelMark::NotRequested,
+                stop: StopMark::NotRequested,
             },
         );
         Ok(HeldDispatch {
@@ -323,50 +392,58 @@ impl LiveDispatches {
     }
 
     /// The held task ids and their claim generations, in matching order:
-    /// the dispatches that the beats cover. A dispatch with an operator
-    /// cancel is left out: the cancel moved its row to history. Empty after
+    /// the dispatches that the beats cover. A dispatch with a stop is left
+    /// out: its row is in history or at another claim. Empty after
     /// [`LiveDispatches::close`].
     fn snapshot(&self) -> (Vec<Uuid>, Vec<DateTime<Utc>>) {
         self.lock()
             .held
             .values()
-            .filter(|dispatch| dispatch.cancel == CancelMark::NotRequested)
+            .filter(|dispatch| dispatch.stop == StopMark::NotRequested)
             .map(|dispatch| (dispatch.task_id, dispatch.claimed_at))
             .unzip()
     }
 
-    /// Route an operator cancel of the run of `task_id` at the claim
+    /// Route a stop for `cause` of the run of `task_id` at the claim
     /// generation `claimed_at` to the slot that holds its dispatch: mark the
     /// dispatch and ring the bell of its slot. A dispatch of the same task
-    /// at another claim generation is another run, and is not marked.
-    pub fn request_cancel(&self, task_id: Uuid, claimed_at: DateTime<Utc>) -> CancelRouting {
+    /// at another claim generation is another run, and is not marked. The
+    /// first stop of a run stays.
+    pub fn request_stop(
+        &self,
+        task_id: Uuid,
+        claimed_at: DateTime<Utc>,
+        cause: StopCause,
+    ) -> StopRouting {
         let mut registry = self.lock();
         let Some(dispatch) = registry
             .held
             .values_mut()
             .find(|dispatch| dispatch.task_id == task_id && dispatch.claimed_at == claimed_at)
         else {
-            return CancelRouting::NotHeld;
+            return StopRouting::NotHeld;
         };
         let log = dispatch.log;
-        match dispatch.cancel {
-            CancelMark::NotRequested => {
-                dispatch.cancel = CancelMark::Requested;
+        match dispatch.stop {
+            StopMark::NotRequested => {
+                dispatch.stop = StopMark::Requested(cause);
                 dispatch.child.cancel_bell.ring();
-                CancelRouting::Routed { log }
+                StopRouting::Routed { log }
             }
-            CancelMark::Requested | CancelMark::Taken => CancelRouting::AlreadyRequested { log },
+            StopMark::Requested(first) | StopMark::Taken(first) => {
+                StopRouting::AlreadyRequested { log, first }
+            }
         }
     }
 
-    /// The runs of the held dispatches with no cancel: the runs whose cancel
-    /// the cancel router reads after the listener lost notices. At most the
-    /// held dispatches.
-    pub fn cancel_candidates(&self) -> Vec<RunClaim> {
+    /// The runs of the held dispatches with no stop: the runs whose claim
+    /// state the cancel router reads after the listener lost notices. At
+    /// most the held dispatches.
+    pub fn stop_candidates(&self) -> Vec<RunClaim> {
         self.lock()
             .held
             .values()
-            .filter(|dispatch| dispatch.cancel == CancelMark::NotRequested)
+            .filter(|dispatch| dispatch.stop == StopMark::NotRequested)
             .map(|dispatch| RunClaim {
                 task_id: dispatch.task_id,
                 claimed_at: dispatch.claimed_at,
@@ -374,40 +451,56 @@ impl LiveDispatches {
             .collect()
     }
 
-    /// Note the beat pass that sent `sent` and landed `landed`: the runs of
-    /// `sent` that are still held with no cancel and did not land are its
-    /// misses. They replace the misses of the last pass that the router did
-    /// not take; when there are any, the router is woken.
-    fn note_beat_misses(&self, sent: &[RunClaim], landed: &[RunClaim]) {
+    /// Note the beat pass `pass` that sent `sent` and got `answers`: the
+    /// runs of `sent` that are still held with no stop, and whose claim the
+    /// statement did not prove held (no landed beat, no held-without-beat
+    /// answer; every such run when the answers did not read), are its
+    /// misses. With no miss the pass is covered now: a run that is CLAIMED
+    /// or finalizing needs no read on the main pool. Misses replace those of
+    /// an earlier pass that the router did not take, and wake the router,
+    /// which confirms the pass once it read their claim states.
+    fn note_pass(&self, sent: &[RunClaim], answers: &BeatAnswers, pass: PassCoverage) {
         let mut registry = self.lock();
         let misses: Vec<RunClaim> = sent
             .iter()
-            .filter(|run| !landed.contains(*run))
+            .filter(|run| !answers.proves_held(run))
             .filter(|run| {
                 registry.held.values().any(|dispatch| {
                     dispatch.task_id == run.task_id
                         && dispatch.claimed_at == run.claimed_at
-                        && dispatch.cancel == CancelMark::NotRequested
+                        && dispatch.stop == StopMark::NotRequested
                 })
             })
             .copied()
             .collect();
-        let noted = !misses.is_empty();
-        registry.beat_misses = misses;
-        drop(registry);
-        match noted {
-            true => self.beat_misses_noted.notify_one(),
-            false => {}
+        match misses.is_empty() {
+            true => {
+                registry.beat_misses = NotedMisses::NoneNoted;
+                drop(registry);
+                pass.confirm();
+            }
+            false => {
+                registry.beat_misses = NotedMisses::Noted(BeatMisses { runs: misses, pass });
+                drop(registry);
+                self.beat_misses_noted.notify_one();
+            }
         }
     }
 
     /// Wait for the misses of a beat pass, and take them: the held runs
-    /// with no cancel whose beat did not land. A pass whose misses were
-    /// replaced by a later pass before this read gives the later misses;
-    /// empty when every miss ended or was cancelled since.
-    pub async fn next_beat_misses(&self) -> Vec<RunClaim> {
-        self.beat_misses_noted.notified().await;
-        std::mem::take(&mut self.lock().beat_misses)
+    /// with no stop whose beat did not land, with the coverage of their
+    /// pass. A pass whose misses were replaced by a later pass before this
+    /// read gives the later misses; a later pass with no miss clears them,
+    /// and the wait goes on.
+    pub async fn next_beat_misses(&self) -> BeatMisses {
+        loop {
+            self.beat_misses_noted.notified().await;
+            let noted = std::mem::replace(&mut self.lock().beat_misses, NotedMisses::NoneNoted);
+            match noted {
+                NotedMisses::Noted(misses) => return misses,
+                NotedMisses::NoneNoted => {}
+            }
+        }
     }
 
     /// Whether a task is held now: a task whose row a peer must not recover
@@ -444,20 +537,20 @@ impl LiveDispatches {
 }
 
 impl HeldDispatch {
-    /// Take the operator cancel that the router routed to this dispatch,
-    /// once: `Requested` for the first read after the route, `NoRequest`
-    /// for every other read, and after the registry was closed.
-    pub fn take_cancel(&self) -> CancelTake {
+    /// Take the stop that the router routed to this dispatch, once:
+    /// `Requested` with its cause for the first read after the route,
+    /// `NoRequest` for every other read, and after the registry was closed.
+    pub fn take_stop(&self) -> StopTake {
         let mut registry = self.live.lock();
         let Some(dispatch) = registry.held.get_mut(&self.ticket) else {
-            return CancelTake::NoRequest;
+            return StopTake::NoRequest;
         };
-        match dispatch.cancel {
-            CancelMark::Requested => {
-                dispatch.cancel = CancelMark::Taken;
-                CancelTake::Requested
+        match dispatch.stop {
+            StopMark::Requested(cause) => {
+                dispatch.stop = StopMark::Taken(cause);
+                StopTake::Requested(cause)
             }
-            CancelMark::NotRequested | CancelMark::Taken => CancelTake::NoRequest,
+            StopMark::NotRequested | StopMark::Taken(_) => StopTake::NoRequest,
         }
     }
 }
@@ -537,6 +630,32 @@ impl StaleRunningRecovery {
     }
 }
 
+/// A coverage that a test reads, and the passes it confirms.
+#[cfg(test)]
+pub(crate) struct TestCoverage(SharedCoverage);
+
+#[cfg(test)]
+impl TestCoverage {
+    /// A coverage that counts from `at`.
+    pub(crate) fn starting_at(at: Instant) -> Self {
+        Self(SharedCoverage::new(at))
+    }
+
+    /// A pass of this coverage that counts from `counts_from` once
+    /// confirmed.
+    pub(crate) fn pass_from(&self, counts_from: Instant) -> PassCoverage {
+        PassCoverage {
+            coverage: self.0.clone(),
+            counts_from,
+        }
+    }
+
+    /// From when the watchdog counts now.
+    pub(crate) fn covered_at(&self) -> Instant {
+        self.0.read().covered_at
+    }
+}
+
 /// Half of the stale threshold: the time with no landed beat after which the
 /// worker fails closed.
 pub(crate) fn fail_closed_window(threshold: Duration) -> Duration {
@@ -600,16 +719,23 @@ impl SharedCoverage {
             .clone()
     }
 
-    /// Record a covered pass; returns the failures it ended.
-    fn record_covered(&self, covered_at: Instant) -> u32 {
+    /// Record a pass whose write ran (or that held no dispatch); returns
+    /// the failed writes it ended. It moves no coverage: a pass covers once
+    /// it is confirmed ([`SharedCoverage::record_confirmed`]).
+    fn record_pass_ran(&self) -> u32 {
         let mut coverage = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let ended = coverage.consecutive_failures;
-        *coverage = Coverage {
-            covered_at,
-            consecutive_failures: 0,
-            last_failure: LastFailure::NoFailure,
-        };
+        coverage.consecutive_failures = 0;
+        coverage.last_failure = LastFailure::NoFailure;
         ended
+    }
+
+    /// Record a confirmed pass that covers from `covered_at`. A coverage
+    /// that is later already stays: a pass confirmed after a later pass
+    /// moves nothing back.
+    fn record_confirmed(&self, covered_at: Instant) {
+        let mut coverage = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        coverage.covered_at = coverage.covered_at.max(covered_at);
     }
 
     /// Record a failed write; returns the failures in a row.
@@ -629,14 +755,61 @@ pub struct BeatSender {
     pub pid: i32,
 }
 
-/// The outcome of one runner-beat statement.
+/// How the runner-beat statement answered for one run that it sent (the
+/// `answer` column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BeatAnswer {
+    /// `LANDED`: the run passed the fence and got its beat.
+    Landed,
+    /// `HELD_WITHOUT_BEAT`: the claim of the run holds at this worker and
+    /// claim generation, and the fence gives it no beat: its row is CLAIMED
+    /// (not started) or finalizing.
+    HeldWithoutBeat,
+}
+
+impl BeatAnswer {
+    /// The answer of the column text `text`, or `None` for a text outside
+    /// the statement's contract. Pure.
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "LANDED" => Some(Self::Landed),
+            "HELD_WITHOUT_BEAT" => Some(Self::HeldWithoutBeat),
+            _ => None,
+        }
+    }
+}
+
+/// What one runner-beat statement that ran answered for the runs it sent.
 #[derive(Debug)]
-enum BeatWrite {
-    /// The statement ran; these runs passed the fence and got their beat.
-    Landed(Vec<RunClaim>),
-    /// The statement ran, and a returned row did not decode: the beats
-    /// landed, and which runs they covered is not known.
-    LandedNotRead,
+enum BeatAnswers {
+    /// Every returned row decoded. A sent run in neither list is a beat
+    /// miss.
+    Read {
+        /// These runs passed the fence and got their beat.
+        landed: Vec<RunClaim>,
+        /// The claims of these runs hold at this worker and claim
+        /// generation, and the fence gives them no beat: CLAIMED (not
+        /// started) or finalizing.
+        held_without_beat: Vec<RunClaim>,
+    },
+    /// A returned row did not decode: which runs the statement answered for
+    /// is not known, so every run sent counts as a miss.
+    NotRead,
+}
+
+impl BeatAnswers {
+    /// Whether the statement proved, on the beat connection, that the claim
+    /// of `run` holds: its beat landed, or it is held without a beat. No
+    /// run is proved when the rows did not read. Pure.
+    fn proves_held(&self, run: &RunClaim) -> bool {
+        match self {
+            Self::Read {
+                landed,
+                held_without_beat,
+            } => landed.contains(run) || held_without_beat.contains(run),
+            Self::NotRead => false,
+        }
+    }
 }
 
 /// Write one runner-beat statement for the given dispatches, in autocommit
@@ -650,7 +823,7 @@ async fn write_beats(
     task_ids: &[Uuid],
     claim_generations: &[DateTime<Utc>],
     deadline: WorkDeadline,
-) -> Result<BeatWrite, StatementFailure> {
+) -> Result<BeatAnswers, StatementFailure> {
     let bound = INSERT_RUNNER_HEARTBEATS
         .bind()
         .value(&sender.worker_id)
@@ -662,25 +835,47 @@ async fn write_beats(
     let rows = pool
         .query(CheckoutClass::Reserved, &bound, deadline)
         .await?;
-    let landed: Option<Vec<RunClaim>> = rows.iter().map(landed_run).collect();
-    Ok(match landed {
-        Some(landed) => BeatWrite::Landed(landed),
-        None => BeatWrite::LandedNotRead,
+    let answered: Option<Vec<(RunClaim, BeatAnswer)>> = rows.iter().map(answered_run).collect();
+    Ok(match answered {
+        Some(answered) => {
+            let (landed, held_without_beat): (Vec<_>, Vec<_>) = answered
+                .into_iter()
+                .partition(|(_, answer)| *answer == BeatAnswer::Landed);
+            BeatAnswers::Read {
+                landed: landed.into_iter().map(|(run, _)| run).collect(),
+                held_without_beat: held_without_beat.into_iter().map(|(run, _)| run).collect(),
+            }
+        }
+        None => BeatAnswers::NotRead,
     })
 }
 
-/// The run of one row of the beat statement, or `None` when a column does
-/// not decode (logged).
-fn landed_run(row: &Row) -> Option<RunClaim> {
+/// The run and the answer of one row of the beat statement, or `None` when
+/// a column does not decode or the answer is outside the contract (logged).
+fn answered_run(row: &Row) -> Option<(RunClaim, BeatAnswer)> {
     let statement = &INSERT_RUNNER_HEARTBEATS;
     let read = column::<Uuid>(row, statement, "task_id").and_then(|task_id| {
-        column::<DateTime<Utc>>(row, statement, "claimed_at").map(|claimed_at| RunClaim {
-            task_id,
-            claimed_at,
+        column::<DateTime<Utc>>(row, statement, "claimed_at").and_then(|claimed_at| {
+            column::<String>(row, statement, "answer").and_then(|text| {
+                BeatAnswer::parse(&text)
+                    .map(|answer| {
+                        (
+                            RunClaim {
+                                task_id,
+                                claimed_at,
+                            },
+                            answer,
+                        )
+                    })
+                    .ok_or_else(|| RowDecodeError::Shape {
+                        statement: statement.name(),
+                        reason: format!("unknown beat answer '{text}'"),
+                    })
+            })
         })
     });
     match read {
-        Ok(run) => Some(run),
+        Ok(answered) => Some(answered),
         Err(error) => {
             tracing::error!(
                 %error,
@@ -1032,7 +1227,8 @@ async fn beat_once(
     let (task_ids, claim_generations) = live.snapshot();
     if task_ids.is_empty() {
         // No held task, so none is at risk.
-        let _ended = coverage.record_covered(started_at);
+        let _ended = coverage.record_pass_ran();
+        coverage.record_confirmed(started_at);
         return interval;
     }
     match write_beats(
@@ -1044,29 +1240,28 @@ async fn beat_once(
     )
     .await
     {
-        Ok(written) => {
+        Ok(answers) => {
             let landed_at = Instant::now();
-            match written {
-                BeatWrite::Landed(landed) => {
-                    let sent: Vec<RunClaim> = task_ids
-                        .iter()
-                        .zip(&claim_generations)
-                        .map(|(task_id, claimed_at)| RunClaim {
-                            task_id: *task_id,
-                            claimed_at: *claimed_at,
-                        })
-                        .collect();
-                    live.note_beat_misses(&sent, &landed);
-                }
-                BeatWrite::LandedNotRead => {}
-            }
             let counts_from = match stale_running {
                 StaleRunningRecovery::On { threshold } => {
                     window_start(threshold, started_at, landed_at)
                 }
                 StaleRunningRecovery::Off => landed_at,
             };
-            let ended = coverage.record_covered(counts_from);
+            let sent: Vec<RunClaim> = task_ids
+                .iter()
+                .zip(&claim_generations)
+                .map(|(task_id, claimed_at)| RunClaim {
+                    task_id: *task_id,
+                    claimed_at: *claimed_at,
+                })
+                .collect();
+            let ended = coverage.record_pass_ran();
+            let pass = PassCoverage {
+                coverage: coverage.clone(),
+                counts_from,
+            };
+            live.note_pass(&sent, &answers, pass);
             if ended > 0 {
                 tracing::info!(failed_attempts = ended, "runner heartbeat write recovered");
                 failure_log.reset();
@@ -1663,9 +1858,42 @@ mod tests {
         );
         assert!(describe(&verdict).contains("last error: connection refused"));
 
-        assert_eq!(coverage.record_covered(now + Duration::from_secs(11)), 2);
+        assert_eq!(coverage.record_pass_ran(), 2);
+        assert!(matches!(
+            check_coverage(&coverage.read(), window, now + Duration::from_secs(12)),
+            WatchVerdict::Overdue { .. }
+        ));
+        coverage.record_confirmed(now + Duration::from_secs(11));
         assert_eq!(
             check_coverage(&coverage.read(), window, now + Duration::from_secs(12)),
+            WatchVerdict::Current,
+        );
+    }
+
+    /// A pass that ran moves no coverage; its confirmation does. A pass
+    /// confirmed after a later pass moves nothing back.
+    #[test]
+    fn a_pass_covers_at_its_confirmation_and_never_moves_the_coverage_back() {
+        let now = Instant::now();
+        let coverage = SharedCoverage::new(now);
+        let window = Duration::from_secs(10);
+        let _ended = coverage.record_pass_ran();
+        assert_eq!(coverage.read().covered_at, now);
+
+        let later = PassCoverage {
+            coverage: coverage.clone(),
+            counts_from: now + Duration::from_secs(8),
+        };
+        let earlier = PassCoverage {
+            coverage: coverage.clone(),
+            counts_from: now + Duration::from_secs(4),
+        };
+        later.confirm();
+        earlier.confirm();
+
+        assert_eq!(coverage.read().covered_at, now + Duration::from_secs(8));
+        assert_eq!(
+            check_coverage(&coverage.read(), window, now + Duration::from_secs(17)),
             WatchVerdict::Current,
         );
     }
@@ -1696,10 +1924,11 @@ mod tests {
     #[test]
     fn the_runner_beat_statement_is_fenced() {
         for fence in [
-            "t.status = 'RUNNING'",
+            "t.status IN ('CLAIMED', 'RUNNING')",
             "t.claimed_by_worker_id = $1::varchar",
             "t.claimed_at = d.claimed_at",
-            "t.finalizing_at IS NULL",
+            "held.status = 'RUNNING'",
+            "held.finalizing_at IS NULL",
         ] {
             assert!(INSERT_RUNNER_HEARTBEATS_SQL.contains(fence), "{fence}");
         }
@@ -1796,10 +2025,27 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(
-            matches!(&written, BeatWrite::Landed(landed) if landed.len() == 1),
-            "{written:?}"
-        );
+        // The finalizing row is held without a beat; the rows of another
+        // worker and another claim generation get no answer.
+        match &written {
+            BeatAnswers::Read {
+                landed,
+                held_without_beat,
+            } => {
+                assert_eq!(
+                    landed.iter().map(|run| run.task_id).collect::<Vec<_>>(),
+                    vec![ids[0]],
+                );
+                assert_eq!(
+                    held_without_beat
+                        .iter()
+                        .map(|run| run.task_id)
+                        .collect::<Vec<_>>(),
+                    vec![ids[2]],
+                );
+            }
+            BeatAnswers::NotRead => panic!("the rows of the beat statement did not decode"),
+        }
         let beaten: Vec<Uuid> = sql::query_scalar(
             "SELECT task_id FROM horsies_heartbeats
              WHERE role = 'runner' AND sender_id = 'beat-worker' AND task_id = ANY($1)",

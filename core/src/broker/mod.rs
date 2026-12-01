@@ -1,7 +1,6 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod attempt_writes;
-pub mod cancelled_runs;
 pub mod child_writes;
 pub mod claims;
 pub mod class_budgets;
@@ -20,6 +19,7 @@ pub mod error;
 pub mod expiry_and_orphans;
 pub mod health;
 pub(crate) mod history_reads;
+pub mod installation;
 mod lifecycle_operations;
 #[cfg(test)]
 pub(crate) mod lifecycle_tests;
@@ -35,6 +35,7 @@ mod pgbouncer_contract_tests;
 pub mod pools;
 pub mod postgres;
 pub mod process_listener;
+pub(crate) mod release_line;
 pub mod result_types;
 pub mod row;
 pub(crate) mod run_claim_states;

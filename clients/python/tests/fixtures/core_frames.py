@@ -199,21 +199,37 @@ def shared_run_frame(
     return frame
 
 
-def isolated_cancel_frame(*, task_id: uuid.UUID) -> core.CancelRunFrame:
-    """A cancel of the isolated run of ``task_id``, as the core decodes it."""
+def isolated_cancel_frame(
+    *,
+    task_id: uuid.UUID,
+    cause: Literal['operator', 'claim_lost'] = 'operator',
+) -> core.CancelRunFrame:
+    """A stop of the isolated run of ``task_id`` for ``cause``, as the core
+    decodes it."""
     frame = _decoded(
-        {'kind': 'cancel_run', 'target': {'kind': 'isolated', 'task_id': str(task_id)}},
+        {
+            'kind': 'cancel_run',
+            'target': {'kind': 'isolated', 'task_id': str(task_id)},
+            'cause': cause,
+        },
     )
     assert isinstance(frame, core.CancelRunFrame), frame
     return frame
 
 
-def shared_cancel_frame(*, dispatch: int, task_id: uuid.UUID) -> core.CancelRunFrame:
-    """A cancel of the shared run ``dispatch``, as the core decodes it."""
+def shared_cancel_frame(
+    *,
+    dispatch: int,
+    task_id: uuid.UUID,
+    cause: Literal['operator', 'claim_lost'] = 'operator',
+) -> core.CancelRunFrame:
+    """A stop of the shared run ``dispatch`` for ``cause``, as the core
+    decodes it."""
     frame = _decoded(
         {
             'kind': 'cancel_run',
             'target': {'kind': 'shared', 'dispatch': dispatch, 'task_id': str(task_id)},
+            'cause': cause,
         },
     )
     assert isinstance(frame, core.CancelRunFrame), frame
@@ -284,7 +300,7 @@ def init_meta(
     imports: tuple[str, ...] = (),
     log_level: str = 'info',
     database_url: str = 'postgresql://user:secret@127.0.0.1:1/none',
-    protocol: int = 4,
+    protocol: int = 5,
     parent_sys_path: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """The metadata of an init frame of a Python child. A child replaces its

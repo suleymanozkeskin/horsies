@@ -373,9 +373,97 @@ async fn a_dead_writer_stops_the_worker() {
     end_child(spawner, spawned).await;
 }
 
+/// The heartbeat and history leaves that the worker start creates, for the
+/// beats of a seeded row.
+const SEEDED_ROW_COVERAGE_HORIZON: u32 = 2;
+
+/// The phase of a row that [`seed_row`] writes for the beat sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeededPhase {
+    /// RUNNING with no finalizing marker: its beat lands.
+    Running,
+    /// CLAIMED, not started: its claim holds, and the fence gives it no beat.
+    Claimed,
+    /// RUNNING with the finalizing marker: its claim holds, and the fence
+    /// gives it no beat.
+    Finalizing,
+}
+
+impl SeededPhase {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Running | Self::Finalizing => "RUNNING",
+            Self::Claimed => "CLAIMED",
+        }
+    }
+
+    fn finalizing(self) -> bool {
+        match self {
+            Self::Finalizing => true,
+            Self::Running | Self::Claimed => false,
+        }
+    }
+}
+
+/// One plain task of the beat sender ([`sender`]) on `pool` in `phase`.
+/// Returns its id and its claim generation.
+async fn seed_row(
+    pool: &crate::test_support::sql::TestPool,
+    phase: SeededPhase,
+) -> (Uuid, DateTime<Utc>) {
+    use crate::test_support::sql;
+    crate::core::history::maintenance::coverage::ensure_startup_coverage_in_pool(
+        &crate::broker::pools::core_pool_for_test_url(pool.url()),
+        crate::broker::core_rows::StatementLog::Off,
+        SEEDED_ROW_COVERAGE_HORIZON,
+        SEEDED_ROW_COVERAGE_HORIZON,
+        &[],
+    )
+    .await
+    .expect("partition coverage");
+    let task_id = Uuid::new_v4();
+    let claimed_at: DateTime<Utc> = sql::query_scalar("SELECT date_trunc('milliseconds', now())")
+        .fetch_one(pool)
+        .await
+        .expect("database clock");
+    sql::query(
+        "INSERT INTO horsies_tasks (
+            id, task_name, queue_name, priority, input, task_options, execution,
+            retention_class_key, sent_at, created_at, command_fingerprint_version,
+            command_fingerprint, idempotency_key_digest, status, enqueued_at,
+            claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
+            finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
+            worker_process_name, retry_count, max_retries, next_retry_at, good_until,
+            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            rerun_root_task_id
+        ) VALUES (
+            $1, 'beat_fail_closed_spec', 'default', 100, '{}', NULL, 'ISOLATED',
+            'forever', NOW(), NOW(), 1,
+            decode(repeat('00', 32), 'hex'), NULL, $4, NOW(),
+            $2, $3, CASE WHEN $4 = 'CLAIMED' THEN NOW() + interval '1 hour' END,
+            CASE WHEN $4 = 'RUNNING' THEN NOW() END,
+            CASE WHEN $5 THEN NOW() END, CASE WHEN $5 THEN $3 END, 7, 'beat-test-host',
+            'beat-test-process', 0, 0, NULL, NULL,
+            FALSE, NOW(), FALSE, NULL,
+            NULL
+        )",
+    )
+    .bind(task_id)
+    .bind(claimed_at)
+    .bind(sender().worker_id)
+    .bind(phase.status())
+    .bind(phase.finalizing())
+    .execute(pool)
+    .await
+    .expect("seed a task row");
+    (task_id, claimed_at)
+}
+
 /// Python `test_a_failed_write_inside_the_window_recovers`: writes fail for
 /// 0.7 s, well inside the 2 s window; the beat that lands then restarts the
-/// window, and the worker runs on past it.
+/// window, and the worker runs on past it. The held run has a RUNNING row,
+/// so its beat lands: a pass whose beat does not land covers nothing until
+/// the read of its claim state answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(timing)]
 async fn a_failed_write_inside_the_window_recovers() {
@@ -390,14 +478,10 @@ async fn a_failed_write_inside_the_window_recovers() {
     ));
     let spawner = Spawner::start().expect("the spawner starts");
     let (spawned, child) = sleeping_child(&spawner).await;
+    let (task_id, claimed_at) = seed_row(&database, SeededPhase::Running).await;
     let live = LiveDispatches::default();
     let _held = live
-        .hold(
-            Uuid::new_v4(),
-            Utc::now(),
-            AttemptLog::FIRST_UNTRACED,
-            child,
-        )
+        .hold(task_id, claimed_at, AttemptLog::FIRST_UNTRACED, child)
         .expect("the registry is open");
 
     let launched = launch_with_interval(
@@ -413,6 +497,100 @@ async fn a_failed_write_inside_the_window_recovers() {
     launched.still_watching();
     assert_eq!(*spawned.exit.borrow(), ExitState::Running);
     launched.stop().await;
+    end_child(spawner, spawned).await;
+}
+
+/// A main pool whose every checkout waits for a connection that never
+/// frees: a read of claim states never answers. It counts the reads it was
+/// asked for.
+#[derive(Default)]
+struct StarvedMainPool {
+    reads: AtomicU32,
+}
+
+impl crate::worker::cancel_router::ClaimStatesReader for StarvedMainPool {
+    async fn read_claim_states(
+        &self,
+        _runs: &[RunClaim],
+    ) -> Result<
+        Vec<crate::broker::run_claim_states::ClaimStateOfRun>,
+        crate::broker::run_claim_states::RunClaimStatesReadError,
+    > {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        std::future::pending().await
+    }
+}
+
+/// The beat-miss path of the cancel router on `reader`, until aborted.
+async fn route_beat_misses(live: LiveDispatches, reader: Arc<StarvedMainPool>) {
+    loop {
+        let misses = live.next_beat_misses().await;
+        let _step = crate::worker::cancel_router::on_step(
+            crate::worker::cancel_router::RouterStep::BeatMisses(misses),
+            &live,
+            reader.as_ref(),
+        )
+        .await;
+    }
+}
+
+/// The main pool is starved, so no read of claim states answers. The worker
+/// holds a RUNNING run (its beat lands), a CLAIMED run and a finalizing run
+/// (the fence gives them no beat). The beat statement answers the two held
+/// runs as held without a beat on the beat connection, so no pass has a
+/// miss, the router is never asked to read, and the worker runs on past the
+/// window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial(timing)]
+async fn a_starved_main_pool_does_not_fail_closed_a_worker_whose_runs_are_held() {
+    let database = crate::test_support::migrated_pool().await;
+    let pool = test_beat_pool(database.url());
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (spawned, child) = sleeping_child(&spawner).await;
+    let live = LiveDispatches::default();
+    let mut guards = Vec::new();
+    let mut running_task = None;
+    for phase in [
+        SeededPhase::Running,
+        SeededPhase::Claimed,
+        SeededPhase::Finalizing,
+    ] {
+        let (task_id, claimed_at) = seed_row(&database, phase).await;
+        if phase == SeededPhase::Running {
+            running_task = Some(task_id);
+        }
+        guards.push(
+            live.hold(task_id, claimed_at, AttemptLog::FIRST_UNTRACED, child.clone())
+                .expect("the registry is open"),
+        );
+    }
+    let running_task = running_task.expect("a running row was seeded");
+    let reader = Arc::new(StarvedMainPool::default());
+    let router = tokio::spawn(route_beat_misses(live.clone(), Arc::clone(&reader)));
+
+    let launched = launch_with_interval(
+        pool,
+        &live,
+        recovery_on(Duration::from_secs(2)),
+        RECOVERING_BEAT_INTERVAL,
+    );
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    launched.still_watching();
+    assert_eq!(reader.reads.load(Ordering::SeqCst), 0, "the router read claim states");
+    let beats: i64 = crate::test_support::sql::query_scalar(
+        "SELECT count(*) FROM horsies_heartbeats WHERE task_id = $1 AND role = 'runner'",
+    )
+    .bind(running_task)
+    .fetch_one(&database)
+    .await
+    .expect("count beats");
+    assert!(beats > 0, "no beat landed on the running row");
+    assert_eq!(*spawned.exit.borrow(), ExitState::Running);
+    launched.stop().await;
+    router.abort();
+    let _ended = router.await;
+    drop(guards);
     end_child(spawner, spawned).await;
 }
 

@@ -46,6 +46,11 @@ fn each_state_and_evidence_decodes_into_its_variant() {
             RunClaimState::Held(HeldPhase::Finalizing),
         ),
         (
+            "ENDED_BY_THIS_CLAIM",
+            "IN_HISTORY",
+            RunClaimState::EndedByThisClaim,
+        ),
+        (
             "CANCELLED_BY_OPERATOR",
             "CANCEL_ADMIN",
             RunClaimState::CancelledByOperator,
@@ -82,6 +87,7 @@ fn an_unknown_state_or_evidence_is_a_decode_error() {
         ("HELD", "IN_HISTORY"),
         ("CLAIM_LOST", "CANCEL_ADMIN"),
         ("CANCELLED_BY_OPERATOR", "NOT_FOUND"),
+        ("ENDED_BY_THIS_CLAIM", "NOT_FOUND"),
         ("LOST", "NOT_FOUND"),
         ("held", "running"),
     ] {

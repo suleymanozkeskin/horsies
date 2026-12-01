@@ -8,20 +8,24 @@
 //! | [`WorkerTelemetry::attempt_ended`], a run | `AttemptEnded` | `horsies.task.attempts`, `horsies.task.attempts.end_not_known`, `horsies.task.run.duration` |
 //! | [`WorkerTelemetry::attempt_recorded`] | `AttemptRecorded` | `horsies.task.record.duration`, `horsies.task.retries` |
 //! | [`WorkerTelemetry::finalize_retried`] | none | `horsies.finalize.retries` |
+//! | [`WorkerTelemetry::held_bytes_changed`] | none | `horsies.finalize.held_bytes` |
 //!
 //! A run whose task an operator cancelled counts with the outcome
 //! `CANCELLED` and the code `TASK_CANCELLED`, whether its child reported the
-//! end or the worker killed or lost the child after the cancel.
+//! end or the worker killed or lost the child after the cancel. A run that
+//! the worker stopped because its claim was lost gives its `AttemptEnded`
+//! and no attempt metric: this worker records no outcome for it.
 
 use chrono::Utc;
 use tokio::time::Instant;
 
 use super::{TelemetryOn, WorkerTelemetry};
+use crate::core::config::ByteSize;
 use crate::core::task::error::{error_code_label, OperationalCode, OutcomeCode, TaskErrorCode};
 use crate::events::{
     self, AttemptEnded, AttemptErrorCode, AttemptNotStarted, AttemptRecord, AttemptRecorded,
-    AttemptStart, ChildResult, OperatorCancelEnd, RetryCount, WorkerDecision, WorkerIdText,
-    WorkflowPlace,
+    AttemptStart, ChildResult, LostClaimEnd, OperatorCancelEnd, RetryCount, WorkerDecision,
+    WorkerIdText, WorkflowPlace,
 };
 use crate::telemetry::declared::ErrorCodeValue;
 use crate::telemetry::labels::ReleaseReason;
@@ -75,6 +79,9 @@ enum RanEnd<'a> {
     Decided { reason: WorkerDecision },
     /// The child was killed and its exit was not seen.
     NotKnown(ProcessId),
+    /// The claim was lost while the run held it, and the worker stopped the
+    /// run.
+    ClaimLost(LostClaimEnd),
 }
 
 /// What an end is, for its point.
@@ -125,6 +132,7 @@ fn kind_of(end: EndView<'_>) -> EndKind<'_> {
         EndView::Cancelled(CancelledEnd::ChildLost) => EndKind::Ran(RanEnd::Decided {
             reason: WorkerDecision::LostAfterCancel,
         }),
+        EndView::ClaimLost(end) => EndKind::Ran(RanEnd::ClaimLost(end)),
     }
 }
 
@@ -185,6 +193,7 @@ fn event_end(
             workflow: workflow_place(task.kind),
         },
         RanEnd::NotKnown(child_pid) => events::AttemptEnd::NotKnown { child_pid },
+        RanEnd::ClaimLost(end) => events::AttemptEnd::ClaimLost { end },
     }
 }
 
@@ -207,6 +216,9 @@ enum RanOutcome {
     Known(TaskAttemptOutcome, ErrorCodeValue),
     /// The exit of the child was not seen: recovery decides the row.
     NotKnown,
+    /// The claim was lost: recovery or the later claim records the outcome,
+    /// and this worker counts none.
+    NotRecordedHere,
 }
 
 /// What a settlement recorded, as the event holds it.
@@ -280,6 +292,21 @@ impl WorkerTelemetry {
             Self::Off => {}
             Self::On(on) => {
                 let _recorded = on.metrics.finalize_retries.add((stage,), 1);
+            }
+        }
+    }
+
+    /// The held ends of the worker now hold `held` bytes of results.
+    pub(crate) fn held_bytes_changed(&self, held: ByteSize) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                // A gauge holds an `f64`: exact up to 2^53 bytes, above every
+                // held results budget.
+                let _recorded = on
+                    .metrics
+                    .finalize_held_bytes
+                    .set((), held.size_bytes() as f64);
             }
         }
     }
@@ -386,6 +413,7 @@ impl TelemetryOn {
                 WorkerDecision::KilledAfterCancel | WorkerDecision::LostAfterCancel => cancelled(),
             },
             RanEnd::NotKnown(_) => RanOutcome::NotKnown,
+            RanEnd::ClaimLost(_) => RanOutcome::NotRecordedHere,
         }
     }
 
@@ -412,6 +440,7 @@ impl TelemetryOn {
                     .add((task_label, queue_label, task.execution), 1);
                 ErrorCodeValue::NO_ERROR_CODE
             }
+            RanOutcome::NotRecordedHere => ErrorCodeValue::NO_ERROR_CODE,
         };
         let _emitted = self.emit(|| AttemptEnded {
             at: Utc::now(),

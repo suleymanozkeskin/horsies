@@ -37,7 +37,7 @@ import type { ContextRefused } from "../workflow/context.ts";
 import type { BodyEnd, BodyObservation } from "./body-observer.ts";
 import type { LoopMarks } from "./run-table.ts";
 import { type RunMark, runStore } from "./run-store.ts";
-import { type CancelState, type RunControls, taskRuntimeOf, type ThreadTaskRuntime } from "./runtime.ts";
+import { type CancelCause, type CancelState, type RunControls, taskRuntimeOf, type ThreadTaskRuntime } from "./runtime.ts";
 import { thrownRecord } from "./thrown-error.ts";
 import { workflowInputOf } from "./workflow-input.ts";
 
@@ -192,11 +192,24 @@ function bodyEnd(run: BodyRun, outcome: StoredBodyOutcome): BodyEnd {
 
   switch (state.kind) {
     case "requested":
-      return state.cause === "DEADLINE" ? { kind: "timedOut" } : { kind: "cancelled" };
+      return endOfCancelCause(state.cause);
     case "notRequested":
       return outcome.kind === "value" ? { kind: "returned" } : { kind: "failed", code: outcome.parts.code.code };
     default:
       return unreachable(state, "bodyEnd");
+  }
+}
+
+/** The end that the core decides for a run whose signal fired with `cause`: a lost claim ends as a cancel, as in the core. Pure. */
+function endOfCancelCause(cause: CancelCause): BodyEnd {
+  switch (cause) {
+    case "DEADLINE":
+      return { kind: "timedOut" };
+    case "OPERATOR":
+    case "CLAIM_LOST":
+      return { kind: "cancelled" };
+    default:
+      return unreachable(cause, "endOfCancelCause");
   }
 }
 

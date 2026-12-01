@@ -38,6 +38,9 @@ use crate::broker::health::{
     WorkerPongPayload, WorkerStateSnapshot, WORKER_PING_CHANNEL,
 };
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
+use crate::broker::release_line::{
+    classify_missing_function, classify_producer_failure, ProducerFailure, RELEASE_LINE,
+};
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
     RawResultRecord, StoredEnvelopeText, TaskInfoRead, WorkerPingStep,
@@ -47,6 +50,10 @@ use crate::broker::workflow_claim_settle::{settle_claimed_workflow_tasks, ClaimD
 
 use crate::broker::client_family::{
     admit_family, recorded_family_from, ClientFamily, FamilyCheckError, FamilyCheckFailure,
+};
+use crate::broker::installation::{
+    read_installation_on, reset_installation_on, InstallationId, InstallationQueryFailure,
+    InstallationReset, RecordedInstallation,
 };
 use crate::broker::partition_maintenance::default_install_coverage;
 use crate::broker::process_listener::{
@@ -911,6 +918,16 @@ impl<'a> CheckedSend<'a> {
     }
 }
 
+/// The installation id that a handle keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptInstallation {
+    /// No read recorded an id yet.
+    NotRead,
+    /// The id that the first recorded read, or this handle's last reset,
+    /// gave.
+    Read(InstallationId),
+}
+
 /// PostgreSQL-backed task broker.
 ///
 /// Every statement runs on the statement layer's pools (`core`:
@@ -940,6 +957,9 @@ pub struct PostgresBroker {
     client_family: ClientFamily,
     /// Set once the family check before the first write passed.
     client_family_admitted: tokio::sync::OnceCell<()>,
+    /// The installation id that this handle read, or `NotRead`
+    /// ([`PostgresBroker::installation`]).
+    installation: std::sync::Mutex<KeptInstallation>,
     /// Whether this broker saw the staged result function published. The
     /// result read keeps it ([`read_task_result`]).
     result_reader: ResultReaderSeen,
@@ -1015,6 +1035,7 @@ impl PostgresBroker {
             install_coverage: default_install_coverage(),
             client_family: family,
             client_family_admitted: tokio::sync::OnceCell::new(),
+            installation: std::sync::Mutex::new(KeptInstallation::NotRead),
             result_reader: ResultReaderSeen::default(),
         }
     }
@@ -1180,6 +1201,7 @@ impl PostgresBroker {
             install_coverage: default_install_coverage(),
             client_family: family,
             client_family_admitted: tokio::sync::OnceCell::new(),
+            installation: std::sync::Mutex::new(KeptInstallation::NotRead),
             result_reader: ResultReaderSeen::default(),
         })
     }
@@ -1351,6 +1373,83 @@ impl PostgresBroker {
         }
     }
 
+    /// The installation of the database. The first read that finds the row
+    /// is kept for the life of the handle, so a handle reads the id once; a
+    /// reset through this handle keeps the new id. A handle does not see a
+    /// reset from another process: it keeps the id it read until the
+    /// process restarts. `NotRecorded` and `NoInstallationTable` are not
+    /// kept, so the next call reads again. Reads only; runs on the main core
+    /// pool with its caller deadline; installs no schema.
+    ///
+    /// Errors: [`InstallationQueryFailure`] (nothing kept).
+    pub async fn installation(&self) -> Result<RecordedInstallation, InstallationQueryFailure> {
+        if let KeptInstallation::Read(id) = self.kept_installation() {
+            return Ok(RecordedInstallation::Recorded(id));
+        }
+        let open = self
+            .core
+            .pools()
+            .map_err(InstallationQueryFailure::PoolsNotReopened)?;
+        self.log_statement(&crate::broker::installation::READ_INSTALLATION);
+        let recorded = read_installation_on(open.main()).await?;
+        match recorded {
+            RecordedInstallation::Recorded(id) => {
+                let mut kept = self.lock_kept_installation();
+                if *kept == KeptInstallation::NotRead {
+                    *kept = KeptInstallation::Read(id);
+                }
+            }
+            RecordedInstallation::NotRecorded | RecordedInstallation::NoInstallationTable => {}
+        }
+        Ok(recorded)
+    }
+
+    /// Give the database a new installation id when `current` is the stored
+    /// id (`horsies_reset_installation`). An operator runs it on a database
+    /// restored from a dump of another database, before any process of the
+    /// copy starts. On `Reset` this handle keeps the new id; other handles
+    /// and processes keep the id they read until they restart. Writes only
+    /// the installation row; checks no client family (the id belongs to the
+    /// database, not to a client); installs no schema.
+    ///
+    /// Errors: [`InstallationQueryFailure`]. After
+    /// [`StatementFailure::OutcomeUnknown`] the reset may have committed:
+    /// read the id again.
+    pub async fn reset_installation(
+        &self,
+        current: InstallationId,
+    ) -> Result<InstallationReset, InstallationQueryFailure> {
+        let (open, _write) = self
+            .core
+            .pools_for_write()
+            .map_err(InstallationQueryFailure::PoolsNotReopened)?;
+        self.log_statement(&crate::broker::installation::RESET_INSTALLATION);
+        let reset = reset_installation_on(open.main(), current).await?;
+        match reset {
+            InstallationReset::Reset { current: new, .. } => {
+                *self.lock_kept_installation() = KeptInstallation::Read(new);
+            }
+            InstallationReset::CurrentDiffers { .. }
+            | InstallationReset::NotRecorded
+            | InstallationReset::NoInstallationTable => {}
+        }
+        Ok(reset)
+    }
+
+    /// The installation id that this handle keeps.
+    fn kept_installation(&self) -> KeptInstallation {
+        *self.lock_kept_installation()
+    }
+
+    /// The lock of the kept installation id. The value is `Copy` and every
+    /// write is one assignment, so a panic while it was held leaves a valid
+    /// value: a poisoned lock is taken as it is.
+    fn lock_kept_installation(&self) -> std::sync::MutexGuard<'_, KeptInstallation> {
+        self.installation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Install the schema once for this broker: the migrations
     /// ([`PostgresBroker::migrate`]), then the gated coverage pass of the
     /// install's coverage request ([`PostgresBroker::install_coverage`]), the
@@ -1504,7 +1603,10 @@ impl PostgresBroker {
     /// calling app's tasks: the stored retry list of the source is checked
     /// against them before the write.
     ///
-    /// Errors: as the rerun in its transaction, and
+    /// Errors: as the rerun in its transaction,
+    /// [`RerunError::ReleaseLineAdvanced`] when a statement met a missing
+    /// function or table and the stored release line moved past this build's
+    /// line (one read of the line, before the deadline of the rerun), and
     /// [`RerunError::PoolSettings`] when a closed handle cannot open its
     /// pools again. After an error nothing committed, except after
     /// `OutcomeUnknown` at `COMMIT`.
@@ -1532,7 +1634,7 @@ impl PostgresBroker {
         let mut transaction = connection
             .begin(IsolationLevel::ServerDefault, deadline)
             .await?;
-        let outcome = rerun_task_in_transaction(
+        let ran = rerun_task_in_transaction(
             &mut transaction,
             deadline,
             self.statement_log,
@@ -1541,7 +1643,31 @@ impl PostgresBroker {
             codes,
             self.client_family,
         )
-        .await?;
+        .await;
+        let outcome = match ran {
+            Ok(outcome) => outcome,
+            Err(RerunError::Statement(failure)) => {
+                // The transaction holds the failed statement: dropping it
+                // discards the connection, and nothing commits. The line read
+                // checks out a connection of its own, before the same
+                // deadline.
+                drop(transaction);
+                drop(connection);
+                return Err(
+                    match classify_missing_function(open.main(), failure, deadline).await {
+                        ProducerFailure::Statement(failure) => RerunError::Statement(failure),
+                        ProducerFailure::LineAdvanced { stored, cause } => {
+                            RerunError::ReleaseLineAdvanced {
+                                stored,
+                                own: RELEASE_LINE,
+                                cause,
+                            }
+                        }
+                    },
+                );
+            }
+            Err(other) => return Err(other),
+        };
         transaction.commit(deadline).await?;
         Ok(outcome)
     }
@@ -1634,7 +1760,10 @@ impl PostgresBroker {
     /// Errors: those of [`PostgresBroker::enqueue`] after its check:
     /// `IdempotencyKeyConflict`, `PayloadMismatch`,
     /// `EnqueueConflictUnverifiable`, the client family check's errors,
-    /// `PoolSettings`, `Statement`, `RowDecode`.
+    /// `PoolSettings`, `Statement` (`HR001` when the database admits a newer
+    /// release line, `55H02` when an older one or the advance migrations
+    /// run), `ReleaseLineAdvanced` (an advance dropped the function this
+    /// build calls), `RowDecode`.
     ///
     /// Panics: as [`PostgresBroker::enqueue`].
     pub async fn enqueue_checked(
@@ -1659,6 +1788,7 @@ impl PostgresBroker {
         let key_digest = key.digest();
         let send_kind_text = send_kind.as_sql();
         let (trace_kind, trace_carrier, trace_id) = send.trace.columns();
+        let release_line = RELEASE_LINE.as_sql();
         let statement = &ENQUEUE_TASK;
         let bound = statement
             .bind()
@@ -1687,16 +1817,22 @@ impl PostgresBroker {
             .value(&trace_kind)
             .value(&trace_carrier)
             .value(&trace_id)
+            .value(&release_line)
             .finish();
         self.log_statement(statement);
-        let rows = open
+        // One deadline for the unit: the send, and the line read after a
+        // send that met a missing function.
+        let deadline = open.main().caller_work_deadline();
+        let sent = open
             .main()
-            .query(
-                CheckoutClass::Batch,
-                &bound,
-                open.main().caller_work_deadline(),
-            )
-            .await?;
+            .query(CheckoutClass::Batch, &bound, deadline)
+            .await;
+        let rows = match sent {
+            Ok(rows) => rows,
+            Err(failure) => {
+                return Err(classify_producer_failure(open.main(), failure, deadline).await)
+            }
+        };
         let [row] = rows.as_slice() else {
             panic!(
                 "horsies_enqueue_task returned {} rows for task {task_id}; it returns one",

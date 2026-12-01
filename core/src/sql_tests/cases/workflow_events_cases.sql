@@ -253,7 +253,7 @@ BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1,"deps":[0]}]');
     v_task := wft_task_of(v_wf, 0);
     PERFORM we_check('cancel: the workflow is cancelled',
-        (SELECT outcome FROM horsies_workflow_cancel(v_wf)) = 'CANCELLED');
+        (SELECT outcome FROM horsies_workflow_cancel(v_wf, build_release_line())) = 'CANCELLED');
     PERFORM we_check('cancel: one TASK_MOVED of the cancelled task; the SKIPPED nodes write no event',
         (wft_node(v_wf, 0)).status = 'SKIPPED' AND (wft_node(v_wf, 1)).status = 'SKIPPED'
         AND we_events(v_wf) = 'TASK_MOVED@0/WORKFLOW_CANCEL_WORKFLOW' AND we_locates(v_task));
@@ -302,7 +302,7 @@ BEGIN
         NULL, 0, NULL
     );
     PERFORM we_check('plain move: the cancel of a plain task applies',
-        (SELECT outcome FROM horsies_cancel_task(v_plain, TRUE)) = 'APPLIED');
+        (SELECT outcome FROM horsies_cancel_task(v_plain, TRUE, build_release_line())) = 'APPLIED');
     PERFORM we_check('plain move: a plain task writes no event',
         wft_moved(v_plain) = 'CANCELLED:CANCEL_ADMIN'
         AND NOT EXISTS (SELECT 1 FROM horsies_workflow_events WHERE task_id = v_plain));
@@ -382,7 +382,7 @@ BEGIN
         TRUE, NULL, 'child.wf', 'child.key', 'NOT_GIVEN',
         NULL, NULL, NULL, now(), NULL, NULL
     FROM generate_series(0, 1) AS i;
-    SELECT * INTO v_row FROM horsies_workflow_resume(v_wf) WHERE row_kind = 'OUTCOME';
+    SELECT * INTO v_row FROM horsies_workflow_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME';
     PERFORM we_check('pause gate: the resume runs, the lower node fails, and the failure pauses the workflow',
         v_row.disposition = 'RESUMED' AND (wft_workflow(v_wf)).status = 'PAUSED'
         AND (wft_node(v_wf, 0)).status = 'FAILED' AND (wft_node(v_wf, 1)).status = 'READY');
@@ -415,7 +415,7 @@ BEGIN
     PERFORM we_check('pause: the workflow and its child go PAUSED, and the claim is abandoned',
         (SELECT outcome = 'PAUSED' AND paused_workflow_ids = ARRAY[v_wf, v_child]
                 AND abandoned_task_ids = ARRAY[v_task]
-         FROM horsies_workflow_pause(v_wf)));
+         FROM horsies_workflow_pause(v_wf, build_release_line())));
     PERFORM we_check('pause: WORKFLOW_PAUSED, the TASK_MOVED of the abandoned claim, then NODE_READY of its node',
         we_events(v_wf) = 'WORKFLOW_PAUSED,TASK_MOVED@1/PAUSE_ABANDON_WORKFLOW,NODE_READY@1' AND we_locates(v_task));
     PERFORM we_check('pause: one WORKFLOW_PAUSED for the paused child, after the one of its parent',
@@ -425,7 +425,7 @@ BEGIN
              FROM horsies_workflow_events AS e
              WHERE e.workflow_id IN (v_wf, v_child)));
     PERFORM we_check('resume: the workflow and its child go RUNNING',
-        (SELECT count(*) FROM horsies_workflow_resume(v_wf) WHERE row_kind = 'OUTCOME' AND disposition = 'RESUMED')
+        (SELECT count(*) FROM horsies_workflow_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME' AND disposition = 'RESUMED')
             = 1);
     PERFORM we_check('resume: one WORKFLOW_RESUMED per resumed workflow; the new task of the READY node writes none',
         (wft_workflow(v_wf)).status = 'RUNNING' AND (wft_workflow(v_child)).status = 'RUNNING'
@@ -513,7 +513,7 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0}]');
     BEGIN
-        PERFORM * FROM horsies_workflow_pause(v_wf);
+        PERFORM * FROM horsies_workflow_pause(v_wf, build_release_line());
         IF we_events(v_wf) <> 'WORKFLOW_PAUSED' THEN
             RAISE EXCEPTION 'case failed: rollback: the pause wrote %', we_events(v_wf)
                 USING ERRCODE = 'assert_failure';
@@ -533,7 +533,7 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1}]');
     PERFORM wft_claim(wft_task_of(v_wf, 0), now() - interval '1 second');
-    PERFORM * FROM horsies_workflow_pause(v_wf);
+    PERFORM * FROM horsies_workflow_pause(v_wf, build_release_line());
     PERFORM we_check('cascade: the pause writes a run event and two events of node 0',
         we_events(v_wf) = 'WORKFLOW_PAUSED,TASK_MOVED@0/PAUSE_ABANDON_WORKFLOW,NODE_READY@0');
     DELETE FROM horsies_workflow_tasks WHERE workflow_id = v_wf AND task_index = 0;

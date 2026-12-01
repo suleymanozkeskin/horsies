@@ -6,7 +6,7 @@
 --
 -- Changes:
 -- - horsies_run_claim_states: new. One closed claim state per run of a worker: held (not started, running,
---   finalizing), cancelled by an operator, or lost (with its evidence).
+--   finalizing), ended by the claim itself, cancelled by an operator, or lost (with its evidence).
 -- - horsies_cancelled_runs (migration 1003) stays unchanged: a worker of an earlier build calls it.
 --
 -- Rules of the file, as migration 1000: objects in the current schema, no transaction control. The comment above the
@@ -29,22 +29,27 @@
 --   finalizing marker.
 -- - HELD / FINALIZING: as RUNNING, with the finalizing marker (finalizing_at). A held run is never reported as lost
 --   because its marker is set.
+-- - ENDED_BY_THIS_CLAIM / IN_HISTORY: no live row; the history row is an end that only the claim itself writes (a
+--   terminal write fenced on the owner and the claim generation: COMPLETE_LOCKED, COMPLETE_FUSED, FAIL_RUNNING,
+--   EXPIRE_CLAIMED, CANCEL_ORPHAN, PAUSE_ABANDON_CLAIM, WORKFLOW_CANCEL_CLAIM), and its last claimed worker and claim
+--   generation are p_worker_id and the pair's. The run ended itself; its claim was not lost.
 -- - CANCELLED_BY_OPERATOR / CANCEL_ADMIN: no live row; the history row has the kind CANCEL_ADMIN and the claim
 --   generation of the pair (the cancel statement moved the task while that claim ran it).
 -- - CLAIM_LOST / LIVE_AT_OTHER_CLAIM: a live row of any other status, owner or claim generation (recovery put it back
 --   to PENDING, or another claim took it).
--- - CLAIM_LOST / IN_HISTORY: no live row; a history row of another kind, or a CANCEL_ADMIN row of another claim
---   generation.
--- - CLAIM_LOST / NOT_FOUND: no live row and no history row (never sent, or pruned). A CANCEL_ADMIN history row that is
---   gone at the read of its claim generation (its leaf dropped between the two reads) is NOT_FOUND too.
+-- - CLAIM_LOST / IN_HISTORY: no live row; a history row of another kind (recovery, a batch or a sweep), an end of the
+--   kinds above at another worker or claim generation, or a CANCEL_ADMIN row of another claim generation.
+-- - CLAIM_LOST / NOT_FOUND: no live row and no history row (never sent, or pruned). A history row that is gone at the
+--   read of its worker and claim generation (its leaf dropped between the two reads) is NOT_FOUND too.
 -- A lost claim stays lost: a claim generation is the time of one claim, a PENDING row holds none, and a moved row never
 -- returns to the live table. Every state but HELD is final for the pair.
 -- Arguments: p_worker_id not NULL and not empty; two arrays of the same length, at most 1000 pairs; a longer list is
 -- sent in parts. Refused (22023): a NULL or empty worker id, a NULL array, arrays of different lengths, a NULL element,
 -- more than 1000 pairs. Empty arrays return no row.
 -- Reads: the live row by horsies_tasks_pkey; for a task with no live row, the published readers
--- horsies_task_provenance_staged (the kind) and, only for a CANCEL_ADMIN row, horsies_task_detail_staged (the claim
--- generation), each through its leaf task_id indexes. Locks nothing; writes nothing.
+-- horsies_task_provenance_staged (the kind) and, only for a CANCEL_ADMIN row or an end of the claim's own kinds,
+-- horsies_task_detail_staged (the last claimed worker and the claim generation), each through its leaf task_id
+-- indexes. Locks nothing; writes nothing.
 -- Returns: task_id, claimed_at, state, evidence (text).
 CREATE FUNCTION horsies_run_claim_states(
     p_worker_id text,
@@ -60,6 +65,7 @@ DECLARE
     v_live record;
     v_kind text;
     v_history_claimed_at timestamptz;
+    v_history_worker_id text;
 BEGIN
     IF p_worker_id IS NULL OR p_worker_id = '' THEN
         RAISE EXCEPTION 'horsies_run_claim_states: the worker id is required'
@@ -121,21 +127,30 @@ BEGIN
             RETURN QUERY SELECT v_pair.pair_task_id, v_pair.pair_claimed_at, 'CLAIM_LOST'::text, 'NOT_FOUND'::text;
             CONTINUE;
         END IF;
-        IF v_kind IS DISTINCT FROM 'CANCEL_ADMIN' THEN
+        IF v_kind IS NULL OR v_kind NOT IN (
+            'CANCEL_ADMIN', 'COMPLETE_LOCKED', 'COMPLETE_FUSED', 'FAIL_RUNNING', 'EXPIRE_CLAIMED', 'CANCEL_ORPHAN',
+            'PAUSE_ABANDON_CLAIM', 'WORKFLOW_CANCEL_CLAIM'
+        ) THEN
             RETURN QUERY SELECT v_pair.pair_task_id, v_pair.pair_claimed_at, 'CLAIM_LOST'::text, 'IN_HISTORY'::text;
             CONTINUE;
         END IF;
 
-        SELECT (d.task_row).claimed_at INTO v_history_claimed_at
+        SELECT (d.task_row).claimed_at, (d.task_row).last_claimed_worker_id
+        INTO v_history_claimed_at, v_history_worker_id
         FROM horsies_task_detail_staged(v_pair.pair_task_id) AS d
         WHERE d.location = 'HISTORY';
         IF NOT FOUND THEN
             RETURN QUERY SELECT v_pair.pair_task_id, v_pair.pair_claimed_at, 'CLAIM_LOST'::text, 'NOT_FOUND'::text;
         ELSIF v_history_claimed_at IS DISTINCT FROM v_pair.pair_claimed_at THEN
             RETURN QUERY SELECT v_pair.pair_task_id, v_pair.pair_claimed_at, 'CLAIM_LOST'::text, 'IN_HISTORY'::text;
-        ELSE
+        ELSIF v_kind = 'CANCEL_ADMIN' THEN
             RETURN QUERY SELECT v_pair.pair_task_id, v_pair.pair_claimed_at, 'CANCELLED_BY_OPERATOR'::text,
                 'CANCEL_ADMIN'::text;
+        ELSIF v_history_worker_id IS DISTINCT FROM p_worker_id THEN
+            RETURN QUERY SELECT v_pair.pair_task_id, v_pair.pair_claimed_at, 'CLAIM_LOST'::text, 'IN_HISTORY'::text;
+        ELSE
+            RETURN QUERY SELECT v_pair.pair_task_id, v_pair.pair_claimed_at, 'ENDED_BY_THIS_CLAIM'::text,
+                'IN_HISTORY'::text;
         END IF;
     END LOOP;
 END

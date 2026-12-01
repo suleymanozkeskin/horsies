@@ -19,7 +19,7 @@ use super::harness::{describe, BaselineDatabase};
 
 const FUNCTION_CALLS_SQL: &str = include_str!("cases/baseline_function_calls.sql");
 
-const EXPECTED_TABLES: [&str; 24] = [
+const EXPECTED_TABLES: [&str; 25] = [
     "horsies_client_family",
     "horsies_heartbeats",
     "horsies_key_reservations",
@@ -45,9 +45,11 @@ const EXPECTED_TABLES: [&str; 24] = [
     "horsies_workflow_recovery_failures",
     "horsies_workflow_tasks",
     "horsies_workflows",
+    // core/migrations/1012_release_line.sql.
+    "horsies_release_line",
 ];
 
-const EXPECTED_FUNCTIONS: [&str; 170] = [
+const EXPECTED_FUNCTIONS: [&str; 183] = [
     // 0001_tables.sql: the UUIDv7 helper and the trigger functions.
     "horsies_uuidv7",
     "horsies_notify_task_changes",
@@ -232,6 +234,21 @@ const EXPECTED_FUNCTIONS: [&str; 170] = [
     // core/migrations/1011_run_claim_states.sql: the claim state of each run
     // of a worker.
     "horsies_run_claim_states",
+    // core/migrations/1012_release_line.sql: the release line, its write
+    // fence and its transitions, and the clean end of a worker's liveness row.
+    "horsies_release_line_advance_key",
+    "horsies_release_line_fence_answer",
+    "horsies_release_line_fence_admitting",
+    "horsies_release_line_fence",
+    "horsies_release_line_admit_write",
+    "horsies_release_line_state",
+    "horsies_settle_first_line",
+    "horsies_request_line_advance",
+    "horsies_live_workers_below_line",
+    "horsies_begin_line_migration",
+    "horsies_settle_line_advance",
+    "horsies_withdraw_line_advance",
+    "horsies_end_worker_liveness",
 ];
 
 const TABLES_SQL: &str = r"

@@ -270,6 +270,7 @@ function endAtSignal(cause: CancelCauseName): BodyEnd {
     case "DEADLINE":
       return { kind: "timedOut" };
     case "OPERATOR":
+    case "CLAIM_LOST":
       return { kind: "cancelled" };
     default:
       return unreachable(cause, "endAtSignal");

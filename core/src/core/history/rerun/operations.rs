@@ -227,6 +227,21 @@ pub enum RerunError {
     /// ([`StatementFailure::transience`]).
     #[error("database error: {0}")]
     Statement(#[from] StatementFailure),
+    /// A statement of the rerun met a missing function or table (SQLSTATE
+    /// `42883` or `42P01`), and the stored release line moved past this
+    /// build's line (`own`): an advance dropped a function that this build
+    /// calls. `stored` is the line that the database settled, or migrates
+    /// to. Nothing committed. Not retryable: this build cannot write into the
+    /// database until a build of the line replaces it.
+    #[error(
+        "the database advanced to release line {stored}; this build of release line {own} cannot \
+         rerun here ({cause})"
+    )]
+    ReleaseLineAdvanced {
+        stored: crate::broker::release_line::ReleaseLine,
+        own: crate::broker::release_line::ReleaseLine,
+        cause: StatementFailure,
+    },
     /// A row of the source read or the key claim does not have the shape its
     /// reader requires. Nothing committed. Not retryable.
     #[error("{0}")]
@@ -332,7 +347,10 @@ pub(crate) fn rerun_first_statement() -> &'static TypedStatement {
 /// fingerprint version, fingerprint, source task id, root task id, key kind,
 /// key digest, key scope version, key window in microseconds (made into the
 /// exact `interval`; NULL for an unkeyed rerun), trace kind, trace carrier
-/// text, trace id (`StoredTrace::columns`). The row carries the source's
+/// text, trace id (`StoredTrace::columns`), and the release line of the
+/// build ([`crate::broker::release_line::RELEASE_LINE`]), which the function
+/// checks first (`HR001` or `55H02` abort the caller's transaction). The
+/// row carries the source's
 /// exact input and options texts and stores no envelope: the move builds it
 /// from `input` and `task_options`.
 pub(super) static RERUN_ENQUEUE: TypedStatement = TypedStatement::new(
@@ -340,7 +358,7 @@ pub(super) static RERUN_ENQUEUE: TypedStatement = TypedStatement::new(
     "SELECT outcome, task_id FROM horsies_enqueue_task(\
      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'NOW', NULL, NULL, $13, $14, \
      'RERUN', $15, $16, $17, $18, $19, $20::bigint * interval '1 microsecond', 'FIRST', \
-     $21, $22, $23)",
+     $21, $22, $23, $24)",
     &[
         ParameterType::Uuid,
         ParameterType::Text,
@@ -365,6 +383,7 @@ pub(super) static RERUN_ENQUEUE: TypedStatement = TypedStatement::new(
         ParameterType::Text,
         ParameterType::Text,
         ParameterType::Bytea,
+        ParameterType::Int4,
     ],
 );
 

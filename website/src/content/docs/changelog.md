@@ -13,6 +13,119 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: the worker claims nothing while its liveness lock is not held.**
+  The claim loop claims nothing, and starts no row held for its queue cap,
+  while the liveness lock is lost or taken again with no confirmation yet.
+  The first confirmation after the loss opens the claim gate again and wakes
+  the claim loop. Before, an idle worker past its regain bound could claim
+  when the database came back, before it took its lock again; its liveness
+  watchdog then failed closed (exit 79) and killed the new tasks.
+
+- **Core, Python and Rust: the installation id (migration 1013).** Migration
+  1013 adds the table `horsies_installation` (one row) with an installation id
+  from `gen_random_uuid()`; no later migration changes it. A handle reads the
+  id once and keeps it. `check --live` prints the line `installation id:
+  <id>` (or `not recorded`, or `none` for a database with no installation
+  table) after the crash rules; Python prints it before the tracing line.
+  Breaking (Rust): `Horsies::check_live` and `blocking().check_live()` return
+  `LiveCheckPassed` (`check()` gives the `CheckPassed`, `installation()` the
+  `RecordedInstallation`). Python: `Horsies.check_live()` returns
+  `LiveCheckPassed` or the `ValidationReport`; `check(live=True)` is
+  unchanged. The new command `installation reset --current <id>` (Python
+  `horsies installation reset <module> --current <id>`, Rust `<binary>
+  installation reset --current <id>`) gives the database a new id when it
+  stores `<id>` (`horsies_reset_installation`); a database that stores another
+  id is not changed, so a repeat changes nothing. Run it on a database restored
+  from a dump of another horsies database, before any process of the copy
+  starts: the two databases share the id until one is reset. A running process
+  keeps the id it read until it restarts. The first start of this build applies
+  the migration; it adds one table and one function and changes no table.
+  A failed read of the installation id in the live check has its own error
+  code, `CHECK_INSTALLATION_READ_FAILED` (HRS-232). A reset whose statement was
+  sent and whose answer is lost or unreadable is reported as outcome unknown:
+  the new id may have been committed, and the text says to run `check --live`
+  (an id other than the one named means the reset happened). A reset that
+  fails before the statement runs, or that the server refuses, reports that
+  nothing was changed.
+
+- **A run whose claim is lost is stopped (breaking).** When the runner beat
+  of a held run does not land, and after the cancel listener lost notices,
+  the worker reads the claim state of each run (`horsies_run_claim_states`)
+  in place of the operator cancels only. A run whose claim is lost
+  (recovery put the row back, another claim took it, it is in history with
+  another end, or no row exists) gets a stop with the cancel cause
+  `CLAIM_LOST`: Python `CancelCause.CLAIM_LOST`, Rust
+  `CancelCause::ClaimLost`, TypeScript `"CLAIM_LOST"` (the `cause` of the
+  reason of `runtime.signal` and of `runtime.cancelState()`). A held run is
+  never stopped, whether it is not started, running or finalizing, and
+  neither is a run whose own end is in history. An `ISOLATED` run is killed `cancel_grace_ms` after the stop when
+  the task declares a grace, else at once; its effects that no fencing token
+  guards can go on next to the new attempt for up to that grace. A
+  `SHARED_ASYNC` run gets the cancel at its next `await` and the cancel rounds
+  after its grace. A `SHARED_THREAD` run reads the cause; a thread cannot be
+  stopped, so its child takes no new task from the stop on, and is killed when
+  no task in it has time left (at the latest at the `timeout_ms` of the tasks
+  it holds). The worker writes nothing for a stopped run
+  (`AttemptRecorded` with `NotHeld`). The event value `AttemptEnd` gains
+  `ClaimLost { end: LostClaimEnd }` (event contract version 10); the
+  parent-child protocol is version 5 (`cancel_run` carries its `cause`). The
+  runner beat statement also answers, on the beat connection, for each held
+  run that gets no beat (CLAIMED, or RUNNING with the finalizing marker, at
+  this worker and claim generation). A beat pass counts as covered for the
+  fail-closed watchdog when each run it sent got its beat or was answered as
+  held; a run with neither answer is a miss, and the pass counts only once
+  the claim state of each miss was read. The SQL function
+  `horsies_cancelled_runs` stays for a worker of an earlier build.
+
+- **Core: held ends count for liveness and gate the claims.** The worker
+  keeps a registry of the attempt ends whose writes wait, bounded by its seat
+  count and by its resolved `held_results_budget` (bytes). The liveness
+  watchdog counts a held end as a held task, so a worker that holds only ends
+  fails closed (exit 79) past its regain bound, as it does for a running task.
+  The runner heartbeats, the cancel routing and the fail-closed kill read
+  only the dispatches that children run. The claim loop claims nothing while
+  the held ends are at the seat count or the free part of the budget is below
+  one seat's share. New gauge `horsies.finalize.held_bytes` (Prometheus
+  `horsies_finalize_held_bytes`). A Prometheus name whose metric name ends
+  with its unit no longer repeats the unit. The outcome writer does not hold
+  its ends yet, so the gauge stays 0 and the gate stays open in this build.
+
+- **Core: the release line (migration 1012). Breaking: a cluster runs one
+  release line.** The release line is the number of the cluster contract
+  (`core/contract/release_line`, now 2). Migration 1012 adds the table
+  `horsies_release_line` (one row) and a write fence. The migration writes no
+  row: the install writes the first row, settled at the line of the installing
+  build, in the transaction of the last migration it applies
+  (`horsies_settle_first_line`); until then the fence admits no line. The
+  producer functions `horsies_enqueue_task`, `horsies_fire_schedule`,
+  `horsies_workflow_start`, `horsies_cancel_task`, `horsies_workflow_pause`,
+  `horsies_workflow_resume` and `horsies_workflow_cancel` take the writer's
+  line as their last argument and refuse a line that the database does not
+  admit, with SQLSTATE `HR001` (the writer's line is older; not retryable) or
+  `55H02` (it is newer, or an advance migrates; retryable). Nothing of a
+  refused write commits. The functions of the advance are added
+  (`horsies_request_line_advance`, `horsies_begin_line_migration`,
+  `horsies_settle_line_advance`, `horsies_withdraw_line_advance`,
+  `horsies_release_line_state`, `horsies_live_workers_below_line`,
+  `horsies_end_worker_liveness`); no command calls them yet.
+  `horsies_begin_line_migration` answers `WORKERS_LIVE` and changes nothing
+  while a worker of a line below the target holds its liveness lock, and it
+  refuses a transaction that is not `READ COMMITTED`; it and
+  `horsies_settle_line_advance` refuse `lock_timeout = 0` (SQLSTATE `25000`).
+  Each worker records its release line, regain bound, outage tolerance and
+  lock release bound in its liveness row (`horsies_take_worker_liveness`
+  takes them and answers `TAKEN`, `HELD_ELSEWHERE`, `LINE_SUPERSEDED` or
+  `LINE_NOT_YET_ADVANCED`); a worker whose line is not the settled line does
+  not start. The reaper's owner read (`horsies_unheld_worker_owners`) also
+  returns each owner's recorded regain bound. A send, workflow start, cancel,
+  workflow pause, resume or cancel that meets a function that an advance
+  dropped (SQLSTATE `42883` or `42P01`) is the error
+  `BrokerError::ReleaseLineAdvanced` when the stored line moved past the
+  build's line (`RerunError::ReleaseLineAdvanced` for a rerun in the handle's
+  own transaction). The earlier signatures are dropped: stop every worker,
+  scheduler and producer of an earlier build before the first start of this
+  build.
+
 - **Rust: `CallerTransaction` has a second required method, `sql_state`
   (breaking for a user-written adapter).** `fn sql_state(error: &Self::Error)
   -> SqlStateOf` classifies a driver error by SQLSTATE: `Database(SqlStateCode)`,
@@ -36,11 +149,12 @@ there is no migration contract between pre-1.0 versions.
 
 - **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
   a worker holds (task id and claim generation), the function returns one
-  claim state: held (not started, running or finalizing), cancelled by an
-  operator, or lost, with the evidence of the loss (the live row is at another
-  claim, the task is in history, or no row exists). It reads only. The first
-  start of this build applies the migration; it adds one function and changes
-  no table.
+  claim state: held (not started, running or finalizing), ended by the claim
+  itself (a history row that only the claim writes, at the same worker and
+  claim generation), cancelled by an operator, or lost, with the evidence of
+  the loss (the live row is at another claim, the task is in history with
+  another end, or no row exists). It reads only. The first start of this
+  build applies the migration; it adds one function and changes no table.
 
 - **The end of a stale attempt after a later attempt ended is a lost claim
   (migration 1010).** A terminal write fenced on the worker and the claim
@@ -7031,7 +7145,6 @@ before you upgrade.
   could never succeed was indistinguishable from a slow worker and surfaced as
   a startup timeout. The last failure is now carried into the timeout message.
 
-
 - **Per-queue retention now applies on every enqueue path.** `.schedule()`,
   `.schedule_async()`, a `TaskSchedule` firing on its cron, and a workflow
   node's backing task resolve the queue mapping exactly as `.send()` does,
@@ -7289,7 +7402,6 @@ dormant until invoked and adds no cost to deployments before cutover.
 
 - `syce` is not compatible with this release; compatibility returns in
   a post-0.5.0 release.
-
 
 
 ## 0.4.7 — 2026-08-05

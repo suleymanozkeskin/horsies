@@ -24,7 +24,7 @@ import * as cancel from "../src/tasks/cancel.ts";
 import { runtimeName } from "../src/tasks/waits.ts";
 import { errorCode, failed, infoOf, sentHandle, succeeded } from "../support/outcome.ts";
 import { found, NOT_YET, pollFor, type Probe } from "../support/poll.ts";
-import { processAlive } from "../support/process.ts";
+import { pause, processAlive } from "../support/process.ts";
 import { e2eTest, READY_LIMIT_MS, type Suite, WORKER_READY_LINE } from "../support/suite.ts";
 
 // The addon of these tests is the one that the entry of the lane loads (`entry/`).
@@ -137,16 +137,79 @@ async function isolatedPid(suite: Suite): Promise<number> {
 }
 
 /** The case of the thread seat: on Node a test of `body` on a worker of `thread-only-1x4`; on Bun a skipped test. */
-function threadSeatTest(name: string, body: (suite: Suite) => Promise<void>): void {
+function threadSeatTest(name: string, body: (suite: Suite) => Promise<void>, instance: "thread_profiles" | "recovery" = "thread_profiles"): void {
   switch (runtimeName()) {
     case "node":
-      e2eTest(name, "thread_profiles", body);
+      e2eTest(name, instance, body);
 
       return;
     case "bun":
       test(name, { skip: THREAD_SEATS_ON_NODE_ONLY }, () => undefined);
   }
 }
+
+/** The cause of a lost claim, as the bodies write it. */
+const CLAIM_LOST = "CLAIM_LOST";
+
+/** The worker that takes the claim in the lost claim tests: no worker of the suite has this id. */
+const CLAIM_TAKER = "lost-claim-taker";
+
+/** The longest wait from the claim change to the moment the task code read `CLAIM_LOST`: the beats of the `recovery` instance are 1 s apart. */
+const CLAIM_LOST_SEEN_BOUND_MS = 20_000;
+
+/** How long the run is watched after its stop: its end write is refused, so the row stays as the claim change left it. */
+const AFTER_STOP_WATCH_MS = 3_000;
+
+/** Take the claim of the running task `taskId`, wait for the task code to read `CLAIM_LOST`, and check that the old run wrote nothing. */
+async function assertClaimLostSeen(suite: Suite, token: string, taskId: TaskId): Promise<void> {
+  await suite.rows.giveClaimTo(taskId, CLAIM_TAKER);
+
+  const saw = await markerText(suite, `${token}-saw`, CLAIM_LOST_SEEN_BOUND_MS);
+  const [cause, at, ...rest] = saw.split(cancel.SAW_SEPARATOR);
+
+  assert.ok(cause !== undefined && at !== undefined && rest.length === 0, `the saw marker is <cause>|<ms>, not ${saw}`);
+  assert.equal(cause, CLAIM_LOST);
+  await pause(AFTER_STOP_WATCH_MS);
+
+  const row = await suite.rows.taskRow(taskId);
+
+  assert.equal(row.status, "RUNNING", "the stopped run wrote no end");
+  assert.equal(row.workerId, CLAIM_TAKER, "the stopped run wrote nothing into the row of the new claim");
+}
+
+describe("a running task whose claim is lost", () => {
+  e2eTest("an isolated async body sees CLAIM_LOST through runtime.signal", "recovery", async (suite) => {
+    await suite.worker("isolated-1");
+
+    const token = newToken();
+    const handle = await sentHandle("e2e_cancel_isolated_async_with_grace", suite.app.send(cancel.cancelIsolatedAsyncWithGrace, { token }));
+
+    await startedPid(suite, token);
+    await assertClaimLostSeen(suite, token, handle.taskId);
+  });
+
+  e2eTest("a shared async body sees CLAIM_LOST through runtime.signal", "recovery", async (suite) => {
+    await suite.worker("shared-only-1x4");
+
+    const token = newToken();
+    const handle = await sentHandle("e2e_cancel_shared_async", suite.app.send(cancel.cancelSharedAsync, { token }));
+
+    await startedPid(suite, token);
+    await assertClaimLostSeen(suite, token, handle.taskId);
+  });
+
+  threadSeatTest("a shared thread body sees CLAIM_LOST through runtime.cancelState() on its seat", async (suite) => {
+    const worker = suite.spawnWorker("thread-only-1x4");
+
+    await worker.waitForLog(WORKER_READY_LINE, READY_LIMIT_MS);
+
+    const token = newToken();
+    const handle = await sentHandle("e2e_cancel_shared_thread", suite.app.send(cancel.cancelSharedThread, { token }));
+
+    await startedPid(suite, token);
+    await assertClaimLostSeen(suite, token, handle.taskId);
+  }, "recovery");
+});
 
 describe("the cancel of a running task with the policy pendingOrClaimedOnly", () => {
   e2eTest("an isolated task is TASK_NOT_CANCELLABLE with RUNNING, and keeps running", "default", async (suite) => {

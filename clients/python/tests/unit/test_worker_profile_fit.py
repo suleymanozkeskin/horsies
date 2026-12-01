@@ -4,6 +4,7 @@ server limit (``horsies check --live``), which the core runs."""
 from __future__ import annotations
 
 import json
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from collections.abc import Generator
@@ -45,6 +46,16 @@ def _app(
 @dataclass(frozen=True)
 class _Passed:
     """Stands for ``horsies._core.ConnectivityPassed``."""
+
+
+@dataclass(frozen=True)
+class _Recorded:
+    """Stands for ``horsies._core.InstallationRecorded``."""
+
+    installation_id: uuid.UUID
+
+
+_INSTALLATION_ID = uuid.UUID('0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f')
 
 
 @dataclass(frozen=True)
@@ -92,6 +103,9 @@ class _LiveHandle:
             case refusals:
                 return refusals
 
+    def read_installation(self) -> object:
+        return _Recorded(installation_id=_INSTALLATION_ID)
+
     def close(self) -> None:
         self.closes += 1
 
@@ -111,6 +125,7 @@ def _live_core(
         mock.patch('horsies.core.app.CoreHandle', _LiveHandle),
         mock.patch('horsies.core.app.ConnectivityPassed', _Passed),
         mock.patch('horsies.core.app.ConnectivityRefused', _Refused),
+        mock.patch('horsies.core.app.InstallationRecorded', _Recorded),
     ):
         yield _LiveHandle.built
 

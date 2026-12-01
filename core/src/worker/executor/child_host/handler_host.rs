@@ -271,7 +271,7 @@ async fn dispatch_frames(
                     }
                 }
             }
-            Some(ParentFrame::CancelRun(target)) => {
+            Some(ParentFrame::CancelRun { target, .. }) => {
                 // A handler child runs no task: the cancel names no run here.
                 tracing::debug!(
                     cancel = ?target,

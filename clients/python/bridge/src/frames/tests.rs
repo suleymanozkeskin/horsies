@@ -30,7 +30,7 @@ const REFUSED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f
 
 const SHARED_RUN_META: &str = r#"{"kind":"shared_run","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.fetch","queue_name":"emails","attempt":2,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"task","timeout_ms":5000,"cancel_grace_ms":250},"trace":{"kind":"no_carrier"}}"#;
 
-const INIT_META: &str = r#"{"kind":"init","protocol":4,"program":{"kind":"python","app_locator":"app.main:app","imports":["app.tasks"],"sys_path_roots":["/srv/app"],"parent_sys_path":["/srv/app"],"parent_argv":["horsies","worker"]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-child-1","child_kind":{"kind":"shared_async","seats":4,"pool":{"min_size":0,"max_size":2,"check":false},"executor_threads":3,"task_send_pool":1}}"#;
+const INIT_META: &str = r#"{"kind":"init","protocol":5,"program":{"kind":"python","app_locator":"app.main:app","imports":["app.tasks"],"sys_path_roots":["/srv/app"],"parent_sys_path":["/srv/app"],"parent_argv":["horsies","worker"]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-child-1","child_kind":{"kind":"shared_async","seats":4,"pool":{"min_size":0,"max_size":2,"check":false},"executor_threads":3,"task_send_pool":1}}"#;
 
 const VERSION_ONE_INIT_META: &str = r#"{"kind":"init","app_locator":"app.main:app"}"#;
 
@@ -38,11 +38,11 @@ const VERSION_ONE_INIT_META: &str = r#"{"kind":"init","app_locator":"app.main:ap
 /// cancel of a run.
 const VERSION_THREE_INIT_META: &str = r#"{"kind":"init","protocol":3,"program":{"kind":"python","app_locator":"app.main:app","imports":[],"sys_path_roots":[],"parent_sys_path":[],"parent_argv":[]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-child-1","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":2,"check":false},"task_send_pool":1}}"#;
 
-const ISOLATED_CANCEL_META: &str = r#"{"kind":"cancel_run","target":{"kind":"isolated","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001"}}"#;
+const ISOLATED_CANCEL_META: &str = r#"{"kind":"cancel_run","target":{"kind":"isolated","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001"},"cause":"operator"}"#;
 
-const SHARED_CANCEL_META: &str = r#"{"kind":"cancel_run","target":{"kind":"shared","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001"}}"#;
+const SHARED_CANCEL_META: &str = r#"{"kind":"cancel_run","target":{"kind":"shared","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001"},"cause":"claim_lost"}"#;
 
-const HANDLER_INIT_META: &str = r#"{"kind":"init","protocol":4,"program":{"kind":"python","app_locator":"app.main:app","imports":[],"sys_path_roots":[],"parent_sys_path":[],"parent_argv":[]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-handlers","child_kind":{"kind":"handler","task_send_pool":2}}"#;
+const HANDLER_INIT_META: &str = r#"{"kind":"init","protocol":5,"program":{"kind":"python","app_locator":"app.main:app","imports":[],"sys_path_roots":[],"parent_sys_path":[],"parent_argv":[]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-handlers","child_kind":{"kind":"handler","task_send_pool":2}}"#;
 
 /// Two event wire forms of `core/tests/fixtures/event_wire/vectors.json`.
 const CLAIM_RELEASED: &str = r#"["ClaimReleased",1700000000123456789,"0192f6a1-7b3c-7d4e-8f00-0123456789ab","send_email","default","QUEUE_FULL"]"#;
@@ -225,7 +225,7 @@ fn an_init_frame_of_version_three_is_a_named_mismatch() {
 assert isinstance(refused, core.ParentProtocolMismatch), refused
 assert refused.received == 3
 assert refused.expected == core.protocol_numbers().protocol_version
-assert refused.expected == 4
+assert refused.expected == 5
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -235,7 +235,7 @@ assert refused.expected == 4
 }
 
 #[test]
-fn a_cancel_run_frame_gives_its_target() {
+fn a_cancel_run_frame_gives_its_target_and_its_cause() {
     Python::initialize();
     let isolated = framed(ISOLATED_CANCEL_META, b"");
     let shared = framed(SHARED_CANCEL_META, b"");
@@ -249,10 +249,12 @@ isolated = core.decode_parent_frame(isolated_meta, isolated_body)
 assert isinstance(isolated, core.CancelRunFrame), isolated
 assert isinstance(isolated.target, core.IsolatedCancelTarget), isolated.target
 assert isolated.target.task_id == task_id
+assert isolated.cause == 'OPERATOR', isolated.cause
 shared = core.decode_parent_frame(shared_meta, shared_body)
 assert isinstance(shared, core.CancelRunFrame), shared
 assert isinstance(shared.target, core.SharedCancelTarget), shared.target
 assert (shared.target.dispatch, shared.target.task_id) == (7, task_id)
+assert shared.cause == 'CLAIM_LOST', shared.cause
 reader = core.FrameReader()
 frames = reader.feed(isolated_frame + shared_frame)
 assert [type(frame).__name__ for frame in frames] == ['CancelRunFrame', 'CancelRunFrame']
@@ -277,7 +279,7 @@ fn a_cancel_run_frame_with_a_body_or_an_unknown_target_is_refused() {
     let with_body = framed(ISOLATED_CANCEL_META, b"{}");
     let (body_meta, body_bytes) = split_meta(&with_body);
     let unknown = framed(
-        r#"{"kind":"cancel_run","target":{"kind":"handler","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001"}}"#,
+        r#"{"kind":"cancel_run","target":{"kind":"handler","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001"},"cause":"operator"}"#,
         b"",
     );
     let (unknown_meta, unknown_body) = split_meta(&unknown);

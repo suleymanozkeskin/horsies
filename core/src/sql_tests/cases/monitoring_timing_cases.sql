@@ -124,8 +124,8 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_wf, 'fail', '[{"idx":0},{"idx":1}]');
     PERFORM wft_claim(wft_task_of(v_wf, 1), now());
-    PERFORM * FROM horsies_workflow_pause(v_wf);
-    PERFORM * FROM horsies_workflow_resume(v_wf);
+    PERFORM * FROM horsies_workflow_pause(v_wf, build_release_line());
+    PERFORM * FROM horsies_workflow_resume(v_wf, build_release_line());
 END $$;
 
 SELECT mt_check('events: the run events have no node; the abandoned task is HISTORY and the new task is LIVE',

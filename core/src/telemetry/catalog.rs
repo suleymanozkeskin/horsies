@@ -158,14 +158,18 @@ pub struct MetricSpec {
 
 impl MetricSpec {
     /// The Prometheus name: the OpenTelemetry name with each `.` as `_`,
-    /// then the unit suffix, then `_total` for a counter.
+    /// then the unit suffix unless the name already ends with it, then
+    /// `_total` for a counter.
     pub fn prometheus_name(&self) -> String {
         let mut name = self.name.replace('.', "_");
         match self.unit.prometheus_suffix() {
-            UnitSuffix::Suffix(suffix) => {
-                name.push('_');
-                name.push_str(suffix);
-            }
+            UnitSuffix::Suffix(suffix) => match name.strip_suffix(suffix) {
+                Some(stem) if stem.ends_with('_') => {}
+                Some(_) | None => {
+                    name.push('_');
+                    name.push_str(suffix);
+                }
+            },
             UnitSuffix::NoSuffix => {}
         }
         match self.kind {
@@ -202,6 +206,7 @@ pub enum MetricId {
     TaskClaimsReleased,
     TaskStartsRefused,
     FinalizeRetries,
+    FinalizeHeldBytes,
     RecoveryTasks,
     RecoveryPassFailures,
     ChildrenStarted,
@@ -238,7 +243,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -249,6 +254,7 @@ impl MetricId {
         Self::TaskClaimsReleased,
         Self::TaskStartsRefused,
         Self::FinalizeRetries,
+        Self::FinalizeHeldBytes,
         Self::RecoveryTasks,
         Self::RecoveryPassFailures,
         Self::ChildrenStarted,
@@ -296,6 +302,7 @@ impl MetricId {
             Self::TaskClaimsReleased => &TASK_CLAIMS_RELEASED,
             Self::TaskStartsRefused => &TASK_STARTS_REFUSED,
             Self::FinalizeRetries => &FINALIZE_RETRIES,
+            Self::FinalizeHeldBytes => &FINALIZE_HELD_BYTES,
             Self::RecoveryTasks => &RECOVERY_TASKS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
             Self::ChildrenStarted => &CHILDREN_STARTED,
@@ -470,6 +477,15 @@ static FINALIZE_RETRIES: MetricSpec = MetricSpec {
         name: LabelName::Stage,
         values: <WriteStage as LabelValue>::VALUES,
     }],
+};
+
+static FINALIZE_HELD_BYTES: MetricSpec = MetricSpec {
+    name: "horsies.finalize.held_bytes",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Bytes,
+    recorder: Recorder::Worker,
+    help: "Bytes of finished results that the worker holds while their end writes wait, at most held_results_budget.",
+    labels: &[],
 };
 
 static RECOVERY_TASKS: MetricSpec = MetricSpec {
@@ -1011,6 +1027,23 @@ mod tests {
         assert_eq!(
             MetricId::Seats.spec().prometheus_name(),
             "horsies_worker_seats"
+        );
+    }
+
+    /// A name that already ends with its unit gets the unit once.
+    #[test]
+    fn the_prometheus_name_does_not_repeat_a_unit_that_ends_the_name() {
+        assert_eq!(
+            MetricId::FinalizeHeldBytes.spec().prometheus_name(),
+            "horsies_finalize_held_bytes"
+        );
+        let unit_inside_a_word = MetricSpec {
+            name: "horsies.test.megabytes",
+            ..*MetricId::FinalizeHeldBytes.spec()
+        };
+        assert_eq!(
+            unit_inside_a_word.prometheus_name(),
+            "horsies_test_megabytes_bytes"
         );
     }
 }

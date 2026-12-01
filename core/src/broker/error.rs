@@ -278,6 +278,21 @@ pub enum BrokerError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
+    /// A producer write of this build met a missing function or table
+    /// (SQLSTATE `42883` or `42P01`), and the stored release line moved past
+    /// this build's line: an advance dropped the signature that this build
+    /// calls. Nothing was written. Not retryable: this build cannot write
+    /// into the database until it is replaced by a build of the line.
+    #[error(
+        "the database advanced to release line {stored}; this build of release line {own} cannot \
+         write here ({cause})"
+    )]
+    ReleaseLineAdvanced {
+        stored: crate::broker::release_line::ReleaseLine,
+        own: crate::broker::release_line::ReleaseLine,
+        cause: StatementFailure,
+    },
+
     /// The client did not run the operation: the core's process runtime
     /// refused it. Nothing ran. Retryable when the OS refused the runtime's
     /// threads (a later use starts the runtime again); a fork of the
@@ -335,7 +350,8 @@ impl BrokerError {
             | Self::InvalidClaimArgument(_)
             | Self::ClaimContract(_)
             | Self::PoolSettings(_)
-            | Self::RowDecode(_) => false,
+            | Self::RowDecode(_)
+            | Self::ReleaseLineAdvanced { .. } => false,
         }
     }
 }

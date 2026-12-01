@@ -239,8 +239,8 @@ The second argument of a body is one frozen object for its run. Each member is b
 |--------|-------|
 | `taskId` | `TaskId`: the id of the task |
 | `fencingToken` | `{ taskId, value }`: `value` is an `AttemptNumber`. See [Fencing Token](#fencing-token) |
-| `signal` | An `AbortSignal` that fires at an operator cancel, and at the deadline of a `SHARED_ASYNC` run. See [Cancellation](/horsies/typescript/tasks/cancellation/) |
-| `cancelState()` | `{ kind: "notRequested" }` or `{ kind: "requested", cause }`, `cause` `"OPERATOR"` or `"DEADLINE"` |
+| `signal` | An `AbortSignal` that fires at an operator cancel, and at the deadline of a `SHARED_ASYNC` run, and when the claim of the run is lost. See [Cancellation](/horsies/typescript/tasks/cancellation/) |
+| `cancelState()` | `{ kind: "notRequested" }` or `{ kind: "requested", cause }`, `cause` `"OPERATOR"`, `"DEADLINE"` or `"CLAIM_LOST"` |
 | `spawn(name, (signal) => work)` | `Result<Promise<T>, SpawnRefused>`: starts work that belongs to the run. Not on `ThreadTaskRuntime` |
 | `state(key)` | The value that the provider of `key` built in this process |
 | `workflowContext` | Only for a task with `workflowContext: true`: `{ kind: "context", context }` or `{ kind: "noContext" }` |
