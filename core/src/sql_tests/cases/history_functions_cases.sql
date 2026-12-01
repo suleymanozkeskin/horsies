@@ -6,7 +6,11 @@
 -- history_functions_concurrency.sql.
 --
 -- The published history readers are rendered at run time by the reader publication. The stand-ins below probe the
--- history parent instead of each leaf: same answers, other plans.
+-- history parent instead of each leaf: same answers, other plans. They are PL/pgSQL, as the published readers are:
+-- PL/pgSQL keeps its plans in the plan cache, which drops a plan when a leaf of the history tree is created,
+-- detached or dropped. Before PostgreSQL 18, a SQL-language function that a PL/pgSQL expression calls keeps the plan
+-- of the first call for the rest of the transaction: it misses a leaf created later, and fails with XX000 (could not
+-- open relation) on a leaf dropped later (the plan cache cases at the end of this file).
 
 SET TimeZone = 'UTC';
 SET client_min_messages = notice;
@@ -16,16 +20,20 @@ RETURNS TABLE (
     task_id uuid, status text, terminal_at timestamptz, terminalization_kind text, is_workflow_task boolean,
     command_fingerprint_version smallint, command_fingerprint bytea, sent_at timestamptz
 )
-LANGUAGE sql STABLE AS $$
-    SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.is_workflow_task,
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN QUERY SELECT h.task_id, h.status::text, h.terminal_at, h.terminalization_kind::text, h.is_workflow_task,
         h.command_fingerprint_version, h.command_fingerprint, h.sent_at
-    FROM horsies_task_history AS h WHERE h.task_id = p_task_id LIMIT 1
+    FROM horsies_task_history AS h WHERE h.task_id = p_task_id LIMIT 1;
+END
 $$;
 
 CREATE FUNCTION horsies_task_history_duplicate_staged(p_task_id uuid)
-RETURNS boolean LANGUAGE sql STABLE AS $$
-    SELECT EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_task_id))
-        OR EXISTS (SELECT 1 FROM horsies_task_history_clock_exceptions AS e WHERE e.task_id = p_task_id)
+RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN EXISTS (SELECT 1 FROM horsies_task_provenance_staged(p_task_id))
+        OR EXISTS (SELECT 1 FROM horsies_task_history_clock_exceptions AS e WHERE e.task_id = p_task_id);
+END
 $$;
 
 CREATE FUNCTION horsies_task_detail_staged(p_task_id uuid)
@@ -1410,4 +1418,50 @@ SELECT fixture_check(
     'phase 2 consume: with the quarantine row known again, it is APPLIED_TO_NODE',
     (SELECT c.disposition = 'APPLIED_TO_NODE'
      FROM horsies_phase2_consume((SELECT id FROM ids WHERE name = 'version_quarantine'), 'FAILED') AS c)
+);
+
+------------------------------------------------------------------------------------------------------------------------
+-- Plan cache: the duplicate guard and the leaves that this transaction creates, detaches and drops
+------------------------------------------------------------------------------------------------------------------------
+
+-- The guard of the single move is a PL/pgSQL expression. A reset of the plan cache plans it again at its next call:
+-- DISCARD PLANS here; under load, an overflow of the shared invalidation queue does the same at any statement. The
+-- next move then plans the guard with leaf 2021-03-20 attached. The leaf 2021-03-21 is created after that plan.
+SELECT fixture_leaf('standard_1d', '2021-03-20 00:00:00+00');
+INSERT INTO ids VALUES
+    ('plan_dropped_leaf', fixture_uuid7('2021-03-20 09:00:00+00')),
+    ('plan_later_leaf', fixture_uuid7('2021-03-21 09:00:00+00')),
+    ('plan_after_drop', fixture_uuid7('2021-03-21 09:00:00+00'));
+SELECT fixture_task((SELECT id FROM ids WHERE name = 'plan_dropped_leaf'), 'RUNNING', 'standard_1d', FALSE, FALSE,
+    '{"p":1}', NULL, NULL);
+DISCARD PLANS;
+SELECT fixture_move((SELECT id FROM ids WHERE name = 'plan_dropped_leaf'), 'FAILED', 'FAIL_RUNNING',
+    '2021-03-20 10:00:00+00', '{"e":1}', 'E', 'r');
+SELECT fixture_leaf('standard_1d', '2021-03-21 00:00:00+00');
+SELECT fixture_task((SELECT id FROM ids WHERE name = 'plan_later_leaf'), 'RUNNING', 'standard_1d', FALSE, FALSE,
+    '{"p":2}', NULL, NULL);
+SELECT fixture_move((SELECT id FROM ids WHERE name = 'plan_later_leaf'), 'FAILED', 'FAIL_RUNNING',
+    '2021-03-21 10:00:00+00', '{"e":2}', 'E', 'r');
+SELECT fixture_task((SELECT id FROM ids WHERE name = 'plan_later_leaf'), 'RUNNING', 'standard_1d', FALSE, FALSE,
+    '{"p":2}', NULL, NULL);
+SELECT fixture_expect_error(
+    'plan cache: the guard finds an id in a leaf created after the guard was planned',
+    format($q$SELECT fixture_move(%L, 'FAILED', 'FAIL_RUNNING', '2021-03-21 10:00:00+00', '{}', 'E', 'r')$q$,
+           (SELECT id FROM ids WHERE name = 'plan_later_leaf')),
+    'XX001'
+);
+DELETE FROM horsies_tasks WHERE id = (SELECT id FROM ids WHERE name = 'plan_later_leaf');
+ALTER TABLE horsies_task_history_standard_1d DETACH PARTITION horsies_task_history_standard_1d_2021_03_20;
+DROP TABLE horsies_task_history_standard_1d_2021_03_20;
+SELECT fixture_task((SELECT id FROM ids WHERE name = 'plan_after_drop'), 'RUNNING', 'standard_1d', FALSE, FALSE,
+    '{"p":3}', NULL, NULL);
+SELECT fixture_move((SELECT id FROM ids WHERE name = 'plan_after_drop'), 'FAILED', 'FAIL_RUNNING',
+    '2021-03-21 11:00:00+00', '{"e":3}', 'E', 'r');
+SELECT fixture_check(
+    'plan cache: a move after a leaf that the guard plan held was detached and dropped writes its history row',
+    EXISTS (
+        SELECT 1 FROM horsies_task_history_standard_1d_2021_03_21
+        WHERE task_id = (SELECT id FROM ids WHERE name = 'plan_after_drop')
+    )
+    AND NOT EXISTS (SELECT 1 FROM horsies_tasks WHERE id = (SELECT id FROM ids WHERE name = 'plan_after_drop'))
 );
