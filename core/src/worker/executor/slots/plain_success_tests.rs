@@ -39,6 +39,7 @@ fn writer(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         PayloadPolicy::default(),
         successes,
         crate::worker::executor::slots::outcome::test_holding(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     )
 }
 
@@ -204,6 +205,7 @@ fn writer_with_queue_room(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         PayloadPolicy::default(),
         successes,
         crate::worker::executor::slots::outcome::test_holding(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     )
 }
 
@@ -449,6 +451,7 @@ fn writer_without_budget(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         PayloadPolicy::default(),
         successes,
         crate::worker::executor::slots::outcome::test_holding_without_budget(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     )
 }
 

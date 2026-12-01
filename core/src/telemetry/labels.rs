@@ -311,6 +311,7 @@ impl LabelValue for StopReason {
         "task_expired",
         "node_not_linked",
         "orphan_cancelled",
+        "start_refused",
     ])]);
 
     fn position(self) -> u32 {
@@ -321,6 +322,7 @@ impl LabelValue for StopReason {
             Self::TaskExpired => 3,
             Self::NodeNotLinked => 4,
             Self::OrphanCancelled => 5,
+            Self::StartRefused => 6,
         }
     }
 }

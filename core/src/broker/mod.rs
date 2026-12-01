@@ -47,6 +47,7 @@ pub mod slot_health;
 pub mod stale_recovery;
 #[cfg(test)]
 mod start_deadline_tests;
+pub mod start_failure;
 pub mod task_lists;
 pub mod task_workflow_node;
 pub mod terminalization;
@@ -84,7 +85,7 @@ pub use partition_maintenance::{CoveragePassError, PrunePassError};
 pub use pools::{PoolProfile, PoolSettingsError};
 pub use postgres::{
     CheckedSend, ConnectivityRefusal, ListenProbeFailure, PostgresBroker, PrestartExpiry,
-    SchemaInitializationMode,
+    SchemaInitializationMode, SendInStatement,
 };
 pub use process_listener::{
     CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,

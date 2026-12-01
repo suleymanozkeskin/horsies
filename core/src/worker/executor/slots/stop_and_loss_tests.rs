@@ -140,6 +140,7 @@ fn unreachable_writer() -> OutcomeWriter {
         PayloadPolicy::default(),
         successes,
         crate::worker::executor::slots::outcome::test_holding(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     )
 }
 
@@ -257,6 +258,7 @@ async fn a_crash_whose_exit_was_seen_fails_the_row_with_worker_crashed() {
         PayloadPolicy::default(),
         successes,
         crate::worker::executor::slots::outcome::test_holding(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     );
     let claimed = ClaimedTask {
         task_id,

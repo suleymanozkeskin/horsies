@@ -663,7 +663,8 @@ class TestRunTable:
 
 class _Program:
     """Each run calls the behavior registered for its task name, and sets
-    its row RUNNING, but a task named in ``not_running``. A task named in
+    its row RUNNING, but a task named in ``not_running``, and a task named in
+    ``refused``, whose start is refused for good (``START_REFUSED``). A task named in
     ``checks_start`` asks ``start_check`` first, as the RUNNING update does.
     A run that sets its row RUNNING records the order that ``body_end``
     gives when its behavior returned, as the attempt span reads it. Each
@@ -673,6 +674,7 @@ class _Program:
         self._behaviors = behaviors
         self.threads: list[str] = []
         self.not_running: set[str] = set()
+        self.refused: set[str] = set()
         self.checks_start: set[str] = set()
         self.orders: dict[int, BodyEndOrder] = {}
         self.markers: list[int] = []
@@ -696,6 +698,8 @@ class _Program:
                     pass
         with self._lock:
             self.threads.append(threading.current_thread().name)
+        if frame.task_name in self.refused:
+            return StoppedBeforeRunning('START_REFUSED')
         end = ResultEnvelope(self._behaviors[frame.task_name]())
         if frame.task_name in self.not_running:
             return StoppedBeforeRunning('CLAIM_LOST')
@@ -795,6 +799,42 @@ class TestSeatThreads:
         finally:
             release_long.set()
         _until(lambda: len(writer.results()) == 3)
+
+    def test_a_seat_whose_start_is_refused_ends_with_start_refused_and_the_child_serves_on(
+        self,
+        exits: list[tuple[str, int]],
+        seats_of: Callable[
+            ..., tuple[ThreadSeats, ThreadRunTable, _RecordingWriter, _Program]
+        ],
+    ) -> None:
+        """The refused seat reports ``START_REFUSED`` with no start. A run on
+        another seat of the same child keeps running and reports its own
+        result. The child does not exit."""
+        release = threading.Event()
+
+        def hold() -> str:
+            return 'held' if release.wait(WAIT_S) else 'not released'
+
+        seats, table, writer, program = seats_of(
+            2, {'hold': hold, 'refused': lambda: 'never runs'}
+        )
+        program.refused = {'refused'}
+        try:
+            _give(table, seats, _frame(1, 'hold'))
+            _give(table, seats, _frame(2, 'refused'))
+            _until(lambda: len(writer.results()) == 1)
+            first = writer.results()[0]
+            assert first.dispatch == 2
+            assert first.end == StoppedBeforeRunning('START_REFUSED')
+            assert first.started == StartNotReported()
+        finally:
+            release.set()
+        _until(lambda: len(writer.results()) == 2)
+
+        second = writer.results()[1]
+        assert second.dispatch == 1
+        assert second.end == ResultEnvelope('held')
+        assert exits == []
 
     @pytest.mark.filterwarnings('ignore::pytest.PytestUnhandledThreadExceptionWarning')
     def test_a_task_that_escapes_the_seat_runner_ends_the_child(

@@ -18,6 +18,7 @@ use horsies_core::{
     RegisteredTask, TaskRegistry,
 };
 
+use horsies_core::core::config::app_databases::AppDatabases;
 pub use horsies_core::manifest::SchemaMode;
 use horsies_core::manifest::{producer_manifest, DatabaseSettingRefused};
 
@@ -135,7 +136,7 @@ impl Horsies {
     /// [`Self::new`].
     pub fn with_schema_mode(config: AppConfig, mode: SchemaMode) -> Result<Self, ValidationReport> {
         validate_config(&config)?;
-        let manifest = producer_manifest(&config.database, mode)
+        let manifest = producer_manifest(&config.database, mode, &AppDatabases::none())
             .map_err(|refusals| broker_refusals_report(&refusals))?;
         let install_coverage =
             CoverageRequest::of_retention(&config.retention).map_err(|refused| {

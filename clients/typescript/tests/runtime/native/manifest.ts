@@ -65,5 +65,6 @@ export function manifestJsonWithPool(
     },
     schema,
     send: { retain_rerun_input_default: false },
+    app_databases: new Map(),
   });
 }

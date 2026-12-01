@@ -51,10 +51,14 @@ pub enum OperationalCode {
     NeighbourBlockedLoop,
     /// A RUNNING workflow has no node rows: its start did not finish. Recovery fails it with this code.
     WorkflowStartIncomplete,
+    /// The database refused the start of the attempt with a cause that no resend clears, or its answer did
+    /// not decode. No task code ran. The worker charges the attempt under the retry policy of the task: a
+    /// retry runs only when `retry_for` names this code, after the backoff of the policy.
+    StartRefused,
 }
 
 impl OperationalCode {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::UnhandledException,
         Self::TaskException,
         Self::WorkerCrashed,
@@ -69,6 +73,7 @@ impl OperationalCode {
         Self::TaskBlockedLoop,
         Self::NeighbourBlockedLoop,
         Self::WorkflowStartIncomplete,
+        Self::StartRefused,
     ];
 }
 

@@ -140,8 +140,8 @@ enum AfterRun {
     /// was cancelled in it).
     Retire,
     /// The task finished, and its result frame said that the child ends
-    /// itself (its core stopped): the slot sends it no task and waits for
-    /// its exit.
+    /// itself (its core stopped, or the start of the task was refused for
+    /// good): the slot sends it no task and waits for its exit.
     EndsItself,
     /// The child is lost or killed for `reason`. The task finished when
     /// its body returned before.
@@ -407,7 +407,8 @@ enum ChildLeaves {
     /// The slot retires the child for `ReplaceReason` with the stop frame,
     /// or disposes of a child that already ended.
     Retired(ReplaceReason),
-    /// The child said that it ends itself: the slot waits for its exit.
+    /// The child said that it ends itself: the slot waits for its exit, and
+    /// its exit code names why ([`own_end_reason`]).
     EndsItself,
     /// The slot waited for work, and the child takes none.
     Idle(IdleEnd),
@@ -536,8 +537,9 @@ async fn leave_slot(mut channel: ChildChannel, leaves: ChildLeaves) -> ChildLeav
     let ended = exited || channel.channel_closed();
     match (leaves, ended) {
         (ChildLeaves::EndsItself, _) => {
-            log_end_without_task(pid, channel.await_own_end().await);
-            ChildLeave::For(ReplaceReason::CoreStopped)
+            let exit = channel.await_own_end().await;
+            log_end_without_task(pid, exit);
+            ChildLeave::For(own_end_reason(exit))
         }
         (ChildLeaves::Retired(reason), true) => {
             // The child ended by itself while it held no task.
@@ -570,6 +572,18 @@ async fn leave_slot(mut channel: ChildChannel, leaves: ChildLeaves) -> ChildLeav
             let exit = channel.retire().await;
             idle_leave(idle, exited, exit)
         }
+    }
+}
+
+/// Why a child that said it ends itself left the slot, by its exit: the
+/// core-stopped code is `CoreStopped`; any other exit (the exit code 1 of an
+/// isolated child after a start refused for good, or an exit not seen) is a
+/// child that died. Pure.
+fn own_end_reason(exit: ChildExit) -> ReplaceReason {
+    match EndWithoutTask::of(exit) {
+        EndWithoutTask::CoreStopped => ReplaceReason::CoreStopped,
+        EndWithoutTask::MemoryLimit => ReplaceReason::MemoryLimit,
+        EndWithoutTask::Other => ReplaceReason::ChildDied,
     }
 }
 

@@ -5,11 +5,12 @@ import type { BuiltInTaskCode } from "./task_code.ts";
 import type { DecodeResult, WireJson } from "./wire_json.ts";
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 11;
+export const EVENT_CONTRACT_VERSION = 12;
 
 export type StopReason =
   | "CLAIM_LOST"
   | "OWNERSHIP_UNCONFIRMED"
+  | "START_REFUSED"
   | "WORKFLOW_STOPPED"
   | "TASK_EXPIRED"
   | "NODE_NOT_LINKED"
@@ -742,6 +743,7 @@ const BUILT_IN_TASK_CODE_VALUES: ReadonlyArray<BuiltInTaskCode> = [
   "TASK_BLOCKED_LOOP",
   "NEIGHBOUR_BLOCKED_LOOP",
   "WORKFLOW_START_INCOMPLETE",
+  "START_REFUSED",
   "RETURN_TYPE_MISMATCH",
   "WORKFLOW_CONTEXT_MISSING_ID",
   "NODE_NOT_IN_CONTEXT",
@@ -786,6 +788,7 @@ function readExecution(value: WireJson): DecodeResult<Execution, ValueRefusal> {
 const STOP_REASON_VALUES: ReadonlyArray<StopReason> = [
   "CLAIM_LOST",
   "OWNERSHIP_UNCONFIRMED",
+  "START_REFUSED",
   "WORKFLOW_STOPPED",
   "TASK_EXPIRED",
   "NODE_NOT_LINKED",

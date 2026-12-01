@@ -154,7 +154,10 @@ When a CLAIMED task has no recent claimer heartbeat:
 - Another worker will claim it
 - No data corruption risk
 
-One exception: a start whose commit reached the database and whose reply was lost. The worker cannot confirm the start, and it sends a fenced release. The release does not apply, because the row is already RUNNING. Stale RUNNING recovery then ends the task with `WORKER_CRASHED`, or retries it when `retry_for` lists it. The task body ran zero times.
+A start that a child cannot confirm or that the database refuses runs no task code. The worker handles it by the cause:
+
+- A start that is not confirmed, and that no server refused for good: nothing reached the server (no connection, a refused login such as `28P01`, a refused TLS certificate, a closed pool), the reply of the start is lost or late, the cause may clear (SQLSTATE classes 08, 40, 53, 55, 57), or the server answered `read_only_sql_transaction` (`25006`, a standby or a demoted primary during a failover). The worker releases the attempt, from CLAIMED or from RUNNING when the start committed, fenced on its claim. No attempt is charged. The row is not claimed again for 1 s to 1.25 s (its `next_retry_at`: 1 s and a jitter of up to 25 %), and the worker wakes its queue when that wait ends, at most once per queue per 1.25 s; the row keeps its place in the queue.
+- A start refused for good: the server ran the start statement (or the stop of a workflow task whose start missed) and refused it with a permanent SQLSTATE, or its answer does not decode. The worker charges the attempt with the code `START_REFUSED`, under the retry policy of the task. A retry runs only when `retry_for` names `START_REFUSED`, after the policy's backoff, and counts against `max_retries`. In a shared child only that run ends; the other runs of the child go on. When the database refuses the charge too, nothing is released. A RUNNING row waits for stale RUNNING recovery. A CLAIMED row waits until its claim lease ends: the claimer heartbeat renews the lease of each CLAIMED row of the worker until `claimed_at` + `max_claim_renew_age_ms` (180 s by default), and then the last lease (`claim_lease_ms`, 60 s by default) runs out, so the row is claimable again about 4 minutes after its claim with the defaults. Each later claim that meets the same refusal waits this long again.
 
 ### Stale RUNNING Recovery
 

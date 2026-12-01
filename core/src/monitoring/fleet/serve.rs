@@ -141,7 +141,8 @@ mod tests {
             "schema": "ASSUME_INITIALIZED",
             "send": {
                 "retain_rerun_input_default": false
-            }
+            },
+            "app_databases": {}
         });
         let manifest =
             parse_producer_manifest(&manifest.to_string()).expect("the manifest is complete");

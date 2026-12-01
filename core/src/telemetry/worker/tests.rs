@@ -875,6 +875,50 @@ fn a_stop_before_running_and_a_task_with_no_child_give_their_own_events() {
         watched.series(MetricId::TaskClaimsReleased),
         vec![(vec!["queue_full".to_owned()], SampleValue::Counter(1))]
     );
+    assert!(watched.series(MetricId::TaskAttempts).is_empty());
+}
+
+/// A start refused for good is a charged attempt: it gives
+/// `AttemptNotStarted` with `START_REFUSED`, one count of
+/// `horsies.task.starts.refused`, and one count of `horsies.task.attempts`
+/// with the outcome `FAILED` and the code `START_REFUSED`; no run duration,
+/// since no body ran.
+#[test]
+fn a_start_refused_for_good_counts_as_a_failed_attempt_with_no_run() {
+    let mut watched = declaring_telemetry();
+    let task = claimed_task(Execution::Isolated);
+
+    let noted = watched.telemetry.attempt_ended(
+        &task,
+        &ChildPlacement::Placed(placed_after(ClaimRead::now())),
+        EndView::StoppedBeforeRunning(StopReason::StartRefused),
+    );
+
+    match watched.events().as_slice() {
+        [AnyEvent::AttemptNotStarted(not_started)] => {
+            assert_eq!(not_started.reason, StopReason::StartRefused);
+        }
+        other => panic!("one AttemptNotStarted, not {other:?}"),
+    }
+    assert!(matches!(noted, EndNoted::Seen { .. }));
+    assert_eq!(
+        watched.series(MetricId::TaskStartsRefused),
+        vec![(vec!["start_refused".to_owned()], SampleValue::Counter(1))]
+    );
+    assert_eq!(
+        watched.series(MetricId::TaskAttempts),
+        vec![(
+            vec![
+                "app.tasks.send_email".to_owned(),
+                "default".to_owned(),
+                "ISOLATED".to_owned(),
+                "FAILED".to_owned(),
+                "START_REFUSED".to_owned(),
+            ],
+            SampleValue::Counter(1)
+        )]
+    );
+    assert!(watched.series(MetricId::TaskRunDuration).is_empty());
 }
 
 /// Each settlement gives one `AttemptRecorded` with its record; a scheduled

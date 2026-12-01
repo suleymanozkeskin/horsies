@@ -371,10 +371,9 @@ impl TelemetryOn {
             }
             EndKind::NotStarted(reason) => {
                 self.not_started(task, reason);
-                EndNoted::Seen {
-                    seen,
-                    error_code: ErrorCodeValue::NO_ERROR_CODE,
-                }
+                let error_code = self.not_started_code(&task.task_name, reason);
+                self.count_charged_stop(task, reason, error_code);
+                EndNoted::Seen { seen, error_code }
             }
             EndKind::Ran(ran) => match placement {
                 ChildPlacement::Placed(placed) => self.ran(task, placed, ran, seen),
@@ -391,6 +390,55 @@ impl TelemetryOn {
                     EndNoted::NothingToRecord
                 }
             },
+        }
+    }
+
+    /// The `error_code` label of a stop before RUNNING: `START_REFUSED` for a
+    /// start refused for good, whose write charges the attempt (a retry it
+    /// schedules counts under that code); no code for every other stop.
+    fn not_started_code(&self, task_name: &str, reason: StopReason) -> ErrorCodeValue {
+        match reason {
+            StopReason::StartRefused => {
+                self.code_label(task_name, &built_in(OperationalCode::StartRefused))
+            }
+            StopReason::ClaimLost
+            | StopReason::OwnershipUnconfirmed
+            | StopReason::WorkflowStopped
+            | StopReason::TaskExpired
+            | StopReason::NodeNotLinked
+            | StopReason::OrphanCancelled => ErrorCodeValue::NO_ERROR_CODE,
+        }
+    }
+
+    /// A start refused for good is charged as a failed attempt: one count of
+    /// `horsies.task.attempts` with the outcome `FAILED` and `error_code`
+    /// (`START_REFUSED`). No run duration is observed: no body ran. Every
+    /// other stop before RUNNING charges no attempt and counts nothing here.
+    fn count_charged_stop(
+        &self,
+        task: &ClaimedTask,
+        reason: StopReason,
+        error_code: ErrorCodeValue,
+    ) {
+        match reason {
+            StopReason::StartRefused => {
+                let _counted = self.metrics.attempts.add(
+                    (
+                        self.task_label(&task.task_name),
+                        self.queue_label(&task.queue_name),
+                        task.execution,
+                        TaskAttemptOutcome::Failed,
+                        error_code,
+                    ),
+                    1,
+                );
+            }
+            StopReason::ClaimLost
+            | StopReason::OwnershipUnconfirmed
+            | StopReason::WorkflowStopped
+            | StopReason::TaskExpired
+            | StopReason::NodeNotLinked
+            | StopReason::OrphanCancelled => {}
         }
     }
 

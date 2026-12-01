@@ -1,0 +1,777 @@
+//! The pure parts of the send in the caller's transaction: the command id,
+//! the answer of each row of `horsies_send_in`, the classification of a
+//! driver error, the state and retry rule of each error, and the answer of
+//! each recorded command.
+
+use super::*;
+use crate::core::history::rerun::caller::{positional_sql, CallerRow};
+
+const INSTALLATION: InstallationId = InstallationId::from_uuid(Uuid::from_u128(0x1001));
+const OTHER: Uuid = Uuid::from_u128(0x1002);
+const HOLDER: Uuid = Uuid::from_u128(0x1003);
+
+fn command_id() -> CommandId {
+    CommandId::mint().expect("the generator mints")
+}
+
+fn database() -> AppDatabaseName {
+    AppDatabaseName::parse("core").expect("a name")
+}
+
+/// A statement of [`SEND_IN`] with values of the right types.
+fn statement() -> CallerStatement {
+    let null = StatementValue::Null;
+    let parameters = vec![
+        StatementValue::Int4(2),
+        StatementValue::Uuid(INSTALLATION.as_uuid()),
+        StatementValue::Uuid(command_id().as_uuid()),
+        StatementValue::Text("t".to_owned()),
+        StatementValue::Text("q".to_owned()),
+        StatementValue::Int4(100),
+        StatementValue::Text("{}".to_owned()),
+        null(CallerType::Text),
+        StatementValue::Text("ISOLATED".to_owned()),
+        StatementValue::Text("forever".to_owned()),
+        StatementValue::Bool(false),
+        StatementValue::Int4(3),
+        null(CallerType::Timestamptz),
+        StatementValue::Timestamptz(chrono::Utc::now()),
+        StatementValue::Text("NOW".to_owned()),
+        null(CallerType::Timestamptz),
+        null(CallerType::Int8),
+        StatementValue::Int2(1),
+        StatementValue::Bytea(vec![0; 32]),
+        StatementValue::Text("UNKEYED".to_owned()),
+        null(CallerType::Bytea),
+        null(CallerType::Int2),
+        null(CallerType::Int8),
+        StatementValue::Text("NO_CARRIER".to_owned()),
+        null(CallerType::Text),
+        null(CallerType::Bytea),
+    ];
+    CallerStatement::new(&SEND_IN, parameters, &SEND_IN_COLUMNS).expect("the values fit")
+}
+
+/// One row: the outcome, then the six other columns.
+#[allow(clippy::too_many_arguments)]
+fn row(
+    outcome: &str,
+    holder: Option<Uuid>,
+    class_key: Option<&str>,
+    found: Option<Uuid>,
+    state: Option<&str>,
+    settled: Option<i32>,
+    target: Option<i32>,
+) -> CallerRow {
+    CallerRow::new(vec![
+        StatementValue::Text(outcome.to_owned()),
+        holder.map_or(StatementValue::Null(CallerType::Uuid), StatementValue::Uuid),
+        class_key.map_or(StatementValue::Null(CallerType::Text), |key| {
+            StatementValue::Text(key.to_owned())
+        }),
+        found.map_or(StatementValue::Null(CallerType::Uuid), StatementValue::Uuid),
+        state.map_or(StatementValue::Null(CallerType::Text), |state| {
+            StatementValue::Text(state.to_owned())
+        }),
+        settled.map_or(StatementValue::Null(CallerType::Int4), StatementValue::Int4),
+        target.map_or(StatementValue::Null(CallerType::Int4), StatementValue::Int4),
+    ])
+}
+
+fn line(value: u16) -> ReleaseLine {
+    ReleaseLine::from_stored(i32::from(value)).expect("a line")
+}
+
+fn answer(row: &CallerRow) -> Result<(), SendInRefusal> {
+    send_in_answer(&statement(), row, INSTALLATION)
+}
+
+fn row_refused(result: &Result<(), SendInRefusal>) -> bool {
+    matches!(result, Err(SendInRefusal::RowRefused { .. }))
+}
+
+// ---------------------------------------------------------------------------
+// The command id
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_minted_command_id_is_a_uuid7_and_reads_back_from_its_text() {
+    let id = command_id();
+    assert_eq!(id.as_uuid().get_version(), Some(Version::SortRand));
+    let text = id.to_string();
+    assert_eq!(text, id.as_uuid().hyphenated().to_string());
+    assert_eq!(CommandId::parse(&text), Ok(id));
+}
+
+#[test]
+fn a_command_id_text_outside_the_rule_has_its_cause() {
+    let id = command_id();
+    assert_eq!(
+        CommandId::parse("not a uuid"),
+        Err(CommandIdInvalid::NotAUuid)
+    );
+    assert_eq!(
+        CommandId::parse(&id.to_string().to_uppercase()),
+        Err(CommandIdInvalid::NotCanonical)
+    );
+    assert_eq!(
+        CommandId::parse(&id.as_uuid().simple().to_string()),
+        Err(CommandIdInvalid::NotCanonical)
+    );
+    assert_eq!(
+        CommandId::parse(&Uuid::new_v4().to_string()),
+        Err(CommandIdInvalid::NotVersion7 { version: 4 })
+    );
+    assert_eq!(
+        CommandId::of_uuid(Uuid::nil()),
+        Err(CommandIdInvalid::NotVersion7 { version: 0 })
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The statement
+// ---------------------------------------------------------------------------
+
+/// The delay and the window keep their declared types in the positional
+/// text: a driver that infers a parameter type from its first cast binds
+/// them as `bigint`.
+#[test]
+fn the_send_in_statement_casts_each_parameter_to_its_declared_type() {
+    let text = positional_sql(&SEND_IN).expect("the statement declares its parameters");
+    assert!(text.starts_with(
+        "SELECT outcome, holder_task_id, class_key, found_installation_id, stored_state, \
+         stored_settled_line, stored_target_line FROM horsies_send_in($1::int4, $2::uuid, \
+         $3::uuid,"
+    ));
+    assert!(text.contains("$17::bigint::integer"), "{text}");
+    assert!(
+        text.contains("$23::bigint * interval '1 microsecond'"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("$24::text, $25::text, $26::bytea)"),
+        "{text}"
+    );
+    assert_eq!(statement().columns(), &SEND_IN_COLUMNS);
+}
+
+// ---------------------------------------------------------------------------
+// The answer of each row (the outcome map)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn enqueued_and_key_replayed_are_queued() {
+    assert_eq!(
+        answer(&row("ENQUEUED", None, None, None, None, None, None)),
+        Ok(())
+    );
+    assert_eq!(
+        answer(&row(
+            "KEY_REPLAYED",
+            Some(HOLDER),
+            None,
+            None,
+            None,
+            None,
+            None
+        )),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_key_conflict_is_refused_with_its_holder() {
+    assert_eq!(
+        answer(&row(
+            "REFUSED_KEY_CONFLICT",
+            Some(HOLDER),
+            None,
+            None,
+            None,
+            None,
+            None
+        )),
+        Err(SendInRefusal::Refused(TaskSendRefused::KeyConflict {
+            holder_task_id: HOLDER
+        }))
+    );
+}
+
+#[test]
+fn a_retention_class_that_is_not_registered_is_refused_with_its_key() {
+    assert_eq!(
+        answer(&row(
+            "REFUSED_RETENTION_CLASS_NOT_REGISTERED",
+            None,
+            Some("standard_7d"),
+            None,
+            None,
+            None,
+            None
+        )),
+        Err(SendInRefusal::Refused(
+            TaskSendRefused::RetentionClassNotRegistered {
+                class_key: "standard_7d".to_owned()
+            }
+        ))
+    );
+}
+
+#[test]
+fn each_line_answer_carries_the_stored_line() {
+    assert_eq!(
+        answer(&row(
+            "RELEASE_LINE_ADVANCED",
+            None,
+            None,
+            None,
+            Some("SETTLED"),
+            Some(3),
+            None
+        )),
+        Err(SendInRefusal::ReleaseLineAdvanced {
+            stored: LineStage::Settled { line: line(3) }
+        })
+    );
+    assert_eq!(
+        answer(&row(
+            "RELEASE_LINE_NOT_YET_ADVANCED",
+            None,
+            None,
+            None,
+            Some("MIGRATING"),
+            Some(2),
+            Some(3)
+        )),
+        Err(SendInRefusal::ReleaseLineNotYetAdvanced {
+            stored: LineStage::Migrating {
+                from: line(2),
+                to: line(3)
+            }
+        })
+    );
+    assert_eq!(
+        answer(&row(
+            "RELEASE_LINE_NOT_YET_ADVANCED",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        )),
+        Err(SendInRefusal::ReleaseLineNotYetAdvanced {
+            stored: LineStage::NotSettled
+        })
+    );
+}
+
+#[test]
+fn another_installation_names_the_found_id_or_no_row() {
+    assert_eq!(
+        answer(&row(
+            "OTHER_INSTALLATION",
+            None,
+            None,
+            Some(OTHER),
+            None,
+            None,
+            None
+        )),
+        Err(SendInRefusal::OtherInstallation {
+            expected: INSTALLATION,
+            found: FoundInstallation::Recorded(InstallationId::from_uuid(OTHER)),
+        })
+    );
+    assert_eq!(
+        answer(&row(
+            "OTHER_INSTALLATION",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        )),
+        Err(SendInRefusal::OtherInstallation {
+            expected: INSTALLATION,
+            found: FoundInstallation::NotRecorded,
+        })
+    );
+}
+
+/// Every row outside the function's contract is `RowRefused`: an unknown
+/// outcome, a column that its outcome does not set, a missing column that
+/// it sets, a found id equal to the sent one, a broken stored line, and a
+/// row that does not fit the columns.
+#[test]
+fn a_row_outside_the_contract_is_refused() {
+    let cases = [
+        row("INSERTED", None, None, None, None, None, None),
+        row("enqueued", None, None, None, None, None, None),
+        row("ENQUEUED", Some(HOLDER), None, None, None, None, None),
+        row("ENQUEUED", None, None, None, Some("SETTLED"), Some(2), None),
+        row("KEY_REPLAYED", None, None, None, None, None, None),
+        row("REFUSED_KEY_CONFLICT", None, None, None, None, None, None),
+        row(
+            "REFUSED_KEY_CONFLICT",
+            Some(HOLDER),
+            Some("forever"),
+            None,
+            None,
+            None,
+            None,
+        ),
+        row(
+            "REFUSED_RETENTION_CLASS_NOT_REGISTERED",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        row(
+            "RELEASE_LINE_ADVANCED",
+            Some(HOLDER),
+            None,
+            None,
+            Some("SETTLED"),
+            Some(3),
+            None,
+        ),
+        row(
+            "RELEASE_LINE_ADVANCED",
+            None,
+            None,
+            None,
+            Some("SETTLED"),
+            None,
+            None,
+        ),
+        row(
+            "RELEASE_LINE_ADVANCED",
+            None,
+            None,
+            None,
+            Some("UNKNOWN"),
+            Some(3),
+            None,
+        ),
+        row(
+            "OTHER_INSTALLATION",
+            None,
+            None,
+            Some(INSTALLATION.as_uuid()),
+            None,
+            None,
+            None,
+        ),
+        row(
+            "OTHER_INSTALLATION",
+            None,
+            None,
+            Some(OTHER),
+            Some("SETTLED"),
+            Some(2),
+            None,
+        ),
+        CallerRow::new(vec![StatementValue::Text("ENQUEUED".to_owned())]),
+        CallerRow::new(vec![
+            StatementValue::Int4(1),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Int4),
+            StatementValue::Null(CallerType::Int4),
+        ]),
+        CallerRow::new(vec![
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Uuid),
+            StatementValue::Null(CallerType::Text),
+            StatementValue::Null(CallerType::Int4),
+            StatementValue::Null(CallerType::Int4),
+        ]),
+    ];
+    for (index, case) in cases.iter().enumerate() {
+        assert!(row_refused(&answer(case)), "case {index}: {case:?}");
+    }
+}
+
+/// Each answer of the row becomes its send error on the named database.
+#[test]
+fn each_refusal_becomes_its_send_error() {
+    let error: TaskSendInError<std::io::Error> = SendInRefusal::ReleaseLineAdvanced {
+        stored: LineStage::Settled { line: line(9) },
+    }
+    .into_error(database());
+    assert!(matches!(
+        error,
+        TaskSendInError::ReleaseLineAdvanced {
+            own,
+            seen: LineAdvanceSeen::FenceAnswered,
+            ..
+        } if own == RELEASE_LINE
+    ));
+    let error: TaskSendInError<std::io::Error> = SendInRefusal::OtherInstallation {
+        expected: INSTALLATION,
+        found: FoundInstallation::NotRecorded,
+    }
+    .into_error(database());
+    assert!(matches!(
+        error,
+        TaskSendInError::TransactionOnOtherDatabase { ref database, .. } if database.as_str() == "core"
+    ));
+    let error: TaskSendInError<std::io::Error> =
+        SendInRefusal::Refused(TaskSendRefused::KeyConflict {
+            holder_task_id: HOLDER,
+        })
+        .into_error(database());
+    assert!(matches!(error, TaskSendInError::Refused(_)));
+}
+
+// ---------------------------------------------------------------------------
+// Driver errors
+// ---------------------------------------------------------------------------
+
+fn state(code: &str) -> SqlStateOf {
+    SqlStateOf::Database(SqlStateCode::parse(code).expect("a SQLSTATE"))
+}
+
+#[test]
+fn a_missing_function_or_table_is_a_missing_schema_object_and_the_rest_is_a_statement_failure() {
+    for code in ["42883", "42P01"] {
+        assert_eq!(
+            classify_send_in_failure(state(code)),
+            SendInFailure::MissingSchemaObject {
+                sql_state: SqlStateCode::parse(code).unwrap()
+            }
+        );
+    }
+    for sql_state in [
+        state("40001"),
+        state("23505"),
+        state("HR001"),
+        SqlStateOf::DatabaseCodeAbsent,
+        SqlStateOf::DatabaseCodeMalformed,
+        SqlStateOf::NotADatabaseError,
+    ] {
+        assert_eq!(
+            classify_send_in_failure(sql_state),
+            SendInFailure::Statement { sql_state }
+        );
+    }
+}
+
+#[test]
+fn classes_40_and_08_retry_the_whole_transaction_and_the_rest_follow_the_driver() {
+    for code in ["40001", "40P01", "08006"] {
+        assert_eq!(
+            statement_retry(state(code)),
+            SendInRetry::WholeTransaction,
+            "{code}"
+        );
+    }
+    for sql_state in [
+        state("23505"),
+        state("57014"),
+        SqlStateOf::DatabaseCodeAbsent,
+        SqlStateOf::DatabaseCodeMalformed,
+        SqlStateOf::NotADatabaseError,
+    ] {
+        assert_eq!(statement_retry(sql_state), SendInRetry::DriverRule);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The state after each error, and its retry rule
+// ---------------------------------------------------------------------------
+
+/// Each variant of the catalog, with its caller transaction after it and its
+/// retry rule (the table of the contract).
+#[test]
+fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
+    use CallerTransactionAfter::UsableNothingWritten;
+    use CallerTransactionAfter::{Aborted, MayHaveWritten, Unchanged, UsableAnswerWritten};
+    let stage = LineStage::Settled { line: line(9) };
+    let cases: Vec<(
+        TaskSendInError<std::io::Error>,
+        CallerTransactionAfter,
+        SendInRetry,
+    )> = vec![
+        (TaskSendInError::Suppressed, Unchanged, SendInRetry::Never),
+        (
+            TaskSendInError::AsyncContext,
+            Unchanged,
+            SendInRetry::UseAsyncForm,
+        ),
+        (
+            TaskSendInError::ValidationFailed {
+                message: "m".to_owned(),
+                cause: BrokerRefusalCause::Check,
+            },
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::PayloadTooLarge {
+                size_bytes: 2,
+                limit_bytes: 1,
+            },
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::AppDatabaseNotDeclared(AppDatabaseNotDeclared {
+                database: "x".to_owned(),
+                declared: vec![],
+            }),
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::TransactionNotUsable {
+                database: database(),
+                reason: TransactionNotUsableReason::Autocommit,
+            },
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::NoInstallationTable),
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::InstallationRead(
+                InstallationQueryFailure::Statement(StatementFailure::NotSent {
+                    statement: "read_installation",
+                    cause: crate::db::NotSentCause::ConnectionClosed,
+                }),
+            )),
+            Unchanged,
+            SendInRetry::WhenCauseClears,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::SchemaInstall(
+                BrokerError::ConnectionFailed("connection refused".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::WhenCauseClears,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::SchemaInstall(
+                BrokerError::InvalidStatus("a refused install".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::ReleaseLineAdvanced {
+                stored: stage,
+                own: RELEASE_LINE,
+                seen: LineAdvanceSeen::FenceAnswered,
+            },
+            UsableNothingWritten,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::ReleaseLineAdvanced {
+                stored: stage,
+                own: RELEASE_LINE,
+                seen: LineAdvanceSeen::MissingFunction {
+                    sql_state: SqlStateCode::parse("42883").unwrap(),
+                },
+            },
+            Aborted,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::ReleaseLineNotYetAdvanced {
+                stored: LineStage::NotSettled,
+                own: RELEASE_LINE,
+            },
+            UsableNothingWritten,
+            SendInRetry::AfterLineSettles,
+        ),
+        (
+            TaskSendInError::TransactionOnOtherDatabase {
+                database: database(),
+                expected: INSTALLATION,
+                found: FoundInstallation::NotRecorded,
+            },
+            UsableNothingWritten,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::Refused(TaskSendRefused::KeyConflict {
+                holder_task_id: HOLDER,
+            }),
+            UsableAnswerWritten,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::Refused(TaskSendRefused::RetentionClassNotRegistered {
+                class_key: "standard_9d".to_owned(),
+            }),
+            UsableNothingWritten,
+            SendInRetry::InNewTransaction,
+        ),
+        (
+            TaskSendInError::HorsiesSchemaMissing {
+                database: database(),
+                sql_state: SqlStateCode::parse("42883").unwrap(),
+            },
+            Aborted,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::ReleaseLineNotRead {
+                database: database(),
+                sql_state: SqlStateCode::parse("42883").unwrap(),
+                cause: LineReadFailure::ReadFailed(StatementFailure::NotSent {
+                    statement: "release_line_stage",
+                    cause: crate::db::NotSentCause::ConnectionClosed,
+                }),
+            },
+            Aborted,
+            SendInRetry::WhenCauseClears,
+        ),
+        (
+            TaskSendInError::ReleaseLineNotRead {
+                database: database(),
+                sql_state: SqlStateCode::parse("42P01").unwrap(),
+                cause: LineReadFailure::LineUnreadable {
+                    detail: "an unknown state".to_owned(),
+                },
+            },
+            Aborted,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::StatementFailed {
+                database: database(),
+                sql_state: state("40001"),
+                driver_error: std::io::Error::other("serialization failure"),
+            },
+            Aborted,
+            SendInRetry::WholeTransaction,
+        ),
+        (
+            TaskSendInError::StatementFailed {
+                database: database(),
+                sql_state: state("23505"),
+                driver_error: std::io::Error::other("unique violation"),
+            },
+            Aborted,
+            SendInRetry::DriverRule,
+        ),
+        (
+            TaskSendInError::RowRefused {
+                database: database(),
+                detail: "d".to_owned(),
+            },
+            MayHaveWritten,
+            SendInRetry::Never,
+        ),
+    ];
+    for (error, after, retry) in cases {
+        assert_eq!(error.transaction_after(), after, "{error}");
+        assert_eq!(error.retry(), retry, "{error}");
+    }
+}
+
+#[test]
+fn each_transaction_reason_has_its_wire_text() {
+    let texts: Vec<&str> = [
+        TransactionNotUsableReason::NoOpenTransaction,
+        TransactionNotUsableReason::FailedTransaction,
+        TransactionNotUsableReason::Autocommit,
+        TransactionNotUsableReason::AutocommitNotReadable,
+        TransactionNotUsableReason::NotConnected,
+        TransactionNotUsableReason::NotPostgresql,
+        TransactionNotUsableReason::ResultNotText,
+    ]
+    .iter()
+    .map(|reason| reason.as_str())
+    .collect();
+    assert_eq!(
+        texts,
+        [
+            "NO_OPEN_TRANSACTION",
+            "FAILED_TRANSACTION",
+            "AUTOCOMMIT",
+            "AUTOCOMMIT_NOT_READABLE",
+            "NOT_CONNECTED",
+            "NOT_POSTGRESQL",
+            "RESULT_NOT_TEXT"
+        ]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The answer of a recorded command
+// ---------------------------------------------------------------------------
+
+fn recorded_answer(kind: &str, answer: &str, subject: Option<Uuid>) -> RecordedCommand {
+    RecordedCommand::Answer {
+        command_kind: kind.to_owned(),
+        answer: answer.to_owned(),
+        subject_task_id: subject,
+    }
+}
+
+#[test]
+fn each_recorded_task_send_answer_is_its_command_result() {
+    let id = command_id();
+    assert_eq!(
+        task_send_result(id, RecordedCommand::Task).unwrap(),
+        CommandResult::Applied(TaskSendApplied::Enqueued {
+            task_id: id.as_uuid()
+        })
+    );
+    assert_eq!(
+        task_send_result(id, RecordedCommand::NotRecorded).unwrap(),
+        CommandResult::NotRecorded
+    );
+    assert_eq!(
+        task_send_result(
+            id,
+            recorded_answer("TASK_SEND", "KEY_REPLAYED", Some(HOLDER))
+        )
+        .unwrap(),
+        CommandResult::Applied(TaskSendApplied::KeyReplayed { task_id: HOLDER })
+    );
+    assert_eq!(
+        task_send_result(
+            id,
+            recorded_answer("TASK_SEND", "KEY_CONFLICT", Some(HOLDER))
+        )
+        .unwrap(),
+        CommandResult::Refused(TaskSendRefused::KeyConflict {
+            holder_task_id: HOLDER
+        })
+    );
+}
+
+#[test]
+fn a_recorded_answer_outside_the_task_send_answers_is_unreadable() {
+    let id = command_id();
+    for recorded in [
+        recorded_answer("TASK_RERUN", "KEY_REPLAYED", Some(HOLDER)),
+        recorded_answer("TASK_SEND", "ENQUEUED", None),
+        recorded_answer("TASK_SEND", "KEY_REPLAYED", None),
+        recorded_answer("TASK_SEND", "KEY_CONFLICT", None),
+        recorded_answer("TASK_SEND", "RETENTION_CLASS_NOT_REGISTERED", None),
+    ] {
+        let refused = task_send_result(id, recorded.clone()).expect_err("unreadable");
+        assert!(
+            matches!(refused, CommandReadError::AnswerUnreadable { command_id, .. } if command_id == id),
+            "{recorded:?}"
+        );
+        assert_eq!(refused.transience(), Transience::Permanent);
+    }
+}

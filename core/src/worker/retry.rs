@@ -42,9 +42,9 @@ pub const MAX_RETRY_ATTEMPTS: u32 = crate::core::task::options::MAX_RETRIES;
 /// The largest retry interval in seconds (Python `RetryPolicy.intervals_seconds`).
 pub const MAX_RETRY_INTERVAL_SECONDS: u32 = 86_400;
 /// The smallest retry delay in seconds; jitter is added above it.
-const MIN_RETRY_DELAY_SECONDS: f64 = 1.0;
+pub(crate) const MIN_RETRY_DELAY_SECONDS: f64 = 1.0;
 /// The jitter adds up to this fraction of the base delay.
-const JITTER_FRACTION: f64 = 0.25;
+pub(crate) const JITTER_FRACTION: f64 = 0.25;
 /// The start of every refusal text of a stored retry policy (Python
 /// `read_claimed_options`).
 const RETRY_POLICY_REFUSAL_PREFIX: &str = "stored retry_policy does not validate: ";

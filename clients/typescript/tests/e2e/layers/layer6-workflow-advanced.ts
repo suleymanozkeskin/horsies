@@ -14,14 +14,14 @@ import { describe } from "node:test";
 import type { WorkflowId } from "#horsies";
 import { loadAddon } from "#horsies";
 import { errorCode } from "../support/outcome.ts";
-import { SERIAL_QUEUE } from "../src/instances.ts";
+import { CRASH_RECOVERY_WAIT_MS, SERIAL_QUEUE } from "../src/instances.ts";
 import { recoveryCrash } from "../src/tasks/recovery-queues.ts";
 import * as advanced from "../src/workflows/advanced.ts";
 import * as structure from "../src/workflows/structure.ts";
 import type { TestProcess } from "../support/process.ts";
 import { neverDuring, pollUntil, sqlText } from "../support/rows.ts";
 import { e2eTest, type Suite } from "../support/suite.ts";
-import { handleCall, startedHandle, WORKFLOW_WAIT_MS, workflowCode, workflowValue } from "../support/workflow-reads.ts";
+import { handleCall, REAPER_RECOVERY_WAIT_MS, startedHandle, WORKFLOW_WAIT_MS, workflowCode, workflowValue } from "../support/workflow-reads.ts";
 import {
   changeWorkflowRows,
   endedNodes,
@@ -41,12 +41,6 @@ void loadAddon();
 
 /** The longest wait for a workflow whose node retries three times, 1 s, 2 s and 4 s apart. */
 const RETRY_WAIT_MS = 60_000;
-
-/** The longest wait for the reaper of a worker to finalize a workflow again: one recovery pass each second. */
-const RECOVERY_WAIT_MS = 30_000;
-
-/** The longest wait for the end of a workflow whose nodes ran when their worker was killed. */
-const CRASH_RECOVERY_WAIT_MS = 60_000;
 
 /** How long a paused workflow must stay paused. */
 const PAUSED_WINDOW_MS = 1_000;
@@ -239,50 +233,65 @@ describe("layer 6: workflow advanced", () => {
     assert.equal(await workflowValue(handle), "case2_ok");
   });
 
-  e2eTest("the reaper finalizes a COMPLETED workflow that was put back to RUNNING again, with its output", "recovery", async (suite) => {
-    await suite.worker("isolated-1");
+  e2eTest(
+    "the reaper finalizes a COMPLETED workflow that was put back to RUNNING again, with its output",
+    "recovery",
+    async (suite) => {
+      await suite.worker("isolated-1");
 
-    const handle = await startedHandle("linear", suite.app.start(structure.linear, {}));
+      const handle = await startedHandle("linear", suite.app.start(structure.linear, {}));
 
-    await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
-    assert.equal(await workflowValue(handle), "completed_c");
-    await unfinalize(suite, handle.workflowId);
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", RECOVERY_WAIT_MS);
-    assert.equal(await workflowValue(handle), "completed_c");
-  });
+      await endedNodes(suite.rows, handle.workflowId, "COMPLETED", WORKFLOW_WAIT_MS);
+      assert.equal(await workflowValue(handle), "completed_c");
+      await unfinalize(suite, handle.workflowId);
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", REAPER_RECOVERY_WAIT_MS);
+      assert.equal(await workflowValue(handle), "completed_c");
+    },
+    LONG_TEST_LIMIT_MS,
+  );
 
-  e2eTest("the reaper finalizes a FAILED workflow that was put back to RUNNING again, with its error", "recovery", async (suite) => {
-    await suite.worker("isolated-1");
+  e2eTest(
+    "the reaper finalizes a FAILED workflow that was put back to RUNNING again, with its error",
+    "recovery",
+    async (suite) => {
+      await suite.worker("isolated-1");
 
-    const handle = await startedHandle("linear_fail_mid", suite.app.start(structure.linearFailMid, {}));
+      const handle = await startedHandle("linear_fail_mid", suite.app.start(structure.linearFailMid, {}));
 
-    await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
-    await unfinalize(suite, handle.workflowId);
-    assert.equal(await workflowStatus(suite.rows, handle.workflowId), "RUNNING");
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", RECOVERY_WAIT_MS);
-    assert.equal(await workflowCode(handle), "DELIBERATE_FAILURE");
-  });
+      await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+      await unfinalize(suite, handle.workflowId);
+      assert.equal(await workflowStatus(suite.rows, handle.workflowId), "RUNNING");
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", REAPER_RECOVERY_WAIT_MS);
+      assert.equal(await workflowCode(handle), "DELIBERATE_FAILURE");
+    },
+    LONG_TEST_LIMIT_MS,
+  );
 
-  e2eTest("the finalize of the reaper stores the error of the first failed node by index, not the stored one", "recovery", async (suite) => {
-    await suite.worker("isolated-1");
+  e2eTest(
+    "the finalize of the reaper stores the error of the first failed node by index, not the stored one",
+    "recovery",
+    async (suite) => {
+      await suite.worker("isolated-1");
 
-    const handle = await startedHandle("two_failures", suite.app.start(advanced.twoFailures, {}));
-    const id = sqlText(handle.workflowId);
+      const handle = await startedHandle("two_failures", suite.app.start(advanced.twoFailures, {}));
+      const id = sqlText(handle.workflowId);
 
-    await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
-    await changeWorkflowRows(
-      suite.rows,
-      `store the later error on workflow ${handle.workflowId}`,
-      `UPDATE horsies_workflows SET status = 'RUNNING', completed_at = NULL, result = NULL,
-       error = (SELECT (result::jsonb -> 'err')::text FROM horsies_workflow_tasks WHERE workflow_id = ${id} AND task_index = 1)
-       WHERE id = ${id}`,
-      1,
-    );
-    assert.ok((await workflowRow(suite.rows, handle.workflowId)).error?.includes("SECOND_ERROR"), "the stored error is the later one");
-    await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", RECOVERY_WAIT_MS);
-    assert.equal(await workflowCode(handle), "FIRST_ERROR");
-    assert.ok(!(await workflowRow(suite.rows, handle.workflowId)).error?.includes("SECOND_ERROR"), "the later error was replaced");
-  });
+      await endedNodes(suite.rows, handle.workflowId, "FAILED", WORKFLOW_WAIT_MS);
+      await changeWorkflowRows(
+        suite.rows,
+        `store the later error on workflow ${handle.workflowId}`,
+        `UPDATE horsies_workflows SET status = 'RUNNING', completed_at = NULL, result = NULL,
+         error = (SELECT (result::jsonb -> 'err')::text FROM horsies_workflow_tasks WHERE workflow_id = ${id} AND task_index = 1)
+         WHERE id = ${id}`,
+        1,
+      );
+      assert.ok((await workflowRow(suite.rows, handle.workflowId)).error?.includes("SECOND_ERROR"), "the stored error is the later one");
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "FAILED", REAPER_RECOVERY_WAIT_MS);
+      assert.equal(await workflowCode(handle), "FIRST_ERROR");
+      assert.ok(!(await workflowRow(suite.rows, handle.workflowId)).error?.includes("SECOND_ERROR"), "the later error was replaced");
+    },
+    LONG_TEST_LIMIT_MS,
+  );
 
   e2eTest(
     "after a worker crash, the next worker fails the running nodes with WORKER_CRASHED and runs the nodes after them on their queue",

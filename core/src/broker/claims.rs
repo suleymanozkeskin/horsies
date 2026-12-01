@@ -11,8 +11,9 @@
 //! - [`release_claims`]: `horsies_release_claims`, the return of claimed rows
 //!   that no child started.
 //! - [`release_unstarted_attempt`], with `horsies_release_unstarted_attempt`
-//!   of migration 1016: the return of the row of an attempt whose child ran
-//!   no task code, CLAIMED or RUNNING with no finalizing marker.
+//!   of migration 1018: the return of the row of an attempt whose child ran
+//!   no task code, CLAIMED or RUNNING with no finalizing marker, which no
+//!   claim takes again before its reclaim wait.
 //!
 //! And one read with no 0004 function:
 //! - [`count_queue_starts`]: the start check of soft-cap mode, the count of
@@ -32,6 +33,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -105,14 +107,15 @@ static RELEASE_CLAIMS: TypedStatement = TypedStatement::new(
 );
 
 /// `horsies_release_unstarted_attempt`. Parameters in order: task id, claim
-/// generation, worker id.
+/// generation, worker id, reclaim delay in seconds.
 static RELEASE_UNSTARTED_ATTEMPT: TypedStatement = TypedStatement::new(
     "release_unstarted_attempt",
-    "SELECT * FROM horsies_release_unstarted_attempt($1, $2, $3)",
+    "SELECT * FROM horsies_release_unstarted_attempt($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Timestamptz,
         ParameterType::Text,
+        ParameterType::Float8,
     ],
 );
 
@@ -665,6 +668,9 @@ pub enum StartMiss {
     WorkflowPaused,
     /// The workflow of the task is CANCELLED.
     WorkflowCancelled,
+    /// The workflow of the task is EXPIRED (a paused workflow that passed its
+    /// age policy).
+    WorkflowExpired,
     /// No live node links the workflow task.
     NodeNotLinked,
 }
@@ -678,6 +684,7 @@ impl StartMiss {
             StartMiss::LeaseExpired => "LEASE_EXPIRED",
             StartMiss::WorkflowPaused => "WORKFLOW_PAUSED",
             StartMiss::WorkflowCancelled => "WORKFLOW_CANCELLED",
+            StartMiss::WorkflowExpired => "WORKFLOW_EXPIRED",
             StartMiss::NodeNotLinked => "NODE_NOT_LINKED",
         }
     }
@@ -689,6 +696,7 @@ impl StartMiss {
             "LEASE_EXPIRED" => Some(StartMiss::LeaseExpired),
             "WORKFLOW_PAUSED" => Some(StartMiss::WorkflowPaused),
             "WORKFLOW_CANCELLED" => Some(StartMiss::WorkflowCancelled),
+            "WORKFLOW_EXPIRED" => Some(StartMiss::WorkflowExpired),
             "NODE_NOT_LINKED" => Some(StartMiss::NodeNotLinked),
             _ => None,
         }
@@ -1263,7 +1271,10 @@ pub(crate) enum UnstartedRelease {
 
 /// Release the row of an attempt whose child ran no task code:
 /// `horsies_release_unstarted_attempt` for `claim` of `task_id` on `pool`,
-/// as a per-task write within `deadline`. Writes no attempt row.
+/// as a per-task write within `deadline`. Writes no attempt row. The
+/// released row is not claimed again before `reclaim_wait` passed
+/// (`next_retry_at`, on the database clock); the caller picks the wait
+/// (`crate::worker::unstarted_reclaim::reclaim_delay`).
 ///
 /// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
 /// [`BrokerError::ClaimContract`] when the call does not answer with one
@@ -1274,14 +1285,17 @@ pub(crate) async fn release_unstarted_attempt(
     log: StatementLog,
     task_id: Uuid,
     claim: &OwnedClaim,
+    reclaim_wait: Duration,
     deadline: WorkDeadline,
 ) -> Result<UnstartedRelease, BrokerError> {
     let statement = &RELEASE_UNSTARTED_ATTEMPT;
+    let reclaim_wait_s = reclaim_wait.as_secs_f64();
     let bound = statement
         .bind()
         .value(&task_id)
         .value(&claim.claimed_at)
         .value(&claim.worker_id)
+        .value(&reclaim_wait_s)
         .finish();
     log.log(statement);
     let rows = pool

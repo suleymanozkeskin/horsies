@@ -15,6 +15,7 @@ export const OperationalCode = {
   TASK_BLOCKED_LOOP: "TASK_BLOCKED_LOOP",
   NEIGHBOUR_BLOCKED_LOOP: "NEIGHBOUR_BLOCKED_LOOP",
   WORKFLOW_START_INCOMPLETE: "WORKFLOW_START_INCOMPLETE",
+  START_REFUSED: "START_REFUSED",
 } as const;
 
 export type OperationalCode = (typeof OperationalCode)[keyof typeof OperationalCode];
