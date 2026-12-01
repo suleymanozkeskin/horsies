@@ -5744,9 +5744,9 @@ def test_parse_cgroup_memory_snapshot_and_safety_gate() -> None:
     assert snap.swap_max_bytes == 0
     assert snap.oom_group == 0
     assert snap.memory_current_bytes == 412345678
-    assert snap.oom == 1
-    assert snap.oom_kill == 2
-    assert snap.oom_group_kill == 0
+    assert snap.oom_events == 1
+    assert snap.oom_kill_events == 2
+    assert snap.oom_group_kill_events == 0
 
     raw_uncapped = (
         'memory.max=max\n'
@@ -5821,7 +5821,9 @@ def _sample_l6_base() -> tuple[Any, Any]:
         started_before_fault_proven=True,
         worker_running_throughout=True,
         worker_running_after=True,
-        worker_container_oom_killed=False,
+        worker_container_exited_oom=False,
+        worker_parent_proc_state_after=ChildProcState.RUNNING,
+        worker_container_pid_unchanged=True,
         worker_exit_code=None,
         worker_restart_count=0,
         watchdog_triggered=False,
@@ -5862,7 +5864,9 @@ def _sample_l6_base() -> tuple[Any, Any]:
         started_before_fault_proven=True,
         worker_running_throughout=True,
         worker_running_after=True,
-        worker_container_oom_killed=False,
+        worker_container_exited_oom=False,
+        worker_parent_proc_state_after=ChildProcState.RUNNING,
+        worker_container_pid_unchanged=True,
         worker_exit_code=None,
         worker_restart_count=0,
         watchdog_triggered=False,
@@ -5900,7 +5904,8 @@ def _sample_l6_base() -> tuple[Any, Any]:
         ('iso_watchdog_without_oom', True, {'watchdog_triggered': True, 'oom_kill_delta': 0}, {}, {}, Verdict.INCONCLUSIVE),
         ('iso_zero_metrics_scrapes', True, {'metrics_scrape_ok_count': 0}, {}, {}, Verdict.INCONCLUSIVE),
         ('iso_too_few_livez', True, {'worker_livez_attempts': 1}, {}, {}, Verdict.INCONCLUSIVE),
-        ('iso_parent_oom_killed_red', True, {'worker_container_oom_killed': True, 'worker_running_throughout': False, 'oom_kill_delta': 0}, None, {}, Verdict.RED),
+        ('iso_parent_oom_killed_red', True, {'worker_container_exited_oom': True, 'worker_running_throughout': False, 'oom_kill_delta': 0}, None, {}, Verdict.RED),
+        ('iso_parent_pid_changed_red', True, {'worker_container_pid_unchanged': False}, {}, {}, Verdict.RED),
         ('iso_worker_restarted_red', True, {'worker_restart_count': 1}, {}, {}, Verdict.RED),
         ('iso_livez_failed_red', True, {'worker_livez_ok': 3}, {}, {}, Verdict.RED),
         ('iso_rogue_completed_red', True, {'rogue_status': 'COMPLETED', 'rogue_error_code': None}, {}, {}, Verdict.RED),
@@ -5913,7 +5918,8 @@ def _sample_l6_base() -> tuple[Any, Any]:
         ('iso_followup_failed_red', True, {'followup_isolated_succeeded': False}, {}, {}, Verdict.RED),
         ('sa_not_colocated_inconclusive', True, {}, {'shared_distinct_pids_count': 2}, {}, Verdict.INCONCLUSIVE),
         ('sa_no_oom_kill_inconclusive', True, {}, {'oom_kill_delta': 0}, {}, Verdict.INCONCLUSIVE),
-        ('sa_parent_oom_red', True, {}, {'worker_container_oom_killed': True, 'worker_running_throughout': False, 'oom_kill_delta': 0}, {}, Verdict.RED),
+        ('sa_parent_oom_red', True, {}, {'worker_container_exited_oom': True, 'worker_running_throughout': False, 'oom_kill_delta': 0}, {}, Verdict.RED),
+        ('sa_parent_pid_changed_red', True, {}, {'worker_container_pid_unchanged': False}, {}, Verdict.RED),
         ('sa_neighbor_survived_red', True, {}, {'failed_worker_crashed_count': 3}, {}, Verdict.RED),
         ('sa_double_start_red', True, {}, {'single_start_marker_tasks_count': 3}, {}, Verdict.RED),
         ('sa_not_replaced_red', True, {}, {'children_replaced_delta': 0}, {}, Verdict.RED),

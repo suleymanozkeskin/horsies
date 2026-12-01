@@ -3738,7 +3738,9 @@ class L6IsolatedSubcaseObservation:
     started_before_fault_proven: bool
     worker_running_throughout: bool
     worker_running_after: bool
-    worker_container_oom_killed: bool
+    worker_container_exited_oom: bool
+    worker_parent_proc_state_after: ChildProcState
+    worker_container_pid_unchanged: bool
     worker_exit_code: int | None
     worker_restart_count: int
     watchdog_triggered: bool
@@ -3779,7 +3781,9 @@ class L6SharedAsyncSubcaseObservation:
     started_before_fault_proven: bool
     worker_running_throughout: bool
     worker_running_after: bool
-    worker_container_oom_killed: bool
+    worker_container_exited_oom: bool
+    worker_parent_proc_state_after: ChildProcState
+    worker_container_pid_unchanged: bool
     worker_exit_code: int | None
     worker_restart_count: int
     watchdog_triggered: bool
@@ -3835,7 +3839,9 @@ def evaluate_l06_isolated_subcase(
     sib_alive = sum(1 for st in obs.sibling_proc_states_after if st is ChildProcState.RUNNING)
     proof = (
         f'isolated(oom_kill=+{obs.oom_kill_delta},oom_group_kill=+{obs.oom_group_kill_delta},'
-        f'parent_oom={obs.worker_container_oom_killed},watchdog={obs.watchdog_triggered},'
+        f'parent_exited_oom={obs.worker_container_exited_oom},'
+        f'parent_proc={obs.worker_parent_proc_state_after.value},'
+        f'cid_pid_same={obs.worker_container_pid_unchanged},watchdog={obs.watchdog_triggered},'
         f'rogue={obs.rogue_status}/{obs.rogue_error_code}'
         f'[att={obs.rogue_attempts_count},starts={obs.rogue_start_markers_count},'
         f'by={obs.rogue_recorded_by},t={obs.rogue_time_to_terminal_s}s,'
@@ -3853,7 +3859,7 @@ def evaluate_l06_isolated_subcase(
 
     # Capped cgroup + swap=0 + oom.group=0 + topology were already proven; if the child OOM
     # killed the worker parent container itself, containment failed -> RED.
-    if obs.worker_container_oom_killed or not obs.worker_running_throughout:
+    if obs.worker_container_exited_oom or not obs.worker_running_throughout:
         return Verdict.RED, proof
 
     # Remaining harness-side fault-trigger & sampling proofs before judging product outcome.
@@ -3862,6 +3868,7 @@ def evaluate_l06_isolated_subcase(
         or obs.oom_kill_delta < 1
         or obs.metrics_scrape_ok_count < 1
         or obs.worker_livez_attempts < obs.min_worker_livez_samples
+        or obs.worker_parent_proc_state_after is ChildProcState.PROBE_FAILED
         or obs.rogue_proc_state_after is ChildProcState.PROBE_FAILED
         or len(obs.sibling_proc_states_after) != obs.expected_siblings
         or any(st is ChildProcState.PROBE_FAILED for st in obs.sibling_proc_states_after)
@@ -3875,6 +3882,8 @@ def evaluate_l06_isolated_subcase(
     proven_failure = (
         obs.watchdog_triggered
         or not obs.worker_running_after
+        or not obs.worker_container_pid_unchanged
+        or obs.worker_parent_proc_state_after is not ChildProcState.RUNNING
         or obs.worker_restart_count != 0
         or obs.worker_livez_ok < obs.worker_livez_attempts
         or not obs.worker_livez_and_readyz_ok_after
@@ -3912,7 +3921,9 @@ def evaluate_l06_shared_async_subcase(
 
     proof = (
         f'shared_async(oom_kill=+{obs.oom_kill_delta},oom_group_kill=+{obs.oom_group_kill_delta},'
-        f'parent_oom={obs.worker_container_oom_killed},watchdog={obs.watchdog_triggered},'
+        f'parent_exited_oom={obs.worker_container_exited_oom},'
+        f'parent_proc={obs.worker_parent_proc_state_after.value},'
+        f'cid_pid_same={obs.worker_container_pid_unchanged},watchdog={obs.watchdog_triggered},'
         f'crashed={obs.failed_worker_crashed_count}/{obs.expected_tasks}'
         f'[att1={obs.single_attempt_tasks_count},starts1={obs.single_start_marker_tasks_count},'
         f'by_worker={obs.worker_recorded_tasks_count},max_t={obs.max_time_to_terminal_s}s,'
@@ -3924,7 +3935,7 @@ def evaluate_l06_shared_async_subcase(
         f'followup={obs.followup_shared_async_succeeded},new_pid={obs.followup_shared_async_new_pid})'
     )
 
-    if obs.worker_container_oom_killed or not obs.worker_running_throughout:
+    if obs.worker_container_exited_oom or not obs.worker_running_throughout:
         return Verdict.RED, proof
 
     if (
@@ -3932,6 +3943,7 @@ def evaluate_l06_shared_async_subcase(
         or obs.oom_kill_delta < 1
         or obs.metrics_scrape_ok_count < 1
         or obs.worker_livez_attempts < obs.min_worker_livez_samples
+        or obs.worker_parent_proc_state_after is ChildProcState.PROBE_FAILED
         or obs.shared_proc_state_after is ChildProcState.PROBE_FAILED
     ):
         return Verdict.INCONCLUSIVE, None
@@ -3943,6 +3955,8 @@ def evaluate_l06_shared_async_subcase(
     proven_failure = (
         obs.watchdog_triggered
         or not obs.worker_running_after
+        or not obs.worker_container_pid_unchanged
+        or obs.worker_parent_proc_state_after is not ChildProcState.RUNNING
         or obs.worker_restart_count != 0
         or obs.worker_livez_ok < obs.worker_livez_attempts
         or not obs.worker_livez_and_readyz_ok_after

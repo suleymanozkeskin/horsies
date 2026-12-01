@@ -459,6 +459,7 @@ async def _run_isolated_subcase(
     distinct_pids_count = len(set(all_pids))
     parent_pids = {int(m['ppid']) for m in all_markers}
     parent_pid_shared = len(parent_pids) == 1 and next(iter(parent_pids)) > 1
+    worker_parent_pid = next(iter(parent_pids)) if parent_pid_shared else -1
 
     pg_before_fault = fetch_pg_clock_epoch(fault_env.direct_db_url)
     started_before_checks: list[bool] = []
@@ -470,12 +471,16 @@ async def _run_isolated_subcase(
 
     cg_before = fault_env.docker.read_cgroup_memory(L6_SERVICE)
     worker_state_before = fault_env.docker.inspect(L6_SERVICE)
+    container_pid_before = worker_state_before.pid
     restart_base = worker_state_before.restart_count
     pre_metrics = await _wait_metrics_text_ready(metrics_client)
     replaced_before = parse_children_replaced(pre_metrics, execution='ISOLATED')
 
     worker_running_throughout = True
-    worker_container_oom_killed = False
+    worker_container_exited_oom = False
+    docker_state_oom_killed = False
+    worker_parent_proc_state_after = ChildProcState.NOT_SAMPLED
+    worker_container_pid_unchanged = False
     worker_exit_code: int | None = None
     watchdog_triggered = False
     livez_attempts = 0
@@ -509,9 +514,10 @@ async def _run_isolated_subcase(
             if not st.running:
                 worker_running_throughout = False
                 worker_exit_code = st.exit_code
-                worker_container_oom_killed = fault_env.docker.inspect_memory_limits(
+                docker_state_oom_killed = fault_env.docker.inspect_memory_limits(
                     L6_SERVICE,
                 ).oom_killed
+                worker_container_exited_oom = docker_state_oom_killed
                 break
 
             detail = await read_task_detail(instance.app, rogue_handle.task_id)
@@ -554,8 +560,8 @@ async def _run_isolated_subcase(
 
         if worker_running_throughout and not watchdog_triggered:
             cg_after = fault_env.docker.read_cgroup_memory(L6_SERVICE)
-            oom_kill_delta = cg_after.oom_kill - cg_before.oom_kill
-            oom_group_kill_delta = cg_after.oom_group_kill - cg_before.oom_group_kill
+            oom_kill_delta = cg_after.oom_kill_events - cg_before.oom_kill_events
+            oom_group_kill_delta = cg_after.oom_group_kill_events - cg_before.oom_group_kill_events
 
             (
                 children_replaced_delta,
@@ -628,13 +634,24 @@ async def _run_isolated_subcase(
 
             st_after = fault_env.docker.inspect(L6_SERVICE)
             worker_running_after = st_after.running
+            worker_container_pid_unchanged = (
+                st_after.running and container_pid_before > 0 and st_after.pid == container_pid_before
+            )
             if not st_after.running and worker_exit_code is None:
                 worker_exit_code = st_after.exit_code
             worker_restart_delta = st_after.restart_count - restart_base
-            worker_container_oom_killed = fault_env.docker.inspect_memory_limits(
-                L6_SERVICE,
-            ).oom_killed
+            # On cgroup v2, containerd sets Docker State.OOMKilled=True whenever ANY child
+            # inside the cgroup triggers memory.events oom_kill even while the container keeps
+            # running. Record raw State.OOMKilled diagnostically; parent OOM is only when the
+            # container actually exited with OOMKilled=True.
+            docker_state_oom_killed = fault_env.docker.inspect_memory_limits(L6_SERVICE).oom_killed
+            worker_container_exited_oom = (not st_after.running) and docker_state_oom_killed
             if worker_running_after:
+                if worker_parent_pid > 1:
+                    worker_parent_proc_state_after = fault_env.docker.sample_proc_state(
+                        L6_SERVICE,
+                        worker_parent_pid,
+                    )
                 worker_livez_and_readyz_ok_after = await asyncio.to_thread(
                     _sample_livez_and_readyz_ok,
                     metrics_client,
@@ -673,7 +690,9 @@ async def _run_isolated_subcase(
         started_before_fault_proven=started_before_fault_proven,
         worker_running_throughout=worker_running_throughout,
         worker_running_after=worker_running_after,
-        worker_container_oom_killed=worker_container_oom_killed,
+        worker_container_exited_oom=worker_container_exited_oom,
+        worker_parent_proc_state_after=worker_parent_proc_state_after,
+        worker_container_pid_unchanged=worker_container_pid_unchanged,
         worker_exit_code=worker_exit_code,
         worker_restart_count=worker_restart_delta,
         watchdog_triggered=watchdog_triggered,
@@ -702,13 +721,17 @@ async def _run_isolated_subcase(
     )
     metrics = {
         'baseline_memory_current_bytes': cg_before.memory_current_bytes,
+        'worker_parent_pid': worker_parent_pid,
+        'worker_parent_proc_state_after': worker_parent_proc_state_after.value,
+        'worker_container_pid_unchanged': worker_container_pid_unchanged,
         'rogue_pid': rogue_pid,
         'sibling_pids': sib_pids,
         'distinct_pids_count': distinct_pids_count,
         'oom_kill_delta': oom_kill_delta,
         'oom_group_kill_delta': oom_group_kill_delta,
         'watchdog_triggered': watchdog_triggered,
-        'worker_container_oom_killed': worker_container_oom_killed,
+        'worker_container_exited_oom': worker_container_exited_oom,
+        'docker_state_oom_killed_diagnostic': docker_state_oom_killed,
         'worker_running_throughout': worker_running_throughout,
         'worker_running_after': worker_running_after,
         'worker_restart_count': worker_restart_delta,
@@ -799,6 +822,7 @@ async def _run_shared_async_subcase(
     old_shared_pid = shared_pids[0]
     parent_pids = {int(m['ppid']) for m in ordered_markers}
     parent_pid_shared = len(parent_pids) == 1 and next(iter(parent_pids)) > 1
+    worker_parent_pid = next(iter(parent_pids)) if parent_pid_shared else -1
 
     pg_before_fault = fetch_pg_clock_epoch(fault_env.direct_db_url)
     started_checks: list[bool] = []
@@ -809,12 +833,17 @@ async def _run_shared_async_subcase(
     started_before_fault_proven = all(started_checks)
 
     cg_before = fault_env.docker.read_cgroup_memory(L6_SERVICE)
-    restart_base = fault_env.docker.inspect(L6_SERVICE).restart_count
+    worker_state_before = fault_env.docker.inspect(L6_SERVICE)
+    container_pid_before = worker_state_before.pid
+    restart_base = worker_state_before.restart_count
     pre_metrics = await _wait_metrics_text_ready(metrics_client)
     replaced_before = parse_children_replaced(pre_metrics, execution='SHARED_ASYNC')
 
     worker_running_throughout = True
-    worker_container_oom_killed = False
+    worker_container_exited_oom = False
+    docker_state_oom_killed = False
+    worker_parent_proc_state_after = ChildProcState.NOT_SAMPLED
+    worker_container_pid_unchanged = False
     worker_exit_code: int | None = None
     watchdog_triggered = False
     livez_attempts = 0
@@ -847,9 +876,10 @@ async def _run_shared_async_subcase(
             if not st.running:
                 worker_running_throughout = False
                 worker_exit_code = st.exit_code
-                worker_container_oom_killed = fault_env.docker.inspect_memory_limits(
+                docker_state_oom_killed = fault_env.docker.inspect_memory_limits(
                     L6_SERVICE,
                 ).oom_killed
+                worker_container_exited_oom = docker_state_oom_killed
                 break
 
             for h in all_handles:
@@ -893,8 +923,8 @@ async def _run_shared_async_subcase(
 
         if worker_running_throughout and not watchdog_triggered:
             cg_after = fault_env.docker.read_cgroup_memory(L6_SERVICE)
-            oom_kill_delta = cg_after.oom_kill - cg_before.oom_kill
-            oom_group_kill_delta = cg_after.oom_group_kill - cg_before.oom_group_kill
+            oom_kill_delta = cg_after.oom_kill_events - cg_before.oom_kill_events
+            oom_group_kill_delta = cg_after.oom_group_kill_events - cg_before.oom_group_kill_events
 
             (
                 children_replaced_delta,
@@ -943,13 +973,20 @@ async def _run_shared_async_subcase(
 
             st_after = fault_env.docker.inspect(L6_SERVICE)
             worker_running_after = st_after.running
+            worker_container_pid_unchanged = (
+                st_after.running and container_pid_before > 0 and st_after.pid == container_pid_before
+            )
             if not st_after.running and worker_exit_code is None:
                 worker_exit_code = st_after.exit_code
             worker_restart_delta = st_after.restart_count - restart_base
-            worker_container_oom_killed = fault_env.docker.inspect_memory_limits(
-                L6_SERVICE,
-            ).oom_killed
+            docker_state_oom_killed = fault_env.docker.inspect_memory_limits(L6_SERVICE).oom_killed
+            worker_container_exited_oom = (not st_after.running) and docker_state_oom_killed
             if worker_running_after:
+                if worker_parent_pid > 1:
+                    worker_parent_proc_state_after = fault_env.docker.sample_proc_state(
+                        L6_SERVICE,
+                        worker_parent_pid,
+                    )
                 worker_livez_and_readyz_ok_after = await asyncio.to_thread(
                     _sample_livez_and_readyz_ok,
                     metrics_client,
@@ -1017,7 +1054,9 @@ async def _run_shared_async_subcase(
         started_before_fault_proven=started_before_fault_proven,
         worker_running_throughout=worker_running_throughout,
         worker_running_after=worker_running_after,
-        worker_container_oom_killed=worker_container_oom_killed,
+        worker_container_exited_oom=worker_container_exited_oom,
+        worker_parent_proc_state_after=worker_parent_proc_state_after,
+        worker_container_pid_unchanged=worker_container_pid_unchanged,
         worker_exit_code=worker_exit_code,
         worker_restart_count=worker_restart_delta,
         watchdog_triggered=watchdog_triggered,
@@ -1041,13 +1080,17 @@ async def _run_shared_async_subcase(
     )
     metrics = {
         'baseline_memory_current_bytes': cg_before.memory_current_bytes,
+        'worker_parent_pid': worker_parent_pid,
+        'worker_parent_proc_state_after': worker_parent_proc_state_after.value,
+        'worker_container_pid_unchanged': worker_container_pid_unchanged,
         'old_shared_pid': old_shared_pid,
         'followup_pid': followup_pid,
         'shared_distinct_pids_count': shared_distinct_pids_count,
         'oom_kill_delta': oom_kill_delta,
         'oom_group_kill_delta': oom_group_kill_delta,
         'watchdog_triggered': watchdog_triggered,
-        'worker_container_oom_killed': worker_container_oom_killed,
+        'worker_container_exited_oom': worker_container_exited_oom,
+        'docker_state_oom_killed_diagnostic': docker_state_oom_killed,
         'worker_running_throughout': worker_running_throughout,
         'worker_running_after': worker_running_after,
         'worker_restart_count': worker_restart_delta,
@@ -1084,8 +1127,9 @@ async def test_l06_child_oom_containment(fault_env: FaultEnv) -> None:
         'OOM-killed ISOLATED child fails FAILED (WORKER_CRASHED) immediately (1 attempt, 1 start '
         'marker, recorded_by=worker) while all 3 healthy siblings complete on their original PIDs; '
         'OOM-killed SHARED_ASYNC child fails all 4 co-located seats FAILED (WORKER_CRASHED) '
-        'immediately (1 attempt and 1 start marker each); worker stays alive (0 restarts, '
-        'OOMKilled=False, healthy /livez+/readyz), replaces each killed child, and serves follow-up tasks'
+        'immediately (1 attempt and 1 start marker each); worker parent stays alive (same parent and '
+        'container PID, 0 restarts, healthy /livez+/readyz), replaces each killed child, and serves '
+        'follow-up tasks'
     )
     precondition_label = (
         f'Linux Docker Compose worker-oom container with hard mem_limit=1024m, swap=0, '
@@ -1255,7 +1299,9 @@ async def test_l06_child_oom_containment(fault_env: FaultEnv) -> None:
             f'siblings_ok={isolated_obs.siblings_completed_count}/{isolated_obs.expected_siblings}'
             f'(same_pid={isolated_obs.siblings_same_pid_count}), '
             f'replaced=+{isolated_obs.children_replaced_delta}, '
-            f'worker_alive={isolated_obs.worker_running_after}(oom={isolated_obs.worker_container_oom_killed}), '
+            f'worker_alive={isolated_obs.worker_running_after}'
+            f'(parent={isolated_obs.worker_parent_proc_state_after.value},'
+            f'exited_oom={isolated_obs.worker_container_exited_oom}), '
             f'followup={isolated_obs.followup_isolated_succeeded}',
         )
     elif isolated_setup_error is not None:
@@ -1271,7 +1317,9 @@ async def test_l06_child_oom_containment(fault_env: FaultEnv) -> None:
             f'starts1={shared_obs.single_start_marker_tasks_count},'
             f'by_worker={shared_obs.worker_recorded_tasks_count}), '
             f'replaced=+{shared_obs.children_replaced_delta}, '
-            f'worker_alive={shared_obs.worker_running_after}(oom={shared_obs.worker_container_oom_killed}), '
+            f'worker_alive={shared_obs.worker_running_after}'
+            f'(parent={shared_obs.worker_parent_proc_state_after.value},'
+            f'exited_oom={shared_obs.worker_container_exited_oom}), '
             f'followup={shared_obs.followup_shared_async_succeeded}(new_pid={shared_obs.followup_shared_async_new_pid})',
         )
     elif shared_setup_error is not None:
