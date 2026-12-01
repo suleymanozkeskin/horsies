@@ -8,7 +8,8 @@ use crate::broker::class_coverage::ClassReadRefused;
 use crate::broker::health::WorkerStateUnreadable;
 use crate::broker::process_listener::ListenError;
 use crate::broker::release_line::{
-    write_line_refusal, RefusedWriteLine, ReleaseLine, StoredLine, WriteLineRefusal,
+    write_line_refusal, RefusedWriteLine, ReleaseLine, ReleaseLineRefusal, StoredLine,
+    WriteLineRefusal,
 };
 use crate::broker::{BrokerError, EnqueueRefusal, EnqueueRefusalCause};
 use crate::core::codec::{check_json_text, StrictJsonError};
@@ -75,6 +76,12 @@ pub enum DatabaseErrorCode {
     /// The database does not admit this build's release line yet; nothing
     /// was written. Retryable after the advance settles.
     ReleaseLineNotYetAdvanced,
+    /// The database is at a newer release line than this build's; the
+    /// schema install ran nothing. Not retryable for this build.
+    ReleaseLineNewer,
+    /// An advance away from this build's release line runs; the schema
+    /// install ran nothing. Not retryable for this build.
+    ReleaseLineSuperseded,
 }
 
 impl std::fmt::Display for DatabaseErrorCode {
@@ -356,6 +363,42 @@ pub enum DatabaseOperationError {
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
     },
+    /// The database is at a newer release line than this build's. The schema install ran nothing.
+    ///
+    /// ``stored`` is the stored release line as text, as the read found it;
+    /// ``own_line`` is the release line of this build. The same call is
+    /// refused again until a build of the database's line replaces this one.
+    #[error_class(
+        class = "DatabaseReleaseLineNewer",
+        code = "ReleaseLineNewer",
+        never_retryable
+    )]
+    ReleaseLineNewer {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+    },
+    /// An advance away from this build's release line runs. The schema install ran nothing.
+    ///
+    /// ``own_line`` is the release line of this build; ``to_line`` is the
+    /// line of the advance. The same call is refused again: when the advance
+    /// settles, the database is at ``to_line``. Run a build of ``to_line``.
+    #[error_class(
+        class = "DatabaseReleaseLineSuperseded",
+        code = "ReleaseLineSuperseded",
+        never_retryable
+    )]
+    ReleaseLineSuperseded {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+        #[error_slot(slot_type = "Int")]
+        to_line: ReleaseLine,
+    },
 }
 
 impl From<DatabaseOperationFailedCode> for DatabaseErrorCode {
@@ -385,7 +428,9 @@ impl DatabaseOperationError {
             | Self::ListenerDisabled { message }
             | Self::WaitInsideTask { message }
             | Self::ReleaseLineAdvanced { message, .. }
-            | Self::ReleaseLineNotYetAdvanced { message, .. } => message,
+            | Self::ReleaseLineNotYetAdvanced { message, .. }
+            | Self::ReleaseLineNewer { message, .. }
+            | Self::ReleaseLineSuperseded { message, .. } => message,
         }
     }
 
@@ -398,6 +443,8 @@ impl DatabaseOperationError {
             }
             Self::ReleaseLineNotYetAdvanced { .. } => true,
             Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. }
             | Self::PayloadMismatch { .. }
             | Self::IdempotencyKeyConflict { .. }
             | Self::InvalidJsonPayload { .. }
@@ -432,7 +479,9 @@ impl DatabaseOperationError {
             | Self::ListenerDisabled { .. }
             | Self::WaitInsideTask { .. }
             | Self::ReleaseLineAdvanced { .. }
-            | Self::ReleaseLineNotYetAdvanced { .. } => FailureCause::PreconditionFailed,
+            | Self::ReleaseLineNotYetAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. } => FailureCause::PreconditionFailed,
         }
     }
 }
@@ -466,7 +515,9 @@ impl std::error::Error for DatabaseOperationError {
             | Self::ListenerDisabled { .. }
             | Self::WaitInsideTask { .. }
             | Self::ReleaseLineAdvanced { .. }
-            | Self::ReleaseLineNotYetAdvanced { .. } => None,
+            | Self::ReleaseLineNotYetAdvanced { .. }
+            | Self::ReleaseLineNewer { .. }
+            | Self::ReleaseLineSuperseded { .. } => None,
         }
     }
 }
@@ -497,6 +548,76 @@ impl DatabaseOperationError {
             format!("Schema initialization failed: {error}"),
             BrokerOperationSource::Broker(error),
         )
+    }
+
+    /// The failure of the schema install of a handle that ended with
+    /// `error` ([`crate::handle::CoreConnection::install_schema`]). Pure.
+    ///
+    /// - The stored release line refused this build before any migration
+    ///   ([`BrokerError::ReleaseLine`]): `RELEASE_LINE_NEWER`,
+    ///   `RELEASE_LINE_NOT_YET_ADVANCED` or `RELEASE_LINE_SUPERSEDED`
+    ///   ([`Self::release_line_install_refused`]).
+    /// - Every other error, the refusals of the write fence included (the
+    ///   install sends no producer write): `SCHEMA_INIT_FAILED`
+    ///   ([`Self::schema_init_failed`]).
+    pub fn schema_install_failed(error: BrokerError) -> Self {
+        match error {
+            BrokerError::ReleaseLine(refusal) => Self::release_line_install_refused(refusal),
+            BrokerError::InvalidWorkflowNodeStatus
+            | BrokerError::IncompleteTaskHistoryCutover
+            | BrokerError::Serialization(_)
+            | BrokerError::InvalidStatus(_)
+            | BrokerError::InvalidExecutionClass(_)
+            | BrokerError::ConnectionFailed(_)
+            | BrokerError::InvalidConnectionSettings(_)
+            | BrokerError::PayloadMismatch { .. }
+            | BrokerError::EnqueueConflictUnverifiable { .. }
+            | BrokerError::IdempotencyKeyConflict { .. }
+            | BrokerError::EnqueueContract(_)
+            | BrokerError::RetentionClassKey(_)
+            | BrokerError::ClientFamilyMismatch { .. }
+            | BrokerError::UnknownStoredFamily(_)
+            | BrokerError::SchemaRefused(_)
+            | BrokerError::InstallLock(_)
+            | BrokerError::InstallCoverage(_)
+            | BrokerError::ListenerClosed
+            | BrokerError::TerminalizationContract(_)
+            | BrokerError::HistoryReadContract(_)
+            | BrokerError::InvalidClaimArgument(_)
+            | BrokerError::ClaimContract(_)
+            | BrokerError::Statement(_)
+            | BrokerError::PoolSettings(_)
+            | BrokerError::RowDecode(_)
+            | BrokerError::ReleaseLineAdvanced { .. }
+            | BrokerError::ReleaseLineNotYetAdvanced { .. }
+            | BrokerError::ReleaseLineChanged
+            | BrokerError::ProcessRuntime(_) => Self::schema_init_failed(error),
+        }
+    }
+
+    /// The variant of the release line refusal `refusal` of a schema
+    /// install, with the message `Schema install refused: {refusal}`. Pure.
+    pub fn release_line_install_refused(refusal: ReleaseLineRefusal) -> Self {
+        let message = format!("Schema install refused: {refusal}");
+        match refusal {
+            ReleaseLineRefusal::Newer { stored, own_line } => Self::ReleaseLineNewer {
+                message,
+                stored: StoredLine::Stage(stored),
+                own_line,
+            },
+            ReleaseLineRefusal::NotYetAdvanced { stored, own_line } => {
+                Self::ReleaseLineNotYetAdvanced {
+                    message,
+                    stored,
+                    own_line,
+                }
+            }
+            ReleaseLineRefusal::Superseded { own_line, to } => Self::ReleaseLineSuperseded {
+                message,
+                own_line,
+                to_line: to,
+            },
+        }
     }
 
     /// `TASK_INFO_QUERY_FAILED` of `get_task_info` for `task_id` (Python:
@@ -1256,6 +1377,8 @@ mod tests {
             DatabaseErrorCode::WaitInsideTask,
             DatabaseErrorCode::ReleaseLineAdvanced,
             DatabaseErrorCode::ReleaseLineNotYetAdvanced,
+            DatabaseErrorCode::ReleaseLineNewer,
+            DatabaseErrorCode::ReleaseLineSuperseded,
         ];
         for code in codes {
             let json = serde_json::to_string(&code).unwrap();
@@ -1301,6 +1424,114 @@ mod tests {
             serde_json::to_string(&DatabaseErrorCode::ReleaseLineNotYetAdvanced).unwrap(),
             "\"RELEASE_LINE_NOT_YET_ADVANCED\""
         );
+    }
+
+    /// A schema install that the stored release line refused is the class
+    /// of the refusal: `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`
+    /// never retryable, `RELEASE_LINE_NOT_YET_ADVANCED` retryable, each with
+    /// the lines of the refusal and the refusal's text.
+    #[test]
+    fn a_release_line_refusal_of_a_schema_install_is_its_own_class() {
+        use crate::broker::release_line::{LineStage, ReleaseLineRefusal};
+        let line = |value: i32| ReleaseLine::from_stored(value).expect("a line");
+        let newer_refusal = ReleaseLineRefusal::Newer {
+            stored: LineStage::Settled { line: line(4) },
+            own_line: line(3),
+        };
+        let newer =
+            DatabaseOperationError::schema_install_failed(BrokerError::ReleaseLine(newer_refusal));
+        assert_eq!(newer.code(), DatabaseErrorCode::ReleaseLineNewer);
+        assert!(!newer.retryable());
+        assert_eq!(newer.failure_cause(), FailureCause::PreconditionFailed);
+        assert_eq!(
+            newer.message(),
+            format!("Schema install refused: {newer_refusal}")
+        );
+        assert!(matches!(
+            &newer,
+            DatabaseOperationError::ReleaseLineNewer { stored, own_line, .. }
+                if *stored == StoredLine::Stage(LineStage::Settled { line: line(4) })
+                    && *own_line == line(3)
+        ));
+
+        let not_yet = DatabaseOperationError::schema_install_failed(BrokerError::ReleaseLine(
+            ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::NoSchema,
+                own_line: line(3),
+            },
+        ));
+        assert_eq!(not_yet.code(), DatabaseErrorCode::ReleaseLineNotYetAdvanced);
+        assert!(not_yet.retryable());
+        assert!(matches!(
+            &not_yet,
+            DatabaseOperationError::ReleaseLineNotYetAdvanced { stored, own_line, .. }
+                if *stored == StoredLine::NoSchema && *own_line == line(3)
+        ));
+
+        let superseded = DatabaseOperationError::schema_install_failed(BrokerError::ReleaseLine(
+            ReleaseLineRefusal::Superseded {
+                own_line: line(3),
+                to: line(4),
+            },
+        ));
+        assert_eq!(superseded.code(), DatabaseErrorCode::ReleaseLineSuperseded);
+        assert!(!superseded.retryable());
+        assert!(matches!(
+            &superseded,
+            DatabaseOperationError::ReleaseLineSuperseded { own_line, to_line, .. }
+                if *own_line == line(3) && *to_line == line(4)
+        ));
+        assert_eq!(
+            serde_json::to_string(&DatabaseErrorCode::ReleaseLineNewer).unwrap(),
+            "\"RELEASE_LINE_NEWER\""
+        );
+        assert_eq!(
+            serde_json::to_string(&DatabaseErrorCode::ReleaseLineSuperseded).unwrap(),
+            "\"RELEASE_LINE_SUPERSEDED\""
+        );
+    }
+
+    /// Every other error of a schema install is `SCHEMA_INIT_FAILED` with
+    /// the retry rule of its cause; the refusals of the write fence too.
+    #[test]
+    fn another_error_of_a_schema_install_is_schema_init_failed() {
+        let line = |value: i32| ReleaseLine::from_stored(value).expect("a line");
+        let fence_failure = || {
+            Box::new(crate::db::StatementFailure::NotSent {
+                statement: "horsies_enqueue_task",
+                cause: crate::db::NotSentCause::ConnectionClosed,
+            })
+        };
+        let cases = [
+            (BrokerError::ConnectionFailed("refused".to_owned()), true),
+            (BrokerError::ReleaseLineChanged, true),
+            (
+                BrokerError::ReleaseLineNotYetAdvanced {
+                    stored: StoredLine::NoSchema,
+                    own_line: line(3),
+                    cause: fence_failure(),
+                },
+                true,
+            ),
+            (
+                BrokerError::ReleaseLineAdvanced {
+                    stored: StoredLine::NoSchema,
+                    own_line: line(3),
+                    cause: fence_failure(),
+                },
+                false,
+            ),
+        ];
+        for (error, retryable) in cases {
+            let text = error.to_string();
+            let failed = DatabaseOperationError::schema_install_failed(error);
+            assert_eq!(failed.code(), DatabaseErrorCode::SchemaInitFailed, "{text}");
+            assert_eq!(failed.retryable(), retryable, "{text}");
+            assert_eq!(
+                failed.message(),
+                format!("Schema initialization failed: {text}")
+            );
+        }
     }
 }
 

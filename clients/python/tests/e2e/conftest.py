@@ -54,6 +54,7 @@ from tests.e2e.tasks import instance_priority_binding
 
 
 from tests.broker_resources_support import current_resources
+from tests.schema_install_support import install_schema_of
 
 PGBOUNCER_TOPOLOGY_MODULES = frozenset({'tests.e2e.tasks.instance_pgbouncer'})
 """Task modules whose URLs come from the PgBouncer fixture variables, not
@@ -269,7 +270,7 @@ async def clean_db(request: pytest.FixtureRequest) -> AsyncGenerator[None, None]
         yield
         return
 
-    schema = await default_instance.broker.ensure_schema_initialized()
+    schema = await install_schema_of(default_instance.broker)
     assert schema.is_ok(), schema
     async with current_resources(default_instance.broker).session_factory() as session:
         await cleanup_tables(session)

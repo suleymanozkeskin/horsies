@@ -13,6 +13,7 @@ import pytest
 from tests.e2e.helpers.assertions import assert_succeeded, start_ok_in_thread, unwrap_send
 from tests.e2e.helpers.worker import run_worker
 from tests.pgbouncer_utils import isolated_pgbouncer_database, skip_if_pgbouncer_disabled
+from tests.schema_install_support import install_schema_of
 
 
 skip_if_pgbouncer_disabled()
@@ -62,7 +63,7 @@ async def test_worker_processes_task_and_workflow_through_pgbouncer_split_urls()
             instance_pgbouncer, pgbouncer_tasks, pgbouncer_workflows = (
                 _reload_pgbouncer_modules()
             )
-            schema_r = await instance_pgbouncer.broker.ensure_schema_initialized()
+            schema_r = await install_schema_of(instance_pgbouncer.broker)
             assert schema_r.is_ok()
 
             try:

@@ -7,7 +7,7 @@ config makes an unneeded ignore comment an error, so a variant that accepts
 another code, a cause that ``raise ... from`` accepts without a match, or a
 field on the wrong variant fails the check.
 
-The enqueue path and ``ensure_schema_initialized`` return a subset of
+The enqueue path and ``Horsies.install_schema`` return a subset of
 ``DatabaseOperationError``. Each narrowed return type has an assignment to
 its declared type, which fails when the type widens. The public methods
 also have a ``DatabaseOperationFailed`` arm that must be reported as never
@@ -35,11 +35,18 @@ from horsies import (
     DatabaseOperationFailed,
     DatabasePayloadMismatch,
     DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
+    DatabaseSchemaInstallError,
     DatabaseSyncCallError,
     Err,
+    Horsies,
     NoCause,
     Ok,
+    SchemaInstall,
+    SchemaInstalled,
+    SchemaInstallNotRun,
     TaskSendPayload,
 )
 from horsies.core.brokers.enqueue_task import SendKind
@@ -138,14 +145,15 @@ def enqueue_returns_only_enqueue_and_sync_call_errors(broker: PostgresBroker) ->
                     pass
 
 
-async def schema_init_returns_only_the_operation_failure(
-    broker: PostgresBroker,
-) -> None:
-    declared: Result[None, DatabaseOperationFailed] = (
-        await broker.ensure_schema_initialized()
+async def schema_install_returns_only_the_install_errors(app: Horsies) -> None:
+    declared: Result[SchemaInstall, DatabaseSchemaInstallError] = (
+        await app.install_schema_async()
     )
-    _ = declared
-    match await broker.ensure_schema_initialized():
+    declared_sync: Result[SchemaInstall, DatabaseSchemaInstallError | DatabaseSyncCallError] = (
+        app.install_schema()
+    )
+    _ = (declared, declared_sync)
+    match await app.install_schema_async():
         case Ok():
             pass
         case Err(error):
@@ -154,6 +162,34 @@ async def schema_init_returns_only_the_operation_failure(
                     pass
                 case _:
                     pass
+
+
+def every_schema_install_answer_is_matched(answer: SchemaInstall) -> str:
+    match answer:
+        case SchemaInstalled(version=version):
+            return f'installed at {version}'
+        case SchemaInstallNotRun():
+            return 'not run'
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def every_schema_install_variant_is_matched(
+    error: DatabaseSchemaInstallError | DatabaseSyncCallError,
+) -> str:
+    match error:
+        case DatabaseOperationFailed():
+            return 'install failed'
+        case DatabaseReleaseLineNotYetAdvanced():
+            return 'run horsies upgrade with this build'
+        case DatabaseReleaseLineNewer():
+            return "run a build of the database's line"
+        case DatabaseReleaseLineSuperseded(to_line=to_line):
+            return f'run a build of line {to_line}'
+        case DatabaseAsyncContext():
+            return 'async context'
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def every_enqueue_variant_is_matched(

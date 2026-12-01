@@ -28,7 +28,7 @@
   1. ``exhausted_live_worker_t``: live worker holding its session advisory lock with declared
      tolerance ``T``; persistent reader holds ``AccessShareLock`` on migration 1014's target table
      via bounded ``SET LOCAL lock_timeout`` + ``LOCK TABLE ... IN ACCESS SHARE MODE`` (zero row
-     reads); proves ``ensure_schema_initialized`` sets ``lock_timeout`` from
+     reads); proves ``Horsies.install_schema_async`` sets ``lock_timeout`` from
      ``min(live_worker_T, caller_work_bound)`` (``fast`` exercises live-worker ``T = 8s``;
      ``default-bounds`` exercises ``caller_work_bound = 30s``; ``NotRecorded`` and ``NoLiveWorker``
      branches are not covered), observes exact ``INSTALL_MAX_ATTEMPTS`` (5) ``AccessExclusiveLock``
@@ -46,7 +46,7 @@
   3. ``tolerance_zero_1ms_floor``: spawns a real live ``horsies worker`` subprocess inside the
      pinned ``horsies-fault-tier1:local`` Compose ``runner`` container with
      ``OutageTolerance.none()`` (recorded ``outage_tolerance_ms = 0`` with held advisory lock);
-     proves ``ensure_schema_initialized`` against a persistent reader returns retryable
+     proves ``Horsies.install_schema_async`` against a persistent reader returns retryable
      ``SCHEMA_INIT_FAILED`` (``55P03``) with ``horsies_migrations`` unchanged and elapsed time in
      ``[0.2s, 10s]`` (above the 4-pause retry backoff floor and well below the 30s caller work
      bound, proving the 1ms ``LOCK_WAIT_FLOOR`` rather than ``lock_timeout=0``).
@@ -423,10 +423,10 @@ async def _verify_row_cleanup(
                     pool_timeout_seconds=L23_RESTORE_INSTALLER_TIMEOUT_S,
                 )
                 try:
-                    res = await restore_app.get_broker().ensure_schema_initialized()
+                    res = await restore_app.install_schema_async()
                     if not is_ok(res):
                         cleanup_errors.append(
-                            f'{row_id}: schema restore ensure_schema_initialized failed: {res}',
+                            f'{row_id}: schema restore install_schema_async failed: {res}',
                         )
                 finally:
                     await restore_app.get_broker().close_async()
@@ -1321,7 +1321,7 @@ async def _run_l23_exhausted_subcase(
 
         t_install_start = time.monotonic()
         install_task = asyncio.create_task(
-            installer_app.get_broker().ensure_schema_initialized(),
+            installer_app.install_schema_async(),
         )
         idem_key = f'l23_queued_{run_id}'
         queued_label = f'l23_queued_ok:{run_id}'
@@ -1601,7 +1601,7 @@ async def _run_l23_retry_subcase(
         fault_env.mark_fault_injected('L23 retry subcase: reader releases after run-1 55P03')
 
         install_task = asyncio.create_task(
-            installer_app.get_broker().ensure_schema_initialized(),
+            installer_app.install_schema_async(),
         )
 
         # Wait until run 1's AccessExclusiveLock waiter appears AND disappears (hit 55P03)
@@ -1766,7 +1766,7 @@ async def _run_l23_zero_tolerance_subcase(
         )
 
         t_start = time.monotonic()
-        install_res = await installer_app.get_broker().ensure_schema_initialized()
+        install_res = await installer_app.install_schema_async()
         elapsed_s = round(time.monotonic() - t_start, 3)
     finally:
         if reader_conn is not None and not reader_conn.closed:

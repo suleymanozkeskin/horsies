@@ -25,7 +25,9 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailed,
     DatabasePayloadMismatch,
     DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     DatabaseResult,
     DatabaseWaitInsideTask,
     StoredResult,
@@ -160,6 +162,8 @@ def _read_error_of_broker(task_id: UUID, error: DatabaseOperationError) -> ReadE
             | DatabaseListenerDisabled()
             | DatabaseReleaseLineAdvanced()
             | DatabaseReleaseLineNotYetAdvanced()
+            | DatabaseReleaseLineNewer()
+            | DatabaseReleaseLineSuperseded()
         ):
             return ReadDatabaseError(
                 message=(

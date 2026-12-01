@@ -35,8 +35,7 @@ from horsies._core import (
 )
 from horsies.core.app import Horsies, LiveCheckPassed
 from horsies.core.banner import print_banner
-from horsies.core.brokers.postgres import PostgresBroker
-from horsies.core.brokers.result_types import DatabaseOperationError
+from horsies.core.brokers.result_types import DatabaseSchemaInstallError
 from horsies.core.types.error_detail import NoCause
 from horsies.core.errors import (
     ConfigurationError,
@@ -73,7 +72,7 @@ from horsies.core.utils.imports import (
 )
 
 
-def _raise_schema_error(err: DatabaseOperationError) -> NoReturn:
+def _raise_schema_error(err: DatabaseSchemaInstallError) -> NoReturn:
     """Raise ``RuntimeError(err.message)``, chained from the cause when there is one."""
     match err.failure_cause():
         case NoCause():
@@ -83,21 +82,23 @@ def _raise_schema_error(err: DatabaseOperationError) -> NoReturn:
 
 
 async def _ensure_schema_with_retry(
-    broker: PostgresBroker,
+    app: Horsies,
     resilience: WorkerResilienceConfig,
     logger: logging.Logger,
 ) -> None:
-    """Initialize the schema, backoff-retrying retryable broker errors.
+    """Run the schema install of the app (``Horsies.install_schema_async``),
+    backoff-retrying retryable errors: a transient ``SCHEMA_INIT_FAILED`` and
+    ``RELEASE_LINE_NOT_YET_ADVANCED``.
 
     Raises:
-        RuntimeError: a non-retryable initialization error, or a retryable
-            one after the retry budget — chained from the broker error.
-            Both command paths log it and exit 1; nothing was claimed or
-            started yet, so there is no partial state to recover.
+        RuntimeError: a non-retryable install error, or a retryable one after
+            the retry budget — chained from the cause of the error. The
+            command path logs it and exits 1; nothing was claimed or started
+            yet, so there is no partial state to recover.
     """
     attempts = 0
     while True:
-        result = await broker.ensure_schema_initialized()
+        result = await app.install_schema_async()
         if is_ok(result):
             return
 
@@ -671,11 +672,11 @@ def scheduler_command(args: argparse.Namespace) -> None:
                     pass
 
             try:
-                # Ensure schema exists with retry, same as worker path
+                # Install the schema with retry, same as worker path
                 broker = app.get_broker()
-                logger.info('Ensuring Postgres schema and triggers are initialized...')
+                logger.info('Installing the Postgres schema of the app...')
                 await _ensure_schema_with_retry(
-                    broker,
+                    app,
                     app.config.resilience,
                     logger,
                 )

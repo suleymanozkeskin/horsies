@@ -30,6 +30,7 @@ from horsies.core.models.tasks import TaskError
 from horsies.core.task_decorator import TaskFunction, TaskHandle
 from horsies.core.types.result import Ok, Result
 from tests.integration.conftest import DB_URL
+from tests.schema_install_support import install_schema_of
 
 pytestmark = [pytest.mark.integration]
 
@@ -43,7 +44,7 @@ THREAD_JOIN_BOUND_S: Final = 60.0
 def schema_ready() -> None:
     """Create the schema with a default broker, then close that broker."""
     broker = PostgresBroker(PostgresConfig(database_url=SecretStr(DB_URL)))
-    initialized = asyncio.run(broker.ensure_schema_initialized())
+    initialized = asyncio.run(install_schema_of(broker))
     closed = broker.close()
     assert initialized.is_ok(), initialized
     assert closed.is_ok(), closed

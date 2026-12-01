@@ -448,7 +448,8 @@ const INSTALLATION_READ_OUTCOME: &str =
 
 /// The outcome of `CoreHandle.reset_installation`.
 const INSTALLATION_RESET_OUTCOME: &str = "InstallationReset | InstallationCurrentDiffers | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed | InstallationResetOutcomeUnknown";
-const INSTALL_OUTCOME: &str = "SchemaInstalled | SchemaInstallNotRun | DatabaseOperationFailed";
+const INSTALL_OUTCOME: &str =
+    "SchemaInstalledRecord | SchemaInstallNotRunRecord | DatabaseCoreSchemaInstallError";
 /// A refused or failed send is a generated class of
 /// `horsies._catalog.broker_errors`, built in Rust.
 const SEND_OUTCOME: &str = "Enqueued | DatabaseCoreEnqueueError";
@@ -721,7 +722,7 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         name: "install_schema",
         parameters: &[],
         returns: TypeText::Plain(INSTALL_OUTCOME),
-        doc: "Apply the embedded migrations, check the schema version, then run the startup coverage\npass that creates the history leaves of the current UTC day and the lookahead, once per\nhandle. Writes.",
+        doc: "Run the schema step of the handle now: read the release line, apply the embedded\nmigrations, check the schema version, then run the startup coverage pass that creates the\nhistory leaves of the current UTC day and the lookahead, once per handle. Writes.",
     },
     StubFunction {
         name: "install_schema_async",
@@ -1680,14 +1681,14 @@ const RECORD_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
-        name: "SchemaInstalled",
+        name: "SchemaInstalledRecord",
         doc: "The migrations ran, and the database is at version.",
         constructor: Constructor::NoConstructor,
         properties: &[property("version", "int")],
         methods: &[],
     },
     StubClass {
-        name: "SchemaInstallNotRun",
+        name: "SchemaInstallNotRunRecord",
         doc: "The handle was built with the OBSERVE_ONLY or the ASSUME_INITIALIZED schema mode, so the install ran nothing.",
         constructor: Constructor::NoConstructor,
         properties: &[],
@@ -4663,6 +4664,7 @@ const IMPORTS: &[StubImport] = &[
         module: "horsies._catalog.broker_errors",
         names: &[
             "DatabaseCoreEnqueueError",
+            "DatabaseCoreSchemaInstallError",
             "DatabaseInvalidInput",
             "DatabaseInvalidJsonPayload",
             "DatabaseListenerDisabled",

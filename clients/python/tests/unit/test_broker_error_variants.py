@@ -34,7 +34,9 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailedCode,
     DatabasePayloadMismatch,
     DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     DatabaseSyncCallError,
 )
 from horsies.core.cli import _raise_schema_error  # pyright: ignore[reportPrivateUsage]
@@ -96,6 +98,10 @@ def _every_variant(cause: BaseException) -> list[DatabaseOperationError]:
         DatabaseReleaseLineNotYetAdvanced(
             message=message, stored='release line 2, settled', own_line=3,
         ),
+        DatabaseReleaseLineNewer(
+            message=message, stored='release line 3, settled', own_line=2,
+        ),
+        DatabaseReleaseLineSuperseded(message=message, own_line=2, to_line=3),
     ]
 
 
@@ -396,9 +402,13 @@ class TestProcessBoundaries:
         assert raised.value.__cause__ is cause
 
     def test_cli_schema_error_without_a_cause_is_not_chained(self) -> None:
-        error = DatabaseNotAttached(message='no broker')
+        error = DatabaseReleaseLineNewer(
+            message='release line 2 is older than the database',
+            stored='SETTLED at 3',
+            own_line=2,
+        )
 
-        with pytest.raises(RuntimeError, match='no broker') as raised:
+        with pytest.raises(RuntimeError, match='older than the database') as raised:
             _raise_schema_error(error)
 
         assert raised.value.__cause__ is None

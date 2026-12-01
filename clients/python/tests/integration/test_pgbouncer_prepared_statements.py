@@ -19,6 +19,7 @@ from tests.pgbouncer_utils import (
     isolated_pgbouncer_database,
     skip_if_pgbouncer_disabled,
 )
+from tests.schema_install_support import install_schema_of
 
 
 skip_if_pgbouncer_disabled()
@@ -72,7 +73,7 @@ async def test_horsies_transaction_mode_disables_psycopg_prepared_statements(
         )
     )
     try:
-        schema_r = await broker.ensure_schema_initialized()
+        schema_r = await install_schema_of(broker)
         assert is_ok(schema_r)
 
         for idx in range(12):

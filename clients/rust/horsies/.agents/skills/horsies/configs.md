@@ -13,11 +13,23 @@ operation. Every process of a deployment builds the same app in `main`.
 
 | Constructor | Schema mode | The handle |
 |---|---|---|
-| `Horsies::new(config)` | `SchemaMode::MigrateAndValidate` | Installs the schema at the first operation, or checks it |
+| `Horsies::new(config)` | `SchemaMode::MigrateAndValidate` | Installs the schema at `install_schema()` or at the first operation, or checks it |
 | `Horsies::with_schema_mode(config, SchemaMode::ObserveOnly)` | `ObserveOnly` | Runs no schema DDL. For monitoring tools |
 | `Horsies::with_schema_mode(config, SchemaMode::AssumeInitialized)` | `AssumeInitialized` | Runs no schema DDL and uses no listener |
 | `Horsies::with_core_connection(config, connection)` | The mode of `connection` | Uses an `Arc<CoreConnection>` that another app shares |
 
+- `app.install_schema().await` (blocking: `app.blocking().install_schema()`)
+  runs the schema step of the app's handle now, the step that the first
+  send runs otherwise. Call it once at process start, before the first
+  send. It answers `SchemaInstall::Installed { version }`
+  (`MigrateAndValidate`) or `SchemaInstall::NotRun` (`ObserveOnly`,
+  `AssumeInitialized`: the release line read only). Failures
+  (`DatabaseOperationError`): `ReleaseLineNotYetAdvanced` (retryable; run
+  `upgrade` with this build), `ReleaseLineNewer` and
+  `ReleaseLineSuperseded { to_line, .. }` (not retryable; run a build of the
+  database's line), `OperationFailed` with `SCHEMA_INIT_FAILED` (every
+  other failure). It never advances the release line. `ping_database` runs
+  no schema statement.
 - The constructors do no I/O. A config that does not validate is refused
   with a `ValidationReport` of the phase `config` that holds every refusal.
   `ValidationReport` converts into one `HorsiesError` (`?` in a function

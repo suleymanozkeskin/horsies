@@ -23,6 +23,7 @@ from tests.integration.conftest import DB_URL
 from tests.integration.isolated_database import isolated_test_database
 from tests.broker_resources_support import current_resources
 from tests.sqlalchemy_url import sqlalchemy_url
+from tests.schema_install_support import install_schema_of
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -36,7 +37,7 @@ async def bounded_recovery_database() -> AsyncIterator[
         broker = PostgresBroker(
             PostgresConfig(database_url=SecretStr(url))
         )
-        initialized = await broker.ensure_schema_initialized()
+        initialized = await install_schema_of(broker)
         assert initialized.is_ok(), initialized
         from tests.integration.history_seeding import ensure_history_seedable
 

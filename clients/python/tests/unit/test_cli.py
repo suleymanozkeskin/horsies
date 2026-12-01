@@ -57,6 +57,7 @@ from horsies.core.models.worker_profile import (
 )
 from horsies.core.types.result import Err, Ok
 from horsies.core.brokers.result_types import DatabaseErrorCode, DatabaseOperationFailed
+from horsies.core.models.schema_install import SchemaInstalled
 
 
 # ---------------------------------------------------------------------------
@@ -546,6 +547,10 @@ class TestMainEntrypoint:
 # ---------------------------------------------------------------------------
 
 
+_INSTALLED = Ok(SchemaInstalled(version=1022))
+"""The answer of an app install that ran."""
+
+
 def _make_schema_err(
     *,
     retryable: bool = True,
@@ -625,6 +630,7 @@ def _make_mock_app() -> MagicMock:
     app.registered_task_names = MagicMock(return_value=[])
     app.crash_rules = MagicMock(return_value={})
     app.key_horizons = MagicMock(return_value={})
+    app.install_schema_async = AsyncMock(return_value=_INSTALLED)
 
     # Config sub-objects
     queue_mode = MagicMock()
@@ -678,7 +684,6 @@ def _make_mock_broker() -> MagicMock:
     broker.config = MagicMock()
     broker.config.database_url = 'postgresql://localhost/test'
     broker.close_async = AsyncMock(return_value=Ok(None))
-    broker.ensure_schema_initialized = AsyncMock(return_value=Ok(None))
     return broker
 
 
@@ -694,30 +699,30 @@ class TestEnsureSchemaWithRetry:
 
     async def test_ok_on_first_attempt_returns(self) -> None:
         # Arrange
-        broker = MagicMock()
-        broker.ensure_schema_initialized = AsyncMock(return_value=Ok(None))
+        app = MagicMock()
+        app.install_schema_async = AsyncMock(return_value=_INSTALLED)
         resilience = WorkerResilienceConfig()
         logger = logging.getLogger('test')
 
         # Act — should return without error
-        await _ensure_schema_with_retry(broker, resilience, logger)
+        await _ensure_schema_with_retry(app, resilience, logger)
 
         # Assert
-        broker.ensure_schema_initialized.assert_awaited_once()
+        app.install_schema_async.assert_awaited_once()
 
     async def test_non_retryable_error_raises_immediately(self) -> None:
         # Arrange
         err_obj = _make_schema_err(retryable=False, message='fatal error')
-        broker = MagicMock()
-        broker.ensure_schema_initialized = AsyncMock(return_value=Err(err_obj))
+        app = MagicMock()
+        app.install_schema_async = AsyncMock(return_value=Err(err_obj))
         resilience = WorkerResilienceConfig()
         logger = logging.getLogger('test')
 
         # Act / Assert
         with pytest.raises(RuntimeError, match='fatal error'):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
-        broker.ensure_schema_initialized.assert_awaited_once()
+        app.install_schema_async.assert_awaited_once()
 
     @patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock)
     @patch('horsies.core.cli.random.uniform', autospec=True, return_value=0.0)
@@ -728,14 +733,14 @@ class TestEnsureSchemaWithRetry:
     ) -> None:
         # Arrange — max_attempts=2, fails 3 times (attempt 1, 2, then exceeded)
         err_obj = _make_schema_err(retryable=True, message='transient')
-        broker = MagicMock()
-        broker.ensure_schema_initialized = AsyncMock(return_value=Err(err_obj))
+        app = MagicMock()
+        app.install_schema_async = AsyncMock(return_value=Err(err_obj))
         resilience = WorkerResilienceConfig(database_retry_max_attempts=2)
         logger = logging.getLogger('test')
 
         # Act / Assert
         with pytest.raises(RuntimeError, match='transient'):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
         # First call fails (attempt 1) → retries, second call fails (attempt 2) →
         # retries, third call fails (attempt 3) → exceeds max=2 → raises.
@@ -743,7 +748,7 @@ class TestEnsureSchemaWithRetry:
         # attempt 1: should_retry = (1 <= 2) = True → sleep → loop
         # attempt 2: should_retry = (2 <= 2) = True → sleep → loop
         # attempt 3: should_retry = (3 <= 2) = False → raise
-        assert broker.ensure_schema_initialized.await_count == 3
+        assert app.install_schema_async.await_count == 3
 
     @patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock)
     @patch('horsies.core.cli.random.uniform', autospec=True, return_value=0.0)
@@ -754,18 +759,18 @@ class TestEnsureSchemaWithRetry:
     ) -> None:
         # Arrange — fail once, then succeed
         err_obj = _make_schema_err(retryable=True, message='transient')
-        broker = MagicMock()
-        broker.ensure_schema_initialized = AsyncMock(
-            side_effect=[Err(err_obj), Ok(None)],
+        app = MagicMock()
+        app.install_schema_async = AsyncMock(
+            side_effect=[Err(err_obj), _INSTALLED],
         )
         resilience = WorkerResilienceConfig(database_retry_max_attempts=3)
         logger = logging.getLogger('test')
 
         # Act
-        await _ensure_schema_with_retry(broker, resilience, logger)
+        await _ensure_schema_with_retry(app, resilience, logger)
 
         # Assert
-        assert broker.ensure_schema_initialized.await_count == 2
+        assert app.install_schema_async.await_count == 2
         _mock_sleep.assert_awaited_once()
 
     @patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock)
@@ -777,18 +782,18 @@ class TestEnsureSchemaWithRetry:
     ) -> None:
         # Arrange — max_attempts=0 (infinite), fail twice then succeed
         err_obj = _make_schema_err(retryable=True, message='transient')
-        broker = MagicMock()
-        broker.ensure_schema_initialized = AsyncMock(
-            side_effect=[Err(err_obj), Err(err_obj), Ok(None)],
+        app = MagicMock()
+        app.install_schema_async = AsyncMock(
+            side_effect=[Err(err_obj), Err(err_obj), _INSTALLED],
         )
         resilience = WorkerResilienceConfig(database_retry_max_attempts=0)
         logger = logging.getLogger('test')
 
         # Act
-        await _ensure_schema_with_retry(broker, resilience, logger)
+        await _ensure_schema_with_retry(app, resilience, logger)
 
         # Assert
-        assert broker.ensure_schema_initialized.await_count == 3
+        assert app.install_schema_async.await_count == 3
         assert _mock_sleep.await_count == 2
 
     @patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock)
@@ -803,9 +808,9 @@ class TestEnsureSchemaWithRetry:
         # attempt 2: base_ms = min(1000, 500 * 2^1) = 1000 → delay_s = 1.0
         # attempt 3: base_ms = min(1000, 500 * 2^2) = 1000 (capped) → delay_s = 1.0
         err_obj = _make_schema_err(retryable=True, message='transient')
-        broker = MagicMock()
-        broker.ensure_schema_initialized = AsyncMock(
-            side_effect=[Err(err_obj), Err(err_obj), Err(err_obj), Ok(None)],
+        app = MagicMock()
+        app.install_schema_async = AsyncMock(
+            side_effect=[Err(err_obj), Err(err_obj), Err(err_obj), _INSTALLED],
         )
         resilience = WorkerResilienceConfig(
             database_retry_initial_ms=500,
@@ -815,7 +820,7 @@ class TestEnsureSchemaWithRetry:
         logger = logging.getLogger('test')
 
         # Act
-        await _ensure_schema_with_retry(broker, resilience, logger)
+        await _ensure_schema_with_retry(app, resilience, logger)
 
         # Assert — verify the sleep delays are capped
         assert mock_sleep.await_count == 3
@@ -1772,7 +1777,7 @@ class TestRunSchedulerCoroutine:
         await captured_coro[0]
 
         # Assert
-        broker.ensure_schema_initialized.assert_awaited_once()
+        app.install_schema_async.assert_awaited_once()
         mock_scheduler_cls.assert_called_once_with(app)
         mock_scheduler.run_forever.assert_awaited_once()
 
@@ -1802,9 +1807,9 @@ class TestRunSchedulerCoroutine:
         async def ensure_schema() -> Any:
             handled = [call.args[0] for call in fake_loop.add_signal_handler.call_args_list]
             assert handled == [signal.SIGTERM, signal.SIGINT]
-            return Ok(None)
+            return _INSTALLED
 
-        broker.ensure_schema_initialized = AsyncMock(side_effect=ensure_schema)
+        app.install_schema_async = AsyncMock(side_effect=ensure_schema)
         mock_scheduler = MagicMock()
         mock_scheduler.run_forever = AsyncMock()
         mock_scheduler_cls.return_value = mock_scheduler
@@ -1871,7 +1876,7 @@ class TestRunSchedulerCoroutine:
         app = _make_mock_app()
         broker = _make_mock_broker()
         err_obj = _make_schema_err(retryable=False, message='fatal')
-        broker.ensure_schema_initialized = AsyncMock(return_value=Err(err_obj))
+        app.install_schema_async = AsyncMock(return_value=Err(err_obj))
         app.get_broker.return_value = broker
         mock_discover.return_value = (app, 'app', 'my.mod', None)
         args = _make_scheduler_namespace()

@@ -34,7 +34,7 @@ from horsies.core.brokers.result_types import (
 )
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import TaskStatus
-from horsies.core.types.result import is_err
+from horsies.core.types.result import is_err, is_ok
 from tests.integration.monitoring_seeding import insert_rows
 from tests.integration.test_monitoring_queries import ago, make_task
 from tests.integration.isolated_database import (
@@ -42,6 +42,7 @@ from tests.integration.isolated_database import (
     make_database,
 )
 from tests.sqlalchemy_url import sqlalchemy_url
+from tests.schema_install_support import install_schema_of
 
 __all__ = ['make_database']
 
@@ -136,7 +137,8 @@ class TestHistoryFallback:
             PostgresConfig(database_url=SecretStr(url))
         )
         try:
-            await broker.ensure_schema_initialized()
+            installed = await install_schema_of(broker)
+            assert is_ok(installed), installed
             completed, cancelled = await populated_history(url)
 
             outcome = await broker.get_raw_result_record_async(uuid.UUID(completed))
@@ -166,7 +168,8 @@ class TestHistoryFallback:
             PostgresConfig(database_url=SecretStr(url))
         )
         try:
-            await broker.ensure_schema_initialized()
+            installed = await install_schema_of(broker)
+            assert is_ok(installed), installed
             outcome = await broker.get_raw_result_record_async(
                 uuid.UUID('11111111-1111-1111-1111-111111111111')
             )
@@ -184,7 +187,8 @@ class TestHistoryFallback:
             PostgresConfig(database_url=SecretStr(url))
         )
         try:
-            await broker.ensure_schema_initialized()
+            installed = await install_schema_of(broker)
+            assert is_ok(installed), installed
             completed, _ = await populated_history(url)
             engine = create_async_engine(sqlalchemy_url(url))
             try:
@@ -226,7 +230,8 @@ class TestStagedResultReader:
             PostgresConfig(database_url=SecretStr(url))
         )
         try:
-            await broker.ensure_schema_initialized()
+            installed = await install_schema_of(broker)
+            assert is_ok(installed), installed
             completed, _ = await populated_history(url)
             warm = await broker.get_raw_result_record_async(uuid.UUID(completed))
             assert not is_err(warm), warm

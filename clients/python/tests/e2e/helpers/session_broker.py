@@ -12,6 +12,7 @@ import os
 from horsies.core.brokers.postgres import PostgresBroker
 
 from tests.broker_resources_support import current_resources
+from tests.schema_install_support import install_schema_of
 
 
 async def initialize_session_broker(
@@ -27,7 +28,7 @@ async def initialize_session_broker(
     """
     if os.environ.get('HORSIES_PGBOUNCER_TEST') == '1':
         return
-    schema = await brk.ensure_schema_initialized()
+    schema = await install_schema_of(brk)
     assert schema.is_ok(), schema
     if seed_history:
         from tests.integration.history_seeding import ensure_history_seedable

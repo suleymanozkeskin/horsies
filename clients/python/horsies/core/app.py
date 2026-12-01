@@ -222,7 +222,13 @@ if TYPE_CHECKING:
     from horsies.core.models.tasks import TaskInfo, TaskError
     from horsies.core.models.outcome import ReadResult, TaskOutcome
     from horsies.core.codec.json_io import Json
-    from horsies.core.brokers.result_types import DatabaseResult, StoredResult
+    from horsies.core.brokers.result_types import (
+        DatabaseResult,
+        DatabaseSchemaInstallError,
+        DatabaseSyncCallError,
+        StoredResult,
+    )
+    from horsies.core.models.schema_install import SchemaInstall
     from horsies.core.models.class_coverage import ExecutionClassCoverage, ExecutionClassReport
     from horsies.core.models.health import (
         DatabasePing,
@@ -2743,6 +2749,73 @@ class Horsies:
                 f'app.{label}()', f'app.{label}_async(...)',
             ),
         ))
+
+    async def install_schema_async(
+        self,
+    ) -> 'Result[SchemaInstall, DatabaseSchemaInstallError]':
+        """Run the schema step of the app's handle now: the step that the
+        first send runs otherwise. Call it once at process start, before the
+        first send, so that a refusal shows at start and the first send in
+        your transaction does not install the schema while your transaction
+        is open.
+
+        By the ``schema_mode`` of the app:
+
+        - ``MIGRATE_AND_VALIDATE``: reads the stored release line, applies the
+          pending migrations of this build under the fleet schema lock (an
+          empty database gets the whole chain and this build's release line),
+          records or checks the client family, and runs the startup coverage
+          pass. Writes. ``Ok(SchemaInstalled(version))``.
+        - ``OBSERVE_ONLY``, ``ASSUME_INITIALIZED``: reads the stored release
+          line only; no schema statement runs. ``Ok(SchemaInstallNotRun())``.
+
+        It never advances the release line: only ``horsies upgrade`` does. A
+        success is kept for the handle, so a later call runs nothing and
+        answers the same. A failure is not kept: the next call, or the next
+        send, runs the step again.
+
+        Failures (``DatabaseSchemaInstallError``):
+
+        - ``DatabaseReleaseLineNotYetAdvanced``: the database does not admit
+          this build's line yet (an older line, an advance to it that has not
+          settled, a schema before the release line, or, in a mode that does
+          not install, no schema). Nothing was written. Retryable: run
+          ``horsies upgrade`` with this build.
+        - ``DatabaseReleaseLineNewer``: the database is at a newer line.
+          Nothing was written. Not retryable: run a build of the database's
+          line.
+        - ``DatabaseReleaseLineSuperseded``: an advance away from this
+          build's line runs. Nothing was written. Not retryable: run a build
+          of ``to_line``.
+        - ``DatabaseOperationFailed`` with ``SCHEMA_INIT_FAILED``: every other
+          failure, with the retry classification of its cause. Migrations
+          that committed before the failure stay committed.
+
+        Raises:
+            HorsiesError: broker construction failed (``get_broker``,
+                DATABASE_INIT_FAILED).
+        """
+        return await self.get_broker()._install_schema_async()  # pyright: ignore[reportPrivateUsage]
+
+    def install_schema(
+        self,
+    ) -> 'Result[SchemaInstall, DatabaseSchemaInstallError | DatabaseSyncCallError]':
+        """Synchronous version of ``install_schema_async``: the core's blocking
+        install on the calling thread, with the GIL released, and the same
+        outcomes.
+
+        On a thread that runs an event loop it returns ``Err(ASYNC_CONTEXT)``
+        and does no I/O.
+        """
+        if in_running_event_loop():
+            from horsies.core.brokers.result_types import DatabaseAsyncContext
+
+            return Err(DatabaseAsyncContext(
+                message=async_context_message(
+                    'app.install_schema()', 'app.install_schema_async(...)',
+                ),
+            ))
+        return self.get_broker()._install_schema_blocking()  # pyright: ignore[reportPrivateUsage]
 
     async def ping_database_async(self) -> 'DatabaseResult[DatabasePing]':
         """Probe Postgres reachability + latency through the live pool."""

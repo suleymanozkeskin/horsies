@@ -22,12 +22,13 @@ from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.brokers.result_types import DatabaseErrorCode, DatabaseResult
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.tasks import MAX_RETRY_ATTEMPTS
-from horsies.core.types.result import Err, is_err
+from horsies.core.types.result import Err, is_err, is_ok
 from tests.integration.isolated_database import (
     MakeDatabase,
     make_database,
 )
 from tests.sqlalchemy_url import sqlalchemy_url
+from tests.schema_install_support import install_schema_of
 
 __all__ = ['make_database']
 
@@ -107,7 +108,8 @@ async def test_a_malformed_policy_is_refused_without_a_row(
     url = await make_database()
     broker = PostgresBroker(PostgresConfig(database_url=SecretStr(url)))
     try:
-        await broker.ensure_schema_initialized()
+        installed = await install_schema_of(broker)
+        assert is_ok(installed), installed
         outcome = await _enqueue(broker, task_options)
     finally:
         await broker.close_async()
@@ -122,7 +124,8 @@ async def test_valid_policies_store_their_limits(make_database: MakeDatabase) ->
     url = await make_database()
     broker = PostgresBroker(PostgresConfig(database_url=SecretStr(url)))
     try:
-        await broker.ensure_schema_initialized()
+        installed = await install_schema_of(broker)
+        assert is_ok(installed), installed
         for task_options in (
             '{"retry_policy": null}',
             _options(max_retries=1),

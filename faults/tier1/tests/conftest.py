@@ -772,7 +772,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     )
 
     broker = instance.app.get_broker()
-    schema = await broker.ensure_schema_initialized()
+    schema = await instance.app.install_schema_async()
     assert is_ok(schema), f'Failed to initialize Horsies schema: {schema}'
     ensure_external_tables(direct_db_url)
 

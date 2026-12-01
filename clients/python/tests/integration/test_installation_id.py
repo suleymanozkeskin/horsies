@@ -40,6 +40,7 @@ from tests.integration.isolated_database import (
     make_database,
 )
 from tests.sqlalchemy_url import sqlalchemy_url
+from tests.schema_install_support import install_schema_of
 
 __all__ = ['make_database']
 
@@ -66,7 +67,7 @@ async def _installed(make_database: MakeDatabase) -> str:
     url = await make_database()
     broker = PostgresBroker(PostgresConfig(database_url=SecretStr(url)))
     try:
-        installed = await broker.ensure_schema_initialized()
+        installed = await install_schema_of(broker)
         assert installed.is_ok(), installed
     finally:
         await broker.close_async()

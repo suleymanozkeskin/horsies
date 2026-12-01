@@ -144,7 +144,7 @@ Connection health comes from `pool_pre_ping`, `worker_pool_pre_ping`, the TCP ke
 
 ## Schema Initialization
 
-The broker installs the schema at its first initialization. A fresh install takes the schema advisory lock on a direct connection to the session URL. The steps, the tables and the refusals are on [Schema Creation](/horsies/internals/database-schema/#schema-creation).
+The broker installs the schema at its first initialization: `app.install_schema()`, or the first operation that needs the schema (a send, a result read, a workflow start). A fresh install takes the schema advisory lock on a direct connection to the session URL. The steps, the tables and the refusals are on [Schema Creation](/horsies/internals/database-schema/#schema-creation).
 
 `Horsies(config, schema_mode=...)` sets what the broker of the app does with the schema:
 
@@ -153,3 +153,49 @@ The broker installs the schema at its first initialization. A fresh install take
 | `MIGRATE_AND_VALIDATE` (default) | The first operation applies the migrations and checks the schema version |
 | `OBSERVE_ONLY` | The broker runs no schema statement (monitoring reads). `horsies web --database-url` uses it |
 | `ASSUME_INITIALIZED` | The broker runs no schema statement and has no listener: an operation that needs the listener answers `LISTENER_DISABLED` |
+
+### Install at Startup
+
+`await app.install_schema_async()` (sync form: `app.install_schema()`) runs the schema step of the app's handle now, the step that the first send runs otherwise. Call it once when the process starts, before the first send: a refusal then shows at start, and the first send in your transaction does not install the schema while your transaction is open.
+
+```python
+from horsies import (
+    DatabaseOperationFailed,
+    DatabaseReleaseLineNewer,
+    DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
+    Err,
+    Horsies,
+    Ok,
+    SchemaInstalled,
+    SchemaInstallNotRun,
+)
+
+
+async def install_at_startup(app: Horsies) -> None:
+    match await app.install_schema_async():
+        case Ok(SchemaInstalled(version=version)):
+            print(f'schema at version {version}')
+        case Ok(SchemaInstallNotRun()):
+            print('this schema mode runs no install')
+        case Err(DatabaseReleaseLineNotYetAdvanced(message=message)):
+            raise SystemExit(f'run horsies upgrade with this build: {message}')
+        case Err(DatabaseReleaseLineNewer(message=message) | DatabaseReleaseLineSuperseded(message=message)):
+            raise SystemExit(f"run a build of the database's release line: {message}")
+        case Err(DatabaseOperationFailed(message=message, retryable=retryable)):
+            raise SystemExit(f'schema install failed (retryable={retryable}): {message}')
+```
+
+| Answer | When | After it |
+|--------|------|----------|
+| `Ok(SchemaInstalled(version))` | `MIGRATE_AND_VALIDATE`: the stored release line admits this build; the pending migrations of this build are applied, the client family is recorded or checked, and the coverage pass ran. An empty database gets the whole chain and this build's release line | The database is at `version`, the schema version of this build |
+| `Ok(SchemaInstallNotRun())` | `OBSERVE_ONLY`, `ASSUME_INITIALIZED`: the stored release line admits this build. No schema statement ran | Nothing was written |
+| `Err(DatabaseReleaseLineNotYetAdvanced)` | The database does not admit this build's line yet: an older line, an advance to it that has not settled, or a schema from before the release line. In `OBSERVE_ONLY` and `ASSUME_INITIALIZED`, also a database with no horsies schema. `retryable` is `True` | Nothing was written. Run `horsies upgrade` with this build |
+| `Err(DatabaseReleaseLineNewer)` | The database is at a newer release line. `retryable` is `False` | Nothing was written. Run a build of the database's line |
+| `Err(DatabaseReleaseLineSuperseded)` | An advance away from this build's line runs; `to_line` is the line of the advance. `retryable` is `False` | Nothing was written. Run a build of `to_line` |
+| `Err(DatabaseOperationFailed)` with `SCHEMA_INIT_FAILED` | Every other failure: the database cannot be reached, the fleet schema lock did not come within its wait, the schema or the client family is refused. `retryable` is the classification of the cause | Migrations that committed before the failure stay committed |
+| `Err(DatabaseAsyncContext)` | The sync form on a thread that runs an event loop | Nothing ran. Call `install_schema_async()` |
+
+- The call never advances the release line. Only `horsies upgrade` does.
+- A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
+- `app.ping_database()` is a probe: it runs one `SELECT 1` and no schema statement.

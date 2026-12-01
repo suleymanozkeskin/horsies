@@ -34,6 +34,7 @@ from horsies.core.types.result import Err, Ok, is_ok
 from horsies.core.models.key_horizon import SendKey
 from tests.broker_resources_support import current_resources
 from tests.integration.terminal_writes import cancel_live_task
+from tests.schema_install_support import install_schema_of
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -262,7 +263,7 @@ async def send_concurrently(
         )
     )
     try:
-        initialized = await broker.ensure_schema_initialized()
+        initialized = await install_schema_of(broker)
         assert initialized.is_ok(), initialized
         return tuple(
             await asyncio.gather(*(enqueue(broker, send, key) for send in sends))

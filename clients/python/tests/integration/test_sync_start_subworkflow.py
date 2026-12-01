@@ -43,6 +43,7 @@ from horsies.core.workflows.registry import (
     unregister_workflow_definition,
 )
 from tests.integration.conftest import DB_URL
+from tests.schema_install_support import install_schema_of
 
 pytestmark = [pytest.mark.integration]
 
@@ -101,7 +102,7 @@ def schema_ready() -> None:
 
     async def initialize() -> None:
         broker = PostgresBroker(PostgresConfig(database_url=SecretStr(DB_URL)))
-        initialized = await broker.ensure_schema_initialized()
+        initialized = await install_schema_of(broker)
         closed = await broker.close_async()
         assert initialized.is_ok(), initialized
         assert closed.is_ok(), closed

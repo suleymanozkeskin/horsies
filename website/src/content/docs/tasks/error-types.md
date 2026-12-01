@@ -101,25 +101,26 @@ def describe_read(read: ReadResult[int, TaskError]) -> str:
 
 Broker methods return `DatabaseResult[T]` = `Result[T, DatabaseOperationError]`. The `Err` is an infrastructure-level failure, distinct from a `TaskError` in `Failed`.
 
-Three broker methods return a subset of `DatabaseOperationError`, their only failures:
+These methods return a subset of `DatabaseOperationError`, their only failures:
 
 | Method | Returns |
 | ------ | ------- |
-| `enqueue_async()` | `Result[uuid.UUID, DatabaseEnqueueError]` |
-| `enqueue()` | `Result[uuid.UUID, DatabaseEnqueueError \| DatabaseSyncCallError]` |
-| `ensure_schema_initialized()` | `Result[None, DatabaseOperationFailed]` |
+| `broker.enqueue_async()` | `Result[uuid.UUID, DatabaseEnqueueError]` |
+| `broker.enqueue()` | `Result[uuid.UUID, DatabaseEnqueueError \| DatabaseSyncCallError]` |
+| `app.install_schema_async()` | `Result[SchemaInstall, DatabaseSchemaInstallError]` |
+| `app.install_schema()` | `Result[SchemaInstall, DatabaseSchemaInstallError \| DatabaseSyncCallError]` |
 
 `enqueue()` and `enqueue_async()` require `sent_at`, the call time of the send, which the row stores. A send that repeats a task id is the same send when the stored command fingerprint and `sent_at` equal its own, and answers with that task id; otherwise it is `PAYLOAD_MISMATCH`. A resend therefore passes the `sent_at` of the first send.
 
 They also require `send_kind` (`from horsies import SendKind`): `SendKind.FIRST` for the first send of a task id, `SendKind.REPEAT` for a resend. A repeat reads the task history first, so a resend of a task that finished answers with its task id, or `PAYLOAD_MISMATCH`, and the task does not run again. A first send does not read history.
 
-`DatabaseEnqueueError` is `DatabaseEnqueueFailed | DatabasePayloadMismatch | DatabaseIdempotencyKeyConflict | DatabaseInvalidTaskOptions | DatabaseInvalidInput | DatabaseReleaseLineAdvanced | DatabaseReleaseLineNotYetAdvanced`. `DatabaseSyncCallError` is `DatabaseAsyncContext`: the failure that the sync form adds, where nothing ran. Both are exported from `horsies`.
+`DatabaseEnqueueError` is `DatabaseEnqueueFailed | DatabasePayloadMismatch | DatabaseIdempotencyKeyConflict | DatabaseInvalidTaskOptions | DatabaseInvalidInput | DatabaseReleaseLineAdvanced | DatabaseReleaseLineNotYetAdvanced`. `DatabaseSchemaInstallError` is `DatabaseOperationFailed | DatabaseReleaseLineNewer | DatabaseReleaseLineNotYetAdvanced | DatabaseReleaseLineSuperseded`; `SchemaInstall` is `SchemaInstalled | SchemaInstallNotRun` ([Install at Startup](/horsies/configuration/broker-config/#install-at-startup)). `DatabaseSyncCallError` is `DatabaseAsyncContext`: the failure that the sync form adds, where nothing ran. All are exported from `horsies`.
 
 ### Calls That Run on the Core
 
-These calls run on the core of the process: `enqueue()`, `enqueue_async()`, `ensure_schema_initialized()`, `get_task_info()`, `get_task_info_async()`, `get_raw_result_record()`, `get_raw_result_record_async()`, `ping_database_async()`, `ping_workers_async()`, and the task sends (`send()`, `send_async()` and the two resend methods). The core has one set of pools per broker, for every thread and event loop.
+These calls run on the core of the process: `enqueue()`, `enqueue_async()`, `install_schema()`, `install_schema_async()`, `get_task_info()`, `get_task_info_async()`, `get_raw_result_record()`, `get_raw_result_record_async()`, `ping_database_async()`, `ping_workers_async()`, and the task sends (`send()`, `send_async()` and the two resend methods). The core has one set of pools per broker, for every thread and event loop.
 
-- The sync forms `enqueue()`, `get_task_info()` and `get_raw_result_record()` call the core on the calling thread. They return `ASYNC_CONTEXT` on a thread that runs an event loop.
+- The sync forms `enqueue()`, `install_schema()`, `get_task_info()` and `get_raw_result_record()` call the core on the calling thread. They return `ASYNC_CONTEXT` on a thread that runs an event loop.
 
 When the core of the process cannot run the call, the call returns its failure code (for example `ENQUEUE_FAILED`, `TASK_INFO_QUERY_FAILED`, `DATABASE_PING_FAILED`, `WORKER_PING_FAILED` or `SCHEMA_INIT_FAILED`) with the core error as `cause`. Import the core errors from `horsies`:
 
@@ -136,7 +137,7 @@ Two more core errors are never a result: see [Process-State Refusals](#process-s
 `ForkedAfterCoreStart` and `CoreStopped` are states of the process, not of one call. The core refuses every later call in the process, so a retry in the same process gets the same refusal. Import both from `horsies`.
 
 - Every call that runs on the core raises them. No call returns them as a result, and no result type has a variant for them.
-- This covers the task sends and the two resend methods, `enqueue()`, the task, result and health reads of the app and the broker, the broker's task lists and recovery passes, `ensure_schema_initialized()`, `check(live=True)`, the workflow start and its retry, every `WorkflowHandle` method that reads or changes the workflow, `pause_workflow_async()` and `resume_workflow_async()`, the reads and `cancel_task()` of `horsies.monitoring`, and the schema probe of `horsies web`. Each sync form and each `*_async` form raises them.
+- This covers the task sends and the two resend methods, `enqueue()`, the task, result and health reads of the app and the broker, the broker's task lists and recovery passes, `install_schema()` and `install_schema_async()`, `check(live=True)`, the workflow start and its retry, every `WorkflowHandle` method that reads or changes the workflow, `pause_workflow_async()` and `resume_workflow_async()`, the reads and `cancel_task()` of `horsies.monitoring`, and the schema probe of `horsies web`. Each sync form and each `*_async` form raises them.
 - Nothing ran. `close()` and `close_async()` raise them from the close of the core handle.
 - In a worker child, the child ends itself at its next core call and the worker replaces it. The child exits with code 80; its last log line names the cause.
   - At the start of a task, before task code ran: the worker releases the claim with no attempt charged, and a new child runs the task.
@@ -165,7 +166,7 @@ When the core ran the call and the call failed, `cause` is the core's class of t
 <!-- members: DatabaseErrorCode -->
 | Code | Description | Retryable |
 | ---- | ----------- | --------- |
-| `SCHEMA_INIT_FAILED` | Schema initialization failed | Varies |
+| `SCHEMA_INIT_FAILED` | Schema initialization failed: every failure of the install but a refusal of the release line | Varies |
 | `ENQUEUE_FAILED` | The enqueue write failed or could not be confirmed, or the core of the process could not run it ([Calls That Run on the Core](#calls-that-run-on-the-core)); the row may or may not exist | Varies |
 | `PAYLOAD_MISMATCH` | The task id exists, and the command or the idempotency key differs from the original send | No |
 | `IDEMPOTENCY_KEY_CONFLICT` | The idempotency key is reserved by another task with a different command; `owner_task_id` names the owner task | No |
@@ -185,7 +186,9 @@ When the core ran the call and the call failed, `cause` is the core's class of t
 | `INVALID_INPUT` | An argument was refused before anything ran: a ping `wait_ms` that is not a positive `int`, a non-positive `MinResponsesAtLeast` or `WorkerHistoryLimitNewest` count, a `PingTargetWorker` whose `worker_id` is not a string, a stale `threshold_minutes` that is not an `int` from 0 to 525,600, both `enqueued_at` and `delay_seconds`, a future `sent_at` without either, a naive `sent_at`, `enqueued_at` or `good_until`, an `input_json` that does not parse, that repeats a key in an object, or that is not a JSON object or null, an empty task or queue name, a priority outside 1..100, a negative `delay_seconds`, an empty `retention_class_key`, or an idempotency key that is empty or over 255 bytes. Nothing was written | No |
 | `LISTENER_DISABLED` | The broker has the schema mode `SchemaMode.ASSUME_INITIALIZED` and has no listener, so `ping_workers` cannot run. Nothing ran | No |
 | `RELEASE_LINE_ADVANCED` | An enqueue that the release line refused: the database admits a newer line than this build's. Nothing was written. `stored` is the stored line as text; `own_line` is this build's line | No |
-| `RELEASE_LINE_NOT_YET_ADVANCED` | An enqueue that the release line refused: the database does not admit this build's line yet. Nothing was written. The same enqueue can succeed after the advance settles | Yes |
+| `RELEASE_LINE_NOT_YET_ADVANCED` | An enqueue or a schema install that the release line refused: the database does not admit this build's line yet. Nothing was written. The same call can succeed after the advance settles | Yes |
+| `RELEASE_LINE_NEWER` | A schema install that the release line refused: the database is at a newer line than this build's. Nothing was written. `stored` is the stored line as text; `own_line` is this build's line | No |
+| `RELEASE_LINE_SUPERSEDED` | A schema install that the release line refused: an advance away from this build's line runs. Nothing was written. `to_line` is the line of the advance | No |
 | `WAIT_INSIDE_TASK` | A raw result read (`app.get_raw_result()`, `broker.get_raw_result_record()` or an `*_async` form) was called in a worker child, where task bodies run. Nothing ran. Compose the tasks with a workflow: see [Waiting for a Result Inside a Task](/horsies/concepts/result-handling/#waiting-for-a-result-inside-a-task) | No |
 
 ### DatabaseOperationError
@@ -208,6 +211,8 @@ When the core ran the call and the call failed, `cause` is the core's class of t
 | `DatabaseWaitInsideTask` | `WAIT_INSIDE_TASK` | – | `False` | Nothing ran |
 | `DatabaseReleaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `stored`, `own_line` | `False` | Nothing was written |
 | `DatabaseReleaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `stored`, `own_line` | `True` | Nothing was written |
+| `DatabaseReleaseLineNewer` | `RELEASE_LINE_NEWER` | `stored`, `own_line` | `False` | Nothing was written |
+| `DatabaseReleaseLineSuperseded` | `RELEASE_LINE_SUPERSEDED` | `own_line`, `to_line` | `False` | Nothing was written |
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |

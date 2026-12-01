@@ -22,7 +22,7 @@ async def open_broker(database: DualRunDatabase) -> AsyncGenerator[PostgresBroke
     """
     broker = PostgresBroker(PostgresConfig(database_url=SecretStr(database.url)))
     try:
-        match await broker.ensure_schema_initialized():
+        match await broker._install_schema_async():  # pyright: ignore[reportPrivateUsage]
             case Err(refused):
                 raise AssertionError(f'the broker refused the dual-run database: {refused}')
             case Ok():
@@ -36,7 +36,7 @@ def install_as_a_client(database: DualRunDatabase) -> None:
     """The schema install that a client's broker runs before its first operation.
 
     The install ends with the coverage pass of the default retention config
-    (``PostgresBroker.ensure_schema_initialized``). A side that runs raw
+    (the broker call of ``Horsies.install_schema_async``). A side that runs raw
     statements runs it first, when the other side runs its operation through
     a broker of ``open_broker``: both sides then start their operation from
     the state that the install leaves, and the pair compares the operation.

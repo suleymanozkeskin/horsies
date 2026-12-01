@@ -13,6 +13,42 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **One schema install call (Python, Rust). Breaking: the Rust database
+  ping no longer installs the schema, and
+  `PostgresBroker.ensure_schema_initialized` is removed.**
+  `app.install_schema()` and `await app.install_schema_async()` (Python),
+  `app.install_schema().await` and `app.blocking().install_schema()` (Rust)
+  run the schema step of the app's handle now: the step that the first send
+  runs otherwise (the core call `CoreConnection::install_schema`). Call it
+  once at process start, before the first send. In
+  `MIGRATE_AND_VALIDATE` it reads the stored release line, applies the
+  pending migrations of the build, settles the build's line on an empty
+  database, records or checks the client family and runs the coverage pass,
+  and answers `SchemaInstalled(version)` (Rust
+  `SchemaInstall::Installed { version }`). In `OBSERVE_ONLY` and
+  `ASSUME_INITIALIZED` it reads the release line only and answers
+  `SchemaInstallNotRun()` (Rust `SchemaInstall::NotRun`). It never advances
+  the release line. A success is kept for the handle; a failure is not. A
+  refusal of the stored release line is its own failure class, not
+  `SCHEMA_INIT_FAILED`: `RELEASE_LINE_NOT_YET_ADVANCED`
+  (`DatabaseReleaseLineNotYetAdvanced`, retryable: run `horsies upgrade`
+  with the build), the new `RELEASE_LINE_NEWER` (`DatabaseReleaseLineNewer`,
+  with `stored` and `own_line`, not retryable) and the new
+  `RELEASE_LINE_SUPERSEDED` (`DatabaseReleaseLineSuperseded`, with
+  `own_line` and `to_line`, not retryable). Every other failure is
+  `SCHEMA_INIT_FAILED`. Python: the failure union is
+  `DatabaseSchemaInstallError`, the answer union `SchemaInstall`; the sync
+  form answers `ASYNC_CONTEXT` on a thread that runs an event loop. Rust:
+  the failure is `DatabaseOperationError`. `horsies scheduler` installs
+  through `install_schema_async` and retries a retryable failure as before.
+  Breaking: Rust `Horsies::ping_database` connects and runs one `SELECT 1`,
+  with no release line read and no schema statement; code that used it to
+  install the schema calls `install_schema`. Python
+  `PostgresBroker.ensure_schema_initialized` is removed, with no
+  replacement on the broker: call `app.install_schema_async()`. New
+  variants in `DatabaseErrorCode` and `DatabaseOperationError` (Rust
+  `ReleaseLineNewer`, `ReleaseLineSuperseded`).
+
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with
   `{ kind: "superseded", toLine, reason, exitCode }` next to

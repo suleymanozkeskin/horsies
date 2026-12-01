@@ -646,7 +646,7 @@ def rewind_migrations_from(
     and cleanup), drops every non-idempotent table, column, and function introduced at
     ``version >= min_version`` and installs minimal stubs for pre-``min_version`` overloads that
     later migrations drop without ``IF EXISTS``, so re-applying the embedded chain via
-    ``ensure_schema_initialized()`` runs cleanly end-to-end.
+    ``Horsies.install_schema_async()`` runs cleanly end-to-end.
 
     When ``drop_objects=False`` (used while live workers remain running and migration 1014 is
     blocked behind an ``AccessShareLock`` reader so later migrations never execute), deletes only
