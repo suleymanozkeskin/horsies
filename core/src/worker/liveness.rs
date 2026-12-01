@@ -56,9 +56,12 @@
 //!   never claims a task that its lock does not cover. The gate opens again
 //!   at the first confirmation after the loss, which also wakes the claim
 //!   loop ([`LockHoldView::regained`]).
-//! - Peers judge an owner gone when two reaper reads at least
-//!   [`OWNER_GONE_SPAN`] apart find its lock free at one generation
-//!   ([`crate::worker::recovery`]). Each hold that the worker counts commits
+//! - Each take writes the worker's regain bound into its liveness row next
+//!   to the generation: the bound of [`LivenessRule`], the one its watchdog
+//!   acts on. Peers judge an owner gone when two reaper reads at least that
+//!   recorded bound plus [`OWNER_GONE_MARGIN`] apart find its lock free at
+//!   one generation ([`crate::worker::recovery`]), so no peer judges it gone
+//!   before it would have failed closed. Each hold that the worker counts commits
 //!   a generation while it lasts, so a regain between the two reads changes
 //!   the generation. A worker that is alive but stalled keeps its
 //!   connection, so it keeps its lock and is never judged gone.
@@ -98,21 +101,11 @@ use crate::worker::held_ends::HeldEnds;
 use crate::worker::runner_beats::{kill_held_children, LiveDispatches};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
-/// The regain bound that the reaper counts for every owner. A worker fails
-/// closed at its own bound ([`RideThrough::regain_bound`]); the liveness row
-/// does not record that bound yet, so the reaper counts this value for every
-/// owner. A worker whose own bound is longer is judged gone before it fails
-/// closed.
-pub const LIVENESS_REGAIN_BOUND: Duration = Duration::from_secs(60);
-
-/// What the peers add to the regain bound of the owner before they judge an
-/// unheld owner gone: the watch interval of the worker, the kill of its
-/// children (at most 5 s for their answers), its exit, and the reads of the
-/// two passes.
+/// What the peers add to the regain bound that the owner recorded before
+/// they judge an unheld owner gone: the watch interval of the worker, the
+/// kill of its children (at most 5 s for their answers), its exit, and the
+/// reads of the two passes.
 pub const OWNER_GONE_MARGIN: Duration = Duration::from_secs(15);
-
-/// The least time between the two reaper reads that judge an owner gone.
-pub const OWNER_GONE_SPAN: Duration = LIVENESS_REGAIN_BOUND.saturating_add(OWNER_GONE_MARGIN);
 
 /// How often the holder confirms the lock: one probe of its connection.
 pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs(5);
@@ -637,7 +630,8 @@ pub(crate) struct StartedLivenessLock {
 }
 
 /// Take the liveness lock of `worker_id` on a new connection of `plan` (one
-/// attempt), with `record` written next to each generation, then start its
+/// attempt), with `record` and the regain bound of `rule` written next to
+/// each generation, then start its
 /// holder on the current runtime and its watchdog on its own thread. The
 /// watchdog acts by `rule` on the tasks of `held`, and ends the process
 /// through `exit` when it fails closed. Each probe reads the stored release
@@ -660,7 +654,7 @@ pub(crate) async fn start_liveness_lock(
     stop: CancellationToken,
 ) -> Result<StartedLivenessLock, LivenessStartError> {
     let started = Instant::now();
-    let statement = LivenessTakeStatement::new(worker_id, record);
+    let statement = LivenessTakeStatement::new(worker_id, record, rule.regain_bound);
     let (session, answer) = LockSession::open(&plan, statement.clone())
         .await
         .map_err(LivenessStartError::Lock)?;

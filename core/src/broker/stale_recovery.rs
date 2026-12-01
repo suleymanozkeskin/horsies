@@ -3,7 +3,8 @@
 //!
 //! - `horsies_unheld_worker_owners`: the liveness read of one pass, the
 //!   owners of CLAIMED and RUNNING rows whose liveness lock no session holds,
-//!   with the generation of their latest acquisition. It takes no lock.
+//!   with the generation of their latest acquisition and the regain bound
+//!   that acquisition recorded. It takes no lock.
 //! - `horsies_worker_liveness_generations`: the current generation of the
 //!   owners that two liveness reads judged, read after the later one. It
 //!   takes no lock.
@@ -39,6 +40,7 @@
 //! (`:3505-3530`).
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -310,21 +312,40 @@ impl std::fmt::Display for LivenessGeneration {
     }
 }
 
-/// The liveness generation of an owner at one read.
+/// The regain bound that one acquisition of an owner's liveness lock
+/// recorded in its liveness row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnerRegainBound {
+    /// The bound that the owner's watchdog acts on: past it without a
+    /// confirmed hold, with a task held, the owner fails closed.
+    Recorded(Duration),
+    /// The row was written by a build before migration 1012, which records
+    /// no bound (`regain_bound_ms` is NULL).
+    NotRecorded,
+}
+
+/// The latest recorded acquisition of an owner's liveness lock at one read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerAcquisition {
+    pub(crate) generation: LivenessGeneration,
+    pub(crate) regain_bound: OwnerRegainBound,
+}
+
+/// The liveness row of an owner at one read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnerGeneration {
-    /// The generation of the owner's latest recorded acquisition.
-    Recorded(LivenessGeneration),
+    /// The owner's latest recorded acquisition.
+    Recorded(OwnerAcquisition),
     /// The owner has no liveness row: no acquisition is recorded, or its
     /// row was deleted. No read judges such an owner gone.
     NotRecorded,
 }
 
 /// A worker that the reaper judged gone: its liveness lock was free in two
-/// reads at least the gone span apart, both at one generation, no read
-/// between them found it held or at another generation
-/// ([`crate::worker::liveness::OWNER_GONE_SPAN`]), and a read of the
-/// generations after the later read still found that generation.
+/// reads at least its gone span apart (its recorded regain bound plus the
+/// margin, `crate::worker::recovery::owner_gone`), both at one generation,
+/// no read between them found it held or at another generation, and a read
+/// of the generations after the later read still found that generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GoneOwner {
     pub(crate) worker_id: String,
@@ -439,14 +460,48 @@ pub(crate) async fn read_unheld_owners(
 
 fn unheld_owner(row: &Row, statement: &TypedStatement) -> Result<UnheldOwner, RowDecodeError> {
     let generation: Option<i64> = column(row, statement, "generation")?;
+    let regain_bound_ms: Option<i64> = column(row, statement, "regain_bound_ms")?;
     Ok(UnheldOwner {
         worker_id: column(row, statement, "worker_id")?,
-        generation: match generation {
-            Some(value) => OwnerGeneration::Recorded(LivenessGeneration(value)),
-            None => OwnerGeneration::NotRecorded,
-        },
+        generation: owner_generation(generation, regain_bound_ms, statement)?,
         read_at: column(row, statement, "db_now")?,
     })
+}
+
+/// The liveness row of one owner of the liveness read, from its
+/// `generation` and `regain_bound_ms` columns. Both come from one row of
+/// `horsies_worker_liveness`, whose CHECK keeps a recorded bound above zero.
+///
+/// Errors: [`RowDecodeError::Shape`] for a bound with no generation, or a
+/// bound of zero or less: no row of the table holds either.
+fn owner_generation(
+    generation: Option<i64>,
+    regain_bound_ms: Option<i64>,
+    statement: &TypedStatement,
+) -> Result<OwnerGeneration, RowDecodeError> {
+    let shape = |reason: String| RowDecodeError::Shape {
+        statement: statement.name(),
+        reason,
+    };
+    match (generation, regain_bound_ms) {
+        (None, None) => Ok(OwnerGeneration::NotRecorded),
+        (None, Some(bound_ms)) => Err(shape(format!(
+            "a regain bound of {bound_ms} ms with no liveness generation"
+        ))),
+        (Some(generation), None) => Ok(OwnerGeneration::Recorded(OwnerAcquisition {
+            generation: LivenessGeneration(generation),
+            regain_bound: OwnerRegainBound::NotRecorded,
+        })),
+        (Some(generation), Some(bound_ms)) => match u64::try_from(bound_ms) {
+            Ok(millis) if millis > 0 => Ok(OwnerGeneration::Recorded(OwnerAcquisition {
+                generation: LivenessGeneration(generation),
+                regain_bound: OwnerRegainBound::Recorded(Duration::from_millis(millis)),
+            })),
+            Ok(_) | Err(_) => Err(shape(format!(
+                "a regain bound of {bound_ms} ms, not above zero, at generation {generation}"
+            ))),
+        },
+    }
 }
 
 /// The current liveness generation of each of `worker_ids` that has a
@@ -1037,6 +1092,49 @@ mod tests {
             ThresholdMs::from_millis(above),
             Err(ThresholdOutOfRange { value_ms: above })
         );
+    }
+
+    /// The liveness row of an owner of the liveness read: no row, a row of
+    /// a build before migration 1012 (a generation with no bound), and a row
+    /// with its bound. A bound with no generation, or a bound not above
+    /// zero, is outside the read's contract.
+    #[test]
+    fn the_owner_read_decodes_the_recorded_regain_bound() {
+        let statement = &UNHELD_WORKER_OWNERS;
+        let acquisition = |regain_bound: OwnerRegainBound| {
+            OwnerGeneration::Recorded(OwnerAcquisition {
+                generation: LivenessGeneration(7),
+                regain_bound,
+            })
+        };
+
+        assert_eq!(
+            owner_generation(None, None, statement).ok(),
+            Some(OwnerGeneration::NotRecorded)
+        );
+        assert_eq!(
+            owner_generation(Some(7), None, statement).ok(),
+            Some(acquisition(OwnerRegainBound::NotRecorded))
+        );
+        assert_eq!(
+            owner_generation(Some(7), Some(95_000), statement).ok(),
+            Some(acquisition(OwnerRegainBound::Recorded(
+                Duration::from_secs(95)
+            )))
+        );
+        for (generation, bound_ms) in [
+            (None, Some(95_000)),
+            (Some(7), Some(0)),
+            (Some(7), Some(-1)),
+        ] {
+            assert!(
+                matches!(
+                    owner_generation(generation, bound_ms, statement),
+                    Err(RowDecodeError::Shape { .. })
+                ),
+                "{generation:?} {bound_ms:?}"
+            );
+        }
     }
 
     /// `count` requeued rows, each with its own id.

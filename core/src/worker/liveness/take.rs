@@ -21,13 +21,13 @@ const LIVENESS_LOCK_SQL: &str = "SELECT outcome, state, settled_line, target_lin
      FROM horsies_take_worker_liveness($1, $2, $3, $4, $5)";
 
 /// What each take writes into the worker's liveness row next to its
-/// generation. Resolved once, before the worker starts; frozen after.
+/// generation, besides the regain bound, which the take statement takes
+/// from the rule that the watchdog acts on ([`LivenessTakeStatement::new`]).
+/// Resolved once, before the worker starts; frozen after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LivenessRecord {
     /// The release line of this build.
     pub(crate) release_line: ReleaseLine,
-    /// The worker's regain bound (`RideThrough::regain_bound`).
-    pub(crate) regain_bound: Duration,
     /// The duration of the app's declared outage tolerance; zero for none.
     pub(crate) outage_tolerance: Duration,
     /// The longest time from the worker's stop until its liveness lock is
@@ -61,12 +61,15 @@ pub(crate) struct LivenessTakeStatement {
 }
 
 impl LivenessTakeStatement {
-    /// The take of `worker_id` with the values of `record`.
-    pub(crate) fn new(worker_id: &str, record: LivenessRecord) -> Self {
+    /// The take of `worker_id` with the values of `record` and
+    /// `regain_bound`: the bound of the worker's liveness rule, the one its
+    /// watchdog fails closed at. The reaper judges the owner gone by this
+    /// recorded value, so it is never another value than the watchdog's.
+    pub(crate) fn new(worker_id: &str, record: LivenessRecord, regain_bound: Duration) -> Self {
         Self {
             worker_id: worker_id.to_owned(),
             release_line: record.release_line.as_sql(),
-            regain_bound_ms: bound_millis(record.regain_bound),
+            regain_bound_ms: bound_millis(regain_bound),
             outage_tolerance_ms: bound_millis(record.outage_tolerance),
             lock_release_bound_ms: bound_millis(record.lock_release_bound),
         }
@@ -288,10 +291,10 @@ mod tests {
             "worker-1",
             LivenessRecord {
                 release_line: RELEASE_LINE,
-                regain_bound: Duration::from_secs(95),
                 outage_tolerance: Duration::from_secs(60),
                 lock_release_bound: Duration::from_millis(437_250),
             },
+            Duration::from_secs(95),
         );
         assert_eq!(statement.worker_id, "worker-1");
         assert_eq!(statement.release_line, RELEASE_LINE.as_sql());

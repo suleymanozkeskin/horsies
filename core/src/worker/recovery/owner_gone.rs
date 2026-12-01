@@ -5,23 +5,31 @@
 //!
 //! - Each pass reads the owners of CLAIMED and RUNNING rows whose liveness
 //!   lock no session holds, each with the generation of its latest
-//!   acquisition (`horsies_unheld_worker_owners`). The read takes no lock.
-//! - A worker writes a new generation at each acquisition of its lock, and
-//!   counts the acquisition only after that write committed. Two reads at
-//!   least the gone span apart that return an owner at one generation judge
-//!   it ([`crate::worker::liveness::OWNER_GONE_SPAN`]: the regain bound that
-//!   the reaper counts for every owner plus a margin), when no read of this
-//!   reaper between them found its lock held or returned another generation.
+//!   acquisition and the regain bound that acquisition recorded
+//!   (`horsies_unheld_worker_owners`). The read takes no lock.
+//! - A worker writes a new generation and its regain bound at each
+//!   acquisition of its lock, and counts the acquisition only after that
+//!   write committed. Two reads that return an owner at one generation judge
+//!   it when the later one starts at least the owner's gone span after the
+//!   end of the earlier one, and no read of this reaper between them found
+//!   its lock held or returned another generation. The gone span is the
+//!   owner's recorded regain bound plus the margin
+//!   ([`owner_gone_span`], [`crate::worker::liveness::OWNER_GONE_MARGIN`]).
 //!   A read of the
 //!   generations after the later read (`horsies_worker_liveness_generations`)
 //!   must still find that generation: a read takes the generation from its
 //!   snapshot, which comes before its read of the lock table.
 //! - Such an owner is gone. A live worker takes its lock again within its
-//!   regain bound, or it fails closed before the margin ends, so one loss of
-//!   a live worker cannot span the two reads. Each regain between them
-//!   commits a new generation, so two losses with a regain between them do
-//!   not count as one loss. An owner with no recorded generation is never
-//!   judged.
+//!   own regain bound, or it fails closed before the margin ends, so one
+//!   loss of a live worker cannot span the two reads: the first read comes
+//!   after the loss, and the loss comes after the last confirmation that
+//!   the worker's bound counts from. Each regain between them commits a new
+//!   generation, so two losses with a regain between them do not count as
+//!   one loss. An owner with no recorded generation is never judged.
+//! - A row with a generation and no recorded bound was written by a build
+//!   before migration 1012. Every such build fails closed at its compiled
+//!   regain bound of 60 s ([`UNRECORDED_REGAIN_BOUND`]), so its owner is
+//!   judged by that bound plus the margin.
 //! - With stale running recovery on, each RUNNING row of a gone owner goes
 //!   through `horsies_finish_stale_attempt` with the evidence `OWNER_GONE`;
 //!   with the stale claim requeue on, its CLAIMED rows go through
@@ -43,8 +51,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::stale_recovery::{
     finish_stale_attempt, forget_ended_worker_liveness, read_liveness_generations,
     read_unheld_owners, requeue_gone_owner_pass, scan_gone_owner_running, FinishStaleAttempt,
-    GoneOwner, GoneOwnerCandidate, LivenessGeneration, OwnerClaim, OwnerGeneration, OwnerListReach,
-    RecoveredTask, RecoveryBatch, StaleClaimsRequeuePass, StaleEvidence, UnheldOwnerRead,
+    GoneOwner, GoneOwnerCandidate, LivenessGeneration, OwnerAcquisition, OwnerClaim,
+    OwnerGeneration, OwnerListReach, OwnerRegainBound, RecoveredTask, RecoveryBatch,
+    StaleClaimsRequeuePass, StaleEvidence, UnheldOwnerRead,
     STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS, STALE_RUNNING_SCAN_BATCH, UNHELD_OWNER_BATCH,
 };
 use crate::broker::BrokerError;
@@ -63,6 +72,24 @@ const LIVENESS_FORGET_BATCH: RecoveryBatch = match RecoveryBatch::new(1_000) {
     None => panic!("1000 rows is a recovery batch"),
 };
 
+/// The regain bound of an owner whose liveness row records none: a row
+/// written by a build before migration 1012. Each such build (0.8.0 to
+/// 0.8.2) fails closed at this compiled bound, for every worker. A build of
+/// this release line records its own bound at each take.
+pub(crate) const UNRECORDED_REGAIN_BOUND: Duration = Duration::from_secs(60);
+
+/// The least time between the end of the first read and the start of the
+/// read that judge an owner gone: the owner's recorded regain bound, or
+/// [`UNRECORDED_REGAIN_BOUND`] for a row that records none, plus `margin`.
+/// Pure.
+pub(crate) fn owner_gone_span(regain_bound: OwnerRegainBound, margin: Duration) -> Duration {
+    let bound = match regain_bound {
+        OwnerRegainBound::Recorded(bound) => bound,
+        OwnerRegainBound::NotRecorded => UNRECORDED_REGAIN_BOUND,
+    };
+    bound.saturating_add(margin)
+}
+
 /// Owners whose first unheld read one reaper keeps at most. A read that
 /// would pass it clears the memory first: a judgement then only comes later,
 /// never earlier.
@@ -78,13 +105,14 @@ struct FirstUnheldRead {
     /// The database time of the read. Only rows that the owner claimed
     /// before it are recovered by the owner's evidence.
     read_at: DateTime<Utc>,
-    /// The owner's generation at the read. Every read of the run returned
-    /// the owner at this generation.
-    generation: LivenessGeneration,
+    /// The owner's acquisition at the read: its generation and the regain
+    /// bound it recorded. Every read of the run returned the owner at this
+    /// acquisition.
+    acquisition: OwnerAcquisition,
 }
 
-/// An owner that two reads at least the span apart found unheld at one
-/// generation. It is gone when a read of the generations after the later
+/// An owner that two reads at least its gone span apart found unheld at
+/// one generation. It is gone when a read of the generations after the later
 /// read still finds that generation ([`UnheldOwners::confirm`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct JudgedOwner {
@@ -105,21 +133,24 @@ impl UnheldOwners {
     /// Record one liveness read that started at `started` and ended at
     /// `ended`, and return the owners it judges: each owner of the read at a
     /// recorded generation whose run at that generation began with a read
-    /// that ended at least `span` before `started`.
+    /// that ended at least its gone span before `started`. The gone span is
+    /// [`owner_gone_span`] of the regain bound that the owner's acquisition
+    /// recorded and `margin`.
     ///
     /// An owner that the read covered and did not return was held at the
     /// read (or owns no row any more): its run ends. A cut read covers the
     /// owners up to its last one, in worker id order (byte order, as the
     /// read's C collation), so the run of an owner past the cut goes on. An
-    /// owner returned at another generation took its lock again since the
-    /// first read of its run: a new run starts at this read. An owner
-    /// returned with no recorded generation has no run.
+    /// owner returned at another acquisition (another generation, or another
+    /// recorded bound) took its lock again since the first read of its run:
+    /// a new run starts at this read. An owner returned with no recorded
+    /// generation has no run.
     pub(crate) fn record(
         &mut self,
         read: &UnheldOwnerRead,
         started: Instant,
         ended: Instant,
-        span: Duration,
+        margin: Duration,
     ) -> Vec<JudgedOwner> {
         let returned: BTreeMap<&str, OwnerGeneration> = read
             .owners
@@ -132,7 +163,7 @@ impl UnheldOwners {
         };
         self.first_read
             .retain(|worker_id, first| match returned.get(worker_id.as_str()) {
-                Some(OwnerGeneration::Recorded(generation)) => *generation == first.generation,
+                Some(OwnerGeneration::Recorded(acquisition)) => *acquisition == first.acquisition,
                 Some(OwnerGeneration::NotRecorded) => false,
                 None => covered_through.is_some_and(|last| worker_id.as_str() > last),
             });
@@ -141,8 +172,8 @@ impl UnheldOwners {
         }
         let mut judged = Vec::new();
         for owner in &read.owners {
-            let generation = match owner.generation {
-                OwnerGeneration::Recorded(generation) => generation,
+            let acquisition = match owner.generation {
+                OwnerGeneration::Recorded(acquisition) => acquisition,
                 OwnerGeneration::NotRecorded => continue,
             };
             let first =
@@ -152,12 +183,13 @@ impl UnheldOwners {
                     .or_insert(FirstUnheldRead {
                         ended,
                         read_at: owner.read_at,
-                        generation,
+                        acquisition,
                     });
+            let span = owner_gone_span(first.acquisition.regain_bound, margin);
             if started.saturating_duration_since(first.ended) >= span {
                 judged.push(JudgedOwner {
                     worker_id: owner.worker_id.clone(),
-                    generation,
+                    generation: first.acquisition.generation,
                     unheld_since: first.read_at,
                 });
             }
@@ -209,8 +241,11 @@ pub(crate) struct OwnerGoneStep {
 }
 
 /// One owner-gone step on `pool`: the liveness read, the judgement of
-/// `memory` with `span`, the read of the generations of the judged owners
-/// (only when the read judged one), then for each gone owner the recovery
+/// `memory` with each owner's recorded regain bound plus `margin`
+/// ([`UnheldOwners::record`]; the reaper passes
+/// [`crate::worker::liveness::OWNER_GONE_MARGIN`]), the read of the
+/// generations of the judged owners (only when the read judged one), then
+/// for each gone owner the recovery
 /// of its RUNNING rows (with `fail_stale_running`) and of its CLAIMED
 /// rows (with `requeue_stale_claimed`). Each statement runs alone on
 /// `pool` as reserved work and commits alone. A recovery statement that
@@ -226,13 +261,13 @@ pub(crate) async fn owner_gone_step(
     log: StatementLog,
     config: &RecoveryConfig,
     memory: &mut UnheldOwners,
-    span: Duration,
+    margin: Duration,
     telemetry: &WorkerTelemetry,
 ) -> Result<OwnerGoneStep, BrokerError> {
     let started = Instant::now();
     let read = read_unheld_owners(pool, log, UNHELD_OWNER_BATCH).await?;
     let ended = Instant::now();
-    let judged = memory.record(&read, started, ended, span);
+    let judged = memory.record(&read, started, ended, margin);
     let gone = match judged.is_empty() {
         true => Vec::new(),
         false => {
@@ -448,6 +483,14 @@ mod tests {
     use chrono::TimeZone;
     use uuid::Uuid;
 
+    /// The margin of the reaper.
+    const MARGIN: Duration = crate::worker::liveness::OWNER_GONE_MARGIN;
+
+    /// The regain bound that [`recorded`] owners recorded: 60 s, the bound
+    /// of a declared outage tolerance of 25 s with one host.
+    const BOUND: Duration = Duration::from_secs(60);
+
+    /// The gone span of a [`recorded`] owner: [`BOUND`] plus [`MARGIN`].
     const SPAN: Duration = Duration::from_secs(75);
 
     fn at(seconds: i64) -> DateTime<Utc> {
@@ -456,8 +499,17 @@ mod tests {
             .expect("a valid test time")
     }
 
+    /// An owner's row at `generation`, with the regain bound [`BOUND`].
     fn recorded(generation: i64) -> OwnerGeneration {
-        OwnerGeneration::Recorded(LivenessGeneration(generation))
+        bound_of(generation, OwnerRegainBound::Recorded(BOUND))
+    }
+
+    /// An owner's row at `generation`, with `regain_bound`.
+    fn bound_of(generation: i64, regain_bound: OwnerRegainBound) -> OwnerGeneration {
+        OwnerGeneration::Recorded(OwnerAcquisition {
+            generation: LivenessGeneration(generation),
+            regain_bound,
+        })
     }
 
     /// A read at database time `seconds` that returns `owners`, each with
@@ -499,21 +551,21 @@ mod tests {
             &read(&[("w-a", recorded(4))], 0, OwnerListReach::Complete),
             start,
             start + Duration::from_millis(5),
-            SPAN,
+            MARGIN,
         );
         let early = start + SPAN;
         let too_early = memory.record(
             &read(&[("w-a", recorded(4))], 75, OwnerListReach::Complete),
             early,
             early,
-            SPAN,
+            MARGIN,
         );
         let late = start + Duration::from_millis(5) + SPAN;
         let judged = memory.record(
             &read(&[("w-a", recorded(4))], 76, OwnerListReach::Complete),
             late,
             late,
-            SPAN,
+            MARGIN,
         );
 
         assert!(first.is_empty());
@@ -545,21 +597,21 @@ mod tests {
             &read(&[("w-a", recorded(4))], 0, OwnerListReach::Complete),
             start,
             start,
-            SPAN,
+            MARGIN,
         );
         let loss_two_at = start + SPAN;
         let loss_two = memory.record(
             &read(&[("w-a", recorded(9))], 75, OwnerListReach::Complete),
             loss_two_at,
             loss_two_at,
-            SPAN,
+            MARGIN,
         );
         let later = loss_two_at + SPAN;
         let judged = memory.record(
             &read(&[("w-a", recorded(9))], 150, OwnerListReach::Complete),
             later,
             later,
-            SPAN,
+            MARGIN,
         );
 
         assert!(
@@ -591,7 +643,7 @@ mod tests {
             ),
             start,
             start,
-            SPAN,
+            MARGIN,
         );
         let late = start + SPAN;
         let judged = memory.record(
@@ -605,11 +657,201 @@ mod tests {
             ),
             late,
             late,
-            SPAN,
+            MARGIN,
         );
 
         assert!(judged.is_empty(), "{judged:?}");
         assert!(memory.remembered().is_empty());
+    }
+
+    /// One run of reads of `owners`: the first at the start, ended at once,
+    /// then one read at each of `offsets` after it. Returns the ids that
+    /// each later read judged, in the order of the read.
+    fn judged_after(owners: &[(&str, OwnerGeneration)], offsets: &[Duration]) -> Vec<Vec<String>> {
+        let mut memory = UnheldOwners::default();
+        let start = Instant::now();
+        let _first = memory.record(
+            &read(owners, 0, OwnerListReach::Complete),
+            start,
+            start,
+            MARGIN,
+        );
+        offsets
+            .iter()
+            .map(|offset| {
+                let read_at = start + *offset;
+                let seconds = i64::try_from(offset.as_secs()).expect("a test offset fits i64");
+                memory
+                    .record(
+                        &read(owners, seconds, OwnerListReach::Complete),
+                        read_at,
+                        read_at,
+                        MARGIN,
+                    )
+                    .into_iter()
+                    .map(|owner| owner.worker_id)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Each owner is judged by the regain bound that it recorded, not by
+    /// one span for every owner: the owner of the fast profile (25 s) is
+    /// judged 40 s after the first read, sooner than 75 s; the owner of the
+    /// default bounds (95 s) is judged only at 110 s, later than 75 s, and
+    /// not at its own bound.
+    #[test]
+    fn each_owner_is_judged_by_its_own_recorded_regain_bound() {
+        let owners = [
+            (
+                "w-default",
+                bound_of(1, OwnerRegainBound::Recorded(Duration::from_secs(95))),
+            ),
+            (
+                "w-fast",
+                bound_of(2, OwnerRegainBound::Recorded(Duration::from_secs(25))),
+            ),
+        ];
+        let offsets = [
+            Duration::from_millis(39_999),
+            Duration::from_secs(40),
+            Duration::from_secs(75),
+            Duration::from_secs(95),
+            Duration::from_millis(109_999),
+            Duration::from_secs(110),
+        ];
+
+        let judged = judged_after(&owners, &offsets);
+
+        let fast = vec!["w-fast".to_owned()];
+        let both = vec!["w-default".to_owned(), "w-fast".to_owned()];
+        assert_eq!(
+            judged,
+            vec![
+                Vec::new(),
+                fast.clone(),
+                fast.clone(),
+                fast.clone(),
+                fast,
+                both
+            ]
+        );
+    }
+
+    /// No owner is judged before its recorded regain bound plus the margin
+    /// has passed since the first read, for the smallest bound, the bounds
+    /// of the profiles and the largest bound of a declared tolerance.
+    #[test]
+    fn no_owner_is_judged_before_its_recorded_bound_and_the_margin() {
+        let bounds_ms: [u64; 6] = [1, 17_000, 25_000, 60_000, 95_000, 3_635_000];
+        for bound_ms in bounds_ms {
+            let bound = Duration::from_millis(bound_ms);
+            let owners = [("w-a", bound_of(3, OwnerRegainBound::Recorded(bound)))];
+            let span = bound + MARGIN;
+
+            let judged = judged_after(&owners, &[span - Duration::from_millis(1), span]);
+
+            assert_eq!(
+                judged,
+                vec![Vec::new(), vec!["w-a".to_owned()]],
+                "a recorded bound of {bound:?}"
+            );
+        }
+    }
+
+    /// A row of a build before migration 1012 has a generation and no
+    /// bound: its owner is judged by the compiled bound of those builds
+    /// (60 s) plus the margin, so at 75 s and not before.
+    #[test]
+    fn an_owner_whose_row_records_no_bound_is_judged_by_the_unrecorded_bound() {
+        let owners = [("w-old", bound_of(5, OwnerRegainBound::NotRecorded))];
+
+        let judged = judged_after(
+            &owners,
+            &[Duration::from_millis(74_999), Duration::from_secs(75)],
+        );
+
+        assert_eq!(judged, vec![Vec::new(), vec!["w-old".to_owned()]]);
+        assert_eq!(UNRECORDED_REGAIN_BOUND, Duration::from_secs(60));
+        assert_eq!(
+            owner_gone_span(OwnerRegainBound::NotRecorded, MARGIN),
+            Duration::from_secs(75)
+        );
+    }
+
+    /// The run belongs to one acquisition: a read that returns the owner at
+    /// its generation with another recorded bound starts a new run, so the
+    /// shorter bound of the first read never judges it early.
+    #[test]
+    fn another_recorded_bound_at_one_generation_starts_the_run_again() {
+        let mut memory = UnheldOwners::default();
+        let start = Instant::now();
+        let short = [(
+            "w-a",
+            bound_of(4, OwnerRegainBound::Recorded(Duration::from_secs(25))),
+        )];
+        let long = [(
+            "w-a",
+            bound_of(4, OwnerRegainBound::Recorded(Duration::from_secs(95))),
+        )];
+
+        let _first = memory.record(
+            &read(&short, 0, OwnerListReach::Complete),
+            start,
+            start,
+            MARGIN,
+        );
+        let changed_at = start + Duration::from_secs(30);
+        let _changed = memory.record(
+            &read(&long, 30, OwnerListReach::Complete),
+            changed_at,
+            changed_at,
+            MARGIN,
+        );
+        let short_span_at = start + Duration::from_secs(40);
+        let early = memory.record(
+            &read(&long, 40, OwnerListReach::Complete),
+            short_span_at,
+            short_span_at,
+            MARGIN,
+        );
+        let long_span_at = changed_at + Duration::from_secs(110);
+        let judged = memory.record(
+            &read(&long, 140, OwnerListReach::Complete),
+            long_span_at,
+            long_span_at,
+            MARGIN,
+        );
+
+        assert!(early.is_empty(), "{early:?}");
+        assert_eq!(
+            judged,
+            vec![JudgedOwner {
+                worker_id: "w-a".to_owned(),
+                generation: LivenessGeneration(4),
+                unheld_since: at(30),
+            }]
+        );
+    }
+
+    /// The gone span is the recorded bound plus the margin, at the
+    /// millisecond.
+    #[test]
+    fn the_gone_span_is_the_recorded_bound_plus_the_margin() {
+        assert_eq!(
+            owner_gone_span(
+                OwnerRegainBound::Recorded(Duration::from_millis(25_001)),
+                MARGIN
+            ),
+            Duration::from_millis(40_001)
+        );
+        assert_eq!(
+            owner_gone_span(
+                OwnerRegainBound::Recorded(Duration::from_secs(95)),
+                Duration::ZERO
+            ),
+            Duration::from_secs(95)
+        );
     }
 
     /// A read that finds the lock held again (the owner is not in a complete
@@ -624,23 +866,23 @@ mod tests {
             &read(&[("w-a", recorded(4))], 0, OwnerListReach::Complete),
             start,
             start,
-            SPAN,
+            MARGIN,
         );
         let held = start + Duration::from_secs(30);
-        let _held = memory.record(&read(&[], 30, OwnerListReach::Complete), held, held, SPAN);
+        let _held = memory.record(&read(&[], 30, OwnerListReach::Complete), held, held, MARGIN);
         let again = start + Duration::from_secs(60);
         let _again = memory.record(
             &read(&[("w-a", recorded(4))], 60, OwnerListReach::Complete),
             again,
             again,
-            SPAN,
+            MARGIN,
         );
         let late = start + SPAN + Duration::from_secs(10);
         let judged = memory.record(
             &read(&[("w-a", recorded(4))], 85, OwnerListReach::Complete),
             late,
             late,
-            SPAN,
+            MARGIN,
         );
 
         assert!(
@@ -652,7 +894,7 @@ mod tests {
             &read(&[("w-a", recorded(4))], 135, OwnerListReach::Complete),
             later,
             later,
-            SPAN,
+            MARGIN,
         );
         assert_eq!(judged_ids(&judged), vec!["w-a"]);
         assert_eq!(judged[0].unheld_since, at(60));
@@ -677,7 +919,7 @@ mod tests {
             ),
             start,
             start,
-            SPAN,
+            MARGIN,
         );
 
         let next = start + Duration::from_secs(30);
@@ -689,7 +931,7 @@ mod tests {
             ),
             next,
             next,
-            SPAN,
+            MARGIN,
         );
 
         assert_eq!(memory.remembered(), vec!["w-a", "w-c", "w-d"]);
@@ -711,14 +953,14 @@ mod tests {
             &read(&owners, 0, OwnerListReach::Complete),
             start,
             start,
-            SPAN,
+            MARGIN,
         );
         let late = start + SPAN;
         let judged = memory.record(
             &read(&owners, 75, OwnerListReach::Complete),
             late,
             late,
-            SPAN,
+            MARGIN,
         );
         let current = BTreeMap::from([
             ("w-a".to_owned(), LivenessGeneration(1)),

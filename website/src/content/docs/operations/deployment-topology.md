@@ -140,10 +140,10 @@ After a lost task end, recovery applies the retry policy of the task:
 
 The liveness lock is session state on the primary, not a row, so it does not replicate. After a failover, no session on the new primary holds the lock of a worker.
 
-- Each worker opens a new connection to the session URL and takes its lock again, with a new generation. A reaper judges a worker gone only when it finds the lock free at one generation for 75 seconds. A worker that takes its lock again before that is not judged gone.
-- With `fail_stale_running=True` (the default), a worker that holds a task and has no confirmed lock for 60 seconds kills each child that holds a task and exits with code 79. A supervisor restarts it.
+- Each worker opens a new connection to the session URL and takes its lock again, with a new generation. A reaper judges a worker gone only when it finds the lock free at one generation for the regain bound that the worker recorded plus 15 seconds. A worker that takes its lock again before that is not judged gone.
+- With `fail_stale_running=True` (the default), a worker that holds a task and has no confirmed lock for its regain bound (see [Regain bound](/horsies/configuration/app-config/#regain-bound)) kills each child that holds a task and exits with code 79. A supervisor restarts it.
 - The tasks of that worker are recovered as after a worker crash. A `RUNNING` row ends its attempt with `WORKER_CRASHED`, with a retry when its retry policy allows it. A `CLAIMED` row goes back to `PENDING`.
-- The worker confirms its lock every 5 seconds. After a lost connection, it tries a new connection at least every 5 seconds. A failover that keeps a worker from its lock for 60 seconds after its last confirmation ends the running tasks of that worker.
+- The worker confirms its lock every 5 seconds. After a lost connection, it tries a new connection at least every 5 seconds. A failover that keeps a worker from its lock for its regain bound after its last confirmation ends the running tasks of that worker.
 
 The rules of the lock are on [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock).
 

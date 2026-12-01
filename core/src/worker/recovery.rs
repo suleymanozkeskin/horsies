@@ -46,7 +46,7 @@ use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::class_coverage_log::{check_class_coverage, ClassCoverageLog};
 use crate::worker::executor::slots::dispatch::attempt_of;
 use crate::worker::executor::slots::AttemptLog;
-use crate::worker::liveness::OWNER_GONE_SPAN;
+use crate::worker::liveness::OWNER_GONE_MARGIN;
 use crate::worker::retry::{admit_retry, read_stored_options, RetryAdmission};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
@@ -1240,7 +1240,7 @@ async fn run_reaper_pass(
                     broker.statement_log(),
                     config,
                     unheld_owners,
-                    OWNER_GONE_SPAN,
+                    OWNER_GONE_MARGIN,
                     telemetry,
                 )
                 .await
@@ -2596,6 +2596,170 @@ mod tests {
         sql::query("DELETE FROM horsies_task_history WHERE task_id = $1")
             .bind(task_id)
             .execute(&seed)
+            .await
+            .unwrap();
+    }
+
+    /// The columns of one task row of the owner-gone tests.
+    const OWNER_GONE_SEED_COLUMNS: &str = "\
+        id, task_name, queue_name, priority, input, task_options, execution,
+        retention_class_key, sent_at, created_at,
+        command_fingerprint_version, command_fingerprint, idempotency_key_digest,
+        status, enqueued_at, claimed_at, claimed_by_worker_id, claim_expires_at,
+        started_at, finalizing_at, finalizing_by_worker_id,
+        worker_pid, worker_hostname, worker_process_name,
+        retry_count, max_retries, next_retry_at, good_until, is_workflow_task,
+        updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id";
+
+    /// One RUNNING and one CLAIMED row of `worker_id`, with fresh beats and
+    /// a live lease, so that only the owner-gone rule can recover them.
+    async fn seed_rows_of_worker(pool: &TestPool, worker_id: &str) -> (Uuid, Uuid) {
+        let running = Uuid::new_v4();
+        let claimed = Uuid::new_v4();
+        let running_values = "$1, 'reaper_test', 'default', 100, '{}', NULL, 'ISOLATED',
+            'standard_30d', NOW(), NOW(),
+            1, decode(repeat('00', 32), 'hex'), NULL,
+            'RUNNING', NOW(), NOW() - interval '1 second', $2, NULL,
+            NOW(), NULL, NULL,
+            7, 'host-a', 'worker-7',
+            0, 0, NULL, NULL, FALSE,
+            NOW(), FALSE, NULL, NULL";
+        let claimed_values = "$1, 'reaper_test', 'default', 100, '{}', NULL, 'ISOLATED',
+            'standard_30d', NOW(), NOW(),
+            1, decode(repeat('00', 32), 'hex'), NULL,
+            'CLAIMED', NOW(), NOW() - interval '1 second', $2, NOW() + interval '1 minute',
+            NULL, NULL, NULL,
+            NULL, NULL, NULL,
+            0, 0, NULL, NULL, FALSE,
+            NOW(), FALSE, NULL, NULL";
+        for (values, task_id) in [(running_values, running), (claimed_values, claimed)] {
+            let statement =
+                format!("INSERT INTO horsies_tasks ({OWNER_GONE_SEED_COLUMNS}) VALUES ({values})");
+            sql::query(&statement)
+                .bind(task_id)
+                .bind(worker_id)
+                .execute(pool)
+                .await
+                .expect("seed a row of the worker");
+        }
+        (running, claimed)
+    }
+
+    /// The status of a live row, or `None` when it left the live table.
+    async fn live_status(pool: &TestPool, task_id: Uuid) -> Option<String> {
+        sql::query_scalar("SELECT status::text FROM horsies_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_optional(pool)
+            .await
+            .expect("read the live row")
+    }
+
+    /// The reaper pass of a worker with both recovery flags on and the
+    /// retention steps not due.
+    async fn owner_gone_reaper_pass(pool: &TestPool, memory: &mut UnheldOwners) {
+        let health = new_reaper_health();
+        let mut next_retention_cleanup = tokio::time::Instant::now() + Duration::from_secs(60);
+        let mut next_partition_maintenance = MaintenanceDue::after(Duration::from_secs(60));
+        let mut orphan_state = OrphanSweepState::default();
+        run_reaper_pass(
+            &PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
+            crate::test_support::child_specs::no_child_specs().as_ref(),
+            &RecoveryConfig::default(),
+            &RetentionConfig::default(),
+            &health,
+            &mut next_retention_cleanup,
+            &mut next_partition_maintenance,
+            &mut orphan_state,
+            memory,
+            &mut RecoveryFailures::new(OptionalCounter::NotRecorded),
+            &WorkerTelemetry::Off,
+        )
+        .await;
+    }
+
+    /// The gap between the two reads of one owner, longer than its recorded
+    /// bound of 1 ms.
+    const OWNER_GONE_READ_GAP: Duration = Duration::from_millis(1_100);
+
+    /// The reaper pass judges an owner by its recorded regain bound plus
+    /// `OWNER_GONE_MARGIN`, not by the bound alone. The owner records a bound
+    /// of 1 ms and holds no lock. Two passes 1.1 s apart leave its rows. The
+    /// control judges the same fixture with no margin and recovers them, so
+    /// the first part cannot pass because the owner is not judgeable.
+    #[tokio::test]
+    async fn the_reaper_pass_waits_the_recorded_bound_plus_the_owner_gone_margin() {
+        let pool = test_pool().await;
+        let worker_id = Uuid::new_v4().to_string();
+        let (running, claimed) = seed_rows_of_worker(&pool, &worker_id).await;
+        sql::query(
+            "INSERT INTO horsies_worker_liveness (
+                 worker_id, generation, release_line, regain_bound_ms,
+                 outage_tolerance_ms, lock_release_bound_ms
+             ) VALUES ($1, nextval('horsies_worker_liveness_generation'), $2, 1, 0, 1)",
+        )
+        .bind(&worker_id)
+        .bind(crate::broker::release_line::RELEASE_LINE.as_sql())
+        .execute(&pool)
+        .await
+        .expect("record the liveness row of the owner");
+
+        let mut memory = UnheldOwners::default();
+        owner_gone_reaper_pass(&pool, &mut memory).await;
+        tokio::time::sleep(OWNER_GONE_READ_GAP).await;
+        owner_gone_reaper_pass(&pool, &mut memory).await;
+        assert_eq!(
+            live_status(&pool, running).await.as_deref(),
+            Some("RUNNING"),
+            "the RUNNING row stays inside the bound plus the margin",
+        );
+        assert_eq!(
+            live_status(&pool, claimed).await.as_deref(),
+            Some("CLAIMED"),
+            "the CLAIMED row stays inside the bound plus the margin",
+        );
+
+        let open = crate::broker::pools::core_pool_for_test_url(pool.url());
+        let mut control_memory = UnheldOwners::default();
+        let mut recovered_by_control = 0;
+        for read in 0..2 {
+            if read > 0 {
+                tokio::time::sleep(OWNER_GONE_READ_GAP).await;
+            }
+            let step = owner_gone_step(
+                &open,
+                StatementLog::Off,
+                &RecoveryConfig::default(),
+                &mut control_memory,
+                Duration::ZERO,
+                &WorkerTelemetry::Off,
+            )
+            .await
+            .expect("the control step reads the lock table");
+            recovered_by_control += step.gone_owners;
+        }
+        assert!(
+            recovered_by_control >= 1,
+            "with no margin the owner is judged gone",
+        );
+        assert_eq!(live_status(&pool, running).await, None);
+        assert_eq!(
+            live_status(&pool, claimed).await.as_deref(),
+            Some("PENDING"),
+        );
+
+        sql::query("DELETE FROM horsies_task_history WHERE task_id = $1")
+            .bind(running)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sql::query("DELETE FROM horsies_tasks WHERE id = $1")
+            .bind(claimed)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sql::query("DELETE FROM horsies_worker_liveness WHERE worker_id = $1")
+            .bind(&worker_id)
+            .execute(&pool)
             .await
             .unwrap();
     }

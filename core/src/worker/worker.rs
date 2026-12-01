@@ -2865,7 +2865,6 @@ impl Worker {
         let rule = LivenessRule::of_config(&self.app_config.recovery, &setup.ride_through);
         let record = LivenessRecord {
             release_line: RELEASE_LINE,
-            regain_bound: setup.ride_through.regain_bound(),
             outage_tolerance: setup.ride_through.outage().outage(),
             lock_release_bound,
         };
