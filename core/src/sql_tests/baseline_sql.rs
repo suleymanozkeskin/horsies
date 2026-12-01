@@ -26,8 +26,8 @@ use crate::broker::migrations::{
     SEND_IN_MIGRATION_VERSION, START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
     START_REFUSAL_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
-    TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_PROFILE_NAME_MIGRATION_VERSION,
-    WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
+    TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_CAPABILITIES_MIGRATION_VERSION,
+    WORKER_PROFILE_NAME_MIGRATION_VERSION, WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
 };
 
 const FUNCTION_CALLS_SQL: &str = include_str!("cases/baseline_function_calls.sql");
@@ -431,6 +431,19 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
             "horsies_send_in",
             "horsies_command_result",
             "horsies_command_answer_cleanup",
+        ],
+        dropped_functions: &[],
+    },
+    // The capability of each live worker, its drain flag, and the return of
+    // unregistered claims. The take and the sweep of ended workers are
+    // replaced under their names.
+    MigrationObjects {
+        version: WORKER_CAPABILITIES_MIGRATION_VERSION,
+        added_tables: &["horsies_worker_capabilities"],
+        dropped_tables: &[],
+        added_functions: &[
+            "horsies_mark_worker_draining",
+            "horsies_release_unregistered_claims",
         ],
         dropped_functions: &[],
     },

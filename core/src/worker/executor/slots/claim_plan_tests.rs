@@ -159,6 +159,25 @@ fn a_worker_without_children_serves_nothing() {
     }
 }
 
+/// The classes of a worker's capability are the row classes that some
+/// budget claims, also through the isolated budget.
+#[test]
+fn the_served_classes_are_the_row_classes_that_some_budget_claims() {
+    assert_eq!(
+        ClaimPlan::for_children(1, 0, 0).served_classes(),
+        ExecutionClass::ALL.to_vec()
+    );
+    assert_eq!(
+        ClaimPlan::for_children(0, 1, 0).served_classes(),
+        vec![SHARED_ASYNC]
+    );
+    assert_eq!(
+        ClaimPlan::for_children(0, 1, 1).served_classes(),
+        vec![SHARED_ASYNC, SHARED_THREAD]
+    );
+    assert!(ClaimPlan::for_children(0, 0, 0).served_classes().is_empty());
+}
+
 // ---------------------------------------------------------------------------
 // The plan follows the slots
 // ---------------------------------------------------------------------------

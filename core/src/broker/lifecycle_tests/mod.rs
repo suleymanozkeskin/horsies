@@ -34,4 +34,5 @@ mod task_workflow_node_read;
 mod terminal_writer_characterization;
 mod terminalization_claim_fence;
 mod terminalization_functions;
+mod unregistered_claims;
 mod workflow_success_finish;

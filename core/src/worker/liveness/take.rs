@@ -1,6 +1,6 @@
 //! The lock statement of the liveness lock (`horsies_take_worker_liveness`,
-//! migration 1012): the worker's id, release line and bounds, and the
-//! closed answer of each take.
+//! migrations 1012 and 1020): the worker's id, release line, bounds and
+//! capability, and the closed answer of each take.
 
 use std::time::Duration;
 
@@ -8,17 +8,89 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::Row;
 
 use crate::broker::release_line::{LineStage, ReleaseLine};
+use crate::core::task::Execution;
 use crate::db::LockStatement;
+use crate::telemetry::declared::MAX_DECLARED_NAMES;
 
 /// The take: one text parameter (the worker id), the release line
-/// (`integer`) and three bounds in whole milliseconds (`bigint`). It reads
-/// the line row first and tries the lock only when the database is settled
-/// at the worker's line; when it took the lock, it writes a new generation
-/// with the line and the bounds in the same transaction. An answer means
-/// that the transaction committed: the driver returns the row after the
-/// server reported the end of the statement's transaction.
+/// (`integer`), three bounds in whole milliseconds (`bigint`), and the
+/// capability as three `text[]` (task names, queues, classes). It reads the
+/// line row first and tries the lock only when the database is settled at
+/// the worker's line; when it took the lock, it writes the capability and a
+/// new generation with the line and the bounds in the same transaction. An
+/// answer means that the transaction committed: the driver returns the row
+/// after the server reported the end of the statement's transaction.
 const LIVENESS_LOCK_SQL: &str = "SELECT outcome, state, settled_line, target_line \
-     FROM horsies_take_worker_liveness($1, $2, $3, $4, $5)";
+     FROM horsies_take_worker_liveness($1, $2, $3, $4, $5, $6, $7, $8)";
+
+/// What a worker can run, published with each take of its liveness lock:
+/// a worker that claims a row of a task name that it does not register
+/// returns the row to the queue only while a live worker of a capability
+/// that fits the row exists (`horsies_release_unregistered_claims`).
+/// Resolved once, before the worker starts; frozen after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkerCapability {
+    /// The task names that the worker registers.
+    task_names: Vec<String>,
+    /// The queues that the worker claims.
+    queues: Vec<String>,
+    /// The execution classes whose rows the worker claims (the classes that
+    /// its claim plan serves).
+    classes: Vec<Execution>,
+}
+
+/// The most task names, and the most queues, that one capability holds:
+/// the bound of `p_task_names` and of `p_queues` of
+/// `horsies_take_worker_liveness` (migration 1020). It is the bound of one
+/// declared name set of the telemetry ([`MAX_DECLARED_NAMES`]).
+pub(crate) const MAX_CAPABILITY_NAMES: usize = MAX_DECLARED_NAMES;
+
+/// A capability past the bound of the take: the worker does not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CapabilityTooLarge {
+    #[error(
+        "the worker registers {count} task names; the liveness take publishes at most \
+         {MAX_CAPABILITY_NAMES}"
+    )]
+    TaskNames { count: usize },
+    #[error(
+        "the worker claims {count} queues; the liveness take publishes at most \
+         {MAX_CAPABILITY_NAMES}"
+    )]
+    Queues { count: usize },
+}
+
+impl WorkerCapability {
+    /// The capability of these task names, queues and classes. The order
+    /// and repeats do not count: the take stores each set sorted, once.
+    /// `classes` comes from a claim plan, so it holds each class at most
+    /// once (at most 3, the bound of `p_classes`). Pure.
+    ///
+    /// Errors: [`CapabilityTooLarge`] for more than
+    /// [`MAX_CAPABILITY_NAMES`] task names or queues.
+    pub(crate) fn new(
+        task_names: Vec<String>,
+        queues: Vec<String>,
+        classes: Vec<Execution>,
+    ) -> Result<WorkerCapability, CapabilityTooLarge> {
+        match (
+            task_names.len() > MAX_CAPABILITY_NAMES,
+            queues.len() > MAX_CAPABILITY_NAMES,
+        ) {
+            (true, _) => Err(CapabilityTooLarge::TaskNames {
+                count: task_names.len(),
+            }),
+            (false, true) => Err(CapabilityTooLarge::Queues {
+                count: queues.len(),
+            }),
+            (false, false) => Ok(WorkerCapability {
+                task_names,
+                queues,
+                classes,
+            }),
+        }
+    }
+}
 
 /// What each take writes into the worker's liveness row next to its
 /// generation, besides the regain bound, which the take statement takes
@@ -58,20 +130,36 @@ pub(crate) struct LivenessTakeStatement {
     regain_bound_ms: i64,
     outage_tolerance_ms: i64,
     lock_release_bound_ms: i64,
+    task_names: Vec<String>,
+    queues: Vec<String>,
+    classes: Vec<String>,
 }
 
 impl LivenessTakeStatement {
     /// The take of `worker_id` with the values of `record` and
-    /// `regain_bound`: the bound of the worker's liveness rule, the one its
-    /// watchdog fails closed at. The reaper judges the owner gone by this
-    /// recorded value, so it is never another value than the watchdog's.
-    pub(crate) fn new(worker_id: &str, record: LivenessRecord, regain_bound: Duration) -> Self {
+    /// `regain_bound`, and `capability`. `regain_bound` is the bound of the
+    /// worker's liveness rule, the one its watchdog fails closed at. The
+    /// reaper judges the owner gone by this recorded value, so it is never
+    /// another value than the watchdog's.
+    pub(crate) fn new(
+        worker_id: &str,
+        record: LivenessRecord,
+        regain_bound: Duration,
+        capability: &WorkerCapability,
+    ) -> Self {
         Self {
             worker_id: worker_id.to_owned(),
             release_line: record.release_line.as_sql(),
             regain_bound_ms: bound_millis(regain_bound),
             outage_tolerance_ms: bound_millis(record.outage_tolerance),
             lock_release_bound_ms: bound_millis(record.lock_release_bound),
+            task_names: capability.task_names.clone(),
+            queues: capability.queues.clone(),
+            classes: capability
+                .classes
+                .iter()
+                .map(|class| class.as_str().to_owned())
+                .collect(),
         }
     }
 }
@@ -176,6 +264,9 @@ impl LockStatement for LivenessTakeStatement {
             &self.regain_bound_ms,
             &self.outage_tolerance_ms,
             &self.lock_release_bound_ms,
+            &self.task_names,
+            &self.queues,
+            &self.classes,
         ]
     }
 
@@ -286,7 +377,13 @@ mod tests {
     }
 
     #[test]
-    fn the_statement_carries_the_record_in_whole_milliseconds() {
+    fn the_statement_carries_the_record_in_whole_milliseconds_and_the_capability() {
+        let capability = WorkerCapability::new(
+            vec!["tasks.send_email".to_owned()],
+            vec!["default".to_owned(), "mail".to_owned()],
+            vec![Execution::Isolated, Execution::SharedAsync],
+        )
+        .expect("a capability within the bounds");
         let statement = LivenessTakeStatement::new(
             "worker-1",
             LivenessRecord {
@@ -295,12 +392,50 @@ mod tests {
                 lock_release_bound: Duration::from_millis(437_250),
             },
             Duration::from_secs(95),
+            &capability,
         );
         assert_eq!(statement.worker_id, "worker-1");
         assert_eq!(statement.release_line, RELEASE_LINE.as_sql());
         assert_eq!(statement.regain_bound_ms, 95_000);
         assert_eq!(statement.outage_tolerance_ms, 60_000);
         assert_eq!(statement.lock_release_bound_ms, 437_250);
-        assert_eq!(statement.parameters().len(), 5);
+        assert_eq!(statement.task_names, vec!["tasks.send_email".to_owned()]);
+        assert_eq!(
+            statement.queues,
+            vec!["default".to_owned(), "mail".to_owned()]
+        );
+        assert_eq!(
+            statement.classes,
+            vec!["ISOLATED".to_owned(), "SHARED_ASYNC".to_owned()]
+        );
+        assert_eq!(statement.parameters().len(), 8);
+    }
+
+    /// A capability past the bound of the take is refused before the take:
+    /// the bound of the task names and the bound of the queues; at the
+    /// bound it is taken.
+    #[test]
+    fn a_capability_past_the_bound_of_the_take_is_refused() {
+        let names = |count: usize| -> Vec<String> {
+            (0..count).map(|index| format!("name_{index}")).collect()
+        };
+        assert_eq!(
+            WorkerCapability::new(names(MAX_CAPABILITY_NAMES + 1), names(1), Vec::new()),
+            Err(CapabilityTooLarge::TaskNames {
+                count: MAX_CAPABILITY_NAMES + 1,
+            })
+        );
+        assert_eq!(
+            WorkerCapability::new(names(1), names(MAX_CAPABILITY_NAMES + 1), Vec::new()),
+            Err(CapabilityTooLarge::Queues {
+                count: MAX_CAPABILITY_NAMES + 1,
+            })
+        );
+        assert!(WorkerCapability::new(
+            names(MAX_CAPABILITY_NAMES),
+            names(MAX_CAPABILITY_NAMES),
+            vec![Execution::Isolated],
+        )
+        .is_ok());
     }
 }

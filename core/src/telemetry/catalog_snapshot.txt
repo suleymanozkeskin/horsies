@@ -69,7 +69,7 @@ horsies.task.claims.released
   unit: 1
   recorder: worker
   help: Claimed tasks that the worker released before they ran, by reason.
-  label reason (horsies.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed" "held_for_queue_cap" "workflow_not_runnable" "returned_as_isolated"
+  label reason (horsies.reason): "pool_stopping" "pool_failed" "queue_full" "no_child_of_its_kind" "runner_beats_failed_closed" "held_for_queue_cap" "workflow_not_runnable" "returned_as_isolated" "registered_elsewhere"
 horsies.task.starts.refused
   prometheus: horsies_task_starts_refused_total
   kind: counter

@@ -103,6 +103,7 @@ fn request(classes: ClaimClasses) -> ClaimPassRequest {
         cluster_wide_cap: None,
         claim_lease_ms: NonZeroU32::new(60_000).expect("a lease above 0"),
         lock_keys: Vec::new(),
+        skipped_task_names: crate::broker::claims::SkippedTaskNames::none(),
     }
 }
 
@@ -114,14 +115,19 @@ fn short_by(rows: u32) -> ClaimTake {
 
 /// Database steps from a script: the claim answers `pass`; the workflow
 /// filter drops `non_runnable`; the release answers `released` for the ids
-/// it holds and `NotHeld` for the others. Each call is recorded.
+/// it holds and `NotHeld` for the others; the return of unregistered claims
+/// answers `unregistered` for the ids it holds and `NoCapableWorker` for the
+/// others (no other worker can run them, as before the return existed).
+/// Each call is recorded.
 struct ScriptedSteps {
     pass: ClaimPass,
     non_runnable: Vec<Uuid>,
     released: Vec<Uuid>,
+    unregistered: HashMap<Uuid, UnregisteredReturn>,
     requests: Mutex<Vec<ClaimClasses>>,
     filtered: Mutex<Vec<Vec<Uuid>>>,
     returned: Mutex<Vec<ReturnedRows>>,
+    returned_unregistered: Mutex<Vec<ReturnedRows>>,
 }
 
 /// The rows of one return call: task id and claim generation.
@@ -133,14 +139,23 @@ impl ScriptedSteps {
             pass: ClaimPass { claimed, take },
             non_runnable: Vec::new(),
             released: Vec::new(),
+            unregistered: HashMap::new(),
             requests: Mutex::new(Vec::new()),
             filtered: Mutex::new(Vec::new()),
             returned: Mutex::new(Vec::new()),
+            returned_unregistered: Mutex::new(Vec::new()),
         }
     }
 
     fn returned(&self) -> Vec<Vec<(Uuid, DateTime<Utc>)>> {
         self.returned.lock().expect("record lock").clone()
+    }
+
+    fn returned_unregistered(&self) -> Vec<Vec<(Uuid, DateTime<Utc>)>> {
+        self.returned_unregistered
+            .lock()
+            .expect("record lock")
+            .clone()
     }
 
     fn filtered(&self) -> Vec<Vec<Uuid>> {
@@ -187,6 +202,27 @@ impl ClaimPassSteps for ScriptedSteps {
             })
             .collect())
     }
+
+    async fn return_unregistered(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError> {
+        self.returned_unregistered
+            .lock()
+            .expect("record lock")
+            .push(claims.to_vec());
+        Ok(claims
+            .iter()
+            .map(|(task_id, _)| {
+                let outcome = self
+                    .unregistered
+                    .get(task_id)
+                    .copied()
+                    .unwrap_or(UnregisteredReturn::NoCapableWorker);
+                (*task_id, outcome)
+            })
+            .collect())
+    }
 }
 
 /// A pass with no stop asked: every step runs, and the pass gives its rows
@@ -203,6 +239,9 @@ async fn claim_for_dispatch<S: ClaimPassSteps>(
         ClaimPassEnd::CutAtStop { claimed } => {
             panic!("a pass with no stop asked was cut after claiming {claimed} rows")
         }
+        ClaimPassEnd::ReturnFailed { error, .. } => {
+            panic!("a scripted return of unregistered claims failed: {error}")
+        }
     }
 }
 
@@ -214,6 +253,7 @@ fn counts(claimed: usize, dropped: usize, take: ClaimTake) -> ClaimPassCounts {
     ClaimPassCounts {
         claimed,
         dropped,
+        returned_unregistered: 0,
         take,
     }
 }
@@ -372,7 +412,375 @@ async fn rows_that_fit_or_are_unknown_are_dispatched() {
 
     assert_eq!(claimed.counts, counts(3, 0, ClaimTake::Full));
     assert!(steps.returned().is_empty());
+    assert_eq!(
+        steps.returned_unregistered(),
+        vec![vec![(task("t3"), claim_time("t3"))]]
+    );
     assert_eq!(ids(&claimed.rows), vec![task("t1"), task("t2"), task("t3")]);
+}
+
+// ---------------------------------------------------------------------------
+// The return of unregistered claims
+// ---------------------------------------------------------------------------
+
+/// A row of a task name that this worker does not register, which another
+/// live worker can run, goes back to the queue: it is not dispatched, it
+/// counts as returned (not dropped), and it asks for no pass at once. The
+/// rows around it keep their order.
+#[tokio::test]
+async fn an_unregistered_row_that_another_worker_can_run_goes_back_and_asks_for_no_repass() {
+    let mut steps = ScriptedSteps::new(
+        vec![
+            row("t1", "here", ISOLATED),
+            row("t2", "elsewhere", ISOLATED),
+            row("t3", "here", ISOLATED),
+        ],
+        ClaimTake::Full,
+    );
+    steps.unregistered = HashMap::from([(task("t2"), UnregisteredReturn::Released)]);
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("here", ISOLATED)]),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert_eq!(
+        steps.returned_unregistered(),
+        vec![vec![(task("t2"), claim_time("t2"))]]
+    );
+    assert_eq!(ids(&claimed.rows), vec![task("t1"), task("t3")]);
+    assert_eq!(
+        claimed.counts,
+        ClaimPassCounts {
+            claimed: 3,
+            dropped: 0,
+            returned_unregistered: 1,
+            take: ClaimTake::Full,
+        }
+    );
+    assert!(!claimed
+        .counts
+        .left_unannounced_work(ClaimBatchLimit::NoCap, 0));
+}
+
+/// A row of a task name that no live worker can run stays claimed and is
+/// dispatched in its place: the child fails it as before.
+#[tokio::test]
+async fn an_unregistered_row_that_no_worker_can_run_is_dispatched_in_its_place() {
+    let mut steps = ScriptedSteps::new(
+        vec![
+            row("t1", "nowhere", ISOLATED),
+            row("t2", "here", ISOLATED),
+            row("t3", "elsewhere", ISOLATED),
+            row("t4", "nowhere_either", SHARED_ASYNC),
+        ],
+        ClaimTake::Full,
+    );
+    steps.unregistered = HashMap::from([(task("t3"), UnregisteredReturn::Released)]);
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("here", ISOLATED)]),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert_eq!(
+        steps.returned_unregistered(),
+        vec![vec![
+            (task("t1"), claim_time("t1")),
+            (task("t3"), claim_time("t3")),
+            (task("t4"), claim_time("t4")),
+        ]]
+    );
+    assert_eq!(ids(&claimed.rows), vec![task("t1"), task("t2"), task("t4")]);
+    assert_eq!(claimed.counts.returned_unregistered, 1);
+    assert_eq!(claimed.counts.dropped, 0);
+}
+
+/// An unregistered row whose claim was lost before the return is neither
+/// returned nor dispatched; it counts as dropped.
+#[tokio::test]
+async fn an_unregistered_row_whose_claim_was_lost_is_not_dispatched() {
+    let mut steps = ScriptedSteps::new(
+        vec![
+            row("t1", "elsewhere", ISOLATED),
+            row("t2", "here", ISOLATED),
+        ],
+        ClaimTake::Full,
+    );
+    steps.unregistered = HashMap::from([(task("t1"), UnregisteredReturn::NotHeld)]);
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("here", ISOLATED)]),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert_eq!(ids(&claimed.rows), vec![task("t2")]);
+    assert_eq!(claimed.counts, counts(2, 1, ClaimTake::Full));
+}
+
+/// A pass whose rows are all registered runs no return statement.
+#[tokio::test]
+async fn a_pass_of_registered_rows_runs_no_unregistered_return() {
+    let steps = ScriptedSteps::new(vec![row("t1", "here", ISOLATED)], ClaimTake::Full);
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("here", ISOLATED)]),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert!(steps.returned_unregistered().is_empty());
+    assert_eq!(ids(&claimed.rows), vec![task("t1")]);
+}
+
+/// A returned unregistered row is released once with the reason
+/// `RegisteredElsewhere`, and counts in the release metric under
+/// `registered_elsewhere`; a kept one gets no release.
+#[tokio::test]
+async fn a_returned_unregistered_row_is_released_once_as_registered_elsewhere() {
+    use crate::telemetry::catalog::MetricId;
+    use crate::telemetry::registry::SampleValue;
+
+    let mut steps = ScriptedSteps::new(
+        vec![
+            row("t1", "elsewhere", ISOLATED),
+            row("t2", "nowhere", ISOLATED),
+        ],
+        ClaimTake::Full,
+    );
+    steps.unregistered = HashMap::from([(task("t1"), UnregisteredReturn::Released)]);
+    let mut watched = crate::test_support::telemetry::WatchedTelemetry::new();
+
+    let _claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &RegisteredClasses::default(),
+        &watched.telemetry,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert_eq!(
+        claim_events(&watched.events()),
+        vec![
+            ("claimed".to_owned(), task("t1")),
+            ("claimed".to_owned(), task("t2")),
+            ("released RegisteredElsewhere".to_owned(), task("t1")),
+        ]
+    );
+    assert_eq!(
+        watched.series(MetricId::TaskClaimsReleased),
+        vec![(
+            vec!["registered_elsewhere".to_owned()],
+            SampleValue::Counter(1)
+        )]
+    );
+}
+
+/// The pass gives one answer per task name that the return answered: a
+/// name with a returned row runs elsewhere (also when another row of it
+/// stayed), a name whose rows all stayed runs nowhere, and a name whose
+/// claims were all lost gets no answer.
+#[tokio::test]
+async fn the_pass_answers_each_returned_task_name_once() {
+    let mut steps = ScriptedSteps::new(
+        vec![
+            row("t1", "elsewhere", ISOLATED),
+            row("t2", "elsewhere", SHARED_ASYNC),
+            row("t3", "nowhere", ISOLATED),
+            row("t4", "nowhere", ISOLATED),
+            row("t5", "lost", ISOLATED),
+            row("t6", "here", ISOLATED),
+        ],
+        ClaimTake::Full,
+    );
+    steps.unregistered = HashMap::from([
+        (task("t1"), UnregisteredReturn::Released),
+        (task("t5"), UnregisteredReturn::NotHeld),
+    ]);
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("here", ISOLATED)]),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    let mut learned = claimed.learned.clone();
+    learned.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        learned,
+        vec![
+            ("elsewhere".to_owned(), NameAnswer::RunsElsewhere),
+            ("nowhere".to_owned(), NameAnswer::RunsNowhere),
+        ]
+    );
+}
+
+/// A pass of registered rows only learns nothing.
+#[tokio::test]
+async fn a_pass_of_registered_rows_learns_no_name() {
+    let steps = ScriptedSteps::new(vec![row("t1", "here", ISOLATED)], ClaimTake::Full);
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("here", ISOLATED)]),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert!(claimed.learned.is_empty());
+}
+
+/// A capped pass counts only the rows that it kept: when every claimed row
+/// went back as unregistered it asks for no pass at once; when one row
+/// stayed it asks for one, as a capped pass that took rows does.
+#[test]
+fn a_capped_pass_whose_rows_all_went_back_asks_for_no_repass() {
+    let all_returned = ClaimPassCounts {
+        claimed: 2,
+        dropped: 0,
+        returned_unregistered: 2,
+        take: ClaimTake::Full,
+    };
+    let one_kept = ClaimPassCounts {
+        claimed: 3,
+        ..all_returned
+    };
+
+    assert!(!all_returned.left_unannounced_work(ClaimBatchLimit::CapsThePass, 0));
+    assert!(one_kept.left_unannounced_work(ClaimBatchLimit::CapsThePass, 0));
+}
+
+/// The same rule on a scripted capped pass: two rows of a name that another
+/// worker runs, both returned, and no pass at once.
+#[tokio::test]
+async fn a_capped_scripted_pass_of_returned_rows_asks_for_no_repass() {
+    let mut steps = ScriptedSteps::new(
+        vec![
+            row("t1", "elsewhere", ISOLATED),
+            row("t2", "elsewhere", ISOLATED),
+        ],
+        ClaimTake::Full,
+    );
+    steps.unregistered = HashMap::from([
+        (task("t1"), UnregisteredReturn::Released),
+        (task("t2"), UnregisteredReturn::Released),
+    ]);
+
+    let claimed = claim_for_dispatch(
+        &steps,
+        &ClaimPassRequest {
+            max_claim_batch: 2,
+            ..request(one_isolated_child())
+        },
+        &registered(&[("here", ISOLATED)]),
+        &WorkerTelemetry::Off,
+    )
+    .await
+    .expect("the scripted pass");
+
+    assert!(claimed.rows.is_empty());
+    assert_eq!(claimed.counts.returned_unregistered, 2);
+    assert!(!claimed
+        .counts
+        .left_unannounced_work(ClaimBatchLimit::CapsThePass, 0));
+}
+
+/// Steps whose return of unregistered claims fails.
+struct FailingReturn {
+    steps: ScriptedSteps,
+}
+
+impl ClaimPassSteps for FailingReturn {
+    async fn claim(&self, request: &ClaimPassRequest) -> Result<ClaimPass, BrokerError> {
+        self.steps.claim(request).await
+    }
+
+    async fn non_runnable_workflow_tasks(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<Uuid>, BrokerError> {
+        self.steps.non_runnable_workflow_tasks(claims).await
+    }
+
+    async fn return_as_isolated(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
+        self.steps.return_as_isolated(claims).await
+    }
+
+    async fn return_unregistered(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError> {
+        let _recorded = self.steps.return_unregistered(claims).await;
+        Err(BrokerError::ClaimContract(
+            "a scripted failure of the return".to_owned(),
+        ))
+    }
+}
+
+/// A failed return of unregistered claims does not strand the registered
+/// rows of the pass: they are for dispatch in claim order; the unregistered
+/// claims are not dispatched, count as dropped, and the pass learns no
+/// name. The pass ends `ReturnFailed` with the error.
+#[tokio::test]
+async fn a_failed_unregistered_return_still_dispatches_the_registered_rows() {
+    let steps = FailingReturn {
+        steps: ScriptedSteps::new(
+            vec![
+                row("t1", "here", ISOLATED),
+                row("t2", "elsewhere", ISOLATED),
+                row("t3", "here", ISOLATED),
+            ],
+            ClaimTake::Full,
+        ),
+    };
+
+    let end = super::claim_for_dispatch(
+        &steps,
+        &request(one_isolated_child()),
+        &registered(&[("here", ISOLATED)]),
+        &WorkerTelemetry::Off,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("a failed return is not an error of the pass");
+
+    match end {
+        ClaimPassEnd::ReturnFailed { dispatch, error } => {
+            assert_eq!(ids(&dispatch.rows), vec![task("t1"), task("t3")]);
+            assert_eq!(dispatch.counts, counts(3, 1, ClaimTake::Full));
+            assert!(dispatch.learned.is_empty());
+            assert!(matches!(error, BrokerError::ClaimContract(_)), "{error:?}");
+        }
+        other => panic!("the pass did not end ReturnFailed: {other:?}"),
+    }
+    assert_eq!(
+        steps.steps.returned_unregistered(),
+        vec![vec![(task("t2"), claim_time("t2"))]]
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -682,6 +1090,13 @@ impl ClaimPassSteps for StopDuringClaim {
     ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
         self.steps.return_as_isolated(claims).await
     }
+
+    async fn return_unregistered(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError> {
+        self.steps.return_unregistered(claims).await
+    }
 }
 
 /// A stop asked during the claim statement cuts the pass after it: the
@@ -708,7 +1123,10 @@ async fn a_stop_during_the_claim_skips_the_later_steps_of_the_pass() {
     .await
     .expect("the scripted pass");
 
-    assert_eq!(end, ClaimPassEnd::CutAtStop { claimed: 2 });
+    assert!(
+        matches!(end, ClaimPassEnd::CutAtStop { claimed: 2 }),
+        "{end:?}"
+    );
     assert!(steps.steps.filtered().is_empty());
     assert!(steps.steps.returned().is_empty());
 }

@@ -55,11 +55,13 @@ UNCOMPARED_TABLES: Final = frozenset({
     'horsies_worker_states',
     'horsies_recovery_scan_cursors',
     'horsies_worker_liveness',
+    'horsies_worker_capabilities',
 })
 """Tables whose rows follow the run time: one heartbeat per interval, one
 state sample per interval, and the scan cursors of the reaper, which move
-once per reaper pass. Also the liveness generations: only the core worker
-holds a liveness lock, so only its side writes a row."""
+once per reaper pass. Also the liveness generations and the capabilities
+that each take of a liveness lock writes: only the core worker holds a
+liveness lock, so only its side writes a row."""
 
 PROCESS_ID_COLUMNS: Final = frozenset({
     'worker_pid',

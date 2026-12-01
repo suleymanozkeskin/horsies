@@ -149,6 +149,17 @@ fn rule(recovery: LivenessRecovery) -> LivenessRule {
     }
 }
 
+/// The capability each take of a test worker writes: one task, one queue,
+/// the isolated class.
+fn test_capability() -> WorkerCapability {
+    WorkerCapability::new(
+        vec!["liveness.test.task".to_owned()],
+        vec!["liveness_test_queue".to_owned()],
+        vec![crate::core::task::Execution::Isolated],
+    )
+    .expect("a test capability within the bounds")
+}
+
 /// The values each take of a test worker writes next to the regain bound
 /// of its rule: this build's line, no outage tolerance, and the lock release bound
 /// of the default recovery config with no held end: a claim pass and a
@@ -522,6 +533,7 @@ async fn liveness_probe_process() {
         Arc::new(test_plan(&url)),
         &worker_id,
         test_record(),
+        &test_capability(),
         probe_rule,
         held,
         ProcessExit::Standard,
@@ -1179,6 +1191,7 @@ async fn a_stopped_liveness_lock_is_released() {
         Arc::new(test_plan(&url)),
         &worker_id,
         test_record(),
+        &test_capability(),
         rule(LivenessRecovery::LogOnly),
         no_held_work(),
         ProcessExit::Standard,
@@ -1199,9 +1212,10 @@ async fn a_stopped_liveness_lock_is_released() {
 }
 
 /// The row of a started worker records its release line and its bounds in
-/// whole milliseconds, next to its generation.
+/// whole milliseconds, and its capability, next to its generation: the
+/// take that makes the worker live publishes what it can run.
 #[tokio::test]
-async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
+async fn a_started_lock_records_the_line_the_bounds_and_the_capability_of_the_worker() {
     let pool = migrated_pool().await;
     let url = migrated_database_url().await;
     let worker_id = Uuid::new_v4().to_string();
@@ -1213,6 +1227,7 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
         Arc::new(test_plan(&url)),
         &worker_id,
         record,
+        &test_capability(),
         rule(LivenessRecovery::LogOnly),
         no_held_work(),
         ProcessExit::Standard,
@@ -1241,6 +1256,25 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
             567_500,
         )
     );
+    let capability: (Vec<String>, Vec<String>, Vec<String>, bool) = sql::query_as(
+        "SELECT c.task_names, c.queues, c.classes, r.draining
+         FROM horsies_worker_liveness r
+         JOIN horsies_worker_capabilities c ON c.capability_hash = r.capability_hash
+         WHERE r.worker_id = $1",
+    )
+    .bind(&worker_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the capability of the liveness row");
+    assert_eq!(
+        capability,
+        (
+            vec!["liveness.test.task".to_owned()],
+            vec!["liveness_test_queue".to_owned()],
+            vec!["ISOLATED".to_owned()],
+            false,
+        )
+    );
     started.running.stop(StopOutcome::Clean).await;
     drop(started.holder);
 }
@@ -1267,6 +1301,7 @@ async fn a_start_on_a_database_of_another_line_tries_no_lock() {
         Arc::new(test_plan(&url)),
         &worker_id,
         test_record(),
+        &test_capability(),
         rule(LivenessRecovery::LogOnly),
         no_held_work(),
         ProcessExit::Standard,
@@ -1307,7 +1342,12 @@ fn test_holder(url: &str, worker_id: &str) -> Holder {
     Holder {
         plan: Arc::new(test_plan(url)),
         worker_id: worker_id.to_owned(),
-        statement: LivenessTakeStatement::new(worker_id, record, line_watch_rule().regain_bound),
+        statement: LivenessTakeStatement::new(
+            worker_id,
+            record,
+            line_watch_rule().regain_bound,
+            &test_capability(),
+        ),
         release_line: record.release_line,
         probe_interval: PROBE_INTERVAL,
         shared: SharedConfirmation::new(Instant::now()),

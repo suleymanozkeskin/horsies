@@ -78,6 +78,13 @@
 //!   (`horsies_command_answer_cleanup`), and replaces
 //!   `horsies_key_reservation_claim` in place: it reads a found reservation
 //!   `FOR KEY SHARE`.
+//!   Version 1020 (`1020_worker_capabilities.sql`) adds the capability of
+//!   each live worker (`horsies_worker_capabilities`, named from its
+//!   liveness row with each take), its drain flag, and
+//!   `horsies_release_unregistered_claims`, the return of claims of task
+//!   names that the claiming worker does not register while a live worker
+//!   can run them, and the task names that a claim skips
+//!   (`p_skip_task_names` of `horsies_claim`).
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -306,13 +313,17 @@ pub(crate) const START_REFUSAL_MIGRATION_VERSION: i64 = 1018;
 /// Version of the migration that adds the send of a task in the caller's
 /// transaction and the answers of commands (`core/migrations/1019_send_in.sql`).
 pub(crate) const SEND_IN_MIGRATION_VERSION: i64 = 1019;
+/// Version of the migration that adds the capability of each live worker
+/// and the return of unregistered claims
+/// (`core/migrations/1020_worker_capabilities.sql`).
+pub(crate) const WORKER_CAPABILITIES_MIGRATION_VERSION: i64 = 1020;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 19] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 20] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -407,6 +418,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 19] = [
         SEND_IN_MIGRATION_VERSION,
         "1019_send_in.sql",
         include_str!("../../migrations/1019_send_in.sql"),
+    ),
+    (
+        WORKER_CAPABILITIES_MIGRATION_VERSION,
+        "1020_worker_capabilities.sql",
+        include_str!("../../migrations/1020_worker_capabilities.sql"),
     ),
 ];
 
@@ -528,8 +544,10 @@ enum ReaderPublication {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MigrationLocking {
     /// Changes that hold ACCESS EXCLUSIVE on an existing table only for a
-    /// catalog change (a nullable column with no default, a function
-    /// replaced or added, a new table), and concurrent index steps. Runs
+    /// catalog change (a nullable column with no default, or a column with
+    /// a constant default, which PostgreSQL 11 and later keep in the
+    /// catalog with no rewrite and no scan; a function replaced or added; a
+    /// new table), and concurrent index steps. Runs
     /// beside live workers; each lock wait of its transaction is at most
     /// the online lock wait ([`online_lock_wait`]).
     Online,
@@ -572,7 +590,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 20] = [
+const MIGRATION_SOURCES: [MigrationSource; 21] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -899,6 +917,28 @@ const MIGRATION_SOURCES: [MigrationSource; 20] = [
         version: LATER_MIGRATION_FILES[18].0,
         description: "send in",
         script: SqlScript::new("migration_1019_send_in", LATER_MIGRATION_FILES[18].2),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration adds the table horsies_worker_capabilities, three
+    // columns to horsies_worker_liveness (two nullable with no default, and
+    // draining NOT NULL with the constant default false, which PostgreSQL 11
+    // and later keep in the catalog with no rewrite and no scan), and
+    // functions; it builds no index and adds no CHECK to an existing table.
+    // It replaces horsies_take_worker_liveness, horsies_claim,
+    // horsies_claim_candidates and horsies_claim_plan with new signatures
+    // (DROP, then CREATE). Online: the ACCESS EXCLUSIVE of the ADD COLUMN is
+    // a catalog change only.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[19].0,
+        description: "worker capabilities",
+        script: SqlScript::new(
+            "migration_1020_worker_capabilities",
+            LATER_MIGRATION_FILES[19].2,
+        ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,

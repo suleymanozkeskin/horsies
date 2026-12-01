@@ -52,7 +52,7 @@ $$;
 -- The take of worker p_worker_id of line p_line with fixed bounds: the outcome and the stored line it read.
 CREATE FUNCTION rl_take(p_worker_id text, p_line integer) RETURNS text LANGUAGE sql AS $$
     SELECT concat_ws(':', t.outcome, t.state, t.settled_line, COALESCE(t.target_line::text, '-'))
-    FROM horsies_take_worker_liveness(p_worker_id, p_line, 60000, 25000, 400000) t
+    FROM horsies_take_worker_liveness(p_worker_id, p_line, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]) t
 $$;
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -72,7 +72,7 @@ SELECT rl_expect_sqlstate('admit write: no line settled is 55H02',
 SELECT rl_expect('take: no line row answers not yet advanced, with no stored line',
     (SELECT concat_ws(':', t.outcome, COALESCE(t.state, '-'), COALESCE(t.settled_line::text, '-'),
         COALESCE(t.target_line::text, '-'))
-     FROM horsies_take_worker_liveness('R-z', 2, 60000, 25000, 400000) t),
+     FROM horsies_take_worker_liveness('R-z', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]) t),
     'LINE_NOT_YET_ADVANCED:-:-:-');
 SELECT rl_expect('take: no line row writes no liveness row and holds no lock',
     (SELECT count(*)::text FROM horsies_worker_liveness w WHERE w.worker_id = 'R-z'), '0');
@@ -206,15 +206,27 @@ SELECT rl_expect('take: a refused take writes no row and tries no lock',
               AND ((l.classid::bigint << 32) | l.objid::bigint) = horsies_worker_liveness_key('R-b'))::text,
     '0:0');
 SELECT rl_expect_sqlstate('take: line 0',
-    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 0, 60000, 25000, 400000)$q$, '22023');
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 0, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
 SELECT rl_expect_sqlstate('take: a regain bound of 0',
-    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 0, 25000, 400000)$q$, '22023');
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 0, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
 SELECT rl_expect_sqlstate('take: a negative outage tolerance',
-    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, -1, 400000)$q$, '22023');
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, -1, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
 SELECT rl_expect_sqlstate('take: an outage tolerance above 3600000 ms',
-    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 3600001, 400000)$q$, '22023');
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 3600001, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
 SELECT rl_expect_sqlstate('take: a lock release bound of 0',
-    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 0)$q$, '22023');
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 0, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: no task names',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, NULL, ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: a NULL queue',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[NULL]::text[], ARRAY[]::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: an unknown class',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY['SHARED']::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: more than 100000 task names',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY(SELECT 'n' || g FROM generate_series(1, 100001) g), ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: more than 100000 queues',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY(SELECT 'q' || g FROM generate_series(1, 100001) g), ARRAY[]::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: more than 3 classes',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY['ISOLATED', 'ISOLATED', 'ISOLATED', 'ISOLATED']::text[])$q$, '22023');
 SELECT rl_expect('take: no tolerance (0 ms) is recorded as 0', rl_take('R-c', 2), 'TAKEN:SETTLED:2:-');
 UPDATE horsies_worker_liveness SET outage_tolerance_ms = 0 WHERE worker_id = 'R-c';
 SELECT rl_expect_sqlstate('liveness row: a partial record is refused',

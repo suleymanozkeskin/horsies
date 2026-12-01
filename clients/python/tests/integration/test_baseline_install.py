@@ -68,6 +68,7 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1017: 'workflow settle ended node',
     1018: 'start refusal',
     1019: 'send in',
+    1020: 'worker capabilities',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""
