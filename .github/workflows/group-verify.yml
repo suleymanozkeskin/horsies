@@ -31,6 +31,10 @@ on:
         description: Fail the Tier 2 fault job if any row verdict is not GREEN
         type: boolean
         default: false
+      only_fault_tier2:
+        description: Skip all non-Tier-2 suites and revert checks (run resolve, python-wheel, fault-tier2, and summary only)
+        type: boolean
+        default: false
 
 concurrency:
   group: group-verify-${{ inputs.ref }}-${{ inputs.fault_tier2_rows != '' && inputs.fault_tier2_profile || 'std' }}
@@ -80,6 +84,7 @@ jobs:
   # tool. The runner is Linux, so the Linux-only code of the core is built.
   static-checks:
     needs: resolve
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -224,6 +229,7 @@ jobs:
   # both generators, on PostgreSQL 16.
   rust-core:
     needs: resolve
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -347,6 +353,7 @@ jobs:
   # (trybuild), and the client with default and with every feature.
   rust-client:
     needs: resolve
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -432,6 +439,7 @@ jobs:
   # support and queue_mismatch), on PostgreSQL 16 (tests-full.yml rust-e2e).
   rust-e2e:
     needs: resolve
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -555,6 +563,7 @@ jobs:
   # and an integration branch carries changes not yet signed.
   python:
     needs: [resolve, python-wheel]
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -658,6 +667,7 @@ jobs:
   # compiler lane.
   typescript-unit:
     needs: resolve
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -698,6 +708,7 @@ jobs:
   # its generated declarations. typescript-native and crossclient download it.
   typescript-addon:
     needs: resolve
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -768,6 +779,7 @@ jobs:
   # typescript-addon).
   typescript-native:
     needs: [resolve, typescript-addon]
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -856,6 +868,7 @@ jobs:
   # Node and Bun with the dev addon), on PostgreSQL 16.
   crossclient:
     needs: [resolve, python-wheel, typescript-addon]
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -970,6 +983,7 @@ jobs:
   # starts with `metric-reference.mjs --check` (deploy-docs.yml docs-build).
   docs-website:
     needs: resolve
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1027,6 +1041,7 @@ jobs:
   # and skips the revert checks; the suites do not wait for it.
   revert-plan:
     needs: resolve
+    if: ${{ !inputs.only_fault_tier2 }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1058,7 +1073,7 @@ jobs:
   revert:
     name: revert (${{ matrix.id }})
     needs: [resolve, revert-plan]
-    if: ${{ needs.revert-plan.outputs.count != '0' }}
+    if: ${{ !inputs.only_fault_tier2 && needs.revert-plan.outputs.count != '0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
     permissions:

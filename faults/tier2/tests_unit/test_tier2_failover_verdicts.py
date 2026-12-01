@@ -344,6 +344,8 @@ def test_tier2_compose_workflow_and_manifest_contracts() -> None:
         assert 'fault_tier2_rows:' in wf_text
         assert 'fault_tier2_profile:' in wf_text
         assert 'fault_tier2_assert_all_green:' in wf_text
+        assert 'only_fault_tier2:' in wf_text
+        assert 'if: ${{ !inputs.only_fault_tier2 }}' in wf_text
         assert "if: ${{ inputs.fault_tier2_rows != '' }}" in wf_text
         assert 'docker compose -f faults/tier2/compose.yaml down -v --remove-orphans' in wf_text
 

@@ -285,7 +285,8 @@ Artifacts written to `faults/tier1/out/`:
 The Tier 2 multi-node failover suite (`L24`, `L25`) runs on GitHub Actions `ubuntu-latest` via the
 optional `fault-tier2` job in `.github/workflows/group-verify.yml` whenever the `fault_tier2_rows`
 dispatch input is non-empty (e.g. `fault_tier2_rows="l24 or l25"` or `"all"`, with
-`fault_tier2_profile` in `fast` / `default-bounds` and `fault_tier2_assert_all_green`). Standard
+`fault_tier2_profile` in `fast` / `default-bounds`, `fault_tier2_assert_all_green`, and optional
+`only_fault_tier2=true` to run only `resolve`, `python-wheel`, `fault-tier2`, and `summary`). Standard
 `group-verify.yml` runs leave `fault_tier2_rows` empty and skip the job with zero overhead.
 Artifacts are written to `faults/tier2/out/` (`report.json`, `report.md`, `logs/`).
 
