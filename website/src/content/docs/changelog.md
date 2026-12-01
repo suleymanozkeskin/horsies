@@ -13,6 +13,14 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Breaking (TypeScript): a superseded worker run is an orderly end, not
+  an error.** The run of `<entry> worker` returns `ok` with
+  `{ kind: "superseded", toLine, reason, exitCode }` next to
+  `{ kind: "stopped", exitCode }` (the type `WorkerEnded`, which replaces
+  `WorkerStopped`), and the `superseded` variant is removed from
+  `WorkerRunError`. The command still writes its line, waits for the core
+  log records, and exits with the `exitCode` of the run end (82).
+
 - **Core: the finalize batcher bounds the bytes of a batch and its queue,
   and the held ends flush with a jitter after a reconnect.** One batched
   plain-success statement carries at most 64 rows and at most 8 MiB of

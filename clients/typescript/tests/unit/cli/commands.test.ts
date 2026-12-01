@@ -37,7 +37,7 @@ import type { AppConfigCheck } from "../../../horsies/src/native/sends/addon.ts"
 import { fakeSendRules } from "../app/support.ts";
 import { contextOf, testApp } from "../worker/support.ts";
 import { err, ok } from "../../../horsies/src/wire/result.ts";
-import type { WorkerRunError, WorkerStart } from "../../../horsies/src/worker/run.ts";
+import type { WorkerEnded, WorkerRunError, WorkerStart } from "../../../horsies/src/worker/run.ts";
 
 /** The listen address rule of the core, for the fakes: `HOST:PORT` with a port from 1 to 65535. */
 function checkAddress(text: string): ListenAddressCheck {
@@ -146,17 +146,20 @@ describe("the worker command", () => {
   test("a superseded run of each reason exits with the code that it carries, with the target line and the reason on stderr", async () => {
     for (const reason of SUPERSEDED_REASONS) {
       const output = recordingOutput();
-      const error: WorkerRunError = { kind: "superseded", toLine: 3, reason, exitCode: 82 };
-      const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
+      const ended: WorkerEnded = { kind: "superseded", toLine: 3, reason, exitCode: 82 };
+      const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => ok(ended) };
 
       assert.equal(await runWorkerCommand(["--profile", "io"], deps), 82, reason);
       assert.deepEqual(output.errors, [
         `worker superseded (${reason}): an advance to release line 3 superseded this build; do not restart this build`,
       ]);
 
-      const other: WorkerRunError = { ...error, exitCode: 41 };
+      const other: WorkerCommandDeps = {
+        ...deps,
+        runWorker: async () => ok({ ...ended, exitCode: 41 }),
+      };
 
-      assert.equal(workerExitCode(other), 41, reason);
+      assert.equal(await runWorkerCommand(["--profile", "io"], other), 41, reason);
     }
   });
 

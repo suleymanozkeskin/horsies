@@ -30,6 +30,7 @@ import {
   type WorkerRunDeps,
   type WorkerRunError,
   workerRunErrorText,
+  workerSupersededText,
   type WorkerStart,
 } from "../../../horsies/src/worker/run.ts";
 import { catalogRefusal, DATABASE_URL, fakeChecks, fakeCoreHandle, fakeEnvironment } from "../app/support.ts";
@@ -278,22 +279,22 @@ describe("the worker run", () => {
     }
   });
 
-  test("a superseded run of each reason is superseded with its target line and reason, after the run", async () => {
+  test("a superseded run of each reason is an orderly end with its target line and reason, after the run", async () => {
     const context = contextOf(implementedApp());
 
     for (const reason of ["ADVANCE_REQUESTED", "ADVANCED_WHILE_RUNNING"] as const) {
       const { deps, steps } = fakeDeps({ run: async () => ({ kind: "superseded", toLine: 2, reason, exitCode: 82 }) });
 
       assert.deepEqual(await runWorkerOf(context, START, deps), {
-        ok: false,
-        error: { kind: "superseded", toLine: 2, reason, exitCode: 82 },
+        ok: true,
+        value: { kind: "superseded", toLine: 2, reason, exitCode: 82 },
       });
       assert.deepEqual(
         steps.slice(-2).map((step) => step.kind),
         ["handlers", "run"],
       );
       assert.equal(
-        workerRunErrorText({ kind: "superseded", toLine: 2, reason, exitCode: 82 }),
+        workerSupersededText({ kind: "superseded", toLine: 2, reason, exitCode: 82 }),
         `worker superseded (${reason}): an advance to release line 2 superseded this build; do not restart this build`,
       );
     }
@@ -310,8 +311,8 @@ describe("the worker run", () => {
       error: { kind: "failed", cause: "RELEASE_LINE_NOT_YET_ADVANCED", message: "moved back", exitCode: 1 },
     });
     assert.deepEqual(outcomeOf({ kind: "superseded", toLine: 4, reason: "ADVANCED_WHILE_RUNNING", exitCode: 82 }), {
-      ok: false,
-      error: { kind: "superseded", toLine: 4, reason: "ADVANCED_WHILE_RUNNING", exitCode: 82 },
+      ok: true,
+      value: { kind: "superseded", toLine: 4, reason: "ADVANCED_WHILE_RUNNING", exitCode: 82 },
     });
   });
 

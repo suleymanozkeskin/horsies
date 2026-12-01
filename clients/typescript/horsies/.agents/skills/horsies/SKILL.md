@@ -281,6 +281,7 @@ npx horsies skills install --target DIR [--force]
   a failure, 2 for arguments that do not parse, 82 for a `worker` that an
   advance of the release line superseded ("superseded, do not restart").
   The core gives the exit code of a worker run end (`WorkerRunEnded.exitCode`).
+  A superseded worker run is an orderly end (`ok` with `kind: "superseded"`, `toLine`, `reason`), not an error.
 - `upgrade` advances the release line of the app's database to this build's
   line: run it once per contract change, before the workers of the new build
   start. `SIGTERM` or `SIGINT` cancels it at its next safe point. A refused

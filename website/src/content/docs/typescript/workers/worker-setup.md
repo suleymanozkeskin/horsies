@@ -283,6 +283,8 @@ Nothing starts before step 4. The command exits with code 1 and writes the cause
 | The start failed, for example with `CHILD_HOOK_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`; the worker claimed nothing | The worker claimed nothing |
 | The worker was ready, then failed; its running tasks drained first | No |
 
+A run that an advance of the release line superseded is an orderly end like a stop: the run result is `ok` with `{ kind: "superseded", toLine, reason, exitCode }`, not an error.
+
 The command exits with code 82 ("superseded, do not restart") when an advance of the release line superseded the running worker, after its drain, and when the start failed with `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`. See [Exit Code 82](/horsies/typescript/cli/#exit-code-82).
 
 ## Things to Avoid

@@ -21,10 +21,11 @@ import { unreachable } from "../native/call/never.ts";
 import {
   processWorkerRunDeps,
   runWorkerOf,
+  type WorkerEnded,
   type WorkerRunError,
   workerRunErrorText,
+  workerSupersededText,
   type WorkerStart,
-  type WorkerStopped,
 } from "../worker/run.ts";
 import { processSignals, stopOnSignals } from "./signals.ts";
 import {
@@ -61,7 +62,7 @@ const NO_METRICS_ENDPOINT: MetricsEndpoint = { kind: "NO_METRICS_ENDPOINT" };
 export interface WorkerCommandDeps {
   readonly output: CommandOutput;
   parseListenAddress(text: string): ListenAddressCheck;
-  runWorker(start: WorkerStart): Promise<Result<WorkerStopped, WorkerRunError>>;
+  runWorker(start: WorkerStart): Promise<Result<WorkerEnded, WorkerRunError>>;
 }
 
 /** The dependencies of `worker` for the app of `context` in this process. */
@@ -97,6 +98,16 @@ export async function runWorkerCommand(args: readonly string[], deps: WorkerComm
   const ended = await deps.runWorker(start.value);
 
   if (ended.ok) {
+    switch (ended.value.kind) {
+      case "stopped":
+        break;
+      case "superseded":
+        deps.output.writeError(workerSupersededText(ended.value));
+        break;
+      default:
+        return unreachable(ended.value);
+    }
+
     return ended.value.exitCode;
   }
 
@@ -106,14 +117,12 @@ export async function runWorkerCommand(args: readonly string[], deps: WorkerComm
 }
 
 /**
- * The exit code of a worker run error: the exit code of the core for a run end (`bootFailed`, `failed`,
- * `superseded`), 1 for a refusal before the run. Pure.
+ * The exit code of a worker run error: the exit code of the core for a run end (`bootFailed`, `failed`), 1 for a refusal before the run. Pure.
  */
 export function workerExitCode(error: WorkerRunError): WorkerExitCode {
   switch (error.kind) {
     case "bootFailed":
     case "failed":
-    case "superseded":
       return error.exitCode;
     case "checkRefused":
     case "childCommandRefused":
