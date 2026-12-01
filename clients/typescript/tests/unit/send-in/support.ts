@@ -215,6 +215,8 @@ export type HarnessParts = {
   readonly script?: CoreScript;
   readonly suppression?: SendSuppression;
   readonly appDatabases?: AppDatabases;
+  /** The trace carrier of the caller's active context; `TRACE` when left out. */
+  readonly activeCarrier?: () => TraceArgument;
 };
 
 /** A send-in context of the listed task `receipt`, with a fake core. */
@@ -244,7 +246,7 @@ export function sendInHarness(parts: HarnessParts = {}): { readonly context: Sen
     send,
     appDatabases: parts.appDatabases ?? coreDatabases(),
     core,
-    activeCarrier: () => TRACE,
+    activeCarrier: parts.activeCarrier ?? (() => TRACE),
   };
 
   return { context, calls };

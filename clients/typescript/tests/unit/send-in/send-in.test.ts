@@ -10,6 +10,7 @@ import { parseTaskSendCommandId, readFormOfCommand, taskSendCommandId } from "..
 import type { TaskSendInError } from "../../../horsies/src/send-in/errors.ts";
 import { parseCommandIdOf, readCommandResult, sendTaskIn } from "../../../horsies/src/send-in/send-in.ts";
 import type { AppTransaction, CommandId } from "../../../horsies/src/send-in/types.ts";
+import type { TraceArgument } from "../../../horsies/src/native/values/records.ts";
 import { readFormOf } from "../../../horsies/src/read/handle.ts";
 import { NO_APP_DATABASES } from "../../../horsies/src/send-in/app-databases.ts";
 import { fakeCoreHandle, fakeProducer, rawValidationFailed, TASK_ID } from "../app/support.ts";
@@ -70,6 +71,19 @@ describe("a send whose statement the core answers", () => {
       database: "core",
       row: { cells: [{ kind: "text", text: "ENQUEUED" }] },
     });
+  });
+
+  test("the prepare and the answer of the row carry the carrier of the caller's active trace context", async () => {
+    const carrier: TraceArgument = {
+      kind: "carrier",
+      carrier: { traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" },
+      traceIdHex: "0af7651916cd43dd8448eb211c80319c",
+    };
+    const { sent, calls } = await sendIn({ activeCarrier: () => carrier });
+
+    assert.deepEqual(sent, { ok: true, commandId: TASK_ID });
+    assert.deepEqual(calls.prepares[0]?.trace, carrier);
+    assert.deepEqual(calls.answers[0]?.trace, carrier);
   });
 
   test("the statement of the prepare runs as it came, in the caller's transaction", async () => {
