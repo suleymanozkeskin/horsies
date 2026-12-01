@@ -1,6 +1,7 @@
 // The smoke test of the bridge core with a built addon and a database: a handle connects, installs
 // the schema, reads its status, pings, and closes. A refused manifest, a refused connection, and a
-// schema mode that installs nothing give their values.
+// schema mode that installs nothing (on an installed database, and refused by the release line on an
+// empty one) give their values.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -8,6 +9,7 @@ import { describe, test } from "node:test";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { buildCoreHandle } from "../../../horsies/src/native/handle/core-handle.ts";
 import type { RawCatalogError } from "../../../horsies/src/native/values/records.ts";
+import { createFreshDatabase } from "./fresh-database.ts";
 import { manifestJson, manifestJsonWithSchema, testDatabaseUrl } from "./manifest.ts";
 
 // The addon of these tests is the dev build that HORSIES_NATIVE_ADDON_PATH names.
@@ -21,6 +23,13 @@ function outcomeText(outcome: { readonly kind: string } | { readonly kind: "fail
   return "error" in outcome
     ? `failed ${outcome.error.class}: ${outcome.error.slots.map((slot) => slot.name).join(", ")}`
     : outcome.kind;
+}
+
+/** The text of the `message` slot of `error`, or the empty text when it has none. */
+function messageText(error: RawCatalogError): string {
+  const message = error.slots.find((slot) => slot.name === "message");
+
+  return message !== undefined && message.value.kind === "text" ? message.value.text : "";
 }
 
 /** Whether `error` is `DatabaseOperationFailed` with the code `code`. */
@@ -70,10 +79,34 @@ describe("the bridge core with a database", () => {
     );
   });
 
-  test("an install under OBSERVE_ONLY runs nothing and is notRun", async () => {
-    const handle = buildCoreHandle(manifestJsonWithSchema(REFUSED_DATABASE_URL, false, "OBSERVE_ONLY"), "PRODUCER");
+  test("an install under OBSERVE_ONLY on an installed database runs nothing and is notRun", async () => {
+    const installer = buildCoreHandle(manifestJson(testDatabaseUrl(), false), "PRODUCER");
 
-    assert.deepEqual(await handle.installSchema(), { kind: "notRun" });
+    assert.equal((await installer.installSchema()).kind, "installed");
+    assert.equal(await installer.close(), undefined);
+
+    const observer = buildCoreHandle(manifestJsonWithSchema(testDatabaseUrl(), false, "OBSERVE_ONLY"), "PRODUCER");
+
+    assert.deepEqual(await observer.installSchema(), { kind: "notRun" });
+    assert.equal(await observer.close(), undefined);
+  });
+
+  test("an install under OBSERVE_ONLY on an empty database is refused by the release line with SCHEMA_INIT_FAILED", async () => {
+    const empty = await createFreshDatabase();
+
+    try {
+      const observer = buildCoreHandle(manifestJsonWithSchema(empty.url, false, "OBSERVE_ONLY"), "PRODUCER");
+      const installed = await observer.installSchema();
+
+      assert.equal(await observer.close(), undefined);
+      assert.ok(
+        installed.kind === "failed" && isOperationFailed(installed.error, "SCHEMA_INIT_FAILED"),
+        outcomeText(installed),
+      );
+      assert.match(messageText(installed.error), /is not yet admitted: the database is at no horsies schema/u);
+    } finally {
+      await empty.drop();
+    }
   });
 
   test("the status of a database that cannot be reached is UNKNOWN with no version", async () => {
