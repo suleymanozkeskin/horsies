@@ -231,21 +231,19 @@ kind = "ROW"
 cell = "task-end-survives-outage/kill-in-finalize"
 guarantee = "task-end-survives-outage"
 client = "rust"
-runner = "missing"
-id = "L37"
+runner = "harness-row"
+id = "L37-rust-L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust worker fault image for kill-in-finalize not built yet"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
 guarantee = "task-end-survives-outage"
 client = "typescript"
-runner = "missing"
-id = "L37"
+runner = "harness-row"
+id = "L37-ts-L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript worker fault image for kill-in-finalize not built yet"
 
 [[entry]]
 cell = "task-end-survives-outage/replay-logic"
@@ -563,21 +561,41 @@ kind = "LINK"
 cell = "unstarted-is-not-a-crash/clients"
 guarantee = "unstarted-is-not-a-crash"
 client = "rust"
-runner = "missing"
-id = "L37"
+runner = "harness-row"
+id = "L37-rust-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust worker fault image for start-reply reset not built yet"
+note = "Lost horsies_start_attempt reply (net.reset after commit); RED until horsies_release_unstarted_attempt merges"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/clients"
 guarantee = "unstarted-is-not-a-crash"
 client = "typescript"
-runner = "missing"
-id = "L37"
+runner = "harness-row"
+id = "L37-ts-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript worker fault image for start-reply reset not built yet"
+note = "Lost horsies_start_attempt reply (net.reset after commit); RED until horsies_release_unstarted_attempt merges"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/lost-claim-reply-clients"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "harness-row"
+id = "L37-rust-L3-claim"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Lost claim_pass reply (net.reset during claim burst); orphan CLAIMED rows reclaimed within lease + renew bound"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/lost-claim-reply-clients"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "harness-row"
+id = "L37-ts-L3-claim"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Lost claim_pass reply (net.reset during claim burst); orphan CLAIMED rows reclaimed within lease + renew bound"
 
 # === no-overlapping-attempts ===
 
@@ -700,21 +718,19 @@ kind = "LINK"
 cell = "no-overlapping-attempts/clients"
 guarantee = "no-overlapping-attempts"
 client = "rust"
-runner = "missing"
-id = "L37"
+runner = "harness-row"
+id = "L37-rust-L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust worker fault image for stalled-parent not built yet"
 
 [[entry]]
 cell = "no-overlapping-attempts/clients"
 guarantee = "no-overlapping-attempts"
 client = "typescript"
-runner = "missing"
-id = "L37"
+runner = "harness-row"
+id = "L37-ts-L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript worker fault image for stalled-parent not built yet"
 
 [[entry]]
 cell = "no-overlapping-attempts/async-failover"

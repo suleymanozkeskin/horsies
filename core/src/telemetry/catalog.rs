@@ -207,6 +207,9 @@ pub enum MetricId {
     TaskStartsRefused,
     FinalizeRetries,
     FinalizeHeldBytes,
+    FinalizeHeldEnds,
+    FinalizeUnheldEnds,
+    FinalizeSpanEnded,
     RecoveryTasks,
     RecoveryPassFailures,
     ChildrenStarted,
@@ -243,7 +246,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 46] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -255,6 +258,9 @@ impl MetricId {
         Self::TaskStartsRefused,
         Self::FinalizeRetries,
         Self::FinalizeHeldBytes,
+        Self::FinalizeHeldEnds,
+        Self::FinalizeUnheldEnds,
+        Self::FinalizeSpanEnded,
         Self::RecoveryTasks,
         Self::RecoveryPassFailures,
         Self::ChildrenStarted,
@@ -303,6 +309,9 @@ impl MetricId {
             Self::TaskStartsRefused => &TASK_STARTS_REFUSED,
             Self::FinalizeRetries => &FINALIZE_RETRIES,
             Self::FinalizeHeldBytes => &FINALIZE_HELD_BYTES,
+            Self::FinalizeHeldEnds => &FINALIZE_HELD_ENDS,
+            Self::FinalizeUnheldEnds => &FINALIZE_UNHELD_ENDS,
+            Self::FinalizeSpanEnded => &FINALIZE_SPAN_ENDED,
             Self::RecoveryTasks => &RECOVERY_TASKS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
             Self::ChildrenStarted => &CHILDREN_STARTED,
@@ -485,6 +494,33 @@ static FINALIZE_HELD_BYTES: MetricSpec = MetricSpec {
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
     help: "Bytes of finished results that the worker holds while their end writes wait, at most held_results_budget.",
+    labels: &[],
+};
+
+static FINALIZE_HELD_ENDS: MetricSpec = MetricSpec {
+    name: "horsies.finalize.held_ends",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Attempt ends that the worker holds while their writes wait, at most its seat count.",
+    labels: &[],
+};
+
+static FINALIZE_UNHELD_ENDS: MetricSpec = MetricSpec {
+    name: "horsies.finalize.unheld_ends",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Attempt ends that the worker did not hold and wrote with one send: no held results budget, the held ends at the seat count, or a result larger than the free budget.",
+    labels: &[],
+};
+
+static FINALIZE_SPAN_ENDED: MetricSpec = MetricSpec {
+    name: "horsies.finalize.span_ended",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Attempt ends whose end-write span ended before a send applied; stale recovery decides each row.",
     labels: &[],
 };
 

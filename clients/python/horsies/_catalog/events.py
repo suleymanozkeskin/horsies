@@ -53,6 +53,7 @@ __all__ = [
     'AttemptEndNotKnown',
     'AttemptEndClaimLost',
     'AttemptEnd',
+    'SpanEndState',
     'AttemptRecordCompleted',
     'AttemptRecordFailed',
     'AttemptRecordRetryScheduled',
@@ -61,7 +62,7 @@ __all__ = [
     'AttemptRecordNotHeld',
     'AttemptRecordRecordedByCancel',
     'AttemptRecordLeftToRecovery',
-    'AttemptRecordRetriesExhausted',
+    'AttemptRecordEndWriteSpanEnded',
     'AttemptRecordWriteFailed',
     'AttemptRecord',
     'RecoveryAction',
@@ -89,7 +90,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 10
+EVENT_CONTRACT_VERSION: Final = 11
 """The version of the event contract that this module reads."""
 
 
@@ -431,6 +432,16 @@ type AttemptEnd = (
 """How an attempt ended."""
 
 
+type SpanEndState = Literal['ROW_UNCHANGED', 'COMMIT_UNKNOWN']
+"""The state of a task row after the sends of an end write whose span
+ended.
+
+`ROW_UNCHANGED`: No send reached the database with a lost answer: each send was not sent, or the database refused it in a way that may clear. The row is as before.
+
+`COMMIT_UNKNOWN`: At least one send reached the database and its answer was lost: it may have committed, whatever the sends after it gave.
+"""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AttemptRecordCompleted:
     """The task is `COMPLETED`."""
@@ -485,10 +496,14 @@ class AttemptRecordLeftToRecovery:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class AttemptRecordRetriesExhausted:
-    """Every retry of the write failed with an error that a retry can clear;
-    the task waits for recovery.
+class AttemptRecordEndWriteSpanEnded:
+    """The end-write span ended before a send applied: every send failed
+    with an error that may clear, or the one send of an end that the
+    worker did not hold failed. The task waits for recovery; `last_send`
+    says what the sends of the end left.
     """
+
+    last_send: SpanEndState
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -507,7 +522,7 @@ type AttemptRecord = (
     | AttemptRecordNotHeld
     | AttemptRecordRecordedByCancel
     | AttemptRecordLeftToRecovery
-    | AttemptRecordRetriesExhausted
+    | AttemptRecordEndWriteSpanEnded
     | AttemptRecordWriteFailed
 )
 """What the worker recorded for the end of an attempt."""
@@ -1651,6 +1666,19 @@ def _read_attempt_end_claim_lost(fields: list[object], here: _At) -> Result[Atte
     )
 
 
+def _read_span_end_state(value: object, at: _At) -> Result[SpanEndState, MalformedEvent]:
+    """A value of `SpanEndState`."""
+    match value:
+        case 'ROW_UNCHANGED':
+            return Ok('ROW_UNCHANGED')
+        case 'COMMIT_UNKNOWN':
+            return Ok('COMMIT_UNKNOWN')
+        case str():
+            return at.refuse(f'SpanEndState has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
+        case _:
+            return at.refuse('expected a JSON string')
+
+
 def _read_attempt_record(value: object, at: _At) -> Result[AttemptRecord, MalformedEvent]:
     """A value of `AttemptRecord`: `[variant tag, field, ...]`."""
     match _read_variant(value, at, 'AttemptRecord'):
@@ -1675,8 +1703,8 @@ def _read_attempt_record(value: object, at: _At) -> Result[AttemptRecord, Malfor
             return _read_attempt_record_recorded_by_cancel(fields, at.inside('RecordedByCancel'))
         case 'LeftToRecovery':
             return _read_attempt_record_left_to_recovery(fields, at.inside('LeftToRecovery'))
-        case 'RetriesExhausted':
-            return _read_attempt_record_retries_exhausted(fields, at.inside('RetriesExhausted'))
+        case 'EndWriteSpanEnded':
+            return _read_attempt_record_end_write_span_ended(fields, at.inside('EndWriteSpanEnded'))
         case 'WriteFailed':
             return _read_attempt_record_write_failed(fields, at.inside('WriteFailed'))
         case _:
@@ -1781,14 +1809,25 @@ def _read_attempt_record_left_to_recovery(fields: list[object], here: _At) -> Re
     return Ok(AttemptRecordLeftToRecovery())
 
 
-def _read_attempt_record_retries_exhausted(fields: list[object], here: _At) -> Result[AttemptRecordRetriesExhausted, MalformedEvent]:
-    """A variant `AttemptRecordRetriesExhausted` from the items of its fields."""
+def _read_attempt_record_end_write_span_ended(fields: list[object], here: _At) -> Result[AttemptRecordEndWriteSpanEnded, MalformedEvent]:
+    """A variant `AttemptRecordEndWriteSpanEnded` from the items of its fields."""
     match fields:
-        case []:
+        case [
+            wire_last_send,
+        ]:
             pass
         case _:
-            return here.refuse(f'expected 0 items, found {len(fields)}')
-    return Ok(AttemptRecordRetriesExhausted())
+            return here.refuse(f'expected 1 items, found {len(fields)}')
+    match _read_span_end_state(wire_last_send, here.inside('last_send')):
+        case Ok(value_last_send):
+            pass
+        case Err() as refused:
+            return refused
+    return Ok(
+        AttemptRecordEndWriteSpanEnded(
+            last_send=value_last_send,
+        )
+    )
 
 
 def _read_attempt_record_write_failed(fields: list[object], here: _At) -> Result[AttemptRecordWriteFailed, MalformedEvent]:

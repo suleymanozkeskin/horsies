@@ -47,7 +47,7 @@ fn success_at(task_id: Uuid, claimed_at: chrono::DateTime<chrono::Utc>) -> Plain
     PlainSuccess {
         task_id,
         claimed_at,
-        result_json: result_text(),
+        result_json: result_text().into(),
         placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
     }
 }
@@ -106,9 +106,15 @@ async fn write(
     core: &CorePool,
     batch: &SuccessBatch,
 ) -> Result<Vec<TerminalizationOutcome>, BatchWriteError> {
-    complete_plain_successes(core, StatementLog::Off, WORKER, batch)
-        .await
-        .map(|outcomes| outcomes.into_outcomes())
+    complete_plain_successes(
+        core,
+        StatementLog::Off,
+        WORKER,
+        batch,
+        core.end_write_deadline(),
+    )
+    .await
+    .map(|outcomes| outcomes.into_outcomes())
 }
 
 /// The kind of each outcome, in order: `Applied`, `AlreadyApplied`,
@@ -328,11 +334,11 @@ async fn a_batch_writes_each_result_text_as_given() {
     let second_text = r#"{"ok":"é 中 𝄞"}"#.to_owned();
     let batch = SuccessBatch::new(vec![
         PlainSuccess {
-            result_json: first_text.clone(),
+            result_json: first_text.clone().into(),
             ..success_at(first, generation())
         },
         PlainSuccess {
-            result_json: second_text.clone(),
+            result_json: second_text.clone().into(),
             ..success_at(second, generation())
         },
     ])

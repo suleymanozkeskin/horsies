@@ -230,3 +230,195 @@ fn the_held_bytes_gauge_follows_the_reservations() {
     drop(second);
     assert_eq!(gauge(), 0.0);
 }
+
+/// Threads that reserve and drop at once never take the held ends past
+/// their count or their budget, and the ledger is empty after the last
+/// ticket drops.
+#[test]
+fn reserves_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
+    const THREADS: usize = 8;
+    const ROUNDS: usize = 2_000;
+    const SEATS: usize = 3;
+    const BUDGET_BYTES: u64 = 1_000;
+    let ends = registry(SEATS, BUDGET_BYTES);
+    let watcher_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = {
+        let ends = ends.clone();
+        let stop = std::sync::Arc::clone(&watcher_stop);
+        std::thread::spawn(move || {
+            let mut reads: u64 = 0;
+            while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                let (count, held_bytes) = ends.held();
+                assert!(count <= SEATS, "{count} ends held");
+                assert!(
+                    held_bytes.size_bytes() <= BUDGET_BYTES,
+                    "{held_bytes:?} held"
+                );
+                reads += 1;
+            }
+            reads
+        })
+    };
+    let workers: Vec<std::thread::JoinHandle<()>> = (0..THREADS)
+        .map(|thread| {
+            let ends = ends.clone();
+            std::thread::spawn(move || {
+                for round in 0..ROUNDS {
+                    // 1 to 600 bytes: some fit, some do not.
+                    let needed =
+                        u64::try_from((thread * 97 + round * 31) % 600 + 1).expect("a small size");
+                    let reservation = ends.reserve(bytes(needed));
+                    let (count, held_bytes) = ends.held();
+                    assert!(count <= SEATS, "{count} ends held");
+                    assert!(
+                        held_bytes.size_bytes() <= BUDGET_BYTES,
+                        "{held_bytes:?} held"
+                    );
+                    drop(reservation);
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker
+            .join()
+            .expect("a reserving thread ends without a panic");
+    }
+    watcher_stop.store(true, std::sync::atomic::Ordering::Release);
+    let reads = watcher.join().expect("the watcher ends without a panic");
+    assert!(reads > 0);
+    assert_eq!(ends.held(), (0, bytes(0)));
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+}
+
+/// A hand-over whose slot holds the run counts the attempt for liveness
+/// only: it charges no count and no bytes, and the gate stays open, so a
+/// worker whose seats all run tasks still claims ahead.
+#[test]
+fn a_hand_over_counts_for_liveness_only_while_the_slot_holds_the_run() {
+    let ends = registry(1, 1_000);
+    let (hand_over, slot_guard) = ends.hand_over();
+    assert!(ends.holds_any());
+    assert_eq!(ends.handed_over(), 1);
+    assert_eq!(ends.in_transit(), 0);
+    assert_eq!(ends.held(), (0, bytes(0)));
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+    drop(hand_over);
+    drop(slot_guard);
+    assert!(!ends.holds_any());
+    assert_eq!(ends.handed_over(), 0);
+    assert_eq!(ends.in_transit(), 0);
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+}
+
+/// An end in transit counts in the claim gate as a held end: from the drop
+/// of the slot guard (the slot let go of the run) to the drop of the
+/// hand-over (after the read). With one seat, the gate is closed in that
+/// window, so no claim passes before the end is read and held.
+#[test]
+fn an_end_in_transit_counts_in_the_claim_gate_until_its_read() {
+    let ends = registry(1, 1_000);
+    let (hand_over, slot_guard) = ends.hand_over();
+    drop(slot_guard);
+    assert_eq!(ends.in_transit(), 1);
+    assert_eq!(
+        ends.claim_gate(),
+        ClaimGate::HeldEndsFull {
+            held: NonZeroUsize::MIN,
+        }
+    );
+    // The read: the end is held before its hand-over drops.
+    let ticket = held(ends.reserve(bytes(10)));
+    drop(hand_over);
+    assert_eq!(ends.in_transit(), 0);
+    assert_eq!(ends.handed_over(), 0);
+    assert_eq!(
+        ends.claim_gate(),
+        ClaimGate::HeldEndsFull {
+            held: NonZeroUsize::MIN,
+        }
+    );
+    drop(ticket);
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+}
+
+/// A hand-over that ends before its slot lets go (the submitter left) puts
+/// nothing in transit when the slot guard drops later.
+#[test]
+fn a_hand_over_that_ended_before_its_slot_let_go_puts_nothing_in_transit() {
+    let ends = registry(1, 1_000);
+    let (hand_over, slot_guard) = ends.hand_over();
+    drop(hand_over);
+    drop(slot_guard);
+    assert_eq!(ends.in_transit(), 0);
+    assert_eq!(ends.handed_over(), 0);
+    assert!(!ends.holds_any());
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+}
+
+/// An end that is not held counts for liveness while its one send runs; it
+/// charges no count and no bytes, and the gate does not read it.
+#[test]
+fn an_unheld_send_counts_for_liveness_only() {
+    let ends = registry(1, 1_000);
+    let send = ends.unheld_send();
+    assert!(ends.holds_any());
+    assert_eq!(ends.unheld_sends(), 1);
+    assert_eq!(ends.held(), (0, bytes(0)));
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+    drop(send);
+    assert!(!ends.holds_any());
+    assert_eq!(ends.unheld_sends(), 0);
+}
+
+/// The gauge of the held ends follows each reservation and each ticket
+/// drop, from 0 at the start.
+#[test]
+fn the_held_ends_gauge_follows_the_reservations() {
+    let watched = WatchedTelemetry::new();
+    let gauge = || match series_of(&watched.registry, MetricId::FinalizeHeldEnds).as_slice() {
+        [(labels, SampleValue::Gauge(value))] if labels.is_empty() => *value,
+        other => panic!("the held ends gauge has the series {other:?}"),
+    };
+    let ends = HeldEnds::new(
+        capacity(4),
+        ResolvedHeldResults::Budget(budget(1_000)),
+        watched.telemetry.clone(),
+    );
+    assert_eq!(gauge(), 0.0);
+    let first = held(ends.reserve(bytes(300)));
+    let second = held(ends.reserve(bytes(200)));
+    assert_eq!(gauge(), 2.0);
+    drop(first);
+    assert_eq!(gauge(), 1.0);
+    drop(second);
+    assert_eq!(gauge(), 0.0);
+}
+
+/// A confirmation of the liveness lock after a loss wakes every waiter, and
+/// only the waiters that wait at that moment.
+#[tokio::test]
+async fn a_lock_regain_wakes_every_waiting_end() {
+    let ends = registry(4, 1_000);
+    let first = tokio::spawn({
+        let ends = ends.clone();
+        async move { ends.lock_regained().await }
+    });
+    let second = tokio::spawn({
+        let ends = ends.clone();
+        async move { ends.lock_regained().await }
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    ends.note_lock_regained();
+    let wait = std::time::Duration::from_secs(5);
+    tokio::time::timeout(wait, first)
+        .await
+        .expect("the first waiter wakes")
+        .expect("the first waiter ends");
+    tokio::time::timeout(wait, second)
+        .await
+        .expect("the second waiter wakes")
+        .expect("the second waiter ends");
+}

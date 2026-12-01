@@ -27,6 +27,7 @@ from horsies.monitoring import (
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import fault_echo
+from faults.tier1.harness.db import list_app_backend_pids
 from faults.tier1.harness.invariants import ExitExpectation
 from faults.tier1.harness.public_api import read_task_detail, wait_tasks_detail
 from faults.tier1.harness.report import RowRecord
@@ -85,6 +86,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     multi_claim_delays_s: list[float] = []
     orphan_claim_counts: dict[str, int] = {}
     reset_toxic_proven = False
+    dropped_backend_pids: set[int] = set()
     inject_attempts = 0
     t_clear = time.monotonic()
 
@@ -105,6 +107,9 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
         fault_env.clear_fault_injected()
         batch_uuids: list[UUID] = []
         batch_orphans: set[UUID] = set()
+        pre_pids = set(
+            list_app_backend_pids(fault_env.direct_db_url, application_name='fault_worker'),
+        )
         try:
             fault_env.toxiproxy.add_reset_peer(
                 'worker-pg',
@@ -131,6 +136,10 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
 
             burst_deadline = time.monotonic() + BURST_WINDOW_S
             while time.monotonic() < burst_deadline:
+                cur_pids = set(
+                    list_app_backend_pids(fault_env.direct_db_url, application_name='fault_worker'),
+                )
+                dropped_backend_pids.update(pre_pids - cur_pids)
                 details = await asyncio.gather(
                     *(read_task_detail(instance.app, tid) for tid in batch_uuids),
                 )
@@ -147,6 +156,10 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
                     break
                 await asyncio.sleep(BURST_POLL_S)
         finally:
+            post_pids = set(
+                list_app_backend_pids(fault_env.direct_db_url, application_name='fault_worker'),
+            )
+            dropped_backend_pids.update(pre_pids - post_pids)
             t_clear = time.monotonic()
             fault_env.toxiproxy.clear_toxics('worker-pg')
 
@@ -172,10 +185,12 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             for d in batch_terminal
             if d.task_row.status == 'FAILED'
             and d.task_row.error_code == 'WORKER_CRASHED'
+            and d.task_row.started_at is None
             and _extract_reclaim_stats(d)[2]
         )
         batch_proven = (
-            len(multi_claim_delays_s) > 0
+            len(dropped_backend_pids) >= 1
+            and len(multi_claim_delays_s) > 0
             and min(multi_claim_delays_s) >= reclaim_floor_s
         )
         if batch_proven or batch_unstarted_crashed > 0:
@@ -195,13 +210,20 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
     failed_details = []
     for d in failed:
         claim_count, delay_s, recorded_by_recovery = _extract_reclaim_stats(d)
-        if d.task_row.error_code == 'WORKER_CRASHED' and recorded_by_recovery:
+        if (
+            d.task_row.error_code == 'WORKER_CRASHED'
+            and d.task_row.started_at is None
+            and recorded_by_recovery
+        ):
             unstarted_crashed_count += 1
         failed_details.append(
             {
                 'task_id': str(d.task_row.task_id),
                 'status': d.task_row.status,
                 'error_code': d.task_row.error_code,
+                'started_at': (
+                    d.task_row.started_at.isoformat() if d.task_row.started_at is not None else None
+                ),
                 'attempts': len(d.attempts),
                 'claim_count': claim_count,
                 'reclaim_delay_s': delay_s,
@@ -221,6 +243,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             min_reclaim_delay_s=min_reclaim_delay_s,
             reclaim_floor_s=reclaim_floor_s,
             unstarted_crashed_count=unstarted_crashed_count,
+            dropped_backend_count=len(dropped_backend_pids),
         ),
     )
 
@@ -238,7 +261,8 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
         calibrated=False,
         summary=(
             f'{completed}/{total_tasks} COMPLETED in {round(t_done - t_clear, 2)}s after toxic clear '
-            f'(orphaned_claimed={len(orphaned_claimed_ids)}, '
+            f'(dropped_backends={len(dropped_backend_pids)}, '
+            f'orphaned_claimed={len(orphaned_claimed_ids)}, '
             f'reclaimed_multi_claim={len(multi_claim_delays_s)}, '
             f'min_reclaim_delay={min_reclaim_delay_s}s >= {round(reclaim_floor_s, 2)}s, '
             f'attempts={inject_attempts}, failed={len(failed)}{fail_note}, '
@@ -255,6 +279,7 @@ async def test_l03_claim_reply_reset_peer(fault_env: FaultEnv) -> None:
             'failed_details': failed_details,
             'inject_attempts': inject_attempts,
             'reset_toxic_proven': reset_toxic_proven,
+            'dropped_backend_count': len(dropped_backend_pids),
             'orphaned_claimed_count': len(orphaned_claimed_ids),
             'orphan_claim_counts': orphan_claim_counts,
             'multi_claim_reclaim_delays_s': multi_claim_delays_s,

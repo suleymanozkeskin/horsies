@@ -596,7 +596,7 @@ impl WorkerChildren {
     /// `NotDispatched(NoChildOfItsKind)`; its claim goes back to the queue.
     #[cfg(test)]
     pub fn submit(&self, claimed: Claimed) -> Submitted {
-        let (watch, _receipt) = crate::worker::executor::slots::watched_placement();
+        let (watch, _receipt) = crate::worker::executor::slots::pool::test_watched_placement();
         self.submit_watched(claimed, watch)
     }
 

@@ -290,6 +290,14 @@ enum Hold {
     Lost { cause: String },
 }
 
+/// What the hold was before a confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldBefore {
+    Confirmed,
+    /// The confirmation regained the lock after a loss.
+    Lost,
+}
+
 /// What the holder last confirmed, shared with the watchdog thread.
 #[derive(Debug, Clone)]
 struct Confirmation {
@@ -345,8 +353,9 @@ impl SharedConfirmation {
     }
 
     /// A statement that started at `started` confirmed the lock. A hold
-    /// that was lost wakes [`SharedConfirmation::regained`].
-    fn confirm(&self, started: Instant) {
+    /// that was lost wakes [`SharedConfirmation::regained`]. Returns what the
+    /// hold was before.
+    fn confirm(&self, started: Instant) -> HoldBefore {
         let mut confirmation = self
             .0
             .confirmation
@@ -362,8 +371,11 @@ impl SharedConfirmation {
         );
         drop(confirmation);
         match was.hold {
-            Hold::Confirmed => {}
-            Hold::Lost { .. } => self.0.regained.notify_one(),
+            Hold::Confirmed => HoldBefore::Confirmed,
+            Hold::Lost { .. } => {
+                self.0.regained.notify_one();
+                HoldBefore::Lost
+            }
         }
     }
 
@@ -455,7 +467,25 @@ impl HeldWork {
     /// [`TasksAtRisk::Held`] when a dispatch or an end is held. Takes the
     /// lock of each registry once, one after the other.
     fn tasks_at_risk(&self) -> TasksAtRisk {
-        match (self.dispatches.holds_any(), self.ends.holds_any()) {
+        self.tasks_at_risk_between(|| {})
+    }
+
+    /// [`HeldWork::tasks_at_risk`], with `between` run after the read of the
+    /// dispatches and before the read of the ends. The tests of the read
+    /// order move an attempt from its dispatch to its hand-over there.
+    ///
+    /// The order is load-bearing. An attempt takes its hand-over of the held
+    /// ends while its slot still holds its dispatch, and the hand-over drops
+    /// only after the end is held. So a read of the dispatches that finds
+    /// none, followed by a read of the ends, finds the hand-over or the held
+    /// end of every attempt that is not done. In the other order, both reads
+    /// can miss one attempt: the ends before its hand-over, the dispatches
+    /// after its dispatch dropped.
+    fn tasks_at_risk_between(&self, between: impl FnOnce()) -> TasksAtRisk {
+        let dispatch_held = self.dispatches.holds_any();
+        between();
+        let end_held = self.ends.holds_any();
+        match (dispatch_held, end_held) {
             (true, _) | (_, true) => TasksAtRisk::Held,
             (false, false) => TasksAtRisk::NoneHeld,
         }
@@ -548,6 +578,7 @@ pub(crate) async fn start_liveness_lock(
     // the claim gate stays closed until a statement takes the lock.
     let (dropped, start_verdict) = DroppedSessions::MayHoldUnrecorded.after_answer(take);
     let shared = SharedConfirmation::started(started, start_verdict);
+    let regained = held.ends.clone();
     let (watch_stop, stop_received) = std::sync::mpsc::channel::<()>();
     let context = WatchContext {
         shared: shared.clone(),
@@ -581,6 +612,7 @@ pub(crate) async fn start_liveness_lock(
                 release_line: record.release_line,
                 probe_interval: rule.probe_interval,
                 shared,
+                regained,
                 cancel: holder_cancel.clone(),
             },
             session,
@@ -657,7 +689,21 @@ struct Holder {
     release_line: ReleaseLine,
     probe_interval: Duration,
     shared: SharedConfirmation,
+    /// Woken at each confirmation after a loss: its ends that wait between
+    /// two sends send again at once.
+    regained: HeldEnds,
     cancel: CancellationToken,
+}
+
+impl Holder {
+    /// A statement that started at `started` confirmed the lock. A
+    /// confirmation after a loss wakes the held ends.
+    fn confirm(&self, started: Instant) {
+        match self.shared.confirm(started) {
+            HoldBefore::Lost => self.regained.note_lock_regained(),
+            HoldBefore::Confirmed => {}
+        }
+    }
 }
 
 /// How one held session ended.
@@ -734,7 +780,7 @@ async fn hold(
                         dropped = next;
                         match verdict {
                             TakeVerdict::Confirms => {
-                                holder.shared.confirm(started);
+                                holder.confirm(started);
                                 tracing::info!(
                                     worker_id = %holder.worker_id,
                                     held = ?take,
@@ -777,7 +823,7 @@ async fn hold_session(
         let started = Instant::now();
         match take {
             LockTake::Taken => match session.probe().await {
-                Ok(()) => holder.shared.confirm(started),
+                Ok(()) => holder.confirm(started),
                 Err(failure) => return HoldEnd::Lost(failure.to_string()),
             },
             LockTake::HeldElsewhere => match session.take().await {
@@ -791,7 +837,7 @@ async fn hold_session(
                     let (next, verdict) = dropped.after_answer(now_held);
                     *dropped = next;
                     match verdict {
-                        TakeVerdict::Confirms => holder.shared.confirm(started),
+                        TakeVerdict::Confirms => holder.confirm(started),
                         TakeVerdict::Unconfirmed => {
                             holder.shared.lose(UNRECORDED_HOLDER_CAUSE.to_owned());
                         }

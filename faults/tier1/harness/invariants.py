@@ -567,3 +567,156 @@ async def check_all_invariants(
     )
 
     return report
+
+
+def evaluate_client_inv2_details(
+    *,
+    client_label: str,
+    expected_task_ids: Sequence[str],
+    public_details_by_id: dict[str, dict[str, object] | None],
+) -> list[str]:
+    """Evaluate INV-2 (bounded, dense attempt numbers) from normalized client public details. Pure."""
+    violations: list[str] = []
+    for tid in expected_task_ids:
+        detail = public_details_by_id.get(tid)
+        if detail is None:
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} missing from public get_task_detail',
+            )
+            continue
+        raw_attempts = detail.get('attempts')
+        raw_max_retries = detail.get('max_retries')
+        if (
+            not isinstance(raw_attempts, list)
+            or not isinstance(raw_max_retries, int)
+            or isinstance(raw_max_retries, bool)
+        ):
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} malformed public detail payload',
+            )
+            continue
+        nums: list[int] = []
+        malformed_attempt = False
+        for a in raw_attempts:
+            if not isinstance(a, dict) or 'attempt' not in a:
+                malformed_attempt = True
+                break
+            raw_num = a['attempt']
+            if not isinstance(raw_num, int) or isinstance(raw_num, bool):
+                malformed_attempt = True
+                break
+            nums.append(raw_num)
+        if malformed_attempt:
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} malformed attempt entry in public detail',
+            )
+            continue
+        max_allowed = raw_max_retries + 1
+        if len(nums) > max_allowed:
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} recorded {len(nums)} attempts > '
+                f'max_retries+1 ({max_allowed})',
+            )
+        expected_dense = list(range(1, len(nums) + 1))
+        if nums != expected_dense:
+            violations.append(
+                f'[{client_label}] INV-2 task_id={tid} non-dense attempt numbers {nums} '
+                f'(expected {expected_dense})',
+            )
+    return violations
+
+
+def check_client_db_invariants(
+    db_url: str,
+    *,
+    client_label: str,
+    expected_task_ids: Sequence[str],
+    public_details_by_id: dict[str, dict[str, object] | None],
+) -> list[str]:
+    """Check INV-1, INV-2 (from client public ``TaskDetail``), and INV-3 on an isolated client DB."""
+    violations: list[str] = []
+
+    with psycopg.connect(db_url, row_factory=dict_row, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT task_id::text AS task_id, COUNT(*) AS cnt
+                FROM horsies_task_history
+                GROUP BY task_id
+                HAVING COUNT(*) > 1
+                """,
+            )
+            dup_hist = [(str(r['task_id']), int(r['cnt'])) for r in cur.fetchall()]
+
+            cur.execute(
+                """
+                SELECT t.id::text AS task_id
+                FROM horsies_tasks t
+                JOIN horsies_task_history h ON h.task_id = t.id
+                """,
+            )
+            both_ids = [str(r['task_id']) for r in cur.fetchall()]
+
+            expected_counts: list[tuple[str, int, int]] = []
+            for tid in expected_task_ids:
+                cur.execute(
+                    'SELECT COUNT(*) AS cnt FROM horsies_tasks WHERE id = %s::uuid',
+                    (tid,),
+                )
+                live_row = cur.fetchone()
+                live_cnt = int(live_row['cnt']) if live_row is not None else 0
+                cur.execute(
+                    'SELECT COUNT(*) AS cnt FROM horsies_task_history WHERE task_id = %s::uuid',
+                    (tid,),
+                )
+                hist_row = cur.fetchone()
+                hist_cnt = int(hist_row['cnt']) if hist_row is not None else 0
+                expected_counts.append((tid, live_cnt, hist_cnt))
+
+            for msg in evaluate_inv1_task_counts(
+                duplicate_history_counts=dup_hist,
+                both_live_and_history_ids=both_ids,
+                expected_counts=expected_counts,
+            ):
+                violations.append(f'[{client_label}] {msg}')
+
+            cur.execute(
+                """
+                SELECT task_id::text AS task_id, COUNT(*) AS cnt,
+                       array_agg(attempt ORDER BY id) AS attempts
+                FROM fault_fenced_committed
+                GROUP BY task_id
+                """,
+            )
+            for frow in cur.fetchall():
+                if int(frow['cnt']) > 1:
+                    violations.append(
+                        f'[{client_label}] INV-3 fenced table double-write for '
+                        f'task_id={frow["task_id"]}: count={frow["cnt"]}, '
+                        f'attempts={frow["attempts"]}',
+                    )
+
+            cur.execute(
+                """
+                SELECT c.task_id::text AS task_id, c.attempt, s.committed_attempt
+                FROM fault_fenced_committed c
+                LEFT JOIN fault_fenced_state s ON s.task_id = c.task_id
+                WHERE s.committed_attempt IS DISTINCT FROM c.attempt
+                """,
+            )
+            for mrow in cur.fetchall():
+                violations.append(
+                    f'[{client_label}] INV-3 fenced commit mismatch for '
+                    f'task_id={mrow["task_id"]}: committed row attempt={mrow["attempt"]} '
+                    f'vs state committed_attempt={mrow["committed_attempt"]}',
+                )
+
+    violations.extend(
+        evaluate_client_inv2_details(
+            client_label=client_label,
+            expected_task_ids=expected_task_ids,
+            public_details_by_id=public_details_by_id,
+        ),
+    )
+
+    return violations

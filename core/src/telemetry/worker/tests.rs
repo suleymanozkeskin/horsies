@@ -913,8 +913,16 @@ fn each_settlement_gives_one_attempt_recorded_with_its_record() {
         ),
         (Settlement::LeftToRecovery, AttemptRecord::LeftToRecovery),
         (
-            Settlement::RetriesExhausted,
-            AttemptRecord::RetriesExhausted,
+            Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged),
+            AttemptRecord::EndWriteSpanEnded {
+                last_send: crate::events::SpanEndState::RowUnchanged,
+            },
+        ),
+        (
+            Settlement::EndWriteSpanEnded(crate::events::SpanEndState::CommitUnknown),
+            AttemptRecord::EndWriteSpanEnded {
+                last_send: crate::events::SpanEndState::CommitUnknown,
+            },
         ),
         (Settlement::WriteFailed, AttemptRecord::WriteFailed),
     ];

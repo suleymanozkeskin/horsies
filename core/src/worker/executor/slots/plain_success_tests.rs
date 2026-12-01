@@ -7,6 +7,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::outcome::ReadEnd;
 use super::*;
 use crate::broker::lifecycle_tests::support::{single_session_pool, WireProxy};
 use crate::broker::PostgresBroker;
@@ -27,6 +28,7 @@ fn writer(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         .expect("a worker pool of 5 keeps batch connections");
     let successes = FinalizeBatcher::new(
         WorkerPoolSuccessWrite::new(Arc::clone(&broker), WORKER.to_owned()),
+        crate::worker::executor::slots::outcome::TEST_STATEMENT_BOUND,
         NonZeroUsize::new(16).expect("16 is not zero"),
         FlusherBound::of_worker_pool(&sizing).expect("a pool of 5 leaves 2 flushers"),
     );
@@ -36,6 +38,7 @@ fn writer(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         WORKER.to_owned(),
         PayloadPolicy::default(),
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     )
 }
 
@@ -190,6 +193,7 @@ fn writer_with_queue_room(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         .expect("a worker pool of 5 keeps batch connections");
     let successes = FinalizeBatcher::new(
         WorkerPoolSuccessWrite::new(Arc::clone(&broker), WORKER.to_owned()),
+        crate::worker::executor::slots::outcome::TEST_STATEMENT_BOUND,
         NonZeroUsize::new(QUEUE_ROOM).expect("the queue room is not zero"),
         FlusherBound::of_worker_pool(&sizing).expect("a pool of 5 leaves 2 flushers"),
     );
@@ -199,6 +203,7 @@ fn writer_with_queue_room(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         WORKER.to_owned(),
         PayloadPolicy::default(),
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     )
 }
 
@@ -423,5 +428,303 @@ async fn a_stop_for_a_node_not_linked_sends_no_statement() {
 
     assert_eq!(settled, Settlement::NothingOwed);
     assert_eq!(round_trips, 0);
+    proxied.close().await;
+}
+
+/// The writer of [`writer`] with no held results budget: every end gets one
+/// send.
+fn writer_without_budget(broker: Arc<PostgresBroker>) -> OutcomeWriter {
+    let sizing = PoolSizing::new(5, Reserve::KeepFree(WORKER_RESERVED_CONNECTIONS))
+        .expect("a worker pool of 5 keeps batch connections");
+    let successes = FinalizeBatcher::new(
+        WorkerPoolSuccessWrite::new(Arc::clone(&broker), WORKER.to_owned()),
+        crate::worker::executor::slots::outcome::TEST_STATEMENT_BOUND,
+        NonZeroUsize::new(16).expect("16 is not zero"),
+        FlusherBound::of_worker_pool(&sizing).expect("a pool of 5 leaves 2 flushers"),
+    );
+    OutcomeWriter::new(
+        broker,
+        crate::test_support::child_specs::no_child_specs(),
+        WORKER.to_owned(),
+        PayloadPolicy::default(),
+        successes,
+        crate::worker::executor::slots::outcome::test_holding_without_budget(),
+    )
+}
+
+/// The stored result of a task in history.
+async fn stored_result(pool: &TestPool, task_id: Uuid) -> Option<String> {
+    sql::query_scalar::<Option<String>>(
+        "SELECT convert_from(result_payload, 'UTF8') FROM horsies_task_history \
+         WHERE task_id = $1",
+    )
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await
+    .expect("read the stored result")
+    .flatten()
+}
+
+/// A result that the worker does not hold (here: no held results budget)
+/// is written by its one send: the end is stored, once.
+#[tokio::test]
+async fn a_result_that_is_not_held_is_written_by_its_one_send() {
+    let pool = crate::test_support::migrated_pool().await;
+    let task = claimed_now();
+    seed_running(&pool, task.task_id, WORKER, task.claimed_at).await;
+    let writer = writer_without_budget(Arc::new(PostgresBroker::from_test_url(
+        pool.url(),
+        crate::ClientFamily::Rust,
+    )));
+
+    let settled = writer.settle(&task, reported_value()).await;
+
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+    );
+    assert_eq!(
+        history_status(&pool, task.task_id).await.as_deref(),
+        Some("COMPLETED")
+    );
+    assert_eq!(
+        stored_result(&pool, task.task_id).await.as_deref(),
+        Some(r#"{"__h_task_result__":true,"ok":3,"err":null}"#)
+    );
+}
+
+/// A result that the worker does not hold gets one send, and the envelope
+/// is not dropped before it: the send reaches the database and commits,
+/// its reply is lost, and no send follows. The end settles as a span that
+/// ended with the commit unknown; history holds the result the one send
+/// carried.
+#[tokio::test]
+#[serial_test::serial(timing)]
+async fn a_result_that_is_not_held_takes_one_send_and_its_lost_reply_ends_the_span() {
+    let pool = crate::test_support::migrated_pool().await;
+    let upstream = pool.url();
+    let proxy = WireProxy::start(upstream).await;
+    let proxied = single_session_pool(&proxy.url(upstream)).await;
+    let writer = writer_without_budget(Arc::new(PostgresBroker::from_test_url(
+        proxied.url(),
+        crate::ClientFamily::Rust,
+    )));
+    let warm_up = claimed_now();
+    seed_running(&pool, warm_up.task_id, WORKER, warm_up.claimed_at).await;
+    let warmed = writer.settle(&warm_up, reported_value()).await;
+    assert!(matches!(warmed, Settlement::Written(_)), "{warmed:?}");
+    let task = claimed_now();
+    seed_running(&pool, task.task_id, WORKER, task.claimed_at).await;
+
+    proxy.drop_reply_to_request_carrying(task.task_id.as_bytes());
+    proxy.reset_round_trips();
+    let settled = writer.settle(&task, reported_value()).await;
+
+    assert_eq!(
+        settled,
+        Settlement::EndWriteSpanEnded(crate::events::SpanEndState::CommitUnknown)
+    );
+    assert_eq!(proxy.round_trips(), 1, "one send, no second");
+    assert_eq!(
+        history_status(&pool, task.task_id).await.as_deref(),
+        Some("COMPLETED")
+    );
+    assert_eq!(
+        stored_result(&pool, task.task_id).await.as_deref(),
+        Some(r#"{"__h_task_result__":true,"ok":3,"err":null}"#)
+    );
+    proxied.close().await;
+}
+
+/// A held result whose send loses its reply is sent again within its span,
+/// with the same envelope: the replay finds its own commit, the end settles
+/// as written, and history holds one attempt with the result.
+#[tokio::test]
+#[serial_test::serial(timing)]
+async fn a_held_result_whose_reply_is_lost_is_sent_again_and_stored_once() {
+    let pool = crate::test_support::migrated_pool().await;
+    let upstream = pool.url();
+    let proxy = WireProxy::start(upstream).await;
+    let proxied = single_session_pool(&proxy.url(upstream)).await;
+    let writer = writer(Arc::new(PostgresBroker::from_test_url(
+        proxied.url(),
+        crate::ClientFamily::Rust,
+    )));
+    let task = claimed_now();
+    seed_running(&pool, task.task_id, WORKER, task.claimed_at).await;
+
+    proxy.drop_reply_to_request_carrying(task.task_id.as_bytes());
+    let settled = writer.settle(&task, reported_value()).await;
+
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+    );
+    assert_eq!(
+        stored_result(&pool, task.task_id).await.as_deref(),
+        Some(r#"{"__h_task_result__":true,"ok":3,"err":null}"#)
+    );
+    proxied.close().await;
+}
+
+/// The longest wait of the proxy tests below for a held request or a
+/// dropped reply.
+const PROXY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long the proxy holds a request that a test reads the writer under.
+const REQUEST_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+/// The step of the wait for a dropped reply.
+const REPLY_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// A RUNNING workflow with one RUNNING node whose task is a RUNNING
+/// workflow task of [`WORKER`]: the claimed task.
+async fn seed_workflow_task(pool: &TestPool) -> ClaimedTask {
+    let workflow_id = Uuid::new_v4();
+    seed_running_workflow(pool, workflow_id).await;
+    let task = ClaimedTask {
+        kind: TaskKind::WorkflowTask,
+        ..claimed_now()
+    };
+    seed_workflow_node_task(pool, workflow_id, 0, task.task_id, task.claimed_at).await;
+    task
+}
+
+/// Write `read` of `task` with `writer` in a task of its own.
+fn spawn_write(
+    writer: &Arc<OutcomeWriter>,
+    task: &ClaimedTask,
+    read: ReadEnd,
+) -> tokio::task::JoinHandle<Settlement> {
+    let writer = Arc::clone(writer);
+    let task = task.clone();
+    tokio::spawn(async move {
+        writer
+            .write_end(
+                &task,
+                read,
+                crate::core::lifecycle::AttemptPlacement::NotObserved,
+            )
+            .await
+    })
+}
+
+/// The hold of an end drops when phase 1 applied, before phase 2: phase 2
+/// has its own outbox record and recovery. While the proxy holds the phase-1
+/// statement of a workflow success, the end is held; while it holds the
+/// first phase-2 statement, the held ends count nothing.
+#[tokio::test]
+#[serial_test::serial(timing)]
+async fn the_hold_of_a_workflow_success_drops_before_its_phase_two() {
+    let pool = crate::test_support::migrated_pool().await;
+    let upstream = pool.url();
+    let proxy = WireProxy::start(upstream).await;
+    let proxied = single_session_pool(&proxy.url(upstream)).await;
+    let writer = Arc::new(writer(Arc::new(PostgresBroker::from_test_url(
+        proxied.url(),
+        crate::ClientFamily::Rust,
+    ))));
+    let task = seed_workflow_task(&pool).await;
+
+    proxy.delay_request_carrying(task.task_id.as_bytes(), REQUEST_HOLD);
+    proxy.delay_request_carrying(task.task_id.as_bytes(), REQUEST_HOLD);
+    let read = writer.read_end(&task, reported_value());
+    let settling = spawn_write(&writer, &task, read);
+
+    assert!(
+        proxy.wait_for_delays_hit(1, PROXY_WAIT).await,
+        "phase 1 was not sent"
+    );
+    assert_eq!(
+        writer.held_ends().held().0,
+        1,
+        "phase 1 runs with the end held"
+    );
+    assert!(
+        proxy.wait_for_delays_hit(2, PROXY_WAIT).await,
+        "phase 2 was not sent"
+    );
+    assert_eq!(
+        writer.held_ends().held(),
+        (0, crate::core::config::ByteSize::from_bytes(0)),
+        "phase 2 runs with the end still held",
+    );
+    let settled = settling.await.expect("the write task ends");
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+    );
+    proxied.close().await;
+}
+
+/// One envelope per end on the workflow path, through the outcome writer:
+/// each send of a workflow success shares the envelope that the read built.
+/// Send 1 commits and its reply is lost; send 2 finds its own commit. While
+/// the proxy holds each send, the envelope has exactly one more pointer
+/// than the end and the test hold: the command of the send in flight. No
+/// send holds a copy of the text, and none is left after the write.
+#[tokio::test]
+#[serial_test::serial(timing)]
+async fn every_send_of_a_workflow_success_shares_the_one_envelope_of_its_read() {
+    let pool = crate::test_support::migrated_pool().await;
+    let upstream = pool.url();
+    let proxy = WireProxy::start(upstream).await;
+    let proxied = single_session_pool(&proxy.url(upstream)).await;
+    let writer = Arc::new(writer(Arc::new(PostgresBroker::from_test_url(
+        proxied.url(),
+        crate::ClientFamily::Rust,
+    ))));
+    let task = seed_workflow_task(&pool).await;
+    let read = writer.read_end(&task, reported_value());
+    let envelope = match &read {
+        ReadEnd::Result { result, .. } => Arc::clone(
+            result
+                .success_envelope()
+                .expect("a success holds its stored envelope"),
+        ),
+        _ => panic!("a reported result reads as a result"),
+    };
+    // The end and this test: 2 pointers, 1 text.
+    assert_eq!(Arc::strong_count(&envelope), 2);
+
+    proxy.delay_request_carrying(task.task_id.as_bytes(), REQUEST_HOLD);
+    proxy.drop_reply_to_request_carrying(task.task_id.as_bytes());
+    let settling = spawn_write(&writer, &task, read);
+    assert!(
+        proxy.wait_for_delays_hit(1, PROXY_WAIT).await,
+        "send 1 was not sent"
+    );
+    assert_eq!(
+        Arc::strong_count(&envelope),
+        3,
+        "send 1 copies the envelope"
+    );
+
+    let dropped = tokio::time::timeout(PROXY_WAIT, async {
+        while !proxy.reply_was_dropped() {
+            tokio::time::sleep(REPLY_POLL).await;
+        }
+    })
+    .await;
+    assert!(dropped.is_ok(), "the reply of send 1 was not dropped");
+    proxy.delay_request_carrying(task.task_id.as_bytes(), REQUEST_HOLD);
+    assert!(
+        proxy.wait_for_delays_hit(2, PROXY_WAIT).await,
+        "send 2 was not sent"
+    );
+    assert_eq!(
+        Arc::strong_count(&envelope),
+        3,
+        "send 2 copies the envelope"
+    );
+
+    let settled = settling.await.expect("the write task ends");
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Completed))
+    );
+    assert_eq!(Arc::strong_count(&envelope), 1, "a send left a pointer");
+    assert_eq!(
+        stored_result(&pool, task.task_id).await.as_deref(),
+        Some(r#"{"__h_task_result__":true,"ok":3,"err":null}"#)
+    );
     proxied.close().await;
 }

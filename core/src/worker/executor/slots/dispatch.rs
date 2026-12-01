@@ -10,6 +10,7 @@ use crate::broker::attempt_writes::RetryPlacement;
 use crate::core::task::error::OperationalCode;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
+    SpanEndState,
 };
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
@@ -440,10 +441,12 @@ pub enum Settlement {
     /// recorded the attempt as `CANCELLED` and moved the row; nothing was
     /// owed.
     RecordedByCancel,
-    /// Every retry of the write failed with an error a retry can clear; the
-    /// row waits for recovery.
-    RetriesExhausted,
-    /// The write failed with an error that no retry can clear (the database
+    /// The end-write span ended before a send applied: each send failed
+    /// with an error that may clear, or the one send of an end that the
+    /// worker did not hold failed. The row waits for recovery; the state
+    /// says what the last send left.
+    EndWriteSpanEnded(SpanEndState),
+    /// The write failed with an error that no send can clear (the database
     /// refused the statement, or the value did not encode); the row waits
     /// for recovery.
     WriteFailed,

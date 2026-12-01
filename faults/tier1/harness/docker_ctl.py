@@ -134,6 +134,20 @@ class DockerCtl:
             return None
         return json.loads(data.decode('utf-8'))
 
+    def has_service(self, service: str) -> bool:
+        """Return whether a container exists for Compose ``service`` in this project."""
+        filters = json.dumps(
+            {
+                'label': [
+                    f'com.docker.compose.project={self._project}',
+                    f'com.docker.compose.service={service}',
+                ]
+            }
+        )
+        qs = urllib.parse.urlencode({'all': '1', 'filters': filters})
+        containers = self._request_json('GET', f'/containers/json?{qs}')
+        return bool(containers)
+
     def find_service(self, service: str) -> str:
         """Return the container ID for Compose service ``service`` in this project."""
         filters = json.dumps(
@@ -296,6 +310,17 @@ class DockerCtl:
         timeout: float = 15.0,
     ) -> tuple[int, str]:
         """Run a short command inside a running ``service`` container via Docker Exec API."""
+        exit_code, stdout, stderr = self.exec_run_split(service, cmd, timeout=timeout)
+        return exit_code, stdout + stderr
+
+    def exec_run_split(
+        self,
+        service: str,
+        cmd: list[str],
+        *,
+        timeout: float = 30.0,
+    ) -> tuple[int, str, str]:
+        """Run ``cmd`` inside ``service`` and return ``(exit_code, stdout, stderr)``."""
         cid = self.find_service(service)
         created = self._request_json(
             'POST',
@@ -319,7 +344,7 @@ class DockerCtl:
         if status != 200:
             detail = raw.decode('utf-8', errors='replace')
             raise RuntimeError(f'Docker exec start {exec_id} failed HTTP {status}: {detail}')
-        output = _demux_docker_logs(raw)
+        stdout, stderr = _demux_docker_streams(raw)
         inspected = self._request_json(
             'GET',
             f'/exec/{exec_id}/json',
@@ -327,17 +352,14 @@ class DockerCtl:
             timeout=timeout,
         )
         exit_code = int(inspected.get('ExitCode', 0))
-        return exit_code, output
+        return exit_code, stdout, stderr
 
     def signal_pid(self, service: str, pid: int, signal_name: str) -> None:
         """Send a POSIX signal (e.g. ``SIGSTOP``, ``SIGCONT``) to one PID inside ``service``."""
-        script = (
-            'import os, signal, sys; '
-            'os.kill(int(sys.argv[1]), getattr(signal, sys.argv[2]))'
-        )
+        sig = signal_name[3:] if signal_name.startswith('SIG') else signal_name
         rc, out = self.exec_run(
             service,
-            ['/opt/venv/bin/python', '-c', script, str(pid), signal_name],
+            ['/bin/sh', '-c', 'kill -s "$1" "$2"', '--', sig, str(pid)],
         )
         if rc != 0:
             raise RuntimeError(
@@ -347,24 +369,49 @@ class DockerCtl:
     def proc_state(self, service: str, pid: int) -> str | None:
         """Read the Linux ``/proc/<pid>/status`` State code (e.g. 'R', 'S', 'T', 'Z') or None."""
         script = (
-            'import pathlib, sys\n'
-            'p = pathlib.Path(f"/proc/{sys.argv[1]}/status")\n'
-            'if not p.exists():\n'
-            '    print("GONE")\n'
-            'else:\n'
-            '    for line in p.read_text().splitlines():\n'
-            '        if line.startswith("State:"):\n'
-            '            print(line.split()[1])\n'
-            '            break\n'
+            'p="/proc/$1/status"; '
+            'if [ ! -f "$p" ]; then echo GONE; exit 0; fi; '
+            'while IFS= read -r line; do '
+            'case "$line" in State:*) set -- $line; echo "$2"; exit 0;; esac; '
+            'done < "$p"; echo GONE'
         )
         rc, out = self.exec_run(
             service,
-            ['/opt/venv/bin/python', '-c', script, str(pid)],
+            ['/bin/sh', '-c', script, '--', str(pid)],
         )
         if rc != 0:
             return None
         val = out.strip()
         return None if (not val or val == 'GONE') else val
+
+
+def _demux_docker_streams(raw: bytes) -> tuple[str, str]:
+    """Demultiplex Docker non-TTY multiplexed frames into ``(stdout, stderr)``."""
+    if not raw:
+        return ('', '')
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+    pos = 0
+    total = len(raw)
+    while pos + 8 <= total:
+        stream_type = raw[pos]
+        if stream_type not in (0, 1, 2) or raw[pos + 1 : pos + 4] != b'\x00\x00\x00':
+            # Fallback: plain unframed stream
+            return (raw.decode('utf-8', errors='replace'), '')
+        size = struct.unpack('>I', raw[pos + 4 : pos + 8])[0]
+        pos += 8
+        chunk = raw[pos : min(pos + size, total)]
+        if stream_type == 2:
+            stderr_chunks.append(chunk)
+        else:
+            stdout_chunks.append(chunk)
+        if pos + size > total:
+            break
+        pos += size
+    return (
+        b''.join(stdout_chunks).decode('utf-8', errors='replace'),
+        b''.join(stderr_chunks).decode('utf-8', errors='replace'),
+    )
 
 
 def _demux_docker_logs(raw: bytes) -> str:
