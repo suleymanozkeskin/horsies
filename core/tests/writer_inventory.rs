@@ -277,7 +277,8 @@ async fn v35_catalog_has_only_move_program_terminal_writers_and_a_live_only_chec
     // four of the lifecycle writes with the arguments of the attempt
     // placement; migration 1003 replaces horsies_cancel_task in place, with
     // the same arguments, so that it records a cancelled RUNNING attempt; its
-    // read horsies_cancelled_runs writes nothing). Any other function with
+    // read horsies_cancelled_runs writes nothing; migration 1012 adds the
+    // writer's release line as its last argument). Any other function with
     // one of those properties, or any function that updates live storage to a
     // terminal status, is an unreviewed terminal writer and changes the
     // catalog-wide inventory.
@@ -313,7 +314,7 @@ async fn v35_catalog_has_only_move_program_terminal_writers_and_a_live_only_chec
             false,
         ),
         (
-            "horsies_cancel_task(uuid,boolean)",
+            "horsies_cancel_task(uuid,boolean,integer)",
             true,
             false,
         ),

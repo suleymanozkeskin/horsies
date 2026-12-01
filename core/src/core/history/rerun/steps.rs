@@ -21,6 +21,7 @@ use crate::broker::client_family::{
     recorded_family_from, ClientFamily, RecordedFamily, UnknownStoredFamily,
 };
 use crate::broker::enqueue_task::{decode_enqueue_outcome, EnqueueKey, EnqueueTaskOutcome};
+use crate::broker::release_line::RELEASE_LINE;
 use crate::core::history::archive::attempts::decode_attempt_snapshot;
 use crate::core::history::archive::versions::{JSON_CONTENT_TYPE, JSON_UTF8_CODEC};
 use crate::core::history::enqueue::{prepare_enqueue_facts_with_lineage, EnqueuePreparationError};
@@ -610,6 +611,7 @@ fn prepare_write(
         trace_id.map_or(StatementValue::Null(CallerType::Bytea), |id| {
             StatementValue::Bytea(id.to_vec())
         }),
+        StatementValue::Int4(RELEASE_LINE.as_sql()),
     ];
     let statement = CallerStatement::new(&RERUN_ENQUEUE, values, &RERUN_WRITE_COLUMNS)
         .expect("the rerun write values follow the declared parameters of its statement");

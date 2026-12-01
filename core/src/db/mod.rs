@@ -82,7 +82,7 @@ pub use pool::{
 };
 pub use pooling_check::STATEMENT_POOLING_CHECK_BOUND;
 pub use session_lock::{
-    LockSession, LockTake, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
+    LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 pub use statement::{
