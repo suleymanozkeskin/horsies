@@ -3,7 +3,7 @@
 //! exit with them. Codes 77 and 79 belong to the worker process itself
 //! ([`crate::worker::runner_beats::RUNNER_HEARTBEAT_LOST_EXIT_CODE`],
 //! [`crate::worker::liveness::LIVENESS_LOCK_LOST_EXIT_CODE`]); no child uses
-//! them.
+//! them. Code 82 is kept for the worker process too.
 
 /// The parent is gone: the socket reached EOF, or the parent-death check
 /// found another parent.
@@ -36,6 +36,12 @@ pub const CORE_STOPPED_EXIT_CODE: i32 = 80;
 /// not as a crash of the child. A run that the child held is lost with it:
 /// it takes the path of a lost child, as the retry policy of its task says.
 pub const MEMORY_LIMIT_EXIT_CODE: i32 = 81;
+/// The claim lease of the child ended while it held a run: the parent
+/// confirmed none of the claims of its runs within its fail-closed window
+/// (the parent stopped or stalled), so the reaper may soon recover their
+/// rows. The child ends itself with every run it holds. The worker writes
+/// the crash end of each run, as for any lost child; the fence decides.
+pub const CLAIM_LEASE_ENDED_EXIT_CODE: i32 = 83;
 /// A start hook of the child failed or hung.
 pub const CHILD_HOOK_FAILED_EXIT_CODE: i32 = 173;
 
@@ -51,12 +57,13 @@ pub enum ChildExitCode {
     ProtocolMismatch,
     CoreStopped,
     MemoryLimit,
+    ClaimLeaseEnded,
     ChildHookFailed,
 }
 
 impl ChildExitCode {
     /// Every code of the protocol, for checks over the whole set.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ParentGone,
         Self::BadParentFrame,
         Self::BadArguments,
@@ -66,6 +73,7 @@ impl ChildExitCode {
         Self::ProtocolMismatch,
         Self::CoreStopped,
         Self::MemoryLimit,
+        Self::ClaimLeaseEnded,
         Self::ChildHookFailed,
     ];
 
@@ -80,6 +88,7 @@ impl ChildExitCode {
             Self::ProtocolMismatch => PROTOCOL_MISMATCH_EXIT_CODE,
             Self::CoreStopped => CORE_STOPPED_EXIT_CODE,
             Self::MemoryLimit => MEMORY_LIMIT_EXIT_CODE,
+            Self::ClaimLeaseEnded => CLAIM_LEASE_ENDED_EXIT_CODE,
             Self::ChildHookFailed => CHILD_HOOK_FAILED_EXIT_CODE,
         }
     }

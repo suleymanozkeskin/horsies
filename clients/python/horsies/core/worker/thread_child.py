@@ -79,6 +79,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import ParentFrameInbox
+from horsies.core.worker.claim_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     _read_rss,
@@ -437,7 +438,8 @@ class ThreadRunTable:
     thread of a run ends it, and the deadline thread fires the deadlines.
     Each frame of a run is queued on ``writer`` while the lock is held, so
     the frames of a run leave in the order of its events. ``clock`` gives
-    seconds that never go back. Holds at most ``seats`` runs.
+    seconds that never go back. Holds at most ``seats`` runs. Each run
+    counts in ``runs`` for the claim lease from ``add`` until ``finish``.
     """
 
     def __init__(
@@ -445,9 +447,12 @@ class ThreadRunTable:
         seats: int,
         writer: FrameSink,
         clock: Callable[[], float] = time.monotonic,
+        *,
+        runs: RunCount,
     ) -> None:
         assert seats >= 1, f'a shared thread child has at least one seat, got {seats}'
         self._seats = seats
+        self._held = runs
         self._writer = writer
         self._clock = clock
         self._lock = threading.Lock()
@@ -475,6 +480,7 @@ class ThreadRunTable:
                     f'parent sent run {frame.dispatch} twice',
                     BAD_PARENT_FRAME_EXIT_CODE,
                 )
+            self._held.begin_run()
             self._runs[frame.dispatch] = _ThreadRun(
                 frame=frame,
                 deadline_at=_deadline_at(work, self._clock()),
@@ -651,6 +657,7 @@ class ThreadRunTable:
         per run, by its seat thread, after ``returned``."""
         with self._lock:
             run = self._runs.pop(dispatch)
+            self._held.end_run()
             match run.state:
                 case _Returned(end=end, started=started):
                     pass
@@ -970,6 +977,7 @@ def serve_thread(
     task_loop: TaskLoop,
     seats: int,
     program: ThreadSeatProgram,
+    runs: RunCount,
 ) -> NoReturn:
     """Run a shared thread child from its threads to its exit.
 
@@ -980,14 +988,15 @@ def serve_thread(
     a refused thread fails the boot (``ThreadStartRefused``). After the stop
     frame the threads end, each bounded by ``THREAD_STOP_WAIT_S``, the writer
     drains, bounded by ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop``
-    ends the process. ``init`` is not read again.
+    ends the process. ``init`` is not read again. The runs in flight of the
+    run table count in ``runs`` for the claim lease.
     """
     _ = init
     writer = FrameWriter(
         functools.partial(_send_child_frame, sock),
         capacity=FRAMES_PER_SEAT * seats + 1,
     )
-    table = ThreadRunTable(seats, writer)
+    table = ThreadRunTable(seats, writer, runs=runs)
     deadlines = threading.Thread(
         target=table.serve_deadlines,
         name='horsies-child-deadlines',

@@ -63,6 +63,20 @@ With `fail_stale_running=False`, or with no recovery config, no reaper fails a R
 
 Failed writes are logged at the first failure of a run, then at most once per 60 seconds.
 
+### The Claim Lease of a Child
+
+With `fail_stale_running=True`, each child that holds a task also has a claim lease, so a task body stops also when the worker process cannot act (for example a worker stopped with SIGSTOP while its children run):
+
+- The frame that gives the child a task carries its first lease. After each heartbeat pass that covered the tasks of the worker, the worker sends each child that holds a task a new lease.
+- The lease ends where the worker would fail closed: half of `running_stale_threshold_ms` after the start of the newest covered pass. The child counts it on its monotonic clock from the moment it received the frame.
+- When the lease ends while the child holds a task, the child ends itself with exit code 83, with every task it holds. Each of those tasks takes the [child crash](#child-process-crash) path when the worker runs again, or stale RUNNING recovery. A child with no task ignores its lease.
+- The child checks its lease every 100 ms. When the last heartbeat write took almost the whole half, the reaper may act 0.5 s after the end of the lease; the check, the delivery of the lease and the exit of the child fit in that time.
+- The exit waits at most 100 ms for its log line, then ends the child at once. It runs no exit handlers and does not flush buffered output, so a log stream that blocks (for example a full pipe that nobody reads) cannot delay it.
+- A host suspend stops the child's clock with the host, so a suspend alone never ends a child.
+- In a Python child, the reader of the worker's frames, the lease check and the exit run on native threads, not on Python threads: a task body that holds the GIL, for example in a long C call, does not delay them. The exit does not flush Python's output buffers.
+
+With `fail_stale_running=False`, the worker gives its children no lease that ends. Recovery configs are per process: when another process on the same database runs a reaper with `fail_stale_running=True`, that reaper can recover the RUNNING rows of a stopped worker whose config has it off, while the bodies of those tasks still run. Give every process that shares a database the same `fail_stale_running`.
+
 ## Worker Liveness Lock
 
 Each worker process holds a session advisory lock on one connection of its own to the session URL (the URL of a separate `session_database`, else `database_url`). The key comes from the worker id, which is new at each process start. The worker takes the lock before its first claim and holds it until its stop ends. The server releases the lock when the session of the process ends: when the process exits or is killed, its operating system closes the connection.
@@ -308,7 +322,7 @@ so the alarm precedes the lapse rather than reporting it.
 
 With `fail_stale_running` on, a worker that cannot write runner heartbeats kills its tasks before the reaper acts on them. A task can still be marked stale while it runs when the worker process itself cannot run its threads:
 
-- The worker process is paused, for example by SIGSTOP or a frozen container, while its children run
+- The worker process is paused, for example by SIGSTOP or a frozen container, while its children run. With `fail_stale_running` on, each child ends itself at the end of its [claim lease](#the-claim-lease-of-a-child), before the reaper may recover its tasks, so the body of the first attempt does not run next to a retry
 - C code in the worker process, such as a C extension call in a workflow's `build_with()`, holds the GIL for longer than `running_stale_threshold_ms` minus one heartbeat interval. Python code does not: it lets other threads run
 
 Raise `running_stale_threshold_ms`, for example to 600,000 (10 minutes).

@@ -108,6 +108,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import NoFrameYet, ParentFrameInbox
+from horsies.core.worker.claim_lease import RunCount
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     bounded_end,
@@ -567,7 +568,9 @@ class SeatLoop:
 
     Build it on the running task loop. ``seats`` is the most runs at once.
     ``executor_threads`` is the size of the default executor of the loop.
-    ``read_rss`` reads the RSS of the child for each result frame.
+    ``read_rss`` reads the RSS of the child for each result frame. Each run
+    counts in ``runs`` for the claim lease from the take of its frame until
+    its seat is freed, before its end is queued.
     ``install_marks`` sets the task factory and the default executor that
     mark the work of each run: call it once, before the start hooks, and
     ``keep_marks_after_hooks`` once after them.
@@ -579,8 +582,10 @@ class SeatLoop:
         executor_threads: int,
         writer: FrameWriter,
         read_rss: Callable[[], RssReading],
+        runs: RunCount,
     ) -> None:
         self._capacity = seats
+        self._runs = runs
         self._writer = writer
         self._read_rss = read_rss
         self._loop = asyncio.get_running_loop()
@@ -698,6 +703,7 @@ class SeatLoop:
                 )
             case _ as unreachable:
                 assert_never(unreachable)
+        self._runs.begin_run()
         self._seats[frame.dispatch] = _Seat(
             frame=frame,
             mark=mark,
@@ -1185,6 +1191,7 @@ class SeatLoop:
         body an operator cancel skipped reports ``CancelFiredFrame`` first:
         the cancel report comes before every cancelled end."""
         del self._seats[dispatch]
+        self._runs.end_run()
         match end:
             case SeatCancelled(body=CancelledBody.NOT_STARTED):
                 self._writer.send(CancelFiredFrame(dispatch=dispatch, task_id=seat.frame.task_id))
@@ -1509,12 +1516,15 @@ async def _live(
     kind: core.SharedAsyncChildKind,
     program: SeatProgram,
     writer: FrameWriter,
+    runs: RunCount,
 ) -> None:
     """Mark the work of each run, start the seats (the start hooks run
     there), keep the marks of a default executor that a hook set, start the
     loop watchdog, report ready, serve until the stop frame, then stop the
-    watchdog. Runs on the task loop for the whole life of the child."""
-    seat_loop = SeatLoop(kind.seats, kind.executor_threads, writer, _read_rss)
+    watchdog. The runs that hold a seat count in ``runs`` for the claim
+    lease.
+    Runs on the task loop for the whole life of the child."""
+    seat_loop = SeatLoop(kind.seats, kind.executor_threads, writer, _read_rss, runs)
     seat_loop.install_marks()
     match await program.start():
         case Ok(started):
@@ -1541,6 +1551,7 @@ def serve_shared(
     task_loop: TaskLoop,
     kind: core.SharedAsyncChildKind,
     program: SeatProgram,
+    runs: RunCount,
 ) -> NoReturn:
     """Run a shared async child from its start steps to its exit.
 
@@ -1554,7 +1565,7 @@ def serve_shared(
     (bounded as for an isolated child), the writer drains, bounded by
     ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop`` ends the process.
     The sync boot read ``init`` (``child_main.boot_app``); it is not read
-    again.
+    again. The runs that hold a seat count in ``runs`` for the claim lease.
     """
     _ = init
     writer = FrameWriter(
@@ -1566,7 +1577,7 @@ def serve_shared(
             pass
         case Err(failed):
             fail_boot(sock, failed)
-    task_loop.run(_live(sock, work, kind, program, writer))
+    task_loop.run(_live(sock, work, kind, program, writer, runs))
     executor = task_loop.close()
     writer.close(WRITER_CLOSE_TIMEOUT_S)
     exit_after_stop(executor)

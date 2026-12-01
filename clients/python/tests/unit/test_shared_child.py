@@ -86,6 +86,7 @@ from tests.fixtures.core_frames import (
     shared_run_frame,
     stop_frame,
 )
+from tests.fixtures.run_count import CountedRuns
 from tests.fixtures.run_return import STARTED_AT, set_running
 
 EXECUTOR_THREADS = 4
@@ -235,10 +236,11 @@ class _Harness:
         self.seats = seats
         self.writer = _RecordingWriter()
         self.started = started
+        self.runs = CountedRuns()
         self.built: list[SeatLoop] = []
 
     async def serve(self, inbox: ParentFrameInbox) -> None:
-        seat_loop = SeatLoop(self.seats, EXECUTOR_THREADS, self.writer, _rss)  # type: ignore[arg-type]
+        seat_loop = SeatLoop(self.seats, EXECUTOR_THREADS, self.writer, _rss, self.runs)  # type: ignore[arg-type]
         seat_loop.install_marks()
         self.built.append(seat_loop)
         await seat_loop.serve(inbox, self.started)
@@ -291,6 +293,32 @@ class TestSeats:
             frame.end == ResultEnvelope('1')
             for frame in _results(writer)
         )
+
+    def test_a_run_counts_for_the_claim_lease_until_its_end_is_queued(self) -> None:
+        """The run counts from the take of its frame until its end is
+        queued: an idle child holds no run, so the lease does not apply to
+        it."""
+        release = asyncio.Event()
+
+        async def hold() -> int:
+            await release.wait()
+            return 1
+
+        seat_loop, writer, started = _seat_loop(1, {'hold': hold})
+        inbox = ParentFrameInbox()
+
+        async def scenario() -> None:
+            serving = asyncio.ensure_future(seat_loop.serve(inbox))
+            inbox.put(_frame(1, 'hold'))
+            await _until(lambda: len(started.started) == 1)
+            assert seat_loop.runs.held == 1
+            release.set()
+            await _until(lambda: len(_results(writer)) == 1)
+            assert seat_loop.runs.held == 0
+            inbox.put(stop_frame())
+            await asyncio.wait_for(serving, RUN_TIMEOUT_S)
+
+        asyncio.run(scenario())
 
     def test_a_frame_from_another_thread_wakes_the_loop(self) -> None:
         async def quick() -> int:
@@ -1849,6 +1877,7 @@ class TestTheStartOfTheLoop:
                     _kind(seats=1, executor_threads=EXECUTOR_THREADS),
                     _HookSetsItsExecutor(),
                     writer,  # type: ignore[arg-type]
+                    CountedRuns(),
                 ),
             )
             await _until(lambda: any(isinstance(f, ReadyFrame) for f in writer.frames))
@@ -1914,6 +1943,7 @@ class TestTheStartOfTheLoop:
                     kind,
                     _StartsTheSeats(),
                     writer,  # type: ignore[arg-type]
+                    CountedRuns(),
                 ),
             )
             await _until(lambda: any(isinstance(f, ReadyFrame) for f in writer.frames))
@@ -1936,7 +1966,7 @@ class TestTheStartOfTheLoop:
         exits: list[tuple[str, int]],
     ) -> None:
         async def scenario() -> None:
-            seat_loop = SeatLoop(1, EXECUTOR_THREADS, _RecordingWriter(), _rss)  # type: ignore[arg-type]
+            seat_loop = SeatLoop(1, EXECUTOR_THREADS, _RecordingWriter(), _rss, CountedRuns())  # type: ignore[arg-type]
             seat_loop.install_marks()
             loop = asyncio.get_running_loop()
             loop._default_executor = None  # pyright: ignore[reportAttributeAccessIssue]

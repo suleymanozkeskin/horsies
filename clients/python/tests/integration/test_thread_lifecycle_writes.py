@@ -58,6 +58,7 @@ from horsies.core.worker.run_return import ResultEnvelope
 from horsies.core.worker.shared_child import StoppedBeforeRunning
 from horsies.core.worker.thread_child import ThreadRunTable, ThreadSeats
 from horsies.core.worker.thread_runner import PostgresThreadSeats, run_thread_seat_task
+from tests.fixtures.run_count import CountedRuns
 from tests.fixtures.child_core import (
     TEST_CHILD_POOL,
     child_core_handle_for,
@@ -226,7 +227,7 @@ def _run_on_seats(runs: list[_Run]) -> list[SeatEnd]:
         for index, (task_id, claimed_at, work) in enumerate(runs)
     ]
     writer = _RecordingWriter()
-    table = ThreadRunTable(len(frames), writer)
+    table = ThreadRunTable(len(frames), writer, runs=CountedRuns())
     seats = ThreadSeats(len(frames), table, PostgresThreadSeats(), lambda: RssMb(1.0))
     assert seats.start().is_ok()
     for frame in frames:
@@ -434,7 +435,7 @@ async def test_a_seat_that_gets_its_connection_after_the_deadline_leaves_the_row
         {'id': blocker_id},
     )
     writer = _RecordingWriter()
-    table = ThreadRunTable(2, writer)
+    table = ThreadRunTable(2, writer, runs=CountedRuns())
     deadlines = threading.Thread(target=table.serve_deadlines, daemon=True)
     deadlines.start()
     seats = ThreadSeats(2, table, PostgresThreadSeats(), lambda: RssMb(1.0))

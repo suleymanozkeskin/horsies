@@ -65,6 +65,7 @@ from horsies.core.worker.shared_child import (
 )
 from horsies.core.worker.stored_timeout import TimeoutValueInvalid
 from horsies.core.worker.thread_child import ThreadRunTable, ThreadSeats
+from tests.fixtures.run_count import CountedRuns
 from tests.fixtures.core_frames import (
     CLAIMED_AT,
     refusal,
@@ -420,7 +421,7 @@ def test_a_seat_that_gets_its_connection_after_the_deadline_does_not_start(
     _ = fresh_marks
     handle = _SlowHandle(wait_s=MIN_TASK_TIMEOUT_MS / 1000 + 0.5)
     writer = _RecordingWriter()
-    table = ThreadRunTable(1, writer)
+    table = ThreadRunTable(1, writer, runs=CountedRuns())
     deadlines = threading.Thread(target=table.serve_deadlines, daemon=True)
     seats = ThreadSeats(
         1, table, thread_runner.PostgresThreadSeats(), lambda: RssMb(1.0)
