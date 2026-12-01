@@ -98,7 +98,7 @@ The rules are on [Concurrency](/horsies/workers/concurrency/#process-recycling).
 | `drainTimeoutMs` | 1 to 86,400,000 (24 hours). At the deadline the worker kills the children that still run a task |
 | `parentCpu: "ownCore"` | The worker process runs on one physical core and the children on the other CPUs. Linux only: the start fails on another platform or with fewer than 2 physical cores |
 
-Set the drain timeout below the stop window of the supervisor. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown).
+Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
 
 ### Held Results Budget
 
