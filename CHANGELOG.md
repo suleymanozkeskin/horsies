@@ -107,7 +107,8 @@ and there is no migration contract between pre-1.0 versions.
   (`ROW_UNCHANGED` or `COMMIT_UNKNOWN`, the new closed type `SpanEndState`);
   it also ends the release of a claim that no child took when its sends are
   spent (event contract version 11; Python `AttemptRecordEndWriteSpanEnded`,
-  Rust `AttemptRecord::EndWriteSpanEnded { last_send }`). New gauge
+  Rust `AttemptRecord::EndWriteSpanEnded { last_send }`; TypeScript
+  `AttemptRecordEndWriteSpanEnded`, `SpanEndState`). New gauge
   `horsies.finalize.held_ends` and counters `horsies.finalize.unheld_ends`
   and `horsies.finalize.span_ended` (Prometheus `horsies_finalize_held_ends`,
   `horsies_finalize_unheld_ends_total`, `horsies_finalize_span_ended_total`).
