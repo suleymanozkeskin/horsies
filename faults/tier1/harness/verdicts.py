@@ -1001,6 +1001,7 @@ class L39Observation:
     recovery_limit_reached_count: int
     worker_running_after: bool
     worker_restart_exit_codes: tuple[int, ...] = ()
+    supervisor_cap_exceeded: bool = False
 
 
 def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
@@ -1009,8 +1010,8 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
     # Check fault proof BEFORE RED: outage must actually disable worker proxies, drop all
-    # worker backends, span strictly > workflow_recovery_failure_limit reaper passes, and
-    # keep workflows in RUNNING state at outage start.
+    # worker backends, span strictly > workflow_recovery_failure_limit reaper check intervals,
+    # and keep workflows in RUNNING state at outage start.
     fault_proven = (
         obs.proxies_disabled_initial
         and obs.proxies_disabled_before_restore
@@ -1021,18 +1022,24 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
     if not fault_proven:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
-    estimated_passes = (
+    estimated_intervals = (
         round(obs.elapsed_outage_s / obs.check_interval_s, 1)
         if obs.check_interval_s > 0.0
         else 0.0
     )
-    proof = (
-        f'db_refuse_proxies_disabled=True,zero_worker_backends=True,'
-        f'outage_s={obs.elapsed_outage_s:.2f},'
-        f'estimated_reaper_passes={estimated_passes},'
-        f'limit={obs.failure_limit_passes}'
-    )
-    restart_exits_ok = all(code in FAIL_CLOSED_EXIT_CODES for code in obs.worker_restart_exit_codes)
+    proof_parts = [
+        'db_refuse_proxies_disabled=True',
+        'zero_worker_backends=True',
+        f'outage_s={obs.elapsed_outage_s:.2f}',
+        f'estimated_reaper_intervals={estimated_intervals}',
+        f'limit={obs.failure_limit_passes}',
+    ]
+    if 79 in obs.worker_restart_exit_codes:
+        proof_parts.append('fail_closed_exit_79=L39B_claim_before_regain')
+    if obs.supervisor_cap_exceeded:
+        proof_parts.append('supervisor_cap_exceeded=True')
+    proof = ','.join(proof_parts)
+
     ok = (
         obs.worker_running_at_outage_end
         and obs.running_workflows_at_outage_end == obs.workflow_count
@@ -1042,7 +1049,8 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
         and obs.failed_task_count == 0
         and obs.recovery_limit_reached_count == 0
         and obs.worker_running_after
-        and restart_exits_ok
+        and obs.worker_restart_exit_codes == ()
+        and not obs.supervisor_cap_exceeded
     )
     return VerdictDecision(
         verdict=Verdict.GREEN if ok else Verdict.RED,
@@ -1059,6 +1067,7 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
 class L39BObservation:
     task_count: int
     regain_bound_s: float
+    notify_poll_interval_s: float
     proxies_disabled_initial: bool
     proxies_disabled_before_probe: bool
     zero_backends_initial: bool
@@ -1072,10 +1081,16 @@ class L39BObservation:
     worker_pg_reconnected_during_probe: bool
     probe_elapsed_s: float
     required_min_probe_s: float
+    pre_outage_claim_pass_observed: bool
+    claim_loop_live_during_probe: bool
+    readyz_lock_not_held_during_probe: bool
+    probe_claim_passes_delta: int
     tasks_claimed_before_regain: int
     worker_running_at_probe_end: bool
     worker_probe_exit_code: int | None
     liveness_regained_after_restore: bool
+    post_restore_readyz_ok: bool
+    post_restore_claim_pass_observed: bool
     completed_tasks: int
     failed_task_count: int
     worker_crashed_attempts: int
@@ -1089,14 +1104,25 @@ def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
     # Check fault proof BEFORE RED: outage must drop both proxies past regain_bound on a live
-    # idle worker, then open worker-pg while keeping worker-session-pg down (0 session backends)
-    # and observe either worker-pg reconnection or an illegal claim before regain.
+    # idle worker, then open worker-pg while keeping worker-session-pg down (0 session backends),
+    # reconnect worker-pg, and prove the claim loop stayed active across >= 2 poll intervals
+    # (via /livez, /readyz LockNotHeld, and pre-outage metrics) unless the worker already claimed
+    # or exited early.
     worker_reached_main_db = (
         obs.worker_pg_reconnected_during_probe or obs.tasks_claimed_before_regain >= 1
     )
     probe_duration_ok = (
         not obs.worker_running_at_probe_end
         or obs.probe_elapsed_s >= obs.required_min_probe_s
+    )
+    claim_loop_proven = (
+        not obs.worker_running_at_probe_end
+        or obs.tasks_claimed_before_regain >= 1
+        or (
+            obs.pre_outage_claim_pass_observed
+            and obs.claim_loop_live_during_probe
+            and obs.readyz_lock_not_held_during_probe
+        )
     )
     fault_proven = (
         obs.proxies_disabled_initial
@@ -1110,6 +1136,7 @@ def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
         and obs.zero_session_backends_during_probe
         and worker_reached_main_db
         and probe_duration_ok
+        and claim_loop_proven
     )
     if not fault_proven:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
@@ -1117,14 +1144,21 @@ def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
     proof = (
         f'outage_s={obs.elapsed_outage_s:.2f}>rb={obs.regain_bound_s:.1f},'
         f'session_down_during_probe=True,worker_pg_up=True,'
+        f'poll_s={obs.notify_poll_interval_s:g},'
         f'probe_s={obs.probe_elapsed_s:.2f},'
+        f'claim_loop_live={obs.claim_loop_live_during_probe},'
+        f'readyz_lock_not_held={obs.readyz_lock_not_held_during_probe},'
+        f'probe_claim_passes_delta={obs.probe_claim_passes_delta},'
         f'claimed_before_regain={obs.tasks_claimed_before_regain},'
         f'worker_up_at_probe_end={obs.worker_running_at_probe_end}'
     )
     ok = (
         obs.tasks_claimed_before_regain == 0
+        and obs.probe_claim_passes_delta == 0
         and obs.worker_running_at_probe_end
         and obs.liveness_regained_after_restore
+        and obs.post_restore_readyz_ok
+        and obs.post_restore_claim_pass_observed
         and obs.completed_tasks == obs.task_count
         and obs.failed_task_count == 0
         and obs.worker_crashed_attempts == 0

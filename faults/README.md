@@ -23,16 +23,17 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
 | L38 | Worker parent `SIGKILL` after workflow phase-1 commit, before phase-2 (held by upstream latency toxic); peer reaper recovers after grace | Python | No |
-| L39 | `db.refuse` on worker proxies longer than `workflow_recovery_failure_limit` reaper passes across 8 diamond workflows | Python | No |
-| L39B | No task claimed before the liveness lock is regained after a `db.refuse` outage longer than `liveness_regain_bound_s` | Python | No |
+| L39 | `db.refuse` on worker proxies longer than `workflow_recovery_failure_limit` reaper check intervals across 8 diamond workflows | Python | No |
+| L39B | No task claimed before the liveness lock is regained after a `db.refuse` outage longer than `liveness_regain_bound_s` (verified via public `/livez`, `/readyz`, and `/metrics`) | Python | No |
 
 ## Black-Box Rules
 
 - Fault rows drive public APIs (`TaskHandle`, `WorkflowHandle`, `Horsies`, `horsies.monitoring`) and real processes.
-- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, and external marker/fenced tables).
+- Fault-trigger proof and per-row verdict counting use public APIs and external observables only (`horsies.monitoring`, `TaskHandle` / `WorkflowHandle`, worker `--metrics-listen` `/livez` / `/readyz` / `/metrics`, `pg_stat_activity`, `pg_locks`, Toxiproxy proxy state, container exit codes, `/proc/<pid>/status`, and external marker/fenced tables).
 - No verdict reads internal log strings. Container logs (`DockerCtl.diagnostic_logs`) are captured strictly as diagnostic artifacts under `out/logs/` and startup error messages.
 - No custom white-box decoders of internal binary/JSON columns: attempt history and task/workflow state are read via `horsies.monitoring`.
-- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) and runner timestamps (`L1`, `L7`, `L16`, `L17`) assume all containers share one Docker host kernel clock.
+- **Single-host clock assumption:** Wall-clock comparisons between worker task markers (`ts_wall`) / DB timestamps and runner timestamps (`L1`, `L7`, `L16`, `L17`, `L38`) assume all containers share one Docker host kernel clock.
+- **L39 reaper-interval observability bound:** With `pool_size >= 2`, the reaper's advisory gate (`run_under_gate`) skips intervals as `GatedPass::Unavailable` when PostgreSQL refuses connections and does not increment `horsies_recovery_pass_failures_total`. L39 therefore proves elapsed reaper check intervals via wall-clock outage duration, zero worker DB backends, and live worker `/livez`, rather than a per-pass failure counter. In both `fast` (`30s > 25s`) and `default-bounds` (`900s > 95s`), L39's outage also exceeds `liveness_regain_bound_s`, and L39 requires zero fail-closed restarts after restore.
 
 ## Permitted Direct Database Reads
 

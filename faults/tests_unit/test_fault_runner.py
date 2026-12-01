@@ -109,13 +109,13 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert 'send-in' in manifest.guarantees
     assert 'type-contract' in manifest.guarantees
 
-    # Every cell in the matrix (171 distinct cells across 5.2-5.6),
+    # Every cell in the matrix (172 distinct cells across 5.2-5.6 plus L39B),
     # deriving each cell's kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 171
+    assert len(cell_kind_by_cell) == 172
     kind_counts = Counter(cell_kind_by_cell.values())
-    assert kind_counts[CellKind.ROW] == 81
+    assert kind_counts[CellKind.ROW] == 82
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
     assert kind_counts[CellKind.LINK] == 49
     assert kind_counts[CellKind.SUITE_GAP] == 35
@@ -263,6 +263,28 @@ def test_manifest_schema_rejects_invalid_shapes(tmp_path: Path) -> None:
     assert isinstance(res3, Err)
     assert isinstance(res3.error, ManifestSchemaError)
     assert 'LINK' in res3.error.message and 'missing' in res3.error.message
+
+    # Harness-row IDs allow optional single uppercase letter suffix (e.g. L39B), rejecting malformed IDs.
+    good_row_suffix = tmp_path / 'good_row_suffix.toml'
+    good_row_suffix.write_text(
+        'version = 1\nguarantees = ["g1"]\n\n'
+        '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\n'
+        'runner = "harness-row"\nid = "L39B"\nrequires = ["docker-toxiproxy"]\nkind = "ROW"\n',
+        encoding='utf-8',
+    )
+    assert isinstance(load_manifest(good_row_suffix), Ok)
+
+    for bad_id in ('L', 'L39b', 'L39BC', 'B5'):
+        bad_row = tmp_path / f'bad_row_{bad_id}.toml'
+        bad_row.write_text(
+            'version = 1\nguarantees = ["g1"]\n\n'
+            '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\n'
+            f'runner = "harness-row"\nid = "{bad_id}"\nrequires = ["docker-toxiproxy"]\nkind = "ROW"\n',
+            encoding='utf-8',
+        )
+        res_bad = load_manifest(bad_row)
+        assert isinstance(res_bad, Err), bad_id
+        assert isinstance(res_bad.error, ManifestSchemaError)
 
 
 def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:

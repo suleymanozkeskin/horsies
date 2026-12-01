@@ -2339,7 +2339,7 @@ runner = "harness-row"
 id = "L39"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "db.refuse on worker proxies longer than workflow_recovery_failure_limit reaper passes"
+note = "db.refuse on worker proxies longer than workflow_recovery_failure_limit reaper check intervals"
 
 [[entry]]
 cell = "workflow-terminates/limit-logic"
@@ -2772,6 +2772,16 @@ id = "L25"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 note = "Planned fault row L25 (gha host) not built yet"
+
+[[entry]]
+cell = "liveness-after-failover/no-claim-before-regain"
+guarantee = "liveness-after-failover"
+client = "python"
+runner = "harness-row"
+id = "L39B"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "No task claimed before liveness lock regain after db.refuse longer than liveness_regain_bound_s (RED until the claim-gate fix merges)"
 
 # === pooler-support ===
 

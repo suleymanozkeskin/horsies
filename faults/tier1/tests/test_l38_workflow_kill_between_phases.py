@@ -2,22 +2,27 @@
 
 Reuses the L4 four-node diamond workflow fixture (8 diamonds = 32 tasks):
 1. Starts ``worker`` (``reaper`` stopped so only ``worker`` runs phase 1).
-2. Starts 8 diamond workflows and waits until ``step_a`` tasks are ``RUNNING``.
-3. Warms phase-1 and phase-2 prepared statements with 2 warmup diamonds, starts
-   8 test diamond workflows, waits until ``step_a`` tasks are ``RUNNING``, and
-   installs an upstream ``latency`` toxic on ``worker-pg`` sized strictly below
-   both ``connect_timeout`` (3-RTT Postgres auth) and core's ``end_write``
+2. Warms phase-1 and phase-2 prepared statements with 2 warmup diamonds.
+3. Starts 8 test diamond workflows, waits until ``step_a`` tasks are ``RUNNING``,
+   and installs an upstream ``latency`` toxic on ``worker-pg`` sized strictly
+   below both ``connect_timeout`` (3-RTT Postgres auth) and core's ``end_write``
    deadline so phase 1 commits in a single RTT while phase 2's multi-statement
    transaction is held in flight before reaching Postgres.
 4. Polls public ``horsies.monitoring`` APIs until at least one workflow has
    ``step_a``'s task row ``COMPLETED`` while its workflow node ``step_a`` is
-   still non-terminal and dependents ``step_b``/``step_c`` are still ``PENDING``.
-5. Sends ``SIGKILL`` to ``worker`` (exit ``137``), clears the latency toxic,
-   verifies post-kill that at least one workflow remains between phases, then
-   starts ``reaper`` (a distinct worker) while leaving ``worker`` stopped.
+   still in a non-terminal active state (``ENQUEUED`` or ``RUNNING``) and
+   dependents ``step_b``/``step_c`` are still ``PENDING``.
+5. Disables ``worker-pg``, sends ``SIGKILL`` to ``worker`` (exit ``137``),
+   clears the latency toxic and re-enables ``worker-pg``, verifies post-kill
+   that at least one workflow remains between phases, then starts ``reaper``
+   (a distinct worker) while leaving ``worker`` stopped.
 6. Verifies ``reaper`` recovers phase 2 after ``crashed_worker_recovery_grace_ms``,
    each held ``step_a`` ran once, dependents were enqueued once after kill, and
    all 8 workflows complete with exact joined outputs and zero invariant violations.
+
+Note on clocks: wall-clock comparisons between ``t_kill_wall`` (runner host clock)
+and PostgreSQL ``completed_at`` / ``enqueued_at`` timestamps assume all Compose
+containers share one Docker host kernel clock.
 """
 
 from __future__ import annotations
@@ -67,6 +72,7 @@ WF_WAIT_MIN_S: Final = 90.0
 WF_WAIT_MARGIN_S: Final = 45.0
 WF_REAPER_CYCLES: Final = 4
 REAPER_SETTLE_MARGIN_S: Final = 0.5
+BETWEEN_PHASES_STEP_A_NODE_STATUSES: Final[frozenset[str]] = frozenset({'ENQUEUED', 'RUNNING'})
 
 
 def _verify_latency_toxic_active(env: FaultEnv, *, toxic_name: str) -> bool:
@@ -98,7 +104,7 @@ async def _find_between_phases_workflows(
         step_c = nodes.get('step_c')
         if step_a is None or step_b is None or step_c is None:
             continue
-        if step_a.node_status == 'COMPLETED':
+        if step_a.node_status not in BETWEEN_PHASES_STEP_A_NODE_STATUSES:
             continue
         if step_b.node_status != 'PENDING' or step_c.node_status != 'PENDING':
             continue
