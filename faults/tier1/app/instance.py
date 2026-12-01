@@ -1516,6 +1516,88 @@ def fault_l3_start_probe(
 
 
 @app.task(
+    name='fault_l20_sigterm_finalize',
+    execution=Execution.ISOLATED,
+)
+def fault_l20_sigterm_finalize(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    item_idx: int,
+    hold_timeout_s: float = 60.0,
+) -> Result[str, TaskError]:
+    """ISOLATED task for L20: signals ready, waits for outage gate, returns deterministic payload."""
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            **_runtime_execution_observables(),
+            'ts_wall': time.time(),
+        },
+    )
+    _wait_for_gate(run_id, f'{case_id}_go', hold_timeout_s)
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(f'l20_ok:{case_id}:{item_idx}')
+
+
+@app.task(
+    name='fault_l21_regain_finalize',
+    execution=Execution.ISOLATED,
+)
+def fault_l21_regain_finalize(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    case_id: str,
+    item_idx: int,
+    hold_timeout_s: float = 60.0,
+) -> Result[str, TaskError]:
+    """ISOLATED default-policy task for L21: finishes body into parent held-ends under DB refusal."""
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            **_runtime_execution_observables(),
+            'ts_wall': time.time(),
+        },
+    )
+    _wait_for_gate(run_id, f'{case_id}_go', hold_timeout_s)
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    return Ok(f'l21_ok:{case_id}:{item_idx}')
+
+
+@app.task(
     name='fault_l22_below_tolerance',
     execution=Execution.ISOLATED,
 )
@@ -1564,7 +1646,7 @@ def fault_l23_ddl_runner(
     case_id: str,
     hold_timeout_s: float = 240.0,
 ) -> Result[str, TaskError]:
-    """ISOLATED task for L23: stays running and beating during online migration lock waits."""
+    """ISOLATED control task for L23: stays running during online migration lock waits."""
     _write_marker(
         run_id,
         f'{case_id}_ready.json',
