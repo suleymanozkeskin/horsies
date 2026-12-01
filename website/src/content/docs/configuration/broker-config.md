@@ -199,3 +199,4 @@ async def install_at_startup(app: Horsies) -> None:
 - The call never advances the release line. Only `horsies upgrade` does.
 - A success is kept for the app's handle: a later call runs nothing and gives the same answer. A failure is not kept: the next call, or the next send, runs the step again.
 - `app.ping_database()` is a probe: it runs one `SELECT 1` and no schema statement.
+- A send and a workflow start give one code, `RELEASE_LINE_ADVANCED`, for the two states that this call gives as `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`. `RELEASE_LINE_NOT_YET_ADVANCED` is the same on every call. The table is on [Error Types](/horsies/tasks/error-types/).

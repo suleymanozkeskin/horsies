@@ -279,7 +279,7 @@ npx horsies skills install --target DIR [--force]
 - Exit codes of the entry: 0 after an operator stop, a passing check or an
   `upgrade` that ends with the database at this build's release line, 1 for
   a failure, 2 for arguments that do not parse, 82 for a `worker` that an
-  advance of the release line superseded ("superseded, do not restart").
+  advance of the release line superseded ("superseded"; start the worker again with a wait).
   The core gives the exit code of a worker run end (`WorkerRunEnded.exitCode`).
   A superseded worker run is an orderly end (`ok` with `kind: "superseded"`, `toLine`, `reason`), not an error.
 - `upgrade` advances the release line of the app's database to this build's

@@ -588,6 +588,96 @@ mod tests {
         assert_eq!(tables, 0);
     }
 
+    /// A failed install is not kept: a handle that the stored release line
+    /// refused runs the step again at its next call, and installs once the
+    /// line admits this build.
+    #[tokio::test]
+    async fn a_failed_install_is_not_kept_and_the_next_call_runs_the_step_again() {
+        use crate::broker::release_line::RELEASE_LINE;
+        use crate::test_support::sql;
+
+        let pool = crate::test_support::migrated_pool().await;
+        let own = RELEASE_LINE.as_sql();
+        let settle_at = |value: i32| {
+            sql::query("UPDATE horsies_release_line SET settled_line = $1")
+                .bind(value)
+                .execute(&pool)
+        };
+        let handle = CoreConnection::new(
+            installing_manifest_on(pool.url()),
+            PoolProfile::Producer,
+            ClientFamily::Rust,
+        );
+
+        let _newer = settle_at(own + 1).await.expect("settle the line above");
+        let refused = handle.install_schema().await;
+        let _own = settle_at(own).await.expect("settle this build's line");
+        let installed = handle.install_schema().await;
+        let _closed = handle.close().await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(DatabaseOperationError::ReleaseLineNewer { .. })
+            ),
+            "{refused:?}"
+        );
+        match installed {
+            Ok(answer) => assert_eq!(
+                answer,
+                SchemaInstall::Installed {
+                    version: expected_schema_version(),
+                }
+            ),
+            Err(error) => panic!("the call after the line admits this build: {error}"),
+        }
+    }
+
+    /// An installing handle on a horsies schema from before the release line
+    /// (the migration bookkeeping table and no line table) is not yet
+    /// advanced: only `horsies upgrade` installs into it, and the call
+    /// writes nothing.
+    #[tokio::test]
+    async fn an_install_on_a_schema_before_the_release_line_is_not_yet_advanced() {
+        let database = TestDatabase::create_empty().await;
+        database
+            .client()
+            .batch_execute(
+                "CREATE TABLE horsies_migrations (version bigint PRIMARY KEY);
+                 INSERT INTO horsies_migrations VALUES (1000);",
+            )
+            .await
+            .expect("a bookkeeping table of a chain before the release line");
+        let answered = install_once(database.url(), "MIGRATE_AND_VALIDATE").await;
+        let written: (i64, i64) = {
+            let row = database
+                .client()
+                .query_one(
+                    "SELECT (SELECT count(*) FROM horsies_migrations), \
+                     (SELECT count(*) FROM pg_tables WHERE tablename LIKE 'horsies\\_%')",
+                    &[],
+                )
+                .await
+                .expect("count the bookkeeping rows and the horsies tables");
+            (row.get(0), row.get(1))
+        };
+        database.drop().await;
+
+        match answered {
+            Err(DatabaseOperationError::ReleaseLineNotYetAdvanced {
+                stored, own_line, ..
+            }) => {
+                assert_eq!(
+                    stored,
+                    crate::broker::release_line::StoredLine::SchemaBeforeLine
+                );
+                assert_eq!(own_line, crate::broker::release_line::RELEASE_LINE);
+            }
+            other => panic!("expected RELEASE_LINE_NOT_YET_ADVANCED, got {other:?}"),
+        }
+        assert_eq!(written, (1, 1));
+    }
+
     /// The install call of an installing handle that the stored release
     /// line refuses is the class of the refusal: an older stored line is not
     /// yet advanced, a newer one is newer, and an advance away from this

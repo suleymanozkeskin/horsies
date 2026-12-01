@@ -630,7 +630,7 @@ bun app.ts check --live
 | 2 | Arguments that do not parse, no command, an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats; the core ended the process (it fails closed) |
 | 79 | `worker`: the worker lost its liveness lock; the core ended the process (it fails closed) |
-| 82 | `worker`: superseded, do not restart. An advance of the release line superseded the running worker and it drained (`cli.run` ends the process after its log wait), or the start met a database whose line moved past this build (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`). A worker that finds the database past its line while it runs is ended at once, with no drain, and exits 82 too, also when its stop ends first or fails. The exit code of each run end is the `exitCode` that the core gives. A superseded run is an orderly end, not an error. Set `RestartPreventExitStatus=82` in systemd. An abandoned advance request keeps every older worker stopped with 82 until `horsies upgrade` runs again or one older worker starts and withdraws it |
+| 82 | `worker`: superseded. An advance of the release line superseded the running worker and it drained (`cli.run` ends the process after its log wait), or the start met a database whose line moved past this build (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`). A worker that finds the database past its line while it runs is ended at once, with no drain, and exits 82 too, also when its stop ends first or fails. The exit code of each run end is the `exitCode` that the core gives. A superseded run is an orderly end, not an error. Start the worker again after 82, with a wait. A restarted older worker withdraws an advance request that no run holds, or `horsies upgrade` runs again |
 
 ### The child command
 

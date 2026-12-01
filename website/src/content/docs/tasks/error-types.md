@@ -191,6 +191,14 @@ When the core ran the call and the call failed, `cause` is the core's class of t
 | `RELEASE_LINE_SUPERSEDED` | A schema install that the release line refused: an advance away from this build's line runs. Nothing was written. `to_line` is the line of the advance | No |
 | `WAIT_INSIDE_TASK` | A raw result read (`app.get_raw_result()`, `broker.get_raw_result_record()` or an `*_async` form) was called in a worker child, where task bodies run. Nothing ran. Compose the tasks with a workflow: see [Waiting for a Result Inside a Task](/horsies/concepts/result-handling/#waiting-for-a-result-inside-a-task) | No |
 
+**Release line codes by call.** A refusal of the stored release line has different codes on different calls:
+
+| State of the database | Send, workflow start, `broker.enqueue` | Schema install (`app.install_schema()`), worker start |
+| --------------------- | -------------------------------------- | ----------------------------------------------------- |
+| At a newer release line than this build's | `RELEASE_LINE_ADVANCED` | `RELEASE_LINE_NEWER` |
+| An advance away from this build's line runs | `RELEASE_LINE_ADVANCED` | `RELEASE_LINE_SUPERSEDED` |
+| Does not admit this build's line yet | `RELEASE_LINE_NOT_YET_ADVANCED` | `RELEASE_LINE_NOT_YET_ADVANCED` |
+
 ### DatabaseOperationError
 
 `DatabaseOperationError` is a union of frozen variants. The nine operation codes from `SCHEMA_INIT_FAILED` to `LISTENER_SUBSCRIBE_FAILED` share `DatabaseOperationFailed`, which keeps the code in its `code` field. Every other code has a variant of its own. Every variant has `code`, `message` and `retryable`. Match on the variant; a `match` that omits a variant fails pyright's exhaustiveness check.

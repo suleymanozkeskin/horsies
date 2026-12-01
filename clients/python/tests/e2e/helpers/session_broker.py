@@ -9,18 +9,19 @@ from __future__ import annotations
 
 import os
 
-from horsies.core.brokers.postgres import PostgresBroker
+from horsies.core.app import Horsies
 
 from tests.broker_resources_support import current_resources
-from tests.schema_install_support import install_schema_of
 
 
 async def initialize_session_broker(
-    brk: PostgresBroker,
+    app: Horsies,
     *,
     seed_history: bool = False,
 ) -> None:
-    """Initialize the schema, and seed the history coverage when asked.
+    """Install the schema through ``app`` (``Horsies.install_schema_async``,
+    on the handle of ``app.get_broker()``), and seed the history coverage
+    when asked.
 
     The PgBouncer-only lane has no default PostgreSQL service on port 5432.
     Its marked smoke test constructs and initializes a dedicated split-URL
@@ -28,10 +29,10 @@ async def initialize_session_broker(
     """
     if os.environ.get('HORSIES_PGBOUNCER_TEST') == '1':
         return
-    schema = await install_schema_of(brk)
+    schema = await app.install_schema_async()
     assert schema.is_ok(), schema
     if seed_history:
         from tests.integration.history_seeding import ensure_history_seedable
 
-        async with current_resources(brk).engine.begin() as connection:
+        async with current_resources(app.get_broker()).engine.begin() as connection:
             await ensure_history_seedable(connection)

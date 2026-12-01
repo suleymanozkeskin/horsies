@@ -28,7 +28,7 @@ from tests.integration.isolated_database import (
     make_database,
 )
 from tests.sqlalchemy_url import sqlalchemy_url
-from tests.schema_install_support import install_schema_of
+from tests.schema_install_support import app_on
 
 __all__ = ['make_database']
 
@@ -106,9 +106,10 @@ async def test_a_malformed_policy_is_refused_without_a_row(
     make_database: MakeDatabase, task_options: str
 ) -> None:
     url = await make_database()
-    broker = PostgresBroker(PostgresConfig(database_url=SecretStr(url)))
+    installing_app = app_on(PostgresConfig(database_url=SecretStr(url)))
+    broker = installing_app.get_broker()
     try:
-        installed = await install_schema_of(broker)
+        installed = await installing_app.install_schema_async()
         assert is_ok(installed), installed
         outcome = await _enqueue(broker, task_options)
     finally:
@@ -122,9 +123,10 @@ async def test_a_malformed_policy_is_refused_without_a_row(
 
 async def test_valid_policies_store_their_limits(make_database: MakeDatabase) -> None:
     url = await make_database()
-    broker = PostgresBroker(PostgresConfig(database_url=SecretStr(url)))
+    installing_app = app_on(PostgresConfig(database_url=SecretStr(url)))
+    broker = installing_app.get_broker()
     try:
-        installed = await install_schema_of(broker)
+        installed = await installing_app.install_schema_async()
         assert is_ok(installed), installed
         for task_options in (
             '{"retry_policy": null}',

@@ -24,7 +24,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from horsies.core.app import Horsies, LiveCheckPassed
-from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.installation import reset_installation
 from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
@@ -40,7 +39,7 @@ from tests.integration.isolated_database import (
     make_database,
 )
 from tests.sqlalchemy_url import sqlalchemy_url
-from tests.schema_install_support import install_schema_of
+from tests.schema_install_support import app_on
 
 __all__ = ['make_database']
 
@@ -65,9 +64,10 @@ def _app(url: str) -> Horsies:
 async def _installed(make_database: MakeDatabase) -> str:
     """A new database with the schema of this build; its URL."""
     url = await make_database()
-    broker = PostgresBroker(PostgresConfig(database_url=SecretStr(url)))
+    installing_app = app_on(PostgresConfig(database_url=SecretStr(url)))
+    broker = installing_app.get_broker()
     try:
-        installed = await install_schema_of(broker)
+        installed = await installing_app.install_schema_async()
         assert installed.is_ok(), installed
     finally:
         await broker.close_async()

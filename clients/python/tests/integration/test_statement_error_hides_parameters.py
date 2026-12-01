@@ -31,7 +31,6 @@ from tests.integration.isolated_database import (
     make_database,
 )
 from tests.sqlalchemy_url import sqlalchemy_url
-from tests.schema_install_support import install_schema_of
 
 __all__ = ['make_database']
 
@@ -70,7 +69,7 @@ async def test_failed_enqueue_hides_the_task_arguments(
     secret_task = _secret_task(app)
     lock_engine = create_async_engine(sqlalchemy_url(url))
     try:
-        initialized = await install_schema_of(broker)
+        initialized = await app.install_schema_async()
         assert initialized.is_ok(), initialized
         async with lock_engine.begin() as lock_connection:
             await lock_connection.execute(

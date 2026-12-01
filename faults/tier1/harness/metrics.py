@@ -218,6 +218,19 @@ def parse_task_run_duration_count(text: str, *, task_name: str) -> int:
     )
 
 
+def parse_children_replaced(text: str, *, execution: str) -> int:
+    """Parse ``horsies_worker_children_replaced_total`` sum for one ``execution`` class. Pure."""
+    return int(
+        round(
+            parse_prometheus_counter_sum(
+                text,
+                'horsies_worker_children_replaced_total',
+                labels={'execution': execution},
+            ),
+        ),
+    )
+
+
 class WorkerMetricsClient:
     """Thin stdlib HTTP client for a worker's public ``/livez``, ``/readyz``, and ``/metrics``."""
 
