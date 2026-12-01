@@ -86,7 +86,6 @@ from horsies.core.worker.child_frames import (
     stored_refusal_of,
 )
 from horsies.core.worker.child_inbox import ParentFrameInbox
-from horsies.core.worker.claim_lease import ClaimLeaseWatch
 from horsies.core.worker.child_main import ParentFrameReader, python_program_of, read_init_frame
 from horsies.core.worker.child_runner import RunTheTask, isolated_work_of
 from horsies.core.worker.run_return import ResultEnvelope, StoppedBeforeRunning
@@ -984,7 +983,7 @@ class TestBootFailureFromException:
         left, right = socket.socketpair()
         try:
             result = child_main.start_control_thread(
-                ParentFrameReader(left), ParentFrameInbox(), ClaimLeaseWatch()
+                ParentFrameReader(left), ParentFrameInbox()
             )
         finally:
             left.close()
@@ -1460,5 +1459,5 @@ class TestATaskChildRefusesHandlerFrames:
         data = framed({'kind': 'events'}, f'[{SLOT_RECOVERED}]'.encode('utf-8'))
         reader = ParentFrameReader(_ScriptedSocket(data, 1 << 16))  # pyright: ignore[reportArgumentType]
         with pytest.raises(_Exited) as exited:
-            child_main._read_parent_frames(reader, ParentFrameInbox(), ClaimLeaseWatch())
+            child_main._read_parent_frames(reader, ParentFrameInbox())
         assert exited.value.code == child_main.BAD_PARENT_FRAME_EXIT_CODE

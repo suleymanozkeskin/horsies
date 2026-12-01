@@ -33,7 +33,9 @@
 //! ends while the child holds a run, the child ends itself with exit code
 //! 83 ([`crate::frame_protocol::CLAIM_LEASE_ENDED_EXIT_CODE`]): no body runs
 //! past the moment at which the reaper may recover its row, also when the
-//! parent is stopped.
+//! parent is stopped. A host program that reads the parent's frames itself
+//! (the Python child) reads them through [`HostFrameLink`], which records the
+//! leases, counts the runs and runs the watch on native threads.
 //!
 //! A host program with a core of its own next to the child host gives the
 //! read of that core's state ([`HostCoreWatch::Host`]): a run that meets the
@@ -59,6 +61,8 @@ mod handler_host;
 mod handlers;
 mod host;
 mod host_core;
+mod host_link;
+mod host_link_queue;
 mod link;
 mod panic;
 mod producer;
@@ -76,6 +80,8 @@ mod claim_lease_tests;
 mod ended_spans_tests;
 #[cfg(test)]
 mod handler_tests;
+#[cfg(test)]
+mod host_link_tests;
 #[cfg(test)]
 pub(crate) mod in_process;
 #[cfg(test)]
@@ -106,6 +112,10 @@ pub use host::{
 };
 pub use host_core::{
     HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, CORE_STOPPED_FLUSH_BOUND,
+};
+pub use host_link::{
+    start_host_frame_link, HostFrameLink, HostLinkEnd, HostLinkItem, NoItemWithin, NoRunHeld,
+    HOST_LINK_FRAME_BOUND,
 };
 pub use producer::{child_producer, ChildProducer};
 pub use role::{process_role, thread_role, wait_inside_task_message, ProcessRole, ThreadRole};

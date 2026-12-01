@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use super::args::{ChildArgs, CHILD_MODE_ARGUMENT};
 use super::body_scope::BodyScope;
-use super::claim_lease::{start_lease_watch, ClaimLeaseClock, HeldRuns};
+use super::claim_lease::{start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseEndLog};
 use super::event_loop::{EventLoopWatch, HostLoopWatched};
 use super::handler_host::boot_and_serve_handlers;
 use super::handlers::HandlerChildApp;
@@ -657,7 +657,7 @@ fn start_threads(
         }
     };
     let clock = ClaimLeaseClock::new();
-    start_lease_watch(clock.clone(), held.clone())?;
+    start_lease_watch(clock.clone(), held.clone(), LeaseEndLog::Tracing)?;
     let frames = start_control_thread(
         socket.try_clone()?,
         reader,

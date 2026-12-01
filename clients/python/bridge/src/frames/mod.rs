@@ -10,7 +10,10 @@
 //! - `protocol_numbers` gives the protocol version, the exit codes and the
 //!   spawn request byte, so the Python side defines none of them.
 //!
-//! Every call is pure: no runtime starts, no thread, no connection. The calls
+//! - `ChildFrameLink` reads the channel of a worker child on a native thread
+//!   of the core and keeps its claim lease there (`link`).
+//!
+//! Every other call is pure: no runtime starts, no thread, no connection. The calls
 //! that decode or encode check only the fork rule of every core call
 //! (`process_core::fork_refusal`): the preload process, where the core never
 //! starts, may call them before it forks, and a worker child whose core
@@ -20,6 +23,7 @@
 //! (a constructor value outside its bound) raises `ValueError`.
 
 mod child;
+mod link;
 mod parent;
 mod preload;
 
@@ -303,6 +307,7 @@ pub fn add_frames(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<FrameOverBoundRecord>()?;
     module.add_class::<FrameTooLarge>()?;
     module.add_class::<FrameReaderHandle>()?;
+    module.add_class::<link::ChildFrameLinkHandle>()?;
     module.add_function(wrap_pyfunction!(protocol_numbers, module)?)?;
     module.add_function(wrap_pyfunction!(decode_parent_frame, module)?)?;
     module.add_function(wrap_pyfunction!(encode_child_frame, module)?)?;

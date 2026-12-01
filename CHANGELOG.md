@@ -21,17 +21,22 @@ and there is no migration contract between pre-1.0 versions.
   run it holds. That exit waits at most 100 ms for its log line, then ends
   the process at once: it runs no exit handler and flushes no buffered
   output, so a log stream that blocks (a full pipe) cannot delay it. This
-  covers a worker process that cannot act (stopped with
-  SIGSTOP, or stalled), also before its first beat pass. The worker writes
+  covers a worker process that cannot act (stopped with SIGSTOP, or
+  stalled), also before its first beat pass. The worker writes
   the crash end of each run of such a child, as for any lost child; its
   crash reason reads `exit code 83 (the claim lease ended)`, and the claim
   fence decides whether it applies. A child with no run ignores the lease;
   with `fail_stale_running` off no lease is enforced. Across a host suspend
   the child's monotonic clock stops with it, so a suspend alone never ends a
-  child. Protocol version 6: the run frames carry `claim_lease`, and the
-  parent frame `claim_lease` renews it (a version-5 child and a version-6
-  worker refuse each other by the protocol check). Breaking: log and alert
-  rules that read child exit codes see code 83.
+  child. The Python child reads the worker's frames on a native thread of the
+  core (`horsies._core.ChildFrameLink`), where the lease of each frame is
+  recorded at its receipt, and its lease watch and exit are native too: a
+  task body that holds the GIL, for example in a C call, delays none of them.
+  That exit flushes no Python buffer. Protocol version 6: the run frames
+  carry `claim_lease`, and the parent frame `claim_lease` renews it (a
+  version-5 child and a version-6 worker refuse each other by the protocol
+  check). Breaking: log and alert rules that read child exit codes see code
+  83.
 
 - **Core: a lost start reply goes back to the queue (migration 1016).** When
   a child cannot confirm the start of its attempt (the reply of the start is
