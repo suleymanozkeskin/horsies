@@ -5,6 +5,7 @@ the config and of the manifest, and the answers of a command id text.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import timedelta
 from typing import Final
 
@@ -12,13 +13,36 @@ import psycopg
 import pytest
 from psycopg.pq import TransactionStatus
 from pydantic import SecretStr
+from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError
 
 from horsies import (
+    CommandAnswerUnreadable,
+    CommandReadAsyncContext,
+    CommandReadErrorCode,
+    CommandReadFailed,
+    CommandReadHandleConnectFailed,
+    ConnectionLostSqlState,
     MalformedSqlState,
     NoSqlState,
     SameAsHorsiesDatabase,
     ServerSqlState,
+    TaskSendAsyncContext,
+    TaskSendInAppDatabaseNotDeclared,
+    TaskSendInErrorCode,
+    TaskSendInHandleConnectFailed,
+    TaskSendInHorsiesSchemaMissing,
+    TaskSendInRefused,
+    TaskSendInReleaseLineAdvanced,
+    TaskSendInReleaseLineNotRead,
+    TaskSendInReleaseLineNotYetAdvanced,
+    TaskSendInRowRefused,
+    TaskSendInStatementFailed,
+    TaskSendInTransactionNotUsable,
+    TaskSendInTransactionOnOtherDatabase,
+    TaskSendPayloadTooLarge,
+    TaskSendSuppressed,
+    TaskSendValidationFailed,
     TransactionNotUsableReason,
 )
 from horsies._catalog.manifest import AppDatabaseManifestSameAsHorsiesDatabase
@@ -29,11 +53,15 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.send_in.connection import (
     SqlAlchemyReading,
+    blocking_reason,
     driver_sql_state,
     psycopg_reason,
     sqlalchemy_reason,
 )
-from horsies.core.send_in.flow import _unclassified_sql_state  # pyright: ignore[reportPrivateUsage]
+from horsies.core.send_in.flow import (
+    _driver_sql_state,  # pyright: ignore[reportPrivateUsage]
+    _unclassified_sql_state,  # pyright: ignore[reportPrivateUsage]
+)
 
 pytestmark = [pytest.mark.unit]
 
@@ -97,6 +125,35 @@ class TestSqlAlchemyReasons:
         assert sqlalchemy_reason(reading) is TransactionNotUsableReason.NOT_CONNECTED
 
 
+class TestSqlAlchemyDetached:
+    '''A closed or invalidated SQLAlchemy connection holds no DBAPI
+    connection. The check reads that first: it raises nothing and checks out
+    no new connection (an in-memory SQLite engine; the check reads the state
+    before the dialect).'''
+
+    def test_an_invalidated_connection_in_a_transaction_is_not_connected(self) -> None:
+        engine = create_engine("sqlite://")
+        try:
+            with engine.connect() as connection:
+                transaction = connection.begin()
+                connection.invalidate()
+                reason = blocking_reason(connection)
+                transaction.rollback()
+        finally:
+            engine.dispose()
+        assert reason is TransactionNotUsableReason.NOT_CONNECTED
+
+    def test_a_closed_connection_is_not_connected(self) -> None:
+        engine = create_engine("sqlite://")
+        try:
+            connection = engine.connect()
+            connection.close()
+            reason = blocking_reason(connection)
+        finally:
+            engine.dispose()
+        assert reason is TransactionNotUsableReason.NOT_CONNECTED
+
+
 class TestPsycopgReasons:
     @pytest.mark.parametrize("autocommit", [True, False])
     def test_an_open_transaction_holds_the_statement_also_in_autocommit(
@@ -149,10 +206,20 @@ class TestDriverSqlState:
         assert driver_sql_state(without) is None
 
     def test_an_unclassified_code_keeps_its_shape(self) -> None:
-        assert _unclassified_sql_state("40P01") == ServerSqlState(code="40P01")
-        assert _unclassified_sql_state("4000") == MalformedSqlState(text="4000")
-        assert _unclassified_sql_state("4000a") == MalformedSqlState(text="4000a")
-        assert _unclassified_sql_state(None) == NoSqlState()
+        assert _unclassified_sql_state("40P01", False) == ServerSqlState(code="40P01")
+        assert _unclassified_sql_state("08006", True) == ServerSqlState(code="08006")
+        assert _unclassified_sql_state("4000", False) == MalformedSqlState(text="4000")
+        assert _unclassified_sql_state("4000a", False) == MalformedSqlState(text="4000a")
+        assert _unclassified_sql_state(None, False) == NoSqlState()
+        assert _unclassified_sql_state(None, True) == ConnectionLostSqlState()
+
+    def test_each_core_kind_has_its_class(self) -> None:
+        assert _driver_sql_state("DATABASE", "40001") == ServerSqlState(code="40001")
+        assert _driver_sql_state("DATABASE_CODE_MALFORMED", "x") == MalformedSqlState(text="x")
+        assert _driver_sql_state("CONNECTION_LOST", None) == ConnectionLostSqlState()
+        assert _driver_sql_state("NOT_A_DATABASE_ERROR", None) == NoSqlState()
+        with pytest.raises(AssertionError):
+            _ = _driver_sql_state("CONNECTION_LOST", "08006")
 
 
 def _config(**app_databases: SameAsHorsiesDatabase) -> AppConfig:
@@ -201,3 +268,55 @@ class TestAppDatabasesConfig:
             "core": AppDatabaseManifestSameAsHorsiesDatabase(),
         }
         assert app_databases_manifest({}) == {}
+
+
+SEND_IN_ERROR_CLASSES: Final[tuple[type, ...]] = (
+    TaskSendSuppressed,
+    TaskSendAsyncContext,
+    TaskSendValidationFailed,
+    TaskSendPayloadTooLarge,
+    TaskSendInAppDatabaseNotDeclared,
+    TaskSendInTransactionNotUsable,
+    TaskSendInHandleConnectFailed,
+    TaskSendInReleaseLineAdvanced,
+    TaskSendInReleaseLineNotYetAdvanced,
+    TaskSendInTransactionOnOtherDatabase,
+    TaskSendInRefused,
+    TaskSendInHorsiesSchemaMissing,
+    TaskSendInReleaseLineNotRead,
+    TaskSendInStatementFailed,
+    TaskSendInRowRefused,
+)
+"""Every class of `TaskSendInError`, in the order of the code catalog."""
+
+COMMAND_READ_ERROR_CLASSES: Final[tuple[type, ...]] = (
+    CommandReadAsyncContext,
+    CommandReadHandleConnectFailed,
+    CommandReadFailed,
+    CommandAnswerUnreadable,
+)
+"""Every class of `CommandReadError`, in the order of the code catalog."""
+
+
+def _field_names(error_class: type) -> set[str]:
+    return {field.name for field in dataclasses.fields(error_class)}
+
+
+class TestErrorClassShape:
+    def test_every_send_error_has_its_code_a_message_and_a_cause(self) -> None:
+        codes = [
+            TaskSendInErrorCode(getattr(error_class, "code"))
+            for error_class in SEND_IN_ERROR_CLASSES
+        ]
+        assert codes == list(TaskSendInErrorCode)
+        for error_class in SEND_IN_ERROR_CLASSES:
+            assert "message" in _field_names(error_class), error_class.__name__
+            assert callable(getattr(error_class, "failure_cause")), error_class.__name__
+
+    def test_every_read_error_has_its_code_a_message_a_retry_rule_and_a_cause(self) -> None:
+        codes = [getattr(error_class, "code") for error_class in COMMAND_READ_ERROR_CLASSES]
+        assert codes == list(CommandReadErrorCode)
+        for error_class in COMMAND_READ_ERROR_CLASSES:
+            assert {"message", "retry"} <= _field_names(error_class), error_class.__name__
+            assert "retryable" not in _field_names(error_class), error_class.__name__
+            assert callable(getattr(error_class, "failure_cause")), error_class.__name__

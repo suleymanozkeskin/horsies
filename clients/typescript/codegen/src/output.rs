@@ -364,6 +364,7 @@ mod tests {
             "schedule_pattern",
             "scheduler_manifest",
             "send_bounds",
+            "send_in",
             "status",
             "task_code",
             "task_codes",

@@ -48,15 +48,15 @@ def app_databases_error(
     app_databases: Mapping[str, AppDatabase],
 ) -> ConfigurationError | None:
     '''The refusal of `app_databases`, or `None` when the core accepts each
-    name and the count. Pure. The refusal has the code
-    `CONFIG_INVALID_APP_DATABASES`.'''
+    name and the count. Pure. The refusal has the core's code of the rule
+    (`CONFIG_INVALID_APP_DATABASES`).'''
     match check_app_databases(list(app_databases)):
         case AppDatabasesAccepted():
             return None
-        case AppDatabasesRefusedRecord(message=message):
+        case AppDatabasesRefusedRecord(message=message, code=code):
             return ConfigurationError(
                 message="AppConfig.app_databases is not valid",
-                code=HorsiesErrorCode.CONFIG_INVALID_APP_DATABASES,
+                code=HorsiesErrorCode(code),
                 notes=[message, f"got the names {sorted(app_databases)}"],
                 help_text=(
                     'name each app database with 1 to 63 bytes of [a-z][a-z0-9_]*, '

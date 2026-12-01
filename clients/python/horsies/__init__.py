@@ -334,7 +334,9 @@ from .core.history.rerun.operations import (
 )
 from ._catalog.send_in import (
     CallerTransactionAfter,
+    CommandReadErrorCode,
     SendInRetry,
+    TaskSendInErrorCode,
     TransactionNotUsableReason,
 )
 from .core.models.app_database import AppDatabase, SameAsHorsiesDatabase
@@ -375,6 +377,7 @@ from .core.send_in.types import (
     FoundInstallation,
     ServerSqlState,
     MalformedSqlState,
+    ConnectionLostSqlState,
     NoSqlState,
     DriverSqlState,
     CommandReadError,
@@ -724,6 +727,8 @@ __all__ = [
     'SameAsHorsiesDatabase',
     'CallerTransactionAfter',
     'SendInRetry',
+    'TaskSendInErrorCode',
+    'CommandReadErrorCode',
     'AppTransaction',
     'BlockingCallerConnection',
     'AsyncCallerConnection',
@@ -760,6 +765,7 @@ __all__ = [
     'FoundInstallation',
     'ServerSqlState',
     'MalformedSqlState',
+    'ConnectionLostSqlState',
     'NoSqlState',
     'DriverSqlState',
     'CommandReadError',

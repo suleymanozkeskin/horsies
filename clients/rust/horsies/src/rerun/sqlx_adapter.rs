@@ -56,9 +56,12 @@ impl CallerTransaction for SqlxCaller<'_, '_> {
             sqlx::Error::Database(database_error) => {
                 SqlStateOf::of_database_error_code(database_error.code().as_deref())
             }
+            // An I/O error on the connection's socket, or a crashed worker
+            // of the connection: the connection is gone.
+            sqlx::Error::Io(_) | sqlx::Error::WorkerCrashed => SqlStateOf::ConnectionLost,
             // `sqlx::Error` is non_exhaustive, so a wildcard is required.
-            // Every other variant (I/O, protocol, decode, pool, ...) is not
-            // a server reply; `BeginFailed` and `Migrate` cannot occur on
+            // Every other variant (protocol, decode, pool, ...) is not a
+            // server reply; `BeginFailed` and `Migrate` cannot occur on
             // `query_one` inside the caller's open transaction.
             _ => SqlStateOf::NotADatabaseError,
         }
@@ -211,6 +214,18 @@ mod tests {
         assert_eq!(
             SqlxCaller::sql_state(&sqlx::Error::PoolClosed),
             SqlStateOf::NotADatabaseError
+        );
+        // A connection that is gone is a lost connection, not a plain
+        // driver error.
+        assert_eq!(
+            SqlxCaller::sql_state(&sqlx::Error::Io(std::io::Error::from(
+                std::io::ErrorKind::ConnectionReset
+            ))),
+            SqlStateOf::ConnectionLost
+        );
+        assert_eq!(
+            SqlxCaller::sql_state(&sqlx::Error::WorkerCrashed),
+            SqlStateOf::ConnectionLost
         );
     }
 }

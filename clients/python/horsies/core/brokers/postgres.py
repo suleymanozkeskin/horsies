@@ -1496,23 +1496,37 @@ class PostgresBroker:
         return _send_in_prepare_answer(answer)
 
     def send_in_failure(
-        self, database: DeclaredAppDatabase, sql_state: str | None,
+        self,
+        database: DeclaredAppDatabase,
+        sql_state: str | None,
+        *,
+        connection_lost: bool,
     ) -> SendInFailureRecord | CoreCallRefusal:
         """The core's record of a send statement that the caller's driver
-        failed with `sql_state` (`None`: it gave none), on `database`. A
-        missing function or table reads the stored line once on the handle.
-        Raises `ForkedAfterCoreStart` and `CoreStopped`."""
+        failed with `sql_state` (`None`: it gave none), on `database`;
+        `connection_lost` is true when the driver reports its connection
+        gone after the error. A missing function or table reads the stored
+        line once on the handle. Raises `ForkedAfterCoreStart` and
+        `CoreStopped`."""
         try:
-            return self._core_handle.send_in_failure(database, sql_state)
+            return self._core_handle.send_in_failure(
+                database, sql_state, connection_lost=connection_lost,
+            )
         except CoreError as exc:
             return call_refusal_or_raise(exc)
 
     async def send_in_failure_async(
-        self, database: DeclaredAppDatabase, sql_state: str | None,
+        self,
+        database: DeclaredAppDatabase,
+        sql_state: str | None,
+        *,
+        connection_lost: bool,
     ) -> SendInFailureRecord | CoreCallRefusal:
         """The awaitable form of `send_in_failure`."""
         try:
-            return await self._core_handle.send_in_failure_async(database, sql_state)
+            return await self._core_handle.send_in_failure_async(
+                database, sql_state, connection_lost=connection_lost,
+            )
         except CoreError as exc:
             return call_refusal_or_raise(exc)
 

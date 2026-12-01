@@ -327,7 +327,11 @@ async def _read_connection_async(connection: AsyncConnection) -> _ConnectionRead
 def _connection_refusal(
     reason: TransactionNotUsableReason,
 ) -> TransactionNotUsable:
-    """The refusal of ``reason``, with the subject and the cause. Pure."""
+    """The refusal of ``reason``, with the subject and the cause. Pure.
+
+    Raises AssertionError: ``FAILED_TRANSACTION``, ``NOT_POSTGRESQL`` or
+    ``RESULT_NOT_TEXT``, which the rerun's connection check never gives (a
+    defect of the caller of this function)."""
     match reason:
         case TransactionNotUsableReason.AUTOCOMMIT:
             cause = (
@@ -349,12 +353,14 @@ def _connection_refusal(
                 'the connection has no open transaction, so the rerun would '
                 'not commit or roll back with the writes of the caller'
             )
-        case TransactionNotUsableReason.FAILED_TRANSACTION:
-            cause = 'the transaction failed; the server refuses every statement until a rollback'
-        case TransactionNotUsableReason.NOT_POSTGRESQL:
-            cause = 'the connection is not a PostgreSQL connection'
-        case TransactionNotUsableReason.RESULT_NOT_TEXT:
-            cause = 'the driver returns result values in binary form'
+        case (
+            TransactionNotUsableReason.FAILED_TRANSACTION
+            | TransactionNotUsableReason.NOT_POSTGRESQL
+            | TransactionNotUsableReason.RESULT_NOT_TEXT
+        ):
+            raise AssertionError(
+                f'the rerun connection check gave {reason.value}, a reason that it never gives',
+            )
         case _ as unreachable:
             assert_never(unreachable)
     return TransactionNotUsable(

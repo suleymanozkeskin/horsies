@@ -193,12 +193,13 @@ class CoreHandle:
         """
     def prepare_send_in_async(self, request: EnqueueRequest) -> asyncio.Future[SendInPrepared | DatabaseCoreEnqueueError | SendInHandleFailed]:
         """The awaitable form of the method above."""
-    def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    def send_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
         """The send error of a send statement that the caller's driver failed on database, with the
-        SQLSTATE that the driver gave (None: it gave none). A missing function or table reads the
-        stored release line once on the handle. Reads only.
+        SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the driver
+        reports its connection gone after the error. A missing function or table reads the stored
+        release line once on the handle. Reads only.
         """
-    def send_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None) -> asyncio.Future[SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
+    def send_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
         """The awaitable form of the method above."""
     def task_send_command_result(self, command_id: uuid.UUID) -> CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord:
         """The answer of the task send command_id (a UUIDv7): one read on the handle. Reads only;
@@ -3010,12 +3011,12 @@ class SendInPrepared:
 class SendInHandleFailed:
     """The app's handle could not give what the send needs: the schema install, the client
     family check or the installation id. Nothing was sent; the caller's transaction is
-    unchanged.
+    unchanged. retry is the core's rule.
     """
     @property
     def message(self) -> str: ...
     @property
-    def retryable(self) -> bool: ...
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
 
 
 @final
@@ -3027,11 +3028,15 @@ class SendInQueued:
 
 @final
 class SendInKeyConflict:
-    """The statement refused the send: the idempotency key holds holder_task_id with another
-    command. It wrote only its answer.
+    """The statement refused the command command_id: the idempotency key holds holder_task_id
+    with another command. It wrote only its answer.
     """
     @property
+    def command_id(self) -> uuid.UUID: ...
+    @property
     def holder_task_id(self) -> uuid.UUID: ...
+    @property
+    def message(self) -> str: ...
     @property
     def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
     @property
@@ -3040,11 +3045,15 @@ class SendInKeyConflict:
 
 @final
 class SendInClassNotRegistered:
-    """The statement refused the send: the database has no retention class class_key. It wrote
-    nothing.
+    """The statement refused the command command_id: the database has no retention class
+    class_key. It wrote nothing.
     """
     @property
+    def command_id(self) -> uuid.UUID: ...
+    @property
     def class_key(self) -> str: ...
+    @property
+    def message(self) -> str: ...
     @property
     def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
     @property
@@ -3064,6 +3073,8 @@ class SendInLineAdvanced:
     @property
     def missing_function_sql_state(self) -> str | None: ...
     @property
+    def message(self) -> str: ...
+    @property
     def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
     @property
     def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
@@ -3078,6 +3089,8 @@ class SendInLineNotYetAdvanced:
     def stored(self) -> str: ...
     @property
     def own_line(self) -> int: ...
+    @property
+    def message(self) -> str: ...
     @property
     def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
     @property
@@ -3096,6 +3109,8 @@ class SendInOtherInstallation:
     @property
     def found(self) -> uuid.UUID | None: ...
     @property
+    def message(self) -> str: ...
+    @property
     def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
     @property
     def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
@@ -3111,6 +3126,8 @@ class SendInSchemaMissing:
     @property
     def sql_state(self) -> str: ...
     @property
+    def message(self) -> str: ...
+    @property
     def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
     @property
     def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
@@ -3119,7 +3136,8 @@ class SendInSchemaMissing:
 @final
 class SendInLineNotRead:
     """The statement met a missing function or table (sql_state), and the read of the stored
-    line on the app's handle failed (message). The server aborted the transaction.
+    line on the app's handle failed (message names the cause). The server aborted the
+    transaction.
     """
     @property
     def database(self) -> str: ...
@@ -3141,7 +3159,7 @@ class SendInStatementFailed:
     @property
     def database(self) -> str: ...
     @property
-    def sql_state_kind(self) -> Literal['DATABASE', 'DATABASE_CODE_ABSENT', 'DATABASE_CODE_MALFORMED', 'NOT_A_DATABASE_ERROR']: ...
+    def sql_state_kind(self) -> Literal['DATABASE', 'DATABASE_CODE_ABSENT', 'DATABASE_CODE_MALFORMED', 'CONNECTION_LOST', 'NOT_A_DATABASE_ERROR']: ...
     @property
     def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
     @property
@@ -3155,6 +3173,8 @@ class SendInRowRefused:
     def database(self) -> str: ...
     @property
     def detail(self) -> str: ...
+    @property
+    def message(self) -> str: ...
     @property
     def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
     @property
@@ -3204,21 +3224,21 @@ class CommandNotRecordedRecord:
 @final
 class CommandReadHandleFailedRecord:
     """The app's handle could not connect, or its pools could not be opened again, so the answer
-    was not read. retryable is true when the cause may clear.
+    was not read. retry is the core's rule.
     """
     @property
     def message(self) -> str: ...
     @property
-    def retryable(self) -> bool: ...
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
 
 
 @final
 class CommandReadFailedRecord:
-    """The read of the answer failed. retryable is true when the cause may clear."""
+    """The read of the answer failed. retry is the core's rule."""
     @property
     def message(self) -> str: ...
     @property
-    def retryable(self) -> bool: ...
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
 
 
 @final
@@ -3226,6 +3246,8 @@ class CommandAnswerUnreadableRecord:
     """The stored answer of the command does not decode (detail). Not retryable."""
     @property
     def detail(self) -> str: ...
+    @property
+    def message(self) -> str: ...
 
 
 @final
@@ -3248,9 +3270,13 @@ class AppDatabasesAccepted:
 
 @final
 class AppDatabasesRefusedRecord:
-    """The app databases are refused; message names the entry and the rule."""
+    """The app databases are refused; message names the entry and the rule, and code is the
+    core's catalog code of the refusal (HRS-235).
+    """
     @property
     def message(self) -> str: ...
+    @property
+    def code(self) -> str: ...
 
 
 @final

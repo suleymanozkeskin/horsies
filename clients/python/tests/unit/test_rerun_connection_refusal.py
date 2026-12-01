@@ -19,6 +19,7 @@ from horsies.core.history.rerun.operations import (
     TransactionNotUsable,
     _autocommit_state,  # pyright: ignore[reportPrivateUsage]
     _check_connection_state,  # pyright: ignore[reportPrivateUsage]
+    _connection_refusal,  # pyright: ignore[reportPrivateUsage]
     rerun_task_in_async,
     rerun_with_trace,
 )
@@ -70,6 +71,23 @@ def test_no_open_transaction_is_refused_with_subject_and_cause() -> None:
 def test_an_unreadable_autocommit_flag_is_refused() -> None:
     refusal = _refusal_of(AutocommitState.NOT_READABLE, True)
     assert refusal.reason is TransactionNotUsableReason.AUTOCOMMIT_NOT_READABLE
+
+
+@pytest.mark.parametrize(
+    'reason',
+    [
+        TransactionNotUsableReason.FAILED_TRANSACTION,
+        TransactionNotUsableReason.NOT_POSTGRESQL,
+        TransactionNotUsableReason.RESULT_NOT_TEXT,
+    ],
+)
+def test_a_reason_that_the_rerun_never_gives_is_a_defect(
+    reason: TransactionNotUsableReason,
+) -> None:
+    # The generated reason has members of the send in the caller's
+    # transaction that the rerun's check never gives.
+    with pytest.raises(AssertionError, match=reason.value):
+        _ = _connection_refusal(reason)
 
 
 def test_a_missing_driver_connection_is_refused_as_not_connected() -> None:

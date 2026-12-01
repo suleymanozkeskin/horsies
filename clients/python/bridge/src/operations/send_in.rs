@@ -9,19 +9,23 @@
 //! the row back (`decode_send_in`) or the driver's SQLSTATE of a failed
 //! statement (`CoreHandle.send_in_failure`). Nothing here commits.
 //!
-//! Every failure record carries the state of the caller's transaction after
-//! it (`transaction_after`, a `CallerTransactionAfter` text) and its retry
-//! rule (`retry`, a `SendInRetry` text), as the core decides them
-//! (`TaskSendInError::transaction_after`, `TaskSendInError::retry`).
+//! Every failure record carries the core's text of the error (`message`),
+//! the state of the caller's transaction after it (`transaction_after`, a
+//! `CallerTransactionAfter` text) and its retry rule (`retry`, a
+//! `SendInRetry` text), as the core decides them
+//! (`TaskSendInError::transaction_after`, `TaskSendInError::retry`). A
+//! read error carries its retry rule in the same catalog
+//! (`CommandReadError::retry`).
+
+use std::fmt;
 
 use horsies_core::catalog::CodeEnum;
-use horsies_core::db::Transience;
 use horsies_core::{
     classify_send_in_failure, AppDatabaseLocation, AppDatabases, BrokerError,
-    CallerTransactionAfter, CommandId, CommandIdInvalid, CommandReadError, CommandResult,
-    DeclaredAppDatabase, FoundInstallation, LineAdvanceSeen, SendInFailure, SendInHandleError,
-    SendInRefusal, SendInRetry, SendInStatement, SendKind, SqlStateCode, SqlStateOf,
-    TaskSendApplied, TaskSendInError, TaskSendRefused,
+    CallerTransactionAfter, CommandId, CommandIdInvalid, CommandReadError, CommandReadHandleError,
+    CommandResult, DeclaredAppDatabase, FoundInstallation, LineAdvanceSeen, SendInFailure,
+    SendInHandleError, SendInRefusal, SendInRetry, SendInStatement, SendKind, SqlStateCode,
+    SqlStateOf, TaskSendApplied, TaskSendInError, TaskSendRefused,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -129,13 +133,13 @@ impl SendInPrepared {
 
 /// The app's handle could not give what the send needs: the schema install,
 /// the client family check or the installation id. Nothing was sent; the
-/// caller's transaction is unchanged. `retryable` is true when the cause
-/// may clear.
+/// caller's transaction is unchanged. `retry` is the core's rule
+/// (`WHEN_CAUSE_CLEARS` or `NEVER`).
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SendInHandleFailed {
     pub message: String,
-    pub retryable: bool,
+    pub retry: &'static str,
 }
 
 /// What `CoreHandle.prepare_send_in` gives.
@@ -161,19 +165,28 @@ impl<'py> IntoPyObject<'py> for SendInPrepareOutcome {
     }
 }
 
-/// Whether a cause may clear. Pure.
-fn retryable(transience: Transience) -> bool {
-    match transience {
-        Transience::Transient => true,
-        Transience::Permanent => false,
+/// The driver error of a statement that the Python caller ran. The bridge
+/// holds no driver error: the caller keeps the exception, and names it in
+/// its own error.
+#[derive(Clone, Copy, Debug)]
+pub struct CallerDriverError;
+
+impl fmt::Display for CallerDriverError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the error that the caller's driver raised")
     }
 }
 
-/// The record of a failure of the app's handle. Pure.
-fn handle_failed(error: &SendInHandleError) -> SendInHandleFailed {
+/// A send error of the core, as the bridge converts it.
+pub type BridgeSendInError = TaskSendInError<CallerDriverError>;
+
+/// The record of a failure of the app's handle: the core's text and retry
+/// rule of `TaskSendInError::HandleConnectFailed`. Pure.
+fn handle_failed(error: SendInHandleError) -> SendInHandleFailed {
+    let error = BridgeSendInError::HandleConnectFailed(error);
     SendInHandleFailed {
         message: error.to_string(),
-        retryable: retryable(error.transience()),
+        retry: error.retry().wire_value(),
     }
 }
 
@@ -214,14 +227,14 @@ pub async fn prepare_send_in_operation(
     let broker = match connection.broker().await {
         Ok(broker) => broker,
         Err(error) => {
-            return SendInPrepareOutcome::HandleFailed(handle_failed(&SendInHandleError::Connect(
+            return SendInPrepareOutcome::HandleFailed(handle_failed(SendInHandleError::Connect(
                 error,
             )))
         }
     };
     let installation = match broker.send_in_installation().await {
         Ok(installation) => installation,
-        Err(error) => return SendInPrepareOutcome::HandleFailed(handle_failed(&error)),
+        Err(error) => return SendInPrepareOutcome::HandleFailed(handle_failed(error)),
     };
     let prepared = send
         .send_in_statement(installation)
@@ -236,22 +249,26 @@ pub struct SendInQueued {
     pub command_id: Uuid,
 }
 
-/// The statement refused the send: the idempotency key holds
-/// `holder_task_id` with another command. It wrote only its answer.
+/// The statement refused the command `command_id`: the idempotency key
+/// holds `holder_task_id` with another command. It wrote only its answer.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SendInKeyConflict {
+    pub command_id: Uuid,
     pub holder_task_id: Uuid,
+    pub message: String,
     pub transaction_after: &'static str,
     pub retry: &'static str,
 }
 
-/// The statement refused the send: the database has no retention class
-/// `class_key`. It wrote nothing.
+/// The statement refused the command `command_id`: the database has no
+/// retention class `class_key`. It wrote nothing.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SendInClassNotRegistered {
+    pub command_id: Uuid,
     pub class_key: String,
+    pub message: String,
     pub transaction_after: &'static str,
     pub retry: &'static str,
 }
@@ -268,6 +285,7 @@ pub struct SendInLineAdvanced {
     pub stored: String,
     pub own_line: u16,
     pub missing_function_sql_state: Option<String>,
+    pub message: String,
     pub transaction_after: &'static str,
     pub retry: &'static str,
 }
@@ -279,6 +297,7 @@ pub struct SendInLineAdvanced {
 pub struct SendInLineNotYetAdvanced {
     pub stored: String,
     pub own_line: u16,
+    pub message: String,
     pub transaction_after: &'static str,
     pub retry: &'static str,
 }
@@ -293,6 +312,7 @@ pub struct SendInOtherInstallation {
     pub database: String,
     pub expected: Uuid,
     pub found: Option<Uuid>,
+    pub message: String,
     pub transaction_after: &'static str,
     pub retry: &'static str,
 }
@@ -305,13 +325,14 @@ pub struct SendInOtherInstallation {
 pub struct SendInSchemaMissing {
     pub database: String,
     pub sql_state: String,
+    pub message: String,
     pub transaction_after: &'static str,
     pub retry: &'static str,
 }
 
 /// The statement met a missing function or table (`sql_state`), and the
-/// read of the stored line on the app's handle failed (`message`). The
-/// server aborted the transaction.
+/// read of the stored line on the app's handle failed (`message` names the
+/// cause). The server aborted the transaction.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SendInLineNotRead {
@@ -325,8 +346,8 @@ pub struct SendInLineNotRead {
 /// The caller's driver failed the statement. `sql_state_kind` is
 /// `DATABASE` (the server's SQLSTATE, the text the caller passed),
 /// `DATABASE_CODE_MALFORMED` (a code that is not five ASCII digits or
-/// uppercase letters) or `NOT_A_DATABASE_ERROR` (the driver gave no
-/// SQLSTATE).
+/// uppercase letters), `CONNECTION_LOST` (no SQLSTATE, and the driver
+/// reports its connection gone) or `NOT_A_DATABASE_ERROR` (no SQLSTATE).
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SendInStatementFailed {
@@ -343,6 +364,7 @@ pub struct SendInStatementFailed {
 pub struct SendInRowRefused {
     pub database: String,
     pub detail: String,
+    pub message: String,
     pub transaction_after: &'static str,
     pub retry: &'static str,
 }
@@ -405,6 +427,7 @@ fn sql_state_kind(sql_state: SqlStateOf) -> &'static str {
         SqlStateOf::Database(_) => "DATABASE",
         SqlStateOf::DatabaseCodeAbsent => "DATABASE_CODE_ABSENT",
         SqlStateOf::DatabaseCodeMalformed => "DATABASE_CODE_MALFORMED",
+        SqlStateOf::ConnectionLost => "CONNECTION_LOST",
         SqlStateOf::NotADatabaseError => "NOT_A_DATABASE_ERROR",
     }
 }
@@ -417,24 +440,31 @@ fn sql_state_kind(sql_state: SqlStateOf) -> &'static str {
 /// `AppDatabaseNotDeclared`, `TransactionNotUsable`, `HandleConnectFailed`):
 /// neither `SendInRefusal::into_error` nor `PostgresBroker::send_in_failure`
 /// gives one, so it is a defect of this bridge.
-pub fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
+pub fn error_record(error: BridgeSendInError) -> SendInErrorRecord {
     let transaction_after = error.transaction_after().wire_value();
     let retry = error.retry().wire_value();
+    let message = error.to_string();
     match error {
-        TaskSendInError::Refused(TaskSendRefused::KeyConflict { holder_task_id }) => {
-            SendInErrorRecord::KeyConflict(SendInKeyConflict {
-                holder_task_id,
-                transaction_after,
-                retry,
-            })
-        }
-        TaskSendInError::Refused(TaskSendRefused::RetentionClassNotRegistered { class_key }) => {
-            SendInErrorRecord::ClassNotRegistered(SendInClassNotRegistered {
-                class_key,
-                transaction_after,
-                retry,
-            })
-        }
+        TaskSendInError::Refused {
+            command_id,
+            refusal: TaskSendRefused::KeyConflict { holder_task_id },
+        } => SendInErrorRecord::KeyConflict(SendInKeyConflict {
+            command_id: command_id.as_uuid(),
+            holder_task_id,
+            message,
+            transaction_after,
+            retry,
+        }),
+        TaskSendInError::Refused {
+            command_id,
+            refusal: TaskSendRefused::RetentionClassNotRegistered { class_key },
+        } => SendInErrorRecord::ClassNotRegistered(SendInClassNotRegistered {
+            command_id: command_id.as_uuid(),
+            class_key,
+            message,
+            transaction_after,
+            retry,
+        }),
         TaskSendInError::ReleaseLineAdvanced { stored, own, seen } => {
             SendInErrorRecord::LineAdvanced(SendInLineAdvanced {
                 stored: stored.to_string(),
@@ -445,6 +475,7 @@ pub fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
                         Some(sql_state.as_str().to_owned())
                     }
                 },
+                message,
                 transaction_after,
                 retry,
             })
@@ -453,6 +484,7 @@ pub fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
             SendInErrorRecord::LineNotYetAdvanced(SendInLineNotYetAdvanced {
                 stored: stored.to_string(),
                 own_line: own.get(),
+                message,
                 transaction_after,
                 retry,
             })
@@ -468,6 +500,7 @@ pub fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
                 FoundInstallation::Recorded(id) => Some(id.as_uuid()),
                 FoundInstallation::NotRecorded => None,
             },
+            message,
             transaction_after,
             retry,
         }),
@@ -477,24 +510,25 @@ pub fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
         } => SendInErrorRecord::SchemaMissing(SendInSchemaMissing {
             database: database.as_str().to_owned(),
             sql_state: sql_state.as_str().to_owned(),
+            message,
             transaction_after,
             retry,
         }),
         TaskSendInError::ReleaseLineNotRead {
             database,
             sql_state,
-            cause,
+            cause: _,
         } => SendInErrorRecord::LineNotRead(SendInLineNotRead {
             database: database.as_str().to_owned(),
             sql_state: sql_state.as_str().to_owned(),
-            message: cause.to_string(),
+            message,
             transaction_after,
             retry,
         }),
         TaskSendInError::StatementFailed {
             database,
             sql_state,
-            driver_error: (),
+            driver_error: CallerDriverError,
         } => SendInErrorRecord::StatementFailed(SendInStatementFailed {
             database: database.as_str().to_owned(),
             sql_state_kind: sql_state_kind(sql_state),
@@ -505,6 +539,7 @@ pub fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
             SendInErrorRecord::RowRefused(SendInRowRefused {
                 database: database.as_str().to_owned(),
                 detail,
+                message,
                 transaction_after,
                 retry,
             })
@@ -533,13 +568,20 @@ pub fn send_in_answer(
         Ok(command_id) => SendInAnswer::Queued(SendInQueued {
             command_id: command_id.as_uuid(),
         }),
-        Err(refusal) => SendInAnswer::Refused(refusal_record(refusal, database)),
+        Err(refusal) => {
+            SendInAnswer::Refused(refusal_record(refusal, database, prepared.command_id()))
+        }
     }
 }
 
-/// The record of a refusal of the statement's row. Pure.
-fn refusal_record(refusal: SendInRefusal, database: &DeclaredAppDatabase) -> SendInErrorRecord {
-    error_record(refusal.into_error::<()>(database.name().clone()))
+/// The record of a refusal of the statement's row to the command
+/// `command_id`. Pure.
+fn refusal_record(
+    refusal: SendInRefusal,
+    database: &DeclaredAppDatabase,
+    command_id: CommandId,
+) -> SendInErrorRecord {
+    error_record(refusal.into_error::<CallerDriverError>(database.name().clone(), command_id))
 }
 
 /// The answer of the row of a send in the caller's transaction (a tuple in
@@ -558,19 +600,42 @@ pub fn decode_send_in_function(
     Ok(send_in_answer(prepared, &row, &database.get().declared))
 }
 
+/// Whether the caller's driver reports the connection of a failed statement
+/// gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverConnection {
+    Open,
+    Lost,
+}
+
+impl DriverConnection {
+    /// The connection state that the caller passed (`connection_lost`).
+    /// Pure.
+    pub fn of_lost(connection_lost: bool) -> Self {
+        match connection_lost {
+            true => Self::Lost,
+            false => Self::Open,
+        }
+    }
+}
+
 /// The classification of the SQLSTATE `code` that the caller's driver gave
-/// for a failed statement; `None` when it gave none. Pure.
-pub fn driver_sql_state(code: Option<&str>) -> SqlStateOf {
-    match code {
-        Some(code) => SqlStateOf::of_database_error_code(Some(code)),
-        None => SqlStateOf::NotADatabaseError,
+/// for a failed statement (`None`: it gave none), with the state of its
+/// connection after the error. A code wins: class `08` has its own rule.
+/// Pure.
+pub fn driver_sql_state(code: Option<&str>, connection: DriverConnection) -> SqlStateOf {
+    match (code, connection) {
+        (Some(code), _) => SqlStateOf::of_database_error_code(Some(code)),
+        (None, DriverConnection::Lost) => SqlStateOf::ConnectionLost,
+        (None, DriverConnection::Open) => SqlStateOf::NotADatabaseError,
     }
 }
 
 /// The send error of a statement that the caller's driver failed with the
 /// SQLSTATE `code` (`None`: the driver gave none), on the app database
-/// `database`. Only a missing function or table (`42883`, `42P01`) reads:
-/// the stored release line, once, on the app's handle
+/// `database`, with the state of the driver's connection after the error.
+/// Only a missing function or table (`42883`, `42P01`) reads: the stored
+/// release line, once, on the app's handle
 /// (`PostgresBroker::send_in_failure`). Every other code is
 /// `SendInStatementFailed` with no I/O. The caller's transaction is aborted
 /// in every case.
@@ -578,13 +643,15 @@ pub async fn send_in_failure_operation(
     connection: BrokerConnection,
     database: DeclaredAppDatabase,
     code: Option<String>,
+    driver_connection: DriverConnection,
 ) -> SendInErrorRecord {
-    let missing = match classify_send_in_failure(driver_sql_state(code.as_deref())) {
+    let sql_state = driver_sql_state(code.as_deref(), driver_connection);
+    let missing = match classify_send_in_failure(sql_state) {
         SendInFailure::Statement { sql_state } => {
             return error_record(TaskSendInError::StatementFailed {
                 database: database.name().clone(),
                 sql_state,
-                driver_error: (),
+                driver_error: CallerDriverError,
             })
         }
         SendInFailure::MissingSchemaObject { sql_state } => sql_state,
@@ -592,7 +659,11 @@ pub async fn send_in_failure_operation(
     match connection.broker().await {
         Ok(broker) => error_record(
             broker
-                .send_in_failure(database.name().clone(), SqlStateOf::Database(missing), ())
+                .send_in_failure(
+                    database.name().clone(),
+                    SqlStateOf::Database(missing),
+                    CallerDriverError,
+                )
                 .await,
         ),
         Err(error) => line_not_read_on_connect(&database, missing, &error),
@@ -615,7 +686,12 @@ fn line_not_read_on_connect(
     SendInErrorRecord::LineNotRead(SendInLineNotRead {
         database: database.name().as_str().to_owned(),
         sql_state: missing.as_str().to_owned(),
-        message: format!("the app's handle could not connect: {error}"),
+        message: format!(
+            "the send statement on app database {} met a missing function or table ({}), \
+             and the release line read failed: the app's handle could not connect: {error}",
+            database.name(),
+            missing,
+        ),
         transaction_after: CallerTransactionAfter::Aborted.wire_value(),
         retry: retry.wire_value(),
     })
@@ -662,22 +738,22 @@ pub struct CommandPendingRecord {}
 pub struct CommandNotRecordedRecord {}
 
 /// The app's handle could not connect, or its pools could not be opened
-/// again, so the answer was not read. `retryable` is true when the cause
-/// may clear.
+/// again, so the answer was not read. `retry` is the core's rule
+/// (`CommandReadError::retry`).
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct CommandReadHandleFailedRecord {
     pub message: String,
-    pub retryable: bool,
+    pub retry: &'static str,
 }
 
-/// The read of the answer failed. `retryable` is true when the cause may
-/// clear.
+/// The read of the answer failed. `retry` is the core's rule
+/// (`CommandReadError::retry`).
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct CommandReadFailedRecord {
     pub message: String,
-    pub retryable: bool,
+    pub retry: &'static str,
 }
 
 /// The stored answer of the command does not decode (`detail`): a defect of
@@ -686,6 +762,7 @@ pub struct CommandReadFailedRecord {
 #[derive(Clone, Debug)]
 pub struct CommandAnswerUnreadableRecord {
     pub detail: String,
+    pub message: String,
 }
 
 /// The answer of `CoreHandle.task_send_command_result`.
@@ -742,20 +819,23 @@ pub fn command_result_record(
         Ok(CommandResult::NotRecorded) => {
             CommandResultRecord::NotRecorded(CommandNotRecordedRecord {})
         }
-        Err(CommandReadError::AnswerUnreadable { detail, .. }) => {
-            CommandResultRecord::AnswerUnreadable(CommandAnswerUnreadableRecord { detail })
+        Err(error) => read_error_record(error),
+    }
+}
+
+/// The record of a read error, with the core's text and retry rule. Pure.
+fn read_error_record(error: CommandReadError) -> CommandResultRecord {
+    let message = error.to_string();
+    let retry = error.retry().wire_value();
+    match error {
+        CommandReadError::AnswerUnreadable { detail, .. } => {
+            CommandResultRecord::AnswerUnreadable(CommandAnswerUnreadableRecord { detail, message })
         }
-        Err(error @ (CommandReadError::Connect(_) | CommandReadError::HandleConnectFailed(_))) => {
-            CommandResultRecord::HandleFailed(CommandReadHandleFailedRecord {
-                message: error.to_string(),
-                retryable: retryable(error.transience()),
-            })
+        CommandReadError::HandleConnectFailed(_) => {
+            CommandResultRecord::HandleFailed(CommandReadHandleFailedRecord { message, retry })
         }
-        Err(error @ CommandReadError::ReadFailed(_)) => {
-            CommandResultRecord::ReadFailed(CommandReadFailedRecord {
-                message: error.to_string(),
-                retryable: retryable(error.transience()),
-            })
+        CommandReadError::ReadFailed(_) => {
+            CommandResultRecord::ReadFailed(CommandReadFailedRecord { message, retry })
         }
     }
 }
@@ -769,7 +849,11 @@ pub async fn task_send_command_result_operation(
 ) -> CommandResultRecord {
     let broker = match connection.broker().await {
         Ok(broker) => broker,
-        Err(error) => return command_result_record(Err(CommandReadError::Connect(error))),
+        Err(error) => {
+            return command_result_record(Err(CommandReadError::HandleConnectFailed(
+                CommandReadHandleError::Open(error),
+            )))
+        }
     };
     command_result_record(broker.task_send_command_result(command_id).await)
 }
@@ -844,11 +928,13 @@ pub fn parse_command_id_function(text: &str) -> PyResult<ParsedCommandId> {
 #[derive(Clone, Debug)]
 pub struct AppDatabasesAccepted {}
 
-/// The app databases are refused; `message` names the entry and the rule.
+/// The app databases are refused; `message` names the entry and the rule,
+/// and `code` is the core's catalog code of the refusal (`HRS-235`).
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct AppDatabasesRefusedRecord {
     pub message: String,
+    pub code: &'static str,
 }
 
 /// The answer of `check_app_databases`.
@@ -880,6 +966,7 @@ pub fn app_databases_check(names: &[String]) -> AppDatabasesCheck {
         Ok(_declared) => AppDatabasesCheck::Accepted(AppDatabasesAccepted {}),
         Err(refused) => AppDatabasesCheck::Refused(AppDatabasesRefusedRecord {
             message: refused.to_string(),
+            code: refused.code().wire_value(),
         }),
     }
 }

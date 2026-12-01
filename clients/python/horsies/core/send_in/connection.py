@@ -3,8 +3,11 @@ before any statement, the one statement, and the SQLSTATE of a driver error.
 
 Checks, before any statement (`TransactionNotUsableReason`):
 
-- SQLAlchemy `Connection` / `AsyncConnection`: `NOT_POSTGRESQL` (the dialect
-  is not `postgresql`), `NOT_CONNECTED` (closed, or no driver connection),
+- SQLAlchemy `Connection` / `AsyncConnection`: `NOT_CONNECTED` (closed, or
+  invalidated: the server connection is gone; read before anything else, so
+  the check never checks out a new connection and never raises
+  `PendingRollbackError`), `NOT_POSTGRESQL` (the dialect is not
+  `postgresql`), `NOT_CONNECTED` (no driver connection),
   `AUTOCOMMIT` (the driver connection runs in autocommit),
   `AUTOCOMMIT_NOT_READABLE` (the driver connection has no `autocommit`
   flag), `NO_OPEN_TRANSACTION` (`in_transaction()` is false: autobegin would
@@ -19,20 +22,28 @@ Checks, before any statement (`TransactionNotUsableReason`):
   (`connection.transaction()`) is `INTRANS` and holds the statement.
 
 The statement runs unnamed on psycopg (`RawCursor`, `prepare=False`), with
-the positional placeholders of the core. On SQLAlchemy it runs as `text()`
-with named binds, under the engine's own driver settings.
+the positional placeholders of the core: on a psycopg connection, and on the
+psycopg driver connection under a SQLAlchemy connection (the same server
+transaction; psycopg sends the `BEGIN` that SQLAlchemy has not sent yet).
+Under SQLAlchemy with another driver it runs as `text()` with named binds,
+under the engine's own driver settings: SQLAlchemy's asyncpg dialect
+prepares a named statement and caches it on the connection
+(`prepared_statement_cache_size`), so behind PgBouncer in transaction mode
+the engine needs `prepared_statement_cache_size=0`.
 
 SQLSTATE of a driver error: psycopg's `Error.sqlstate`; through SQLAlchemy,
-`DBAPIError.orig.sqlstate` (psycopg, and asyncpg: SQLAlchemy's asyncpg
-dialect copies the asyncpg SQLSTATE to `sqlstate` and `pgcode`) or
-`orig.pgcode` (psycopg2). No SQLSTATE: the error did not come from a server
-reply.
+`DBAPIError.orig.sqlstate` (asyncpg: SQLAlchemy's asyncpg dialect copies the
+asyncpg SQLSTATE to `sqlstate` and `pgcode`) or `orig.pgcode` (psycopg2).
+With no SQLSTATE, the connection is lost when the driver reports it gone
+after the error (psycopg: `broken` or `closed`; SQLAlchemy:
+`DBAPIError.connection_invalidated`); else the error did not come from a
+server reply.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Final, Protocol, assert_never, runtime_checkable
+from typing import Any, Final, LiteralString, Protocol, assert_never, cast, runtime_checkable
 
 import psycopg
 from psycopg.pq import TransactionStatus
@@ -80,10 +91,13 @@ class StatementRowCount:
 @dataclass(frozen=True, slots=True)
 class StatementDriverFailed:
     """The caller's driver failed the statement with `error`; `sql_state` is
-    the SQLSTATE that it gave, or `None` when it gave none."""
+    the SQLSTATE that it gave, or `None` when it gave none;
+    `connection_lost` is true when the driver reports its connection gone
+    after the error."""
 
     error: BaseException
     sql_state: str | None
+    connection_lost: bool
 
 
 type StatementAnswer = StatementRow | StatementRowCount | StatementDriverFailed
@@ -185,6 +199,11 @@ def blocking_reason(
                 connection.info.transaction_status,
             )
         case Connection():
+            match _sqlalchemy_detached(connection):
+                case True:
+                    return TransactionNotUsableReason.NOT_CONNECTED
+                case False:
+                    pass
             try:
                 pooled = connection.connection
                 reading = SqlAlchemyReading(
@@ -201,6 +220,13 @@ def blocking_reason(
             return TransactionNotUsableReason.NOT_POSTGRESQL
 
 
+def _sqlalchemy_detached(connection: Connection | AsyncConnection) -> bool:
+    '''Whether a SQLAlchemy connection holds no DBAPI connection: it is
+    closed, or it was invalidated (the server connection is gone). Reads two
+    attributes; checks out nothing.'''
+    return connection.closed or connection.invalidated
+
+
 async def async_reason(
     connection: AsyncConnection | psycopg.AsyncConnection[Any],
 ) -> TransactionNotUsableReason | None:
@@ -213,6 +239,11 @@ async def async_reason(
                 connection.info.transaction_status,
             )
         case AsyncConnection():
+            match _sqlalchemy_detached(connection):
+                case True:
+                    return TransactionNotUsableReason.NOT_CONNECTED
+                case False:
+                    pass
             try:
                 raw_connection = await connection.get_raw_connection()
                 reading = SqlAlchemyReading(
@@ -235,9 +266,20 @@ def driver_sql_state(error: BaseException) -> str | None:
     match error:
         case psycopg.Error(sqlstate=str() as code):
             return code
-        case DBAPIError(orig=_HasSqlState(sqlstate=str() as code)):
+        case DBAPIError():
+            return _driver_error_sql_state(error.orig)
+        case _:
+            return None
+
+
+def _driver_error_sql_state(driver_error: object) -> str | None:
+    '''The SQLSTATE of the driver error under a SQLAlchemy error: its
+    `sqlstate` (psycopg, asyncpg), else its `pgcode` (psycopg2, asyncpg), or
+    `None`. Pure.'''
+    match driver_error:
+        case _HasSqlState(sqlstate=str() as code):
             return code
-        case DBAPIError(orig=_HasPgCode(pgcode=str() as code)):
+        case _HasPgCode(pgcode=str() as code):
             return code
         case _:
             return None
@@ -256,26 +298,76 @@ def run_blocking(
     connection: Connection | psycopg.Connection[Any],
     statement: PreparedStatement,
 ) -> StatementAnswer:
-    '''Run `statement` once on `connection`, in its transaction. A driver
-    error is `StatementDriverFailed`; any other exception is a defect and
-    propagates.'''
+    '''Run `statement` once on `connection`, in its transaction: unprepared
+    on psycopg (directly, or the psycopg driver connection under
+    SQLAlchemy), else through SQLAlchemy. A driver error is
+    `StatementDriverFailed`; any other exception is a defect and
+    propagates. The caller checked the connection (`blocking_reason`).'''
+    match connection:
+        case psycopg.Connection():
+            return _run_psycopg(connection, statement)
+        case Connection():
+            match _blocking_psycopg_driver(connection.connection.driver_connection):
+                case psycopg.Connection() as driver:
+                    return _run_psycopg(driver, statement)
+                case None:
+                    return _run_sqlalchemy(connection, statement)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _blocking_psycopg_driver(driver_connection: object) -> psycopg.Connection[Any] | None:
+    '''The psycopg connection under a SQLAlchemy connection, or `None` for
+    another driver. Pure.'''
+    match driver_connection:
+        case psycopg.Connection():
+            return cast(psycopg.Connection[Any], driver_connection)
+        case _:
+            return None
+
+
+def _async_psycopg_driver(driver_connection: object) -> psycopg.AsyncConnection[Any] | None:
+    '''The async psycopg connection under a SQLAlchemy connection, or `None`
+    for another driver. Pure.'''
+    match driver_connection:
+        case psycopg.AsyncConnection():
+            return cast(psycopg.AsyncConnection[Any], driver_connection)
+        case _:
+            return None
+
+
+def _run_psycopg(
+    connection: psycopg.Connection[Any],
+    statement: PreparedStatement,
+) -> StatementAnswer:
+    '''Run `statement` once on a psycopg connection: one unnamed statement
+    (`RawCursor`, `prepare=False`), with the core's positional
+    placeholders.'''
     try:
-        match connection:
-            case psycopg.Connection():
-                with psycopg.RawCursor(connection) as cursor:
-                    _ = cursor.execute(
-                        statement.positional_sql,
-                        statement.positional_parameters,
-                        prepare=False,
-                    )
-                    rows = [tuple(row) for row in cursor.fetchall()]
-            case Connection():
-                result = connection.execute(text(statement.sql), statement.parameters)
-                rows = [tuple(row) for row in result.all()]
-            case _ as unreachable:
-                assert_never(unreachable)
-    except (psycopg.Error, DBAPIError) as error:
-        return StatementDriverFailed(error, driver_sql_state(error))
+        with psycopg.RawCursor(connection) as cursor:
+            _ = cursor.execute(
+                _static_sql(statement),
+                statement.positional_parameters,
+                prepare=False,
+            )
+            rows = [tuple(row) for row in cursor.fetchall()]
+    except psycopg.Error as error:
+        return StatementDriverFailed(
+            error, driver_sql_state(error), _psycopg_connection_lost(connection),
+        )
+    return _one_row(rows)
+
+
+def _run_sqlalchemy(connection: Connection, statement: PreparedStatement) -> StatementAnswer:
+    '''Run `statement` once through SQLAlchemy, as `text()` with named
+    binds.'''
+    try:
+        result = connection.execute(text(statement.sql), statement.parameters)
+        rows = [tuple(row) for row in result.all()]
+    except DBAPIError as error:
+        return StatementDriverFailed(
+            error, driver_sql_state(error), error.connection_invalidated,
+        )
     return _one_row(rows)
 
 
@@ -283,25 +375,68 @@ async def run_async(
     connection: AsyncConnection | psycopg.AsyncConnection[Any],
     statement: PreparedStatement,
 ) -> StatementAnswer:
-    '''`run_blocking` on an async connection.'''
+    '''`run_blocking` on an async connection. The caller checked the
+    connection (`async_reason`).'''
+    match connection:
+        case psycopg.AsyncConnection():
+            return await _run_psycopg_async(connection, statement)
+        case AsyncConnection():
+            raw_connection = await connection.get_raw_connection()
+            match _async_psycopg_driver(raw_connection.driver_connection):
+                case psycopg.AsyncConnection() as driver:
+                    return await _run_psycopg_async(driver, statement)
+                case None:
+                    return await _run_sqlalchemy_async(connection, statement)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+async def _run_psycopg_async(
+    connection: psycopg.AsyncConnection[Any],
+    statement: PreparedStatement,
+) -> StatementAnswer:
+    '''`_run_psycopg` on an async psycopg connection.'''
     try:
-        match connection:
-            case psycopg.AsyncConnection():
-                async with psycopg.AsyncRawCursor(connection) as cursor:
-                    _ = await cursor.execute(
-                        statement.positional_sql,
-                        statement.positional_parameters,
-                        prepare=False,
-                    )
-                    rows = [tuple(row) for row in await cursor.fetchall()]
-            case AsyncConnection():
-                result = await connection.execute(text(statement.sql), statement.parameters)
-                rows = [tuple(row) for row in result.all()]
-            case _ as unreachable:
-                assert_never(unreachable)
-    except (psycopg.Error, DBAPIError) as error:
-        return StatementDriverFailed(error, driver_sql_state(error))
+        async with psycopg.AsyncRawCursor(connection) as cursor:
+            _ = await cursor.execute(
+                _static_sql(statement),
+                statement.positional_parameters,
+                prepare=False,
+            )
+            rows = [tuple(row) for row in await cursor.fetchall()]
+    except psycopg.Error as error:
+        return StatementDriverFailed(
+            error, driver_sql_state(error), _psycopg_connection_lost(connection),
+        )
     return _one_row(rows)
+
+
+async def _run_sqlalchemy_async(
+    connection: AsyncConnection, statement: PreparedStatement,
+) -> StatementAnswer:
+    '''`_run_sqlalchemy` on an async SQLAlchemy connection.'''
+    try:
+        result = await connection.execute(text(statement.sql), statement.parameters)
+        rows = [tuple(row) for row in result.all()]
+    except DBAPIError as error:
+        return StatementDriverFailed(
+            error, driver_sql_state(error), error.connection_invalidated,
+        )
+    return _one_row(rows)
+
+
+def _static_sql(statement: PreparedStatement) -> LiteralString:
+    '''The positional text of `statement`: a static statement of the core,
+    with no value of the caller in it (the values are parameters). Pure.'''
+    return cast(LiteralString, statement.positional_sql)
+
+
+def _psycopg_connection_lost(
+    connection: psycopg.Connection[Any] | psycopg.AsyncConnection[Any],
+) -> bool:
+    '''Whether psycopg reports `connection` gone after an error: broken (the
+    server connection failed) or closed. Reads two attributes.'''
+    return connection.broken or connection.closed
 
 
 def cell_values(row: tuple[object, ...]) -> tuple[object, ...]:
