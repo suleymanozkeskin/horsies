@@ -10,6 +10,9 @@ import type {
   AppConfigCheck,
   CoreRefusal,
   DeclaredCodesCheck,
+  DeclaredKeyHorizon,
+  KeyHorizonCheck,
+  KeyHorizonLines,
   MillisecondsFact,
   NativeSendRules,
   NativeTaskOptions,
@@ -28,6 +31,13 @@ export interface CoreChecks {
   checkTaskOptions(facts: TaskOptionsFacts): TaskOptionsCheck;
   /** The `check` line of the crash rule of each stored options text, in list order. */
   crashRuleLines(storedOptions: readonly string[]): readonly string[];
+  /** The `check` text of the app's key horizon and of the declared horizon of each task, in list order. */
+  keyHorizonLines(appHorizonMicros: number, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines;
+  /**
+   * The cap check of the key horizon of the task `taskName` on `queueName` (its declared horizon, else the app's)
+   * under the `rules` of the accepted config.
+   */
+  keyHorizonCheck(rules: NativeSendRules, taskName: string, queueName: string, declared: DeclaredKeyHorizon): KeyHorizonCheck;
 }
 
 /** The facts of an accepted config that the app keeps. */
@@ -99,6 +109,32 @@ function codeRefusals(checks: CoreChecks, record: ContractRecord, path: string):
       const unexpected: never = record.codes;
 
       throw new TypeError(`checkTaskWithCore: codes outside their type: ${String(unexpected)}`);
+    }
+  }
+}
+
+/**
+ * The core's cap check of the key horizon of one listed contract under `rules`: none, or the refusal
+ * `KEY_HORIZON_ABOVE_RETENTION` at `path`.
+ */
+export function keyHorizonRefusals(
+  checks: CoreChecks,
+  rules: NativeSendRules,
+  record: ContractRecord,
+  route: QueueRoute,
+  path: string,
+): readonly HorsiesError[] {
+  const checked = checks.keyHorizonCheck(rules, record.name, route.queueName, record.keyHorizon);
+
+  switch (checked.kind) {
+    case "accepted":
+      return [];
+    case "refused":
+      return [refusalOfCore(path, checked.refusal)];
+    default: {
+      const unexpected: never = checked;
+
+      throw new TypeError(`keyHorizonRefusals: an outcome outside its type: ${String(unexpected)}`);
     }
   }
 }

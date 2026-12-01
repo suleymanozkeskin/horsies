@@ -134,8 +134,6 @@ __all__ = [
     'KEEPALIVE_PROBES_MAX',
     'TCP_USER_TIMEOUT_MS_MIN',
     'TCP_USER_TIMEOUT_MS_MAX',
-    'RESERVATION_WINDOW_MICROS_MIN',
-    'RESERVATION_WINDOW_MICROS_MAX',
     'TASK_LIMIT_MIN',
     'TASK_LIMIT_MAX',
     'MEMORY_LIMIT_MB_MIN',
@@ -218,6 +216,8 @@ __all__ = [
     'OUTAGE_DURATION_MS_MAX',
     'MANIFEST_VERSION_MIN',
     'MANIFEST_VERSION_MAX',
+    'KEY_HORIZON_MICROS_MIN',
+    'KEY_HORIZON_MICROS_MAX',
 ]
 
 MANIFEST_VERSION: Final = 1
@@ -234,9 +234,6 @@ KEEPALIVE_PROBES_MAX: Final = 127
 
 TCP_USER_TIMEOUT_MS_MIN: Final = 1
 TCP_USER_TIMEOUT_MS_MAX: Final = 2147483647
-
-RESERVATION_WINDOW_MICROS_MIN: Final = 1
-RESERVATION_WINDOW_MICROS_MAX: Final = 2592000000000
 
 TASK_LIMIT_MIN: Final = 1
 TASK_LIMIT_MAX: Final = 2147483647
@@ -360,6 +357,9 @@ OUTAGE_DURATION_MS_MAX: Final = 3600000
 
 MANIFEST_VERSION_MIN: Final = 1
 MANIFEST_VERSION_MAX: Final = 1
+
+KEY_HORIZON_MICROS_MIN: Final = 1
+KEY_HORIZON_MICROS_MAX: Final = 157680000000000
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -492,13 +492,12 @@ class WorkerDatabaseManifest:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SendManifest:
-    """Send policy of a handle."""
+    """Send policy of a handle. The key horizon of a keyed send is not a
+    policy of the handle: each send carries its own (`SendKey`).
+    """
 
     retain_rerun_input_default: bool
     """Keep the rerun input at enqueue when the task does not choose."""
-
-    idempotency_reservation_window: int
-    """The reservation window of a keyed send, in microseconds."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1443,6 +1442,12 @@ class WorkerManifest:
 
     outage_tolerance: OutageToleranceManifest
     """What the workers do while the database is away."""
+
+    idempotency_key_horizon: int
+    """The app's idempotency key horizon (`AppConfig.idempotency_key_horizon`),
+    in microseconds. The worker sends no keyed task; the field keeps the
+    worker's app config whole.
+    """
 
     tasks: dict[str, TaskManifest]
     """The facts of each task that the worker registered, by task name."""

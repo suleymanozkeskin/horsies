@@ -10,6 +10,7 @@ are replaced; their own tests are in ``test_shared_lifecycle``.
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import json
@@ -94,6 +95,7 @@ of a run frame. The core codec refuses a smaller one, as the stored
 APP = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://u:p@localhost/unused'),
         ),

@@ -3,6 +3,7 @@ the worker reads them (`horsies._core.crash_rule_of_stored_options`), and the
 `check` line it carries."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import pytest
 
@@ -24,6 +25,7 @@ def _app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(_DATABASE_URL)),
         ),

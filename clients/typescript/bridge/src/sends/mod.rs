@@ -6,6 +6,8 @@
 //! - `task_options`: the pure check of the options of a task, and its stored
 //!   options text.
 //! - `send`: the rules of each send of an accepted config, and the enqueue.
+//! - `key_horizon`: the key horizon of a task and of a keyed send, its cap
+//!   check and its `check` text.
 //! - `task_reads`: the result read and wait, the task info read, the role of
 //!   this process.
 //! - `producer_handle`: the handle that a send or a task read goes through:
@@ -18,6 +20,7 @@ pub mod checks;
 #[cfg(feature = "test-probes")]
 pub mod child_producer_probe;
 pub mod early_end;
+pub mod key_horizon;
 pub mod producer_handle;
 pub mod refusals;
 pub mod send;

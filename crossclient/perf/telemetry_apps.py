@@ -17,6 +17,7 @@ cost of a network export.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from collections.abc import Sequence
 from functools import cache
@@ -131,6 +132,7 @@ def telemetry_drain_app(dsn: str, app_telemetry: AppTelemetry) -> DrainApp:
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=drain_broker(dsn),
             worker_profiles=DRAIN_WORKER_PROFILES,
             tracing=tracing_setting(app_telemetry),
@@ -155,6 +157,7 @@ def telemetry_public_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=public_call_broker(dsn),
             tracing=tracing_setting(app_telemetry),
         ),

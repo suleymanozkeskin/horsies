@@ -47,9 +47,10 @@ use horsies_core::web::MAX_OPEN_EVENT_STREAMS;
 use horsies_core::{
     DEFAULT_MAX_CATCH_UP_RUNS, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY,
     DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS, DEFAULT_SCHEDULE_ENABLED, DEFAULT_SCHEDULE_TIMEZONE,
-    IDEMPOTENCY_KEY_MAX_BYTES, LIVENESS_LOCK_LOST_EXIT_CODE, MAX_CHECK_SUBWORKFLOW_BUILDS,
-    MAX_SUBWORKFLOW_DEPTH, MAX_WAIT_LIMIT_MS, RUNNER_HEARTBEAT_LOST_EXIT_CODE, TASK_LIST_BOUND,
-    WORKER_HISTORY_ROW_BOUND, WORKER_PING_WAIT_BOUND,
+    IDEMPOTENCY_KEY_MAX_BYTES, IDEMPOTENCY_WINDOW_MAX_DAYS, LIVENESS_LOCK_LOST_EXIT_CODE,
+    MAX_CHECK_SUBWORKFLOW_BUILDS, MAX_SUBWORKFLOW_DEPTH, MAX_WAIT_LIMIT_MS,
+    RUNNER_HEARTBEAT_LOST_EXIT_CODE, TASK_LIST_BOUND, WORKER_HISTORY_ROW_BOUND,
+    WORKER_PING_WAIT_BOUND,
 };
 
 use crate::output::{catalog_file, GeneratedFile};
@@ -368,7 +369,7 @@ fn codec_constants() -> Vec<PublishedConstant> {
 /// task.
 const SEND_BOUNDS_MODULE: &str = "send_bounds";
 
-const SEND_CONSTANTS: [PublishedConstant; 4] = [
+const SEND_CONSTANTS: [PublishedConstant; 5] = [
     PublishedConstant::Integer {
         name: "MAX_WAIT_LIMIT_MS",
         value: MAX_WAIT_LIMIT_MS as i128,
@@ -376,6 +377,10 @@ const SEND_CONSTANTS: [PublishedConstant; 4] = [
     PublishedConstant::Integer {
         name: "IDEMPOTENCY_KEY_MAX_BYTES",
         value: IDEMPOTENCY_KEY_MAX_BYTES as i128,
+    },
+    PublishedConstant::Integer {
+        name: "IDEMPOTENCY_WINDOW_MAX_DAYS",
+        value: IDEMPOTENCY_WINDOW_MAX_DAYS as i128,
     },
     PublishedConstant::Text {
         name: "DEFAULT_QUEUE_NAME",
@@ -891,15 +896,20 @@ mod tests {
     }
 
     #[test]
-    fn the_send_bounds_hold_the_longest_wait_the_key_bound_and_the_default_route() {
+    fn the_send_bounds_hold_the_longest_wait_the_key_bound_the_rerun_window_and_the_default_route()
+    {
         assert_eq!(
             module_of("send_bounds"),
             format!(
-                "{GENERATED_HEADER}\n{}{}{}{}",
+                "{GENERATED_HEADER}\n{}{}{}{}{}",
                 integer_statement("MAX_WAIT_LIMIT_MS", i128::from(MAX_WAIT_LIMIT_MS)),
                 integer_statement(
                     "IDEMPOTENCY_KEY_MAX_BYTES",
                     IDEMPOTENCY_KEY_MAX_BYTES as i128
+                ),
+                integer_statement(
+                    "IDEMPOTENCY_WINDOW_MAX_DAYS",
+                    i128::from(IDEMPOTENCY_WINDOW_MAX_DAYS)
                 ),
                 text_statement("DEFAULT_QUEUE_NAME", DEFAULT_QUEUE_NAME),
                 integer_statement("DEFAULT_QUEUE_PRIORITY", DEFAULT_QUEUE_PRIORITY as i128),

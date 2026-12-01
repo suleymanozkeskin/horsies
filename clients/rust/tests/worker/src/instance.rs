@@ -154,6 +154,7 @@ impl Instance {
         let mut config = AppConfig::from_database_url(
             with_short_connect_timeout(&connection.database_url),
             horsies::OutageTolerance::none(),
+            horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
         );
         config.database.pool_size = POOL_SIZE;
         config.database.max_overflow = POOL_OVERFLOW;

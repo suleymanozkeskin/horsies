@@ -4,6 +4,7 @@
 import { isEngineKey } from "../codec/engine-keys.ts";
 import { memberPath } from "../codec/refusal.ts";
 import type { Execution } from "../_catalog/monitoring_models.ts";
+import { type KeyHorizonSetting, keyHorizonRule, NO_KEY_HORIZON, parseKeyHorizonSetting } from "../config/key-horizon.ts";
 import type { AnyWire } from "../wire/infer.ts";
 import type { ContextUse } from "./define-task.ts";
 import type { ParameterSchema, StandardSchemaMarker, ZodSchemaLike } from "./schema.ts";
@@ -69,7 +70,9 @@ export type DefinitionRefused =
   /** A parameter name that is not an identifier, that the engine fills, or that only the engine writes. */
   | { readonly rule: "ParameterName"; readonly path: string; readonly detail: string }
   /** An `errorCodes` list with no code. */
-  | { readonly rule: "ErrorCodes"; readonly path: "errorCodes"; readonly detail: string };
+  | { readonly rule: "ErrorCodes"; readonly path: "errorCodes"; readonly detail: string }
+  /** An `idempotencyKeyHorizon` that is not a key horizon. */
+  | { readonly rule: "KeyHorizon"; readonly path: "idempotencyKeyHorizon"; readonly detail: string };
 
 /** The facts of one contract. Frozen. */
 export type ContractRecord = {
@@ -82,6 +85,11 @@ export type ContractRecord = {
   readonly timeout: MillisecondsSetting;
   readonly cancelGrace: MillisecondsSetting;
   readonly retry: RetrySetting;
+  /**
+   * The key horizon that the task declares for its keyed sends, or none (the app's applies). A record with a refused
+   * horizon holds none and has the refusal: it never compiles.
+   */
+  readonly keyHorizon: KeyHorizonSetting;
   /** Whether the task takes the workflow context (`workflowContext: true`). */
   readonly context: ContextUse;
   readonly refusals: readonly DefinitionRefused[];
@@ -98,6 +106,7 @@ export type DefinitionFields = {
   readonly retryPolicy?: RetryFields;
   readonly timeoutMs?: number;
   readonly cancelGraceMs?: number;
+  readonly idempotencyKeyHorizon?: Temporal.Duration;
   readonly workflowContext?: boolean;
 };
 
@@ -147,10 +156,14 @@ export function isContract(value: object): boolean {
 function recordOf(fields: DefinitionFields): ContractRecord {
   const parameters = Object.keys(fields.input).map((name) => parameterSource(fields.input, name));
   const output = schemaSource(fields.output);
+  const keyHorizon = parseKeyHorizonSetting(fields.idempotencyKeyHorizon);
 
   const refusals = [
     ...taskNameRefusals(fields.name),
     ...errorCodesRefusals(fields.errorCodes),
+    ...(keyHorizon.ok
+      ? []
+      : [{ rule: "KeyHorizon", path: "idempotencyKeyHorizon", detail: keyHorizonRule(keyHorizon.error) } as const]),
     ...parameters.flatMap((parameter) => parameterNameRefusals(parameter.name, memberPath("input", parameter.name))),
   ];
 
@@ -167,6 +180,7 @@ function recordOf(fields: DefinitionFields): ContractRecord {
     timeout: millisecondsSetting(fields.timeoutMs),
     cancelGrace: millisecondsSetting(fields.cancelGraceMs),
     retry: retrySetting(fields.retryPolicy),
+    keyHorizon: keyHorizon.ok ? keyHorizon.value : NO_KEY_HORIZON,
     context: fields.workflowContext === true ? "takesContext" : "noContext",
     refusals: Object.freeze(refusals),
   };

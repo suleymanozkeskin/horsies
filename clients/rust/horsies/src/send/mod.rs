@@ -9,7 +9,7 @@ mod options;
 
 pub use catalog::TaskFunctionNotFound;
 pub use function::{TaskFunction, TaskFunctionWithOptions};
-pub use options::{SendRetention, TaskSendOptions};
+pub use options::{IdempotencyKey, IdempotencyKeyInvalid, SendRetention, TaskSendOptions};
 
 pub(crate) use catalog::TaskFunctions;
 #[cfg(test)]

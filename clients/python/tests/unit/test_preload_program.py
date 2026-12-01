@@ -38,6 +38,7 @@ REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[2]
 CHILDREN: Final = 2
 
 APP_HEAD: Final = """
+from datetime import timedelta
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
@@ -47,6 +48,7 @@ from horsies.core.models.queues import QueueMode
 app = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url='postgresql://u:p@localhost/none'),
     ),

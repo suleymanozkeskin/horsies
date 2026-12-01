@@ -7,6 +7,7 @@ field `handlers` and the public module `horsies.telemetry`.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import dataclasses
 import functools
@@ -47,6 +48,7 @@ def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@localhost/db')
             ),

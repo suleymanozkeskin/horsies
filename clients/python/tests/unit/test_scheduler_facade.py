@@ -71,6 +71,7 @@ def _app(
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(
                 database_url=SecretStr(_DATABASE_URL),
@@ -283,6 +284,7 @@ class TestOptionsThatDoNotEncode:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 queue_mode=QueueMode.DEFAULT,
                 database=PostgresConfig(database_url=SecretStr(_DATABASE_URL)),
                 schedule=schedule_config,
@@ -362,6 +364,7 @@ class TestInit:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 queue_mode=QueueMode.DEFAULT,
                 database=PostgresConfig(database_url=SecretStr(_DATABASE_URL)),
             ),

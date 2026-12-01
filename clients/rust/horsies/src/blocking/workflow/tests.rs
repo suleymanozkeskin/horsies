@@ -15,6 +15,7 @@ fn app() -> Horsies {
     Horsies::new(AppConfig::from_database_url(
         "postgresql://127.0.0.1:1/nothing",
         crate::OutageTolerance::none(),
+        crate::TEST_KEY_HORIZON,
     ))
     .unwrap()
 }

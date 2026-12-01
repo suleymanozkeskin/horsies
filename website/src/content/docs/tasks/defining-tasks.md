@@ -15,11 +15,13 @@ Define tasks by decorating functions with `@app.task()` and returning `Result[T,
 ### Basic Task
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Err, Ok, Result, TaskError, JsonValue
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 )
 app = Horsies(config)
@@ -433,11 +435,13 @@ def call_api() -> Result[dict[str, JsonValue], TaskError]:
 A mapper on `AppConfig` applies to all tasks:
 
 ```python
+from datetime import timedelta
 from horsies import OutageTolerance
 from pydantic import SecretStr
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
     exception_mapper={
         TimeoutError: "TIMEOUT",
@@ -778,6 +782,7 @@ def task_two() -> Result[str, TaskError]:
 | `timeout_ms` | `int` | No | Execution time limit in milliseconds, from 1000 to `MAX_TASK_TIMEOUT_MS` (4,294,967,295), measured from the moment a child takes the task. On expiry the child process is killed and the task fails with `TASK_TIMEOUT` |
 | `execution` | `Execution` | No | How a worker runs the task: `ISOLATED` (default), `SHARED_ASYNC` or `SHARED_THREAD`. See [Choose the Execution Class](#choose-the-execution-class) |
 | `cancel_grace_ms` | `int` | No | `ISOLATED` and `SHARED_ASYNC`. The time to stop after a cancel, from 100 to 10,000 ms. `SHARED_ASYNC`: default 1,000 ms, then a second cancel. `ISOLATED`: no default; when set, the worker kills the child of a cancelled task that has not stopped by then. See [Cancellation](#cancellation) |
+| `idempotency_key_horizon` | `timedelta` | No | The key horizon of the task's keyed sends, in place of `AppConfig.idempotency_key_horizon`: 1 microsecond to 1825 days (`KEY_HORIZON_INVALID`), at most the retention period of the task's queue (`KEY_HORIZON_ABOVE_RETENTION`). See [The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon) |
 
 **Returns:** For a `def` function, a `TaskFunction`: a direct call returns the `Result`. For an `async def` function, an `AsyncTaskFunction`: a direct call returns a coroutine, and `await` gives the `Result`. Both send with `.send()` / `.send_async()`. A function whose first parameter is `runtime: TaskRuntime` gives a `RuntimeTaskFunction` or an `AsyncRuntimeTaskFunction`: the sends do not take the runtime, and a direct call takes it first. See [Task Runtime](#task-runtime).
 

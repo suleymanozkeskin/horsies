@@ -20,6 +20,6 @@ function handlerCallOutcome(app: Horsies): string {
   }
 }
 
-const created = Horsies.create({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] });
+const created = Horsies.create({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [] });
 
 parentPort?.postMessage(created.ok ? handlerCallOutcome(created.value) : "createRefused");

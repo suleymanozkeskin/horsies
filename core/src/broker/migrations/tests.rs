@@ -3595,24 +3595,22 @@ fn installation_position() -> usize {
         .expect("migration 1013 is a link of the chain")
 }
 
-/// Migration 1013 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, and its checksum is
-/// SHA-384 of its file. Its text names no schema, holds no transaction
+/// Migration 1013 is the fourteenth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, and its checksum
+/// is SHA-384 of its file. Its text names no schema, holds no transaction
 /// control, drops nothing, alters nothing and replaces nothing: it creates
 /// one table (`horsies_installation`), writes its one row with an id from
 /// `gen_random_uuid()`, and creates one function
-/// (`horsies_reset_installation`). The file list of the harnesses ends with
-/// this file.
+/// (`horsies_reset_installation`). The file list of the harnesses holds this
+/// file after the file of 1012, and migration 1014 follows it.
 #[test]
-fn the_installation_is_the_newest_migration() {
+fn the_installation_is_the_fourteenth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
+    let (version, name, text) = LATER_MIGRATION_FILES[12];
     let position = installation_position();
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(position, chain.len() - 1);
+    let migration = &chain[position];
+    assert_eq!(position, 13);
+    assert_eq!(key_horizon_position(), position + 1);
     assert_eq!(version, INSTALLATION_MIGRATION_VERSION);
     assert_eq!(migration.version, 1013);
     assert_eq!(migration.description, "installation");
@@ -3632,7 +3630,6 @@ fn the_installation_is_the_newest_migration() {
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
     );
-    assert_eq!(expected_schema_version(), INSTALLATION_MIGRATION_VERSION);
     assert!(
         !text.contains("public."),
         "the migration names the public schema"
@@ -3676,10 +3673,354 @@ fn the_installation_is_the_newest_migration() {
     );
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 12],
+        (version, name, text)
+    );
+}
+
+/// The position of migration 1014 in the embedded chain: the number of
+/// migrations that a database before it holds.
+fn key_horizon_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == KEY_HORIZON_MIGRATION_VERSION)
+        .expect("migration 1014 is a link of the chain")
+}
+
+/// Migration 1014 is the fifteenth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, and its checksum
+/// is SHA-384 of its file. Its text names no schema and holds no transaction
+/// control. It replaces one function in place
+/// (`horsies_key_reservation_claim`, bound 1825 days), and replaces the CHECK
+/// `horsies_key_reservations_window_range`: dropped, then added `NOT VALID`.
+/// It validates nothing (migration 1015 does), creates nothing else and
+/// writes no row. Migration 1015 follows it.
+#[test]
+fn the_key_horizon_is_the_fifteenth_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[13];
+    let position = key_horizon_position();
+    let migration = &chain[position];
+    assert_eq!(position, 14);
+    assert_eq!(key_horizon_validate_position(), position + 1);
+    assert_eq!(version, KEY_HORIZON_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1014);
+    assert_eq!(migration.description, "key horizon");
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements: Vec<String> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .map(|line| line.trim().to_uppercase())
+        .collect();
+    for statement in &statements {
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in ["CREATE TABLE", "CREATE INDEX", "UPDATE "] {
+            assert!(
+                !statement.starts_with(refused),
+                "the migration does more than the bound: {statement}"
+            );
+        }
+    }
+    assert_eq!(text.matches("\nCREATE OR REPLACE FUNCTION ").count(), 1);
+    assert_eq!(
+        text.matches("\nCREATE OR REPLACE FUNCTION horsies_key_reservation_claim(")
+            .count(),
+        1
+    );
+    assert_eq!(text.matches("\nCREATE FUNCTION ").count(), 0);
+    assert_eq!(
+        text.matches("OR p_reservation_window > interval '1825 days' THEN")
+            .count(),
+        1
+    );
+    assert_eq!(text.matches("\nALTER TABLE ").count(), 2);
+    assert!(
+        !text.contains("VALIDATE CONSTRAINT"),
+        "1015 validates the CHECK"
+    );
+    assert_eq!(
+        text.matches(
+            "\nALTER TABLE horsies_key_reservations DROP CONSTRAINT \
+             horsies_key_reservations_window_range;"
+        )
+        .count(),
+        1
+    );
+    assert_eq!(
+        text.matches(
+            "reservation_window > interval '0' AND reservation_window <= interval '1825 days'\n\
+             ) NOT VALID;"
+        )
+        .count(),
+        1
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 13],
+        (version, name, text)
+    );
+}
+
+/// The position of migration 1015 in the embedded chain.
+fn key_horizon_validate_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == KEY_HORIZON_VALIDATE_MIGRATION_VERSION)
+        .expect("migration 1015 is a link of the chain")
+}
+
+/// Migration 1015 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, and its checksum is
+/// SHA-384 of its file. Its text names no schema, holds no transaction
+/// control, and has one statement: the validation of the CHECK
+/// `horsies_key_reservations_window_range`, in a transaction apart from the
+/// ACCESS EXCLUSIVE of migration 1014. The file list of the harnesses ends
+/// with this file.
+#[test]
+fn the_key_horizon_validation_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    let position = key_horizon_validate_position();
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(position, chain.len() - 1);
+    assert_eq!(version, KEY_HORIZON_VALIDATE_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1015);
+    assert_eq!(migration.description, "key horizon validate");
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        KEY_HORIZON_VALIDATE_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let statements: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--") && !line.trim().is_empty())
+        .collect();
+    assert_eq!(
+        statements,
+        ["ALTER TABLE horsies_key_reservations VALIDATE CONSTRAINT \
+          horsies_key_reservations_window_range;"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
+}
+
+/// A build whose chain ends before migration 1015 meets a database that
+/// applied migration 1015: the classification refuses it as newer.
+#[test]
+fn a_chain_without_the_key_horizon_validation_refuses_a_database_that_has_it() {
+    let chain = embedded_migrations();
+    let position = key_horizon_validate_position();
+    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
+
+    assert_eq!(
+        classify(ledger(applied, RUST), &chain[..position]),
+        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+            stored: KEY_HORIZON_VALIDATE_MIGRATION_VERSION,
+            own: chain[position - 1].version,
+        })),
+    );
+}
+
+/// A build whose chain ends before migration 1014 meets a database that
+/// applied migration 1014: the classification refuses it as newer.
+#[test]
+fn a_chain_without_the_key_horizon_refuses_a_database_that_has_it() {
+    let chain = embedded_migrations();
+    let position = key_horizon_position();
+    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
+
+    assert_eq!(
+        classify(ledger(applied, RUST), &chain[..position]),
+        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+            stored: KEY_HORIZON_MIGRATION_VERSION,
+            own: chain[position - 1].version,
+        })),
+    );
+}
+
+/// The window CHECK of the key reservations: its definition and whether it
+/// is validated.
+async fn window_check(database: &MigrationTestDatabase) -> (String, bool) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint \
+             WHERE conname = 'horsies_key_reservations_window_range'",
+            &[],
+        )
+        .await
+        .expect("read the window CHECK");
+    (row.get(0), row.get(1))
+}
+
+/// Claims a key with `window` through the key claim of `database`, in a
+/// transaction that rolls back: the claim's answer, or the SQLSTATE of its
+/// refusal.
+async fn claim_with_window(
+    database: &MigrationTestDatabase,
+    window: &str,
+) -> Result<String, String> {
+    let client = database.client();
+    client
+        .batch_execute("BEGIN")
+        .await
+        .expect("begin the claim transaction");
+    let answer = client
+        .query_one(
+            &format!(
+                "SELECT outcome FROM horsies_key_reservation_claim(\
+                 decode(repeat('ab', 32), 'hex'), 1::smallint, {window}, 1::smallint, \
+                 decode(repeat('cd', 32), 'hex'), gen_random_uuid())"
+            ),
+            &[],
+        )
+        .await
+        .map(|row| row.get::<_, String>(0))
+        .map_err(|error| {
+            error
+                .code()
+                .map(|code| code.code().to_owned())
+                .unwrap_or_else(|| error.to_string())
+        });
+    client
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("roll back the claim transaction");
+    answer
+}
+
+/// An upgrade over a database that holds a 30-day reservation applies
+/// migration 1014, then 1015: after 1014 the CHECK admits 1825 days and is
+/// not validated; after 1015 it is validated, the reservation stays, and the
+/// key claim takes a window of 1825 days and refuses one a microsecond
+/// longer. A database before 1014 refused a window above 30 days.
+#[tokio::test]
+async fn the_key_horizon_migration_admits_1825_days_over_stored_reservations() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(ClientFamily::Rust, key_horizon_position())
+        .await;
+    let (before, before_validated) = window_check(&database).await;
+    assert!(before.contains("30 days"), "{before}");
+    assert!(before_validated);
+    assert_eq!(
+        claim_with_window(&database, "interval '31 days'").await,
+        Err("22023".to_owned())
+    );
+    database
+        .client()
+        .batch_execute(
+            "INSERT INTO horsies_key_reservations (idempotency_key_digest, key_scope_version, \
+             fingerprint_version, command_fingerprint, task_id, disposition, reservation_window, \
+             expires_at) VALUES (decode(repeat('ef', 32), 'hex'), 1, 1, \
+             decode(repeat('01', 32), 'hex'), gen_random_uuid(), 'TERMINAL', interval '30 days', \
+             now() + interval '30 days')",
+        )
+        .await
+        .expect("store a 30-day reservation before the migration");
+    database
+        .apply_embedded(
+            ClientFamily::Rust,
+            key_horizon_position(),
+            key_horizon_validate_position(),
+        )
+        .await;
+    let (added, added_validated) = window_check(&database).await;
+    assert!(added.contains("1825 days"), "{added}");
+    assert!(added.contains("NOT VALID"), "{added}");
+    assert!(!added_validated, "1014 adds the CHECK NOT VALID");
+    database
+        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .await
+        .expect("apply migration 1015");
+    let (after, after_validated) = window_check(&database).await;
+    assert!(after.contains("1825 days"), "{after}");
+    assert!(!after.contains("NOT VALID"), "{after}");
+    assert!(after_validated, "the CHECK is validated: {after}");
+    let kept: i64 = database
+        .client()
+        .query_one("SELECT count(*) FROM horsies_key_reservations", &[])
+        .await
+        .expect("count the reservations")
+        .get(0);
+    assert_eq!(kept, 1);
+    assert_eq!(
+        claim_with_window(
+            &database,
+            "157680000000000::bigint * interval '1 microsecond'"
+        )
+        .await,
+        Ok("APPLIED".to_owned())
+    );
+    assert_eq!(
+        claim_with_window(
+            &database,
+            "157680000000001::bigint * interval '1 microsecond'"
+        )
+        .await,
+        Err("22023".to_owned())
+    );
+    let refused_insert = database
+        .client()
+        .batch_execute(
+            "INSERT INTO horsies_key_reservations (idempotency_key_digest, key_scope_version, \
+             fingerprint_version, command_fingerprint, task_id, disposition, reservation_window, \
+             expires_at) VALUES (decode(repeat('02', 32), 'hex'), 1, 1, \
+             decode(repeat('03', 32), 'hex'), gen_random_uuid(), 'LIVE', \
+             157680000000001::bigint * interval '1 microsecond', NULL)",
+        )
+        .await
+        .expect_err("the CHECK refuses a window above 1825 days");
+    assert_eq!(refused_insert.code(), Some(&SqlState::CHECK_VIOLATION));
+    database.drop().await;
 }
 
 /// A build whose chain ends before migration 1013 meets a database that
@@ -5512,6 +5853,8 @@ fn each_migration_declares_how_it_locks() {
             (1011, online),
             (1012, exclusive),
             (1013, online),
+            (1014, online),
+            (1015, online),
         ]
     );
     assert_eq!(
@@ -5811,12 +6154,21 @@ const RECORD_LOCK_WAIT: SqlScript = SqlScript::new(
          SELECT setting::bigint AS lock_timeout_ms FROM pg_settings WHERE name = 'lock_timeout'",
 );
 
-/// The script of a test migration that counts its runs (a sequence is not
-/// rolled back) and then waits for ACCESS EXCLUSIVE on `horsies_tasks`.
+/// The script of a test migration that waits for ACCESS EXCLUSIVE on
+/// `horsies_tasks`. Each time the server refuses the wait with
+/// `lock_not_available` it counts that refusal (a sequence is not rolled
+/// back) and raises the refusal again. The count therefore moves only
+/// after a met wait, never before the wait is tried.
 const ADD_COLUMN_TO_TASKS: SqlScript = SqlScript::new(
     "test_add_column_to_tasks",
-    "SELECT nextval('lock_wait_runs');
-     ALTER TABLE horsies_tasks ADD COLUMN lock_wait_test integer",
+    "DO $migration$
+     BEGIN
+         ALTER TABLE horsies_tasks ADD COLUMN lock_wait_test integer;
+     EXCEPTION WHEN lock_not_available THEN
+         PERFORM nextval('lock_wait_runs');
+         RAISE;
+     END
+     $migration$",
 );
 
 /// The embedded chain and one test migration after it, of `locking`, with
@@ -6139,7 +6491,11 @@ async fn an_exclusive_migration_at_the_own_settled_line_is_a_release_defect() {
         .map(|message| *message)
         .unwrap_or_default();
     assert!(message.contains("release defect"), "{message}");
-    assert!(message.contains("schema migration 1014"), "{message}");
+    let test_version = newest_version(embedded_migrations()) + 1;
+    assert!(
+        message.contains(&format!("schema migration {test_version}")),
+        "{message}"
+    );
     assert!(!relation_exists(&database, "lock_wait_seen").await);
     database.drop().await;
 }
@@ -6226,7 +6582,8 @@ async fn a_lock_wait_met_on_every_run_ends_with_lock_wait_exhausted() {
 }
 
 /// A reader that ends after the first met wait: the next run applies the
-/// migration.
+/// migration. The reader is released only after the server refused the
+/// first run, so the first run cannot succeed.
 #[tokio::test]
 async fn a_lock_wait_that_clears_runs_the_install_again_and_installs() {
     let database = MigrationTestDatabase::create_installed().await;
@@ -6267,7 +6624,7 @@ async fn a_lock_wait_that_clears_runs_the_install_again_and_installs() {
         .expect("a later run installs");
     release.await.expect("the reader ended");
 
-    assert!(lock_wait_runs(&database).await >= 2);
+    assert_eq!(lock_wait_runs(&database).await, 1);
     assert!(tasks_has_test_column(&database).await);
     database.drop().await;
 }

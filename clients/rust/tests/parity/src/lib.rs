@@ -14,8 +14,8 @@ use std::time::Duration;
 use horsies::rerun::{RerunCommand, RerunEnqueuePolicy, RerunOutcome};
 use horsies::{
     blocking_task, task, AppConfig, ChildPreload, CustomErrorCode, Horsies, HorsiesError,
-    IntervalSchedule, IsolatedChildren, IsolatedSetting, PingTarget, RetryPolicy, ScheduleConfig,
-    SchedulePattern, SharedAsyncChildren, SharedAsyncSetting, SharedThreadChildren,
+    IntervalSchedule, IsolatedChildren, IsolatedSetting, KeyHorizon, PingTarget, RetryPolicy,
+    ScheduleConfig, SchedulePattern, SharedAsyncChildren, SharedAsyncSetting, SharedThreadChildren,
     SharedThreadSetting, SubWorkflowParameters, TaskError, TaskErrorCode, TaskOutcome, TaskRuntime,
     TaskSchedule, TaskSendError, TaskSendOptions, WaitLimit, WorkerPong, WorkerProfile,
     WorkflowDefinition, WorkflowDefinitionConfig, WorkflowFunction, WorkflowHandle,
@@ -35,6 +35,16 @@ const PAST_THE_DEADLINE: Duration = Duration::from_secs(30);
 
 /// How long a stopping worker waits for its tasks.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The key horizon of `parity.add_task_horizon`, in days (Python:
+/// `TASK_KEY_HORIZON`): not the app's 1 day, so a send that takes the task's
+/// horizon shows its level.
+pub const TASK_KEY_HORIZON_DAYS: u64 = 3;
+
+/// The key horizon that a send of the key-level scenario names, in
+/// microseconds (Python: `SEND_KEY_HORIZON`): 36 hours and 500 microseconds,
+/// not the app's or the task's, and not a whole second.
+pub const SEND_KEY_HORIZON_MICROS: u64 = (36 * 3_600 * 1_000_000) + 500;
 
 pub const CHAIN_NAME: &str = "parity_chain";
 pub const CHAIN_DEFINITION_KEY: &str = "crossclient.parity.chain.v1";
@@ -84,6 +94,12 @@ fn retry_policy() -> RetryPolicy {
 /// A plain success.
 #[task("parity.add")]
 pub async fn add(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
+    Ok(a + b)
+}
+
+/// A plain success whose keyed sends take the task's key horizon.
+#[task("parity.add_task_horizon", idempotency_key_horizon = KeyHorizon::from_days(TASK_KEY_HORIZON_DAYS))]
+pub async fn add_task_horizon(a: i64, b: i64) -> Result<i64, TaskError<Infallible>> {
     Ok(a + b)
 }
 
@@ -305,7 +321,11 @@ pub struct ParityApp {
 ///
 /// Errors: the config refusal, or the first registration refusal.
 pub fn build_app(database_url: &str) -> Result<ParityApp, HorsiesError> {
-    let mut config = AppConfig::from_database_url(database_url, horsies::OutageTolerance::none());
+    let mut config = AppConfig::from_database_url(
+        database_url,
+        horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
+    );
     config.database.pool_size = 5;
     config.database.max_overflow = 5;
     config.database.retain_rerun_input_default = true;
@@ -313,6 +333,7 @@ pub fn build_app(database_url: &str) -> Result<ParityApp, HorsiesError> {
     config.schedule = Some(schedules());
     let mut app = Horsies::new(config)?;
     let _add = add::register(&mut app)?;
+    let _add_task_horizon = add_task_horizon::register(&mut app)?;
     let _refuse = refuse::register(&mut app)?;
     let _transient = transient::register(&mut app)?;
     let _sleep_past_deadline = sleep_past_deadline::register(&mut app)?;
@@ -406,6 +427,9 @@ pub struct Send {
     pub kwargs: &'static [(&'static str, i64)],
     pub idempotency_key: Option<&'static str>,
     pub form: SendForm,
+    /// The key's own horizon in microseconds, `None` for a key that takes
+    /// the task's or the app's.
+    pub key_horizon_micros: Option<u64>,
 }
 
 /// What an action does to a started workflow.
@@ -477,6 +501,7 @@ const fn send(task_name: &'static str, kwargs: &'static [(&'static str, i64)]) -
         kwargs,
         idempotency_key: None,
         form: SendForm::Direct,
+        key_horizon_micros: None,
     }
 }
 
@@ -563,14 +588,50 @@ pub const SCENARIOS: &[Scenario] = &[
                 kwargs: &[("a", 1), ("b", 1)],
                 idempotency_key: Some("parity-key"),
                 form: SendForm::Direct,
+                key_horizon_micros: None,
             },
             Send {
                 task_name: "parity.add",
                 kwargs: &[("a", 1), ("b", 1)],
                 idempotency_key: Some("parity-key"),
                 form: SendForm::Direct,
+                key_horizon_micros: None,
             },
         ],
+        workflows: &[],
+        actions: &[],
+        worker_start: WorkerStart::BeforeSends,
+        reruns: &[],
+        health: Health::NotPinged,
+    },
+    // The key horizon at each level: the app's (`idempotency_key`), the
+    // task's, the key's.
+    Scenario {
+        name: "idempotency_key_task_horizon",
+        profiles: &[ISOLATED],
+        sends: &[Send {
+            task_name: "parity.add_task_horizon",
+            kwargs: &[("a", 1), ("b", 1)],
+            idempotency_key: Some("parity-key"),
+            form: SendForm::Direct,
+            key_horizon_micros: None,
+        }],
+        workflows: &[],
+        actions: &[],
+        worker_start: WorkerStart::BeforeSends,
+        reruns: &[],
+        health: Health::NotPinged,
+    },
+    Scenario {
+        name: "idempotency_key_key_horizon",
+        profiles: &[ISOLATED],
+        sends: &[Send {
+            task_name: "parity.add_task_horizon",
+            kwargs: &[("a", 1), ("b", 1)],
+            idempotency_key: Some("parity-key"),
+            form: SendForm::Direct,
+            key_horizon_micros: Some(SEND_KEY_HORIZON_MICROS),
+        }],
         workflows: &[],
         actions: &[],
         worker_start: WorkerStart::BeforeSends,
@@ -614,6 +675,7 @@ pub const SCENARIOS: &[Scenario] = &[
             kwargs: &[("a", 4), ("b", 5)],
             idempotency_key: None,
             form: SendForm::RetryOfAsyncContext,
+            key_horizon_micros: None,
         }],
         workflows: &[],
         actions: &[],
@@ -770,15 +832,24 @@ async fn send_one(app: &Horsies, send: &Send) -> Result<Uuid, SendRefused> {
         SendForm::RetryOfAsyncContext => return send_retry(app, send).await,
     }
     let runtime = app.task_runtime();
-    let options = match send.idempotency_key {
-        Some(key) => TaskSendOptions::new().idempotency_key(key),
-        None => TaskSendOptions::new(),
-    };
     let refused = |error: &dyn std::fmt::Display| {
         SendRefused(format!(
             "the send of {} was refused: {error}",
             send.task_name
         ))
+    };
+    let options = match send.idempotency_key {
+        Some(key) => {
+            let key = horsies::IdempotencyKey::new(key).map_err(|error| refused(&error))?;
+            let key = match send.key_horizon_micros {
+                Some(micros) => key.with_horizon(
+                    horsies::KeyHorizon::from_micros(micros).map_err(|error| refused(&error))?,
+                ),
+                None => key,
+            };
+            TaskSendOptions::new().idempotency_key(key)
+        }
+        None => TaskSendOptions::new(),
     };
     let missing = |error: horsies::TaskFunctionNotFound| refused(&error);
     let task_id = match send.task_name {
@@ -788,6 +859,17 @@ async fn send_one(app: &Horsies, send: &Send) -> Result<Uuid, SendRefused> {
                 b: member(send, "b")?,
             };
             add::function(&runtime)
+                .map_err(missing)?
+                .send_with_options(options, input)
+                .await
+                .map(|h| h.task_id())
+        }
+        "parity.add_task_horizon" => {
+            let input = add_task_horizon::Input {
+                a: member(send, "a")?,
+                b: member(send, "b")?,
+            };
+            add_task_horizon::function(&runtime)
                 .map_err(missing)?
                 .send_with_options(options, input)
                 .await

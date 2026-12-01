@@ -1166,6 +1166,7 @@ mod tests {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let handle: TaskHandle<u32, ChargeCode> = app.task_handle(task());
@@ -1190,6 +1191,7 @@ mod tests {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let handle: TaskHandle<u32, ChargeCode> = app.task_handle(task());
@@ -1213,6 +1215,7 @@ mod tests {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let typed = app
@@ -1244,6 +1247,7 @@ mod tests {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let handle: TaskHandle<u32, ChargeCode> = app.task_handle(task());

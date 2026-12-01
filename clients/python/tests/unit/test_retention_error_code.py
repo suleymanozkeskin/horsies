@@ -194,6 +194,7 @@ class TestEveryRefusalCarriesTheCode:
         codes = _raised_codes(
             lambda: AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url=SecretStr(_DB_URL)),
                 retention=RetentionConfig(
                     queue_retention={'absent': timedelta(days=1)}
@@ -209,6 +210,7 @@ class TestEveryRefusalCarriesTheCode:
         with pytest.raises(ConfigurationError) as raised:
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url=SecretStr(_DB_URL)),
                 retention=RetentionConfig(
                     queue_retention={'absent': timedelta(days=1)}

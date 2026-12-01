@@ -112,7 +112,7 @@ horsies check <module> [OPTIONS]
 | `--log-level LEVEL` | WARNING | DEBUG, INFO, WARNING, ERROR, CRITICAL |
 | `--live` | false | Also test broker connectivity (SELECT 1), compare each worker profile with the server connection limit, and read the installation id of the database |
 
-**Output when the check passes** (stdout, exit code 0): the task count, the declared error codes, then the crash rule of each task in name order, then the tracing setting. With `--live`, the line `installation id: <id>` comes before the tracing line. The Rust binary prints the same lines without the tracing line.
+**Output when the check passes** (stdout, exit code 0): the task count, the declared error codes, then the crash rule of each task in name order, then the app's idempotency key horizon and the key horizon of each task in name order, then the tracing setting. With `--live`, the line `installation id: <id>` comes before the tracing line. The Rust binary prints the same lines without the tracing line.
 
 ```text
 ok: all validations passed
@@ -122,6 +122,10 @@ ok: all validations passed
     charge_card: ends FAILED on a crash; a crash is never retried
     send_receipt: retried after a crash, at most 4 attempts
     sync_ledger: ends FAILED on a crash; a crash is never retried
+  idempotency key horizon: 1 d (app)
+    charge_card: 1 d (app)
+    send_receipt: 7 d (task)
+    sync_ledger: 1 d (app)
   tracing: off
 ```
 
@@ -136,6 +140,8 @@ With `--live`, the installation id line is one of these:
 A read of the installation id that fails after the connection check passed refuses the check with `CHECK_INSTALLATION_READ_FAILED` (HRS-232); the note holds the cause.
 
 The crash rule line follows the retry policy of the task ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)): a task whose `retry_for` does not list `WORKER_CRASHED` ends `FAILED` on a crash, and a crash is never retried; a task that lists it retries a crash up to `max_retries + 1` attempts. The line says nothing about the retries of other codes. The section is absent when no task is registered. It adds no refusal and no warning.
+
+Each key horizon line names the horizon in its largest whole unit (`d`, `h`, `min`, `s`, else `µs`) and the level that declares it: `task` for a task's `idempotency_key_horizon`, `app` for `AppConfig.idempotency_key_horizon`. A key of a send can replace either ([The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon)).
 
 **Examples:**
 
@@ -386,6 +392,7 @@ If the module contains exactly one `Horsies` instance, the `:name` suffix can be
 ## Module Discovery
 
 ```python
+from datetime import timedelta
 # instance.py
 from pydantic import SecretStr
 
@@ -393,6 +400,7 @@ from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Res
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb")),
 ))  # Auto-discovered
 
@@ -455,12 +463,14 @@ DATABASE_URL=postgresql://... horsies worker myapp.instance:app --profile defaul
 Use in config:
 
 ```python
+from datetime import timedelta
 from horsies import OutageTolerance
 from pydantic import SecretStr
 import os
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr(os.environ["DATABASE_URL"])),
 )
 ```

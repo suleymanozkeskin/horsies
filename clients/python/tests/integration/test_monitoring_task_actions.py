@@ -94,7 +94,7 @@ async def unreachable_app() -> AsyncGenerator[Horsies, None]:
         ),
         schema_mode=SchemaMode.ASSUME_INITIALIZED,
     )
-    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=broken.config))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=broken.config))
     app._broker = broken  # pyright: ignore[reportPrivateUsage]
     yield app
     await broken.close_async()

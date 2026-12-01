@@ -33,6 +33,7 @@ const sendReceipt = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   queueMode: "custom",
   customQueues: [
     { name: "critical", priority: 1 },
@@ -81,7 +82,8 @@ const app = created.value;
 
 `HorsiesConfig` is `AppConfigInput` plus the contract lists and the
 `schedule` section. Only
-`database.databaseUrl` and `databaseOutageTolerance` are required. A field
+`database.databaseUrl`, `databaseOutageTolerance` and
+`idempotencyKeyHorizon` are required. A field
 that the config leaves out takes the core's default: the package holds no
 copy of a default.
 
@@ -93,6 +95,7 @@ copy of a default.
 | `queueMode`, `customQueues` | `"default"`, or `"custom"` with a non-empty `CustomQueueInput[]` | `concepts/queue-modes` |
 | `database` | `DatabaseConfigInput` | `configuration/broker-config` |
 | `databaseOutageTolerance` | `OutageTolerance`: `OutageTolerance.none()` or `OutageTolerance.tolerate({ durationMs, heldResultsBudget })`; required, no default | `configuration/app-config` (database outage tolerance) |
+| `idempotencyKeyHorizon` | `Temporal.Duration`: how long an idempotency key holds its task after the end of that task; days and smaller units, 1 microsecond to 1825 days; required, no default | `tasks/sending-tasks` (the key horizon) |
 | `clusterWideCap` | `ClusterCapSetting`: `{ kind: "clusterCap", tasks }` or `{ kind: "noClusterCap" }` (the default) | `workers/concurrency` |
 | `claim` | `ClaimMode`: `{ kind: "hardCap", leaseMs? }` or `{ kind: "softCap", prefetchBuffer, leaseMs }` | `workers/concurrency` |
 | `maxClaimRenewAgeMs` | `number` | `workers/heartbeats-recovery` |
@@ -122,6 +125,16 @@ for example `https://suleymanozkeskin.github.io/horsies/configuration/broker-con
   `HRS-230` and a profile budget under `none()` with `HRS-231`; a worker
   refuses to start with `HRS-228` or `HRS-229` when the duration does not
   fit its fail-closed window.
+- `idempotencyKeyHorizon`: the horizon of every keyed send of the app. A
+  task's `idempotencyKeyHorizon` (`defineTask`) replaces it for that task,
+  and a key `{ key, horizon }` replaces both for one send. The value is a
+  `Temporal.Duration` in days and smaller units (a year, a month or a week
+  has no fixed length), a whole number of microseconds, from 1 microsecond
+  to 1825 days: else `Horsies.create` refuses it with `HRS-233`
+  (`KEY_HORIZON_INVALID`). The horizon of each task (its own, else the
+  app's) must be at most the retention period of its queue's history class
+  (30 days by default): else `Horsies.create` refuses the task with
+  `HRS-234` (`KEY_HORIZON_ABOVE_RETENTION`).
 - `resendOnTransientError: true` sends again, up to 3 times, after a send
   fails with a transient database error.
 - `schemaMode` is the mode of the app's core handle: the producer, the
@@ -146,6 +159,7 @@ const buildReport = defineTask({ name: "build_report", input: { format: h.string
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [buildReport],
   schedule: {
     schedules: [
@@ -246,6 +260,7 @@ export const highTrafficConfig: AppConfigInput = {
     tcpKeepalives: { kind: "on", idleSeconds: 30, intervalSeconds: 10, probes: 3 },
   },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
 };
 ```
 
@@ -307,6 +322,7 @@ const resizeImage = defineTask({
 export const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: {
     default: {
       isolated: {
@@ -528,6 +544,7 @@ const greet = defineTask({ name: "greet", input: { name: h.string() }, output: h
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [greet],
 });

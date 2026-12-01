@@ -26,6 +26,7 @@ use crate::core::history::archive::attempts::decode_attempt_snapshot;
 use crate::core::history::archive::versions::{JSON_CONTENT_TYPE, JSON_UTF8_CODEC};
 use crate::core::history::enqueue::{prepare_enqueue_facts_with_lineage, EnqueuePreparationError};
 use crate::core::history::errors::HistoryError;
+use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::history::identity::keys::IdempotencyKeyError;
 use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};
 use crate::core::history::reads::detail::TaskAbsenceReason;
@@ -572,12 +573,21 @@ fn prepare_write(
         Err(refused) => return RerunPreparation::IdMintRefused(refused),
     };
     // The policy was checked at construction (`validate_reservation_window`):
-    // at most 30 days, a whole number of microseconds.
-    let window_micros = policy
+    // above zero, at most 30 days, a whole number of microseconds, so it is a
+    // key horizon.
+    let window = policy
         .reservation_window()
         .num_microseconds()
-        .expect("a checked window of at most 30 days fits an i64 count of microseconds");
-    let key = EnqueueKey::of(facts.idempotency_key_digest, window_micros);
+        .and_then(|micros| u64::try_from(micros).ok())
+        .and_then(|micros| KeyHorizon::from_micros(micros).ok())
+        .expect("a checked window of at most 30 days is a key horizon");
+    let key = match facts.idempotency_key_digest {
+        Some(digest) => EnqueueKey::Keyed {
+            digest,
+            horizon: window,
+        },
+        None => EnqueueKey::Unkeyed,
+    };
     let (key_kind, key_scope_version, key_window_micros) = key.columns();
     let (trace_kind, trace_carrier, trace_id) = command.trace().columns();
     let values = vec![

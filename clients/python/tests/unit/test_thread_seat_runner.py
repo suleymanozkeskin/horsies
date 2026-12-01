@@ -9,6 +9,7 @@ them is; with a real database they are covered in ``tests/integration``.
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 import threading
@@ -79,6 +80,7 @@ TASK_ID: Final = uuid.UUID('0190f2d8-7c1e-7a3b-9f00-000000000041')
 APP = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://u:p@localhost/unused'),
         ),

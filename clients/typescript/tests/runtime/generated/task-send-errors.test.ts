@@ -22,6 +22,7 @@ void describe("taskSendCoreErrorFromNative on this runtime", () => {
           enqueue_delay_seconds: null,
           task_options: null,
           idempotency_key: null,
+          idempotency_key_horizon_micros: null,
           retention_class_key: null,
         },
         message: "connection refused",

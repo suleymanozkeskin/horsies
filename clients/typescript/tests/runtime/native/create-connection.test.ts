@@ -25,6 +25,7 @@ const SAME_URL_TEXT = "must not use the transaction-pool URL";
 function createPooled(pooled: string, session: string): ReturnType<typeof Horsies.create> {
   return Horsies.create({
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     database: {
       databaseUrl: { kind: "value", value: pooled },
       connection: { kind: "pgbouncerTransaction", sessionDatabaseUrl: { kind: "value", value: session } },

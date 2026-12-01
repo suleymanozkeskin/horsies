@@ -12,6 +12,7 @@ Covers:
 - horsies check reserved-code collision detection
 """
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 from enum import Enum as _Enum
@@ -476,6 +477,7 @@ class TestCheckReservedCodeCollision:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url='postgresql://x/y'),
                 exception_mapper={ValueError: 'DATABASE_ERROR'},
             ),
@@ -498,6 +500,7 @@ class TestCheckReservedCodeCollision:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url='postgresql://x/y'),
                 default_unhandled_error_code='DATABASE_ERROR',
             ),
@@ -519,6 +522,7 @@ class TestCheckReservedCodeCollision:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url='postgresql://x/y'),
             ),
         )
@@ -538,6 +542,7 @@ class TestCheckReservedCodeCollision:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url='postgresql://x/y'),
                 exception_mapper={ValueError: 'MY_CUSTOM_CODE'},
             ),
@@ -559,6 +564,7 @@ class TestCheckReservedCodeCollision:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://x/y'),
                 ),
@@ -578,6 +584,7 @@ class TestCheckReservedCodeCollision:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://x/y'),
                 ),
@@ -598,6 +605,7 @@ class TestCheckReservedCodeCollision:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url='postgresql://x/y'),
             ),
         )
@@ -629,6 +637,7 @@ class TestCheckReservedCodeCollision:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url='postgresql://x/y'),
                 exception_mapper=MappingProxyType({ValueError: 'DATABASE_ERROR'}),
             ),

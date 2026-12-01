@@ -67,6 +67,7 @@ from horsies.core.models.task_send_types import (
 )
 from horsies.core.models.tasks import TaskError
 from horsies.core.types.result import Ok, Result, is_err, is_ok
+from horsies.core.models.key_horizon import SendKey
 from tests.task_ids import mint_task_id
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -95,6 +96,7 @@ def unreachable_app(unreachable_broker: PostgresBroker) -> Horsies:
     horsies_app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)),
         ),
@@ -142,7 +144,7 @@ def _error_of(result: Result[Any, DatabaseEnqueueError]) -> DatabaseEnqueueError
             id='command-rule',
         ),
         pytest.param(
-            {'idempotency_key': 'k' * 256},
+            {'idempotency_key': SendKey(key='k' * 256, horizon_micros=86_400_000_000)},
             f'idempotency key refused for {TASK_NAME}: '
             'idempotency key must be at most 255 UTF-8 bytes',
             'idempotency key must be at most 255 UTF-8 bytes',
@@ -351,7 +353,7 @@ async def test_a_key_that_another_task_holds_is_idempotency_key_conflict(
         send_kind=SendKind.FIRST,
         input_json='{"value":2}',
         sent_at=datetime.now(timezone.utc),
-        idempotency_key=key,
+        idempotency_key=SendKey(key=key, horizon_micros=86_400_000_000),
     )
 
     assert is_err(error)

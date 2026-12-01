@@ -164,6 +164,7 @@ async fn the_boot_logs_the_memory_fit_then_the_connection_fit_and_the_worker_sta
     let app_config = AppConfig::from_database_url(
         migrated_database_url().await,
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     );
     let broker = Arc::new(
         PostgresBroker::connect_worker_with(&app_config.database, crate::ClientFamily::Rust)

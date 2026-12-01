@@ -1,18 +1,38 @@
 // The options of a send and their check. A delay is the only start option, as in both other clients.
 
 import { WHOLE_SECONDS_MAX, WHOLE_SECONDS_MIN } from "../_catalog/manifest.ts";
-import type { DeadlineFact, DelayFact, OptionalText, RetentionChoice } from "../native/sends/addon.ts";
+import type { DeadlineFact, DelayFact, RetentionChoice } from "../native/sends/addon.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { instantText } from "../codec/temporal-text.ts";
+import { isString } from "../codec/values.ts";
 import { IDEMPOTENCY_KEY_MAX_BYTES } from "../_catalog/send_bounds.ts";
+import { type KeyHorizonSetting, keyHorizonRule, NO_KEY_HORIZON, parseKeyHorizon } from "../config/key-horizon.ts";
 
 /** The retention of the task's history record: a period of whole days that the app registers, or forever. */
 export type SendRetention = { readonly kind: "period"; readonly days: number } | { readonly kind: "forever" };
 
+/**
+ * An idempotency key with its own horizon: `key` holds the task for `horizon` after the end of that task, in place of
+ * the task's horizon and the app's.
+ */
+export interface IdempotencyKey {
+  /** 1 to 255 UTF-8 bytes. */
+  readonly key: string;
+  /**
+   * A `Temporal.Duration` in days and smaller units, from 1 microsecond to 1825 days, and at most the retention period
+   * of the send's history record.
+   */
+  readonly horizon: Temporal.Duration;
+}
+
 /** The options of `app.send`. */
 export interface TaskSendOptions {
-  /** A key of 1 to 255 UTF-8 bytes: a second send with the key in its reservation window gives the first task. */
-  readonly idempotencyKey?: string;
+  /**
+   * A key of 1 to 255 UTF-8 bytes: until its horizon after the end of the first task, a second send of the task with
+   * the key gives the first task. The horizon is the task's `idempotencyKeyHorizon`, else the app's; a key of the form
+   * `{ key, horizon }` names its own.
+   */
+  readonly idempotencyKey?: string | IdempotencyKey;
   /** The task expires if no worker starts it before this instant. Cut to the microsecond, toward the past. */
   readonly goodUntil?: Temporal.Instant;
   /** Whole seconds before a worker may start the task: 0 to 4,294,967,295. */
@@ -21,9 +41,14 @@ export interface TaskSendOptions {
   readonly retention?: SendRetention;
 }
 
+/** The key of one send: no key, or the key text and the horizon that the key declares (none: the task's or the app's). */
+export type CheckedSendKey =
+  | { readonly kind: "unkeyed" }
+  | { readonly kind: "keyed"; readonly key: string; readonly horizon: KeyHorizonSetting };
+
 /** The checked options of one send, as the core takes them. */
 export type CheckedSendOptions = {
-  readonly idempotencyKey: OptionalText;
+  readonly idempotencyKey: CheckedSendKey;
   readonly deadline: DeadlineFact;
   readonly delay: DelayFact;
   readonly retention: RetentionChoice;
@@ -68,11 +93,31 @@ export function checkSendOptions(options: TaskSendOptions): Result<CheckedSendOp
   );
 }
 
-function checkKey(key: string | undefined): Result<OptionalText, SendOptionRefused> {
+function checkKey(key: string | IdempotencyKey | undefined): Result<CheckedSendKey, SendOptionRefused> {
   if (key === undefined) {
-    return ok({ kind: "none" });
+    return ok({ kind: "unkeyed" });
   }
 
+  if (isString(key)) {
+    return checkKeyText(key, NO_KEY_HORIZON);
+  }
+
+  // A JavaScript caller can pass any value as the key of `{ key, horizon }`.
+  if (!isString(key.key)) {
+    return refuse("idempotencyKey", "a key is text");
+  }
+
+  const horizon = parseKeyHorizon(key.horizon);
+
+  if (!horizon.ok) {
+    return refuse("idempotencyKey", `horizon: ${keyHorizonRule(horizon.error)}`);
+  }
+
+  return checkKeyText(key.key, Object.freeze({ kind: "declared", micros: horizon.value }));
+}
+
+/** The keyed send of `key` with `horizon`, or the refusal of a key text that the core cannot store. Pure. */
+function checkKeyText(key: string, horizon: KeyHorizonSetting): Result<CheckedSendKey, SendOptionRefused> {
   const bytes = Buffer.byteLength(key, "utf8");
 
   if (!key.isWellFormed()) {
@@ -83,7 +128,7 @@ function checkKey(key: string | undefined): Result<OptionalText, SendOptionRefus
     return refuse("idempotencyKey", `a key has 1 to ${IDEMPOTENCY_KEY_MAX_BYTES} UTF-8 bytes`);
   }
 
-  return ok({ kind: "text", text: key });
+  return ok({ kind: "keyed", key, horizon });
 }
 
 function checkDeadline(goodUntil: Temporal.Instant | undefined): Result<DeadlineFact, SendOptionRefused> {

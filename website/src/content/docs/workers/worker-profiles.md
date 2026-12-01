@@ -36,6 +36,7 @@ from horsies import (
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),
@@ -106,6 +107,7 @@ io_profile = WorkerProfile(
 A worker runs `SHARED_ASYNC` tasks on shared async children and `SHARED_THREAD` tasks on shared thread children. What runs where, the timeouts and the rules for task authors are on [Shared Async Tasks](/horsies/workers/shared-async-tasks/) and [Shared Thread Tasks](/horsies/workers/shared-thread-tasks/).
 
 ```python
+from datetime import timedelta
 import asyncio
 
 from pydantic import SecretStr
@@ -125,6 +127,7 @@ from horsies import (
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),
@@ -155,6 +158,7 @@ horsies worker myapp.instance:app --profile io
 This worker runs `ISOLATED` tasks in 2 isolated children and `SHARED_ASYNC` tasks on 4 × 25 = 100 seats.
 
 ```python
+from datetime import timedelta
 import hashlib
 
 from pydantic import SecretStr
@@ -174,6 +178,7 @@ from horsies import (
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),
@@ -206,6 +211,7 @@ This worker runs `ISOLATED` tasks in 2 isolated children and `SHARED_THREAD` tas
 One app with three profiles, and one task of each mode. Which child runs each task, per profile, is on [Profile Examples](/horsies/workers/execution-modes/#profile-examples).
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import (
@@ -220,6 +226,7 @@ from horsies import (
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),

@@ -27,11 +27,13 @@ Workflows provide:
 
 <!-- check: skip partial -- uses names that the page does not define -->
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, WorkflowDefinition, WorkflowDefinitionConfig, TaskNode, Err, Failed, Ok, Result, Succeeded, TaskError, TaskOutcome, JsonValue
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb")),
 ))
 
@@ -1049,6 +1051,7 @@ horsies worker myapp.instance:app --profile default
 Putting it all together:
 
 ```python
+from datetime import timedelta
 from typing import Any
 
 from pydantic import BaseModel
@@ -1076,6 +1079,7 @@ from horsies import (
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb")),
 ))
 

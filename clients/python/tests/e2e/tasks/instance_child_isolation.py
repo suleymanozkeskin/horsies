@@ -4,6 +4,7 @@ Short heartbeat and stale settings, so recovery paths finish inside a test.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import ctypes
 import multiprocessing
@@ -31,6 +32,7 @@ DB_URL = e2e_database_url()
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(database_url=DB_URL, pool_size=5, max_overflow=5),
     recovery=RecoveryConfig(

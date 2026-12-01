@@ -6,6 +6,7 @@ The app has an async task, so each child creates its task loop at boot.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import os
@@ -29,6 +30,7 @@ DB_URL = e2e_database_url()
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=SecretStr(DB_URL),

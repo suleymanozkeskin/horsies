@@ -35,7 +35,11 @@ const STOP_BOUND: Duration = Duration::from_secs(30);
 #[ignore = "waits on #678: the claim writes the removed claimed column"]
 async fn a_live_worker_answers_a_ping_and_lists_its_state() {
     let url = crate::test_support::migrated_database_url().await;
-    let app_config = AppConfig::from_database_url(url, crate::OutageTolerance::none());
+    let app_config = AppConfig::from_database_url(
+        url,
+        crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
+    );
     let broker = Arc::new(
         PostgresBroker::connect_worker_with(&app_config.database, crate::ClientFamily::Rust)
             .await

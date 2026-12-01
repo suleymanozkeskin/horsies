@@ -11,6 +11,7 @@ import { PACKAGE_VERSION } from "../../../../horsies/src/_catalog/package_versio
 import { TASK_SEND_DURATION_BUCKET_BOUNDS_SECONDS } from "../../../../horsies/src/_catalog/producer_metrics.ts";
 import { checkContractList, contractLookup } from "../../../../horsies/src/app/contract-list.ts";
 import { SuppressionState } from "../../../../horsies/src/app/suppression.ts";
+import { type KeyHorizonMicros, parseKeyHorizon } from "../../../../horsies/src/config/key-horizon.ts";
 import { defineTask } from "../../../../horsies/src/contract/public.ts";
 import { type SendContext, sendTask } from "../../../../horsies/src/send/send.ts";
 import { otelSendObserver } from "../../../../horsies/src/telemetry/send-span.ts";
@@ -19,6 +20,20 @@ import { fakeCoreHandle, fakeProducer, type ProducerScript, rawEnqueueFailed } f
 import { installSdk, loadedApi, recordedNotMade, recordedWarnings, type TestSdk } from "../support.ts";
 
 const report = defineTask({ name: "report", input: { n: h.int() }, output: h.int() });
+
+/** The app's key horizon of the sends: 1 day. */
+const APP_KEY_HORIZON = keyHorizonOf(Temporal.Duration.from({ days: 1 }));
+
+/** The parsed horizon of `duration`; a duration outside the bounds is a defect of the test. */
+function keyHorizonOf(duration: Temporal.Duration): KeyHorizonMicros {
+  const parsed = parseKeyHorizon(duration);
+
+  if (!parsed.ok) {
+    throw new TypeError(`keyHorizonOf: ${duration.toString()} is not a key horizon`);
+  }
+
+  return parsed.value;
+}
 
 function contextOf(script: ProducerScript, resend: boolean): SendContext {
   const list = checkContractList([report], { kind: "default" });
@@ -34,6 +49,7 @@ function contextOf(script: ProducerScript, resend: boolean): SendContext {
   return {
     contracts: contractLookup(list.entries),
     resendOnTransientError: resend,
+    keyHorizon: APP_KEY_HORIZON,
     core,
     observer,
     suppression: new SuppressionState({ kind: "open" }, () => undefined),

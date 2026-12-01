@@ -6,6 +6,7 @@ event loop or thread, both succeed on a pool of one connection.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import threading
@@ -67,7 +68,7 @@ class OneConnectionApp:
 @pytest.fixture
 def one_connection_app(schema_ready: None) -> Generator[OneConnectionApp, None, None]:
     """App whose broker pool holds exactly one connection, with one task."""
-    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), queue_mode=QueueMode.DEFAULT, database=_one_connection_config()))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), queue_mode=QueueMode.DEFAULT, database=_one_connection_config()))
 
     @app.task('loop_sets_echo')
     def loop_sets_echo(*, value: int) -> Result[int, TaskError]:

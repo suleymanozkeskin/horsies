@@ -219,6 +219,45 @@ fn crash_rule_of_stored_options(py: Python<'_>, task_options: Option<&str>) -> P
     }
 }
 
+/// Why the core refuses the key horizon of `horizon_micros` microseconds for
+/// task `task_name`, whose history record has the class
+/// `retention_class_key` (`None`: kept forever): the text of the refusal
+/// when the horizon is above the period of the class, `None` when it is at
+/// most that period (`horsies_core::check_key_horizon`). A horizon outside 1
+/// microsecond to 1825 days and a text that is not a class key raise
+/// `ValueError`: the client checks both first. Pure.
+#[pyfunction]
+#[pyo3(signature = (task_name, horizon_micros, retention_class_key))]
+fn key_horizon_refusal(
+    task_name: &str,
+    horizon_micros: u64,
+    retention_class_key: Option<&str>,
+) -> PyResult<Option<String>> {
+    let horizon = horsies_core::KeyHorizon::from_micros(horizon_micros)
+        .map_err(|refused| PyValueError::new_err(refused.to_string()))?;
+    let retention = match retention_class_key {
+        None => horsies_core::EnqueueRetention::Forever,
+        Some(key) => horsies_core::EnqueueRetention::from_class_key(key)
+            .map_err(|refused| PyValueError::new_err(refused.to_string()))?,
+    };
+    Ok(
+        horsies_core::check_key_horizon(task_name, horizon, retention)
+            .err()
+            .map(|refused| refused.to_string()),
+    )
+}
+
+/// The text of the key horizon of `horizon_micros` microseconds, as `horsies
+/// check` prints it in every client: the count in the largest whole unit
+/// (`d`, `h`, `min`, `s`, else `µs`). A horizon outside 1 microsecond to
+/// 1825 days raises `ValueError`. Pure.
+#[pyfunction]
+fn key_horizon_text(horizon_micros: u64) -> PyResult<String> {
+    horsies_core::KeyHorizon::from_micros(horizon_micros)
+        .map(|horizon| horizon.to_string())
+        .map_err(|refused| PyValueError::new_err(refused.to_string()))
+}
+
 /// Read the effective level of every `horsies` logger again, after a change
 /// of the logging configuration. Does nothing before the core started; the
 /// start reads the levels.
@@ -314,6 +353,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::rerun::RerunEnqueuedRecord>()?;
     module.add_class::<operations::rerun::RerunKeyReplayRecord>()?;
     module.add_class::<operations::rerun::RerunKeyConflictRecord>()?;
+    module.add_class::<operations::enqueue::SentKey>()?;
     module.add_class::<operations::enqueue::EnqueueRequest>()?;
     module.add_class::<operations::enqueue::Enqueued>()?;
     module.add_class::<operations::expiry_and_orphans::PendingExpiryDrained>()?;
@@ -494,6 +534,8 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(set_panic_rule, module)?)?;
     module.add_function(wrap_pyfunction!(trace_link_refusal, module)?)?;
     module.add_function(wrap_pyfunction!(crash_rule_of_stored_options, module)?)?;
+    module.add_function(wrap_pyfunction!(key_horizon_refusal, module)?)?;
+    module.add_function(wrap_pyfunction!(key_horizon_text, module)?)?;
     module.add_class::<EndsFailed>()?;
     module.add_class::<RetriedUpTo>()?;
     module.add_class::<AttemptCount>()?;

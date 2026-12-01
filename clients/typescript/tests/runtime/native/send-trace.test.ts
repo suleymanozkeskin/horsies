@@ -66,6 +66,7 @@ function tracedApp(): Horsies {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     tracing: { kind: "otelTracing" },
     tasks: [ping],
   });

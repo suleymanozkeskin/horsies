@@ -29,6 +29,7 @@ import { err, ok, type Result } from "../../../horsies/src/wire/result.ts";
 import {
   add,
   addAsync,
+  addTaskHorizon,
   addThread,
   asyncPastDeadline,
   CHAIN_NAME,
@@ -235,6 +236,8 @@ export function sendOptions(key: KeyChoice): TaskSendOptions {
       return {};
     case "key":
       return { idempotencyKey: key.key };
+    case "keyWithHorizon":
+      return { idempotencyKey: { key: key.key, horizon: key.horizon } };
     default: {
       const unexpected: never = key;
 
@@ -248,6 +251,8 @@ async function sendDirect(app: Horsies, send: TaskInput, options: TaskSendOption
   switch (send.task) {
     case "parity.add":
       return taskLine(send.task, add, await app.send(add, send.input, options));
+    case "parity.add_task_horizon":
+      return taskLine(send.task, addTaskHorizon, await app.send(addTaskHorizon, send.input, options));
     case "parity.add_async":
       return taskLine(send.task, addAsync, await app.send(addAsync, send.input, options));
     case "parity.add_thread":
