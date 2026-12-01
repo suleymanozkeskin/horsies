@@ -22,6 +22,7 @@ from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.task_send_types import TaskSendError, TaskSendResult
 from horsies.core.task_decorator import TaskHandle, TaskFunction, NodeFactory, TaskFunctionWithOptions
+from .task_function_fakes import NoSendInFake
 from horsies.core.types.result import Ok, Result
 from horsies.core.errors import MultipleValidationErrors
 from horsies.core.models.workflow import (
@@ -37,7 +38,7 @@ from horsies.core.models.workflow import (
 
 
 @dataclass
-class MockFn(TaskFunction[Any, Any]):
+class MockFn(NoSendInFake, TaskFunction[Any, Any]):
     """Minimal TaskFunction mock for unit tests."""
 
     task_name: str
@@ -68,7 +69,7 @@ class MockFn(TaskFunction[Any, Any]):
 
 
 @dataclass
-class MockFnWithCtx(TaskFunction[Any, Any]):
+class MockFnWithCtx(NoSendInFake, TaskFunction[Any, Any]):
     """MockFn that accepts workflow_context (passes HRS-010 validator)."""
 
     task_name: str
