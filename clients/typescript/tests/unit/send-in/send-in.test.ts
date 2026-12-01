@@ -79,6 +79,7 @@ describe("a send whose statement the core answers", () => {
       carrier: { traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" },
       traceIdHex: "0af7651916cd43dd8448eb211c80319c",
     };
+
     const { sent, calls } = await sendIn({ activeCarrier: () => carrier });
 
     assert.deepEqual(sent, { ok: true, commandId: TASK_ID });
