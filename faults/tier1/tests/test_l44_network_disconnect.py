@@ -1111,7 +1111,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         clients='Python',
         precondition=precondition,
         verdict=decision.verdict,
-        calibrated=False,
+        calibrated=fault_env.timing.name == 'default-bounds',
         summary=_format_l44_case_summary(fault_env.timing.name, cases, cleanup_errors) + clause_note,
         duration_s=round(time.monotonic() - started, 2),
         invariants_ok=True,

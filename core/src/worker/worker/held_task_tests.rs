@@ -2,7 +2,8 @@
 //!
 //! - The child is a bash script ([`child_holding_its_first_run`]): it
 //!   boots, reads the run frame, writes its pid file and answers nothing,
-//!   so the task stays held in the child.
+//!   so the task stays held in the child. It takes the `claim_lease` frames
+//!   that renew the claim lease of the run and holds on.
 //! - Once the pid file is there, the test writes the start of the attempt
 //!   as a child does (`horsies_start_attempt`): the row is RUNNING under the
 //!   worker's claim, and the runner heartbeats of the worker cover it. A
@@ -30,7 +31,7 @@ use crate::worker::error::WorkerError;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildLogLevel, ChildProgram, DatabaseUrl,
 };
-use crate::worker::executor::slots::scripted::child_holding_its_first_run;
+use crate::worker::executor::slots::scripted::{child_holding_its_first_run, held_run_lease_log};
 use crate::worker::run_end::{run_end_of, RunPhase, WorkerFailCause, WorkerRunEnd};
 
 /// The longest wait for a claim, a beat or a write that a test expects.
@@ -214,6 +215,33 @@ async fn start_as_the_child(pool: &TestPool, task_id: Uuid, pid_file: &Path) -> 
     child_pid(pid_file)
 }
 
+/// The `claim_lease` frames that the held child takes before the runner
+/// beat test reads the row: the child took one renewal and held on to take
+/// the next. A child that ends at a renewal never takes a second one, so
+/// the test fails at its wait instead of in a race with the end write.
+const RENEWALS_HELD_THROUGH: usize = 2;
+
+/// Wait until the child of `pid_file` took `least` `claim_lease` frames
+/// ([`held_run_lease_log`]). Returns the count it took.
+async fn lease_frames_taken(pid_file: &Path, least: usize) -> usize {
+    let lease_log = held_run_lease_log(pid_file);
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let taken = match std::fs::read_to_string(&lease_log) {
+                Ok(lines) => lines.lines().count(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(error) => panic!("read the lease log {}: {error}", lease_log.display()),
+            };
+            if taken >= least {
+                break taken;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the child takes the claim lease frames of the covered beat passes")
+}
+
 /// The pid that the child wrote to `pid_file`.
 fn child_pid(pid_file: &Path) -> i32 {
     std::fs::read_to_string(pid_file)
@@ -225,9 +253,10 @@ fn child_pid(pid_file: &Path) -> i32 {
 
 /// The worker runs its runner heartbeats on the dispatches that its
 /// children hold. The RUNNING task that the child holds gets a runner beat
-/// of the worker; the stop ends the run with no error. While the child holds
-/// the run, the worker writes no
-/// end of it: the row stays RUNNING with no history row.
+/// of the worker, and the child gets the `claim_lease` frames of the
+/// covered beat passes; the stop ends the run with no error. While the child
+/// holds the run, the worker writes no end of it: after the renewals the
+/// row is still RUNNING with no history row.
 #[tokio::test]
 #[serial_test::serial(timing)]
 async fn a_task_held_in_a_child_gets_the_runner_beats_of_the_worker() {
@@ -262,6 +291,7 @@ async fn a_task_held_in_a_child_gets_the_runner_beats_of_the_worker() {
     })
     .await
     .expect("a runner beat of the worker lands for the held task");
+    let renewals = lease_frames_taken(&pid_file, RENEWALS_HELD_THROUGH).await;
     let held: (Option<String>, i64) = sql::query_as(
         "SELECT (SELECT status::text FROM horsies_tasks WHERE id = $1),
                 (SELECT count(*) FROM horsies_task_history WHERE task_id = $1)",
@@ -277,6 +307,7 @@ async fn a_task_held_in_a_child_gets_the_runner_beats_of_the_worker() {
         .expect("the worker task joins");
 
     assert!(beats >= 1, "{beats}");
+    assert!(renewals >= RENEWALS_HELD_THROUGH, "{renewals}");
     assert_eq!(held, (Some("RUNNING".to_owned()), 0));
     assert!(ended.is_ok(), "the worker stopped with an error: {ended:?}");
     pool.close().await;

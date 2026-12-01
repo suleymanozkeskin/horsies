@@ -27,7 +27,32 @@ import threading
 from dataclasses import dataclass, field
 from typing import Final
 
+from sqlalchemy.engine import make_url
+
 _READ_CHUNK_BYTES: Final = 65536
+
+_PLAIN_TCP_SSLMODE: Final = 'disable'
+"""The proxy reads the client's protocol messages and forwards plain TCP. A
+client that asks for TLS (libpq ``prefer`` or stronger, the default) sends an
+SSLRequest first; on a TLS-enabled server the stream is then encrypted and
+the proxy cannot parse or forward it. A URL through the proxy therefore
+asks for no TLS."""
+
+
+def url_through_proxy(database_url: str, proxy: RoundTripProxy) -> str:
+    """``database_url`` with its host and port replaced by the proxy's, and
+    ``sslmode=disable``.
+
+    ``sslmode=disable`` makes libpq and the core skip the SSLRequest, so the
+    test works on a server with TLS on or off. It replaces any ``sslmode`` of
+    ``database_url``: a test of TLS does not use this proxy.
+    """
+    return (
+        make_url(database_url)
+        .set(host='127.0.0.1', port=proxy.port)
+        .update_query_dict({'sslmode': _PLAIN_TCP_SSLMODE})
+        .render_as_string(hide_password=False)
+    )
 _START_TIMEOUT_S: Final = 5.0
 _STOP_TIMEOUT_S: Final = 5.0
 _SSL_OR_GSS_REQUEST_CODES: Final = frozenset({80877103, 80877104})
