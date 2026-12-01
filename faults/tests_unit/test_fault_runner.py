@@ -6,6 +6,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 from faults.runner.cli import EXIT_FAILED, EXIT_OK, EXIT_USAGE_OR_REFUSED, run_cli
 from faults.runner.execute import (
     HostCapabilities,
@@ -19,6 +21,8 @@ from faults.runner.execute import (
 from faults.runner.manifest import (
     ManifestSchemaError,
     UnknownGuaranteeError,
+    cell_kinds_by_cell,
+    derive_cell_kind,
     load_manifest,
     select_entries,
 )
@@ -105,19 +109,100 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert 'send-in' in manifest.guarantees
     assert 'type-contract' in manifest.guarantees
 
-    # Every cell in the matrix (171 distinct cells across 5.2-5.6)
-    cell_kind_by_cell: dict[str, CellKind] = {}
-    for entry in manifest.entries:
-        if entry.cell not in cell_kind_by_cell:
-            cell_kind_by_cell[entry.cell] = entry.kind
+    # Every cell in the matrix (171 distinct cells across 5.2-5.6),
+    # deriving each cell's kind from every entry in that cell.
+    cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
     assert len(cell_kind_by_cell) == 171
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 81
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 51
-    assert kind_counts[CellKind.SUITE_GAP] == 33
+    assert kind_counts[CellKind.LINK] == 49
+    assert kind_counts[CellKind.SUITE_GAP] == 35
     assert kind_counts[CellKind.UNMAPPED] == 3
+
+    # Cells that became fully LINK across all clients stay LINK; cells with any
+    # missing per-client gap entry take the gap kind regardless of entry order.
+    assert cell_kind_by_cell['child-containment/isolated'] is CellKind.LINK
+    assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.LINK
+    assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.SUITE_GAP
+    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.SUITE_GAP
+    assert cell_kind_by_cell['task-end-survives-outage/kill-in-finalize'] is CellKind.ROW
+
+
+def test_derive_cell_kind_uses_every_entry() -> None:
+    link_py = _sample_entry(
+        cell='g/mixed',
+        client=ClientKind.PYTHON,
+        runner=RunnerKind.PYTEST,
+        entry_id='clients/python/tests/unit/test_a.py::test_a',
+        kind=CellKind.LINK,
+    )
+    link_ts = _sample_entry(
+        cell='g/mixed',
+        client=ClientKind.TYPESCRIPT,
+        runner=RunnerKind.TS_E2E,
+        entry_id='layer1-tasks::a test',
+        kind=CellKind.LINK,
+    )
+    gap_rust = _sample_entry(
+        cell='g/mixed',
+        client=ClientKind.RUST,
+        runner=RunnerKind.MISSING,
+        entry_id='SUITE-GAP',
+        kind=CellKind.SUITE_GAP,
+    )
+    unmapped_rust = _sample_entry(
+        cell='g/mixed',
+        client=ClientKind.RUST,
+        runner=RunnerKind.MISSING,
+        entry_id='UNMAPPED',
+        kind=CellKind.UNMAPPED,
+    )
+    row_built = _sample_entry(
+        cell='g/row',
+        client=ClientKind.PYTHON,
+        runner=RunnerKind.HARNESS_ROW,
+        entry_id='L2',
+        kind=CellKind.ROW,
+    )
+    row_planned = _sample_entry(
+        cell='g/row',
+        client=ClientKind.RUST,
+        runner=RunnerKind.MISSING,
+        entry_id='L37',
+        kind=CellKind.ROW,
+    )
+    row_cal = _sample_entry(
+        cell='g/cal',
+        client=ClientKind.PYTHON,
+        runner=RunnerKind.HARNESS_ROW,
+        entry_id='L7',
+        kind=CellKind.ROW_CALIBRATION,
+    )
+
+    # All runnable links -> LINK.
+    assert derive_cell_kind((link_py, link_ts)) is CellKind.LINK
+
+    # Mixed LINK + missing SUITE-GAP -> SUITE-GAP regardless of whether LINK appears first.
+    assert derive_cell_kind((link_py, gap_rust, link_ts)) is CellKind.SUITE_GAP
+    assert derive_cell_kind((gap_rust, link_py, link_ts)) is CellKind.SUITE_GAP
+
+    # Mixed LINK + missing UNMAPPED -> UNMAPPED regardless of order (and UNMAPPED beats SUITE-GAP).
+    assert derive_cell_kind((link_py, unmapped_rust)) is CellKind.UNMAPPED
+    assert derive_cell_kind((link_py, gap_rust, unmapped_rust)) is CellKind.UNMAPPED
+
+    # ROW and ROW (CALIBRATION) keep their row kind across built and planned row entries.
+    assert derive_cell_kind((row_built,)) is CellKind.ROW
+    assert derive_cell_kind((row_planned,)) is CellKind.ROW
+    assert derive_cell_kind((row_built, row_planned)) is CellKind.ROW
+    assert derive_cell_kind((row_cal,)) is CellKind.ROW_CALIBRATION
+
+    # Empty or invalid combinations fail closed.
+    with pytest.raises(ValueError, match='empty'):
+        derive_cell_kind(())
+    with pytest.raises(ValueError, match='cannot derive CellKind'):
+        derive_cell_kind((link_py, row_built))
 
 
 def test_select_entries_client_includes_core_and_excludes_other_clients() -> None:
@@ -452,7 +537,9 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
     ]
     cells, guarantees = build_rollups(results)
     assert len(cells) == 2
+    assert cells[0].kind is CellKind.SUITE_GAP
     assert cells[0].verdict is Verdict.NOT_EXERCISED
+    assert cells[1].kind is CellKind.ROW
     assert cells[1].verdict is Verdict.RED
     assert len(guarantees) == 1
     assert guarantees[0].verdict is Verdict.RED
@@ -473,7 +560,9 @@ def test_rollup_priority_and_report_files(tmp_path: Path) -> None:
     assert payload['run_id'] == 'run123'
     assert payload['git_sha'] == 'abc123def456'
     assert payload['guarantees'][0]['verdict'] == 'RED'
+    assert payload['cells'][0]['kind'] == 'SUITE-GAP'
     assert payload['cells'][0]['verdict'] == 'NOT_EXERCISED'
+    assert payload['cells'][1]['kind'] == 'ROW'
     md = md_path.read_text(encoding='utf-8')
     assert 'abc123def456' in md
     assert '`g1/c1`' in md
@@ -693,6 +782,11 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
 def test_ts_resolver_reads_the_title_of_a_seat_test_on_the_next_line(tmp_path: Path) -> None:
     ts_file = tmp_path / 'seat.ts'
     ts_file.write_text(
+        'function seatTest(name: string) { return name; }\n'
+        '// seatTest("commented out title", "thread_profiles", async () => {});\n'
+        'const helper = obj.seatTest("method call title");\n'
+        'const assigned = seatTest("assigned call title");\n'
+        'myseatTest("prefixed call title");\n'
         'seatTest(\n'
         '  "a title on its own line",\n'
         '  "thread_profiles",\n'
