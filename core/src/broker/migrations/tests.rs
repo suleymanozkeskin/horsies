@@ -4504,7 +4504,7 @@ fn top_level_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Migration 1020 is the newest link of the chain: it publishes no reader,
+/// Migration 1020 is the twenty-first link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, locks no table beyond a
 /// catalog change (`Online`), and its checksum is SHA-384 of its file. Its
 /// text names no schema, holds no transaction control, builds no index and
@@ -4513,18 +4513,16 @@ fn top_level_lines(text: &str) -> Vec<&str> {
 /// drops four function forms (the five-argument take and the three claim
 /// functions), creates six functions (the take, the drain flag, the three
 /// claim functions and the return of unregistered claims) and replaces one
-/// in place (`horsies_forget_ended_worker_liveness`). The file list of the
-/// harnesses ends with this file.
+/// in place (`horsies_forget_ended_worker_liveness`). Migration 1021
+/// follows it.
 #[test]
-fn the_worker_capabilities_is_the_newest_migration() {
+fn the_worker_capabilities_is_the_twenty_first_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
+    let (version, name, text) = LATER_MIGRATION_FILES[19];
     let position = worker_capabilities_position();
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(position, chain.len() - 1);
+    let migration = &chain[position];
+    assert_eq!(position, 20);
+    assert_eq!(rerun_in_position(), position + 1);
     assert_eq!(version, WORKER_CAPABILITIES_MIGRATION_VERSION);
     assert_eq!(migration.version, 1020);
     assert_eq!(migration.description, "worker capabilities");
@@ -4544,10 +4542,6 @@ fn the_worker_capabilities_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        WORKER_CAPABILITIES_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -4624,10 +4618,180 @@ fn the_worker_capabilities_is_the_newest_migration() {
     );
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 19],
+        (version, name, text)
+    );
+}
+
+/// The position of migration 1021 in the embedded chain: the number of
+/// migrations that a database before it holds.
+fn rerun_in_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == RERUN_IN_MIGRATION_VERSION)
+        .expect("migration 1021 is a link of the chain")
+}
+
+/// Migration 1021 is the twenty-second link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
+/// beyond a catalog change (`Online`), and its checksum is SHA-384 of its
+/// file. Its text names no schema, holds no transaction control, builds no
+/// index and writes no row at the top level. It alters only
+/// `horsies_command_answers` (the columns `answer_detail` and
+/// `source_task_id`, and the answer shape CHECK dropped and added
+/// `NOT VALID`), and it creates four
+/// functions; it replaces none in place. Migration 1022 follows it.
+#[test]
+fn the_rerun_in_the_caller_transaction_is_the_twenty_second_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[20];
+    let position = rerun_in_position();
+    let migration = &chain[position];
+    assert_eq!(position, 21);
+    assert_eq!(version, RERUN_IN_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1021);
+    assert_eq!(migration.description, "rerun in");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    let top_level = top_level_lines(text);
+    for statement in &top_level {
+        let upper = statement.to_uppercase();
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&upper.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        for refused in [
+            "CREATE INDEX",
+            "CREATE UNIQUE INDEX",
+            "CREATE TABLE",
+            "CREATE OR REPLACE",
+            "DROP ",
+            "INSERT ",
+            "UPDATE ",
+            "DELETE ",
+        ] {
+            assert!(
+                !upper.starts_with(refused),
+                "the migration does more than its column, its CHECK and its functions: {statement}"
+            );
+        }
+    }
+    let starting = |prefix: &str| {
+        top_level
+            .iter()
+            .filter(|line| line.starts_with(prefix))
+            .copied()
+            .collect::<Vec<&str>>()
+    };
+    assert_eq!(
+        starting("ALTER "),
+        [
+            "ALTER TABLE horsies_command_answers ADD COLUMN answer_detail text;",
+            "ALTER TABLE horsies_command_answers ADD COLUMN source_task_id uuid;",
+            "ALTER TABLE horsies_command_answers DROP CONSTRAINT horsies_command_answers_answer_shape;",
+            "ALTER TABLE horsies_command_answers ADD CONSTRAINT horsies_command_answers_answer_shape CHECK (",
+        ]
+    );
+    assert!(
+        text.contains("\n) NOT VALID;\n"),
+        "the CHECK is added NOT VALID"
+    );
+    let created: Vec<&str> = starting("CREATE FUNCTION ")
+        .iter()
+        .map(|line| {
+            line.trim_start_matches("CREATE FUNCTION ")
+                .split('(')
+                .next()
+                .expect("a function name before its argument list")
+        })
+        .collect();
+    assert_eq!(
+        created,
+        [
+            "horsies_rerun_in_read",
+            "horsies_rerun_in",
+            "horsies_rerun_in_refusal",
+            "horsies_rerun_command_result",
+        ]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 20],
+        (version, name, text)
+    );
+}
+
+/// Migration 1022 is the newest link of the chain: it only validates the
+/// answer shape CHECK of migration 1021, in its own transaction (`Online`:
+/// SHARE UPDATE EXCLUSIVE). The file list of the harnesses ends with this
+/// file.
+#[test]
+fn the_rerun_in_validate_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(rerun_in_position(), chain.len() - 2);
+    assert_eq!(version, RERUN_IN_VALIDATE_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1022);
+    assert_eq!(migration.description, "rerun in validate");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        expected_schema_version(),
+        RERUN_IN_VALIDATE_MIGRATION_VERSION
+    );
+    assert_eq!(
+        top_level_lines(text),
+        ["ALTER TABLE horsies_command_answers VALIDATE CONSTRAINT \
+          horsies_command_answers_answer_shape;"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
+}
+
+/// A build whose chain ends before migration 1021 meets a database that
+/// applied migration 1021: the classification refuses it as newer.
+#[test]
+fn a_chain_without_the_rerun_in_refuses_a_database_that_has_it() {
+    let chain = embedded_migrations();
+    let position = rerun_in_position();
+    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
+
+    assert_eq!(
+        classify(ledger(applied, RUST), &chain[..position]),
+        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+            stored: RERUN_IN_MIGRATION_VERSION,
+            own: chain[position - 1].version,
+        })),
+    );
 }
 
 /// A build whose chain ends before migration 1020 meets a database that
@@ -6723,6 +6887,8 @@ fn each_migration_declares_how_it_locks() {
             (1018, online),
             (1019, online),
             (1020, online),
+            (1021, online),
+            (1022, online),
         ]
     );
     assert_eq!(

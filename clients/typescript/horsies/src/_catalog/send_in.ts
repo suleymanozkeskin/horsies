@@ -62,3 +62,42 @@ export const CommandReadErrorCode = {
 } as const;
 
 export type CommandReadErrorCode = (typeof CommandReadErrorCode)[keyof typeof CommandReadErrorCode];
+
+export const RerunInErrorCode = {
+  ASYNC_CONTEXT: "ASYNC_CONTEXT",
+  VALIDATION_FAILED: "VALIDATION_FAILED",
+  APP_DATABASE_NOT_DECLARED: "APP_DATABASE_NOT_DECLARED",
+  TRANSACTION_NOT_USABLE: "TRANSACTION_NOT_USABLE",
+  HANDLE_CONNECT_FAILED: "HANDLE_CONNECT_FAILED",
+  RELEASE_LINE_ADVANCED: "RELEASE_LINE_ADVANCED",
+  RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
+  TRANSACTION_ON_OTHER_DATABASE: "TRANSACTION_ON_OTHER_DATABASE",
+  REFUSED: "REFUSED",
+  CLIENT_FAMILY_MISMATCH: "CLIENT_FAMILY_MISMATCH",
+  UNKNOWN_STORED_FAMILY: "UNKNOWN_STORED_FAMILY",
+  IDEMPOTENCY_KEY_REFUSED: "IDEMPOTENCY_KEY_REFUSED",
+  RETRY_CODE_NOT_DECLARED: "RETRY_CODE_NOT_DECLARED",
+  TASK_NOT_REGISTERED: "TASK_NOT_REGISTERED",
+  HORSIES_SCHEMA_MISSING: "HORSIES_SCHEMA_MISSING",
+  RELEASE_LINE_NOT_READ: "RELEASE_LINE_NOT_READ",
+  STATEMENT_FAILED: "STATEMENT_FAILED",
+  ROW_REFUSED: "ROW_REFUSED",
+} as const;
+
+export type RerunInErrorCode = (typeof RerunInErrorCode)[keyof typeof RerunInErrorCode];
+
+export const InputDisposition = {
+  OVER_BOUND: "OVER_BOUND",
+  DECLINED_BY_POLICY: "DECLINED_BY_POLICY",
+  NEVER_ELIGIBLE: "NEVER_ELIGIBLE",
+} as const;
+
+export type InputDisposition = (typeof InputDisposition)[keyof typeof InputDisposition];
+
+export const ClientFamily = {
+  PYTHON: "PYTHON",
+  RUST: "RUST",
+  TYPE_SCRIPT: "TYPESCRIPT",
+} as const;
+
+export type ClientFamily = (typeof ClientFamily)[keyof typeof ClientFamily];

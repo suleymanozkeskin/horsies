@@ -339,22 +339,25 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<operations::rerun::RerunCommandArgument>()?;
     module.add_class::<operations::rerun::RerunPolicyArgument>()?;
     module.add_class::<operations::rerun::PreparedStatementRecord>()?;
-    module.add_class::<operations::rerun::RerunWriteRecord>()?;
-    module.add_class::<operations::rerun::RerunSourceLiveRecord>()?;
-    module.add_class::<operations::rerun::RerunSourceAbsentRecord>()?;
-    module.add_class::<operations::rerun::RerunSourceCorruptRecord>()?;
-    module.add_class::<operations::rerun::RerunNotEligibleRecord>()?;
-    module.add_class::<operations::rerun::RerunInputUnavailableRecord>()?;
-    module.add_class::<operations::rerun::RerunInputCorruptRecord>()?;
-    module.add_class::<operations::rerun::RerunClassNotRegistered>()?;
-    module.add_class::<operations::rerun::RerunClientFamilyMismatch>()?;
-    module.add_class::<operations::rerun::RerunUnknownStoredFamily>()?;
-    module.add_class::<operations::rerun::RerunIdempotencyKeyRefused>()?;
-    module.add_class::<operations::rerun::RerunRetryCodeNotDeclared>()?;
-    module.add_class::<operations::rerun::RerunTaskNotRegistered>()?;
-    module.add_class::<operations::rerun::RerunEnqueuedRecord>()?;
-    module.add_class::<operations::rerun::RerunKeyReplayRecord>()?;
-    module.add_class::<operations::rerun::RerunKeyConflictRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInReadPrepared>()?;
+    module.add_class::<operations::rerun_in::RerunInWritePrepared>()?;
+    module.add_class::<operations::rerun_in::RerunInValidationFailedRecord>()?;
+    module.add_class::<operations::rerun_in::RerunSourceLiveRecord>()?;
+    module.add_class::<operations::rerun_in::RerunSourceAbsentRecord>()?;
+    module.add_class::<operations::rerun_in::RerunSourceCorruptRecord>()?;
+    module.add_class::<operations::rerun_in::RerunNotEligibleRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInputUnavailableRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInputCorruptRecord>()?;
+    module.add_class::<operations::rerun_in::RerunKeyConflictRecord>()?;
+    module.add_class::<operations::rerun_in::RerunClassNotRegisteredRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInRefusedRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInClientFamilyMismatchRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInUnknownStoredFamilyRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInIdempotencyKeyRefusedRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInRetryCodeNotDeclaredRecord>()?;
+    module.add_class::<operations::rerun_in::RerunInTaskNotRegisteredRecord>()?;
+    module.add_class::<operations::rerun_in::RerunCommandEnqueuedRecord>()?;
+    module.add_class::<operations::rerun_in::RerunCommandKeyReplayedRecord>()?;
     module.add_class::<operations::send_in::DeclaredAppDatabaseRecord>()?;
     module.add_class::<operations::send_in::AppDatabaseNotDeclaredRecord>()?;
     module.add_class::<operations::send_in::SendInPrepared>()?;
@@ -535,15 +538,11 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(core_state, module)?)?;
     module.add_function(wrap_pyfunction!(mint_task_id, module)?)?;
     module.add_function(wrap_pyfunction!(
-        operations::rerun::rerun_read_function,
+        operations::rerun_in::decide_rerun_in_function,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(
-        operations::rerun::prepare_rerun_write_function,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        operations::rerun::decode_rerun_write_function,
+        operations::rerun_in::decode_rerun_in_function,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(

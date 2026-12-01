@@ -39,8 +39,10 @@ from horsies._catalog.task_send_errors import (
     TaskSendValidationFailed,
 )
 from horsies.core.types.error_detail import NoCause
+from horsies.core.types.result import Result
 
 if TYPE_CHECKING:
+    from horsies.core.brokers.postgres import PostgresBroker
     from horsies.core.task_decorator import TaskHandle
 
 
@@ -67,38 +69,34 @@ class AppTransaction[ConnectionT: BlockingCallerConnection | AsyncCallerConnecti
 
 
 class CommandAnswers[A, R](Protocol):
-    '''How the answers of one command kind are built from what the database
-    records.'''
+    '''The answers of one command kind. The object runs the read of the record
+    of its own kind and builds the typed answer from it, so an id never reads
+    the record of another kind.'''
 
-    def enqueued(self, task_id: UUID) -> A:
-        '''The answer of a command that created the task `task_id`.'''
+    def read_blocking(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[A, R], CommandReadError]:
+        '''The answer of the command `command_id`: one read on the app's
+        handle, on the calling thread.'''
         ...
 
-    def key_replayed(self, task_id: UUID) -> A:
-        '''The answer of a command whose idempotency key held the task
-        `task_id` with the same command.'''
-        ...
-
-    def key_conflict(self, holder_task_id: UUID) -> R:
-        '''The refusal of a command whose idempotency key held
-        `holder_task_id` with another command.'''
-        ...
-
-    def class_not_registered(self, class_key: str) -> R:
-        '''The refusal of a command whose retention class `class_key` was not
-        registered.'''
+    async def read_async(
+        self, broker: PostgresBroker, command_id: UUID,
+    ) -> Result[CommandResult[A, R], CommandReadError]:
+        '''The awaitable form of `read_blocking`.'''
         ...
 
 
 @dataclass(frozen=True, slots=True)
 class CommandId[A, R]:
-    """The id of one command: a UUIDv7. For a task send it is the id of the
-    task that the send creates. `A` and `R` are the applied and refused
-    answers of the command's kind.
+    """The id of one command: a UUIDv7. For a task send, and for a rerun, it
+    is the id of the task that the command creates. `A` and `R` are the
+    applied and refused answers of the command's kind, so the id of a task
+    send and the id of a rerun are different types.
 
     `str(command_id)` is the canonical UUID text; the task function's
-    `parse_command_id(text)` restores the typed id. Two ids are equal when
-    their UUIDs are."""
+    `parse_command_id(text)` and `Horsies.parse_rerun_command_id(text)`
+    restore the typed id. Two ids are equal when their UUIDs are."""
 
     value: UUID
     answers: CommandAnswers[A, R] = field(compare=False, repr=False)

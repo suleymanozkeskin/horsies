@@ -15,11 +15,14 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::{
     CallerRow, CallerStatement, CallerType, SqlStateOf, StatementValue,
 };
+use crate::core::history::rerun::rerun_in::{
+    rerun_command_result, RecordedRerunCommand, RerunApplied, RerunRefused,
+};
 use crate::core::task::send_in::{
-    classify_send_in_failure, send_in_answer, task_send_result, CommandId, CommandIdInvalid,
-    CommandReadError, CommandReadHandleError, CommandResult, LineAdvanceSeen, LineReadFailure,
-    RecordedCommand, SendInFailure, SendInHandleError, SendInRefusal, TaskSendApplied,
-    TaskSendInError, TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
+    classify_send_in_failure, send_in_answer, task_send_result, CallerStatementFailure, CommandId,
+    CommandIdInvalid, CommandReadError, CommandReadHandleError, CommandResult, LineAdvanceSeen,
+    LineReadFailure, RecordedCommand, SendInFailure, SendInHandleError, SendInRefusal,
+    TaskSendApplied, TaskSendInError, TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
 };
 use crate::db::{CheckoutClass, ParameterType, Row, TypedStatement};
 
@@ -190,6 +193,77 @@ fn recorded_command(rows: &[Row]) -> Result<RecordedCommand, RowDecodeError> {
     }
 }
 
+/// `horsies_rerun_command_result($1)` (migration 1021): the recorded answer
+/// of the rerun command `$1`, with the lineage of its task. One row:
+/// `source`, `command_kind`, `answer`, `subject_task_id`, `answer_detail`,
+/// `source_task_id`, `rerun_of_task_id`, `rerun_root_task_id`.
+static RERUN_COMMAND_RESULT: TypedStatement = TypedStatement::new(
+    "rerun_command_result",
+    "SELECT source, command_kind, answer, subject_task_id, answer_detail, source_task_id, \
+            rerun_of_task_id, rerun_root_task_id \
+     FROM horsies_rerun_command_result($1)",
+    &[ParameterType::Uuid],
+);
+
+/// What one row of [`RERUN_COMMAND_RESULT`] records. Pure.
+///
+/// Errors: [`RowDecodeError`] for more or less than one row, a column that
+/// does not decode, an unknown source, or a source with columns that it
+/// does not set.
+fn recorded_rerun_command(rows: &[Row]) -> Result<RecordedRerunCommand, RowDecodeError> {
+    let statement = &RERUN_COMMAND_RESULT;
+    let shape = |reason: String| RowDecodeError::Shape {
+        statement: statement.name(),
+        reason,
+    };
+    let [row] = rows else {
+        return Err(shape(format!(
+            "{} rows; the function returns one",
+            rows.len()
+        )));
+    };
+    let source: String = column(row, statement, "source")?;
+    let command_kind: Option<String> = column(row, statement, "command_kind")?;
+    let answer: Option<String> = column(row, statement, "answer")?;
+    let subject_task_id: Option<Uuid> = column(row, statement, "subject_task_id")?;
+    let answer_detail: Option<String> = column(row, statement, "answer_detail")?;
+    let source_task_id: Option<Uuid> = column(row, statement, "source_task_id")?;
+    let rerun_of_task_id: Option<Uuid> = column(row, statement, "rerun_of_task_id")?;
+    let rerun_root_task_id: Option<Uuid> = column(row, statement, "rerun_root_task_id")?;
+    match (
+        source.as_str(),
+        command_kind,
+        answer,
+        (rerun_of_task_id, rerun_root_task_id),
+    ) {
+        ("ANSWER", Some(command_kind), Some(answer), (None, None)) => {
+            Ok(RecordedRerunCommand::Answer {
+                command_kind,
+                answer,
+                subject_task_id,
+                answer_detail,
+                source_task_id,
+            })
+        }
+        ("TASK", None, None, (rerun_of_task_id, rerun_root_task_id))
+            if subject_task_id.is_none() && answer_detail.is_none() && source_task_id.is_none() =>
+        {
+            Ok(RecordedRerunCommand::Task {
+                rerun_of_task_id,
+                rerun_root_task_id,
+            })
+        }
+        ("NOT_RECORDED", None, None, (None, None))
+            if subject_task_id.is_none() && answer_detail.is_none() && source_task_id.is_none() =>
+        {
+            Ok(RecordedRerunCommand::NotRecorded)
+        }
+        (other, _, _, _) => Err(shape(format!(
+            "source {other:?} with columns that the function does not set for it"
+        ))),
+    }
+}
+
 impl PostgresBroker {
     /// What a send in the caller's transaction needs from the app's handle,
     /// as a plain send's handle does it: the schema install by the handle's
@@ -226,29 +300,44 @@ impl PostgresBroker {
 
     /// The send error of a driver error of the statement on the app
     /// database `database`: `sql_state` is the driver's classification of
-    /// `driver_error`.
-    ///
-    /// - A missing function or table (`42883`, `42P01`) reads the stored
-    ///   line once on the app's handle, within the caller deadline of the
-    ///   main core pool: [`TaskSendInError::ReleaseLineAdvanced`] when the
-    ///   database moved past this build's line, else
-    ///   [`TaskSendInError::HorsiesSchemaMissing`]. A line read that fails
-    ///   or runs past that deadline is
-    ///   [`TaskSendInError::ReleaseLineNotRead`] with its cause. The driver
-    ///   error is not kept: its SQLSTATE names it.
-    /// - Every other driver error is [`TaskSendInError::StatementFailed`].
-    ///
-    /// The caller's transaction is aborted in every case; the line read
-    /// runs on a connection of the handle, never in it.
+    /// `driver_error` ([`Self::caller_statement_failure`]).
     pub async fn send_in_failure<E>(
         &self,
         database: AppDatabaseName,
         sql_state: SqlStateOf,
         driver_error: E,
     ) -> TaskSendInError<E> {
+        self.caller_statement_failure(database, sql_state, driver_error)
+            .await
+            .into()
+    }
+
+    /// The class of a driver error of a statement in the caller's
+    /// transaction on the app database `database`: `sql_state` is the
+    /// driver's classification of `driver_error`.
+    ///
+    /// - A missing function or table (`42883`, `42P01`) reads the stored
+    ///   line once on the app's handle, within the caller deadline of the
+    ///   main core pool: [`CallerStatementFailure::ReleaseLineAdvanced`] when
+    ///   the database moved past this build's line, else
+    ///   [`CallerStatementFailure::HorsiesSchemaMissing`]. A line read that
+    ///   fails or runs past that deadline is
+    ///   [`CallerStatementFailure::ReleaseLineNotRead`] with its cause. The
+    ///   driver error is not kept: its SQLSTATE names it.
+    /// - Every other driver error is
+    ///   [`CallerStatementFailure::StatementFailed`].
+    ///
+    /// The caller's transaction is aborted in every case; the line read
+    /// runs on a connection of the handle, never in it.
+    pub async fn caller_statement_failure<E>(
+        &self,
+        database: AppDatabaseName,
+        sql_state: SqlStateOf,
+        driver_error: E,
+    ) -> CallerStatementFailure<E> {
         let missing = match classify_send_in_failure(sql_state) {
             SendInFailure::Statement { sql_state } => {
-                return TaskSendInError::StatementFailed {
+                return CallerStatementFailure::StatementFailed {
                     database,
                     sql_state,
                     driver_error,
@@ -259,7 +348,7 @@ impl PostgresBroker {
         let open = match self.core.pools() {
             Ok(open) => open,
             Err(refused) => {
-                return TaskSendInError::ReleaseLineNotRead {
+                return CallerStatementFailure::ReleaseLineNotRead {
                     database,
                     sql_state: missing,
                     cause: LineReadFailure::PoolsNotReopened(refused),
@@ -270,18 +359,20 @@ impl PostgresBroker {
         match read_line_stage(open.main(), deadline).await {
             Ok(stage) => match missing_function_verdict(stage, RELEASE_LINE) {
                 MissingFunctionVerdict::LineAdvanced { .. } => {
-                    TaskSendInError::ReleaseLineAdvanced {
+                    CallerStatementFailure::ReleaseLineAdvanced {
                         stored: stage,
                         own: RELEASE_LINE,
                         seen: LineAdvanceSeen::MissingFunction { sql_state: missing },
                     }
                 }
-                MissingFunctionVerdict::NotAdvanced => TaskSendInError::HorsiesSchemaMissing {
-                    database,
-                    sql_state: missing,
-                },
+                MissingFunctionVerdict::NotAdvanced => {
+                    CallerStatementFailure::HorsiesSchemaMissing {
+                        database,
+                        sql_state: missing,
+                    }
+                }
             },
-            Err(read) => TaskSendInError::ReleaseLineNotRead {
+            Err(read) => CallerStatementFailure::ReleaseLineNotRead {
                 database,
                 sql_state: missing,
                 cause: line_read_failure(read),
@@ -323,6 +414,54 @@ impl PostgresBroker {
             command_id,
             detail: decode.to_string(),
         })
+    }
+
+    /// What the database records for the rerun command `command_id`
+    /// (`horsies_rerun_command_result`): one statement on the main core
+    /// pool, checked out as batch work, within its caller deadline. Reads
+    /// only; installs no schema.
+    ///
+    /// Errors: as [`Self::read_command`].
+    pub async fn read_rerun_command(
+        &self,
+        command_id: CommandId,
+    ) -> Result<RecordedRerunCommand, CommandReadError> {
+        let open = self.core.pools().map_err(|refused| {
+            CommandReadError::HandleConnectFailed(CommandReadHandleError::PoolsNotReopened(refused))
+        })?;
+        let statement = &RERUN_COMMAND_RESULT;
+        let id = command_id.as_uuid();
+        let bound = statement.bind().value(&id).finish();
+        self.log_statement(statement);
+        let rows = open
+            .main()
+            .query(
+                CheckoutClass::Batch,
+                &bound,
+                open.main().caller_work_deadline(),
+            )
+            .await
+            .map_err(CommandReadError::ReadFailed)?;
+        recorded_rerun_command(&rows).map_err(|decode| CommandReadError::AnswerUnreadable {
+            command_id,
+            detail: decode.to_string(),
+        })
+    }
+
+    /// The answer of the rerun command `command_id`: its recorded answer
+    /// ([`Self::read_rerun_command`]) as a rerun answer
+    /// ([`rerun_command_result`]). A rerun whose statements ran in the
+    /// horsies database is never [`CommandResult::Pending`].
+    ///
+    /// Errors: those of [`Self::read_rerun_command`]; an answer row of
+    /// another kind, or a task that is not a rerun, is
+    /// [`CommandReadError::AnswerUnreadable`].
+    pub async fn rerun_command_answer(
+        &self,
+        command_id: CommandId,
+    ) -> Result<CommandResult<RerunApplied, RerunRefused>, CommandReadError> {
+        let recorded = self.read_rerun_command(command_id).await?;
+        rerun_command_result(command_id, recorded)
     }
 
     /// The answer of the task send `command_id`: its recorded answer

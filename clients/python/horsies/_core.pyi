@@ -212,6 +212,27 @@ class CoreHandle:
         """
     def task_send_command_result_async(self, command_id: uuid.UUID) -> asyncio.Future[CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord]:
         """The awaitable form of the method above."""
+    def prepare_rerun_in(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed:
+        """Mint the command id of one rerun in the caller's transaction, read the installation id
+        on the handle (installing the schema once, by its schema mode) and build the first
+        statement. Nothing is written in the caller's transaction.
+        """
+    def prepare_rerun_in_async(self, command: RerunCommandRecord, policy: RerunPolicyRecord) -> asyncio.Future[RerunInReadPrepared | RerunInValidationFailedRecord | SendInHandleFailed]:
+        """The awaitable form of the method above."""
+    def rerun_in_failure(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+        """The rerun error of a rerun statement that the caller's driver failed on database, with
+        the SQLSTATE that the driver gave (None: it gave none); connection_lost is true when the
+        driver reports its connection gone after the error. A missing function or table reads the
+        stored release line once on the handle. Reads only.
+        """
+    def rerun_in_failure_async(self, database: DeclaredAppDatabase, sql_state: str | None, *, connection_lost: bool) -> asyncio.Future[RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused]:
+        """The awaitable form of the method above."""
+    def rerun_command_result(self, command_id: uuid.UUID) -> RerunCommandEnqueuedRecord | RerunCommandKeyReplayedRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord:
+        """The answer of the rerun command command_id (a UUIDv7): one read on the handle. Reads
+        only; installs no schema. An id that is not a UUIDv7 raises ValueError.
+        """
+    def rerun_command_result_async(self, command_id: uuid.UUID) -> asyncio.Future[RerunCommandEnqueuedRecord | RerunCommandKeyReplayedRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord]:
+        """The awaitable form of the method above."""
     def requeue_stale_claimed_async(self, stale_after_ms: int) -> asyncio.Future[StaleClaimsDrained | StaleClaimsBoundReached | StaleClaimsRequeueFailed]:
         """One stale CLAIMED requeue pass. Writes; each batch commits alone. A threshold that
         does not fit in 64 bits raises OverflowError.
@@ -2836,117 +2857,175 @@ class PreparedStatement:
 
 
 @final
-class RerunWriteRecord:
-    """The write of a rerun: run statement, then pass its row to decode_rerun_write.
-    new_task_id is the id minted for the new task.
+class RerunInReadPrepared:
+    """The first statement of one rerun, for the caller's connection, with the command id that
+    it carries (the id of the task that the rerun creates). Built only by
+    CoreHandle.prepare_rerun_in.
     """
     @property
     def statement(self) -> PreparedStatement: ...
     @property
-    def new_task_id(self) -> uuid.UUID: ...
+    def command_id(self) -> uuid.UUID: ...
+
+
+@final
+class RerunInWritePrepared:
+    """The second statement of one rerun, for the caller's connection: the new task of an
+    eligible source, or the recorded refusal of the source. Built only by decide_rerun_in.
+    """
+    @property
+    def statement(self) -> PreparedStatement: ...
+    @property
+    def command_id(self) -> uuid.UUID: ...
+
+
+@final
+class RerunInValidationFailedRecord:
+    """The rerun was refused before any statement: its command id could not be minted. message
+    is the core's text. Nothing was sent; the caller's transaction is unchanged.
+    """
+    @property
+    def message(self) -> str: ...
 
 
 @final
 class RerunSourceLiveRecord:
-    """The source is live; its own lifecycle owns its retry. Nothing written."""
+    """The source is live; its own lifecycle owns its retry."""
     @property
-    def task_id(self) -> uuid.UUID: ...
+    def source_task_id(self) -> uuid.UUID: ...
 
 
 @final
 class RerunSourceAbsentRecord:
-    """No live or history record has the source id. Nothing written."""
+    """No live or history record has the source id; reason says whether retention can explain
+    the absence.
+    """
     @property
-    def task_id(self) -> uuid.UUID: ...
+    def source_task_id(self) -> uuid.UUID: ...
     @property
     def reason(self) -> Literal['PREDATES_RETAINED_HISTORY', 'WITHIN_RETAINED_HISTORY', 'NOT_CLASSIFIED']: ...
 
 
 @final
 class RerunSourceCorruptRecord:
-    """The source history row does not decode; detail names why. Nothing written."""
+    """The source history row does not decode; detail names why."""
     @property
-    def task_id(self) -> uuid.UUID: ...
+    def source_task_id(self) -> uuid.UUID: ...
     @property
     def detail(self) -> str: ...
 
 
 @final
 class RerunNotEligibleRecord:
-    """The source is not eligible for a rerun. Nothing written."""
+    """The source is not eligible for a rerun."""
     @property
-    def task_id(self) -> uuid.UUID: ...
+    def source_task_id(self) -> uuid.UUID: ...
     @property
     def reason(self) -> Literal['COMPLETED_SOURCE', 'WORKFLOW_TASK']: ...
 
 
 @final
 class RerunInputUnavailableRecord:
-    """The source stores no input envelope; disposition is its stored reason. Nothing written."""
+    """The source stores no input envelope; disposition is its stored reason."""
     @property
-    def task_id(self) -> uuid.UUID: ...
+    def source_task_id(self) -> uuid.UUID: ...
     @property
-    def disposition(self) -> str: ...
+    def disposition(self) -> Literal['OVER_BOUND', 'DECLINED_BY_POLICY', 'NEVER_ELIGIBLE']: ...
 
 
 @final
 class RerunInputCorruptRecord:
-    """The stored envelope, its input or its options fail their checks; detail names why.
-    Nothing written.
-    """
+    """The stored envelope, its input or its options fail their checks; detail names why."""
     @property
-    def task_id(self) -> uuid.UUID: ...
+    def source_task_id(self) -> uuid.UUID: ...
     @property
     def detail(self) -> str: ...
 
 
 @final
-class RerunClassNotRegistered:
-    """The new task's retention class has no class row. Nothing written."""
+class RerunKeyConflictRecord:
+    """The idempotency key holds the task owner_task_id with another command (the source's own
+    included).
+    """
+    @property
+    def source_task_id(self) -> uuid.UUID: ...
+    @property
+    def owner_task_id(self) -> uuid.UUID: ...
+
+
+@final
+class RerunClassNotRegisteredRecord:
+    """The database has no retention class class_key."""
+    @property
+    def source_task_id(self) -> uuid.UUID: ...
     @property
     def class_key(self) -> str: ...
 
 
 @final
-class RerunClientFamilyMismatch:
+class RerunInRefusedRecord:
+    """The statements refused the rerun command command_id (refusal). Every refusal but an
+    unregistered class wrote only its answer; an unregistered class wrote nothing.
+    """
+    @property
+    def command_id(self) -> uuid.UUID: ...
+    @property
+    def refusal(self) -> RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunKeyConflictRecord | RerunClassNotRegisteredRecord: ...
+    @property
+    def message(self) -> str: ...
+    @property
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
+
+
+@final
+class RerunInClientFamilyMismatchRecord:
     """The database records another client family, or none (stored is None). Nothing
-    written. message names both.
+    written.
     """
     @property
     def stored(self) -> Literal['PYTHON', 'RUST', 'TYPESCRIPT'] | None: ...
     @property
     def message(self) -> str: ...
     @property
-    def exception(self) -> CoreServerError | CoreConnectionError | CoreContractViolation | CorePreconditionFailed: ...
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
 
 
 @final
-class RerunUnknownStoredFamily:
+class RerunInUnknownStoredFamilyRecord:
     """The family row of the database holds a value that is not a client family (stored):
-    corrupt stored data. Nothing written. message names the table, the column and the
-    value; exception is a CoreContractViolation with the subject rerun_task_in.
+    corrupt stored data. Nothing written.
     """
     @property
     def stored(self) -> str: ...
     @property
     def message(self) -> str: ...
     @property
-    def exception(self) -> CoreServerError | CoreConnectionError | CoreContractViolation | CorePreconditionFailed: ...
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
 
 
 @final
-class RerunIdempotencyKeyRefused:
-    """The idempotency key is not valid; cause names why. Nothing written."""
+class RerunInIdempotencyKeyRefusedRecord:
+    """The idempotency key of the rerun is not valid; cause names why. Nothing written."""
     @property
     def cause(self) -> str: ...
+    @property
+    def message(self) -> str: ...
+    @property
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
 
 
 @final
-class RerunRetryCodeNotDeclared:
-    """The stored retry list of the source names the custom code retry_code, and the task task_name
-    of the calling app does not declare it (RETRY_CODE_NOT_DECLARED). Nothing written.
-    message names both; exception is a CorePreconditionFailed with the subject rerun_task,
-    not retryable.
+class RerunInRetryCodeNotDeclaredRecord:
+    """The stored retry list of the source names the custom code retry_code, and the task
+    task_name of the calling app does not declare it. Nothing written.
     """
     @property
     def task_name(self) -> str: ...
@@ -2955,26 +3034,31 @@ class RerunRetryCodeNotDeclared:
     @property
     def message(self) -> str: ...
     @property
-    def exception(self) -> CoreServerError | CoreConnectionError | CoreContractViolation | CorePreconditionFailed: ...
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
 
 
 @final
-class RerunTaskNotRegistered:
+class RerunInTaskNotRegisteredRecord:
     """The stored retry list of the source names a custom code, and the calling app does not
-    register the task task_name (TASK_NOT_REGISTERED). Nothing written. message names the
-    task; exception is a CorePreconditionFailed with the subject rerun_task, not retryable.
+    register the task task_name. Nothing written.
     """
     @property
     def task_name(self) -> str: ...
     @property
     def message(self) -> str: ...
     @property
-    def exception(self) -> CoreServerError | CoreConnectionError | CoreContractViolation | CorePreconditionFailed: ...
+    def transaction_after(self) -> Literal['UNCHANGED', 'USABLE_NOTHING_WRITTEN', 'USABLE_ANSWER_WRITTEN', 'ABORTED', 'MAY_HAVE_WRITTEN']: ...
+    @property
+    def retry(self) -> Literal['NEVER', 'USE_ASYNC_FORM', 'WHEN_CAUSE_CLEARS', 'AFTER_LINE_SETTLES', 'IN_NEW_TRANSACTION', 'WHOLE_TRANSACTION', 'DRIVER_RULE']: ...
 
 
 @final
-class RerunEnqueuedRecord:
-    """The new task exists: this write, or this write already run in the caller's transaction."""
+class RerunCommandEnqueuedRecord:
+    """The rerun command created the task new_task_id, a rerun of source_task_id in the chain
+    rooted at rerun_root_task_id.
+    """
     @property
     def new_task_id(self) -> uuid.UUID: ...
     @property
@@ -2984,19 +3068,12 @@ class RerunEnqueuedRecord:
 
 
 @final
-class RerunKeyReplayRecord:
-    """The idempotency key already holds this rerun command, as existing_task_id."""
+class RerunCommandKeyReplayedRecord:
+    """The idempotency key held the task existing_task_id with the same rerun command; the
+    rerun created no task.
+    """
     @property
     def existing_task_id(self) -> uuid.UUID: ...
-
-
-@final
-class RerunKeyConflictRecord:
-    """The idempotency key holds another command (the source's own included), as owner_task_id."""
-    @property
-    def task_id(self) -> uuid.UUID: ...
-    @property
-    def owner_task_id(self) -> uuid.UUID: ...
 
 
 @final
@@ -4011,13 +4088,6 @@ def decode_parent_frame(meta: bytes, body: bytes) -> InitFrame | RunFrame | Shar
     """Decode one parent frame from its metadata and its body. Pure."""
 
 
-def decode_rerun_write(write: RerunWriteRecord, row: tuple[object, ...]) -> RerunEnqueuedRecord | RerunKeyReplayRecord | RerunKeyConflictRecord:
-    """The outcome of the row of a rerun write (a tuple in column order). Pure. A row that does
-    not fit the columns raises CoreDefect; an answer that contradicts the minted id raises
-    PanicException.
-    """
-
-
 def encode_child_frame(frame: ReadyFrame | BootFailedFrame | ResultFrame | BodyReturnedFrame | LeftWorkEndedFrame | LeftWorkStuckFrame | SharedResultFrame | DeadlineFiredFrame | SecondCancelFrame | CancelFiredFrame | RunCancelledFrame | RunStuckFrame | LeftoverCancelFrame | LeftoverStuckFrame | LoopBlockedFrame | HandlerStatsFrame) -> bytes | FrameTooLarge:
     """Encode a child frame: its bytes, or FrameTooLarge when it is over a bound of the
     header. Pure.
@@ -4052,15 +4122,6 @@ def prepare_fleet_metrics(handle: CoreHandle, *, listen: ListenAddress, queue_na
     """
 
 
-def prepare_rerun_write(read: PreparedStatement, row: tuple[object, ...], command: RerunCommandRecord, policy: RerunPolicyRecord, *, registered_task_codes: dict[str, tuple[str, ...]], sent_at: datetime.datetime) -> RerunWriteRecord | RerunSourceLiveRecord | RerunSourceAbsentRecord | RerunSourceCorruptRecord | RerunNotEligibleRecord | RerunInputUnavailableRecord | RerunInputCorruptRecord | RerunClassNotRegistered | RerunClientFamilyMismatch | RerunUnknownStoredFamily | RerunIdempotencyKeyRefused | RerunRetryCodeNotDeclared | RerunTaskNotRegistered | IdMintRefused:
-    """Decide the rerun from the row of its read (a tuple in column order): the write, or the
-    answer that ends it with nothing written. registered_task_codes maps the name of each task
-    that the calling app registers to the custom codes that it declares; the stored retry
-    list of the source is checked against it. Pure apart from the id mint. A row that does not
-    fit the columns raises CoreDefect; a code set that the core refuses raises ValueError.
-    """
-
-
 def prepare_worker(manifest_json: str, *, host: object) -> PreparedWorker | WorkerProfileRefused:
     """Parse a worker manifest and pick its profile. Pure: starts no runtime. host has the
     methods on_started() and build_child_spec(request). A refused manifest raises
@@ -4074,10 +4135,6 @@ def protocol_numbers() -> ProtocolNumbers:
 
 def refresh_log_levels() -> None:
     """Read the effective level of every horsies logger again."""
-
-
-def rerun_read(command: RerunCommandRecord, policy: RerunPolicyRecord) -> PreparedStatement:
-    """The source read of a rerun as a PreparedStatement. Pure: starts no runtime."""
 
 
 def resolve_monitoring_window(*, since: datetime.datetime | None, until: datetime.datetime | None, now: datetime.datetime | None) -> MonitoringWindowRecord | WindowRefusedRecord:
@@ -4122,6 +4179,23 @@ def key_horizon_text(horizon_micros: int) -> str:
 
 def decode_send_in(prepared: SendInPrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
     """The answer of the row of a send in the caller's transaction (a tuple in column order):
+    SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
+    columns raises CoreDefect.
+    """
+
+
+def decide_rerun_in(read: RerunInReadPrepared, row: tuple[object, ...], database: DeclaredAppDatabase, *, registered_task_codes: dict[str, tuple[str, ...]], sent_at: datetime.datetime) -> RerunInWritePrepared | RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    """Decide the rerun from the row of its first statement (a tuple in column order): the
+    second statement, or the record of the error that ends the rerun. registered_task_codes
+    maps the name of each task that the calling app registers to the custom codes that it
+    declares; the stored retry list of the source is checked against it. sent_at is the send
+    instant of the new task (aware). Pure. A row that does not fit the statement's columns
+    raises CoreDefect; a code set that the core refuses raises ValueError.
+    """
+
+
+def decode_rerun_in(write: RerunInWritePrepared, row: tuple[object, ...], database: DeclaredAppDatabase) -> SendInQueued | RerunInRefusedRecord | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | RerunInClientFamilyMismatchRecord | RerunInUnknownStoredFamilyRecord | RerunInIdempotencyKeyRefusedRecord | RerunInRetryCodeNotDeclaredRecord | RerunInTaskNotRegisteredRecord | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused:
+    """The answer of the row of the second statement of a rerun (a tuple in column order):
     SendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's
     columns raises CoreDefect.
     """

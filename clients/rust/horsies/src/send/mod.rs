@@ -7,15 +7,14 @@
 mod catalog;
 mod function;
 mod options;
-mod send_in;
+pub(crate) mod send_in;
 
 pub use catalog::TaskFunctionNotFound;
 pub use function::{TaskFunction, TaskFunctionWithOptions};
 pub use options::{IdempotencyKey, IdempotencyKeyInvalid, SendRetention, TaskSendOptions};
-pub(crate) use send_in::TaskSendInFailure;
 pub use send_in::{
     AppDatabase, AppTransaction, CommandAnswer, CommandId, DeclaredAppDatabase, Queued,
-    TaskSendApplied,
+    TaskSendApplied, TaskSendInFailure,
 };
 
 #[cfg(feature = "sqlx")]

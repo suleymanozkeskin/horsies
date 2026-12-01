@@ -124,6 +124,7 @@
     "tests/unit/test_handler_child.py",
     "tests/unit/test_handler_child_program.py",
     "tests/typing/event_handler_pin.py",
+    "tests/typing/rerun_command_id_pin.py",
     "tests/e2e/test_event_handlers.py",
     "tests/e2e/tasks/instance_event_handlers.py",
     "horsies/core/errors.py",

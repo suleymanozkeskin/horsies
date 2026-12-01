@@ -311,12 +311,18 @@ pub use crate::core::history::rerun::{
     DeclaredCodes, NotEligibleReason, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy,
     RerunError, RerunErrorCode, RerunOutcome,
 };
+// The rerun of a terminal task in the caller's transaction, as a command.
+pub use crate::core::history::rerun::{
+    rerun_command_result, rerun_in_read, InputDisposition, RecordedRerunCommand, RefusalDetail,
+    RerunApplied, RerunInError, RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite,
+    RerunRefused, REFUSAL_DETAIL_MAX_BYTES,
+};
 pub use crate::core::task::send_in::{
-    classify_send_in_failure, statement_retry, CallerTransactionAfter, CommandId, CommandIdInvalid,
-    CommandReadError, CommandReadErrorCode, CommandReadHandleError, CommandResult,
-    FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInFailure, SendInHandleError,
-    SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError, TaskSendInErrorCode,
-    TaskSendRefused, TransactionNotUsableReason,
+    classify_send_in_failure, statement_retry, CallerStatementFailure, CallerTransactionAfter,
+    CommandId, CommandIdInvalid, CommandReadError, CommandReadErrorCode, CommandReadHandleError,
+    CommandResult, FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInFailure,
+    SendInHandleError, SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError,
+    TaskSendInErrorCode, TaskSendRefused, TransactionNotUsableReason,
 };
 // One core statement in a transaction that the caller owns: the Rust
 // client's adapters implement `CallerTransaction`.
