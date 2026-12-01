@@ -11,6 +11,7 @@ those kwargs fails here.
 from __future__ import annotations
 from datetime import timedelta
 
+import uuid
 from unittest import mock
 
 import pytest
@@ -50,6 +51,11 @@ class TestEngineKwargsHideParameters:
         class _Passed:
             """Stands for ``horsies._core.ConnectivityPassed``."""
 
+        class _Recorded:
+            """Stands for ``horsies._core.InstallationRecorded``."""
+
+            installation_id = uuid.uuid4()
+
         class _Handle:
             def __init__(self, manifest_json: str, *, pool_profile: str) -> None:
                 _ = (manifest_json, pool_profile)
@@ -61,6 +67,9 @@ class TestEngineKwargsHideParameters:
                 _ = profiles_json
                 return []
 
+            def read_installation(self) -> _Recorded:
+                return _Recorded()
+
             def close(self) -> None:
                 return None
 
@@ -68,6 +77,7 @@ class TestEngineKwargsHideParameters:
             mock.patch('sqlalchemy.ext.asyncio.create_async_engine') as mock_create_engine,
             mock.patch('horsies.core.app.CoreHandle', _Handle),
             mock.patch('horsies.core.app.ConnectivityPassed', _Passed),
+            mock.patch('horsies.core.app.InstallationRecorded', _Recorded),
         ):
             assert app.check(live=True).refusals == []
 

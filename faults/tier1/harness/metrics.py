@@ -1,0 +1,131 @@
+"""HTTP client and pure Prometheus parser for the worker public metrics/probe endpoint.
+
+Connects to the worker container's ``--metrics-listen`` address on the private Docker
+network (e.g. ``http://worker:9100``) to read public ``/livez``, ``/readyz``, and
+``/metrics`` responses without touching container logs or internal database tables.
+"""
+
+from __future__ import annotations
+
+import re
+import urllib.error
+import urllib.request
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Final
+
+DEFAULT_METRICS_TIMEOUT_S: Final = 3.0
+
+_SAMPLE_LINE_RE: Final = re.compile(
+    r'^([a-zA-Z_:][a-zA-Z0-9_:]*)'
+    r'(?:\{([^}]*)\})?'
+    r'\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|[+-]?Inf|NaN)'
+    r'(?:\s+\d+)?\s*$',
+)
+_LABEL_PAIR_RE: Final = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"')
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerProbeResponse:
+    """HTTP response from a worker ``/livez`` or ``/readyz`` endpoint."""
+
+    status: int
+    body: str
+
+
+def _unescape_label_value(raw: str) -> str:
+    return raw.replace('\\n', '\n').replace('\\"', '"').replace('\\\\', '\\')
+
+
+def _parse_labels(raw_labels: str | None) -> dict[str, str]:
+    if not raw_labels:
+        return {}
+    return {
+        match.group(1): _unescape_label_value(match.group(2))
+        for match in _LABEL_PAIR_RE.finditer(raw_labels)
+    }
+
+
+def parse_prometheus_counter_sum(
+    text: str,
+    metric_name: str,
+    *,
+    labels: Mapping[str, str] | None = None,
+) -> float:
+    """Return the sum of Prometheus sample values for ``metric_name`` matching ``labels``. Pure."""
+    required = dict(labels) if labels else {}
+    total = 0.0
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        match = _SAMPLE_LINE_RE.match(line)
+        if match is None or match.group(1) != metric_name:
+            continue
+        sample_labels = _parse_labels(match.group(2))
+        if any(sample_labels.get(k) != v for k, v in required.items()):
+            continue
+        total += float(match.group(3))
+    return total
+
+
+def parse_claim_passes(text: str) -> dict[str, int]:
+    """Parse ``horsies_worker_claim_passes_total`` counts by result label. Pure."""
+    return {
+        result: int(
+            round(
+                parse_prometheus_counter_sum(
+                    text,
+                    'horsies_worker_claim_passes_total',
+                    labels={'result': result},
+                ),
+            ),
+        )
+        for result in ('claimed', 'empty', 'failed')
+    }
+
+
+def parse_recovery_pass_failures(text: str, *, step: str) -> int:
+    """Parse ``horsies_recovery_pass_failures_total`` for one recovery ``step``. Pure."""
+    return int(
+        round(
+            parse_prometheus_counter_sum(
+                text,
+                'horsies_recovery_pass_failures_total',
+                labels={'step': step},
+            ),
+        ),
+    )
+
+
+class WorkerMetricsClient:
+    """Thin stdlib HTTP client for a worker's public ``/livez``, ``/readyz``, and ``/metrics``."""
+
+    def __init__(self, base_url: str, *, timeout_s: float = DEFAULT_METRICS_TIMEOUT_S) -> None:
+        self._base_url = base_url.rstrip('/')
+        self._timeout_s = timeout_s
+
+    def _get(self, path: str) -> WorkerProbeResponse:
+        url = f'{self._base_url}{path}'
+        req = urllib.request.Request(url, method='GET')
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
+                body = resp.read().decode('utf-8', errors='replace')
+                return WorkerProbeResponse(status=int(resp.status), body=body)
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode('utf-8', errors='replace')
+            return WorkerProbeResponse(status=int(exc.code), body=body)
+
+    def get_livez(self) -> WorkerProbeResponse:
+        return self._get('/livez')
+
+    def get_readyz(self) -> WorkerProbeResponse:
+        return self._get('/readyz')
+
+    def get_metrics_text(self) -> str:
+        resp = self._get('/metrics')
+        if resp.status != 200:
+            raise RuntimeError(
+                f'GET {self._base_url}/metrics returned HTTP {resp.status}: {resp.body[:200]}',
+            )
+        return resp.body

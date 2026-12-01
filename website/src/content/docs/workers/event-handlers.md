@@ -20,6 +20,7 @@ Import the event type from `horsies.telemetry` and decorate a function that take
 import logging
 
 from horsies.telemetry import (
+    AttemptEndClaimLost,
     AttemptEndDecidedByWorker,
     AttemptEnded,
     AttemptEndNotKnown,
@@ -44,6 +45,8 @@ def log_attempt_end(event: AttemptEnded) -> None:
             outcome = reason
         case AttemptEndNotKnown():
             outcome = 'not known'
+        case AttemptEndClaimLost(end=end):
+            outcome = f'claim lost ({end})'
     attempt_log.info(
         '%s attempt %d: %s after %.3fs',
         event.task_name,

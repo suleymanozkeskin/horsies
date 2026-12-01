@@ -657,6 +657,13 @@ function horsies_workflow_tree_check(p_top_parent_workflow_id uuid, p_top_parent
 function horsies_workflow_try_complete(p_workflow_id uuid) -> text
 function horsies_workflow_unbuildable_nodes(p_workflow_id uuid, p_task_indexes integer[]) -> TABLE(task_index integer, error_result text)
 function horsies_workflow_unreadable_result_cause(p_result text) -> text
+migration 1001 EXCLUSIVE
+migration 1002 EXCLUSIVE
+migration 1003 EXCLUSIVE
+migration 1004 EXCLUSIVE
+migration 1005 EXCLUSIVE
+migration 1006 EXCLUSIVE
+migration 1012 EXCLUSIVE
 protocol notify horsies_task_cancel payload task_id claim_generation_epoch_microseconds
 protocol notify horsies_task_status payload task_id
 protocol notify horsies_worker_state payload worker_id

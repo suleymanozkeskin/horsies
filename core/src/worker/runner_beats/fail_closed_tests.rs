@@ -560,8 +560,13 @@ async fn a_starved_main_pool_does_not_fail_closed_a_worker_whose_runs_are_held()
             running_task = Some(task_id);
         }
         guards.push(
-            live.hold(task_id, claimed_at, AttemptLog::FIRST_UNTRACED, child.clone())
-                .expect("the registry is open"),
+            live.hold(
+                task_id,
+                claimed_at,
+                AttemptLog::FIRST_UNTRACED,
+                child.clone(),
+            )
+            .expect("the registry is open"),
         );
     }
     let running_task = running_task.expect("a running row was seeded");
@@ -577,7 +582,11 @@ async fn a_starved_main_pool_does_not_fail_closed_a_worker_whose_runs_are_held()
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     launched.still_watching();
-    assert_eq!(reader.reads.load(Ordering::SeqCst), 0, "the router read claim states");
+    assert_eq!(
+        reader.reads.load(Ordering::SeqCst),
+        0,
+        "the router read claim states"
+    );
     let beats: i64 = crate::test_support::sql::query_scalar(
         "SELECT count(*) FROM horsies_heartbeats WHERE task_id = $1 AND role = 'runner'",
     )
