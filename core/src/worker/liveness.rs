@@ -104,8 +104,9 @@ pub const LIVENESS_PROBE_INTERVAL: Duration = Duration::from_secs(5);
 /// child uses it.
 pub const LIVENESS_LOCK_LOST_EXIT_CODE: i32 = 79;
 
-/// How often the watchdog reads the time since the last confirmation.
-const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+/// How often the watchdog reads the time since the last confirmation. Its
+/// stop waits at most one interval for the watchdog thread to end.
+pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A lock that is not confirmed is logged at most once per this time.
 const UNCONFIRMED_LOG_INTERVAL: Duration = Duration::from_secs(60);

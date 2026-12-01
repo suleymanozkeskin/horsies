@@ -26,6 +26,7 @@ use crate::broker::claims::{ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRo
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
 use crate::broker::release_line::RELEASE_LINE;
+use crate::broker::stale_recovery::requeue_own_claims_at_stop;
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
 use crate::core::config::worker_profile::{describe_task_limit, SelectedProfile, TaskLimitSetting};
@@ -35,7 +36,6 @@ use crate::core::history::maintenance::coverage::{
 use crate::db::{
     ChannelName, CheckoutClass, ConnectPlan, ParameterType, PayloadEvent, PayloadFilter,
     PayloadSubscription, Reserve, TypedStatement, WakeEvent, WakeSubscription,
-    SESSION_LOCK_STATEMENT_BOUND,
 };
 use crate::process_exit::ProcessExit;
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
@@ -43,17 +43,19 @@ use crate::telemetry::worker::{EventQueue, TelemetryOn, WorkerTelemetry};
 use crate::worker::backoff::RetryBackoff;
 use crate::worker::cancel_router::{spawn_cancel_router, BrokerClaimStates, CANCEL_CHANNEL};
 use crate::worker::children::{
-    attempt_end, baseline_limits, exit_not_seen, handler_child_config, pending_task_limit,
-    plan_placement, preload_plan, ChildLaunch, ChildrenStopped, PoolFacts, WorkerChildren,
+    attempt_end, baseline_limits, claim_budget, exit_not_seen, handler_child_config,
+    pending_task_limit, plan_placement, preload_plan, ChildLaunch, ChildrenStopped, PoolFacts,
+    WorkerChildren,
 };
 use crate::worker::claim_pass::{
-    claim_for_dispatch, BrokerClaimSteps, ClaimBatchLimit, ClaimPassCounts, RegisteredClasses,
+    claim_for_dispatch, BrokerClaimSteps, ClaimBatchLimit, ClaimPassCounts, ClaimPassEnd,
+    RegisteredClasses,
 };
 use crate::worker::config::WorkerConfig;
-use crate::worker::end_write_span::{EndHolding, HeldSpan};
+use crate::worker::end_write_span::{EndHolding, HeldSpan, SingleSendSpan};
 use crate::worker::error::WorkerError;
 use crate::worker::executor::handler_child::{
-    HandlerChildMetrics, HandlerChildRun, HandlerChildStopped, HandlerChildView, HANDLER_STOP_FLUSH,
+    HandlerChildMetrics, HandlerChildRun, HandlerChildStopped, HandlerChildView,
 };
 use crate::worker::executor::placement::WorkerThreads;
 use crate::worker::executor::protocol::TaskInputText;
@@ -66,11 +68,11 @@ use crate::worker::executor::slots::{
 };
 use crate::worker::executor::supervisor::{
     PreloadMode, PreloadStart, PreloadUnsupported, Spawner, SpawnerHandle, SpawnerStopReport,
-    CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
+    CHILD_KILL_WAIT,
 };
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
 use crate::worker::finalize_batch::stop::drain_then_close;
-use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound, FINALIZE_BATCH_CLOSE_TIMEOUT};
+use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound};
 use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
@@ -85,47 +87,34 @@ use crate::worker::retry::read_stored_options;
 use crate::worker::run_end::{run_end_of, RunPhase, WorkerRunEnd};
 use crate::worker::runner_beats::{
     launch_runner_beats, runner_beat_pool, BeatSender, FailClosedState, FailClosedStop,
-    LiveDispatches, RunnerBeatWatch, StaleRunningRecovery, WATCH_INTERVAL as BEAT_WATCH_INTERVAL,
+    LiveDispatches, RunnerBeatWatch, StaleRunningRecovery,
 };
+use crate::worker::stop_bounds::{EndWriteBounds, OwnClaimsRelease, StopBounds, StopClaims};
 use crate::worker::worker_state::ClaimColumns;
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
-/// How long the stop waits for the outcome writes in flight after the pools
-/// stopped (Python `_FINALIZER_DRAIN_TIMEOUT_S`). The children have ended,
-/// so this bounds database work, not task run time.
-pub const OUTCOME_WRITE_DRAIN: Duration = Duration::from_secs(30);
+/// How one turn of the claim loop's pass ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimTurn {
+    /// The pass ran: what it did.
+    Passed(ClaimPassCounts),
+    /// The stop cut the pass after the statement it was in: its `claimed`
+    /// rows were not dispatched.
+    CutAtStop { claimed: usize },
+}
+
+impl ClaimTurn {
+    /// The rows the claim statement of the pass took.
+    fn claimed(&self) -> usize {
+        match self {
+            ClaimTurn::Passed(counts) => counts.claimed,
+            ClaimTurn::CutAtStop { claimed } => *claimed,
+        }
+    }
+}
 
 /// How long the stop waits for the spawner thread to reap every child.
 pub const SPAWNER_STOP_WAIT: Duration = CHILD_KILL_WAIT;
-
-/// The session statements of the stop after the batcher close and before
-/// the liveness lock is free: the delete of the own liveness row at an
-/// advance, then the release.
-const STOP_SESSION_STATEMENTS: u32 = 2;
-
-/// The steps of the stop after the batcher close until the liveness lock is
-/// free: the handler child stop (its flush, then its child stop), the join
-/// of the beat watchdog (one watch interval), and the session statements of
-/// [`STOP_SESSION_STATEMENTS`]. 2 s + 10 s + 0.25 s + 2 × 5 s = 22.25 s.
-const STOP_STEPS_AFTER_BATCHER_CLOSE: Duration = HANDLER_STOP_FLUSH
-    .saturating_add(CHILD_STOP_TIMEOUT)
-    .saturating_add(BEAT_WATCH_INTERVAL)
-    .saturating_add(SESSION_LOCK_STATEMENT_BOUND.saturating_mul(STOP_SESSION_STATEMENTS));
-
-/// The lock release bound of a worker whose profile drains for
-/// `drain_timeout`: the longest time from its stop until its liveness lock
-/// is free. The drain of the running tasks, the outcome write drain
-/// ([`OUTCOME_WRITE_DRAIN`]), the batcher close
-/// ([`FINALIZE_BATCH_CLOSE_TIMEOUT`]) and the steps after it
-/// ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]), in the order of the stop. The worker
-/// writes it into its liveness row at each take; the drain wait of a
-/// release line advance reads it there. Pure.
-pub(crate) const fn lock_release_bound(drain_timeout: Duration) -> Duration {
-    drain_timeout
-        .saturating_add(OUTCOME_WRITE_DRAIN)
-        .saturating_add(FINALIZE_BATCH_CLOSE_TIMEOUT)
-        .saturating_add(STOP_STEPS_AFTER_BATCHER_CLOSE)
-}
 
 /// The error text of a failed start hook (Python `_HOOK_FAILURE_MESSAGE`).
 pub const CHILD_HOOK_FAILURE_MESSAGE: &str = "on_child_start hook failed in a worker \
@@ -945,11 +934,142 @@ pub(crate) async fn follow_attempt<W: EndWrites>(
     // ends after the read.
     drop(received);
     let noted = telemetry.attempt_ended(task, &placement, W::view(&read_end));
+    let cancel_log = EndWriteCancelLog { task };
     let settled = writer
         .write_end(task, read_end, placement.attempt_placement(read))
         .await;
+    // The write returned: nothing to log.
+    std::mem::forget(cancel_log);
     telemetry.attempt_recorded(task, noted, settled);
     settled
+}
+
+/// Logs each end write that the worker stop cancels: the write future of
+/// [`follow_attempt`] drops while it holds this guard. Forgotten when the
+/// write returns. The drain line of the stop says whether an end that was
+/// not settled was among the cancelled writes (a defect of the drain bound).
+struct EndWriteCancelLog<'a> {
+    task: &'a ClaimedTask,
+}
+
+impl Drop for EndWriteCancelLog<'_> {
+    fn drop(&mut self) {
+        // A panic of the write is raised by the stop with its own message.
+        if std::thread::panicking() {
+            return;
+        }
+        let task = self.task;
+        tracing::warn!(
+            task_id = %task.task_id,
+            attempt = task.retry.attempt().get(),
+            trace_id = task.trace_id.log_field(),
+            "the worker stop cancelled the end write of task {} after the outcome write drain: \
+             stale RUNNING recovery ends its row when its end was not settled, and phase-2 \
+             recovery applies its phase 2 when only that was left",
+            task.task_id,
+        );
+    }
+}
+
+/// How the release of the rows still claimed by a stopping worker ended.
+#[derive(Debug)]
+enum OwnClaimsReleased {
+    /// A requeue statement came back short: no claimed row was left.
+    Drained { requeued: usize },
+    /// Every statement of the release came back full: more rows were claimed
+    /// than the claim budget allows. The rows left go back when their lease
+    /// expires.
+    StatementsSpent { requeued: usize },
+    /// A requeue statement failed. The rows it did not requeue go back when
+    /// their lease expires.
+    Failed {
+        requeued: usize,
+        error: crate::broker::BrokerError,
+    },
+}
+
+/// Return the rows still CLAIMED by `worker_id` to their queue, at the stop
+/// (`horsies_requeue_stale_claims`, evidence `OWNER_GONE` for the worker
+/// itself). Runs after the claim loop ended, the pools stopped, the held
+/// rows went back and the outcome writes drained: no part of the worker
+/// starts a claimed row any more. So the rows are those of a claim pass
+/// that the stop cut, of a claim statement whose commit was unknown and
+/// that committed by then, and of a release that failed. At most
+/// [`OwnClaimsRelease::statements`] statements of
+/// [`OwnClaimsRelease::batch`] rows, each within the deadline of a unit of
+/// parent work; each statement wakes the queue of the rows it returned.
+/// `telemetry` gets one `ClaimReleased` (`PoolStopping`) per returned row.
+/// A workflow task whose node is not runnable stays for the orphan audit; a
+/// row another transaction holds is skipped.
+///
+/// What it does not cover: a claim statement whose cancel did not reach the
+/// server (core statements carry no server `statement_timeout`) can still
+/// commit after this release. Its rows wait for their claim lease
+/// (`claim_lease_ms` after the claim, 60 s by default); then any claim pass
+/// takes them again, and owner-gone recovery and the claimer-beat requeue
+/// are the backups.
+async fn release_own_claims(
+    broker: &PostgresBroker,
+    worker_id: &str,
+    release: OwnClaimsRelease,
+    telemetry: &WorkerTelemetry,
+) -> OwnClaimsReleased {
+    let batch = usize::try_from(release.batch().get()).unwrap_or(usize::MAX);
+    let mut requeued: usize = 0;
+    for _statement in 0..release.statements().get() {
+        let sent = match broker.core_pools_for_write() {
+            Ok((open, _write)) => {
+                requeue_own_claims_at_stop(
+                    open.main(),
+                    broker.statement_log(),
+                    worker_id,
+                    release.batch(),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        match sent {
+            Ok(rows) => {
+                requeued = requeued.saturating_add(rows.len());
+                for row in &rows {
+                    telemetry.released(
+                        row.task_id,
+                        &row.task_name,
+                        &row.queue_name,
+                        ReleaseReason::PoolStopping,
+                    );
+                }
+                if rows.len() < batch {
+                    return OwnClaimsReleased::Drained { requeued };
+                }
+            }
+            Err(error) => return OwnClaimsReleased::Failed { requeued, error },
+        }
+    }
+    OwnClaimsReleased::StatementsSpent { requeued }
+}
+
+/// Log how the release of the rows still claimed at the stop ended.
+fn log_own_claims_released(released: &OwnClaimsReleased) {
+    match released {
+        OwnClaimsReleased::Drained { requeued: 0 } => {}
+        OwnClaimsReleased::Drained { requeued } => tracing::info!(
+            requeued,
+            "the stop returned {requeued} claimed rows that no child started to their queue",
+        ),
+        OwnClaimsReleased::StatementsSpent { requeued } => tracing::warn!(
+            requeued,
+            "the stop returned {requeued} claimed rows to their queue, and more rows are claimed \
+             than the claim budget allows; the rows left go back when their claim lease expires",
+        ),
+        OwnClaimsReleased::Failed { requeued, error } => tracing::warn!(
+            requeued,
+            error = %error,
+            "the stop returned {requeued} claimed rows to their queue, then the release failed: \
+             {error}; the rows left go back when their claim lease expires",
+        ),
+    }
 }
 
 /// Return each row that waited for its queue cap to the queue, at the stop
@@ -1654,7 +1774,31 @@ impl Worker {
                 return Err(error);
             }
         };
-        self.serve(running, batcher, liveness_setup).await
+        let claims = match self.stop_claims() {
+            Ok(claims) => claims,
+            Err(error) => {
+                running.stop_after_failed_start().await;
+                return Err(error);
+            }
+        };
+        self.serve(running, batcher, claims, liveness_setup).await
+    }
+
+    /// The claim work that the stop of this worker bounds ([`StopClaims`]):
+    /// from its claim budget, and the bound of the deadline of a unit of
+    /// parent work on the main pool of the broker, which runs the claim pass
+    /// and the release of the claimed rows.
+    ///
+    /// Errors: the [`WorkerError`] of a broker whose core pools cannot be
+    /// built.
+    fn stop_claims(&self) -> Result<StopClaims, WorkerError> {
+        // The core handle gives its main pool with a write token only; the
+        // token ends with this function and no statement runs under it.
+        let (open, _write) = self.broker.core_pools_for_write()?;
+        Ok(StopClaims::of_worker(
+            claim_budget(&self.profile.profile, self.app_config.prefetch_buffer),
+            open.main().worker_parent_work_bound(),
+        ))
     }
 
     /// The finalize batcher of the plain successes, on the worker pool of
@@ -1789,6 +1933,12 @@ impl Worker {
     /// serve is submitted at once: it reaches no child, and its claim goes
     /// back to the queue (`NoChildOfItsKind`), as for an uncapped queue.
     ///
+    /// A stop asked during the pass ends it after the statement it is in
+    /// ([`ClaimTurn::CutAtStop`]): no later step runs and no row of the pass
+    /// is dispatched; the stop returns its CLAIMED rows to their queue
+    /// ([`release_own_claims`]). A stop asked after the dispatch skips the
+    /// start check; the stop returns the held rows ([`return_held_rows`]).
+    ///
     /// Errors: the error of the claim, the filter, the class return or the
     /// start check. The rows the claim committed before a later step failed
     /// go back when their lease expires; the rows submitted before the start
@@ -1800,12 +1950,22 @@ impl Worker {
         writer: &Arc<OutcomeWriter>,
         writes: &mut JoinSet<()>,
         hold: &mut QueueCapHold,
-    ) -> Result<ClaimPassCounts, WorkerError> {
+    ) -> Result<ClaimTurn, WorkerError> {
         let service = children.service();
         let plan = service.plan();
         let request = self.claim_request(service.claim_classes());
-        let claimed =
-            claim_for_dispatch(steps, &request, &self.registered, &self.telemetry).await?;
+        let claimed = match claim_for_dispatch(
+            steps,
+            &request,
+            &self.registered,
+            &self.telemetry,
+            &self.cancel,
+        )
+        .await?
+        {
+            ClaimPassEnd::Ran(claimed) => claimed,
+            ClaimPassEnd::CutAtStop { claimed } => return Ok(ClaimTurn::CutAtStop { claimed }),
+        };
         for row in claimed.rows {
             match (hold.holds(&row.queue_name), plan.route(row.execution)) {
                 (true, ClaimRoute::ServedBy(budget)) => hold.hold(row, budget),
@@ -1813,6 +1973,9 @@ impl Worker {
                     self.dispatch(children, writer, writes, row, StartCount::Unchecked);
                 }
             }
+        }
+        if self.cancel.is_cancelled() {
+            return Ok(ClaimTurn::Passed(claimed.counts));
         }
         let admitted = admit_held_rows(&self.broker, &self.worker_id, hold, || {
             children.free_capacity()
@@ -1829,7 +1992,7 @@ impl Worker {
                 },
             );
         }
-        Ok(claimed.counts)
+        Ok(ClaimTurn::Passed(claimed.counts))
     }
 
     /// Submit one claimed row to the pool of its kind, and spawn the write
@@ -1906,12 +2069,20 @@ impl Worker {
                         .claim_and_dispatch(&steps, children, writer, writes, hold)
                         .await;
                     self.telemetry.claim_pass(match &pass {
-                        Ok(counts) if counts.claimed > 0 => ClaimPassResult::Claimed,
+                        Ok(turn) if turn.claimed() > 0 => ClaimPassResult::Claimed,
                         Ok(_) => ClaimPassResult::Empty,
                         Err(_) => ClaimPassResult::Failed,
                     });
                     match pass {
-                        Ok(counts) => {
+                        Ok(ClaimTurn::CutAtStop { claimed }) => {
+                            tracing::info!(
+                                claimed,
+                                "the stop cut the claim pass after its claim; the stop returns its \
+                                 {claimed} claimed rows to their queue",
+                            );
+                            return None;
+                        }
+                        Ok(ClaimTurn::Passed(counts)) => {
                             claim_backoff.reset();
                             let repass = counts
                                 .left_unannounced_work(self.claim_batch_limit(), short_passes);
@@ -1989,6 +2160,7 @@ impl Worker {
         &self,
         running: RunningChildren,
         batcher: FinalizeBatcher<WorkerPoolSuccessWrite>,
+        claims: StopClaims,
         liveness_setup: LivenessSetup,
     ) -> Result<(), WorkerError> {
         let RunningChildren {
@@ -2047,6 +2219,19 @@ impl Worker {
             liveness_setup.ride_through.held_results(),
             self.telemetry.clone(),
         );
+        // Each end is held from its read for min(RB, F), or gets one send
+        // when it is not held. The stop waits for the longest end write.
+        let end_writes =
+            self.end_write_bounds(&liveness_setup.ride_through, batcher.statement_bound());
+        let stop_bounds =
+            StopBounds::of_worker(claims, self.profile.profile.drain_timeout.get(), end_writes);
+        tracing::info!(
+            worker_stop_bound_s = stop_bounds.worker_stop().as_secs_f64(),
+            lock_release_bound_s = stop_bounds.lock_release().as_secs_f64(),
+            outcome_write_drain_s = stop_bounds.outcome_write_drain().get().as_secs_f64(),
+            "{}",
+            stop_bounds.boot_line(),
+        );
         // The liveness lock is held before the first claim, until every task
         // of the stop ended: a peer that finds it free in two passes far
         // enough apart recovers this worker's rows.
@@ -2057,6 +2242,7 @@ impl Worker {
                     ends: held_ends.clone(),
                 },
                 &liveness_setup,
+                stop_bounds.lock_release(),
             )
             .await;
         let StartedLivenessLock {
@@ -2100,17 +2286,10 @@ impl Worker {
             self.cancel.clone(),
         );
 
-        // Each end is held from its read for min(RB, F), or gets one send
-        // when it is not held.
-        let finalizing_stale_threshold =
-            Duration::from_millis(self.app_config.recovery.finalizing_stale_threshold_ms);
         let holding = EndHolding::new(
             held_ends.clone(),
-            HeldSpan::of_config(
-                liveness_setup.ride_through.regain_bound(),
-                finalizing_stale_threshold,
-            ),
-            finalizing_stale_threshold,
+            end_writes.held_span,
+            end_writes.single_send_span,
         );
         let writer = Arc::new(
             OutcomeWriter::new(
@@ -2202,10 +2381,28 @@ impl Worker {
         // Rows that waited for their queue cap never reached a child: return
         // them to their queue, with the writes that the drain below bounds.
         return_held_rows(&mut hold, &writer, &mut writes, &self.telemetry);
-        // After the pools: every end is known, so the writes have database
-        // work left only. A write that the drain cancels leaves its row in
-        // the batcher, and the close still writes it.
-        let _stopped = drain_then_close(&mut writes, OUTCOME_WRITE_DRAIN, &batcher).await;
+        // After the pools: every end is read, so the writes have database
+        // work left only, and each settles within the outcome write drain. A
+        // write that the drain cancels leaves its row in the batcher, and
+        // the close still writes it.
+        let _stopped = drain_then_close(
+            &mut writes,
+            stop_bounds.outcome_write_drain(),
+            &held_ends,
+            &batcher,
+        )
+        .await;
+        // No part of the worker starts a claimed row any more: the rows still
+        // claimed (a cut claim pass, a claim of unknown commit, a failed
+        // release) go back to their queue before the liveness lock is free.
+        let own_claims = release_own_claims(
+            &self.broker,
+            &self.worker_id,
+            stop_bounds.own_claims(),
+            &self.telemetry,
+        )
+        .await;
+        log_own_claims_released(&own_claims);
         // The events of the drain are in the queue: the handler child gets
         // them within its stop flush, then its stop frame.
         handler.stop().await;
@@ -2502,10 +2699,35 @@ impl Worker {
         })
     }
 
+    /// The bounds of the end writes of this worker: the held results budget
+    /// of `ride_through`; the span of a held end, `min(RB, F)` with the
+    /// regain bound of `ride_through`; the end-write statement bound
+    /// `statement_bound` (`I`); and `min(I, F)` as the span of the one send
+    /// of an end that is not held. Pure.
+    fn end_write_bounds(
+        &self,
+        ride_through: &RideThrough,
+        statement_bound: Duration,
+    ) -> EndWriteBounds {
+        let finalizing_stale_threshold =
+            Duration::from_millis(self.app_config.recovery.finalizing_stale_threshold_ms);
+        EndWriteBounds {
+            held_results: ride_through.held_results(),
+            held_span: HeldSpan::of_config(ride_through.regain_bound(), finalizing_stale_threshold),
+            statement_bound,
+            single_send_span: SingleSendSpan::of_config(
+                statement_bound,
+                finalizing_stale_threshold,
+            ),
+        }
+    }
+
     /// Take the worker's liveness lock and start its holder and watchdog
     /// ([`start_liveness_lock`]) on the session URL, with the resilience
     /// backoff after a failure that can clear, as the listener. A stop
-    /// request during a backoff wait ends the start with `Ok(None)`.
+    /// request during a backoff wait ends the start with `Ok(None)`. Each
+    /// take records `lock_release_bound`, the bound of the stop until the
+    /// lock is free ([`StopBounds::lock_release`]).
     ///
     /// Errors: [`WorkerError::LivenessLock`] for a refused plan or lock, or
     /// for a failure that can clear after the retry budget.
@@ -2513,6 +2735,7 @@ impl Worker {
         &self,
         held: &HeldWork,
         setup: &LivenessSetup,
+        lock_release_bound: Duration,
     ) -> Result<Option<StartedLivenessLock>, WorkerError> {
         let plan = Arc::clone(&setup.plan);
         let rule = LivenessRule::of_config(&self.app_config.recovery, &setup.ride_through);
@@ -2520,7 +2743,7 @@ impl Worker {
             release_line: RELEASE_LINE,
             regain_bound: setup.ride_through.regain_bound(),
             outage_tolerance: setup.ride_through.outage().outage(),
-            lock_release_bound: lock_release_bound(self.profile.profile.drain_timeout.get()),
+            lock_release_bound,
         };
         let mut backoff = RetryBackoff::from_config(&self.app_config.resilience);
         loop {
@@ -4023,14 +4246,21 @@ mod tests {
 
     /// The stop order: the claim loop ends, then the pools stop with the
     /// drain timeout, then the rows held for their queue cap go back to the
-    /// queue, then the outcome writes drain and the batcher
-    /// closes, then the runner heartbeats stop, then the spawner thread.
+    /// queue, then the outcome writes drain for the derived outcome write
+    /// drain and the batcher closes, then the handler child stops, then the
+    /// runner heartbeats, then the liveness lock is released, then the
+    /// spawner thread. The bounds of the stop are derived once, before the
+    /// liveness lock is taken: its take records the lock release bound of
+    /// the same bounds whose drain the stop waits for.
     #[test]
     fn the_stop_runs_in_python_order() {
         let source = include_str!("worker.rs");
-        let serve = &source[source
+        let from_serve = &source[source
             .find("async fn serve(")
             .expect("Worker::serve source")..];
+        let serve = &from_serve[..from_serve
+            .find("fn stop_result(")
+            .expect("Worker::stop_result follows Worker::serve")];
         let at = |text: &str| {
             serve
                 .find(text)
@@ -4040,17 +4270,28 @@ mod tests {
         let cancel = at("self.cancel.cancel();\n        let drain");
         let pools = at("RunningChildren::stop_pools(children, drain).await");
         let held = at("return_held_rows(&mut hold, &writer, &mut writes, &self.telemetry);");
-        let writes = at("drain_then_close(&mut writes, OUTCOME_WRITE_DRAIN, &batcher)");
+        let writes = at("drain_then_close(\n            &mut writes,\n            \
+             stop_bounds.outcome_write_drain(),\n            &held_ends,\n            &batcher,\n");
+        let own_claims = at("let own_claims = release_own_claims(");
         let handler = at("handler.stop().await");
         let beats = at("services.stop_runner_beats().await");
+        let release = at("liveness.stop().await;\n        RunningChildren::stop_spawner(spawner)");
         let spawner = at("RunningChildren::stop_spawner(spawner).await");
+        let bounds = at("StopBounds::of_worker(claims, ");
+        let take = at("stop_bounds.lock_release(),\n            )");
+        assert!(bounds < take);
+        assert!(take < claim_loop);
         assert!(claim_loop < cancel);
         assert!(cancel < pools);
         assert!(pools < held);
         assert!(held < writes);
-        assert!(writes < handler);
+        assert!(writes < own_claims);
+        assert!(own_claims < release);
+        assert!(own_claims < handler);
         assert!(handler < beats);
-        assert!(beats < spawner);
+        assert!(beats < release);
+        assert!(release < spawner);
+        assert_eq!(serve.matches("StopBounds::of_worker(").count(), 1);
     }
 
     /// Each turn of the claim loop reads the claim gate (the liveness lock,

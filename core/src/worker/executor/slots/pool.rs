@@ -41,6 +41,11 @@ use crate::worker::runner_beats::LiveDispatches;
 /// this long more before they are aborted (Python: 30 s).
 pub(super) const AFTER_DRAIN_KILL_WAIT: Duration = CHILD_KILL_WAIT;
 
+/// The longest a pool stop takes past its drain timeout ([`stop_slots`]):
+/// the wait for the slots after the drain deadline killed their children,
+/// then the wait after their abort, [`AFTER_DRAIN_KILL_WAIT`] each.
+pub(crate) const POOL_STOP_AFTER_DRAIN_DEADLINE: Duration = AFTER_DRAIN_KILL_WAIT.saturating_mul(2);
+
 /// Recycle a child after this many tasks (per seat for a shared child).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskLimit {
@@ -735,4 +740,43 @@ async fn join_all(slots: &mut JoinSet<()>, bound: Duration) -> bool {
         }
     };
     tokio::time::timeout(bound, all).await.is_ok()
+}
+
+#[cfg(test)]
+mod stop_bound_tests {
+    use super::super::board::ChildLayout;
+    use super::*;
+
+    /// A slot task that runs past the drain timeout and the kill of its
+    /// child holds the pool stop past `drain_timeout`: the stop waits one
+    /// kill wait, aborts it, and ends within the drain timeout plus
+    /// [`POOL_STOP_AFTER_DRAIN_DEADLINE`], the term of the lock release
+    /// bound.
+    #[tokio::test(start_paused = true)]
+    async fn a_slot_past_the_drain_timeout_ends_the_pool_stop_within_its_bound() {
+        let board = PoolBoard::new(ChildLayout {
+            isolated: 1,
+            shared_async: 0,
+            shared_thread: 0,
+        });
+        let kills = DrainKills::default();
+        let mut slots = JoinSet::new();
+        let _abort = slots.spawn(std::future::pending::<()>());
+        let drain_timeout = Duration::from_secs(10);
+        let started = Instant::now();
+
+        let report = stop_slots(&mut slots, &board, &kills, drain_timeout).await;
+
+        let took = started.elapsed();
+        assert_eq!(
+            report,
+            PoolStopReport::AbortedAfterDrain { killed: Vec::new() }
+        );
+        assert!(took >= drain_timeout + AFTER_DRAIN_KILL_WAIT, "{took:?}");
+        assert!(
+            took <= drain_timeout + POOL_STOP_AFTER_DRAIN_DEADLINE,
+            "{took:?}"
+        );
+        assert_eq!(POOL_STOP_AFTER_DRAIN_DEADLINE, Duration::from_secs(60));
+    }
 }

@@ -60,6 +60,10 @@ const HELD_TASK_STALE_THRESHOLD_MS: u64 = 60_000;
 /// still holds its task.
 const SHORT_DRAIN_SECS: u64 = 1;
 
+/// The outage tolerance of the retried write test: its end is held, so a
+/// refused send is sent again within the end-write span.
+const RETRIED_WRITE_TOLERANCE: Duration = Duration::from_secs(10);
+
 /// A drain longer than [`STOP_BOUND`]: a run that ends within the bound
 /// did not wait for it.
 const LONG_DRAIN_SECS: u64 = 120;
@@ -386,7 +390,10 @@ async fn runner_beats_that_cannot_land_stop_the_worker_with_runner_heartbeat_los
 
 /// Python `test_worker_helpers.py::TestHandleFinalizeError::test_retryable_errors_spawn_retry_as_finalizer`:
 /// the retries of an outcome write run in the write itself
-/// (`OutcomeWriter::settle`), which the stop drains. The test kills the
+/// (`OutcomeWriter::settle`), which the stop drains. Only a held end is
+/// sent again within its end-write span: the app declares an outage
+/// tolerance ([`RETRIED_WRITE_TOLERANCE`]), so the end is held. With no
+/// tolerance every end gets one send and no retry. The test kills the
 /// child that holds the RUNNING task; the crash write of the attempt
 /// (Python's future stage) meets a trigger that holds its first try for one
 /// second and refuses it with SQLSTATE 40001 (`serialization_failure`,
@@ -427,10 +434,15 @@ async fn the_stop_waits_for_an_outcome_write_that_is_tried_again() {
     .expect("install the refusal of the first attempt write");
     let dir = test_dir("held-task-write-retry");
     let pid_file = dir.join("child.pid");
+    let tolerance = crate::OutageTolerance::tolerate(
+        RETRIED_WRITE_TOLERANCE,
+        crate::ByteSize::from_mebibytes(256),
+    )
+    .expect("the test tolerance and budget are inside their bounds");
     let worker = worker_holding_one_task(
         AppConfig::from_database_url(
             database.url(),
-            crate::OutageTolerance::none(),
+            tolerance,
             crate::test_support::TEST_KEY_HORIZON,
         ),
         &pid_file,
@@ -510,6 +522,90 @@ async fn the_stop_waits_for_an_outcome_write_that_is_tried_again() {
     assert_eq!(tries().await, 2, "the first try and one retry");
     assert_eq!(committed, 1, "the retry committed before the run returned");
     assert_eq!(retry_lines.len(), 1, "{retry_lines:?}");
+    pool.close().await;
+    database.drop().await;
+    std::fs::remove_dir_all(&dir).expect("remove the test folder");
+}
+
+/// How long the claim statement of the cut-pass test holds its claim of the
+/// row before it commits: the test asks the stop in this time.
+const SLOW_CLAIM_SECS: u32 = 2;
+
+/// A stop asked while the claim statement of a pass runs cuts the pass after
+/// that statement: the row it claimed reaches no child, and the stop returns
+/// it to PENDING before the run of the worker ends, with no wait for its
+/// claim lease. A trigger holds the claim of the row for
+/// [`SLOW_CLAIM_SECS`] and counts it in a sequence (`nextval` is not rolled
+/// back), so the test asks the stop while the claim runs.
+#[tokio::test]
+async fn the_stop_returns_the_rows_of_a_claim_pass_that_it_cut() {
+    let (database, pool) = database().await;
+    sql::raw_sql(&format!(
+        "CREATE SEQUENCE test_claims_started;
+         CREATE FUNCTION test_slow_claim() RETURNS trigger LANGUAGE plpgsql AS $body$
+         BEGIN
+             PERFORM nextval('test_claims_started');
+             PERFORM pg_sleep({SLOW_CLAIM_SECS});
+             RETURN NEW;
+         END
+         $body$;
+         CREATE TRIGGER test_slow_claim BEFORE UPDATE ON horsies_tasks
+             FOR EACH ROW WHEN (OLD.status = 'PENDING' AND NEW.status = 'CLAIMED')
+             EXECUTE FUNCTION test_slow_claim();"
+    ))
+    .execute(&pool)
+    .await
+    .expect("install the slow claim");
+    let dir = test_dir("held-task-cut-pass");
+    let pid_file = dir.join("child.pid");
+    let worker = worker_holding_one_task(
+        AppConfig::from_database_url(
+            database.url(),
+            crate::OutageTolerance::none(),
+            crate::test_support::TEST_KEY_HORIZON,
+        ),
+        &pid_file,
+        SHORT_DRAIN_SECS,
+    )
+    .await;
+    let cancel = worker.cancel_token();
+    let run = tokio::spawn(async move { worker.run().await });
+    let task_id = insert_pending_task(&pool).await;
+    let claims_started = || {
+        let pool = pool.clone();
+        async move {
+            sql::query_scalar::<i64>(
+                "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM test_claims_started",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("read the started claims")
+        }
+    };
+    tokio::time::timeout(WAIT, async {
+        while claims_started().await < 1 {
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the claim of the row starts");
+
+    cancel.cancel();
+    let ended = tokio::time::timeout(STOP_BOUND, run)
+        .await
+        .expect("the worker stops within the bound")
+        .expect("the worker task joins");
+
+    assert!(ended.is_ok(), "the worker stopped with an error: {ended:?}");
+    let (status, claimed_by): (String, Option<String>) =
+        sql::query_as("SELECT status::text, claimed_by_worker_id FROM horsies_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the row");
+    assert_eq!((status.as_str(), claimed_by), ("PENDING", None));
+    assert_eq!(claims_started().await, 1, "the row was claimed once");
+    assert!(!pid_file.exists(), "no child took the run of the cut pass");
     pool.close().await;
     database.drop().await;
     std::fs::remove_dir_all(&dir).expect("remove the test folder");
