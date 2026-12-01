@@ -21,7 +21,8 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L3-start | Downstream `reset_peer` (`toxicity=0.5`) hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/lost-start-reply`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Python | No |
 | L4 | PostgreSQL container restart mid-flight across 8 diamond workflows | Python | No |
 | L5 | `SIGSTOP` worker parent PID only (`init: true` + Exec API; `ISOLATED` retryable & default policy, `SHARED_ASYNC`, and `SHARED_THREAD` children kept running) past stale threshold, then `SIGCONT` | Python | Yes |
-| L6 | Linux cgroup v2 OOM kill (`worker-oom` container: `mem_limit=1024m`, `memswap_limit=1024m` -> swap=0, `memory.oom.group=0`, `35s` watchdog) of a rogue `ISOLATED` child beside 3 healthy siblings and a rogue `SHARED_ASYNC` child sharing 4 seats (`crash-at-most-once/oom` and `child-containment/oom`) | Python | Yes (`default-bounds`) |
+| L6-isolated | Linux cgroup v2 OOM kill (`worker-oom`: `mem_limit=1024m`, `swap=0`, `memory.oom.group=0`, sole-worker gate, `35s` watchdog, total row bound) of a rogue `ISOLATED` child beside 3 healthy siblings (`crash-at-most-once/oom` and `child-containment/oom`) | Python | Yes (`default-bounds`) |
+| L6-shared-async | Linux cgroup v2 OOM kill (`worker-oom`: `mem_limit=1024m`, `swap=0`, `memory.oom.group=0`, sole-worker gate, `35s` watchdog, total row bound) of a rogue `SHARED_ASYNC` child sharing 4 seats (`crash-at-most-once/oom` and `child-containment/oom`) | Python | Yes (`default-bounds`) |
 | L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) and frozen PostgreSQL server (`docker pause postgres`) | Python | Yes (`default-bounds`) |
 | L9 | Downstream `reset_peer` on producer `send()` (9A keyed+resend, 9B unkeyed+resend, 9C negative control) | Python | No |
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
@@ -159,23 +160,31 @@ Select with `FAULT_PROFILE`:
     container) failing with `55P03` inside `[0.2s, 10s]` (above the 4-pause retry backoff
     floor and well below the 30s caller bound, proving the `1ms` floor rather than
     `lock_timeout=0`).
-  - **Calibrated `default-bounds` `L6` (`GREEN`):**
-    dedicated `worker-oom` container (`mem_limit=1024m`, `swap=0`, `memory.oom.group=0`,
-    baseline RSS `~320 MiB`, `35s` runner watchdog; pre-flight safety gate refuses uncapped or
-    swap-enabled hosts as `NOT_EXERCISED`): in `isolated_oom_siblings_survive`, kernel cgroup
-    OOM (`oom_kill=+1`, `oom_group_kill=0`) kills the rogue `ISOLATED` child -> `FAILED
-    (WORKER_CRASHED)` in `1.873s` (`fast`: `1.871s`, `1` attempt, `1` start marker,
-    `recorded_by=worker`, `horsies_worker_children_replaced_total{execution="ISOLATED"}=+1`),
-    all `3/3` healthy siblings stay `RUNNING` and complete with exact values on their unchanged
-    original PIDs, and follow-up `fault_echo` succeeds; in `shared_async_oom_all_seats_lost`,
-    kernel cgroup OOM (`oom_kill=+1`, `oom_group_kill=0`) kills the co-located `SHARED_ASYNC`
-    child -> all `4/4` seats fail `FAILED (WORKER_CRASHED)` in `<= 1.908s` (`fast`: `<= 2.19s`,
-    `1` attempt and `1` start marker each, `recorded_by=worker`, `SHARED_ASYNC` replacement `+1`),
-    and follow-up `SHARED_ASYNC` task completes on a new child PID (`36 -> 187`); worker parent
-    stays `RUNNING` with unchanged container/parent PID, `0` restarts, and `3/3` `/livez` +
-    `/readyz` HTTP 200 across both sub-cases (note: on Linux cgroup v2 `containerd` sets Docker
-    `State.OOMKilled=True` when any child OOMs even while the container stays running, so parent
-    survival is verified via `Running=True`, unchanged container PID, and `/proc/<parent_pid>/status`).
+  - **Calibrated `default-bounds` `L6-isolated` and `L6-shared-async` (`GREEN`):**
+    two independent rows on the dedicated `worker-oom` container (`mem_limit=1024m`, `swap=0`,
+    `memory.oom.group=0`, baseline RSS `~309–336 MiB`, `35s` OOM watchdog, `20.25s` derived
+    immediate crash bound, `265s` total row bound; pre-flight safety gate verifies Linux cgroup v2,
+    hard memory cap, zero swap, `memory.oom.group=0`, and sole active worker in Docker and
+    `horsies_worker_liveness`, returning `NOT_EXERCISED` if unmet):
+    - `L6-isolated` (`6.62s` on `default-bounds`, `6.91s` on `fast`): kernel cgroup OOM
+      (`oom_kill=+1`, `oom_group_kill=0`) kills the rogue `ISOLATED` child -> `FAILED
+      (WORKER_CRASHED)` in `1.70s` (`fast`: `1.632s`, `<= 20.25s`, `1` attempt, `1`
+      `started_at`, `1` harness start marker, `recorded_by=worker`,
+      `horsies_worker_children_replaced_total{execution="ISOLATED"}=+1`), all `3/3` healthy
+      siblings stay `RUNNING` and complete with exact values on their unchanged original PIDs,
+      and follow-up `fault_echo` succeeds.
+    - `L6-shared-async` (`5.82s` on `default-bounds`, `5.86s` on `fast`): kernel cgroup OOM
+      (`oom_kill=+1`, `oom_group_kill=0`) kills the co-located `SHARED_ASYNC` child -> all `4/4`
+      seats fail `FAILED (WORKER_CRASHED)` in `<= 2.03s` (`fast`: `<= 2.065s`, `<= 20.25s`, `1`
+      attempt, `1` `started_at`, and `1` harness start marker each, `recorded_by=worker`,
+      `SHARED_ASYNC` replacement `+1`), and follow-up `SHARED_ASYNC` task completes on a new
+      child PID (`37 -> 190`; `fast`: `36 -> 177`).
+    - In both rows, the worker parent stays `RUNNING` with unchanged container/parent PID, `0`
+      restarts, `3/3` `/livez` HTTP 200 (`0` non-200, `0` probe failures), and post-test
+      `/livez` + `/readyz` HTTP 200 (on Linux cgroup v2 `containerd` sets Docker
+      `State.OOMKilled=True` when any child OOMs even while the container stays running, so
+      parent survival is verified via `Running=True`, unchanged container PID, and
+      `/proc/<parent_pid>/status`).
   - **Calibrated `default-bounds` `L21` and `L7` (`GREEN`; recorded owner-gone span):**
     the reaper judges each owner by its recorded `regain_bound + OWNER_GONE_MARGIN`
     (`core/src/worker/recovery/owner_gone.rs`), matching `timing.owner_gone_span_s` (`40s` on

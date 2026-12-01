@@ -351,10 +351,20 @@ cell = "crash-at-most-once/oom"
 guarantee = "crash-at-most-once"
 client = "python"
 runner = "harness-row"
-id = "L6"
+id = "L6-isolated"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Shared L6 row verdict (covers both isolated_oom_siblings_survive and shared_async_oom_all_seats_lost; any failing sub-case colors both L6 cells): Linux cgroup v2 OOM kill (mem_limit=1024m, swap=0, memory.oom.group=0) of rogue ISOLATED and SHARED_ASYNC children proves each lost task fails FAILED (WORKER_CRASHED) immediately with 1 attempt and 1 start marker while worker stays alive"
+note = "Linux cgroup v2 precondition (mem_limit=1024m, swap=0, memory.oom.group=0, sole active worker verified): independent L6-isolated row proving OOM-killed ISOLATED child fails FAILED (WORKER_CRASHED) within derived immediate crash bound with 1 attempt, 1 started_at, recorded_by=worker, and harness 1 start marker"
+
+[[entry]]
+cell = "crash-at-most-once/oom"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "harness-row"
+id = "L6-shared-async"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Linux cgroup v2 precondition (mem_limit=1024m, swap=0, memory.oom.group=0, sole active worker verified): independent L6-shared-async row proving all 4 co-located SHARED_ASYNC seats fail FAILED (WORKER_CRASHED) within derived immediate crash bound with 1 attempt, 1 started_at, recorded_by=worker, and harness 1 start marker each"
 
 [[entry]]
 cell = "crash-at-most-once/stalled-parent"
@@ -1162,10 +1172,20 @@ cell = "child-containment/oom"
 guarantee = "child-containment"
 client = "python"
 runner = "harness-row"
-id = "L6"
+id = "L6-isolated"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Shared L6 row verdict (covers both isolated_oom_siblings_survive and shared_async_oom_all_seats_lost; any failing sub-case colors both L6 cells): Linux cgroup v2 OOM kill (mem_limit=1024m, swap=0, memory.oom.group=0) proves 3 healthy ISOLATED siblings survive on their original PIDs, all 4 co-located SHARED_ASYNC seats fail immediately, worker stays alive with 0 restarts, and replacement children serve follow-up tasks"
+note = "Linux cgroup v2 precondition (mem_limit=1024m, swap=0, memory.oom.group=0, sole active worker verified): independent L6-isolated row proving 3 healthy ISOLATED siblings stay RUNNING and complete on unchanged original PIDs while worker parent survives with 0 restarts, replaces the killed child, and serves follow-up tasks"
+
+[[entry]]
+cell = "child-containment/oom"
+guarantee = "child-containment"
+client = "python"
+runner = "harness-row"
+id = "L6-shared-async"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Linux cgroup v2 precondition (mem_limit=1024m, swap=0, memory.oom.group=0, sole active worker verified): independent L6-shared-async row proving OOM of a shared child fails all 4 co-located SHARED_ASYNC seats immediately while worker parent survives with 0 restarts, replaces the child, and serves follow-up tasks on a new child PID"
 
 [[entry]]
 cell = "child-containment/parent-death"

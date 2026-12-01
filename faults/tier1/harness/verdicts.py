@@ -3721,13 +3721,33 @@ def decide_l21_verdict(obs: L21Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L6: Child OOM containment (crash-at-most-once/oom & child-containment/oom)
+# L6: Child OOM containment (L6-isolated & L6-shared-async)
 # --------------------------------------------------------------------------- #
+
+L6_OOM_SIGKILL_EXIT_CODE: Final = 137
+L6_BYTES_PER_MIB: Final = 1024 * 1024
+
+
+class HttpProbeOutcome(str, Enum):
+    """Closed classification of an HTTP health/readiness probe against a worker."""
+
+    OK = 'OK'
+    NOT_OK_STATUS = 'NOT_OK_STATUS'
+    PROBE_FAILED = 'PROBE_FAILED'
+    NOT_SAMPLED = 'NOT_SAMPLED'
+
+
+@dataclass(frozen=True, slots=True)
+class HttpProbeResult:
+    """Result of one HTTP probe distinguishing non-200 replies from transport/timeout failures."""
+
+    outcome: HttpProbeOutcome
+    status_code: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class L6IsolatedSubcaseObservation:
-    """External observables for L6 Sub-case 1: rogue ISOLATED child OOM with healthy siblings."""
+    """External observables for ``L6-isolated``: rogue ISOLATED child OOM with healthy siblings."""
 
     expected_siblings: int
     immediate_crash_bound_s: float
@@ -3738,7 +3758,6 @@ class L6IsolatedSubcaseObservation:
     started_before_fault_proven: bool
     worker_running_throughout: bool
     worker_running_after: bool
-    worker_container_exited_oom: bool
     worker_parent_proc_state_after: ChildProcState
     worker_container_pid_unchanged: bool
     worker_exit_code: int | None
@@ -3748,14 +3767,17 @@ class L6IsolatedSubcaseObservation:
     oom_group_kill_delta: int
     metrics_scrape_ok_count: int
     metrics_scrape_failed_count: int
+    metrics_final_scrape_ok: bool
     children_replaced_delta: int
-    worker_livez_attempts: int
-    worker_livez_ok: int
+    worker_livez_ok_count: int
+    worker_livez_non_200_count: int
+    worker_livez_probe_failed_count: int
     min_worker_livez_samples: int
-    worker_livez_and_readyz_ok_after: bool
+    worker_livez_and_readyz_after: HttpProbeOutcome
     rogue_status: str | None
     rogue_error_code: str | None
     rogue_attempts_count: int
+    rogue_single_started_at_proven: bool
     rogue_start_markers_count: int
     rogue_recorded_by: str | None
     rogue_time_to_terminal_s: float | None
@@ -3770,7 +3792,7 @@ class L6IsolatedSubcaseObservation:
 
 @dataclass(frozen=True, slots=True)
 class L6SharedAsyncSubcaseObservation:
-    """External observables for L6 Sub-case 2: rogue SHARED_ASYNC child OOM kills all co-located seats."""
+    """External observables for ``L6-shared-async``: rogue SHARED_ASYNC child OOM kills all seats."""
 
     expected_tasks: int
     immediate_crash_bound_s: float
@@ -3781,7 +3803,6 @@ class L6SharedAsyncSubcaseObservation:
     started_before_fault_proven: bool
     worker_running_throughout: bool
     worker_running_after: bool
-    worker_container_exited_oom: bool
     worker_parent_proc_state_after: ChildProcState
     worker_container_pid_unchanged: bool
     worker_exit_code: int | None
@@ -3791,13 +3812,16 @@ class L6SharedAsyncSubcaseObservation:
     oom_group_kill_delta: int
     metrics_scrape_ok_count: int
     metrics_scrape_failed_count: int
+    metrics_final_scrape_ok: bool
     children_replaced_delta: int
-    worker_livez_attempts: int
-    worker_livez_ok: int
+    worker_livez_ok_count: int
+    worker_livez_non_200_count: int
+    worker_livez_probe_failed_count: int
     min_worker_livez_samples: int
-    worker_livez_and_readyz_ok_after: bool
+    worker_livez_and_readyz_after: HttpProbeOutcome
     failed_worker_crashed_count: int
     single_attempt_tasks_count: int
+    single_started_at_tasks_count: int
     single_start_marker_tasks_count: int
     worker_recorded_tasks_count: int
     max_time_to_terminal_s: float | None
@@ -3807,25 +3831,53 @@ class L6SharedAsyncSubcaseObservation:
 
 
 @dataclass(frozen=True, slots=True)
-class L6Observation:
-    """Combined L6 observation across cgroup safety check and ISOLATED / SHARED_ASYNC sub-cases."""
+class L6IsolatedRowObservation:
+    """Top-level row observation for ``L6-isolated``."""
 
     cgroup_safety_proven: bool
+    sole_worker_proven: bool
     memory_max_bytes: int | None
     swap_max_bytes: int | None
     oom_group: int | None
-    isolated_case: L6IsolatedSubcaseObservation | None
-    shared_async_case: L6SharedAsyncSubcaseObservation | None
-    isolated_setup_error: str | None = None
-    shared_async_setup_error: str | None = None
-    isolated_post_fault_error: str | None = None
-    shared_async_post_fault_error: str | None = None
+    case: L6IsolatedSubcaseObservation | None
+    setup_error: str | None = None
+    post_fault_error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class L6SharedAsyncRowObservation:
+    """Top-level row observation for ``L6-shared-async``."""
+
+    cgroup_safety_proven: bool
+    sole_worker_proven: bool
+    memory_max_bytes: int | None
+    swap_max_bytes: int | None
+    oom_group: int | None
+    case: L6SharedAsyncSubcaseObservation | None
+    setup_error: str | None = None
+    post_fault_error: str | None = None
+
+
+def _l6_cgroup_proof_header(
+    *,
+    memory_max_bytes: int | None,
+    swap_max_bytes: int | None,
+    oom_group: int | None,
+) -> str:
+    mem_mib = memory_max_bytes // L6_BYTES_PER_MIB if memory_max_bytes is not None else None
+    return f'child_oom_cgroup(mem={mem_mib}MiB,swap={swap_max_bytes},oom_group={oom_group}):'
 
 
 def evaluate_l06_isolated_subcase(
     obs: L6IsolatedSubcaseObservation,
 ) -> tuple[Verdict, str | None]:
-    """Evaluate L6 ISOLATED OOM containment sub-case independently. Pure."""
+    """Evaluate ``L6-isolated`` OOM containment observation. Pure.
+
+    All harness-proof and source-proof ``INCONCLUSIVE`` checks precede ``RED``:
+    a container exit without kernel ``oom_kill >= 1`` and exit code 137 is
+    ``INCONCLUSIVE``; a watchdog stop with kernel ``oom_kill >= 1`` read before
+    the kill is ``RED`` (crash not detected within bound).
+    """
     expected_total = 1 + obs.expected_siblings
     if (
         not obs.mode_proven
@@ -3833,17 +3885,19 @@ def evaluate_l06_isolated_subcase(
         or obs.distinct_pids_count != expected_total
         or not obs.parent_pid_shared
         or not obs.started_before_fault_proven
+        or obs.oom_group_kill_delta > 0
     ):
         return Verdict.INCONCLUSIVE, None
 
     sib_alive = sum(1 for st in obs.sibling_proc_states_after if st is ChildProcState.RUNNING)
     proof = (
         f'isolated(oom_kill=+{obs.oom_kill_delta},oom_group_kill=+{obs.oom_group_kill_delta},'
-        f'parent_exited_oom={obs.worker_container_exited_oom},'
+        f'exit_code={obs.worker_exit_code},'
         f'parent_proc={obs.worker_parent_proc_state_after.value},'
         f'cid_pid_same={obs.worker_container_pid_unchanged},watchdog={obs.watchdog_triggered},'
         f'rogue={obs.rogue_status}/{obs.rogue_error_code}'
-        f'[att={obs.rogue_attempts_count},starts={obs.rogue_start_markers_count},'
+        f'[att={obs.rogue_attempts_count},started_at1={obs.rogue_single_started_at_proven},'
+        f'harness_starts={obs.rogue_start_markers_count},'
         f'by={obs.rogue_recorded_by},t={obs.rogue_time_to_terminal_s}s,'
         f'proc={obs.rogue_proc_state_after.value}],'
         f'siblings_alive={sib_alive}/{obs.expected_siblings},'
@@ -3852,26 +3906,48 @@ def evaluate_l06_isolated_subcase(
         f'same_pid={obs.siblings_same_pid_count}],'
         f'replaced=+{obs.children_replaced_delta},'
         f'worker_alive={obs.worker_running_throughout}/{obs.worker_running_after}'
-        f'[restarts={obs.worker_restart_count},livez={obs.worker_livez_ok}/{obs.worker_livez_attempts},'
-        f'after={obs.worker_livez_and_readyz_ok_after}],'
+        f'[restarts={obs.worker_restart_count},'
+        f'livez_ok={obs.worker_livez_ok_count},livez_non200={obs.worker_livez_non_200_count},'
+        f'livez_err={obs.worker_livez_probe_failed_count},'
+        f'after={obs.worker_livez_and_readyz_after.value}],'
         f'followup={obs.followup_isolated_succeeded})'
     )
 
-    # Capped cgroup + swap=0 + oom.group=0 + topology were already proven; if the child OOM
-    # killed the worker parent container itself, containment failed -> RED.
-    if obs.worker_container_exited_oom or not obs.worker_running_throughout:
-        return Verdict.RED, proof
+    if not obs.worker_running_throughout:
+        if obs.worker_exit_code == L6_OOM_SIGKILL_EXIT_CODE and obs.oom_kill_delta >= 1:
+            return Verdict.RED, proof
+        return Verdict.INCONCLUSIVE, None
 
-    # Remaining harness-side fault-trigger & sampling proofs before judging product outcome.
+    if obs.watchdog_triggered:
+        if obs.oom_kill_delta >= 1:
+            return Verdict.RED, proof
+        return Verdict.INCONCLUSIVE, None
+
     if (
-        obs.oom_group_kill_delta > 0
-        or obs.oom_kill_delta < 1
+        obs.oom_kill_delta < 1
         or obs.metrics_scrape_ok_count < 1
-        or obs.worker_livez_attempts < obs.min_worker_livez_samples
-        or obs.worker_parent_proc_state_after is ChildProcState.PROBE_FAILED
-        or obs.rogue_proc_state_after is ChildProcState.PROBE_FAILED
+        or (obs.children_replaced_delta < 1 and not obs.metrics_final_scrape_ok)
+        or (
+            obs.worker_livez_non_200_count == 0
+            and obs.worker_livez_ok_count < obs.min_worker_livez_samples
+        )
+        or obs.worker_livez_and_readyz_after in (
+            HttpProbeOutcome.PROBE_FAILED,
+            HttpProbeOutcome.NOT_SAMPLED,
+        )
+        or obs.worker_parent_proc_state_after in (
+            ChildProcState.PROBE_FAILED,
+            ChildProcState.NOT_SAMPLED,
+        )
+        or obs.rogue_proc_state_after in (
+            ChildProcState.PROBE_FAILED,
+            ChildProcState.NOT_SAMPLED,
+        )
         or len(obs.sibling_proc_states_after) != obs.expected_siblings
-        or any(st is ChildProcState.PROBE_FAILED for st in obs.sibling_proc_states_after)
+        or any(
+            st in (ChildProcState.PROBE_FAILED, ChildProcState.NOT_SAMPLED)
+            for st in obs.sibling_proc_states_after
+        )
     ):
         return Verdict.INCONCLUSIVE, None
 
@@ -3880,16 +3956,16 @@ def evaluate_l06_isolated_subcase(
         and 0.0 <= obs.rogue_time_to_terminal_s <= obs.immediate_crash_bound_s
     )
     proven_failure = (
-        obs.watchdog_triggered
-        or not obs.worker_running_after
+        not obs.worker_running_after
         or not obs.worker_container_pid_unchanged
         or obs.worker_parent_proc_state_after is not ChildProcState.RUNNING
         or obs.worker_restart_count != 0
-        or obs.worker_livez_ok < obs.worker_livez_attempts
-        or not obs.worker_livez_and_readyz_ok_after
+        or obs.worker_livez_non_200_count > 0
+        or obs.worker_livez_and_readyz_after is not HttpProbeOutcome.OK
         or obs.rogue_status != 'FAILED'
         or obs.rogue_error_code != 'WORKER_CRASHED'
         or obs.rogue_attempts_count != 1
+        or not obs.rogue_single_started_at_proven
         or obs.rogue_start_markers_count != 1
         or obs.rogue_recorded_by != 'worker'
         or not timing_ok
@@ -3908,7 +3984,13 @@ def evaluate_l06_isolated_subcase(
 def evaluate_l06_shared_async_subcase(
     obs: L6SharedAsyncSubcaseObservation,
 ) -> tuple[Verdict, str | None]:
-    """Evaluate L6 SHARED_ASYNC OOM containment sub-case independently. Pure."""
+    """Evaluate ``L6-shared-async`` OOM containment observation. Pure.
+
+    All harness-proof and source-proof ``INCONCLUSIVE`` checks precede ``RED``:
+    a container exit without kernel ``oom_kill >= 1`` and exit code 137 is
+    ``INCONCLUSIVE``; a watchdog stop with kernel ``oom_kill >= 1`` read before
+    the kill is ``RED`` (crash not detected within bound).
+    """
     if (
         obs.expected_tasks < 2
         or not obs.mode_proven
@@ -3916,35 +3998,59 @@ def evaluate_l06_shared_async_subcase(
         or obs.shared_distinct_pids_count != 1
         or not obs.parent_pid_shared
         or not obs.started_before_fault_proven
+        or obs.oom_group_kill_delta > 0
     ):
         return Verdict.INCONCLUSIVE, None
 
     proof = (
         f'shared_async(oom_kill=+{obs.oom_kill_delta},oom_group_kill=+{obs.oom_group_kill_delta},'
-        f'parent_exited_oom={obs.worker_container_exited_oom},'
+        f'exit_code={obs.worker_exit_code},'
         f'parent_proc={obs.worker_parent_proc_state_after.value},'
         f'cid_pid_same={obs.worker_container_pid_unchanged},watchdog={obs.watchdog_triggered},'
         f'crashed={obs.failed_worker_crashed_count}/{obs.expected_tasks}'
-        f'[att1={obs.single_attempt_tasks_count},starts1={obs.single_start_marker_tasks_count},'
+        f'[att1={obs.single_attempt_tasks_count},started_at1={obs.single_started_at_tasks_count},'
+        f'harness_starts1={obs.single_start_marker_tasks_count},'
         f'by_worker={obs.worker_recorded_tasks_count},max_t={obs.max_time_to_terminal_s}s,'
         f'proc={obs.shared_proc_state_after.value}],'
         f'replaced=+{obs.children_replaced_delta},'
         f'worker_alive={obs.worker_running_throughout}/{obs.worker_running_after}'
-        f'[restarts={obs.worker_restart_count},livez={obs.worker_livez_ok}/{obs.worker_livez_attempts},'
-        f'after={obs.worker_livez_and_readyz_ok_after}],'
+        f'[restarts={obs.worker_restart_count},'
+        f'livez_ok={obs.worker_livez_ok_count},livez_non200={obs.worker_livez_non_200_count},'
+        f'livez_err={obs.worker_livez_probe_failed_count},'
+        f'after={obs.worker_livez_and_readyz_after.value}],'
         f'followup={obs.followup_shared_async_succeeded},new_pid={obs.followup_shared_async_new_pid})'
     )
 
-    if obs.worker_container_exited_oom or not obs.worker_running_throughout:
-        return Verdict.RED, proof
+    if not obs.worker_running_throughout:
+        if obs.worker_exit_code == L6_OOM_SIGKILL_EXIT_CODE and obs.oom_kill_delta >= 1:
+            return Verdict.RED, proof
+        return Verdict.INCONCLUSIVE, None
+
+    if obs.watchdog_triggered:
+        if obs.oom_kill_delta >= 1:
+            return Verdict.RED, proof
+        return Verdict.INCONCLUSIVE, None
 
     if (
-        obs.oom_group_kill_delta > 0
-        or obs.oom_kill_delta < 1
+        obs.oom_kill_delta < 1
         or obs.metrics_scrape_ok_count < 1
-        or obs.worker_livez_attempts < obs.min_worker_livez_samples
-        or obs.worker_parent_proc_state_after is ChildProcState.PROBE_FAILED
-        or obs.shared_proc_state_after is ChildProcState.PROBE_FAILED
+        or (obs.children_replaced_delta < 1 and not obs.metrics_final_scrape_ok)
+        or (
+            obs.worker_livez_non_200_count == 0
+            and obs.worker_livez_ok_count < obs.min_worker_livez_samples
+        )
+        or obs.worker_livez_and_readyz_after in (
+            HttpProbeOutcome.PROBE_FAILED,
+            HttpProbeOutcome.NOT_SAMPLED,
+        )
+        or obs.worker_parent_proc_state_after in (
+            ChildProcState.PROBE_FAILED,
+            ChildProcState.NOT_SAMPLED,
+        )
+        or obs.shared_proc_state_after in (
+            ChildProcState.PROBE_FAILED,
+            ChildProcState.NOT_SAMPLED,
+        )
     ):
         return Verdict.INCONCLUSIVE, None
 
@@ -3953,15 +4059,15 @@ def evaluate_l06_shared_async_subcase(
         and 0.0 <= obs.max_time_to_terminal_s <= obs.immediate_crash_bound_s
     )
     proven_failure = (
-        obs.watchdog_triggered
-        or not obs.worker_running_after
+        not obs.worker_running_after
         or not obs.worker_container_pid_unchanged
         or obs.worker_parent_proc_state_after is not ChildProcState.RUNNING
         or obs.worker_restart_count != 0
-        or obs.worker_livez_ok < obs.worker_livez_attempts
-        or not obs.worker_livez_and_readyz_ok_after
+        or obs.worker_livez_non_200_count > 0
+        or obs.worker_livez_and_readyz_after is not HttpProbeOutcome.OK
         or obs.failed_worker_crashed_count != obs.expected_tasks
         or obs.single_attempt_tasks_count != obs.expected_tasks
+        or obs.single_started_at_tasks_count != obs.expected_tasks
         or obs.single_start_marker_tasks_count != obs.expected_tasks
         or obs.worker_recorded_tasks_count != obs.expected_tasks
         or not timing_ok
@@ -3973,61 +4079,48 @@ def evaluate_l06_shared_async_subcase(
     return (Verdict.RED if proven_failure else Verdict.GREEN), proof
 
 
-def decide_l06_verdict(obs: L6Observation) -> VerdictDecision:
-    """Decide L6 verdict (``crash-at-most-once/oom`` and ``child-containment/oom``). Pure.
-
-    Requires verified Linux cgroup v2 hard memory cap with swap=0 and ``oom.group=0``
-    before exercising OOM probes (else ``NOT_EXERCISED``). Evaluates ``ISOLATED`` and
-    ``SHARED_ASYNC`` sub-cases independently so a proven ``RED`` in one sub-case is
-    never masked by ``SETUP_FAILED`` or ``INCONCLUSIVE`` in the other.
-    """
-    if not obs.cgroup_safety_proven:
+def decide_l06_isolated_verdict(obs: L6IsolatedRowObservation) -> VerdictDecision:
+    """Decide independent row verdict for ``L6-isolated``. Pure."""
+    if obs.setup_error is not None:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+    if not obs.cgroup_safety_proven or not obs.sole_worker_proven:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    if obs.case is not None:
+        verdict, detail = evaluate_l06_isolated_subcase(obs.case)
+        header = _l6_cgroup_proof_header(
+            memory_max_bytes=obs.memory_max_bytes,
+            swap_max_bytes=obs.swap_max_bytes,
+            oom_group=obs.oom_group,
+        )
+        return VerdictDecision(
+            verdict=verdict,
+            fault_proof=(header + detail) if detail is not None else None,
+        )
+    if obs.post_fault_error is not None:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
-    verdicts: list[Verdict] = []
-    proof_parts: list[str] = []
 
-    if obs.isolated_case is not None:
-        v_iso, p_iso = evaluate_l06_isolated_subcase(obs.isolated_case)
-        verdicts.append(v_iso)
-        if p_iso is not None:
-            proof_parts.append(p_iso)
-    elif obs.isolated_post_fault_error is not None:
-        verdicts.append(Verdict.INCONCLUSIVE)
-    elif obs.isolated_setup_error is not None:
-        verdicts.append(Verdict.SETUP_FAILED)
-    else:
-        verdicts.append(Verdict.NOT_EXERCISED)
-
-    if obs.shared_async_case is not None:
-        v_sa, p_sa = evaluate_l06_shared_async_subcase(obs.shared_async_case)
-        verdicts.append(v_sa)
-        if p_sa is not None:
-            proof_parts.append(p_sa)
-    elif obs.shared_async_post_fault_error is not None:
-        verdicts.append(Verdict.INCONCLUSIVE)
-    elif obs.shared_async_setup_error is not None:
-        verdicts.append(Verdict.SETUP_FAILED)
-    else:
-        # If ISOLATED already caused RED (e.g., killed the worker container), shared_async
-        # may not run; RED below still wins over NOT_EXERCISED.
-        verdicts.append(Verdict.NOT_EXERCISED)
-
-    mem_mib = obs.memory_max_bytes // (1024 * 1024) if obs.memory_max_bytes is not None else None
-    header = (
-        f'child_oom_cgroup(mem={mem_mib}MiB,swap={obs.swap_max_bytes},oom_group={obs.oom_group}):'
-    )
-    proof = header + ';'.join(proof_parts) if proof_parts else None
-
-    if Verdict.RED in verdicts:
-        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-    if Verdict.SETUP_FAILED in verdicts:
-        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
-    if Verdict.INCONCLUSIVE in verdicts:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
-    if Verdict.NOT_EXERCISED in verdicts:
-        return VerdictDecision(verdict=Verdict.NOT_EXERCISED, fault_proof=proof)
-    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+def decide_l06_shared_async_verdict(obs: L6SharedAsyncRowObservation) -> VerdictDecision:
+    """Decide independent row verdict for ``L6-shared-async``. Pure."""
+    if obs.setup_error is not None:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+    if not obs.cgroup_safety_proven or not obs.sole_worker_proven:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    if obs.case is not None:
+        verdict, detail = evaluate_l06_shared_async_subcase(obs.case)
+        header = _l6_cgroup_proof_header(
+            memory_max_bytes=obs.memory_max_bytes,
+            swap_max_bytes=obs.swap_max_bytes,
+            oom_group=obs.oom_group,
+        )
+        return VerdictDecision(
+            verdict=verdict,
+            fault_proof=(header + detail) if detail is not None else None,
+        )
+    if obs.post_fault_error is not None:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
 
 # --------------------------------------------------------------------------- #
