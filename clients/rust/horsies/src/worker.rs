@@ -84,15 +84,16 @@ impl WorkerRunOptions {
 }
 
 /// How a worker run ended in order: its children drained, and nothing
-/// failed. `horsies worker` exits 0 for `Stopped` and 82 ("superseded, do
-/// not restart") for `Superseded` ([`WorkerEnded::exit`]).
+/// failed. `horsies worker` exits 0 for `Stopped` and 82 ("superseded;
+/// restart with backoff") for `Superseded` ([`WorkerEnded::exit`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkerEnded {
     /// The worker ran until a stop request (a signal) and drained.
     Stopped,
     /// An advance to the release line `to_line` superseded the worker's
-    /// line: the worker stopped claiming, drained and stopped. Do not
-    /// restart it with this build: a build of `to_line` replaces it.
+    /// line: the worker stopped claiming, drained and stopped. Restart it
+    /// with backoff: a build of `to_line` replaces it, and this build starts
+    /// again only when the advance request is withdrawn.
     Superseded {
         to_line: ReleaseLine,
         reason: SupersededReason,
@@ -117,15 +118,16 @@ impl std::fmt::Display for WorkerEnded {
             Self::Superseded { to_line, reason } => write!(
                 formatter,
                 "worker superseded ({}): an advance to release line {to_line} superseded this \
-                 build; do not restart it",
+                 build; restart it with backoff: a build of release line {to_line} replaces it, \
+                 and this build starts again only when the advance request is withdrawn",
                 reason.as_str(),
             ),
         }
     }
 }
 
-/// Why a worker run failed. `horsies worker` exits 82 ("superseded, do not
-/// restart") for a `BootFailed` whose cause is `RELEASE_LINE_NEWER` or
+/// Why a worker run failed. `horsies worker` exits 82 ("superseded; restart
+/// with backoff") for a `BootFailed` whose cause is `RELEASE_LINE_NEWER` or
 /// `RELEASE_LINE_SUPERSEDED` ([`WorkerRunError::exit`]), and 1 for every
 /// other variant.
 #[derive(Debug, Clone, thiserror::Error)]

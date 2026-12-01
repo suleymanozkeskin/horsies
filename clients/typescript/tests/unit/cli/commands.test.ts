@@ -151,7 +151,7 @@ describe("the worker command", () => {
 
       assert.equal(await runWorkerCommand(["--profile", "io"], deps), 82, reason);
       assert.deepEqual(output.errors, [
-        `worker superseded (${reason}): an advance to release line 3 superseded this build; do not restart this build`,
+        `worker superseded (${reason}): an advance to release line 3 superseded this build; restart it with backoff: a build of release line 3 replaces it, and this build starts again only when the advance request is withdrawn`,
       ]);
 
       const other: WorkerCommandDeps = {

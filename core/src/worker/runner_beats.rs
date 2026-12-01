@@ -12,7 +12,12 @@
 //!   stop; the process exits with [`RUNNER_HEARTBEAT_LOST_EXIT_CODE`],
 //!   through the worker's [`ProcessExit`], when the worker has not stopped
 //!   within [`FAIL_CLOSED_EXIT_GRACE`]. The watchdog does not depend on the
-//!   async runtime: a blocked runtime cannot keep it from acting.
+//!   async runtime: a blocked runtime cannot keep it from acting. Before it
+//!   closes the registry it reads the decision of the liveness watchdog
+//!   ([`LivenessExitFacts::decide`]): a database past the worker's line
+//!   (exit 82) and a liveness lock lost past its regain bound with a task
+//!   held (exit 79) come first and end the process at once, so one fault
+//!   gives one exit code.
 //! - With it off, no reaper fails a RUNNING row: late beats are logged and
 //!   the worker runs on. A writer that dies is logged once, and the worker
 //!   runs on without runner beats.
@@ -84,6 +89,7 @@ use crate::worker::executor::supervisor::{
     ChildId, ClaimLeaseLine, KillOutcome, LeaseRenewal, SpawnerHandle, WorkerKillMark,
     FRAME_WRITE_BOUND,
 };
+use crate::worker::liveness::{end_lock_lost, end_superseded, LivenessExitFacts, WatchDecision};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
 /// Exit code of the worker process when it failed closed because its runner
@@ -873,6 +879,25 @@ struct Coverage {
     last_failure: LastFailure,
 }
 
+/// A read of the coverage of the runner beats for the exit of the liveness
+/// lock, which logs it: the time since the last covered pass.
+#[derive(Clone)]
+pub(crate) struct BeatCoverageView(SharedCoverage);
+
+impl BeatCoverageView {
+    /// The time from the coverage start of the newest covered pass to `now`.
+    pub(crate) fn uncovered(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.0.read().covered_at)
+    }
+
+    /// A coverage whose newest covered pass started at `covered_at`, for a
+    /// test.
+    #[cfg(test)]
+    pub(crate) fn covered_at_for_test(covered_at: Instant) -> Self {
+        Self(SharedCoverage::new(covered_at))
+    }
+}
+
 /// The coverage that the writer and the cancel router record and the
 /// watchdog reads, the bell that each confirmed pass rings for the renewal
 /// of the claim leases, and the bell that the watchdog rings for a beat
@@ -1252,6 +1277,9 @@ struct WatchContext {
     dead_writer: DeadWriter,
     live: LiveDispatches,
     fail_closed_stop: FailClosedStop,
+    /// What decides the exits 82 and 79 of the liveness lock: read before
+    /// this watchdog closes the registry, and acted on first.
+    preceding: LivenessExitFacts,
     /// How the watchdog ends the process when the worker did not stop.
     exit: ProcessExit,
 }
@@ -1287,8 +1315,11 @@ impl Drop for AbortWriterOnDrop {
 /// thread. Returns the watchdog and the task that the worker supervises with
 /// its other service loops. The writer stops when `cancel` fires; the
 /// watchdog when [`RunnerBeatWatch::stop`] runs. A watchdog that fails
-/// closed asks for the stop through `fail_closed_stop`, and ends the
-/// process through `exit` when the worker did not stop.
+/// closed first reads `preceding`, the facts of the liveness lock: the exits
+/// 82 and 79 come before its own ([`fail_closed`]). Else it asks for the
+/// stop through `fail_closed_stop`, and ends the process through `exit` when
+/// the worker did not stop. The coverage of the beats is attached to
+/// `preceding` for the log of the exit 79.
 ///
 /// The supervised task, per `stale_running`:
 /// - on: the writer itself. A writer that ends with no stop request ends the
@@ -1311,6 +1342,7 @@ pub fn launch_runner_beats(
     live: LiveDispatches,
     cancel: CancellationToken,
     fail_closed_stop: FailClosedStop,
+    preceding: LivenessExitFacts,
     exit: ProcessExit,
 ) -> std::io::Result<(RunnerBeatWatch, JoinHandle<()>)> {
     let writer_live = live.clone();
@@ -1321,6 +1353,7 @@ pub fn launch_runner_beats(
         live,
         cancel,
         fail_closed_stop,
+        preceding,
         exit,
         move |coverage| {
             run_beats(
@@ -1347,6 +1380,7 @@ fn launch_with_writer<W>(
     live: LiveDispatches,
     cancel: CancellationToken,
     fail_closed_stop: FailClosedStop,
+    preceding: LivenessExitFacts,
     exit: ProcessExit,
     writer: impl FnOnce(SharedCoverage) -> W,
 ) -> std::io::Result<(RunnerBeatWatch, JoinHandle<()>)>
@@ -1354,6 +1388,7 @@ where
     W: std::future::Future<Output = ()> + Send + 'static,
 {
     let coverage = SharedCoverage::new(Instant::now());
+    preceding.attach_beat_coverage(BeatCoverageView(coverage.clone()));
     let renewal = match stale_running {
         StaleRunningRecovery::On { threshold } => {
             let window = fail_closed_window(threshold);
@@ -1371,6 +1406,7 @@ where
         dead_writer: dead_writer.clone(),
         live,
         fail_closed_stop,
+        preceding,
         exit,
     };
     // The watchdog thread and the writer log to the dispatcher of their
@@ -1949,11 +1985,30 @@ fn run_watch(
 
 /// No runner beat landed within the fail-closed window, or the resume check
 /// after a host suspend ran out, so the reaper may fail rows whose attempts
-/// still run here (Python `_fail_closed`); `cause` says which. Close the
-/// registry, kill every child that held a task, ask the worker to stop, and
-/// exit through the worker's [`ProcessExit`] when it has not stopped within
-/// [`FAIL_CLOSED_EXIT_GRACE`]. A panic here also ends the process.
+/// still run here (Python `_fail_closed`); `cause` says which.
+///
+/// The fail-closed exits of a worker have a fixed order: a database past
+/// the worker's line (82), then a liveness lock lost past its regain bound
+/// with a task held (79), then this watchdog (1, or 77 past the grace). So
+/// the decision of the liveness lock is read first, before the registry
+/// closes (the close empties the dispatches that it counts): exit 82 or 79
+/// ends the process at once ([`end_superseded`], [`end_lock_lost`]). Else
+/// close the registry, kill every child that held a task, ask the worker to
+/// stop, and exit through the worker's [`ProcessExit`] when it has not
+/// stopped within [`FAIL_CLOSED_EXIT_GRACE`]. During that grace the
+/// liveness watchdog runs on its own thread and still ends the process with
+/// 82 or 79. A panic here also ends the process.
 fn fail_closed(context: &WatchContext, cause: &FailClosedCause, stop: &Receiver<()>) {
+    match context.preceding.decide(Instant::now()) {
+        WatchDecision::Superseded { stored } => {
+            end_superseded(&context.preceding, &context.exit, stored)
+        }
+        WatchDecision::LockLost {
+            unconfirmed,
+            cause: hold,
+        } => end_lock_lost(&context.preceding, &context.exit, unconfirmed, &hold),
+        WatchDecision::PastBoundRunOn { .. } | WatchDecision::WithinBound => {}
+    }
     let text = cause.describe();
     log_fail_closed(cause, &text);
     let stopped = std::panic::catch_unwind(AssertUnwindSafe(|| {

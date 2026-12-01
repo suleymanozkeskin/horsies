@@ -251,7 +251,7 @@ mod tests {
                 "INVALID_POLICY",
                 "CLASS_NOT_REGISTERED",
                 "IDEMPOTENCY_KEY_REFUSED",
-                "ID_MINT_REFUSED",
+                "VALIDATION_FAILED",
                 "CLIENT_FAMILY_MISMATCH",
                 "UNKNOWN_STORED_FAMILY",
                 "CONTRACT_VIOLATION",

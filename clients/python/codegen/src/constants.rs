@@ -224,8 +224,8 @@ const EXIT_CODE_CONSTANTS: [CoreConstant; 14] = [
     },
     CoreConstant {
         name: "RELEASE_LINE_SUPERSEDED_EXIT_CODE",
-        doc: "The worker process: an advance superseded its release line (superseded,\n\
-              do not restart); a build of the newer line replaces it.",
+        doc: "The worker process: an advance superseded its release line (superseded;\n\
+              restart with backoff); a build of the newer line replaces it.",
         value: CoreValue::Integer(RELEASE_LINE_SUPERSEDED_EXIT_CODE as i64),
     },
     CoreConstant {

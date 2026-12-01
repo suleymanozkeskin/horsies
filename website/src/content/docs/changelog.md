@@ -211,6 +211,65 @@ there is no migration contract between pre-1.0 versions.
   `SchedulerStartEnd` is new; `CoreScheduler.start_async` answers
   `SchedulerStopped` when a stop request ends the start.
 
+- **Release line: an abandoned advance recovers by itself (core, Python,
+  Rust).** A worker of the older line that restarts while an advance request
+  of its line has no holder (the `horsies upgrade` run ended) is refused as
+  superseded (exit 82) and records the first read that found no holder
+  (`holder_free_seen_at`, on the database clock). Once 10 minutes passed
+  from that read with no holder, a restarting worker withdraws the request
+  and starts; a run of `horsies upgrade` that holds the request again, or a
+  read that finds a live holder, clears the record, so only a span with no
+  holder counts. Supervisors restart a worker that exits 82 with backoff.
+  New `horsies upgrade --withdraw` (Python, Rust; core
+  `PostgresBroker::withdraw_advance`, report `withdraw_report`, outcome
+  `AdvanceWithdrawn` and error `WithdrawError`, re-exported by the Rust
+  client) withdraws a request that no running `horsies upgrade` holds at
+  once, with the outcome `WITHDRAWN`, or refuses with `NOT_REQUESTED`, `ADVANCE_IN_PROGRESS`,
+  `MIGRATION_STARTED`, `LINE_CHANGED`, `POOL_SETTINGS_REFUSED`,
+  `DATABASE_UNAVAILABLE` or `ROW_DECODE` (exit 1). A run of `horsies upgrade`
+  never withdraws its own request. A worker of the newer line whose start
+  finds `MIGRATING` to its own line with no holder finishes the advance under
+  the advance holder lock and the install lock: the rest of the chain, or
+  the settle alone when no migration is pending; then, as a worker that
+  finds the advance already settled, it runs its own install (the client
+  family check and the pending migrations of the line). `ADVANCE_IN_PROGRESS`
+  names any session that holds the advance: a running `horsies upgrade`, or
+  a worker that finishes it. A statement of an advance migration that the
+  server refuses with a permanent SQLSTATE is recorded on the release
+  line (`migration_failed_at`, `migration_failed_version`,
+  `migration_failed_sqlstate`, `migration_failure`); while it is recorded,
+  no worker tries the advance again (the start is refused as
+  `RELEASE_LINE_NOT_YET_ADVANCED`, exit 1), `horsies upgrade` still tries it,
+  and its settle clears the record. Migration 1024 adds the five columns,
+  the CHECK `horsies_release_line_advance_records` (`NOT VALID`) and the
+  functions `horsies_release_line_records`,
+  `horsies_withdraw_abandoned_line_advance` and
+  `horsies_record_line_migration_failure`, and replaces
+  `horsies_request_line_advance`, `horsies_begin_line_migration`,
+  `horsies_settle_line_advance` and `horsies_withdraw_line_advance` in place;
+  migration 1025 validates the CHECK. Both are `Online`.
+
+- **Worker: one fault gives one exit code.** The fail-closed exits of a
+  worker have a fixed order: 82 (the database moved past the worker's
+  release line) before 79 (the liveness lock not held past its regain bound
+  with a task held) before 1 or 77 (the runner heartbeats). The runner
+  heartbeat watchdog reads the decision of the liveness watchdog before it
+  closes the registry of held tasks, and ends the process with 82 or 79 when
+  that decision gives one; during its 120 s grace the liveness watchdog
+  still ends the process with 82 or 79. A worker that holds no task never
+  exits 79. The log line of an exit 79 names both `unconfirmed_s` and
+  `uncovered_s` (or `runner_beats = "not started"`). The process exits once,
+  with the code of the first exit: a second watchdog that ends it at the
+  same time runs no second host drain, and past 3 s ends the process itself
+  with that first code.
+
+- **Breaking: the mint failure of a plain rerun is `ValidationFailed`.** A
+  rerun in the app's transaction whose new task id cannot be minted fails
+  with `RerunError::ValidationFailed { message, cause }`, the name of a send
+  and of a rerun in the caller's transaction for the same failure, in place
+  of `RerunError::Identity`; the rerun code `ID_MINT_REFUSED` is replaced by
+  `VALIDATION_FAILED` (Python `RerunErrorCode.VALIDATION_FAILED`).
+
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with
   `{ kind: "superseded", toLine, reason, exitCode }` next to

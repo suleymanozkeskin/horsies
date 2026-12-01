@@ -38,7 +38,8 @@ use crate::broker::health::{
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
-    LineCheckMode, LineRole, ProducerFailure, UpgradeCancel, UpgradeError, UpgradeOutcome,
+    AdvanceWithdrawn, LineAdmission, LineCheckMode, LineRole, LineStage, ProducerFailure,
+    ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError, UpgradeOutcome, WithdrawError,
     RELEASE_LINE,
 };
 use crate::broker::result_types::{
@@ -1351,9 +1352,12 @@ impl PostgresBroker {
         self.migrate_as(LineRole::Other).await
     }
 
-    /// [`PostgresBroker::migrate`] for a process in `role`: a worker also
-    /// withdraws an abandoned advance request of its own line before the
-    /// install, and is refused while the advance holder lives.
+    /// [`PostgresBroker::migrate`] for a process in `role`. A worker also
+    /// judges an advance request of its own line that has no holder (it is
+    /// refused while the advance holder lives, and withdraws the request
+    /// only after the abandonment grace), and finishes an advance to its own
+    /// line that migrates with no holder before its install
+    /// ([`PostgresBroker::install_after_admission`]).
     ///
     /// Errors: as [`PostgresBroker::migrate`], and
     /// [`BrokerError::ReleaseLineChanged`] (retryable).
@@ -1364,7 +1368,7 @@ impl PostgresBroker {
         }
         let (open, _write) = self.core.pools_for_write()?;
         let pool = open.pools().session_work();
-        check_line_at_first_operation(
+        let admission = check_line_at_first_operation(
             pool,
             RELEASE_LINE,
             role,
@@ -1372,11 +1376,54 @@ impl PostgresBroker {
             pool.caller_work_deadline(),
         )
         .await?;
+        self.install_after_admission(role, admission).await
+    }
+
+    /// The install of a process in `role` that the check at the first
+    /// operation admitted with `admission`. For
+    /// [`LineAdmission::FinishAdvance`] the worker first finishes the
+    /// advance to its own line
+    /// (`release_line::upgrade::database::finish_abandoned_advance`), which
+    /// ends with the line settled at this build's line, by this worker or by
+    /// another process. Then, for every admission, the plain install of the
+    /// first operation runs: it reads the line again under the install lock,
+    /// checks the client family, and applies the pending migrations of the
+    /// line (none after a finish of this worker).
+    ///
+    /// Errors: as [`PostgresBroker::migrate_as`].
+    pub(crate) async fn install_after_admission(
+        &self,
+        role: LineRole,
+        admission: LineAdmission,
+    ) -> Result<(), BrokerError> {
+        let (open, _write) = self.core.pools_for_write()?;
+        let pool = open.pools().session_work();
+        match admission {
+            LineAdmission::Current => {}
+            LineAdmission::FinishAdvance { from } => {
+                // The finish holds a whole install of the advance: a deep
+                // future. It is boxed with its type erased, so the future of
+                // a worker start (which a caller may spawn, a check of `Send`
+                // through every nested future) keeps the depth of a plain
+                // install.
+                let finish: std::pin::Pin<
+                    Box<dyn std::future::Future<Output = Result<(), BrokerError>> + Send + '_>,
+                > = Box::pin(
+                    crate::broker::release_line::upgrade::database::finish_abandoned_advance(
+                        pool,
+                        self.client_family,
+                        self.statement_log,
+                        from,
+                    ),
+                );
+                finish.await?;
+            }
+        }
         // The install reads the line again under the install lock, before
         // its first migration: another installer can settle its own line
         // while this one waits for the lock.
         crate::broker::migrations::install_schema_on(
-            open.pools().session_work(),
+            pool,
             self.client_family,
             crate::broker::migrations::InstallLineRule::FirstOperation(role),
             crate::broker::migrations::InstallLockPlan::fleet(),
@@ -1414,6 +1461,29 @@ impl PostgresBroker {
             self.client_family,
             self.statement_log,
             cancel.token(),
+        )
+        .await
+    }
+
+    /// `horsies upgrade --withdraw`: withdraw an advance request of the
+    /// database that no running `horsies upgrade` holds, at once
+    /// (`release_line::upgrade::run::withdraw_advance`). The fleet stays at
+    /// the settled line, and its workers start again. It never withdraws a
+    /// request that a running advance holds, nor an advance whose migrations
+    /// started. One statement reads the line and one withdraws, each within
+    /// the caller work deadline, on one session of the session-work pool. It
+    /// runs no first-operation check and no install.
+    ///
+    /// Errors: [`WithdrawError`]; each variant states what remains true.
+    pub async fn withdraw_advance(&self) -> Result<AdvanceWithdrawn, WithdrawError> {
+        let (open, _write) = self
+            .core
+            .pools_for_write()
+            .map_err(|cause| WithdrawError::PoolSettingsRefused { cause })?;
+        crate::broker::release_line::upgrade::database::withdraw_on(
+            open.pools().session_work(),
+            self.client_family,
+            self.statement_log,
         )
         .await
     }
@@ -1636,7 +1706,7 @@ impl PostgresBroker {
                     SchemaInitializationMode::ObserveOnly => {
                         let (open, _write) = self.core.pools_for_write()?;
                         let pool = open.main();
-                        check_line_at_first_operation(
+                        match check_line_at_first_operation(
                             pool,
                             RELEASE_LINE,
                             role,
@@ -1644,7 +1714,21 @@ impl PostgresBroker {
                             pool.caller_work_deadline(),
                         )
                         .await
-                        .map_err(BrokerError::from)
+                        .map_err(BrokerError::from)?
+                        {
+                            LineAdmission::Current => Ok(()),
+                            // A handle that does not install never finishes
+                            // an advance: the line does not admit it yet.
+                            LineAdmission::FinishAdvance { from } => Err(BrokerError::ReleaseLine(
+                                ReleaseLineRefusal::NotYetAdvanced {
+                                    stored: StoredLine::Stage(LineStage::Migrating {
+                                        from,
+                                        to: RELEASE_LINE,
+                                    }),
+                                    own_line: RELEASE_LINE,
+                                },
+                            )),
+                        }
                     }
                     SchemaInitializationMode::MigrateAndValidate => {
                         self.migrate_as(role).await?;

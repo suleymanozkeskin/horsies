@@ -76,7 +76,7 @@ use crate::operations::task_lists::{
     expired_tasks_operation, stale_tasks_operation, stale_threshold,
 };
 use crate::operations::task_workflow_node::task_workflow_node_operation;
-use crate::operations::upgrade::upgrade_operation;
+use crate::operations::upgrade::{upgrade_operation, withdraw_operation};
 use crate::operations::worker_connections::check_worker_connections_operation;
 use crate::operations::worker_ping::{ping_request, ping_wait_bound, ping_workers_operation};
 use crate::operations::worker_reads::{
@@ -426,6 +426,23 @@ impl CoreHandle {
             "CoreHandle.upgrade",
             move || on_signal.cancel(),
             upgrade_operation(self.connection(), cancel),
+        )
+    }
+
+    /// `horsies upgrade --withdraw` (`PostgresBroker::withdraw_advance`):
+    /// withdraw an advance request that no running `horsies upgrade` holds,
+    /// at once. Answers `UpgradeDone` (outcome `WITHDRAWN`) or
+    /// `UpgradeRefused` with the core's report. Two statements, each within
+    /// the caller work deadline. Blocking only: its caller, the CLI, is
+    /// sync.
+    fn withdraw_advance(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.withdraw_advance",
+            CallKind::Write,
+            withdraw_operation(self.connection()),
         )
     }
 

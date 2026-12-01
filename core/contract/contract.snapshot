@@ -90,7 +90,12 @@ column horsies_recovery_scan_cursors.last_id uuid NULL NO DEFAULT
 column horsies_recovery_scan_cursors.last_scan_at timestamp with time zone NULL NO DEFAULT
 column horsies_recovery_scan_cursors.last_scan_rows integer NOT NULL NO DEFAULT
 column horsies_recovery_scan_cursors.scan_name character varying(32) NOT NULL NO DEFAULT
+column horsies_release_line.holder_free_seen_at timestamp with time zone NULL NO DEFAULT
 column horsies_release_line.migrating_at timestamp with time zone NULL NO DEFAULT
+column horsies_release_line.migration_failed_at timestamp with time zone NULL NO DEFAULT
+column horsies_release_line.migration_failed_sqlstate text NULL NO DEFAULT
+column horsies_release_line.migration_failed_version bigint NULL NO DEFAULT
+column horsies_release_line.migration_failure text NULL NO DEFAULT
 column horsies_release_line.only_row boolean NOT NULL NO DEFAULT
 column horsies_release_line.requested_at timestamp with time zone NULL NO DEFAULT
 column horsies_release_line.requested_by text NULL NO DEFAULT
@@ -385,6 +390,7 @@ constraint horsies_recovery_scan_cursors.horsies_recovery_cursor_never_scanned C
 constraint horsies_recovery_scan_cursors.horsies_recovery_cursor_scan_known CHECK (((scan_name)::text = ANY ((ARRAY['running_workflows'::character varying, 'orphan_workflow_tasks'::character varying])::text[])))
 constraint horsies_recovery_scan_cursors.horsies_recovery_cursor_upper_pair CHECK (((cycle_upper_created_at IS NULL) = (cycle_upper_id IS NULL)))
 constraint horsies_recovery_scan_cursors.horsies_recovery_scan_cursors_pkey PRIMARY KEY (scan_name)
+constraint horsies_release_line.horsies_release_line_advance_records CHECK ((((holder_free_seen_at IS NULL) OR (state = 'ADVANCE_REQUESTED'::text)) AND (num_nulls(migration_failed_at, migration_failed_version, migration_failed_sqlstate, migration_failure) = ANY (ARRAY[0, 4])) AND ((migration_failed_at IS NULL) OR (state = 'MIGRATING'::text)) AND ((migration_failed_version IS NULL) OR (migration_failed_version >= 1000)) AND ((migration_failed_sqlstate IS NULL) OR (migration_failed_sqlstate ~ '^[0-9A-Z]{5}$'::text)) AND ((migration_failure IS NULL) OR ((char_length(migration_failure) >= 1) AND (char_length(migration_failure) <= 1024)))))
 constraint horsies_release_line.horsies_release_line_only_row CHECK (only_row)
 constraint horsies_release_line.horsies_release_line_pkey PRIMARY KEY (only_row)
 constraint horsies_release_line.horsies_release_line_requested_by_length CHECK (((requested_by IS NULL) OR ((char_length(requested_by) >= 1) AND (char_length(requested_by) <= 512))))
@@ -574,6 +580,7 @@ function horsies_phase2_quarantine_one(p_task_id uuid) -> horsies_phase2_quarant
 function horsies_prune_candidates(p_limit integer) -> TABLE(leaf_name text, class_key text, class_kind text, lower_anchor timestamp with time zone, upper_anchor timestamp with time zone, expires_at timestamp with time zone, attachment text, detach_recorded boolean)
 function horsies_publish_history_readers() -> TABLE(outcome text, manifest_stamp text, probed_leaves integer, absent_leaves text[])
 function horsies_record_leaf_detached(p_leaf_name text) -> TABLE(outcome text, manifest_names_leaf boolean)
+function horsies_record_line_migration_failure(p_to_line integer, p_version bigint, p_sqlstate text, p_failure text) -> text
 function horsies_register_retention_classes(p_days smallint[], p_heartbeat_horizon_hours smallint) -> TABLE(class_key text, class_kind text, outcome text, previous_heartbeat_horizon_hours smallint)
 function horsies_release_claims(p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text, p_placement text) -> TABLE(ordinality bigint, task_id uuid, outcome text)
 function horsies_release_line_admit_write(p_line integer, p_writer text) -> void
@@ -581,6 +588,7 @@ function horsies_release_line_advance_key() -> bigint
 function horsies_release_line_fence(p_line integer) -> text
 function horsies_release_line_fence_admitting(p_line integer) -> void
 function horsies_release_line_fence_answer(p_line integer) -> text
+function horsies_release_line_records() -> TABLE(holder_free_seen_at timestamp with time zone, migration_failed_at timestamp with time zone, migration_failed_version bigint, migration_failed_sqlstate text, migration_failure text)
 function horsies_release_line_stage() -> TABLE(state text, settled_line integer, target_line integer)
 function horsies_release_line_state() -> TABLE(state text, settled_line integer, settled_at timestamp with time zone, target_line integer, requested_at timestamp with time zone, requested_by text, migrating_at timestamp with time zone, advance_holder text)
 function horsies_release_unregistered_claims(p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text, p_reclaim_delays_s double precision[]) -> TABLE(ordinality bigint, task_id uuid, outcome text)
@@ -618,6 +626,7 @@ function horsies_terminalization_miss(p_task_id uuid, p_kind text, p_fence_kind 
 function horsies_unheld_worker_owners(p_batch_size integer) -> TABLE(worker_id text, generation bigint, db_now timestamp with time zone, regain_bound_ms bigint)
 function horsies_uuid7_birth(p_id uuid) -> timestamp with time zone
 function horsies_uuidv7() -> uuid
+function horsies_withdraw_abandoned_line_advance(p_expected_to_line integer, p_grace_ms bigint) -> TABLE(answer text, holder_free_seen_at timestamp with time zone, judged_at timestamp with time zone)
 function horsies_withdraw_line_advance(p_expected_to_line integer) -> text
 function horsies_worker_liveness_generations(p_worker_ids text[]) -> TABLE(worker_id text, generation bigint)
 function horsies_worker_liveness_key(p_worker_id text) -> bigint

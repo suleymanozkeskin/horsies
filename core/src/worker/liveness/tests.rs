@@ -183,7 +183,7 @@ fn test_record() -> LivenessRecord {
 }
 
 /// Held ends of a test: 4 ends and a budget of 1 MiB, telemetry off.
-fn test_held_ends() -> HeldEnds {
+pub(super) fn test_held_ends() -> HeldEnds {
     HeldEnds::new(
         HeldEndsCapacity::of_count(std::num::NonZeroUsize::new(4).expect("four")),
         crate::core::config::ResolvedHeldResults::Budget(
@@ -390,6 +390,101 @@ fn the_watch_fails_closed_only_past_the_bound_with_a_task_at_risk() {
         watch_verdict(past, log_only, TasksAtRisk::Held),
         WatchVerdict::PastBoundRunOn
     );
+}
+
+/// The fixed order of the fail-closed exits: a database past the worker's
+/// line decides exit 82 before a lock lost with a task held decides exit
+/// 79; an idle worker past the regain bound runs on (never 79), and a lock
+/// confirmed within the bound decides nothing.
+#[test]
+fn the_decision_puts_the_line_before_the_lock_and_needs_a_held_task_for_79() {
+    let bound = Duration::from_secs(1);
+    let past = Duration::from_secs(5);
+    let now = Instant::now;
+
+    let ends = test_held_ends();
+    let _ticket = hold_end(&ends, 1);
+    let lost_with_task = LivenessExitFacts::lock_lost_for_test(
+        past,
+        bound,
+        HeldWork {
+            dispatches: LiveDispatches::default(),
+            ends,
+        },
+    );
+    match lost_with_task.decide(now()) {
+        WatchDecision::LockLost { unconfirmed, .. } => assert!(unconfirmed >= past),
+        other => panic!("expected LockLost, got {other:?}"),
+    }
+
+    let advanced = crate::broker::release_line::ReleaseLine::from_stored(
+        crate::broker::release_line::RELEASE_LINE.as_sql() + 1,
+    )
+    .expect("a line above this build's line");
+    lost_with_task
+        .line_for_test()
+        .note(LineStage::Settled { line: advanced });
+    assert_eq!(
+        lost_with_task.decide(now()),
+        WatchDecision::Superseded {
+            stored: LineStage::Settled { line: advanced },
+        },
+    );
+
+    let idle = LivenessExitFacts::lock_lost_for_test(past, bound, no_held_work());
+    match idle.decide(now()) {
+        WatchDecision::PastBoundRunOn { unconfirmed, .. } => assert!(unconfirmed >= past),
+        other => panic!("an idle worker never exits 79; got {other:?}"),
+    }
+
+    let within = LivenessExitFacts::without_exits_for_test(no_held_work());
+    assert_eq!(within.decide(now()), WatchDecision::WithinBound);
+}
+
+/// The log line of the exit 79 names the time without a confirmed lock and,
+/// once the runner beats started, the time without a covered beat pass
+/// (`uncovered_s`); before that it says `runner_beats = "not started"`.
+#[test]
+fn the_exit_79_line_names_both_clocks_or_that_the_beats_have_not_started() {
+    let capture = crate::test_support::LogCapture::new();
+    let _guard = capture.set_default();
+    let facts = LivenessExitFacts::lock_lost_for_test(
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+        no_held_work(),
+    );
+    let line_start = "worker failed closed: its liveness lock is not held past its regain bound";
+
+    log_lock_lost(&facts, Duration::from_secs(5), "a scripted loss");
+    facts.attach_beat_coverage(
+        crate::worker::runner_beats::BeatCoverageView::covered_at_for_test(
+            Instant::now()
+                .checked_sub(Duration::from_secs(3))
+                .expect("the monotonic clock is past the test's span"),
+        ),
+    );
+    log_lock_lost(&facts, Duration::from_secs(5), "a scripted loss");
+
+    let lines = capture.lines_starting(tracing::Level::ERROR, line_start);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let (before, after) = (&lines[0], &lines[1]);
+    for line in [before, after] {
+        assert_eq!(line.field("exit_code"), Some("79"), "{line:?}");
+        assert_eq!(line.field("unconfirmed_s"), Some("5.0"), "{line:?}");
+    }
+    assert_eq!(
+        before.field("runner_beats"),
+        Some("not started"),
+        "{before:?}"
+    );
+    assert_eq!(before.field("uncovered_s"), None, "{before:?}");
+    let uncovered: f64 = after
+        .field("uncovered_s")
+        .expect("the line names the runner-beat clock")
+        .parse()
+        .expect("a number of seconds");
+    assert!(uncovered >= 3.0, "{uncovered}");
+    assert_eq!(after.field("runner_beats"), None, "{after:?}");
 }
 
 /// The worker fails closed by the same flag with which its peers recover
@@ -1729,18 +1824,10 @@ fn immediate_exit_probe() {
     let Some(_probe) = std::env::var_os(EXIT_PROBE_ENV) else {
         return;
     };
-    let context = WatchContext {
-        shared: SharedConfirmation::new(Instant::now()),
-        rule: rule(LivenessRecovery::FailClosed),
-        held: no_held_work(),
-        line: LineWatcher::new(
-            crate::broker::release_line::RELEASE_LINE,
-            CancellationToken::new(),
-        ),
-        exit: ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly),
-    };
+    let facts = LivenessExitFacts::without_exits_for_test(no_held_work());
+    let exit = ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly);
     let _watch = std::thread::spawn(move || {
-        fail_closed(&context, Duration::from_secs(60), &Hold::Confirmed);
+        end_lock_lost(&facts, &exit, Duration::from_secs(60), "a scripted loss");
     });
     let until = Instant::now() + WAIT;
     while Instant::now() < until {
