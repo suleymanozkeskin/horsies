@@ -278,6 +278,10 @@ Every answer is a returned row, never an SQL error, so a refusal leaves your tra
 
 **Task bodies.** A worker child builds the app again, so the handle of a task body declares the same app databases, and `app.commandResult` reads through the child's producer handle. In a `SHARED_THREAD` body the statement and its row cross the seat relay to the main thread of the child; your transaction object stays in the seat. Send a follow-up with an idempotency key made from the task's own id: after a crash between your commit and the end of the task, the retried body gets `taskKeyReplayed`, not a second follow-up.
 
+**Retention classes.** The schema install of the app's handle registers the class of each period in `retention.retentionPeriods`. The statement reads the classes in its snapshot: under `REPEATABLE READ` and `SERIALIZABLE` that is your transaction's snapshot, so a class that the handle's first install registers after your snapshot is not seen, and the send is `refused` with `taskRetentionClassNotRegistered`. Install the schema on the app's handle at startup, before the first transaction that sends: `await app.monitoring.listWorkerStates()` installs it once per handle. `app.pingDatabase()` does not install the schema.
+
+**The first send of a process.** It installs the schema on the handle's own connections while your transaction stays open. If your transaction already holds locks on horsies tables, the install waits for them up to its own lock wait, then the send is `handleConnectFailed`. The same startup call avoids it.
+
 **Trace carrier.** The task stores the carrier of your active trace context, as a rerun does. The send opens no span.
 
 ## Things to Avoid

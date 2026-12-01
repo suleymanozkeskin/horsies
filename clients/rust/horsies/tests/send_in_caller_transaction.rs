@@ -739,6 +739,9 @@ async fn a_repeatable_read_send_after_another_commit_of_its_key_retries_the_whol
     let database = TestDatabase::create().await;
     let pool = pool_of(database.url()).await;
     let (app, function, core) = app_on(database.url());
+    // The startup connect of the documented rule: the schema install
+    // registers the retention class before the caller's snapshot.
+    let _ping = app.ping_database().await.unwrap();
 
     let mut transaction = pool.begin().await.unwrap();
     let _isolation = sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
