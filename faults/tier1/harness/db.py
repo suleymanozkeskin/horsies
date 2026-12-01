@@ -89,6 +89,27 @@ def wait_postgres(db_url: str, *, timeout_s: float = 45.0) -> None:
     raise RuntimeError(f'PostgreSQL did not become ready within {timeout_s}s: {last_err}')
 
 
+def probe_postgres_unresponsive(db_url: str, *, connect_timeout_s: int = 1) -> bool:
+    """Prove at the database protocol layer that PostgreSQL cannot answer ``SELECT 1``.
+
+    Returns ``True`` when opening a short-timeout connection or executing ``SELECT 1``
+    fails or times out (as expected while the container is paused or refusing connections),
+    and ``False`` if PostgreSQL responds normally.
+    """
+    try:
+        with psycopg.connect(
+            db_url,
+            connect_timeout=max(1, int(connect_timeout_s)),
+            autocommit=True,
+        ) as conn:
+            with conn.cursor() as cur:
+                cur.execute('SELECT 1')
+                cur.fetchone()
+                return False
+    except Exception:
+        return True
+
+
 def ensure_external_tables(db_url: str) -> None:
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:

@@ -135,38 +135,40 @@ cell = "task-end-survives-outage/refuse"
 guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
-id = "L1"
+id = "L1-refuse"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Active DB refusal (2s/5s/30s) at ISOLATED finalize; calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/modes"
 guarantee = "task-end-survives-outage"
-client = "core"
-runner = "missing"
-id = "L1"
+client = "python"
+runner = "harness-row"
+id = "L1-modes"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L1 (gha host) not built yet"
+note = "Active DB refusal (2s/5s) at finalize across SHARED_ASYNC, SHARED_THREAD, and 64-row batch"
 
 [[entry]]
 cell = "task-end-survives-outage/blackhole"
 guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
-id = "L1"
+id = "L1-blackhole"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Silent network blackhole (5s) at ISOLATED finalize; calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/pause"
 guarantee = "task-end-survives-outage"
 client = "python"
-runner = "missing"
-id = "L1"
+runner = "harness-row"
+id = "L1-pause"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L1 (gha host) not built yet"
+note = "Frozen PostgreSQL server (docker pause postgres, 5s) at ISOLATED finalize; calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/reply-reset"

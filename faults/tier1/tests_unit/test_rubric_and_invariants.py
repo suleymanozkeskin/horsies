@@ -418,9 +418,12 @@ def test_decide_l01_verdict_all_outcomes() -> None:
         L1Observation(True, 150.0, (replace(bh_ok, outage_proven_before_restore=False),)),
     ).verdict is Verdict.INCONCLUSIVE
 
-    # Missing pause terminal epoch -> INCONCLUSIVE, never GREEN.
+    # Missing pause terminal epoch or responsive pause probe -> INCONCLUSIVE, never GREEN.
     assert decide_l01_verdict(
         L1Observation(True, 150.0, (replace(pause_ok, pause_terminal_epoch_proven=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(pause_ok, pause_probe_unresponsive=False),)),
     ).verdict is Verdict.INCONCLUSIVE
 
     # Missed outage window (COMPLETED during outage), short effective outage, bad batch spread,
@@ -443,6 +446,70 @@ def test_decide_l01_verdict_all_outcomes() -> None:
     assert decide_l01_verdict(
         L1Observation(True, 150.0, (replace(batch_ok, marker_ids_match_sent=False),)),
     ).verdict is Verdict.INCONCLUSIVE
+
+    # REFUSE source proof: pre-outage connected and backends dropped to zero -> INCONCLUSIVE if missing.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, pre_outage_backends_connected=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, refuse_backends_dropped_to_zero=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Zero-restart and single-attempt proofs: worker exit or extra attempt -> RED; SIGKILL 137 -> INCONCLUSIVE.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, worker_running_after=False, worker_exit_code=79),)),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, worker_running_after=False, worker_exit_code=137),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, attempts_total=2),)),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(batch_ok, attempts_total=65),)),
+    ).verdict is Verdict.RED
+
+    # Subcase isolation and cleanup errors: SETUP_FAILED/cleanup overrides GREEN, never hides RED.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, setup_failed=True),)),
+    ).verdict is Verdict.SETUP_FAILED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (refuse_ok,), cleanup_failed=True),
+    ).verdict is Verdict.SETUP_FAILED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (refuse_2s_fail,), cleanup_failed=True),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(
+            True,
+            150.0,
+            (refuse_2s_fail, replace(refuse_ok, outage_proven_before_restore=False)),
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(
+            True,
+            150.0,
+            (refuse_2s_fail, replace(refuse_ok, setup_failed=True)),
+        ),
+    ).verdict is Verdict.RED
+    # Fast outage_tolerance_s (8s) confounds 30s refuse even when fail_closed_window_s=25s.
+    refuse_30s_fail = _l1_case(
+        'refuse_30s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.ISOLATED,
+        1,
+        30.0,
+        completed_count=0,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+    )
+    assert decide_l01_verdict(
+        L1Observation(False, 25.0, (refuse_30s_fail,), outage_tolerance_s=8.0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(False, 25.0, (refuse_5s_fail,), outage_tolerance_s=8.0),
+    ).verdict is Verdict.RED
 
 
 def test_decide_l02_verdict_all_outcomes() -> None:

@@ -11,7 +11,10 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 
 | Row | Fault | Client(s) | Calibrated |
 | --- | --- | --- | --- |
-| L1 | DB outage during task finalize (2s/5s/30s active refuse, 5s blackhole, 5s `docker pause postgres`, `SHARED_ASYNC`, `SHARED_THREAD`, and 64-row batch end) | Python | Yes (`default-bounds`) |
+| L1-refuse | Active DB refusal (Toxiproxy `enabled=False`, verified `pg_stat_activity` 0 worker backends) at `ISOLATED` finalize (2s, 5s, 30s) | Python | Yes (`default-bounds`) |
+| L1-blackhole | Silent network blackhole (Toxiproxy `timeout=0`) at `ISOLATED` finalize (5s) | Python | Yes (`default-bounds`) |
+| L1-pause | Frozen PostgreSQL server (`docker pause postgres`, verified unresponsive protocol probe) at `ISOLATED` finalize (5s) | Python | Yes (`default-bounds`) |
+| L1-modes | Active DB refusal (2s, 5s) at finalize across `SHARED_ASYNC`, `SHARED_THREAD`, and simultaneous 64-row `SHARED_ASYNC` batch end | Python | Yes (`default-bounds`) |
 | L2 | Worker `SIGKILL` during finalize commit (verified live row pre-kill, exit `137`) | Python | No |
 | L3 | Downstream `reset_peer` during 20-task claim burst (`unstarted-is-not-a-crash/lost-claim-reply`) | Python | No |
 | L3-start | Downstream `reset_peer` (`toxicity=0.5`) hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/lost-start-reply`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Python | No |
@@ -51,7 +54,7 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 
 | File | Function | Tables / Catalogs | Reason |
 | --- | --- | --- | --- |
-| `harness/db.py` | `wait_postgres`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*` | Harness test-isolation setup and cleanup between rows |
+| `harness/db.py` | `wait_postgres`, `probe_postgres_unresponsive`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*`, `SELECT 1` | Harness test-isolation setup, cleanup, and paused-server protocol-unresponsive source proof (`L1-pause`) |
 | `harness/db.py` | `fetch_external_write_summary` | `fault_fenced_*`, `fault_unfenced_writes` | External harness side-effect tables (user-domain store under test) |
 | `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `terminate_app_backends`, `terminate_app_backends_and_wait`, `list_advisory_lock_backend_pids`, `fetch_pg_clock_epoch`, `has_waiting_lock_on_table`, `ensure_hog_backends_cleared`, `ConnectionExhaustionHog` | `pg_stat_activity`, `pg_locks`, `pg_settings`, `clock_timestamp()`, `SHOW max_connections`, `SHOW superuser_reserved_connections` | PostgreSQL system catalogs and server clock used as external observables for backend readiness, dropped-connection/backend proof (`L36`, `L39`, `L39B`, `L44-socket`), `LISTEN` disconnect proof (`L16`), lock contention proof (`L17`), server-counted `max_connections` saturation and hog cleanup (`L40`), and server-keepalive advisory lock release and same-clock timestamps (`L44-net-cut`, `L44-silent-peer`) |
 | `harness/db.py` | `read_server_tcp_keepalives`, `configure_server_tcp_keepalives`, `reset_server_tcp_keepalives` | PostgreSQL server GUCs (`ALTER SYSTEM` / `SHOW tcp_*`) | Server-side TCP keepalive fault configuration and verification in `L44-net-cut` and `L44-silent-peer` (`server_keepalive_off` vs `server_keepalive_on`); `ALTER SYSTEM` modifies `postgresql.auto.conf` of the shared Compose PostgreSQL server and is reset and verified back to defaults in `finally` and between every row |
@@ -84,6 +87,12 @@ Select with `FAULT_PROFILE`:
   `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`,
   and `database_outage_tolerance=tolerate(60 s, 256 MiB)`. The regain bound is
   95 s and the owner-gone span 110 s.
+  - **Calibrated `default-bounds` `L1-refuse`, `L1-blackhole`, `L1-pause`, `L1-modes` (`GREEN`):**
+    all 11 sub-cases survive finalize outages within `tolerate(60s, 256 MiB)` with
+    zero worker restarts and 1 attempt per task (`refuse 2s/5s/30s` flush in
+    `1.24s`/`1.43s`/`1.45s` after restore; `blackhole 5s` `0.12s`; `pause 5s`
+    `0.07s`; `SHARED_ASYNC` & `SHARED_THREAD` 2s/5s and 64/64 batch ends 2s/5s
+    flush in `1.17s`–`1.54s`).
   - **Calibrated `default-bounds` `L44-silent-peer` (`GREEN`):**
     `server_keepalive_off` holds the advisory lock past recovery and recovers
     at `300.01s` (within `[270s, 330s]`); `server_keepalive_on` releases the
