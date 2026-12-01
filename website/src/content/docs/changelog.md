@@ -506,9 +506,8 @@ there is no migration contract between pre-1.0 versions.
   bound that the worker recorded in its liveness row at its last acquisition
   of the lock, plus 15 s. With one host and the default thresholds it is
   110 s for a 60 s duration, 75 s for a 25 s duration and 50 s for
-  `OutageTolerance.none()`. It was 75 s for every worker, so a worker whose
-  regain bound was above 60 s could still run its tasks when the reaper
-  started them again. A liveness row of a 0.8.x worker records no bound;
+  `OutageTolerance.none()`. In 0.8.x every worker had a regain bound of 60 s
+  and the span was 75 s for every worker. A liveness row of a 0.8.x worker records no bound;
   such a worker is judged after 75 s, because those builds fail closed at
   60 s.
 

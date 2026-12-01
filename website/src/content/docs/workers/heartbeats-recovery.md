@@ -87,7 +87,7 @@ The worker confirms the lock every 5 seconds. After a lost connection, it opens 
 
 - With `fail_stale_running=True` (the default) and a task held, the worker fails closed: it kills every child that holds a task and exits with code 79 at once, with no drain. A supervisor restarts it.
 - With no task held, no task is at risk. The worker logs it, runs on, and keeps taking the lock again. A task that it starts before the lock is held again makes it fail closed.
-- With `fail_stale_running=False`, no reaper recovers a RUNNING row, so the worker logs it and runs on.
+- With `fail_stale_running=False`, the worker logs it and runs on. No reaper recovers a RUNNING row only when every process on the database has `fail_stale_running=False`.
 
 A worker that is alive but stalled, for example a process paused by `SIGSTOP`, keeps its connection and so keeps its lock. Its children run on, and the task of such a child can be retried while it runs. The late writes of that attempt to horsies tables are refused; for its writes to other systems, use the [fencing token](/horsies/concepts/fencing-token/).
 
@@ -252,7 +252,7 @@ When the worker process ends and its machine runs on, the server releases its [l
 | `tolerate(duration=25 s, ...)` | 60 s | 75 s | 1.5 to 2 minutes (passes 90 s apart) |
 | `tolerate(duration=60 s, ...)` | 95 s | 110 s | 2 to 2.5 minutes (passes 120 s apart) |
 
-A larger tolerance rides through a longer database outage and recovers the tasks of a dead worker later. Each worker is judged by its own recorded bound, so workers with different configs on one database each get their own span.
+A larger tolerance rides through a longer database outage and recovers the tasks of a dead worker later. Each worker is judged by its own recorded bound, so workers with different outage tolerances on one database each get their own span. The recorded bound does not say whether the worker fails closed: give every process that shares a database the same `fail_stale_running` (see [When the Worker Cannot Write Heartbeats](#when-the-worker-cannot-write-heartbeats)).
 
 When the server does not see the session end, for example when the machine of the worker lost power or its network, the lock stays held until the server's TCP keepalive or `tcp_user_timeout` ends the session. Set `tcp_keepalives_idle`, `tcp_keepalives_interval` and `tcp_keepalives_count`, or `tcp_user_timeout`, on the server (the PostgreSQL settings) to bound that time. Until then the heartbeat thresholds apply: the reaper treats a task as stale `running_stale_threshold_ms` after its last runner heartbeat and acts on it at its next pass. With the defaults (heartbeat every 30 s, threshold 300 s, reaper pass every 30 s), recovery happens 4.5 to 5.5 minutes after the worker stops.
 
@@ -335,7 +335,7 @@ With `fail_stale_running` on, a worker that cannot write runner heartbeats kills
 
 Raise `running_stale_threshold_ms`, for example to 600,000 (10 minutes).
 
-The [liveness lock](#worker-liveness-lock) does not recover the tasks of a paused worker: it keeps its lock. When the reaper retries such a task while the first attempt still runs, the [fencing token](/horsies/concepts/fencing-token/) lets your store refuse the late writes of the first attempt. With `fail_stale_running=True`, the lock does not recover the tasks of a live worker either. A worker whose lock is not held for 60 seconds ends before a reaper can judge it gone. A worker that takes its lock again writes a new generation, so two losses of its lock do not count as one.
+The [liveness lock](#worker-liveness-lock) does not recover the tasks of a paused worker: it keeps its lock. When the reaper retries such a task while the first attempt still runs, the [fencing token](/horsies/concepts/fencing-token/) lets your store refuse the late writes of the first attempt. With `fail_stale_running=True`, the lock does not recover the tasks of a live worker either. A worker whose lock is not held for its regain bound ends before a reaper can judge it gone: the reaper waits that bound plus 15 seconds. A worker that takes its lock again writes a new generation, so two losses of its lock do not count as one.
 
 ### Worker Exits With Code 79
 
