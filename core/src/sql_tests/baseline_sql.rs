@@ -16,240 +16,402 @@ use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::harness::{describe, BaselineDatabase};
+use crate::broker::migrations::{
+    ATTEMPT_CANCELLED_MIGRATION_VERSION, BASELINE_MIGRATION_VERSION,
+    CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION, INSTALLATION_MIGRATION_VERSION,
+    LATER_MIGRATION_FILES, LIFECYCLE_RECORD_MIGRATION_VERSION,
+    OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION, RELEASE_LINE_MIGRATION_VERSION,
+    RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
+    START_COMMAND_FINGERPRINT_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
+    TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
+    TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_PROFILE_NAME_MIGRATION_VERSION,
+};
 
 const FUNCTION_CALLS_SQL: &str = include_str!("cases/baseline_function_calls.sql");
 
-const EXPECTED_TABLES: [&str; 25] = [
-    "horsies_client_family",
-    "horsies_heartbeats",
-    "horsies_key_reservations",
-    "horsies_migrations",
-    "horsies_recovery_scan_cursors",
-    "horsies_retention_classes",
-    "horsies_schedule_state",
-    "horsies_schema_version",
-    "horsies_task_attempts",
-    "horsies_task_history",
-    "horsies_task_history_clock_exceptions",
-    "horsies_task_history_forever",
-    "horsies_task_history_forever_open",
-    "horsies_task_history_leaf_catalog",
-    "horsies_task_lookup_manifest",
-    "horsies_tasks",
-    "horsies_worker_liveness",
-    "horsies_worker_states",
-    // core/migrations/1001_lifecycle_record.sql.
-    "horsies_workflow_events",
-    "horsies_workflow_phase2_pending",
-    "horsies_workflow_phase2_quarantine",
-    "horsies_workflow_recovery_failures",
-    "horsies_workflow_tasks",
-    "horsies_workflows",
-    // core/migrations/1012_release_line.sql.
-    "horsies_release_line",
+/// The tables and the functions that one migration adds and drops, by name.
+/// An object that a migration replaces under the same name (CREATE OR
+/// REPLACE, or DROP and CREATE) is in none of the lists.
+struct MigrationObjects {
+    version: i64,
+    added_tables: &'static [&'static str],
+    dropped_tables: &'static [&'static str],
+    added_functions: &'static [&'static str],
+    dropped_functions: &'static [&'static str],
+}
+
+/// Migration 1000: the files of `core/baseline/`.
+const BASELINE_OBJECTS: MigrationObjects = MigrationObjects {
+    version: BASELINE_MIGRATION_VERSION,
+    added_tables: &[
+        "horsies_client_family",
+        "horsies_heartbeats",
+        "horsies_key_reservations",
+        "horsies_migrations",
+        "horsies_recovery_scan_cursors",
+        "horsies_retention_classes",
+        "horsies_schedule_state",
+        "horsies_schema_version",
+        "horsies_task_attempts",
+        "horsies_task_history",
+        "horsies_task_history_clock_exceptions",
+        "horsies_task_history_forever",
+        "horsies_task_history_forever_open",
+        "horsies_task_history_leaf_catalog",
+        "horsies_task_lookup_manifest",
+        "horsies_tasks",
+        "horsies_worker_liveness",
+        "horsies_worker_states",
+        "horsies_workflow_phase2_pending",
+        "horsies_workflow_phase2_quarantine",
+        "horsies_workflow_recovery_failures",
+        "horsies_workflow_tasks",
+        "horsies_workflows",
+    ],
+    dropped_tables: &[],
+    added_functions: &[
+        // 0001_tables.sql: the UUIDv7 helper and the trigger functions.
+        "horsies_uuidv7",
+        "horsies_notify_task_changes",
+        "horsies_notify_task_status_change",
+        "horsies_notify_worker_state_change",
+        "horsies_notify_workflow_status_change",
+        // 0003_interim_functions.sql.
+        "horsies_abandon_nodes_of_paused_workflows",
+        "horsies_abandon_owned_node",
+        "horsies_abandon_owned_nodes",
+        "horsies_cancel_nodes_of_cancelled_workflow",
+        "horsies_cancel_owned_node",
+        "horsies_cancel_owned_nodes",
+        "horsies_claim_plan",
+        "horsies_encode_rerun_input",
+        "horsies_find_non_runnable_workflow_tasks",
+        "horsies_key_reservation_claim",
+        "horsies_key_reservation_cleanup",
+        "horsies_key_reservation_terminalize",
+        "horsies_key_reservation_terminalize_batch",
+        "horsies_move_task_to_history",
+        "horsies_phase2_consume",
+        "horsies_phase2_quarantine_one",
+        "horsies_task_history_leaf_lock_key",
+        "horsies_terminalization_miss",
+        "horsies_uuid7_birth",
+        // Dropped by core/migrations/1001_lifecycle_record.sql.
+        "horsies_encode_task_attempts",
+        // 0004_lifecycle_functions.sql.
+        "horsies_cancel_orphaned_tasks",
+        "horsies_cancel_owned_orphan",
+        "horsies_cancel_task",
+        "horsies_claim",
+        "horsies_claim_candidates",
+        "horsies_claim_in_flight",
+        "horsies_complete_task_fused",
+        "horsies_complete_tasks_fused",
+        "horsies_enqueue_task",
+        "horsies_expire_owned_claim",
+        "horsies_expire_pending_tasks",
+        "horsies_finish_failed_attempt",
+        "horsies_finish_stale_attempt",
+        "horsies_finish_workflow_success",
+        "horsies_forget_ended_worker_liveness",
+        "horsies_insert_task_rows",
+        "horsies_mark_finalizing",
+        "horsies_node_has_dependents",
+        "horsies_node_downstream_subworkflow",
+        "horsies_release_claims",
+        "horsies_requeue_stale_claims",
+        "horsies_stale_running_scan",
+        "horsies_start_attempt",
+        "horsies_take_worker_liveness",
+        "horsies_unheld_worker_owners",
+        "horsies_worker_liveness_generations",
+        "horsies_worker_liveness_key",
+        // 0005_workflow_functions.sql.
+        "horsies_task_error_envelope",
+        "horsies_task_error_object",
+        "horsies_workflow_apply_recovery_limit",
+        "horsies_workflow_args_from_entries",
+        "horsies_workflow_args_from_index",
+        "horsies_workflow_cancel",
+        "horsies_workflow_child_finish",
+        "horsies_workflow_child_node_result",
+        "horsies_workflow_child_start_rows",
+        "horsies_workflow_err_slot",
+        "horsies_workflow_explicit_output",
+        "horsies_workflow_fail_unbuildable",
+        "horsies_workflow_failure_error",
+        "horsies_workflow_json_or_null",
+        "horsies_workflow_move_descendants",
+        "horsies_workflow_node_apply",
+        "horsies_workflow_node_finish",
+        "horsies_workflow_node_tasks_insert",
+        "horsies_workflow_outcome_row",
+        "horsies_workflow_output_error_data",
+        "horsies_workflow_pause",
+        "horsies_workflow_phase2_record_raise",
+        "horsies_workflow_phase2_recover",
+        "horsies_workflow_phase2_source",
+        "horsies_workflow_policy_indices_cause",
+        "horsies_workflow_progress",
+        "horsies_workflow_promote",
+        "horsies_workflow_promote_and_complete",
+        "horsies_workflow_promote_level",
+        "horsies_workflow_python_str_list",
+        "horsies_workflow_record_failure",
+        "horsies_workflow_require",
+        "horsies_workflow_result_kind",
+        "horsies_workflow_resume",
+        "horsies_workflow_source_value",
+        "horsies_workflow_start",
+        "horsies_workflow_start_advance",
+        "horsies_workflow_start_check",
+        "horsies_workflow_start_child_row",
+        "horsies_workflow_start_failed_node",
+        "horsies_workflow_start_nodes",
+        "horsies_workflow_start_top_row",
+        "horsies_workflow_start_tree",
+        "horsies_workflow_success_cases",
+        "horsies_workflow_task_input",
+        "horsies_workflow_task_node_refusal",
+        "horsies_workflow_try_complete",
+        "horsies_workflow_unbuildable_nodes",
+        "horsies_workflow_unreadable_result_cause",
+        "horsies_workflow_tree_check",
+        "horsies_workflow_child_start",
+        "horsies_workflow_claimed_tasks_settle",
+        "horsies_workflow_task_stop_before_start",
+        "horsies_workflow_expire_paused",
+        "horsies_workflow_node_reevaluate",
+        "horsies_workflow_nodes_enqueue_ready",
+        "horsies_workflow_recovery_audit_page",
+        "horsies_workflow_audit_claim_renew",
+        "horsies_workflow_recover_completion",
+        "horsies_workflow_fail_orphaned",
+        "horsies_workflow_recovery_record_raise",
+        "horsies_workflow_json_type_name",
+        "horsies_workflow_json_int",
+        "horsies_workflow_json_breaks_strict_rules",
+        "horsies_workflow_options_json",
+        "horsies_workflow_retry_interval_entries",
+        "horsies_workflow_retry_codes_plain",
+        "horsies_workflow_retry_code_entries",
+        "horsies_workflow_retry_policy_entries",
+        "horsies_workflow_retry_policy_value_error",
+        "horsies_workflow_retry_policy_refusal",
+        "horsies_workflow_execution_refusal",
+        "horsies_workflow_task_options_refusal",
+        // Dropped by core/migrations/1009_outputless_plain_result.sql.
+        "horsies_workflow_outputless_result",
+        // 0006_history_functions.sql.
+        "horsies_begin_leaf_detach",
+        "horsies_drop_detached_leaf",
+        "horsies_inspect_history_leaf",
+        "horsies_move_tasks_to_history",
+        "horsies_prune_candidates",
+        "horsies_record_leaf_detached",
+        "horsies_require_history_leaf",
+        "horsies_rerun_source_read",
+        "horsies_task_absence_reason",
+        // 0007_scheduler_monitoring_functions.sql.
+        "horsies_fire_schedule",
+        "horsies_list_expired_tasks",
+        "horsies_list_stale_tasks",
+        "horsies_monitoring_check_scope",
+        "horsies_monitoring_schedules",
+        "horsies_monitoring_task_breakdown",
+        "horsies_monitoring_task_detail",
+        "horsies_monitoring_task_facets",
+        "horsies_monitoring_task_list",
+        "horsies_monitoring_task_stats",
+        "horsies_monitoring_workflow_names",
+        "horsies_monitoring_workflow_node",
+        "horsies_monitoring_workflow_run",
+        "horsies_monitoring_workflow_runs",
+        "horsies_schedule_slot_task_id",
+        // 0008_history_maintenance_functions.sql. horsies_terminalization_miss
+        // gains an overload there; its name is listed above.
+        "horsies_coverage_probe",
+        "horsies_create_heartbeat_leaf",
+        "horsies_create_history_leaf",
+        "horsies_create_partition_leaf",
+        "horsies_heartbeat_leaf_name",
+        "horsies_history_absent_leaves",
+        "horsies_history_leaf_indexes",
+        "horsies_history_leaf_name",
+        "horsies_history_leaf_state",
+        "horsies_history_reader_manifest",
+        "horsies_history_reader_signatures",
+        "horsies_history_reader_stamp",
+        "horsies_history_readers_current",
+        "horsies_publish_history_readers",
+        "horsies_register_retention_classes",
+        "horsies_render_history_reader",
+        "horsies_retention_period_days",
+        "horsies_terminalization_family",
+    ],
+    dropped_functions: &[],
+};
+
+/// The objects of each migration of [`LATER_MIGRATION_FILES`], in its order.
+/// The length is the length of that list: a migration added to the chain
+/// stops this file from compiling until it has its entry here, and
+/// `later_migration_objects_follow_the_migration_list` checks the versions.
+const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] = [
+    // The version-2 attempt archive replaces horsies_encode_task_attempts.
+    MigrationObjects {
+        version: LIFECYCLE_RECORD_MIGRATION_VERSION,
+        added_tables: &["horsies_workflow_events"],
+        dropped_tables: &[],
+        added_functions: &[
+            "horsies_encode_attempt_archive",
+            "horsies_require_attempt_placement",
+        ],
+        dropped_functions: &["horsies_encode_task_attempts"],
+    },
+    MigrationObjects {
+        version: START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // The read of the cancelled runs of a worker.
+    MigrationObjects {
+        version: ATTEMPT_CANCELLED_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &["horsies_cancelled_runs"],
+        dropped_functions: &[],
+    },
+    MigrationObjects {
+        version: WORKER_PROFILE_NAME_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    MigrationObjects {
+        version: CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    MigrationObjects {
+        version: TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    MigrationObjects {
+        version: SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    MigrationObjects {
+        version: RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // Nothing calls horsies_workflow_outputless_result from this migration on.
+    MigrationObjects {
+        version: OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &["horsies_workflow_outputless_result"],
+    },
+    MigrationObjects {
+        version: TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // The claim state of each run of a worker.
+    MigrationObjects {
+        version: RUN_CLAIM_STATES_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &["horsies_run_claim_states"],
+        dropped_functions: &[],
+    },
+    // The release line, its write fence and its transitions, and the clean end
+    // of a worker's liveness row.
+    MigrationObjects {
+        version: RELEASE_LINE_MIGRATION_VERSION,
+        added_tables: &["horsies_release_line"],
+        dropped_tables: &[],
+        added_functions: &[
+            "horsies_release_line_advance_key",
+            "horsies_release_line_fence_answer",
+            "horsies_release_line_fence_admitting",
+            "horsies_release_line_fence",
+            "horsies_release_line_admit_write",
+            "horsies_release_line_state",
+            "horsies_settle_first_line",
+            "horsies_request_line_advance",
+            "horsies_live_workers_below_line",
+            "horsies_begin_line_migration",
+            "horsies_settle_line_advance",
+            "horsies_withdraw_line_advance",
+            "horsies_end_worker_liveness",
+        ],
+        dropped_functions: &[],
+    },
+    // The installation id of the database and its reset.
+    MigrationObjects {
+        version: INSTALLATION_MIGRATION_VERSION,
+        added_tables: &["horsies_installation"],
+        dropped_tables: &[],
+        added_functions: &["horsies_reset_installation"],
+        dropped_functions: &[],
+    },
 ];
 
-const EXPECTED_FUNCTIONS: [&str; 183] = [
-    // 0001_tables.sql: the UUIDv7 helper and the trigger functions.
-    "horsies_uuidv7",
-    "horsies_notify_task_changes",
-    "horsies_notify_task_status_change",
-    "horsies_notify_worker_state_change",
-    "horsies_notify_workflow_status_change",
-    // 0003_interim_functions.sql.
-    "horsies_abandon_nodes_of_paused_workflows",
-    "horsies_abandon_owned_node",
-    "horsies_abandon_owned_nodes",
-    "horsies_cancel_nodes_of_cancelled_workflow",
-    "horsies_cancel_owned_node",
-    "horsies_cancel_owned_nodes",
-    "horsies_claim_plan",
-    "horsies_encode_rerun_input",
-    "horsies_find_non_runnable_workflow_tasks",
-    "horsies_key_reservation_claim",
-    "horsies_key_reservation_cleanup",
-    "horsies_key_reservation_terminalize",
-    "horsies_key_reservation_terminalize_batch",
-    "horsies_move_task_to_history",
-    "horsies_phase2_consume",
-    "horsies_phase2_quarantine_one",
-    "horsies_task_history_leaf_lock_key",
-    "horsies_terminalization_miss",
-    "horsies_uuid7_birth",
-    // 0004_lifecycle_functions.sql.
-    "horsies_cancel_orphaned_tasks",
-    "horsies_cancel_owned_orphan",
-    "horsies_cancel_task",
-    "horsies_claim",
-    "horsies_claim_candidates",
-    "horsies_claim_in_flight",
-    "horsies_complete_task_fused",
-    "horsies_complete_tasks_fused",
-    "horsies_enqueue_task",
-    "horsies_expire_owned_claim",
-    "horsies_expire_pending_tasks",
-    "horsies_finish_failed_attempt",
-    "horsies_finish_stale_attempt",
-    "horsies_finish_workflow_success",
-    "horsies_forget_ended_worker_liveness",
-    "horsies_insert_task_rows",
-    "horsies_mark_finalizing",
-    "horsies_node_has_dependents",
-    "horsies_node_downstream_subworkflow",
-    "horsies_release_claims",
-    "horsies_requeue_stale_claims",
-    "horsies_stale_running_scan",
-    "horsies_start_attempt",
-    "horsies_take_worker_liveness",
-    "horsies_unheld_worker_owners",
-    "horsies_worker_liveness_generations",
-    "horsies_worker_liveness_key",
-    // 0005_workflow_functions.sql.
-    "horsies_task_error_envelope",
-    "horsies_task_error_object",
-    "horsies_workflow_apply_recovery_limit",
-    "horsies_workflow_args_from_entries",
-    "horsies_workflow_args_from_index",
-    "horsies_workflow_cancel",
-    "horsies_workflow_child_finish",
-    "horsies_workflow_child_node_result",
-    "horsies_workflow_child_start_rows",
-    "horsies_workflow_err_slot",
-    "horsies_workflow_explicit_output",
-    "horsies_workflow_fail_unbuildable",
-    "horsies_workflow_failure_error",
-    "horsies_workflow_json_or_null",
-    "horsies_workflow_move_descendants",
-    "horsies_workflow_node_apply",
-    "horsies_workflow_node_finish",
-    "horsies_workflow_node_tasks_insert",
-    "horsies_workflow_outcome_row",
-    "horsies_workflow_output_error_data",
-    "horsies_workflow_pause",
-    "horsies_workflow_phase2_record_raise",
-    "horsies_workflow_phase2_recover",
-    "horsies_workflow_phase2_source",
-    "horsies_workflow_policy_indices_cause",
-    "horsies_workflow_progress",
-    "horsies_workflow_promote",
-    "horsies_workflow_promote_and_complete",
-    "horsies_workflow_promote_level",
-    "horsies_workflow_python_str_list",
-    "horsies_workflow_record_failure",
-    "horsies_workflow_require",
-    "horsies_workflow_result_kind",
-    "horsies_workflow_resume",
-    "horsies_workflow_source_value",
-    "horsies_workflow_start",
-    "horsies_workflow_start_advance",
-    "horsies_workflow_start_check",
-    "horsies_workflow_start_child_row",
-    "horsies_workflow_start_failed_node",
-    "horsies_workflow_start_nodes",
-    "horsies_workflow_start_top_row",
-    "horsies_workflow_start_tree",
-    "horsies_workflow_success_cases",
-    "horsies_workflow_task_input",
-    "horsies_workflow_task_node_refusal",
-    "horsies_workflow_try_complete",
-    "horsies_workflow_unbuildable_nodes",
-    "horsies_workflow_unreadable_result_cause",
-    "horsies_workflow_tree_check",
-    "horsies_workflow_child_start",
-    "horsies_workflow_claimed_tasks_settle",
-    "horsies_workflow_task_stop_before_start",
-    "horsies_workflow_expire_paused",
-    "horsies_workflow_node_reevaluate",
-    "horsies_workflow_nodes_enqueue_ready",
-    "horsies_workflow_recovery_audit_page",
-    "horsies_workflow_audit_claim_renew",
-    "horsies_workflow_recover_completion",
-    "horsies_workflow_fail_orphaned",
-    "horsies_workflow_recovery_record_raise",
-    "horsies_workflow_json_type_name",
-    "horsies_workflow_json_int",
-    "horsies_workflow_json_breaks_strict_rules",
-    "horsies_workflow_options_json",
-    "horsies_workflow_retry_interval_entries",
-    "horsies_workflow_retry_codes_plain",
-    "horsies_workflow_retry_code_entries",
-    "horsies_workflow_retry_policy_entries",
-    "horsies_workflow_retry_policy_value_error",
-    "horsies_workflow_retry_policy_refusal",
-    "horsies_workflow_execution_refusal",
-    "horsies_workflow_task_options_refusal",
-    // 0006_history_functions.sql.
-    "horsies_begin_leaf_detach",
-    "horsies_drop_detached_leaf",
-    "horsies_inspect_history_leaf",
-    "horsies_move_tasks_to_history",
-    "horsies_prune_candidates",
-    "horsies_record_leaf_detached",
-    "horsies_require_history_leaf",
-    "horsies_rerun_source_read",
-    "horsies_task_absence_reason",
-    // 0007_scheduler_monitoring_functions.sql.
-    "horsies_fire_schedule",
-    "horsies_list_expired_tasks",
-    "horsies_list_stale_tasks",
-    "horsies_monitoring_check_scope",
-    "horsies_monitoring_schedules",
-    "horsies_monitoring_task_breakdown",
-    "horsies_monitoring_task_detail",
-    "horsies_monitoring_task_facets",
-    "horsies_monitoring_task_list",
-    "horsies_monitoring_task_stats",
-    "horsies_monitoring_workflow_names",
-    "horsies_monitoring_workflow_node",
-    "horsies_monitoring_workflow_run",
-    "horsies_monitoring_workflow_runs",
-    "horsies_schedule_slot_task_id",
-    // 0008_history_maintenance_functions.sql. horsies_terminalization_miss
-    // gains an overload there; its name is listed above.
-    "horsies_coverage_probe",
-    "horsies_create_heartbeat_leaf",
-    "horsies_create_history_leaf",
-    "horsies_create_partition_leaf",
-    "horsies_heartbeat_leaf_name",
-    "horsies_history_absent_leaves",
-    "horsies_history_leaf_indexes",
-    "horsies_history_leaf_name",
-    "horsies_history_leaf_state",
-    "horsies_history_reader_manifest",
-    "horsies_history_reader_signatures",
-    "horsies_history_reader_stamp",
-    "horsies_history_readers_current",
-    "horsies_publish_history_readers",
-    "horsies_register_retention_classes",
-    "horsies_render_history_reader",
-    "horsies_retention_period_days",
-    "horsies_terminalization_family",
-    // core/migrations/1001_lifecycle_record.sql: the version-2 attempt
-    // archive replaces horsies_encode_task_attempts of 0003.
-    "horsies_encode_attempt_archive",
-    "horsies_require_attempt_placement",
-    // core/migrations/1003_attempt_cancelled.sql: the read of the cancelled
-    // runs of a worker.
-    "horsies_cancelled_runs",
-    // core/migrations/1011_run_claim_states.sql: the claim state of each run
-    // of a worker.
-    "horsies_run_claim_states",
-    // core/migrations/1012_release_line.sql: the release line, its write
-    // fence and its transitions, and the clean end of a worker's liveness row.
-    "horsies_release_line_advance_key",
-    "horsies_release_line_fence_answer",
-    "horsies_release_line_fence_admitting",
-    "horsies_release_line_fence",
-    "horsies_release_line_admit_write",
-    "horsies_release_line_state",
-    "horsies_settle_first_line",
-    "horsies_request_line_advance",
-    "horsies_live_workers_below_line",
-    "horsies_begin_line_migration",
-    "horsies_settle_line_advance",
-    "horsies_withdraw_line_advance",
-    "horsies_end_worker_liveness",
-];
+/// The kind of object that [`chain_names`] collects.
+#[derive(Clone, Copy)]
+enum ObjectKind {
+    Table,
+    Function,
+}
+
+/// The names of `kind` in force after the whole chain: migration 1000, then
+/// each later migration in order.
+///
+/// # Panics
+///
+/// When an entry adds a name that is already in force or drops one that is
+/// not: the entry is wrong.
+fn chain_names(kind: ObjectKind) -> HashSet<String> {
+    let mut names: HashSet<String> = HashSet::new();
+    for migration in std::iter::once(&BASELINE_OBJECTS).chain(LATER_MIGRATION_OBJECTS.iter()) {
+        let (added, dropped): (&[&str], &[&str]) = match kind {
+            ObjectKind::Table => (migration.added_tables, migration.dropped_tables),
+            ObjectKind::Function => (migration.added_functions, migration.dropped_functions),
+        };
+        for name in dropped {
+            assert!(
+                names.remove(*name),
+                "migration {} drops {name}, which is not in force",
+                migration.version,
+            );
+        }
+        for name in added {
+            assert!(
+                names.insert((*name).to_owned()),
+                "migration {} adds {name}, which is already in force",
+                migration.version,
+            );
+        }
+    }
+    names
+}
 
 const TABLES_SQL: &str = r"
     SELECT c.relname
@@ -424,13 +586,26 @@ fn assert_refused(
     }
 }
 
+#[test]
+fn later_migration_objects_follow_the_migration_list() {
+    let listed: Vec<i64> = LATER_MIGRATION_OBJECTS
+        .iter()
+        .map(|migration| migration.version)
+        .collect();
+    let chain: Vec<i64> = LATER_MIGRATION_FILES
+        .iter()
+        .map(|(version, _, _)| *version)
+        .collect();
+    assert_eq!(listed, chain);
+}
+
 #[tokio::test]
 async fn migration_creates_the_baseline_tables() {
     let database = BaselineDatabase::create(&[]).await;
     let session = database.session().await;
     assert_eq!(
         names(session.client(), TABLES_SQL).await,
-        expected(&EXPECTED_TABLES)
+        chain_names(ObjectKind::Table)
     );
 }
 
@@ -440,7 +615,7 @@ async fn migration_creates_the_baseline_functions() {
     let session = database.session().await;
     assert_eq!(
         names(session.client(), FUNCTIONS_SQL).await,
-        expected(&EXPECTED_FUNCTIONS)
+        chain_names(ObjectKind::Function)
     );
 }
 
