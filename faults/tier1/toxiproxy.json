@@ -16,5 +16,11 @@
     "listen": "0.0.0.0:15434",
     "upstream": "postgres:5432",
     "enabled": true
+  },
+  {
+    "name": "web-pg",
+    "listen": "0.0.0.0:15435",
+    "upstream": "postgres:5432",
+    "enabled": true
   }
 ]

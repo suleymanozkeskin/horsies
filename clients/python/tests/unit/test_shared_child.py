@@ -15,13 +15,15 @@ import concurrent.futures
 import contextlib
 import contextvars
 import gc
+import json
 import logging
 import socket
+import struct
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from typing import Any, NoReturn
+from typing import Any, Final, NoReturn
 
 import pytest
 
@@ -54,7 +56,7 @@ from horsies.core.worker.child_frames import (
     SharedResultFrame,
     StartNotReported,
     StartReported,
-    core_child_frame,
+    encode_child_frame,
 )
 from horsies import CancelCause, CancelNotRequested, CancelRequested, RunCancelState
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
@@ -271,6 +273,21 @@ def _results(writer: _RecordingWriter) -> list[SharedResultFrame]:
     return [frame for frame in writer.frames if isinstance(frame, SharedResultFrame)]
 
 
+_HEADER: Final = struct.Struct('>IQ')
+"""The frame header: the metadata bytes, then the body bytes."""
+
+
+def _wire_meta(frame: SharedResultFrame) -> dict[str, object]:
+    """The metadata of ``frame`` as the core encodes it for the worker."""
+    encoded = encode_child_frame(frame)
+    assert isinstance(encoded, bytes), encoded
+    meta_bytes, _body_bytes = _HEADER.unpack_from(encoded)
+    meta: dict[str, object] = json.loads(
+        encoded[_HEADER.size : _HEADER.size + meta_bytes],
+    )
+    return meta
+
+
 class TestSeats:
     def test_every_seat_runs_at_once(self) -> None:
         release = asyncio.Event()
@@ -416,11 +433,7 @@ class TestSeats:
         assert exits == []
 
         refused_frame = _results(writer)[0]
-        match core_child_frame(refused_frame):
-            case core.SharedResultFrame(child=child):
-                assert child == 'SERVES_ON'
-            case other:
-                raise AssertionError(other)
+        assert _wire_meta(refused_frame)['child'] == 'serves_on'
 
         def no_exit(code: int) -> NoReturn:
             raise AssertionError(f'the child exited with {code}')
