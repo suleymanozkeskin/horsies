@@ -1,8 +1,9 @@
 // The parse of the command and the policy of a rerun into the records of the addon, before any call.
 // The bounds come from the core's generated constants; the class key of the retention is the core's.
 
-import { RESERVATION_WINDOW_MICROS_MAX, RESERVATION_WINDOW_MICROS_MIN } from "../_catalog/manifest.ts";
+import { IDEMPOTENCY_WINDOW_MAX_DAYS } from "../_catalog/send_bounds.ts";
 import { RETENTION_DAYS_MAX, RETENTION_DAYS_MIN } from "../_catalog/worker_manifest.ts";
+import { durationMicros } from "../codec/duration-micros.ts";
 import type {
   IdempotencyKeyArg,
   DeadlineArg,
@@ -30,11 +31,11 @@ const DEADLINE_EARLIEST_MICROS = -62_135_596_800_000_000n;
 const DEADLINE_LATEST_MICROS = 253_402_300_799_999_999n;
 
 const NANOSECONDS_PER_MICROSECOND = 1000n;
-const NANOSECONDS_PER_MILLISECOND = 1_000_000n;
-const NANOSECONDS_PER_SECOND = 1_000_000_000n;
-const NANOSECONDS_PER_MINUTE = 60_000_000_000n;
-const NANOSECONDS_PER_HOUR = 3_600_000_000_000n;
-const NANOSECONDS_PER_DAY = 86_400_000_000_000n;
+
+const MICROSECONDS_PER_DAY = 86_400_000_000n;
+
+/** The longest reservation window of a rerun's key, in microseconds (the core's `IDEMPOTENCY_WINDOW_MAX_DAYS`). */
+const RESERVATION_WINDOW_MICROS_MAX = BigInt(IDEMPOTENCY_WINDOW_MAX_DAYS) * MICROSECONDS_PER_DAY;
 
 const IDEMPOTENCY_KEY_RULE = "idempotencyKey must be well-formed text: it holds a lone UTF-16 surrogate";
 
@@ -47,7 +48,7 @@ const WINDOW_UNIT_RULE =
 
 const WINDOW_MICROSECOND_RULE = "reservationWindow must be a whole number of microseconds";
 
-const WINDOW_RANGE_RULE = `reservationWindow must be more than 0 and at most 30 days (${RESERVATION_WINDOW_MICROS_MAX} microseconds)`;
+const WINDOW_RANGE_RULE = `reservationWindow must be more than 0 and at most ${IDEMPOTENCY_WINDOW_MAX_DAYS} days (${RESERVATION_WINDOW_MICROS_MAX} microseconds)`;
 
 /** The records of `command` and `policy`, or the refusal of the first field that breaks its rule. Pure. */
 export function parseRerunRequest(command: RerunCommand, policy: RerunEnqueuePolicy): Result<RerunRequest, RerunRequestRefused> {
@@ -147,27 +148,21 @@ function parseRetention(retention: RerunRetention): Result<RetentionArg, RerunIn
 
 /** The microseconds of a reservation window. Pure. */
 function parseWindow(window: Temporal.Duration): Result<bigint, RerunInvalidPolicy> {
-  if (window.years !== 0 || window.months !== 0 || window.weeks !== 0) {
-    return err(invalidPolicy(WINDOW_UNIT_RULE));
+  const micros = durationMicros(window);
+
+  if (!micros.ok) {
+    switch (micros.error) {
+      case "calendarUnits":
+        return err(invalidPolicy(WINDOW_UNIT_RULE));
+      case "notWholeMicroseconds":
+        return err(invalidPolicy(WINDOW_MICROSECOND_RULE));
+      default:
+        return unreachable(micros.error, "rerun reservation window");
+    }
   }
 
-  const nanoseconds =
-    BigInt(window.days) * NANOSECONDS_PER_DAY +
-    BigInt(window.hours) * NANOSECONDS_PER_HOUR +
-    BigInt(window.minutes) * NANOSECONDS_PER_MINUTE +
-    BigInt(window.seconds) * NANOSECONDS_PER_SECOND +
-    BigInt(window.milliseconds) * NANOSECONDS_PER_MILLISECOND +
-    BigInt(window.microseconds) * NANOSECONDS_PER_MICROSECOND +
-    BigInt(window.nanoseconds);
-
-  if (nanoseconds % NANOSECONDS_PER_MICROSECOND !== 0n) {
-    return err(invalidPolicy(WINDOW_MICROSECOND_RULE));
-  }
-
-  const micros = nanoseconds / NANOSECONDS_PER_MICROSECOND;
-
-  return micros >= BigInt(RESERVATION_WINDOW_MICROS_MIN) && micros <= BigInt(RESERVATION_WINDOW_MICROS_MAX)
-    ? ok(micros)
+  return micros.value > 0n && micros.value <= RESERVATION_WINDOW_MICROS_MAX
+    ? ok(micros.value)
     : err(invalidPolicy(WINDOW_RANGE_RULE));
 }
 

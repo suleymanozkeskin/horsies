@@ -23,7 +23,7 @@ const SEPARATE_SESSION: ProducerManifest = {
     tcp_user_timeout: { kind: "AFTER", milliseconds: 30_000 },
   },
   schema: "MIGRATE_AND_VALIDATE",
-  send: { retain_rerun_input_default: true, idempotency_reservation_window: 2_592_000_000_000 },
+  send: { retain_rerun_input_default: true },
 };
 
 const SEPARATE_SESSION_TEXT = [
@@ -40,8 +40,7 @@ const SEPARATE_SESSION_TEXT = [
   String.raw`"tcp_keepalives":{"kind":"ON","idle_seconds":60,"interval_seconds":10,"probes":5},`,
   String.raw`"tcp_user_timeout":{"kind":"AFTER","milliseconds":30000}},`,
   String.raw`"schema":"MIGRATE_AND_VALIDATE",`,
-  String.raw`"send":{"retain_rerun_input_default":true,`,
-  String.raw`"idempotency_reservation_window":2592000000000}}`,
+  String.raw`"send":{"retain_rerun_input_default":true}}`,
 ].join("");
 
 const SAME_URL_SESSION: ProducerManifest = {
@@ -60,7 +59,7 @@ const SAME_URL_SESSION: ProducerManifest = {
     tcp_user_timeout: { kind: "SYSTEM_DEFAULT" },
   },
   schema: "OBSERVE_ONLY",
-  send: { retain_rerun_input_default: false, idempotency_reservation_window: 1 },
+  send: { retain_rerun_input_default: false },
 };
 
 const SAME_URL_SESSION_TEXT = [
@@ -77,8 +76,7 @@ const SAME_URL_SESSION_TEXT = [
   String.raw`"tcp_keepalives":{"kind":"OFF"},`,
   String.raw`"tcp_user_timeout":{"kind":"SYSTEM_DEFAULT"}},`,
   String.raw`"schema":"OBSERVE_ONLY",`,
-  String.raw`"send":{"retain_rerun_input_default":false,`,
-  String.raw`"idempotency_reservation_window":1}}`,
+  String.raw`"send":{"retain_rerun_input_default":false}}`,
 ].join("");
 
 describe("producerManifestToWire", () => {

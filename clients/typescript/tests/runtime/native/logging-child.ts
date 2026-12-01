@@ -97,6 +97,7 @@ async function commandJsonLines(): Promise<string> {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     tasks: [],
     logFormat: { kind: "jsonLogs" },
   });
@@ -235,6 +236,7 @@ function warningRules(): NativeSendRules {
     {
       database: { databaseUrl: { kind: "value", value: UNUSED_DATABASE_URL } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       payload: { warnBytes: { kind: "bytes", bytes: WARN_BYTES } },
     },
     () => undefined,

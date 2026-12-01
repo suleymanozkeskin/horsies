@@ -26,6 +26,7 @@ const greet = defineTask({ name: "greet", input: { name: h.string() }, output: h
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [greet],
 });

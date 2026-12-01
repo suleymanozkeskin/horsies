@@ -64,6 +64,6 @@ export function manifestJsonWithPool(
       tcp_user_timeout: { kind: "AFTER", milliseconds: 30_000 },
     },
     schema,
-    send: { retain_rerun_input_default: false, idempotency_reservation_window: 86_400_000_000 },
+    send: { retain_rerun_input_default: false },
   });
 }

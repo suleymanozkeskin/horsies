@@ -49,10 +49,11 @@ const facadesProbe = defineTask({ name: "facades_probe", input: {}, output: h.st
 const created = Horsies.create({
   database: { databaseUrl },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [probe, spin, sendAndWait, exitNow, throwLater, rejectUnawaited, foreignState, facadesProbe],
 });
 
-const otherApp = Horsies.create({ database: { databaseUrl }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] });
+const otherApp = Horsies.create({ database: { databaseUrl }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [] });
 
 if (!otherApp.ok) {
   throw new Error("the second fixture app was refused");

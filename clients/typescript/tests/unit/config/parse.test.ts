@@ -19,6 +19,7 @@ function configWith(fields: Partial<AppConfigInput>): AppConfigInput {
   return {
     database: { databaseUrl: { kind: "value", value: DATABASE_URL } },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     ...fields,
   };
 }
@@ -54,6 +55,7 @@ describe("parseAppConfig", () => {
     const input: AppConfigInput = {
       database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     };
 
     const environment: EnvironmentRead = (name) => (name === "APP_DATABASE_URL" ? DATABASE_URL : undefined);
@@ -66,7 +68,7 @@ describe("parseAppConfig", () => {
   });
 
   test("an environment variable that is not set is refused with HRS-203, and the message names the variable", () => {
-    const refusals = refusalsOf({ database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } }, databaseOutageTolerance: OutageTolerance.none() });
+    const refusals = refusalsOf({ database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }) });
 
     assert.deepEqual(
       refusals.map((one) => [one.code, one.path]),
@@ -118,6 +120,7 @@ describe("parseAppConfig", () => {
       customQueues: [{ name: "urgent\uD800", priority: 1 }],
       database: { databaseUrl: { kind: "value", value: "postgresql://\uD800" } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       retention: { queueRetention: { ["bulk\uD800"]: { kind: "forever" } } },
     });
 
@@ -277,6 +280,7 @@ describe("parseAppConfig", () => {
       customQueues: [{ name: "urgent", priority: 1.5 }],
       database: { databaseUrl: { kind: "fromEnv", name: "UNSET_URL" }, maxOverflow: -1 },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       claim: { kind: "softCap", prefetchBuffer: 0.5, leaseMs: 30_000 },
       workerProfiles: { cpu: { drainTimeoutMs: 0 } },
     });

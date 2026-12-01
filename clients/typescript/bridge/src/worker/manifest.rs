@@ -8,7 +8,9 @@
 //!   config left out has the core's default: each default has one source.
 //! - The database and send sections come from the producer manifest of the
 //!   same config (the `sends` area's `checkAppConfig`), so the URL form and
-//!   the reservation window have one source in this addon. The pool of the
+//!   the send policy have one source in this addon.
+//! - The key horizon is the app's (`AppConfig.idempotency_key_horizon`): the
+//!   worker sends no keyed task, and the field keeps its app config whole. The pool of the
 //!   worker process is the resolved pool of its profile with no overflow, so
 //!   the app's `poolSize` and `maxOverflow` do not apply.
 //! - Every profile takes `preload` from the core's `WorkerProfile`. The
@@ -24,7 +26,7 @@ use horsies_core::worker_manifest::{
     self as wire, ConfigField, CustomQueueField, PayloadField, RecoveryField, ResilienceField,
     RetentionField,
 };
-use horsies_core::{AppConfig, PostgresConfig};
+use horsies_core::{AppConfig, KeyHorizon, PostgresConfig};
 
 /// A config value that the config check accepted and that is outside the
 /// bound of its worker manifest field. `path` names the field as the
@@ -49,6 +51,7 @@ pub struct ConfigSections {
     pub resilience: wire::ResilienceManifest,
     pub payload: wire::PayloadManifest,
     pub outage_tolerance: wire::OutageToleranceManifest,
+    pub idempotency_key_horizon: KeyHorizon,
 }
 
 /// The config sections of `config`, whose producer manifest is `producer`.
@@ -86,6 +89,7 @@ pub fn config_sections(
         resilience,
         payload,
         outage_tolerance,
+        idempotency_key_horizon: config.idempotency_key_horizon,
     })
 }
 
@@ -233,7 +237,7 @@ mod tests {
     /// The JSON text of an app config with `rest` after its broker section.
     fn config_text(rest: &str) -> String {
         format!(
-            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "database": {{"database_url": "postgres://127.0.0.1:55432/horsies"}}{rest}}}"#
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {{"database_url": "postgres://127.0.0.1:55432/horsies"}}{rest}}}"#
         )
     }
 

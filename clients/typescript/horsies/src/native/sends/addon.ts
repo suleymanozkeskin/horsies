@@ -1,7 +1,7 @@
 // The functions of the `sends` area of the addon, their records, and the accessor.
 //
-// - The check functions (`checkAppConfig`, `parseDeclaredErrorCodes`, `checkTaskOptions`, `crashRuleLines`) and the classes that they
-//   give are pure: they start no core, open no connection and read no clock, so `Horsies.create` can call them before
+// - The check functions (`checkAppConfig`, `parseDeclaredErrorCodes`, `checkTaskOptions`, `crashRuleLines`,
+//   `keyHorizonLines`, `SendRules.keyHorizonCheck`) and the classes that they give are pure: they start no core, open no connection and read no clock, so `Horsies.create` can call them before
 //   a child host shapes the process runtime.
 // - `prepareSendFacts` mints a task id and starts the log forwarder of the process, so the payload warning reaches the
 //   log sink; it starts no core. `buildTaskError` starts the log forwarder too, so the record of data that the codec
@@ -145,14 +145,43 @@ export type PreparedSend =
     }
   | { readonly kind: "refused"; readonly error: RawCatalogError };
 
-/** The rules of an accepted app config that each send applies: retention, the payload bounds and the queues. */
+/**
+ * The rules of an accepted app config that each send applies: retention, the payload bounds, the queues and the app's
+ * key horizon.
+ */
 export interface NativeSendRules {
   /**
    * The prepared facts of one send of the task of the checked `options`, on its queue. Logs the payload warning of
    * the core once per task name when the input is above the warn bound. Mints a task id.
    */
   prepareSendFacts(facts: SendFacts, options: NativeTaskOptions): NativeEnvelope<PreparedSend>;
+  /**
+   * The cap check of the key horizon of the task `taskName` on `queueName`: its declared horizon, else the app's,
+   * against the retention period of the class that a send on the queue stamps when it names none. A declared count
+   * outside 1 microsecond to 1825 days throws `ClientDefect`.
+   */
+  keyHorizonCheck(taskName: string, queueName: string, declared: DeclaredKeyHorizon): NativeEnvelope<KeyHorizonCheck>;
 }
+
+/** The key horizon that a task declares: none (its keyed sends take the app's), or whole microseconds. */
+export type DeclaredKeyHorizon = { readonly kind: "notDeclared" } | { readonly kind: "declared"; readonly micros: bigint };
+
+/** The outcome of the cap check of a task's key horizon: accepted, or the core's `KEY_HORIZON_ABOVE_RETENTION`. */
+export type KeyHorizonCheck = { readonly kind: "accepted" } | { readonly kind: "refused"; readonly refusal: CoreRefusal };
+
+/**
+ * The text of the key horizons in `check`, in the core's words: the app's horizon and its source (`1 d (app)`), and one
+ * text per task in list order (`7 d (task)`, or the app's horizon with `(app)`).
+ */
+export interface KeyHorizonLines {
+  readonly app: string;
+  readonly tasks: string[];
+}
+
+/** The key of one send: no key, or the key and the horizon that the send resolved, in whole microseconds. */
+export type SendKeyArg =
+  | { readonly kind: "unkeyed" }
+  | { readonly kind: "keyed"; readonly key: string; readonly horizonMicros: bigint };
 
 /** A delay before a worker may start the task. */
 export type DelayFact = { readonly kind: "noDelay" } | { readonly kind: "seconds"; readonly seconds: number };
@@ -171,7 +200,7 @@ export interface EnqueueRequest {
   readonly deadline: DeadlineFact;
   readonly delay: DelayFact;
   readonly taskOptions: OptionalText;
-  readonly idempotencyKey: OptionalText;
+  readonly idempotencyKey: SendKeyArg;
   readonly retention: RetentionRecord;
 }
 
@@ -348,6 +377,7 @@ export interface SendsAddon {
   parseDeclaredErrorCodes(codes: string[]): NativeEnvelope<DeclaredCodesCheck>;
   checkTaskOptions(facts: TaskOptionsFacts): NativeEnvelope<TaskOptionsCheck>;
   crashRuleLines(storedOptions: string[]): NativeEnvelope<string[]>;
+  keyHorizonLines(appHorizonMicros: bigint, tasks: DeclaredKeyHorizon[]): NativeEnvelope<KeyHorizonLines>;
   enqueue(
     handle: NativeCoreHandle,
     request: EnqueueRequest,

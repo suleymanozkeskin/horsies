@@ -289,6 +289,7 @@ export const SCHEDULE_SECTION: ScheduleSection = { schedules: [PARITY_SCHEDULE],
 export function parityConfig(databaseUrl: string): HorsiesConfig {
   return {
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     database: {
       databaseUrl: { kind: "value", value: databaseUrl },
       poolSize: POOL_SIZE,

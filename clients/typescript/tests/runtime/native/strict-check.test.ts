@@ -61,7 +61,7 @@ function requestOf(inputJson: string): EnqueueRequest {
     deadline: { kind: "noDeadline" },
     delay: { kind: "noDelay" },
     taskOptions: { kind: "none" },
-    idempotencyKey: { kind: "none" },
+    idempotencyKey: { kind: "unkeyed" },
     retention: { kind: "classKey", key: "standard_30d" },
   };
 }

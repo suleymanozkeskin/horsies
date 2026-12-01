@@ -215,7 +215,7 @@ const hello = defineWorkflow(
 /** The app of `hello` on `core`, with the tracing `tracing`. A refused create fails the test. */
 function workflowApp(core: FakeCore, tracing: { readonly kind: "otelTracing" } | { readonly kind: "noTracing" }): Horsies {
   const created = createHorsies(
-    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tracing, tasks: [greet], workflows: [hello] },
+    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tracing, tasks: [greet], workflows: [hello] },
     fakeEnvironment({ otelApi: () => ({ kind: "loaded", api: API }), producer: { ...fakeProducer(), workflows: core } }),
   );
 

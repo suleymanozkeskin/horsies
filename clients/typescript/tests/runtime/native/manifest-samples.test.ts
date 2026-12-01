@@ -62,7 +62,7 @@ const PRODUCER_SAMPLE: ProducerManifest = {
     tcp_user_timeout: { kind: "AFTER", milliseconds: 30_000 },
   },
   schema: "OBSERVE_ONLY",
-  send: { retain_rerun_input_default: true, idempotency_reservation_window: 2_592_000_000_000 },
+  send: { retain_rerun_input_default: true },
 };
 
 /** One pattern of each kind of the generated pattern union. */

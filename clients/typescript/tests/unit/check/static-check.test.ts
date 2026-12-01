@@ -14,11 +14,22 @@ import { areaScopes, type CheckScope, staticCheck } from "../../../horsies/src/c
 import { h } from "../../../horsies/src/wire/public.ts";
 import type { AnyWorkflowContract } from "../../../horsies/src/workflow/define.ts";
 import { defineWorkflow, type NodeRef } from "../../../horsies/src/workflow/public.ts";
-import { catalogRefusal, DATABASE_URL, FAKE_CRASH_RULE_LINE, fakeChecks, fakeEnvironment } from "../app/support.ts";
+import {
+  catalogRefusal,
+  DATABASE_URL,
+  FAKE_CRASH_RULE_LINE,
+  fakeChecks,
+  fakeEnvironment,
+  fakeHorizonText,
+} from "../app/support.ts";
+import { defineTask } from "../../../horsies/src/contract/public.ts";
 import { charge, contextOf, implementedApp, ping, testApp, unlisted } from "../worker/support.ts";
 import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 
 class RateLimited extends Error {}
+
+/** The app's key horizon of the test apps: 1 day, in microseconds. */
+const APP_HORIZON_MICROS = 86_400_000_000n;
 
 function report(outcome: CheckOutcome): CheckReport {
   if (outcome.kind === "passed") {
@@ -54,6 +65,7 @@ function workflowApp(): Horsies {
     {
       database: { databaseUrl: DATABASE_URL },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       tasks: [ping, charge],
       // SAFETY: `selfNesting` is the workflow contract of `defineWorkflow`, typed `object` for its self reference.
       workflows: [throwingCase, selfNesting as AnyWorkflowContract],
@@ -106,7 +118,54 @@ describe("the static check", () => {
   test("a passing app: the listed tasks and the declared codes by task name", () => {
     assert.deepEqual(staticCheck(contextOf(implementedApp()), fakeChecks(), "withSchedules", "check"), {
       kind: "passed",
-      passed: { taskCount: 2, declaredErrorCodes: new Map([["charge", ["CARD_DECLINED", "BANK_DOWN"]]]), crashRules: new Map([["charge", FAKE_CRASH_RULE_LINE], ["ping", FAKE_CRASH_RULE_LINE]]) },
+      passed: {
+        taskCount: 2,
+        declaredErrorCodes: new Map([["charge", ["CARD_DECLINED", "BANK_DOWN"]]]),
+        crashRules: new Map([["charge", FAKE_CRASH_RULE_LINE], ["ping", FAKE_CRASH_RULE_LINE]]),
+        keyHorizons: {
+          app: fakeHorizonText(APP_HORIZON_MICROS, "app"),
+          tasks: new Map([
+            ["charge", fakeHorizonText(APP_HORIZON_MICROS, "app")],
+            ["ping", fakeHorizonText(APP_HORIZON_MICROS, "app")],
+          ]),
+        },
+      },
+    });
+  });
+
+  test("the key horizons: the app's, and each task's in name order with its declared horizon", () => {
+    const receipt = defineTask({
+      name: "receipt",
+      input: {},
+      output: h.null(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ hours: 36 }),
+    });
+
+    const created = createHorsies(
+      {
+        database: { databaseUrl: DATABASE_URL },
+        databaseOutageTolerance: OutageTolerance.none(),
+        idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
+        tasks: [ping, receipt],
+      },
+      fakeEnvironment(),
+    );
+
+    if (!created.ok) {
+      assert.fail("the app is refused");
+    }
+
+    created.value.implement(ping, ({ n }, { ok }) => ok(n));
+    created.value.implement(receipt, (_input, { ok }) => ok(null));
+
+    const outcome = staticCheck(contextOf(created.value), fakeChecks(), "withSchedules", "check");
+
+    assert.deepEqual(outcome.kind === "passed" ? outcome.passed.keyHorizons : outcome.report, {
+      app: fakeHorizonText(APP_HORIZON_MICROS, "app"),
+      tasks: new Map([
+        ["ping", fakeHorizonText(APP_HORIZON_MICROS, "app")],
+        ["receipt", fakeHorizonText(36n * 3_600_000_000n, "task")],
+      ]),
     });
   });
 

@@ -19,7 +19,7 @@ import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts
 const ping = defineTask({ name: "ping", input: {}, output: h.string() });
 
 function config(tasks: HorsiesConfig["tasks"]): HorsiesConfig {
-  return { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks };
+  return { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks };
 }
 
 /** The codes and paths of a refused create. Throws when the create gives an app. */
@@ -41,7 +41,7 @@ function messagesOf(input: HorsiesConfig): string {
 describe("Horsies.create: the config", () => {
   test("an unset environment variable of a secret is HRS-203, and the core checks do not run", () => {
     const environment = fakeEnvironment();
-    const input: HorsiesConfig = { database: { databaseUrl: { kind: "fromEnv", name: "HORSIES_TEST_UNSET_URL" } }, databaseOutageTolerance: OutageTolerance.none(), tasks: [ping] };
+    const input: HorsiesConfig = { database: { databaseUrl: { kind: "fromEnv", name: "HORSIES_TEST_UNSET_URL" } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [ping] };
     const created = createHorsies(input, environment);
 
     assert.equal(created.ok, false);
@@ -52,7 +52,7 @@ describe("Horsies.create: the config", () => {
 
   test("a variable that is set gives the secret", () => {
     const environment = fakeEnvironment({ variables: { HORSIES_TEST_URL: "postgresql://127.0.0.1:55432/horsies" } });
-    const input: HorsiesConfig = { database: { databaseUrl: { kind: "fromEnv", name: "HORSIES_TEST_URL" } }, databaseOutageTolerance: OutageTolerance.none(), tasks: [ping] };
+    const input: HorsiesConfig = { database: { databaseUrl: { kind: "fromEnv", name: "HORSIES_TEST_URL" } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [ping] };
 
     assert.equal(createHorsies(input, environment).ok, true);
   });
@@ -128,6 +128,7 @@ describe("Horsies.create: the contract list", () => {
     const input: HorsiesConfig = {
       database: { databaseUrl: { kind: "fromEnv", name: "UNSET_VARIABLE" } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       queueMode: "custom",
       customQueues: [{ name: "urgent", priority: 1 }],
       tasks: [queued],
@@ -143,6 +144,7 @@ describe("Horsies.create: the contract list", () => {
     const input: HorsiesConfig = {
       database: { databaseUrl: DATABASE_URL },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       queueMode: "custom",
       customQueues: [{ name: "standard", priority: 10 }],
       tasks: [ping],
@@ -158,6 +160,7 @@ describe("Horsies.create: the contract list", () => {
     const input: HorsiesConfig = {
       database: { databaseUrl: DATABASE_URL },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       queueMode: "custom",
       customQueues: [{ name: "standard", priority: 10 }],
       tasks: [billing],
@@ -246,6 +249,85 @@ describe("Horsies.create: the core's checks of a contract", () => {
         declaredCodes: { kind: "declared", codes: ["PROVIDER_DOWN"] },
       },
     ]);
+  });
+});
+
+describe("Horsies.create: the key horizon", () => {
+  const receipt = defineTask({
+    name: "receipt",
+    input: {},
+    output: h.null(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 7 }),
+  });
+
+  test("an app horizon outside 1 microsecond to 1825 days is HRS-233 at idempotencyKeyHorizon, and the core checks do not run", () => {
+    for (const horizon of [{ days: 0 }, { days: 1825, microseconds: 1 }, { seconds: -1 }]) {
+      const environment = fakeEnvironment();
+      const input: HorsiesConfig = { ...config([ping]), idempotencyKeyHorizon: Temporal.Duration.from(horizon) };
+
+      assert.deepEqual(refusalsOf(input, environment), [["HRS-233", "idempotencyKeyHorizon"]], JSON.stringify(horizon));
+      assert.equal(environment.checks.calls.configs, 0);
+    }
+  });
+
+  test("an app horizon with a week, below a microsecond, or of another type is HRS-233 with the rule", () => {
+    const withWeek: HorsiesConfig = { ...config([ping]), idempotencyKeyHorizon: Temporal.Duration.from({ weeks: 1 }) };
+    const belowMicrosecond: HorsiesConfig = { ...config([ping]), idempotencyKeyHorizon: Temporal.Duration.from({ nanoseconds: 1 }) };
+    // SAFETY: a JavaScript caller can pass a value that the static type refuses.
+    const inMilliseconds = { ...config([ping]), idempotencyKeyHorizon: 86_400_000 } as unknown as HorsiesConfig;
+
+    assert.match(messagesOf(withWeek), /idempotencyKeyHorizon: a key horizon uses days and smaller units/);
+    assert.match(messagesOf(belowMicrosecond), /idempotencyKeyHorizon: a key horizon is a whole number of microseconds/);
+    assert.match(messagesOf(inMilliseconds), /idempotencyKeyHorizon: a key horizon is a Temporal.Duration/);
+  });
+
+  test("the app horizon at its bounds is accepted: 1 microsecond and 1825 days", () => {
+    for (const horizon of [{ microseconds: 1 }, { days: 1825 }]) {
+      const created = createHorsies({ ...config([ping]), idempotencyKeyHorizon: Temporal.Duration.from(horizon) }, fakeEnvironment());
+
+      assert.equal(created.ok, true, JSON.stringify(horizon));
+    }
+  });
+
+  test("a task horizon outside its bounds is HRS-233 at the listed contract, with its help", () => {
+    const tooLong = defineTask({
+      name: "too_long",
+      input: {},
+      output: h.null(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1826 }),
+    });
+
+    const created = createHorsies(config([ping, tooLong]), fakeEnvironment());
+
+    assert.deepEqual(
+      created.ok ? [] : created.error.refusals.map((refused) => [refused.code, refused.path, refused.helpText.length]),
+      [["HRS-233", "tasks[1] too_long", 1]],
+    );
+  });
+
+  test("the core's cap check gets each task's declared horizon, else none, and its queue", () => {
+    const environment = fakeEnvironment();
+    const created = createHorsies(config([ping, receipt]), environment);
+
+    assert.equal(created.ok, true);
+    assert.deepEqual(environment.checks.horizonChecks, [
+      { taskName: "ping", queueName: "default", declared: { kind: "notDeclared" } },
+      { taskName: "receipt", queueName: "default", declared: { kind: "declared", micros: 7n * 86_400_000_000n } },
+    ]);
+  });
+
+  test("a horizon above the retention of the task's queue keeps the core's KEY_HORIZON_ABOVE_RETENTION at the listed contract", () => {
+    const refusal = catalogRefusal("HRS-234", "the key horizon of task 'receipt' is 7 d, above the retention of its history record");
+    const environment = fakeEnvironment({ checks: fakeChecks({ horizons: new Map([["receipt", refusal]]) }) });
+
+    assert.deepEqual(refusalsOf(config([ping, receipt]), environment), [["HRS-234", "tasks[1] receipt"]]);
+  });
+
+  test("on a worker thread the cap check does not run", () => {
+    const environment = fakeEnvironment({ mainThread: false });
+
+    assert.equal(createHorsies(config([receipt]), environment).ok, true);
+    assert.deepEqual(environment.checks.horizonChecks, []);
   });
 });
 

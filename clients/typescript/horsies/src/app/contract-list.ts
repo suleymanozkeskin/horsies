@@ -106,13 +106,16 @@ function contractRefusal(refused: ContractRefused, path: string): HorsiesError {
 
 /**
  * The catalog code of a contract rule: a task name that cannot be stored is an invalid task option (HRS-102, as the
- * Python client and the core's task registry give it); each other rule is a signature that has no stored form (HRS-105).
+ * Python client and the core's task registry give it); a key horizon outside its bounds is `KEY_HORIZON_INVALID`
+ * (HRS-233, as the core gives it); each other rule is a signature that has no stored form (HRS-105).
  */
 function contractRuleCode(rule: ContractRule): RefusalCode {
   switch (rule) {
     case "TaskName":
     case "ErrorCodes":
       return HorsiesErrorCode.TASK_INVALID_OPTIONS;
+    case "KeyHorizon":
+      return HorsiesErrorCode.KEY_HORIZON_INVALID;
     case "ParameterName":
     case "SchemaVendor":
     case "Zod3Schema":

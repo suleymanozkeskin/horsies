@@ -132,6 +132,7 @@ List each child workflow in `Horsies.create({ workflows })`, next to its parents
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [fetchReport, countReports, countFetched, listRegions],
   workflows: [regionReport, allRegions, regionFanOut, dailyRegions],
 });

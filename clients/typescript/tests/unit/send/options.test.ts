@@ -3,7 +3,12 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { checkSendOptions, epochMicrosTowardPast, type TaskSendOptions } from "../../../horsies/src/send/options.ts";
+import {
+  checkSendOptions,
+  epochMicrosTowardPast,
+  type IdempotencyKey,
+  type TaskSendOptions,
+} from "../../../horsies/src/send/options.ts";
 
 function refusalOf(options: TaskSendOptions): readonly [string, string] | "accepted" {
   const checked = checkSendOptions(options);
@@ -55,6 +60,43 @@ describe("checkSendOptions: refusals", () => {
     assert.equal(refusalOf({ retention: { kind: "period", days: 1.5 } })[0], "retention");
   });
 
+  test("a key with a horizon outside its bounds or of another form, each with its rule", () => {
+    const refusedHorizon = (horizon: Temporal.Duration): readonly [string, string] | "accepted" =>
+      refusalOf({ idempotencyKey: { key: "key-1", horizon } });
+
+    assert.deepEqual(refusedHorizon(Temporal.Duration.from({ days: 0 })), [
+      "idempotencyKey",
+      "horizon: a key horizon is from 1 microsecond to 1825 days (157680000000000 microseconds)",
+    ]);
+    assert.deepEqual(refusedHorizon(Temporal.Duration.from({ days: 1825, microseconds: 1 }))[0], "idempotencyKey");
+    assert.deepEqual(refusedHorizon(Temporal.Duration.from({ seconds: -1 }))[0], "idempotencyKey");
+    assert.deepEqual(refusedHorizon(Temporal.Duration.from({ nanoseconds: 1500 })), [
+      "idempotencyKey",
+      "horizon: a key horizon is a whole number of microseconds",
+    ]);
+    assert.deepEqual(refusedHorizon(Temporal.Duration.from({ weeks: 1 })), [
+      "idempotencyKey",
+      "horizon: a key horizon uses days and smaller units: a year, a month or a week has no fixed length",
+    ]);
+  });
+
+  test("a key object whose horizon or key is of another type", () => {
+    // SAFETY: a JavaScript caller can pass values that the static type refuses.
+    const noHorizon = { key: "key-1" } as unknown as IdempotencyKey;
+    // SAFETY: as above.
+    const numberKey = { key: 7, horizon: Temporal.Duration.from({ days: 1 }) } as unknown as IdempotencyKey;
+
+    assert.deepEqual(refusalOf({ idempotencyKey: noHorizon }), ["idempotencyKey", "horizon: a key horizon is a Temporal.Duration"]);
+    assert.deepEqual(refusalOf({ idempotencyKey: numberKey }), ["idempotencyKey", "a key is text"]);
+  });
+
+  test("a key object checks its key text as a plain key does", () => {
+    assert.deepEqual(refusalOf({ idempotencyKey: { key: "", horizon: Temporal.Duration.from({ days: 1 }) } }), [
+      "idempotencyKey",
+      "a key has 1 to 255 UTF-8 bytes",
+    ]);
+  });
+
   test("the first refusal in field order is given", () => {
     assert.equal(refusalOf({ idempotencyKey: "", delaySeconds: -1 })[0], "idempotencyKey");
   });
@@ -72,7 +114,7 @@ describe("checkSendOptions: accepted forms", () => {
     assert.deepEqual(checkSendOptions({}), {
       ok: true,
       value: {
-        idempotencyKey: { kind: "none" },
+        idempotencyKey: { kind: "unkeyed" },
         deadline: { kind: "noDeadline" },
         delay: { kind: "noDelay" },
         retention: { kind: "queueOrDefault" },
@@ -93,13 +135,32 @@ describe("checkSendOptions: accepted forms", () => {
       {
         ok: true,
         value: {
-          idempotencyKey: { kind: "text", text: "k".repeat(255) },
+          idempotencyKey: { kind: "keyed", key: "k".repeat(255), horizon: { kind: "notDeclared" } },
           deadline: { kind: "until", epochMicros: 1_786_525_812_654_321n },
           delay: { kind: "seconds", seconds: 4_294_967_295 },
           retention: { kind: "days", days: 1 },
         },
       },
     );
+  });
+
+  test("a key with its own horizon at each bound: 1 microsecond and 1825 days", () => {
+    const keyOf = (horizon: Temporal.Duration): unknown => {
+      const checked = checkSendOptions({ idempotencyKey: { key: "key-1", horizon } });
+
+      return checked.ok ? checked.value.idempotencyKey : checked.error;
+    };
+
+    assert.deepEqual(keyOf(Temporal.Duration.from({ microseconds: 1 })), {
+      kind: "keyed",
+      key: "key-1",
+      horizon: { kind: "declared", micros: 1n },
+    });
+    assert.deepEqual(keyOf(Temporal.Duration.from({ days: 1825 })), {
+      kind: "keyed",
+      key: "key-1",
+      horizon: { kind: "declared", micros: 157_680_000_000_000n },
+    });
   });
 
   test("a delay of 0 and a retention forever", () => {
