@@ -52,10 +52,10 @@ use crate::process_exit::ProcessExit;
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestPool};
 use crate::worker::executor::protocol::{
-    decode_child_frame, CancelGraceMs, CancelTarget, CancelledBody, CancelledLoop, ChildAfterFrame,
-    ChildFrame, DispatchNumber, FrameReader, IsolatedWork, LeftWorkEnd, NoLeftWork, ParentFrame,
-    RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork, StopReason, TaskInputText,
-    TaskTimeoutMs,
+    decode_child_frame, CancelGraceMs, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop,
+    ChildAfterFrame, ChildFrame, DispatchNumber, FrameReader, IsolatedWork, LeftWorkEnd,
+    NoLeftWork, ParentFrame, RunEnd, RunFrame, RunRef, SeatEnd, SharedRunFrame, SharedWork,
+    StopReason, TaskInputText, TaskTimeoutMs,
 };
 
 /// The task of the row that `seed_claimed` writes.
@@ -507,7 +507,10 @@ fn shared_probe() -> CancelTarget {
 /// channel is empty again only after every earlier frame was handled.
 async fn until_the_frames_are_handled(parent: &mpsc::Sender<ParentFrame>, probe: CancelTarget) {
     parent
-        .send(ParentFrame::CancelRun(probe))
+        .send(ParentFrame::CancelRun {
+            target: probe,
+            cause: CancelRunCause::Operator,
+        })
         .await
         .expect("the serve loop reads");
     for _ in 0..READ_POLLS {
@@ -537,7 +540,10 @@ async fn an_isolated_async_body_gets_the_cancel_and_the_run_ends_cancelled() {
             .expect("the serve loop reads");
         log.until_started().await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Isolated { task_id }))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Isolated { task_id },
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         let frame = child.next().await;
@@ -566,6 +572,57 @@ async fn an_isolated_async_body_gets_the_cancel_and_the_run_ends_cancelled() {
     remove_task(&pool, task_id).await;
 }
 
+/// An isolated async body gets the stop of a lost claim as its signal with
+/// the cause `ClaimLost`; what it returns is dropped, `run_cancelled`
+/// replaces the result, and no marker is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_async_body_gets_the_stop_of_a_lost_claim_with_its_cause() {
+    let pool = migrated_pool().await;
+    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let log = BodyLog::default();
+    let (context, mut child) = context_with(&pool, async_task(WaitsForCancel { log: log.clone() }));
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        parent
+            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .await
+            .expect("the serve loop reads");
+        log.until_started().await;
+        parent
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Isolated { task_id },
+                cause: CancelRunCause::ClaimLost,
+            })
+            .await
+            .expect("the serve loop reads");
+        let frame = child.next().await;
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        frame
+    };
+    let (end, frame) = tokio::join!(serve, script);
+
+    assert_eq!(end, TaskServeEnd::Stopped);
+    match frame {
+        ChildFrame::RunCancelled(cancelled) => {
+            assert_eq!(cancelled.task_id, task_id);
+            assert_eq!(cancelled.body, CancelledBody::Ran);
+        }
+        other => panic!("expected run_cancelled, got {other:?}"),
+    }
+    assert_eq!(
+        log.states(),
+        vec![RunCancelState::Requested {
+            cause: CancelCause::ClaimLost,
+        }]
+    );
+    assert_eq!(finalizing_at(&pool, task_id).await, None);
+    remove_task(&pool, task_id).await;
+}
+
 /// An isolated blocking body reads the operator cancel in its cancel state
 /// on its thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -584,7 +641,10 @@ async fn an_isolated_blocking_body_reads_the_operator_cancel_on_its_thread() {
             .expect("the serve loop reads");
         log.until_started().await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Isolated { task_id }))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Isolated { task_id },
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         let frame = child.next().await;
@@ -627,7 +687,10 @@ async fn an_isolated_cancel_before_the_body_keeps_the_body_from_starting() {
             .expect("the serve loop reads");
         until_a_backend_waits_in(&pool, "horsies_start_attempt").await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Isolated { task_id }))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Isolated { task_id },
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         until_the_frames_are_handled(&parent, isolated_probe()).await;
@@ -670,9 +733,12 @@ async fn an_isolated_cancel_of_another_task_is_ignored() {
             .expect("the serve loop reads");
         log.until_started().await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Isolated {
-                task_id: Uuid::new_v4(),
-            }))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Isolated {
+                    task_id: Uuid::new_v4(),
+                },
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         let frame = child.next().await;
@@ -706,17 +772,23 @@ async fn an_isolated_child_ignores_a_late_cancel_and_refuses_a_shared_target() {
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Isolated {
-                task_id: Uuid::new_v4(),
-            }))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Isolated {
+                    task_id: Uuid::new_v4(),
+                },
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         child.none_within(FRAME_READ_PAUSE).await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Shared(RunRef {
-                dispatch: dispatch(1),
-                task_id: Uuid::new_v4(),
-            })))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(RunRef {
+                    dispatch: dispatch(1),
+                    task_id: Uuid::new_v4(),
+                }),
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
     };
@@ -753,7 +825,10 @@ async fn a_shared_async_body_gets_the_cancel_and_reports_cancel_fired_first() {
             .expect("the serve loop reads");
         log.until_started().await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Shared(run)))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         let fired = child.next().await;
@@ -810,7 +885,10 @@ async fn a_shared_async_body_that_ignores_the_cancel_is_dropped_after_the_grace(
             .expect("the serve loop reads");
         log.until_started().await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Shared(run)))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         let reported = vec![child.next().await, child.next().await, child.next().await];
@@ -863,7 +941,10 @@ async fn a_shared_async_cancel_after_the_deadline_is_ignored() {
             .expect("the serve loop reads");
         let deadline = child.next().await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Shared(run)))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         let reported = vec![deadline, child.next().await, child.next().await];
@@ -900,10 +981,13 @@ async fn a_shared_cancel_of_an_unknown_run_is_ignored() {
     );
     let script = async {
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Shared(RunRef {
-                dispatch: dispatch(9),
-                task_id: Uuid::new_v4(),
-            })))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(RunRef {
+                    dispatch: dispatch(9),
+                    task_id: Uuid::new_v4(),
+                }),
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         child.none_within(FRAME_READ_PAUSE).await;
@@ -942,7 +1026,10 @@ async fn a_shared_thread_body_reads_the_cancel_and_ends_cancelled() {
             .expect("the serve loop reads");
         log.until_started().await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Shared(run)))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         let fired = child.next().await;
@@ -994,7 +1081,10 @@ async fn a_shared_thread_deadline_sets_the_deadline_cause_and_a_later_cancel_is_
             .expect("the serve loop reads");
         let deadline = child.next().await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Shared(run)))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         let ended = child.next().await;
@@ -1071,7 +1161,10 @@ async fn a_shared_cancel_before_the_body_keeps_the_body_from_starting(kind: Shar
             .expect("the serve loop reads");
         until_a_backend_waits_in(&pool, "horsies_start_attempt").await;
         parent
-            .send(ParentFrame::CancelRun(CancelTarget::Shared(run)))
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: CancelRunCause::Operator,
+            })
             .await
             .expect("the serve loop reads");
         until_the_frames_are_handled(&parent, shared_probe()).await;

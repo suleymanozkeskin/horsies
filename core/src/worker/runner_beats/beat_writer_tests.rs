@@ -15,9 +15,9 @@ use uuid::Uuid;
 
 use super::{
     end_child, launch_runner_beats, sleeping_child, test_beat_pool, write_beats, BeatSender,
-    BeatWrite, FailClosedStop, LiveDispatches, StaleRunningRecovery, INSERT_RUNNER_HEARTBEATS_SQL,
+    BeatAnswers, FailClosedStop, LiveDispatches, StaleRunningRecovery, INSERT_RUNNER_HEARTBEATS_SQL,
 };
-use crate::broker::cancelled_runs::RunClaim;
+use crate::broker::run_claim_states::RunClaim;
 use crate::core::history::maintenance::coverage::ensure_startup_coverage_in_pool;
 use crate::process_exit::ProcessExit;
 use crate::test_support::sql::{self, TestPool};
@@ -153,11 +153,32 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, seed: &RowSeed<'_>) {
 }
 
 /// The runs whose beat landed, of a write whose rows decoded.
-fn landed(written: &BeatWrite) -> Vec<RunClaim> {
+fn landed(written: &BeatAnswers) -> Vec<RunClaim> {
     match written {
-        BeatWrite::Landed(landed) => landed.clone(),
-        BeatWrite::LandedNotRead => panic!("the rows of the beat statement did not decode"),
+        BeatAnswers::Read { landed, .. } => landed.clone(),
+        BeatAnswers::NotRead => panic!("the rows of the beat statement did not decode"),
     }
+}
+
+/// The runs answered as held without a beat, of a write whose rows decoded.
+fn held_without_beat(written: &BeatAnswers) -> Vec<RunClaim> {
+    match written {
+        BeatAnswers::Read {
+            held_without_beat, ..
+        } => held_without_beat.clone(),
+        BeatAnswers::NotRead => panic!("the rows of the beat statement did not decode"),
+    }
+}
+
+/// Whether the beat statement answers that the claim of a run with no beat
+/// holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeldAnswer {
+    /// The claim holds at this worker and claim generation:
+    /// `HELD_WITHOUT_BEAT`.
+    HeldWithoutBeat,
+    /// The claim is not this dispatch's: no row comes back.
+    NoAnswer,
 }
 
 fn sender() -> BeatSender {
@@ -254,13 +275,15 @@ async fn a_running_row_of_this_claim_gets_a_beat() {
 /// Python `test_a_row_outside_the_fence_gets_no_beat` (parametrized): a
 /// claimed row that has not started, a row of another worker, a row claimed
 /// again since the dispatch, a row whose attempt ended (finalizing marker),
-/// and a row back in the queue each get no beat.
+/// and a row back in the queue each get no beat. The claimed row and the
+/// finalizing row are answered as held without a beat; the others get no
+/// answer, so they are beat misses.
 #[tokio::test]
 async fn a_row_outside_the_fence_gets_no_beat() {
     let pool = migrated_pool_with_heartbeat_leaves().await;
     let dispatch_generation = claim_time_minutes_ago(&pool, 31).await;
     let claimed_again = dispatch_generation + chrono::Duration::seconds(5);
-    let cases: [(&str, RowSeed<'_>); 5] = [
+    let cases: [(&str, RowSeed<'_>, HeldAnswer); 5] = [
         (
             "claimed, not started",
             RowSeed {
@@ -269,6 +292,7 @@ async fn a_row_outside_the_fence_gets_no_beat() {
                 claimed_at: dispatch_generation,
                 marker: SeedMarker::NoMarker,
             },
+            HeldAnswer::HeldWithoutBeat,
         ),
         (
             "owned by another worker",
@@ -278,6 +302,7 @@ async fn a_row_outside_the_fence_gets_no_beat() {
                 claimed_at: dispatch_generation,
                 marker: SeedMarker::NoMarker,
             },
+            HeldAnswer::NoAnswer,
         ),
         (
             "claimed again since",
@@ -287,6 +312,7 @@ async fn a_row_outside_the_fence_gets_no_beat() {
                 claimed_at: claimed_again,
                 marker: SeedMarker::NoMarker,
             },
+            HeldAnswer::NoAnswer,
         ),
         (
             "the attempt ended",
@@ -296,6 +322,7 @@ async fn a_row_outside_the_fence_gets_no_beat() {
                 claimed_at: dispatch_generation,
                 marker: SeedMarker::Finalizing,
             },
+            HeldAnswer::HeldWithoutBeat,
         ),
         (
             "back in the queue",
@@ -305,10 +332,11 @@ async fn a_row_outside_the_fence_gets_no_beat() {
                 claimed_at: dispatch_generation,
                 marker: SeedMarker::NoMarker,
             },
+            HeldAnswer::NoAnswer,
         ),
     ];
 
-    for (case, seed) in &cases {
+    for (case, seed, held_answer) in &cases {
         let task_id = Uuid::new_v4();
         seed_task(&pool, task_id, seed).await;
 
@@ -323,6 +351,14 @@ async fn a_row_outside_the_fence_gets_no_beat() {
         .expect("beat write");
 
         assert_eq!(landed(&rows), Vec::new(), "{case}");
+        let expected_held = match held_answer {
+            HeldAnswer::HeldWithoutBeat => vec![RunClaim {
+                task_id,
+                claimed_at: dispatch_generation,
+            }],
+            HeldAnswer::NoAnswer => Vec::new(),
+        };
+        assert_eq!(held_without_beat(&rows), expected_held, "{case}");
         assert_eq!(beats(&pool, task_id).await, Vec::new(), "{case}");
         cleanup(&pool, &[task_id]).await;
     }

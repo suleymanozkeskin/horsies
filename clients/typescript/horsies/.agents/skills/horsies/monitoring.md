@@ -741,6 +741,9 @@ app.onEvent("AttemptEnded", { name: "audit.attempt_ended" }, (event) => {
     case "notKnown":
       console.log(`${event.taskId} attempt ${String(event.attempt)}: not known`);
       break;
+    case "claimLost":
+      console.log(`${event.taskId} attempt ${String(event.attempt)}: claim lost (${event.end.end.kind})`);
+      break;
   }
 });
 
@@ -759,7 +762,8 @@ process.exitCode = await cli.run(app);
   holds no input, result or error message.
 - `AttemptEnded.end` is `reportedByChild` (`result`: `completed`, `failed`
   with `errorCode`, `workerFailure`, `timedOut`, `cancelled` with `end`),
-  `decidedByWorker` (`reason: WorkerDecision`) or `notKnown`.
+  `decidedByWorker` (`reason: WorkerDecision`), `notKnown`, or `claimLost`
+  (`end: LostClaimEnd`: `reportedByChild`, `childKilled` or `childLost`).
 - `name`: 1 to 255 characters, not `(unknown)`, once per app; at most 32
   handlers. A refusal is recorded, never thrown: `HRS-222` (unknown type),
   `HRS-223` (not a function), `HRS-225` (bad name), `HRS-224` (repeated

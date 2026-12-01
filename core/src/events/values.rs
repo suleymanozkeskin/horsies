@@ -190,6 +190,21 @@ pub enum OperatorCancelEnd {
     BeforeBody,
 }
 
+/// How a run ended after the worker stopped it because its claim was lost:
+/// recovery or another claim took the task while the run held it. The worker
+/// wrote nothing for the attempt; recovery or the later claim records the
+/// task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum LostClaimEnd {
+    /// The child reported the end of the stopped run, with the start of the
+    /// attempt.
+    ReportedByChild { start: AttemptStart },
+    /// The worker killed the child before the child reported the end.
+    ChildKilled,
+    /// The child was lost before it reported the end.
+    ChildLost,
+}
+
 /// How the task ended a run that its child reported.
 #[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum ChildResult {
@@ -325,6 +340,10 @@ pub enum AttemptEnd {
     /// The worker killed the child and did not see its exit. Nothing was
     /// written: stale recovery or the claim lease decides the task.
     NotKnown { child_pid: ProcessId },
+    /// The claim of the attempt was lost while the run held it, and the
+    /// worker stopped the run; `end` says how the run ended. Nothing was
+    /// written for the attempt.
+    ClaimLost { end: LostClaimEnd },
 }
 
 /// What the worker recorded for the end of an attempt.

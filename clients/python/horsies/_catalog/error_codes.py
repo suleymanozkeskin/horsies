@@ -340,6 +340,12 @@ class HorsiesErrorCode(StrEnum):
     outage tolerance.
     """
 
+    CHECK_INSTALLATION_READ_FAILED = 'HRS-232'
+    """The live check could not read the installation id of the database
+    after the connection check passed: the statement failed, or the row
+    does not decode.
+    """
+
     TASK_NOT_REGISTERED = 'HRS-300'
     """The task is not registered."""
 

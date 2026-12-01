@@ -21,6 +21,62 @@ there is no migration contract between pre-1.0 versions.
   when the database came back, before it took its lock again; its liveness
   watchdog then failed closed (exit 79) and killed the new tasks.
 
+- **Core, Python and Rust: the installation id (migration 1013).** Migration
+  1013 adds the table `horsies_installation` (one row) with an installation id
+  from `gen_random_uuid()`; no later migration changes it. A handle reads the
+  id once and keeps it. `check --live` prints the line `installation id:
+  <id>` (or `not recorded`, or `none` for a database with no installation
+  table) after the crash rules; Python prints it before the tracing line.
+  Breaking (Rust): `Horsies::check_live` and `blocking().check_live()` return
+  `LiveCheckPassed` (`check()` gives the `CheckPassed`, `installation()` the
+  `RecordedInstallation`). Python: `Horsies.check_live()` returns
+  `LiveCheckPassed` or the `ValidationReport`; `check(live=True)` is
+  unchanged. The new command `installation reset --current <id>` (Python
+  `horsies installation reset <module> --current <id>`, Rust `<binary>
+  installation reset --current <id>`) gives the database a new id when it
+  stores `<id>` (`horsies_reset_installation`); a database that stores another
+  id is not changed, so a repeat changes nothing. Run it on a database restored
+  from a dump of another horsies database, before any process of the copy
+  starts: the two databases share the id until one is reset. A running process
+  keeps the id it read until it restarts. The first start of this build applies
+  the migration; it adds one table and one function and changes no table.
+  A failed read of the installation id in the live check has its own error
+  code, `CHECK_INSTALLATION_READ_FAILED` (HRS-232). A reset whose statement was
+  sent and whose answer is lost or unreadable is reported as outcome unknown:
+  the new id may have been committed, and the text says to run `check --live`
+  (an id other than the one named means the reset happened). A reset that
+  fails before the statement runs, or that the server refuses, reports that
+  nothing was changed.
+
+- **A run whose claim is lost is stopped (breaking).** When the runner beat
+  of a held run does not land, and after the cancel listener lost notices,
+  the worker reads the claim state of each run (`horsies_run_claim_states`)
+  in place of the operator cancels only. A run whose claim is lost
+  (recovery put the row back, another claim took it, it is in history with
+  another end, or no row exists) gets a stop with the cancel cause
+  `CLAIM_LOST`: Python `CancelCause.CLAIM_LOST`, Rust
+  `CancelCause::ClaimLost`, TypeScript `"CLAIM_LOST"` (the `cause` of the
+  reason of `runtime.signal` and of `runtime.cancelState()`). A held run is
+  never stopped, whether it is not started, running or finalizing, and
+  neither is a run whose own end is in history. An `ISOLATED` run is killed `cancel_grace_ms` after the stop when
+  the task declares a grace, else at once; its effects that no fencing token
+  guards can go on next to the new attempt for up to that grace. A
+  `SHARED_ASYNC` run gets the cancel at its next `await` and the cancel rounds
+  after its grace. A `SHARED_THREAD` run reads the cause; a thread cannot be
+  stopped, so its child takes no new task from the stop on, and is killed when
+  no task in it has time left (at the latest at the `timeout_ms` of the tasks
+  it holds). The worker writes nothing for a stopped run
+  (`AttemptRecorded` with `NotHeld`). The event value `AttemptEnd` gains
+  `ClaimLost { end: LostClaimEnd }` (event contract version 10); the
+  parent-child protocol is version 5 (`cancel_run` carries its `cause`). The
+  runner beat statement also answers, on the beat connection, for each held
+  run that gets no beat (CLAIMED, or RUNNING with the finalizing marker, at
+  this worker and claim generation). A beat pass counts as covered for the
+  fail-closed watchdog when each run it sent got its beat or was answered as
+  held; a run with neither answer is a miss, and the pass counts only once
+  the claim state of each miss was read. The SQL function
+  `horsies_cancelled_runs` stays for a worker of an earlier build.
+
 - **Core: held ends count for liveness and gate the claims.** The worker
   keeps a registry of the attempt ends whose writes wait, bounded by its seat
   count and by its resolved `held_results_budget` (bytes). The liveness
@@ -93,11 +149,12 @@ there is no migration contract between pre-1.0 versions.
 
 - **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
   a worker holds (task id and claim generation), the function returns one
-  claim state: held (not started, running or finalizing), cancelled by an
-  operator, or lost, with the evidence of the loss (the live row is at another
-  claim, the task is in history, or no row exists). It reads only. The first
-  start of this build applies the migration; it adds one function and changes
-  no table.
+  claim state: held (not started, running or finalizing), ended by the claim
+  itself (a history row that only the claim writes, at the same worker and
+  claim generation), cancelled by an operator, or lost, with the evidence of
+  the loss (the live row is at another claim, the task is in history with
+  another end, or no row exists). It reads only. The first start of this
+  build applies the migration; it adds one function and changes no table.
 
 - **The end of a stale attempt after a later attempt ended is a lost claim
   (migration 1010).** A terminal write fenced on the worker and the claim
@@ -7088,7 +7145,6 @@ before you upgrade.
   could never succeed was indistinguishable from a slow worker and surfaced as
   a startup timeout. The last failure is now carried into the timeout message.
 
-
 - **Per-queue retention now applies on every enqueue path.** `.schedule()`,
   `.schedule_async()`, a `TaskSchedule` firing on its cron, and a workflow
   node's backing task resolve the queue mapping exactly as `.send()` does,
@@ -7346,7 +7402,6 @@ dormant until invoked and adds no cost to deployments before cutover.
 
 - `syce` is not compatible with this release; compatibility returns in
   a post-0.5.0 release.
-
 
 
 ## 0.4.7 — 2026-08-05

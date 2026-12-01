@@ -157,9 +157,9 @@ async fn sync_feed(rt: TaskRuntime, feed_url: String) -> Result<u32, TaskError<F
 | Method | Returns |
 |--------|---------|
 | `state::<T>()` | `Result<Arc<T>, StateNotProvided>`: the value that `Horsies::provide` gave. The first read freezes the app's state |
-| `cancelled()` | A future that completes when the run is cancelled: an operator cancel, or the deadline of a `shared_async` run |
+| `cancelled()` | A future that completes when the run is cancelled: an operator cancel, the deadline of a `shared_async` run, or a lost claim |
 | `is_cancelled()` | Whether the run is cancelled. It works in the async body, in work started with `spawn`, and in a blocking body; `false` outside a run |
-| `cancel_state()` | `RunCancelState`: `NotRequested`, `Requested { cause }` with a `CancelCause` (`Operator` or `Deadline`), or `NotInARun` |
+| `cancel_state()` | `RunCancelState`: `NotRequested`, `Requested { cause }` with a `CancelCause` (`Operator`, `Deadline` or `ClaimLost`), or `NotInARun` |
 | `spawn(name, future)` | `Result<JoinHandle<_>, RunSpawnRefused>`: starts `future` as work of the run |
 | `fencing_token()` | `Result<FencingToken, FencingTokenRefused>`: the task id and the value of the run. See [Fencing Token](#fencing-token) |
 | `task_id()` | `Result<Uuid, TaskAttemptRefused>`: the id of the task, the same on every attempt: a stable idempotency key for a side effect |
@@ -169,16 +169,17 @@ async fn sync_feed(rt: TaskRuntime, feed_url: String) -> Result<u32, TaskError<F
 | `task_function::<A, T, E>(task_name)` | `Result<TaskFunction<A, T, E>, TaskFunctionNotFound>` (`NotRegistered`, `OtherTypes`) |
 | `workflow_builder(name)` | A `WorkflowSpecBuilder` of the app of the runtime: its task nodes resolve against that app. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) |
 
-The cancel signal fires in two cases. The first cause stays: a later cause does not change it.
+The cancel signal fires in three cases. The first cause stays: a later cause does not change it.
 
 - **An operator cancel** of the task (`cancel_task` with `CancelPolicy::IncludeRunning`, or the web UI), in every execution class: the cause is `CancelCause::Operator`. The task is `CANCELLED` at once, and what the body returns after the cancel is dropped. A cancel that comes before the body starts: the body does not run.
 - **The deadline** of a `shared_async` or a `shared_thread` run, at its `timeout_ms`: the cause is `CancelCause::Deadline`. The run then ends as `TASK_TIMEOUT` whatever the body returns. At its deadline an `isolated` run is killed with no signal.
+- **A lost claim**, in every execution class: recovery or another worker took the task while the run held it, and the cause is `CancelCause::ClaimLost`. What the body returns is dropped, and its writes are refused by the fence. An `isolated` run is killed `cancel_grace_ms` after the cancel when the task declares a grace, else at once. Until the run stops, an effect that no [fencing token](#fencing-token) guards can overlap the new attempt, for up to `cancel_grace_ms`; a write fenced with the token is refused.
 
 When the body does not stop:
 
 - `shared_async`: the body and the work it started with `spawn` have `cancel_grace_ms` to end before the child drops them.
-- `isolated`: the body runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after an operator cancel.
-- `shared_thread`: the body runs until it returns.
+- `isolated`: the body runs until it returns, or until its `timeout_ms` kill. With `cancel_grace_ms` on the task, the worker kills the child `cancel_grace_ms` after an operator cancel. After a lost claim the worker kills the child `cancel_grace_ms` after the cancel, or at once when the task declares no grace.
+- `shared_thread`: the body runs until it returns. After a lost claim the child takes no new task, and the worker kills it when no task in it has time left: at the latest at the `timeout_ms` of the tasks it holds.
 
 A blocking body reads `is_cancelled()` or `cancel_state()` between the steps of its work; `cancelled()` is a future, so it has no use there. Outside a run (a direct call in a test) `cancelled()` never completes, `is_cancelled()` is `false` and `cancel_state()` is `NotInARun`. The rules of each task status are on [Action Semantics](/horsies/monitoring/action-semantics/#cancelling-a-running-task), and the timeout behaviour is on [Shared Async Tasks](/horsies/workers/shared-async-tasks/#the-timeout).
 

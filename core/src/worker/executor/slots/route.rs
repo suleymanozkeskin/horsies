@@ -20,7 +20,9 @@
 //! `cancel_grace_ms` is killed that long after the cancel when it has not
 //! ended; with none, the cancel is cooperative only. A `SHARED_ASYNC` row on
 //! the `ISOLATED` budget is killed after its grace, where its seat would
-//! drop it; a `SHARED_THREAD` row is cooperative only, as on its seat.
+//! drop it; a `SHARED_THREAD` row is cooperative only, as on its seat. The
+//! stop of a lost claim ([`IsolatedClaimLostStop`]) kills after the same
+//! grace, and at once for a run with a cooperative cancel only.
 
 use std::time::Duration;
 
@@ -170,6 +172,32 @@ pub enum IsolatedCancelStop {
     /// Kill the child this long after the cancel was sent, when the run has
     /// not ended.
     KillAfterGrace(CancelGraceMs),
+}
+
+/// What an isolated parent does after it sent the stop of a run whose claim
+/// is lost. The deadline of the run stays a bound. Unlike an operator
+/// cancel, a lost claim always ends in a kill when the run does not end:
+/// another attempt may run the task, so the overlap is bounded by the
+/// declared grace, or there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IsolatedClaimLostStop {
+    /// Kill the child this long after the stop was sent, when the run has
+    /// not ended: the task declares `cancel_grace_ms`.
+    KillAfterGrace(CancelGraceMs),
+    /// Kill the child at once: the task declares no cancel grace.
+    KillAtOnce,
+}
+
+impl IsolatedClaimLostStop {
+    /// The stop of a lost claim for a run whose operator cancel stops as
+    /// `cancel_stop`: the same grace when the run has one, else at once.
+    /// Pure.
+    pub fn of(cancel_stop: IsolatedCancelStop) -> Self {
+        match cancel_stop {
+            IsolatedCancelStop::KillAfterGrace(grace) => Self::KillAfterGrace(grace),
+            IsolatedCancelStop::CooperativeOnly => Self::KillAtOnce,
+        }
+    }
 }
 
 /// The kind of child that runs a claimed row, and what it does with it.

@@ -255,6 +255,14 @@ describe("the attempt span", () => {
     assert.deepEqual(span.events, []);
   });
 
+  test("SHARED_ASYNC: a lost claim ends the span with TASK_CANCELLED, as the core ends the body", () => {
+    const observation = observerOf("childOfSend").observer.enter(factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW));
+
+    observation.cancelled("CLAIM_LOST");
+
+    assert.equal(onlySpan(sdk.spans(), "run resize").attributes["error.type"], "TASK_CANCELLED");
+  });
+
   test("ISOLATED: the span ends with the body, not at the cancel signal", () => {
     const facts = { ...factsWith({ kind: "noCarrier" }, NOT_IN_WORKFLOW), execution: "ISOLATED" } as const;
     const observation = observerOf("childOfSend").observer.enter(facts);

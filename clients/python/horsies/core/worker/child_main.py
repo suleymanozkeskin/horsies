@@ -120,6 +120,7 @@ from horsies.core.worker.run_cancel import (
     IsolatedRuns,
     NotThisRun,
     RunCancel,
+    parent_stop_cause,
 )
 from horsies.core.worker.runtime import _read_current_rss_mb
 from horsies.core.worker.task_loop import (
@@ -772,8 +773,8 @@ def _report_cancelled_run(
 
 
 def _cancel_isolated_run(runs: IsolatedRuns, frame: core.CancelRunFrame) -> None:
-    """Control thread: give the operator cancel of ``frame`` to the run of
-    this isolated child. A cancel of a run that the child does not run now
+    """Control thread: give the stop of ``frame`` (an operator cancel, or a
+    lost claim) to the run of this isolated child. A cancel of a run that the child does not run now
     is ignored: the end of the run and the cancel crossed. A shared target
     is a parent defect: the process ends with ``BAD_PARENT_FRAME_EXIT_CODE``.
     """
@@ -786,7 +787,7 @@ def _cancel_isolated_run(runs: IsolatedRuns, frame: core.CancelRunFrame) -> None
             )
         case _ as unreachable:
             assert_never(unreachable)
-    match runs.request(task_id):
+    match runs.request(task_id, parent_stop_cause(frame.cause)):
         case CancelKept():
             logger.info('Task %s was cancelled before its body started', task_id)
         case CancelToBody():

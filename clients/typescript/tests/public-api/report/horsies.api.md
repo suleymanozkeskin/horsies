@@ -91,7 +91,15 @@ export interface AttemptClaimsNotCountedInfo {
 }
 
 // @public (undocumented)
-export type AttemptEnd = AttemptEndReportedByChild | AttemptEndDecidedByWorker | AttemptEndNotKnown;
+export type AttemptEnd = AttemptEndReportedByChild | AttemptEndDecidedByWorker | AttemptEndNotKnown | AttemptEndClaimLost;
+
+// @public (undocumented)
+export interface AttemptEndClaimLost {
+    // (undocumented)
+    readonly end: LostClaimEnd;
+    // (undocumented)
+    readonly kind: "claimLost";
+}
 
 // @public (undocumented)
 export interface AttemptEndDecidedByWorker {
@@ -611,7 +619,7 @@ export interface CallerTransaction {
 export type CallerType = "bool" | "int2" | "int4" | "int8" | "text" | "bytea" | "uuid" | "timestamptz";
 
 // @public
-export type CancelCause = "DEADLINE" | "OPERATOR";
+export type CancelCause = "DEADLINE" | "OPERATOR" | "CLAIM_LOST";
 
 // @public
 export type CancelPolicy = "includeRunning" | "pendingOrClaimedOnly";
@@ -2016,6 +2024,29 @@ export type LogSource = {
 
 // @public
 export type LogThreshold = LogLevel | "CRITICAL";
+
+// @public (undocumented)
+export type LostClaimEnd = LostClaimEndReportedByChild | LostClaimEndChildKilled | LostClaimEndChildLost;
+
+// @public (undocumented)
+export interface LostClaimEndChildKilled {
+    // (undocumented)
+    readonly kind: "childKilled";
+}
+
+// @public (undocumented)
+export interface LostClaimEndChildLost {
+    // (undocumented)
+    readonly kind: "childLost";
+}
+
+// @public (undocumented)
+export interface LostClaimEndReportedByChild {
+    // (undocumented)
+    readonly kind: "reportedByChild";
+    // (undocumented)
+    readonly start: AttemptStart;
+}
 
 // @public
 export class ManifestRefused extends CoreDefect {

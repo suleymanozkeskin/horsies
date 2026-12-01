@@ -13,6 +13,7 @@
 //! | `TimedOut`, `KilledForLoop`, `Crashed` | the failed attempt with `TASK_TIMEOUT`, the loop code or `WORKER_CRASHED`, the retry the policy admits, at the placement of the end, under the claimed-row rule `RELEASE`: a row that is still CLAIMED goes back to the queue in the same statement |
 //! | `EndUnknown` | none: stale recovery or the lease decides the row |
 //! | `Cancelled` | none: the cancel statement (`horsies_cancel_task`) wrote the `CANCELLED` attempt and moved the row ([`Settlement::RecordedByCancel`]) |
+//! | `ClaimLost` | none: the claim was lost while the run held it; the row belongs to recovery or to the later claim ([`Settlement::NotHeld`]) |
 //!
 //! A database error never decides between a retry and a failure: the write
 //! is sent again, at most the retries of its [`WriteStage`]. After the last
@@ -49,7 +50,7 @@ use crate::core::task::error::{
 };
 use crate::core::task::result::{read_task_result_text, TaskResult, TaskResultText};
 use crate::db::Transience;
-use crate::events::AttemptStart;
+use crate::events::{AttemptStart, LostClaimEnd};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::execution::{
     persist_failed_attempt, persist_ok_result, persist_undecodable_result,
@@ -208,6 +209,7 @@ pub enum ReadEnd {
         pid: ProcessId,
     },
     Cancelled(CancelledEnd),
+    ClaimLost(LostClaimEnd),
 }
 
 /// What the lifecycle points read of an attempt end: the end, with a
@@ -237,6 +239,9 @@ pub enum EndView<'a> {
     EndUnknown { pid: ProcessId },
     /// An operator cancelled the task while it ran.
     Cancelled(CancelledEnd),
+    /// The claim was lost while the run held it, and the worker stopped the
+    /// run.
+    ClaimLost(LostClaimEnd),
 }
 
 impl ReadEnd {
@@ -255,6 +260,7 @@ impl ReadEnd {
             Self::Crashed { .. } => EndView::Crashed,
             Self::EndUnknown { pid } => EndView::EndUnknown { pid: *pid },
             Self::Cancelled(end) => EndView::Cancelled(*end),
+            Self::ClaimLost(end) => EndView::ClaimLost(*end),
         }
     }
 }
@@ -673,6 +679,7 @@ pub fn read_attempt_end(
         AttemptEnd::Crashed { reason } => ReadEnd::Crashed { reason },
         AttemptEnd::EndUnknown { pid } => ReadEnd::EndUnknown { pid },
         AttemptEnd::Cancelled(end) => ReadEnd::Cancelled(end),
+        AttemptEnd::ClaimLost(end) => ReadEnd::ClaimLost(end),
     }
 }
 
@@ -808,6 +815,17 @@ impl OutcomeWriter {
                     "an operator cancelled the task while it ran; the cancel recorded its attempt",
                 );
                 Settlement::RecordedByCancel
+            }
+            ReadEnd::ClaimLost(end) => {
+                tracing::info!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    end = ?end,
+                    "the claim of the task was lost while it ran; nothing is written for the \
+                     attempt",
+                );
+                Settlement::NotHeld
             }
             ReadEnd::StoppedBeforeRunning(reason) => self.after_stop(task, reason).await,
             ReadEnd::Result { result, .. } => {

@@ -29,6 +29,12 @@
 //!   its exit seen or not: the cancel recorded the attempt. A cancelled run
 //!   is never a reason to kill its child while it has time left, so a
 //!   neighbour run is not killed before its own deadline.
+//! - A stop for a lost claim routed to a run takes the same path with the
+//!   cause `claim_lost`: an async run gets the cancel at its next `await`,
+//!   then the cancel rounds after its grace, and the child closes after the
+//!   rounds; a thread run cannot be stopped, and its child is killed once no
+//!   run in it has time left, at the latest at its deadline. The end is
+//!   `ClaimLost`, and nothing is written.
 
 use std::sync::Arc;
 
@@ -46,27 +52,28 @@ use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationCh
 use super::seat_runs::{
     backstop_step, end_at_late_backstop_exit, end_at_loss, end_past_deadlines, shared_recycle,
     Backstop, BackstopStep, CancelSend, ChildService, CloseReason, FrameOutOfTurn, LoopBlockStep,
-    LossSight, OperatorCancel, RunStopReport, RunWork, SeatRun, SeatRuns, StopReportFrame,
-    StopStep, SHARED_STUCK_BACKSTOP,
+    LossSight, RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
+    StopReportFrame, StopStep, SHARED_STUCK_BACKSTOP,
 };
 use super::shared::{Accepting, QueuedSeatRun, SharedPoolShared, Take};
+use crate::events::LostClaimEnd;
 use crate::telemetry::labels::ReplaceReason;
 use crate::worker::executor::protocol::{
-    CancelTarget, ChildAfterFrame, ChildFrame, ParentFrame, ProcessId, RunRef, SharedResultFrame,
+    CancelRunCause, CancelTarget, ChildAfterFrame, ChildFrame, ParentFrame, ProcessId, RunRef,
+    SharedResultFrame,
 };
 use crate::worker::executor::supervisor::{
     log_core_stopped_child, ChildChannel, ChildExit, ChildLost, EndWithoutTask, ExitState,
     FrameWait, LossCause, MailboxBound, SendFailure,
 };
 use crate::worker::runner_beats::{
-    CancelBell, CancelTake, HeldChild, HeldDispatch, RegistryClosed,
+    CancelBell, HeldChild, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 
 /// Whether the runner beats of a run go on.
 enum Beats {
     /// The runner beats go on while the dispatch is held; dropping it ends
-    /// them. The dispatch also carries the operator cancel routed to the
-    /// run.
+    /// them. The dispatch also carries the stop routed to the run.
     Held { dispatch: HeldDispatch },
     /// The end was read or a kill was sent.
     Ended,
@@ -119,7 +126,7 @@ enum ReadyNotice {
 /// One child of the slot and its runs.
 struct Generation {
     channel: ChildChannel,
-    /// Rung when an operator cancel is routed to a run of this child.
+    /// Rung when a stop is routed to a run of this child.
     cancel_bell: CancelBell,
     runs: SeatRuns<RunHold>,
     service: ChildService,
@@ -138,7 +145,7 @@ enum SlotEvent {
     Frame(FrameWait),
     /// Placement picked this slot.
     Wake,
-    /// An operator cancel was routed to a run of the child.
+    /// A stop was routed to a run of the child.
     CancelRequest,
     /// The pools stop or failed.
     PoolStopping,
@@ -315,7 +322,11 @@ fn leave_at_close(reason: CloseReason) -> ChildLeave {
         CloseReason::SecondCancel => ChildLeave::For(ReplaceReason::SecondCancel),
         CloseReason::LoopBlocked => ChildLeave::For(ReplaceReason::LoopBlocked),
         CloseReason::LeftoverWork => ChildLeave::For(ReplaceReason::LeftoverWork),
-        CloseReason::AtDeadline { .. } => ChildLeave::For(ReplaceReason::AtDeadline),
+        // A thread child closed at a lost claim ends as at a deadline: the
+        // replace reasons name no lost claim of their own.
+        CloseReason::ClaimLost { .. } | CloseReason::AtDeadline { .. } => {
+            ChildLeave::For(ReplaceReason::AtDeadline)
+        }
     }
 }
 
@@ -349,7 +360,7 @@ async fn serve_step(pool: &SharedPoolShared, local: usize, generation: &mut Gene
         SlotEvent::Frame(wait) => on_wait(pool, local, generation, wait).await,
         SlotEvent::Wake => Flow::Continue,
         SlotEvent::CancelRequest => {
-            send_cancels(generation).await;
+            send_cancels(pool.kind, generation).await;
             Flow::Continue
         }
         SlotEvent::PoolStopping => {
@@ -628,24 +639,29 @@ async fn send_kill(generation: &mut Generation, reason: KillReason) {
     let _ = generation.channel.kill_for_caller().await;
 }
 
-/// Send `cancel_run` for each run of the child whose operator cancel the
-/// slot takes now, while its stop is not reported ([`SeatRuns::note_cancel_sent`]).
-/// A frame that cannot be encoded is a defect, and a send that fails kills
-/// the child, as for a run frame.
-async fn send_cancels(generation: &mut Generation) {
-    let requested: Vec<(RunRef, AttemptLog)> = generation
+/// Send `cancel_run` for each run of the child whose stop the slot takes
+/// now, with its cause, while its stop is not reported
+/// ([`SeatRuns::note_cancel_sent`]). A stop of a lost claim closes a
+/// thread child of `kind` ([`ChildService::close_at_lost_claim`]). A frame
+/// that cannot be encoded is a defect, and a send that fails kills the
+/// child, as for a run frame.
+async fn send_cancels(kind: SharedChildKind, generation: &mut Generation) {
+    let requested: Vec<(RunRef, AttemptLog, StopCause)> = generation
         .runs
         .iter()
         .filter_map(|seat| match &seat.attached.beats {
-            Beats::Held { dispatch } => match dispatch.take_cancel() {
-                CancelTake::Requested => Some((seat.run, seat.attached.log)),
-                CancelTake::NoRequest => None,
+            Beats::Held { dispatch } => match dispatch.take_stop() {
+                StopTake::Requested(cause) => Some((seat.run, seat.attached.log, cause)),
+                StopTake::NoRequest => None,
             },
             Beats::Ended => None,
         })
         .collect();
-    for (requested_run, log) in requested {
-        let run = match generation.runs.note_cancel_sent(requested_run.dispatch) {
+    for (requested_run, log, cause) in requested {
+        let run = match generation
+            .runs
+            .note_cancel_sent(requested_run.dispatch, cause)
+        {
             CancelSend::Send(run) => run,
             CancelSend::Skip => {
                 tracing::debug!(
@@ -653,21 +669,27 @@ async fn send_cancels(generation: &mut Generation) {
                     attempt = log.attempt.get(),
                     trace_id = log.trace_id.log_field(),
                     pid = generation.channel.pid().get(),
-                    "a cancelled run is a refusal or is stopping already; no cancel is sent",
+                    cause = ?cause,
+                    "a stopped run is a refusal or is stopping already; no cancel is sent",
                 );
                 continue;
             }
         };
-        tracing::info!(
-            task_id = %run.task_id,
-            attempt = log.attempt.get(),
-            trace_id = log.trace_id.log_field(),
-            pid = generation.channel.pid().get(),
-            "an operator cancelled the task; sending the cancel to its child",
-        );
+        log_stop_sent(run, log, cause, generation.channel.pid());
+        match cause {
+            StopCause::OperatorCancel => {}
+            StopCause::ClaimLost(_) => close_at_lost_claim(kind, generation, run, log),
+        }
+        let wire_cause = match cause {
+            StopCause::OperatorCancel => CancelRunCause::Operator,
+            StopCause::ClaimLost(_) => CancelRunCause::ClaimLost,
+        };
         let sent = generation
             .channel
-            .send(&ParentFrame::CancelRun(CancelTarget::Shared(run)))
+            .send(&ParentFrame::CancelRun {
+                target: CancelTarget::Shared(run),
+                cause: wire_cause,
+            })
             .await;
         match sent {
             Ok(()) => {}
@@ -695,6 +717,49 @@ async fn send_cancels(generation: &mut Generation) {
                 return;
             }
         }
+    }
+}
+
+/// Close a thread child whose run `run` gets the stop of a lost claim, and
+/// log the close when it changed the service.
+fn close_at_lost_claim(
+    kind: SharedChildKind,
+    generation: &mut Generation,
+    run: RunRef,
+    log: AttemptLog,
+) {
+    let before = generation.service;
+    generation.service.close_at_lost_claim(kind, run);
+    if before == ChildService::Open && generation.service != before {
+        tracing::warn!(
+            task_id = %run.task_id,
+            attempt = log.attempt.get(),
+            trace_id = log.trace_id.log_field(),
+            pid = generation.channel.pid().get(),
+            "closing a shared thread child: a task lost its claim, and a thread cannot be \
+             stopped; the child takes no new task and is killed when no task in it has time left",
+        );
+    }
+}
+
+/// Log the stop that the slot sends to the child for the run `run`.
+fn log_stop_sent(run: RunRef, log: AttemptLog, cause: StopCause, pid: ProcessId) {
+    match cause {
+        StopCause::OperatorCancel => tracing::info!(
+            task_id = %run.task_id,
+            attempt = log.attempt.get(),
+            trace_id = log.trace_id.log_field(),
+            pid = pid.get(),
+            "an operator cancelled the task; sending the cancel to its child",
+        ),
+        StopCause::ClaimLost(evidence) => tracing::warn!(
+            task_id = %run.task_id,
+            attempt = log.attempt.get(),
+            trace_id = log.trace_id.log_field(),
+            pid = pid.get(),
+            evidence = ?evidence,
+            "the claim of the task is lost; sending the stop to its child",
+        ),
     }
 }
 
@@ -791,7 +856,7 @@ async fn on_frame(
             on_stop_report(generation, &StopReportFrame::SecondCancel(run))
         }
         ChildFrame::CancelFired(run) => {
-            generation
+            let cause = generation
                 .runs
                 .note_cancel_fired(run)
                 .map_err(BadFrame::OutOfTurn)?;
@@ -804,7 +869,8 @@ async fn on_frame(
                 attempt = log.map(|log| log.attempt.get()),
                 trace_id = log.and_then(|log| log.trace_id.log_field()),
                 pid,
-                "the child gave the operator cancel to the task",
+                cause = ?cause,
+                "the child gave the stop to the task",
             );
             Ok(())
         }
@@ -1067,17 +1133,30 @@ fn answer_without_seen_exit(
     kill: KillSent,
     exit: watch::Receiver<ExitState>,
 ) {
-    // A run that the parent sent an operator cancel to ends at once: the
-    // cancel recorded its attempt, so no write waits for the exit.
-    let (cancelled, seats): (Vec<SeatRun<RunHold>>, Vec<SeatRun<RunHold>>) = seats
+    // A run that the parent sent a stop to ends at once: the cancel recorded
+    // its attempt, or its claim is lost, so no write waits for the exit.
+    let (stopped, seats): (Vec<SeatRun<RunHold>>, Vec<SeatRun<RunHold>>) = seats
         .into_iter()
-        .partition(|seat| seat.report.operator_cancel() == OperatorCancel::Sent);
-    for seat in cancelled {
-        let end = match kill {
-            KillSent::Sent(_) => CancelledEnd::ChildKilled,
-            KillSent::NotSent => CancelledEnd::ChildLost,
+        .partition(|seat| seat.report.stop_sent() != RunStopSent::NotSent);
+    for seat in stopped {
+        let end = match (seat.report.stop_sent(), kill) {
+            (RunStopSent::Sent(StopCause::OperatorCancel), KillSent::Sent(_)) => {
+                AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
+            }
+            (RunStopSent::Sent(StopCause::OperatorCancel), KillSent::NotSent) => {
+                AttemptEnd::Cancelled(CancelledEnd::ChildLost)
+            }
+            (RunStopSent::Sent(StopCause::ClaimLost(_)), KillSent::Sent(_)) => {
+                AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled)
+            }
+            (RunStopSent::Sent(StopCause::ClaimLost(_)), KillSent::NotSent) => {
+                AttemptEnd::ClaimLost(LostClaimEnd::ChildLost)
+            }
+            (RunStopSent::NotSent, _) => {
+                unreachable!("the partition keeps only runs that the parent sent a stop to")
+            }
         };
-        finish(seat, AttemptEnd::Cancelled(end));
+        finish(seat, end);
     }
     let unknown = AttemptEnd::EndUnknown { pid: lost.pid };
     match pool.config.exit_not_seen {

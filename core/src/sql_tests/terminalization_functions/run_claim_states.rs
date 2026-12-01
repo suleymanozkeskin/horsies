@@ -209,6 +209,72 @@ async fn a_task_in_history_of_another_end_is_lost_in_history() {
     }
 }
 
+/// A task with no live row whose history row is an end that only the claim
+/// itself writes, at this worker and this claim generation, ended by this
+/// claim: its claim was not lost. The same kinds at another claim
+/// generation or another worker, and a batch kind at this claim, are lost
+/// with the evidence IN_HISTORY.
+#[tokio::test]
+async fn a_task_that_this_claim_ended_is_ended_by_this_claim() {
+    let session = covered().await;
+    let mut own_ends = Vec::new();
+    for kind in [
+        "COMPLETE_LOCKED",
+        "COMPLETE_FUSED",
+        "FAIL_RUNNING",
+        "EXPIRE_CLAIMED",
+        "CANCEL_ORPHAN",
+        "PAUSE_ABANDON_CLAIM",
+        "WORKFLOW_CANCEL_CLAIM",
+    ] {
+        let task_id = seed(&session, &Seed::claimed_by_this_worker("RUNNING", false)).await;
+        let status = match kind {
+            "COMPLETE_LOCKED" | "COMPLETE_FUSED" => "COMPLETED",
+            "FAIL_RUNNING" => "FAILED",
+            "EXPIRE_CLAIMED" => "EXPIRED",
+            _ => "CANCELLED",
+        };
+        force_terminal(&session, task_id, status, kind).await;
+        own_ends.push((kind, task_id));
+    }
+    let other_owner = seed(
+        &session,
+        &Seed {
+            status: "RUNNING",
+            worker_id: Some(OTHER_WORKER),
+            claimed_at: Some(generation()),
+            is_workflow_task: false,
+        },
+    )
+    .await;
+    force_terminal(&session, other_owner, "COMPLETED", "COMPLETE_LOCKED").await;
+    let batch = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    force_terminal(&session, batch, "CANCELLED", "WORKFLOW_CANCEL_CLAIM_BATCH").await;
+
+    for (kind, task_id) in &own_ends {
+        assert_eq!(
+            state_of(&session, *task_id, generation()).await,
+            answer("ENDED_BY_THIS_CLAIM", "IN_HISTORY"),
+            "{kind} at this claim"
+        );
+        assert_eq!(
+            state_of(&session, *task_id, other_generation()).await,
+            answer("CLAIM_LOST", "IN_HISTORY"),
+            "{kind} at another claim generation"
+        );
+    }
+    for (case, task_id) in [
+        ("COMPLETE_LOCKED of another worker", other_owner),
+        ("WORKFLOW_CANCEL_CLAIM_BATCH at this claim", batch),
+    ] {
+        assert_eq!(
+            state_of(&session, task_id, generation()).await,
+            answer("CLAIM_LOST", "IN_HISTORY"),
+            "{case}"
+        );
+    }
+}
+
 /// A task with no live row and no history row is lost with the evidence
 /// NOT_FOUND.
 #[tokio::test]
