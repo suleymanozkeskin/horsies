@@ -1484,4 +1484,35 @@ def fault_l45_cpu_burn(
     )
 
 
+@app.task(
+    name='fault_l3_start_probe',
+    execution=Execution.ISOLATED,
+)
+def fault_l3_start_probe(
+    runtime: TaskRuntime,
+    *,
+    run_id: str,
+    label: str,
+    sleep_ms: int,
+) -> Result[str, TaskError]:
+    """ISOLATED task for L3-start: records one body-run marker only if the body runs."""
+    task_id = str(runtime.task_id)
+    _append_jsonl(
+        run_id,
+        f'body_{task_id}.jsonl',
+        {
+            'task_id': task_id,
+            'label': label,
+            'attempt': runtime.attempt.value,
+            'fencing_token': runtime.fencing_token.value,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            'ts_wall': time.time(),
+        },
+    )
+    if sleep_ms > 0:
+        time.sleep(sleep_ms / 1000.0)
+    return Ok(label)
+
+
 app.discover_tasks(['faults.tier1.app.instance'])
