@@ -175,7 +175,7 @@ fn a_schema_before_the_release_line_refuses_every_process_and_an_empty_database_
         for mode in [LineCheckMode::Install, LineCheckMode::NoInstall] {
             assert_eq!(
                 line_verdict(LineReading::SchemaBeforeLine, own, role, mode),
-                not_yet(StoredLine::NoLineTable),
+                not_yet(StoredLine::SchemaBeforeLine),
                 "{role:?}, {mode:?}"
             );
         }
@@ -186,7 +186,7 @@ fn a_schema_before_the_release_line_refuses_every_process_and_an_empty_database_
         );
         assert_eq!(
             line_verdict(LineReading::NoSchema, own, role, LineCheckMode::NoInstall),
-            not_yet(StoredLine::NoLineTable),
+            not_yet(StoredLine::NoSchema),
             "{role:?}"
         );
     }
@@ -213,10 +213,13 @@ fn the_decision_of_a_process_that_does_not_install_refuses_where_no_line_settled
         );
     }
     for role in [LineRole::Worker, LineRole::Other] {
-        for reading in [LineReading::NoSchema, LineReading::SchemaBeforeLine] {
+        for (reading, stored) in [
+            (LineReading::NoSchema, StoredLine::NoSchema),
+            (LineReading::SchemaBeforeLine, StoredLine::SchemaBeforeLine),
+        ] {
             assert_eq!(
                 line_verdict(reading, own, role, mode),
-                not_yet(StoredLine::NoLineTable),
+                not_yet(stored),
                 "{role:?}, {reading:?}"
             );
         }
@@ -274,12 +277,14 @@ fn a_refusal_names_the_build_line_and_the_stored_line() {
         "{newer}"
     );
     let not_yet = ReleaseLineRefusal::NotYetAdvanced {
-        stored: StoredLine::NoLineTable,
+        stored: StoredLine::SchemaBeforeLine,
         own: line(2),
     }
     .to_string();
     assert!(
-        not_yet.contains("release line 2") && not_yet.contains("no release line"),
+        not_yet.contains("release line 2")
+            && not_yet.contains("a horsies schema before the release line")
+            && not_yet.contains("run horsies upgrade with this build"),
         "{not_yet}"
     );
     let superseded = ReleaseLineRefusal::Superseded {
@@ -443,7 +448,7 @@ fn the_read_under_the_install_lock_continues_refuses_or_names_a_change() {
     assert_eq!(
         line_verdict_under_install_lock(LineReading::SchemaBeforeLine, own, LineRole::Worker),
         LockedLineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
-            stored: StoredLine::NoLineTable,
+            stored: StoredLine::SchemaBeforeLine,
             own,
         })
     );
@@ -690,7 +695,7 @@ async fn a_database_with_no_line_table_admits_an_install_only() {
     assert_eq!(
         refusal_of(observed),
         ReleaseLineRefusal::NotYetAdvanced {
-            stored: StoredLine::NoLineTable,
+            stored: StoredLine::NoSchema,
             own: RELEASE_LINE,
         }
     );
@@ -734,7 +739,7 @@ async fn a_schema_before_the_release_line_refuses_an_install_on_a_database() {
         assert_eq!(
             refusal,
             ReleaseLineRefusal::NotYetAdvanced {
-                stored: StoredLine::NoLineTable,
+                stored: StoredLine::SchemaBeforeLine,
                 own: RELEASE_LINE,
             }
         );

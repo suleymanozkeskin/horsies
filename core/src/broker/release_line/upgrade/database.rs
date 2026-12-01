@@ -17,17 +17,18 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::run::{requester_of, run_upgrade, UpgradePort};
+use super::run::{requester_of, run_upgrade, PortFailure, UpgradePort};
 use super::{
-    BeginAnswer, HolderTake, LinelessRead, LivenessLock, RequestAnswer, UpgradeError,
-    UpgradeOutcome, WaitedRead, WaitedRecord, WaitedWorker, WorkerListReach, LINELESS_WORKER_BATCH,
+    drain_observation_slack, AdvanceState, BeginAnswer, HolderTake, LinelessRead, LivenessLock,
+    RequestAnswer, UpgradeError, UpgradeOutcome, WaitedRead, WaitedRecord, WaitedWorker,
+    WorkerListReach, LINELESS_WORKER_BATCH, RECORDED_BOUND_CEILING, UPGRADE_SESSIONS,
     WAITED_WORKER_BATCH,
 };
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::{column, one_row, query_in, query_on, RowDecodeError, StatementLog};
 use crate::broker::migrations::{
     exclusive_lock_wait, install_schema_on, is_lock_wait_cause, AdvanceSettle, InstallLineRule,
-    InstallLockPlan, SchemaInstallError, SETTLE_LINE_ADVANCE, SET_LOCAL_LOCK_TIMEOUT,
+    InstallLockPlan, InstallRan, SchemaInstallError, SETTLE_LINE_ADVANCE, SET_LOCAL_LOCK_TIMEOUT,
 };
 use crate::broker::release_line::boot::{WithdrawAnswer, WITHDRAW_LINE_ADVANCE};
 use crate::broker::release_line::{
@@ -63,7 +64,7 @@ static READ_ADVANCE_REQUESTER: TypedStatement = TypedStatement::new(
 /// The worker ids of the liveness rows whose advisory lock a session holds,
 /// in worker id order, at most `$1`. It reads no column of the release
 /// line, so it runs on a schema before the release line.
-static READ_LINELESS_WORKERS: TypedStatement = TypedStatement::new(
+pub(crate) static READ_LINELESS_WORKERS: TypedStatement = TypedStatement::new(
     "read_lineless_workers",
     "WITH held AS MATERIALIZED (
          -- A bigint advisory key is (classid << 32) | objid, with objsubid 1.
@@ -132,14 +133,18 @@ impl Drop for DatabaseUpgrade<'_> {
 /// One run of `horsies upgrade` for this build on `pool`, the session-work
 /// pool of a handle, for a client of `family` (the family of the install).
 ///
-/// Errors: [`UpgradeError`]. A checkout of the holder session that fails is
-/// [`UpgradeError::DatabaseUnavailable`]; nothing was written.
+/// Errors: [`UpgradeError`]. A pool that admits fewer than
+/// [`UPGRADE_SESSIONS`] batch checkouts is
+/// [`UpgradeError::SessionPoolTooSmall`], and a checkout of the holder
+/// session that fails is [`UpgradeError::DatabaseUnavailable`]; nothing was
+/// written by either.
 pub(crate) async fn upgrade_on(
     pool: &CorePool,
     family: ClientFamily,
     log: StatementLog,
     cancel: &CancellationToken,
 ) -> Result<UpgradeOutcome, UpgradeError> {
+    sessions_admitted(pool.sizing().batch_limit())?;
     let session = pool
         .checkout_before(CheckoutClass::Batch, pool.caller_work_deadline())
         .await
@@ -148,7 +153,9 @@ pub(crate) async fn upgrade_on(
                 statement: TRY_ADVANCE_HOLDER.name(),
                 cause: NotSentCause::Checkout(cause),
             },
+            state: AdvanceState::NothingWritten,
         })?;
+    let slack = drain_observation_slack(pool.caller_work_bound());
     let mut port = DatabaseUpgrade {
         pool,
         session,
@@ -156,7 +163,21 @@ pub(crate) async fn upgrade_on(
         run_id: run_identity(),
         log,
     };
-    run_upgrade(&mut port, RELEASE_LINE, cancel).await
+    run_upgrade(&mut port, RELEASE_LINE, slack, cancel).await
+}
+
+/// Whether a session-work pool that admits `batch_limit` batch checkouts
+/// can hold the [`UPGRADE_SESSIONS`] sessions of a run. Pure.
+///
+/// Errors: [`UpgradeError::SessionPoolTooSmall`].
+pub(crate) fn sessions_admitted(batch_limit: u32) -> Result<(), UpgradeError> {
+    match batch_limit >= UPGRADE_SESSIONS {
+        true => Ok(()),
+        false => Err(UpgradeError::SessionPoolTooSmall {
+            sessions: batch_limit,
+            required: UPGRADE_SESSIONS,
+        }),
+    }
 }
 
 /// The run identity that the request stores: host, process id and start
@@ -179,12 +200,74 @@ enum TransitionEnd {
     LockWaitMet(StatementFailure),
 }
 
-fn unavailable(cause: StatementFailure) -> UpgradeError {
-    UpgradeError::DatabaseUnavailable { cause }
+fn unavailable(cause: StatementFailure) -> PortFailure {
+    PortFailure::Statement(cause)
 }
 
-fn shape(statement: &TypedStatement, reason: String) -> UpgradeError {
-    UpgradeError::RowDecode(RowDecodeError::Shape {
+fn row_decode(error: RowDecodeError) -> PortFailure {
+    PortFailure::RowDecode(error)
+}
+
+/// How a read of the live workers of a database with no release line
+/// failed.
+#[derive(Debug)]
+pub(crate) enum ReadFailure {
+    Statement(StatementFailure),
+    RowDecode(RowDecodeError),
+}
+
+impl From<ReadFailure> for PortFailure {
+    fn from(failure: ReadFailure) -> Self {
+        match failure {
+            ReadFailure::Statement(failure) => PortFailure::Statement(failure),
+            ReadFailure::RowDecode(error) => PortFailure::RowDecode(error),
+        }
+    }
+}
+
+/// One read of the live workers of a database with no release line, read
+/// as `reading`, on `connection`, before `deadline`: at most
+/// [`LINELESS_WORKER_BATCH`] worker ids. A missing liveness table or key
+/// function (42P01, 42883) means no live worker only for
+/// [`LineReading::NoSchema`] (no chain was installed); with a chain
+/// installed it is a failure.
+///
+/// Errors: [`ReadFailure`].
+pub(crate) async fn read_lineless_workers_on(
+    connection: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    reading: LineReading,
+) -> Result<LinelessRead, ReadFailure> {
+    let statement = &READ_LINELESS_WORKERS;
+    let batch = LINELESS_WORKER_BATCH;
+    let bound = statement.bind().value(&batch).finish();
+    let rows = match query_on(connection, log, &bound, deadline).await {
+        Ok(rows) => rows,
+        Err(failure) => match (names_a_missing_object(&failure), reading) {
+            (true, LineReading::NoSchema) => Vec::new(),
+            (
+                true,
+                LineReading::SchemaBeforeLine
+                | LineReading::NotSettled
+                | LineReading::Stored { .. },
+            )
+            | (false, _) => return Err(ReadFailure::Statement(failure)),
+        },
+    };
+    let workers = rows
+        .iter()
+        .map(|row| column::<String>(row, statement, "worker_id"))
+        .collect::<Result<Vec<String>, RowDecodeError>>()
+        .map_err(ReadFailure::RowDecode)?;
+    Ok(LinelessRead {
+        reach: reach_of(workers.len(), batch),
+        workers,
+    })
+}
+
+fn shape(statement: &TypedStatement, reason: String) -> PortFailure {
+    PortFailure::RowDecode(RowDecodeError::Shape {
         statement: statement.name(),
         reason,
     })
@@ -213,7 +296,7 @@ impl DatabaseUpgrade<'_> {
         statement: &'static TypedStatement,
         column_name: &'static str,
         to: ReleaseLine,
-    ) -> Result<TransitionEnd, UpgradeError> {
+    ) -> Result<TransitionEnd, PortFailure> {
         let deadline = self.deadline();
         let setting = exclusive_lock_wait(self.pool.caller_work_bound()).setting();
         let line = to.as_sql();
@@ -243,9 +326,8 @@ impl DatabaseUpgrade<'_> {
         match ran {
             Ok(rows) => {
                 transaction.commit(deadline).await.map_err(unavailable)?;
-                let row = one_row(rows, statement).map_err(UpgradeError::RowDecode)?;
-                let answer: String =
-                    column(&row, statement, column_name).map_err(UpgradeError::RowDecode)?;
+                let row = one_row(rows, statement).map_err(row_decode)?;
+                let answer: String = column(&row, statement, column_name).map_err(row_decode)?;
                 Ok(TransitionEnd::Answer(answer))
             }
             Err(failure) => {
@@ -266,7 +348,7 @@ impl DatabaseUpgrade<'_> {
 }
 
 impl UpgradePort for DatabaseUpgrade<'_> {
-    async fn take_holder(&mut self) -> Result<HolderTake, UpgradeError> {
+    async fn take_holder(&mut self) -> Result<HolderTake, PortFailure> {
         let statement = &TRY_ADVANCE_HOLDER;
         let rows = match self.rows(&statement.bind().finish()).await {
             Ok(rows) => rows,
@@ -275,9 +357,8 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             }
             Err(failure) => return Err(unavailable(failure)),
         };
-        let row = one_row(rows, statement).map_err(UpgradeError::RowDecode)?;
-        let acquired: bool =
-            column(&row, statement, "acquired").map_err(UpgradeError::RowDecode)?;
+        let row = one_row(rows, statement).map_err(row_decode)?;
+        let acquired: bool = column(&row, statement, "acquired").map_err(row_decode)?;
         match acquired {
             true => Ok(HolderTake::Taken),
             false => {
@@ -287,9 +368,7 @@ impl UpgradePort for DatabaseUpgrade<'_> {
                     .await
                     .map_err(unavailable)?;
                 let requested_by: Option<String> = match rows.first() {
-                    Some(row) => {
-                        column(row, statement, "requested_by").map_err(UpgradeError::RowDecode)?
-                    }
+                    Some(row) => column(row, statement, "requested_by").map_err(row_decode)?,
                     None => None,
                 };
                 Ok(HolderTake::HeldElsewhere {
@@ -299,15 +378,14 @@ impl UpgradePort for DatabaseUpgrade<'_> {
         }
     }
 
-    async fn release_holder(&mut self) -> Result<(), UpgradeError> {
+    async fn release_holder(&mut self) -> Result<(), PortFailure> {
         let statement = &RELEASE_ADVANCE_HOLDER;
         let rows = self
             .rows(&statement.bind().finish())
             .await
             .map_err(unavailable)?;
-        let row = one_row(rows, statement).map_err(UpgradeError::RowDecode)?;
-        let released: bool =
-            column(&row, statement, "released").map_err(UpgradeError::RowDecode)?;
+        let row = one_row(rows, statement).map_err(row_decode)?;
+        let released: bool = column(&row, statement, "released").map_err(row_decode)?;
         match released {
             true => Ok(()),
             false => Err(shape(
@@ -317,42 +395,36 @@ impl UpgradePort for DatabaseUpgrade<'_> {
         }
     }
 
-    async fn read_line(&mut self) -> Result<LineReading, UpgradeError> {
+    async fn read_line(&mut self) -> Result<LineReading, PortFailure> {
         let deadline = self.deadline();
         read_line_on(&mut self.session, self.log, deadline)
             .await
             .map_err(|error| match error {
                 LineCheckError::Statement(failure) => unavailable(failure),
-                LineCheckError::RowDecode(error) => UpgradeError::RowDecode(error),
-                LineCheckError::Refused(_) | LineCheckError::Changed => UpgradeError::LineChanged,
+                LineCheckError::RowDecode(error) => row_decode(error),
+                // A read neither refuses nor withdraws.
+                LineCheckError::Refused(refusal) => {
+                    unreachable!("a read of the stored line refused: {refusal}")
+                }
+                LineCheckError::Changed => unreachable!("a read of the stored line withdrew"),
             })
     }
 
-    async fn lineless_workers(&mut self) -> Result<LinelessRead, UpgradeError> {
-        let statement = &READ_LINELESS_WORKERS;
-        let batch = LINELESS_WORKER_BATCH;
-        let rows = match self.rows(&statement.bind().value(&batch).finish()).await {
-            Ok(rows) => rows,
-            // An empty database has no liveness table: no live worker.
-            Err(failure) if names_a_missing_object(&failure) => Vec::new(),
-            Err(failure) => return Err(unavailable(failure)),
-        };
-        let workers = rows
-            .iter()
-            .map(|row| column::<String>(row, statement, "worker_id"))
-            .collect::<Result<Vec<String>, RowDecodeError>>()
-            .map_err(UpgradeError::RowDecode)?;
-        Ok(LinelessRead {
-            reach: reach_of(workers.len(), batch),
-            workers,
-        })
+    async fn lineless_workers(
+        &mut self,
+        reading: LineReading,
+    ) -> Result<LinelessRead, PortFailure> {
+        let deadline = self.deadline();
+        read_lineless_workers_on(&mut self.session, self.log, deadline, reading)
+            .await
+            .map_err(PortFailure::from)
     }
 
     async fn request_advance(
         &mut self,
         from: ReleaseLine,
         to: ReleaseLine,
-    ) -> Result<RequestAnswer, UpgradeError> {
+    ) -> Result<RequestAnswer, PortFailure> {
         let statement = &REQUEST_LINE_ADVANCE;
         let (from_line, to_line) = (from.as_sql(), to.as_sql());
         let run_id = self.run_id.clone();
@@ -367,24 +439,24 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             )
             .await
             .map_err(unavailable)?;
-        let row = one_row(rows, statement).map_err(UpgradeError::RowDecode)?;
-        let answer: String = column(&row, statement, "outcome").map_err(UpgradeError::RowDecode)?;
+        let row = one_row(rows, statement).map_err(row_decode)?;
+        let answer: String = column(&row, statement, "outcome").map_err(row_decode)?;
         RequestAnswer::decode(&answer).map_err(|reason| shape(statement, reason))
     }
 
-    async fn withdraw(&mut self, to: ReleaseLine) -> Result<WithdrawAnswer, UpgradeError> {
+    async fn withdraw(&mut self, to: ReleaseLine) -> Result<WithdrawAnswer, PortFailure> {
         let statement = &WITHDRAW_LINE_ADVANCE;
         let line = to.as_sql();
         let rows = self
             .rows(&statement.bind().value(&line).finish())
             .await
             .map_err(unavailable)?;
-        let row = one_row(rows, statement).map_err(UpgradeError::RowDecode)?;
-        let answer: String = column(&row, statement, "answer").map_err(UpgradeError::RowDecode)?;
+        let row = one_row(rows, statement).map_err(row_decode)?;
+        let answer: String = column(&row, statement, "answer").map_err(row_decode)?;
         WithdrawAnswer::decode(&answer).map_err(|reason| shape(statement, reason))
     }
 
-    async fn waited_workers(&mut self, line: ReleaseLine) -> Result<WaitedRead, UpgradeError> {
+    async fn waited_workers(&mut self, line: ReleaseLine) -> Result<WaitedRead, PortFailure> {
         let statement = &LIVE_WORKERS_BELOW_LINE;
         let (line, batch) = (line.as_sql(), WAITED_WORKER_BATCH);
         let rows = self
@@ -395,14 +467,14 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             .iter()
             .map(|row| waited_worker(row, statement))
             .collect::<Result<Vec<WaitedWorker>, RowDecodeError>>()
-            .map_err(UpgradeError::RowDecode)?;
+            .map_err(row_decode)?;
         Ok(WaitedRead {
             reach: reach_of(workers.len(), batch),
             workers,
         })
     }
 
-    async fn begin_migration(&mut self, to: ReleaseLine) -> Result<BeginAnswer, UpgradeError> {
+    async fn begin_migration(&mut self, to: ReleaseLine) -> Result<BeginAnswer, PortFailure> {
         let statement = &BEGIN_LINE_MIGRATION;
         match self.transition(statement, "answer", to).await? {
             TransitionEnd::Answer(answer) => {
@@ -413,12 +485,14 @@ impl UpgradePort for DatabaseUpgrade<'_> {
                     %failure,
                     "the step that writes MIGRATING met its lock wait; the drain reads again",
                 );
-                Ok(BeginAnswer::LockWaitMet)
+                Ok(BeginAnswer::LockWaitMet {
+                    lock_wait: exclusive_lock_wait(self.pool.caller_work_bound()).duration(),
+                })
             }
         }
     }
 
-    async fn install(&mut self) -> Result<(), UpgradeError> {
+    async fn install(&mut self) -> Result<InstallRan, PortFailure> {
         install_schema_on(
             self.pool,
             self.family,
@@ -427,10 +501,10 @@ impl UpgradePort for DatabaseUpgrade<'_> {
             self.log,
         )
         .await
-        .map_err(install_error)
+        .map_err(|error| PortFailure::Install(install_error(error)))
     }
 
-    async fn settle_alone(&mut self, to: ReleaseLine) -> Result<AdvanceSettle, UpgradeError> {
+    async fn settle_alone(&mut self, to: ReleaseLine) -> Result<AdvanceSettle, PortFailure> {
         let statement = &SETTLE_LINE_ADVANCE;
         match self.transition(statement, "outcome", to).await? {
             TransitionEnd::Answer(answer) => {
@@ -458,6 +532,13 @@ fn install_error(error: SchemaInstallError) -> UpgradeError {
         SchemaInstallError::ReleaseLine(_) | SchemaInstallError::ReleaseLineChanged => {
             UpgradeError::LineChanged
         }
+        SchemaInstallError::PreLineWorkersLive { workers, reach, .. } => {
+            UpgradeError::WorkersWithoutReleaseLine {
+                workers,
+                reach,
+                state: AdvanceState::NothingWritten,
+            }
+        }
         other @ (SchemaInstallError::Refused(_)
         | SchemaInstallError::OtherFamily { .. }
         | SchemaInstallError::UnknownStoredFamily(_)
@@ -466,6 +547,20 @@ fn install_error(error: SchemaInstallError) -> UpgradeError {
         | SchemaInstallError::RowDecode(_)) => UpgradeError::InstallFailed {
             cause: BrokerError::from(other),
         },
+    }
+}
+
+/// A recorded lock release bound or regain bound of `millis`: above zero
+/// and at most [`RECORDED_BOUND_CEILING`]. Pure.
+///
+/// Errors: the reason for any other value.
+pub(crate) fn recorded_bound(millis: i64) -> Result<Duration, String> {
+    match u64::try_from(millis).map(Duration::from_millis) {
+        Ok(bound) if !bound.is_zero() && bound <= RECORDED_BOUND_CEILING => Ok(bound),
+        Ok(_) | Err(_) => Err(format!(
+            "a recorded bound of {millis} ms, not above zero and at most {} ms",
+            RECORDED_BOUND_CEILING.as_millis()
+        )),
     }
 }
 
@@ -499,12 +594,7 @@ fn waited_worker(row: &Row, statement: &TypedStatement) -> Result<WaitedWorker, 
         "FREE" => LivenessLock::Free,
         other => return Err(shape(format!("unknown liveness lock {other:?}"))),
     };
-    let positive = |millis: i64| -> Result<Duration, RowDecodeError> {
-        match u64::try_from(millis) {
-            Ok(value) if value > 0 => Ok(Duration::from_millis(value)),
-            Ok(_) | Err(_) => Err(shape(format!("a bound of {millis} ms, not above zero"))),
-        }
-    };
+    let positive = |millis: i64| recorded_bound(millis).map_err(shape);
     let record = match (line, release_ms, regain_ms) {
         (None, None, None) => WaitedRecord::NotRecorded,
         (Some(line), Some(release_ms), Some(regain_ms)) => WaitedRecord::Recorded {

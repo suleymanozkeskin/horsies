@@ -77,7 +77,8 @@ impl MigrationTestDatabase {
             lock,
             StatementLog::Off,
         )
-        .await;
+        .await
+        .map(|_ran: InstallRan| ());
         drop(open);
         let _closed = handle.close().await;
         installed
@@ -1676,7 +1677,7 @@ async fn an_installer_that_waits_for_the_lock_does_not_block_a_concurrent_index_
 /// Python `test_broker_postgres.py::TestBaselineInstall::test_read_only_broker_runs_no_schema_statement`:
 /// an observe-only broker runs no schema statement. Its first operation
 /// reads the release line, and a database with no line table does not admit
-/// it (`NotYetAdvanced` with `StoredLine::NoLineTable`): the read is not a
+/// it (`NotYetAdvanced` with `StoredLine::NoSchema`): the read is not a
 /// schema statement, and the database stays empty. Its `migrate` installs
 /// nothing and reads nothing.
 #[tokio::test]
@@ -1698,7 +1699,7 @@ async fn an_observe_only_broker_runs_no_schema_statement() {
             refused,
             crate::broker::BrokerError::ReleaseLine(
                 crate::broker::release_line::ReleaseLineRefusal::NotYetAdvanced {
-                    stored: crate::broker::release_line::StoredLine::NoLineTable,
+                    stored: crate::broker::release_line::StoredLine::NoSchema,
                     own,
                 }
             ) if own == crate::broker::release_line::RELEASE_LINE
@@ -7140,7 +7141,8 @@ impl MigrationTestDatabase {
             test_lock(),
             StatementLog::Off,
         )
-        .await;
+        .await
+        .map(|_ran: InstallRan| ());
         drop(open);
         let _closed = handle.close().await;
         installed
@@ -7263,11 +7265,13 @@ async fn an_online_migration_beside_a_worker_with_no_recorded_tolerance_waits_on
 }
 
 /// A database at the chain position before migration 1012 (liveness rows
-/// with no tolerance column) with a live worker: an Online migration reads
-/// the live workers with `READ_LIVE_WORKERS_WITHOUT_TOLERANCE`, finds no
-/// recorded tolerance, and waits the 1 ms floor.
+/// with no tolerance column) with a live worker: the install of `horsies
+/// upgrade` reads the live workers again under the install lock and is
+/// refused, so no Online migration runs beside a worker of an earlier
+/// build (the 1 ms floor of an unrecorded tolerance is pinned by the pure
+/// tests of `online_lock_wait`).
 #[tokio::test]
-async fn an_online_migration_before_migration_1012_beside_a_live_worker_waits_one_millisecond() {
+async fn an_online_migration_before_migration_1012_never_runs_beside_a_live_worker() {
     let database = MigrationTestDatabase::create().await;
     let line_position = embedded_migrations()
         .iter()
@@ -7280,15 +7284,18 @@ async fn an_online_migration_before_migration_1012_beside_a_live_worker_waits_on
     let _worker = database
         .live_worker("worker-before-1012", RecordedTolerance::NotRecorded)
         .await;
-    database
+    let refused = database
         .upgrade_install_chain(&chain_with_test_migration_after(
             line_position,
             MigrationLocking::Online,
             RECORD_LOCK_WAIT,
         ))
-        .await
-        .expect("install the test migration");
-    assert_eq!(database.recorded_lock_wait().await, LOCK_WAIT_FLOOR);
+        .await;
+    assert!(
+        matches!(refused, Err(SchemaInstallError::PreLineWorkersLive { .. })),
+        "{refused:?}"
+    );
+    assert!(!relation_exists(&database, "lock_wait_seen").await);
     database.drop().await;
 }
 
@@ -7553,7 +7560,7 @@ async fn an_install_at_the_first_operation_into_a_schema_before_the_release_line
         matches!(
             refused,
             Err(SchemaInstallError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-                stored: crate::broker::release_line::StoredLine::NoLineTable,
+                stored: crate::broker::release_line::StoredLine::SchemaBeforeLine,
                 own,
             })) if own == RELEASE_LINE
         ),
@@ -7826,7 +7833,7 @@ async fn an_upgrade_cancelled_in_the_drain_keeps_the_request_and_a_rerun_settles
         matches!(
             ended,
             Err(crate::broker::release_line::UpgradeError::Interrupted {
-                at: crate::broker::release_line::InterruptedAt::Draining { .. }
+                at: crate::broker::release_line::AdvanceState::Draining { .. }
             })
         ),
         "{ended:?}"
@@ -7867,5 +7874,169 @@ async fn an_upgrade_cancelled_in_the_drain_keeps_the_request_and_a_rerun_settles
         ),
         "{rerun:?}"
     );
+    database.drop().await;
+}
+
+/// The run of `horsies upgrade` with a session pool of one connection is
+/// refused before it writes: the line stays settled at the older line.
+#[tokio::test]
+async fn an_upgrade_with_a_session_pool_of_one_connection_is_refused_and_writes_nothing() {
+    let database = MigrationTestDatabase::create_installed().await;
+    settle_at_the_line_before_this_build(&database).await;
+    let config = crate::core::config::PostgresConfig {
+        pool_size: 1,
+        max_overflow: 0,
+        ..crate::core::config::PostgresConfig::from_database_url(database.url())
+    };
+    let broker = crate::broker::PostgresBroker::connect_observe_only(&config, ClientFamily::Rust)
+        .await
+        .expect("connect a broker with one connection");
+    let ended = broker
+        .upgrade(&crate::broker::release_line::UpgradeCancel::new())
+        .await;
+    broker.close().await;
+    assert!(
+        matches!(
+            ended,
+            Err(
+                crate::broker::release_line::UpgradeError::SessionPoolTooSmall {
+                    sessions: 1,
+                    required: 2,
+                }
+            )
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), line_before_this_build())
+    );
+    database.drop().await;
+}
+
+/// Moves `database`, settled at the line before this build's, to
+/// `MIGRATING` to this build's line: the request and the start of the
+/// advance migrations, as the run writes them.
+async fn begin_advance_to_this_build(database: &MigrationTestDatabase) {
+    let before = line_before_this_build();
+    let own = RELEASE_LINE.as_sql();
+    database
+        .execute(&format!(
+            "SELECT horsies_request_line_advance({before}, {own}, 'migration test');
+             BEGIN;
+             SET LOCAL lock_timeout = '5s';
+             SELECT horsies_begin_line_migration({own});
+             COMMIT;"
+        ))
+        .await;
+    assert_eq!(stored_release_line(database).await.0, "MIGRATING");
+}
+
+/// The install of `horsies upgrade` alone on a database that migrates to
+/// this build's line with one pending migration: the transaction of that
+/// migration settles the advance (no settle alone runs), and the fence
+/// admits this build's line.
+#[tokio::test]
+async fn the_upgrade_install_settles_the_advance_in_the_last_migration() {
+    let database = MigrationTestDatabase::create().await;
+    let last = embedded_migrations().len() - 1;
+    database
+        .install_first_migrations(ClientFamily::Rust, last)
+        .await;
+    settle_at_the_line_before_this_build(&database).await;
+    begin_advance_to_this_build(&database).await;
+
+    let handle = core_handle(database.url());
+    let open = handle
+        .pools()
+        .expect("the statement layer accepts the test URL");
+    let ran = install_schema_on(
+        open.pools().session_work(),
+        ClientFamily::Rust,
+        InstallLineRule::Upgrade,
+        test_lock(),
+        StatementLog::Off,
+    )
+    .await;
+    drop(open);
+    let _closed = handle.close().await;
+
+    assert!(matches!(ran, Ok(InstallRan::Migrations)), "{ran:?}");
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
+    assert_eq!(
+        fence_answer(&database, RELEASE_LINE.as_sql()).await,
+        "ADMITTED"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(embedded_migrations().len())
+    );
+    database.drop().await;
+}
+
+/// An abandoned request to another line: the run releases its holder lock,
+/// withdraws the request, takes the lock again, and advances to this
+/// build's line.
+#[tokio::test]
+async fn an_upgrade_withdraws_an_abandoned_request_to_another_line_and_settles() {
+    let database = MigrationTestDatabase::create_installed().await;
+    settle_at_the_line_before_this_build(&database).await;
+    let before = line_before_this_build();
+    let other = RELEASE_LINE.as_sql() + 1;
+    database
+        .execute(&format!(
+            "SELECT horsies_request_line_advance({before}, {other}, 'an abandoned run')"
+        ))
+        .await;
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            ended,
+            Ok(crate::broker::release_line::UpgradeOutcome::Settled { to, .. })
+                if to == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
+    database.drop().await;
+}
+
+/// Under the install lock, the install of `horsies upgrade` into a schema
+/// before the release line reads the live workers again: a worker of an
+/// earlier build that holds its lock refuses it, and nothing is applied.
+#[tokio::test]
+async fn the_upgrade_install_into_a_schema_before_the_line_refuses_a_live_older_worker() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(ClientFamily::Rust, release_line_position())
+        .await;
+    let worker = database
+        .live_worker("worker-0.8.2", RecordedTolerance::NotRecorded)
+        .await;
+    let refused = database
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(SchemaInstallError::PreLineWorkersLive {
+                stored: crate::broker::release_line::StoredLine::SchemaBeforeLine,
+                workers,
+                ..
+            }) if workers == &vec!["worker-0.8.2".to_owned()]
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(release_line_position())
+    );
+    drop(worker);
     database.drop().await;
 }

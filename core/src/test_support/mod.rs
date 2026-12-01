@@ -295,6 +295,7 @@ async fn install_template(url: &str) {
         StatementLog::Off,
     )
     .await
+    .map(|_ran: crate::broker::migrations::InstallRan| ())
     .expect("install the schema into the test template");
     drop(open);
     let _closed = handle.close().await;

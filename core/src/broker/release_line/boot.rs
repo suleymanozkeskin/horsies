@@ -93,9 +93,12 @@ pub(crate) enum LineReading {
 /// What the check found stored, as a refusal names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoredLine {
-    /// The database has no release line table: no schema, or a schema
-    /// before the release line.
-    NoLineTable,
+    /// No release line table and no migration bookkeeping table: an empty
+    /// database (or horsies objects that no install of a chain wrote).
+    NoSchema,
+    /// No release line table, and the migration bookkeeping table: a
+    /// horsies schema of a chain before the release line.
+    SchemaBeforeLine,
     /// The stored stage.
     Stage(LineStage),
 }
@@ -103,11 +106,24 @@ pub enum StoredLine {
 impl fmt::Display for StoredLine {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoLineTable => write!(
+            Self::NoSchema => write!(formatter, "no horsies schema"),
+            Self::SchemaBeforeLine => write!(
                 formatter,
-                "no release line (no schema, or a schema before the release line)"
+                "a horsies schema before the release line (no release line table)"
             ),
             Self::Stage(stage) => write!(formatter, "{stage}"),
+        }
+    }
+}
+
+impl LineReading {
+    /// The stored line that a refusal names for this reading. Pure.
+    pub(crate) fn stored_line(self) -> StoredLine {
+        match self {
+            Self::NoSchema => StoredLine::NoSchema,
+            Self::SchemaBeforeLine => StoredLine::SchemaBeforeLine,
+            Self::NotSettled => StoredLine::Stage(LineStage::NotSettled),
+            Self::Stored { stage, .. } => StoredLine::Stage(stage),
         }
     }
 }
@@ -145,8 +161,8 @@ pub enum ReleaseLineRefusal {
     /// The database does not admit this build's line yet: an older line,
     /// an advance to it that has not settled, or no settled line.
     #[error(
-        "release line {own} is not yet admitted: the database is at {stored}; advance the \
-         database to this build's line first"
+        "release line {own} is not yet admitted: the database is at {stored}; run horsies \
+         upgrade with this build first"
     )]
     NotYetAdvanced {
         stored: StoredLine,
@@ -199,11 +215,11 @@ pub(crate) fn line_verdict(
 ) -> LineVerdict {
     let (stage, holder) = match reading {
         LineReading::NoSchema => {
-            return not_settled_verdict(StoredLine::NoLineTable, own, mode);
+            return not_settled_verdict(StoredLine::NoSchema, own, mode);
         }
         LineReading::SchemaBeforeLine => {
             return LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
-                stored: StoredLine::NoLineTable,
+                stored: StoredLine::SchemaBeforeLine,
                 own,
             });
         }

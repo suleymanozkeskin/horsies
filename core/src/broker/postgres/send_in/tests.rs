@@ -174,7 +174,7 @@ async fn an_observe_only_send_in_handle_installs_nothing() {
             &refused,
             SendInHandleError::SchemaInstall(BrokerError::ReleaseLine(
                 ReleaseLineRefusal::NotYetAdvanced {
-                    stored: StoredLine::NoLineTable,
+                    stored: StoredLine::NoSchema,
                     own,
                 }
             )) if *own == RELEASE_LINE

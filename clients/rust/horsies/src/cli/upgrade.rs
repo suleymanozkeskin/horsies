@@ -84,12 +84,12 @@ pub(super) fn report_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horsies_core::InterruptedAt;
+    use horsies_core::AdvanceState;
 
     #[test]
     fn every_error_of_a_run_is_refused_with_its_name() {
         let interrupted = report_of(&Ok(Err(UpgradeError::Interrupted {
-            at: InterruptedAt::NothingWritten,
+            at: AdvanceState::NothingWritten,
         })));
         assert!(
             matches!(&interrupted, UpgradeReport::Refused { outcome: "INTERRUPTED", text }

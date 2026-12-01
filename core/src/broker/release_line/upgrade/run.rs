@@ -8,14 +8,37 @@ use tokio::time::{sleep, Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    advance_wait_bound, start_step, AdvanceRequester, BeginAnswer, DrainLedger, DrainVerdict,
-    HolderTake, InterruptedAt, LinelessRead, RequestAnswer, StartRefusal, StartStep, UpgradeError,
-    UpgradeOutcome, WaitedRead, START_DECISIONS,
+    advance_wait_bound, start_step, AdvanceRequester, AdvanceState, BeginAnswer, DrainLedger,
+    DrainVerdict, HolderTake, LinelessRead, RequestAnswer, StartRefusal, StartStep, UpgradeError,
+    UpgradeOutcome, WaitedRead, MIGRATING_LOCK_WAIT_TRIES, START_DECISIONS,
 };
-use crate::broker::migrations::AdvanceSettle;
+use crate::broker::core_rows::RowDecodeError;
+use crate::broker::migrations::{AdvanceSettle, InstallRan};
 use crate::broker::release_line::boot::WithdrawAnswer;
 use crate::broker::release_line::{LineReading, LineStage, ReleaseLine};
+use crate::db::StatementFailure;
 use crate::worker::liveness::LIVENESS_PROBE_INTERVAL;
+
+/// How one step of the port failed.
+#[derive(Debug)]
+pub(crate) enum PortFailure {
+    /// A statement failed.
+    Statement(StatementFailure),
+    /// A row did not decode.
+    RowDecode(RowDecodeError),
+    /// The install ended with this error, in its own terms.
+    Install(UpgradeError),
+}
+
+/// The error of the run for `failure`, the failure of a step taken in
+/// `state`. Pure.
+fn failed(failure: PortFailure, state: AdvanceState) -> UpgradeError {
+    match failure {
+        PortFailure::Statement(cause) => UpgradeError::DatabaseUnavailable { cause, state },
+        PortFailure::RowDecode(error) => UpgradeError::RowDecode(error),
+        PortFailure::Install(error) => error,
+    }
+}
 
 /// The statements and the install of one run. Each method is one step on
 /// the run's own session (the advance holder session), except
@@ -23,102 +46,159 @@ use crate::worker::liveness::LIVENESS_PROBE_INTERVAL;
 /// its own. Each statement is bounded by the caller work deadline.
 pub(crate) trait UpgradePort {
     /// Try the advance holder lock, with no wait.
-    async fn take_holder(&mut self) -> Result<HolderTake, UpgradeError>;
+    async fn take_holder(&mut self) -> Result<HolderTake, PortFailure>;
 
     /// Release the advance holder lock that this session holds.
-    async fn release_holder(&mut self) -> Result<(), UpgradeError>;
+    async fn release_holder(&mut self) -> Result<(), PortFailure>;
 
     /// One read of the stored line.
-    async fn read_line(&mut self) -> Result<LineReading, UpgradeError>;
+    async fn read_line(&mut self) -> Result<LineReading, PortFailure>;
 
-    /// The live workers of a database with no release line.
-    async fn lineless_workers(&mut self) -> Result<LinelessRead, UpgradeError>;
+    /// The live workers of a database with no release line, read as
+    /// `reading`.
+    async fn lineless_workers(&mut self, reading: LineReading)
+        -> Result<LinelessRead, PortFailure>;
 
     /// `horsies_request_line_advance(from, to, run identity)`.
     async fn request_advance(
         &mut self,
         from: ReleaseLine,
         to: ReleaseLine,
-    ) -> Result<RequestAnswer, UpgradeError>;
+    ) -> Result<RequestAnswer, PortFailure>;
 
     /// `horsies_withdraw_line_advance(to)`.
-    async fn withdraw(&mut self, to: ReleaseLine) -> Result<WithdrawAnswer, UpgradeError>;
+    async fn withdraw(&mut self, to: ReleaseLine) -> Result<WithdrawAnswer, PortFailure>;
 
     /// `horsies_live_workers_below_line(line, batch)`.
-    async fn waited_workers(&mut self, line: ReleaseLine) -> Result<WaitedRead, UpgradeError>;
+    async fn waited_workers(&mut self, line: ReleaseLine) -> Result<WaitedRead, PortFailure>;
 
     /// `horsies_begin_line_migration(to)` in its own transaction with
     /// `lock_timeout` set.
-    async fn begin_migration(&mut self, to: ReleaseLine) -> Result<BeginAnswer, UpgradeError>;
+    async fn begin_migration(&mut self, to: ReleaseLine) -> Result<BeginAnswer, PortFailure>;
 
-    /// The install under the install lock, with the upgrade's rule.
-    async fn install(&mut self) -> Result<(), UpgradeError>;
+    /// The install under the install lock, with the upgrade's rule: whether
+    /// it applied a migration.
+    async fn install(&mut self) -> Result<InstallRan, PortFailure>;
 
     /// `horsies_settle_line_advance(to)` alone, in its own transaction with
     /// `lock_timeout` set.
-    async fn settle_alone(&mut self, to: ReleaseLine) -> Result<AdvanceSettle, UpgradeError>;
+    async fn settle_alone(&mut self, to: ReleaseLine) -> Result<AdvanceSettle, PortFailure>;
 }
 
-/// The advance wait while no read returned a waited worker: two probe
-/// intervals, so a worker that took its lock between the last read and the
-/// step that writes `MIGRATING` (`WORKERS_LIVE`) is read once more and its
-/// own bound joins the wait.
-const EMPTY_DRAIN_WAIT: Duration = LIVENESS_PROBE_INTERVAL.saturating_mul(2);
+/// Whether the run holds the advance holder lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    Held,
+    /// Step 1 found no line table, so no key function and no request.
+    NotTaken,
+}
 
 /// One run of `horsies upgrade` for a build of line `own` over `port`, until
-/// it settles, stops, or `cancel` is cancelled.
+/// it settles, stops, or `cancel` is cancelled. `slack` is the observation
+/// slack of the advance wait ([`super::drain_observation_slack`]).
 ///
 /// Errors: [`UpgradeError`]; each variant states what remains true.
+///
+/// # Panics
+///
+/// When the install applied migrations of the advance and the line is
+/// still `MIGRATING` to `own`: the last migration's transaction did not
+/// settle the advance (a defect of the install, not an outcome).
 pub(crate) async fn run_upgrade<P: UpgradePort>(
     port: &mut P,
     own: ReleaseLine,
+    slack: Duration,
     cancel: &CancellationToken,
 ) -> Result<UpgradeOutcome, UpgradeError> {
-    interrupted_if(cancel, InterruptedAt::NothingWritten)?;
-    match port.take_holder().await? {
-        HolderTake::Taken | HolderTake::NoLineTable => {}
+    let nothing = AdvanceState::NothingWritten;
+    interrupted_if(cancel, nothing)?;
+    let mut holder = match port.take_holder().await.map_err(|f| failed(f, nothing))? {
+        HolderTake::Taken => Holder::Held,
+        HolderTake::NoLineTable => Holder::NotTaken,
         HolderTake::HeldElsewhere { requested_by } => {
             return Err(UpgradeError::AdvanceInProgress { requested_by });
         }
-    }
+    };
     for _decision in 0..START_DECISIONS {
-        let reading = port.read_line().await?;
+        let reading = port.read_line().await.map_err(|f| failed(f, nothing))?;
+        holder = hold_for(port, reading, holder).await?;
         match start_step(reading, own) {
-            StartStep::FirstLine => return first_line(port, own, cancel).await,
+            StartStep::FirstLine => return first_line(port, reading, own, cancel).await,
             StartStep::SameLine => {
-                interrupted_if(cancel, InterruptedAt::NothingWritten)?;
-                port.install().await?;
+                interrupted_if(cancel, nothing)?;
+                let _ran: InstallRan = port.install().await.map_err(|f| failed(f, nothing))?;
                 return Ok(UpgradeOutcome::AlreadySettled { line: own });
             }
             StartStep::Request { from } => {
-                interrupted_if(cancel, InterruptedAt::NothingWritten)?;
-                match port.request_advance(from, own).await? {
+                interrupted_if(cancel, nothing)?;
+                let answer = port
+                    .request_advance(from, own)
+                    .await
+                    .map_err(|f| failed(f, nothing))?;
+                match answer {
                     RequestAnswer::Requested | RequestAnswer::AlreadyRequested => {}
                     RequestAnswer::NotSettledAtFrom => return Err(UpgradeError::LineChanged),
                 }
-                return drain_then_migrate(port, from, own, cancel).await;
+                return drain_then_migrate(port, from, own, slack, cancel).await;
             }
             StartStep::Drain { from } => {
-                return drain_then_migrate(port, from, own, cancel).await;
+                return drain_then_migrate(port, from, own, slack, cancel).await;
             }
             StartStep::Migrate { from } => return migrate(port, from, own, cancel).await,
             StartStep::Withdraw { stale_to } => {
-                interrupted_if(cancel, InterruptedAt::NothingWritten)?;
+                interrupted_if(cancel, nothing)?;
                 withdraw_stale(port, stale_to).await?;
             }
             StartStep::Stop(StartRefusal::Newer { stored }) => {
-                return Err(UpgradeError::ReleaseLineNewer { stored, own });
+                return Err(UpgradeError::ReleaseLineNewer {
+                    stored,
+                    own_line: own,
+                });
             }
             StartStep::Stop(StartRefusal::Conflict { migrating_to }) => {
-                return Err(UpgradeError::AdvanceConflict { migrating_to, own });
+                return Err(UpgradeError::AdvanceConflict {
+                    migrating_to,
+                    own_line: own,
+                });
             }
         }
     }
     Err(UpgradeError::LineChanged)
 }
 
-/// `Err(Interrupted { at })` when `cancel` is cancelled. Pure.
-fn interrupted_if(cancel: &CancellationToken, at: InterruptedAt) -> Result<(), UpgradeError> {
+/// The holder after a read of step 2: a run that found no line table at
+/// step 1 and now reads a stored line (another build installed it in
+/// between) takes the holder lock before any write.
+///
+/// Errors: [`UpgradeError::AdvanceInProgress`] when another session holds
+/// it; [`UpgradeError::LineChanged`] when the key function is gone again;
+/// the errors of the port. Nothing was written.
+async fn hold_for<P: UpgradePort>(
+    port: &mut P,
+    reading: LineReading,
+    holder: Holder,
+) -> Result<Holder, UpgradeError> {
+    match (holder, reading) {
+        (Holder::Held, _)
+        | (
+            Holder::NotTaken,
+            LineReading::NoSchema | LineReading::SchemaBeforeLine | LineReading::NotSettled,
+        ) => Ok(holder),
+        (Holder::NotTaken, LineReading::Stored { .. }) => {
+            let nothing = AdvanceState::NothingWritten;
+            match port.take_holder().await.map_err(|f| failed(f, nothing))? {
+                HolderTake::Taken => Ok(Holder::Held),
+                HolderTake::HeldElsewhere { requested_by } => {
+                    Err(UpgradeError::AdvanceInProgress { requested_by })
+                }
+                HolderTake::NoLineTable => Err(UpgradeError::LineChanged),
+            }
+        }
+    }
+}
+
+/// `Err(Interrupted { at })` when `cancel` is cancelled.
+fn interrupted_if(cancel: &CancellationToken, at: AdvanceState) -> Result<(), UpgradeError> {
     match cancel.is_cancelled() {
         true => Err(UpgradeError::Interrupted { at }),
         false => Ok(()),
@@ -138,9 +218,15 @@ async fn withdraw_stale<P: UpgradePort>(
     port: &mut P,
     stale_to: ReleaseLine,
 ) -> Result<(), UpgradeError> {
-    port.release_holder().await?;
-    let withdrawn = port.withdraw(stale_to).await?;
-    match port.take_holder().await? {
+    let nothing = AdvanceState::NothingWritten;
+    port.release_holder()
+        .await
+        .map_err(|f| failed(f, nothing))?;
+    let withdrawn = port
+        .withdraw(stale_to)
+        .await
+        .map_err(|f| failed(f, nothing))?;
+    match port.take_holder().await.map_err(|f| failed(f, nothing))? {
         HolderTake::Taken => {}
         HolderTake::HeldElsewhere { requested_by } => {
             return Err(UpgradeError::AdvanceInProgress { requested_by });
@@ -161,23 +247,29 @@ async fn withdraw_stale<P: UpgradePort>(
     }
 }
 
-/// The path of a database with no release line: no live worker, then the
-/// install of the chain with the first line.
+/// The path of a database with no release line, read as `reading`: no
+/// live worker, then the install of the chain with the first line.
 async fn first_line<P: UpgradePort>(
     port: &mut P,
+    reading: LineReading,
     own: ReleaseLine,
     cancel: &CancellationToken,
 ) -> Result<UpgradeOutcome, UpgradeError> {
-    let live = port.lineless_workers().await?;
+    let nothing = AdvanceState::NothingWritten;
+    let live = port
+        .lineless_workers(reading)
+        .await
+        .map_err(|f| failed(f, nothing))?;
     if !live.workers.is_empty() {
         return Err(UpgradeError::WorkersWithoutReleaseLine {
             workers: live.workers,
             reach: live.reach,
+            state: nothing,
         });
     }
-    interrupted_if(cancel, InterruptedAt::NothingWritten)?;
-    port.install().await?;
-    match port.read_line().await? {
+    interrupted_if(cancel, nothing)?;
+    let _ran: InstallRan = port.install().await.map_err(|f| failed(f, nothing))?;
+    match port.read_line().await.map_err(|f| failed(f, nothing))? {
         LineReading::Stored {
             stage: LineStage::Settled { line },
             ..
@@ -190,36 +282,59 @@ async fn first_line<P: UpgradePort>(
 }
 
 /// Step 3 and step 4: the drain of the workers below `own`, then
-/// `MIGRATING`, then step 5.
+/// `MIGRATING` (at most [`MIGRATING_LOCK_WAIT_TRIES`] tries that meet the
+/// lock wait), then step 5. The advance wait is the largest bound of every
+/// waited worker seen, plus `slack`.
 async fn drain_then_migrate<P: UpgradePort>(
     port: &mut P,
     from: ReleaseLine,
     own: ReleaseLine,
+    slack: Duration,
     cancel: &CancellationToken,
 ) -> Result<UpgradeOutcome, UpgradeError> {
-    let draining = InterruptedAt::Draining { from, to: own };
+    let draining = AdvanceState::Draining { from, to: own };
     let started = Instant::now();
     let mut ledger = DrainLedger::default();
-    let mut bound = EMPTY_DRAIN_WAIT;
+    let mut worker_bound = Duration::ZERO;
+    let mut lock_waits_met: u32 = 0;
     loop {
         interrupted_if(cancel, draining)?;
         let read_started = Instant::now();
-        let read = port.waited_workers(own).await?;
+        let read = port
+            .waited_workers(own)
+            .await
+            .map_err(|f| failed(f, draining))?;
         let read_ended = Instant::now();
-        bound = advance_wait_bound(bound, &read.workers);
+        worker_bound = advance_wait_bound(worker_bound, &read.workers);
         log_waited(&read);
         match ledger.judge(&read, read_started, read_ended) {
             DrainVerdict::WorkersWithoutLine { workers } => {
                 return Err(UpgradeError::WorkersWithoutReleaseLine {
                     workers,
                     reach: read.reach,
+                    state: draining,
                 });
             }
             DrainVerdict::Drained => {
                 interrupted_if(cancel, draining)?;
-                match port.begin_migration(own).await? {
+                match port
+                    .begin_migration(own)
+                    .await
+                    .map_err(|f| failed(f, draining))?
+                {
                     BeginAnswer::Migrating => return migrate(port, from, own, cancel).await,
-                    BeginAnswer::WorkersLive | BeginAnswer::LockWaitMet => {}
+                    BeginAnswer::WorkersLive => {}
+                    BeginAnswer::LockWaitMet { lock_wait } => {
+                        lock_waits_met = lock_waits_met.saturating_add(1);
+                        if lock_waits_met >= MIGRATING_LOCK_WAIT_TRIES {
+                            return Err(UpgradeError::LineTableLockWaitExhausted {
+                                attempts: lock_waits_met,
+                                lock_wait,
+                                from,
+                                to: own,
+                            });
+                        }
+                    }
                     BeginAnswer::NotRequested | BeginAnswer::OtherTarget => {
                         return Err(UpgradeError::LineChanged);
                     }
@@ -228,11 +343,13 @@ async fn drain_then_migrate<P: UpgradePort>(
             DrainVerdict::Waiting => {}
         }
         let waited = started.elapsed();
-        if waited.saturating_add(LIVENESS_PROBE_INTERVAL) > bound {
+        if waited.saturating_add(LIVENESS_PROBE_INTERVAL) > worker_bound.saturating_add(slack) {
             return Err(UpgradeError::OlderLineWorkersLive {
                 workers: read.workers,
                 reach: read.reach,
                 waited,
+                from,
+                to: own,
             });
         }
         tokio::select! {
@@ -256,35 +373,69 @@ fn log_waited(read: &WaitedRead) {
     }
 }
 
-/// Step 5: the install of the rest of the chain, then the settle alone when
-/// the install settled nothing (no pending migration).
+/// Step 5: the install of the rest of the chain; the settle alone only when
+/// the install applied no migration (the advance has none, or an earlier run
+/// applied them all).
+///
+/// # Panics
+///
+/// When the install applied migrations and the line is still `MIGRATING`
+/// to `own` (see [`run_upgrade`]).
 async fn migrate<P: UpgradePort>(
     port: &mut P,
     from: ReleaseLine,
     own: ReleaseLine,
     cancel: &CancellationToken,
 ) -> Result<UpgradeOutcome, UpgradeError> {
-    interrupted_if(cancel, InterruptedAt::Migrating { from, to: own })?;
-    port.install().await?;
+    let migrating = AdvanceState::Migrating { from, to: own };
+    interrupted_if(cancel, migrating)?;
+    let ran = port.install().await.map_err(|f| failed(f, migrating))?;
     let settled = UpgradeOutcome::Settled { from, to: own };
-    match port.read_line().await? {
-        LineReading::Stored {
-            stage: LineStage::Settled { line },
-            ..
-        } if line == own => Ok(settled),
-        LineReading::Stored {
-            stage: LineStage::Migrating { to, .. },
-            ..
-        } if to == own => match port.settle_alone(own).await? {
-            AdvanceSettle::Settled => Ok(settled),
-            AdvanceSettle::NotMigrating | AdvanceSettle::OtherTarget => {
-                Err(UpgradeError::LineChanged)
+    let reading = port.read_line().await.map_err(|f| failed(f, migrating))?;
+    match (reading, ran) {
+        (
+            LineReading::Stored {
+                stage: LineStage::Settled { line },
+                ..
+            },
+            _,
+        ) if line == own => Ok(settled),
+        (
+            LineReading::Stored {
+                stage: LineStage::Migrating { to, .. },
+                ..
+            },
+            InstallRan::NoMigration,
+        ) if to == own => {
+            match port
+                .settle_alone(own)
+                .await
+                .map_err(|f| failed(f, migrating))?
+            {
+                AdvanceSettle::Settled => Ok(settled),
+                AdvanceSettle::NotMigrating | AdvanceSettle::OtherTarget => {
+                    Err(UpgradeError::LineChanged)
+                }
             }
-        },
-        LineReading::NoSchema
-        | LineReading::SchemaBeforeLine
-        | LineReading::NotSettled
-        | LineReading::Stored { .. } => Err(UpgradeError::LineChanged),
+        }
+        (
+            LineReading::Stored {
+                stage: LineStage::Migrating { to, .. },
+                ..
+            },
+            InstallRan::Migrations,
+        ) if to == own => panic!(
+            "install defect: the install applied migrations of the advance to release line {own} \
+             and the line is still MIGRATING: the transaction of the last migration did not \
+             settle the advance"
+        ),
+        (
+            LineReading::NoSchema
+            | LineReading::SchemaBeforeLine
+            | LineReading::NotSettled
+            | LineReading::Stored { .. },
+            _,
+        ) => Err(UpgradeError::LineChanged),
     }
 }
 

@@ -1361,6 +1361,7 @@ impl PostgresBroker {
             self.statement_log,
         )
         .await
+        .map(|_ran: crate::broker::migrations::InstallRan| ())
         .map_err(BrokerError::from)
     }
 
@@ -1382,12 +1383,10 @@ impl PostgresBroker {
     /// Errors: [`UpgradeError`]; each variant states what remains true, and
     /// a rerun continues from the stored state.
     pub async fn upgrade(&self, cancel: &UpgradeCancel) -> Result<UpgradeOutcome, UpgradeError> {
-        let (open, _write) =
-            self.core
-                .pools_for_write()
-                .map_err(|error| UpgradeError::InstallFailed {
-                    cause: BrokerError::PoolSettings(error),
-                })?;
+        let (open, _write) = self
+            .core
+            .pools_for_write()
+            .map_err(|cause| UpgradeError::PoolSettingsRefused { cause })?;
         crate::broker::release_line::upgrade::database::upgrade_on(
             open.pools().session_work(),
             self.client_family,
