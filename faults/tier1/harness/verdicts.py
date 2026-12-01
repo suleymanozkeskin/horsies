@@ -7,6 +7,7 @@ directly unit-testable without Docker or PostgreSQL.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -748,12 +749,17 @@ def decide_l17_verdict(obs: L17Observation) -> VerdictDecision:
 # L36: Downstream reset_peer on finalize (all modes + batch) and phase-2 replies
 # --------------------------------------------------------------------------- #
 
+L36_MIN_TASK_OVERLAP_FRACTION: Final = 0.5
+L36_MIN_WORKFLOW_OVERLAP_FRACTION: Final = 0.5
+L36_MIN_BATCH_COALESCED_ROWS: Final = 2
+
 
 @dataclass(frozen=True, slots=True)
 class L36TaskBurstObservation:
     case_id: str
     execution_mode: TaskExecutionKind
     batch_size: int
+    toxicity: float
     toxic_proven_initial: bool
     toxic_proven_after_returning: bool
     toxic_proven_before_clear: bool
@@ -762,7 +768,11 @@ class L36TaskBurstObservation:
     returning_spread_ms: float
     max_returning_spread_ms: float
     dropped_backend_count: int
-    committed_while_reset_active: int
+    tasks_committed_in_window: int
+    min_overlap_fraction: float
+    warmup_max_same_commit_batch: int
+    max_same_commit_batch_in_window: int
+    requires_batch_proof: bool
     completed_count: int
     failed_count: int
     worker_crashed_count: int
@@ -774,18 +784,22 @@ class L36TaskBurstObservation:
 @dataclass(frozen=True, slots=True)
 class L36WorkflowBurstObservation:
     workflow_count: int
+    promote_workflow_count: int
+    iso_workflow_count: int
     expected_total_tasks: int
     observed_total_tasks: int
+    wf_toxicity: float
     toxic_proven_initial: bool
     toxic_proven_before_clear: bool
     pre_fault_mode_proven: bool
     post_fault_mode_proven: bool
     promote_dropped_backend_count: int
     iso_dropped_backend_count: int
-    dependents_advanced_during_reset: int
-    promote_phase2_pending_seen_max: int
-    iso_nodes_completed_during_reset: int
-    iso_phase2_pending_seen_max: int
+    promote_workflows_overlapped: int
+    iso_workflows_overlapped: int
+    min_overlap_fraction: float
+    promote_dependents_started_after_clear: bool
+    iso_dependents_started_after_clear: bool
     completed_workflows: int
     output_mismatch_count: int
     failed_task_count: int
@@ -800,12 +814,23 @@ class L36Observation:
     workflow_burst: L36WorkflowBurstObservation | None
 
 
+def _min_overlapped_count(total: int, fraction: float) -> int:
+    """Minimum integer count satisfying ``count / total >= fraction``. Pure."""
+    if total <= 0:
+        return 0
+    return max(1, math.ceil(total * fraction))
+
+
 def decide_l36_verdict(obs: L36Observation) -> VerdictDecision:
-    """Decide L36 verdict across all-mode finalize bursts and workflow phase-2 reply resets. Pure."""
+    """Decide L36 verdict requiring public-timestamp overlap proof before RED. Pure."""
     if not obs.task_bursts or obs.workflow_burst is None:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
     wf = obs.workflow_burst
+
+    # 1. Prove fault overlap strictly from public timestamps (and batch coalescing for batch64),
+    #    with dropped_backend_count as supporting evidence, BEFORE evaluating RED so resets on
+    #    non-target replies (claim/heartbeat/start) become INCONCLUSIVE, never an L36 RED.
     for case in obs.task_bursts:
         toxic_proven = (
             case.toxic_proven_initial
@@ -818,31 +843,48 @@ def decide_l36_verdict(obs: L36Observation) -> VerdictDecision:
             return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
         if case.dropped_backend_count < 1:
             return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        required_tasks = _min_overlapped_count(case.batch_size, case.min_overlap_fraction)
+        if case.tasks_committed_in_window < required_tasks:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if case.requires_batch_proof and (
+            case.warmup_max_same_commit_batch < L36_MIN_BATCH_COALESCED_ROWS
+            or case.max_same_commit_batch_in_window < L36_MIN_BATCH_COALESCED_ROWS
+        ):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     if not (wf.toxic_proven_initial and wf.toxic_proven_before_clear and wf.pre_fault_mode_proven):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     if wf.promote_dropped_backend_count < 1 or wf.iso_dropped_backend_count < 1:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    required_promote = _min_overlapped_count(wf.promote_workflow_count, wf.min_overlap_fraction)
+    required_iso = _min_overlapped_count(wf.iso_workflow_count, wf.min_overlap_fraction)
+    if wf.promote_workflows_overlapped < required_promote:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if wf.iso_workflows_overlapped < required_iso:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if not (wf.promote_dependents_started_after_clear and wf.iso_dependents_started_after_clear):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     burst_labels = [
         f'{c.case_id}({c.execution_mode.value}x{c.batch_size},'
-        f'dropped_pg={c.dropped_backend_count},'
-        f'committed_during_rst={c.committed_while_reset_active})'
+        f'toxicity={c.toxicity:g},'
+        f'overlapped={c.tasks_committed_in_window}/{c.batch_size},'
+        f'max_batch={c.max_same_commit_batch_in_window},'
+        f'dropped_pg={c.dropped_backend_count})'
         for c in obs.task_bursts
     ]
     proof = (
         'reset_peer_verified:'
         + ','.join(burst_labels)
-        + f';wf(promote_dropped_pg={wf.promote_dropped_backend_count},'
-        + f'dep_adv={wf.dependents_advanced_during_reset},'
-        + f'promote_p2_max={wf.promote_phase2_pending_seen_max},'
+        + f';wf(toxicity={wf.wf_toxicity:g},'
+        + f'promote_overlapped={wf.promote_workflows_overlapped}/{wf.promote_workflow_count},'
+        + f'promote_dropped_pg={wf.promote_dropped_backend_count},'
+        + f'iso_overlapped={wf.iso_workflows_overlapped}/{wf.iso_workflow_count},'
         + f'iso_dropped_pg={wf.iso_dropped_backend_count},'
-        + f'iso_done={wf.iso_nodes_completed_during_reset},'
-        + f'iso_p2_max={wf.iso_phase2_pending_seen_max})'
+        + 'no_dep_start_in_window=True)'
     )
 
-    # Evaluate product outcomes BEFORE checking commit/phase2 overlap or post-fault dependent
-    # markers so a real crash/failure caused by reset_peer is reported as RED, never INCONCLUSIVE.
+    # 2. Overlap is empirically proven: any product failure is RED.
     for case in obs.task_bursts:
         task_ok = (
             case.completed_count == case.batch_size
@@ -867,15 +909,7 @@ def decide_l36_verdict(obs: L36Observation) -> VerdictDecision:
     if not wf_ok:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
 
-    # Every product check passed: require positive proof of post-fault execution modes and that
-    # finalize commits and both workflow phase-2 waves actually overlapped active reset_peer.
-    if any(c.committed_while_reset_active < 1 for c in obs.task_bursts):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     if not wf.post_fault_mode_proven:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-    if wf.dependents_advanced_during_reset < 1 and wf.promote_phase2_pending_seen_max < 1:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-    if wf.iso_nodes_completed_during_reset < 1 and wf.iso_phase2_pending_seen_max < 1:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)

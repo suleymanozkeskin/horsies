@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import socket
@@ -94,27 +95,46 @@ def _runtime_execution_observables() -> dict[str, object]:
 
 
 GATE_POLL_INTERVAL_S: Final = 0.02
+L36_GATE_POLL_INTERVAL_S: Final = 0.002
+L36_RETURN_BARRIER_TIMEOUT_S: Final = 2.0
 L1_SHARED_TIMEOUT_MS: Final = 180_000
 L5_SHARED_TIMEOUT_MS: Final = 600_000
+_SHARED_ASYNC_GATE_EVENTS: dict[tuple[str, str], asyncio.Event] = {}
+_SHARED_ASYNC_RETURN_BARRIERS: dict[tuple[str, str], tuple[int, asyncio.Event]] = {}
+_SHARED_THREAD_GATE_LOCK = threading.Lock()
+_SHARED_THREAD_GATE_EVENTS: dict[tuple[str, str], threading.Event] = {}
+_SHARED_THREAD_RETURN_BARRIERS: dict[tuple[str, str], tuple[int, threading.Event]] = {}
 
 
-def _wait_for_gate(run_id: str, gate_name: str, timeout_s: float) -> bool:
+def _wait_for_gate(
+    run_id: str,
+    gate_name: str,
+    timeout_s: float,
+    *,
+    poll_interval_s: float = GATE_POLL_INTERVAL_S,
+) -> bool:
     gate = _run_dir(run_id) / gate_name
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if gate.exists():
             return True
-        time.sleep(GATE_POLL_INTERVAL_S)
+        time.sleep(poll_interval_s)
     return gate.exists()
 
 
-async def _wait_for_gate_async(run_id: str, gate_name: str, timeout_s: float) -> bool:
+async def _wait_for_gate_async(
+    run_id: str,
+    gate_name: str,
+    timeout_s: float,
+    *,
+    poll_interval_s: float = GATE_POLL_INTERVAL_S,
+) -> bool:
     gate = _run_dir(run_id) / gate_name
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if gate.exists():
             return True
-        await asyncio.sleep(GATE_POLL_INTERVAL_S)
+        await asyncio.sleep(poll_interval_s)
     return gate.exists()
 
 
@@ -1025,7 +1045,12 @@ def _run_l36_end_sync_body(
             'ts_wall': time.time(),
         },
     )
-    _wait_for_gate(run_id, f'{case_id}_go', hold_timeout_s)
+    _wait_for_gate(
+        run_id,
+        f'{case_id}_go',
+        hold_timeout_s,
+        poll_interval_s=L36_GATE_POLL_INTERVAL_S,
+    )
     _write_marker(
         run_id,
         f'{case_id}_{item_idx:02d}_returning.json',
@@ -1070,8 +1095,9 @@ async def fault_l36_end_shared_async(
     case_id: str,
     item_idx: int,
     hold_timeout_s: float = 60.0,
+    burst_size: int = 1,
 ) -> Result[str, TaskError]:
-    """Shared-async L36 task: non-blocking gate poll on the shared event loop."""
+    """Shared-async L36 task: non-blocking gate poll and synchronized return barrier."""
     exec_obs = _runtime_execution_observables()
     await asyncio.to_thread(
         _write_marker,
@@ -1087,9 +1113,22 @@ async def fault_l36_end_shared_async(
             'ts_wall': time.time(),
         },
     )
-    await _wait_for_gate_async(run_id, f'{case_id}_go', hold_timeout_s)
-    await asyncio.to_thread(
-        _write_marker,
+    gate_key = (run_id, f'{case_id}_go')
+    gate_event = _SHARED_ASYNC_GATE_EVENTS.get(gate_key)
+    if gate_event is None:
+        gate_event = asyncio.Event()
+        _SHARED_ASYNC_GATE_EVENTS[gate_key] = gate_event
+        await _wait_for_gate_async(
+            run_id,
+            f'{case_id}_go',
+            hold_timeout_s,
+            poll_interval_s=L36_GATE_POLL_INTERVAL_S,
+        )
+        gate_event.set()
+    else:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(gate_event.wait(), timeout=hold_timeout_s)
+    _write_marker(
         run_id,
         f'{case_id}_{item_idx:02d}_returning.json',
         {
@@ -1100,6 +1139,15 @@ async def fault_l36_end_shared_async(
             'ts_wall': time.time(),
         },
     )
+    if burst_size > 1:
+        count, ret_event = _SHARED_ASYNC_RETURN_BARRIERS.get(gate_key, (0, asyncio.Event()))
+        count += 1
+        _SHARED_ASYNC_RETURN_BARRIERS[gate_key] = (count, ret_event)
+        if count >= burst_size:
+            ret_event.set()
+        else:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(ret_event.wait(), timeout=L36_RETURN_BARRIER_TIMEOUT_S)
     return Ok(f'l36_ok:{case_id}:{item_idx}')
 
 
@@ -1115,14 +1163,59 @@ def fault_l36_end_shared_thread(
     case_id: str,
     item_idx: int,
     hold_timeout_s: float = 60.0,
+    burst_size: int = 1,
 ) -> Result[str, TaskError]:
-    return _run_l36_end_sync_body(
-        runtime,
-        run_id=run_id,
-        case_id=case_id,
-        item_idx=item_idx,
-        hold_timeout_s=hold_timeout_s,
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_ready.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ppid': os.getppid(),
+            **_runtime_execution_observables(),
+            'ts_wall': time.time(),
+        },
     )
+    gate_key = (run_id, f'{case_id}_go')
+    is_poller = False
+    with _SHARED_THREAD_GATE_LOCK:
+        gate_event = _SHARED_THREAD_GATE_EVENTS.get(gate_key)
+        if gate_event is None:
+            gate_event = threading.Event()
+            _SHARED_THREAD_GATE_EVENTS[gate_key] = gate_event
+            is_poller = True
+    if is_poller:
+        _wait_for_gate(
+            run_id,
+            f'{case_id}_go',
+            hold_timeout_s,
+            poll_interval_s=L36_GATE_POLL_INTERVAL_S,
+        )
+        gate_event.set()
+    else:
+        gate_event.wait(timeout=hold_timeout_s)
+    _write_marker(
+        run_id,
+        f'{case_id}_{item_idx:02d}_returning.json',
+        {
+            'task_id': str(runtime.task_id),
+            'attempt': runtime.attempt.value,
+            'item_idx': item_idx,
+            'pid': os.getpid(),
+            'ts_wall': time.time(),
+        },
+    )
+    if burst_size > 1:
+        with _SHARED_THREAD_GATE_LOCK:
+            count, ret_event = _SHARED_THREAD_RETURN_BARRIERS.get(gate_key, (0, threading.Event()))
+            count += 1
+            _SHARED_THREAD_RETURN_BARRIERS[gate_key] = (count, ret_event)
+            if count >= burst_size:
+                ret_event.set()
+        ret_event.wait(timeout=L36_RETURN_BARRIER_TIMEOUT_S)
+    return Ok(f'l36_ok:{case_id}:{item_idx}')
 
 
 def _run_l36_wf_step_sync_body(
