@@ -1319,7 +1319,7 @@ find = '''                // The release line refuses at once, also a line that 
 replace = ""
 command = "cargo test -p horsies-core --lib --features web -- a_worker_start_on_a_database_of_an_older_line_is_refused_at_once"
 expect = "fail"
-timeout_minutes = 45
+timeout_minutes = 20
 
 [[check]]
 id = "s8-13-web-action-guard-no-line-match"

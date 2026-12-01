@@ -773,11 +773,18 @@ async fn a_worker_start_on_a_database_of_an_older_line_is_refused_at_once() {
         )),
         resilience(60_000, 0),
     );
-    let started = Instant::now();
 
-    let error = match worker.start_database_with_resilience().await {
-        Ok(outcome) => panic!("a worker of a line not admitted yet cannot start: {outcome:?}"),
-        Err(error) => error,
+    // The start must end within WAIT: a retry would wait at least 45 s (60 s
+    // less the jitter), and a retry budget of 0 sets no end to the retries.
+    let error = match tokio::time::timeout(WAIT, worker.start_database_with_resilience()).await {
+        Err(_elapsed) => panic!(
+            "the worker start did not end within {WAIT:?}: it waits to retry a refusal of the \
+             release line"
+        ),
+        Ok(Ok(outcome)) => {
+            panic!("a worker of a line not admitted yet cannot start: {outcome:?}")
+        }
+        Ok(Err(error)) => error,
     };
 
     assert!(
@@ -791,6 +798,4 @@ async fn a_worker_start_on_a_database_of_an_older_line_is_refused_at_once() {
         "{error}"
     );
     assert!(error.is_retryable(), "{error}");
-    // A retry would wait at least 45 s (60 s less the jitter).
-    assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());
 }
