@@ -11,7 +11,6 @@ that reaches the database fails at once.
 """
 
 from __future__ import annotations
-from datetime import timedelta
 
 import json
 import subprocess

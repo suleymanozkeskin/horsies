@@ -872,7 +872,10 @@ mod tests {
         )
         .unwrap();
         let passed = app.check().unwrap();
-        assert_eq!(passed.app_key_horizon(), KeyHorizon::from_hours(36).unwrap());
+        assert_eq!(
+            passed.app_key_horizon(),
+            KeyHorizon::from_hours(36).unwrap()
+        );
         let text = passed.to_string();
         assert!(
             text.ends_with(

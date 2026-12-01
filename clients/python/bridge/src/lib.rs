@@ -240,9 +240,11 @@ fn key_horizon_refusal(
         Some(key) => horsies_core::EnqueueRetention::from_class_key(key)
             .map_err(|refused| PyValueError::new_err(refused.to_string()))?,
     };
-    Ok(horsies_core::check_key_horizon(task_name, horizon, retention)
-        .err()
-        .map(|refused| refused.to_string()))
+    Ok(
+        horsies_core::check_key_horizon(task_name, horizon, retention)
+            .err()
+            .map(|refused| refused.to_string()),
+    )
 }
 
 /// The text of the key horizon of `horizon_us` microseconds, as `horsies

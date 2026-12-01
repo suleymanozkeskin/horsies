@@ -3751,11 +3751,15 @@ fn the_key_horizon_is_the_fifteenth_migration() {
     );
     assert_eq!(text.matches("\nCREATE FUNCTION ").count(), 0);
     assert_eq!(
-        text.matches("OR p_reservation_window > interval '1825 days' THEN").count(),
+        text.matches("OR p_reservation_window > interval '1825 days' THEN")
+            .count(),
         1
     );
     assert_eq!(text.matches("\nALTER TABLE ").count(), 2);
-    assert!(!text.contains("VALIDATE CONSTRAINT"), "1015 validates the CHECK");
+    assert!(
+        !text.contains("VALIDATE CONSTRAINT"),
+        "1015 validates the CHECK"
+    );
     assert_eq!(
         text.matches(
             "\nALTER TABLE horsies_key_reservations DROP CONSTRAINT \
@@ -3823,7 +3827,10 @@ fn the_key_horizon_validation_is_the_newest_migration() {
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
     );
-    assert_eq!(expected_schema_version(), KEY_HORIZON_VALIDATE_MIGRATION_VERSION);
+    assert_eq!(
+        expected_schema_version(),
+        KEY_HORIZON_VALIDATE_MIGRATION_VERSION
+    );
     assert!(
         !text.contains("public."),
         "the migration names the public schema"
@@ -3897,7 +3904,10 @@ async fn window_check(database: &MigrationTestDatabase) -> (String, bool) {
 /// Claims a key with `window` through the key claim of `database`, in a
 /// transaction that rolls back: the claim's answer, or the SQLSTATE of its
 /// refusal.
-async fn claim_with_window(database: &MigrationTestDatabase, window: &str) -> Result<String, String> {
+async fn claim_with_window(
+    database: &MigrationTestDatabase,
+    window: &str,
+) -> Result<String, String> {
     let client = database.client();
     client
         .batch_execute("BEGIN")
@@ -3983,11 +3993,19 @@ async fn the_key_horizon_migration_admits_1825_days_over_stored_reservations() {
         .get(0);
     assert_eq!(kept, 1);
     assert_eq!(
-        claim_with_window(&database, "157680000000000::bigint * interval '1 microsecond'").await,
+        claim_with_window(
+            &database,
+            "157680000000000::bigint * interval '1 microsecond'"
+        )
+        .await,
         Ok("APPLIED".to_owned())
     );
     assert_eq!(
-        claim_with_window(&database, "157680000000001::bigint * interval '1 microsecond'").await,
+        claim_with_window(
+            &database,
+            "157680000000001::bigint * interval '1 microsecond'"
+        )
+        .await,
         Err("22023".to_owned())
     );
     let refused_insert = database
@@ -5835,6 +5853,8 @@ fn each_migration_declares_how_it_locks() {
             (1011, online),
             (1012, exclusive),
             (1013, online),
+            (1014, online),
+            (1015, online),
         ]
     );
     assert_eq!(
@@ -6462,7 +6482,11 @@ async fn an_exclusive_migration_at_the_own_settled_line_is_a_release_defect() {
         .map(|message| *message)
         .unwrap_or_default();
     assert!(message.contains("release defect"), "{message}");
-    assert!(message.contains("schema migration 1014"), "{message}");
+    let test_version = newest_version(embedded_migrations()) + 1;
+    assert!(
+        message.contains(&format!("schema migration {test_version}")),
+        "{message}"
+    );
     assert!(!relation_exists(&database, "lock_wait_seen").await);
     database.drop().await;
 }

@@ -80,10 +80,12 @@ PostgresConfig(
 #### PgBouncer / Transaction Pooling
 
 ```python
+from datetime import timedelta
 from horsies import AppConfig, OutageTolerance, PostgresConfig, SessionDatabaseSeparate
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr(os.environ["DATABASE_URL_POOLED"]),
         session_database=SessionDatabaseSeparate(
@@ -101,6 +103,7 @@ The rules of the split configuration are on [PgBouncer / Transaction Pooling](/h
 `worker_pool_pre_ping` checks the pool of the worker process. `IsolatedPool(pre_ping=True)` and `SharedPool(pre_ping=True)` check the pool of each child of that kind. When to turn the checks on, and what each check costs, is on [Health Checks at High RTT](/horsies/configuration/remote-postgres/#health-checks-at-high-rtt).
 
 ```python
+from datetime import timedelta
 from horsies import (
     AppConfig, OutageTolerance,
     IsolatedChildren,
@@ -113,6 +116,7 @@ from horsies import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr(os.environ['DATABASE_URL']),
         worker_pool_pre_ping=True,
@@ -135,8 +139,10 @@ config = AppConfig(
 For a pooler that reaps idle connections in less than 30 seconds. See [TCP Keepalives for Idle Pooled Connections](/horsies/configuration/remote-postgres/#tcp-keepalives-for-idle-pooled-connections).
 
 ```python
+from datetime import timedelta
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr(os.environ['DATABASE_URL']),
         tcp_keepalives=TcpKeepalivesOn(idle_seconds=15, interval_seconds=5),

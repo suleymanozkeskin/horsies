@@ -829,7 +829,10 @@ mod tests {
     fn the_payload_holds_the_key_horizon_of_the_key_else_the_task_else_the_app() {
         let app = app_with(config());
         let plain = crate::IdempotencyKey::new("invoice-7").unwrap();
-        assert_eq!(keyed_horizon(&app, plain.clone()), Some(crate::TEST_KEY_HORIZON));
+        assert_eq!(
+            keyed_horizon(&app, plain.clone()),
+            Some(crate::TEST_KEY_HORIZON)
+        );
         assert_eq!(
             keyed_horizon(&app, plain.clone().with_horizon(days(3))),
             Some(days(3))

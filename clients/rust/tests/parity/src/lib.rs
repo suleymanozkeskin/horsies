@@ -305,7 +305,11 @@ pub struct ParityApp {
 ///
 /// Errors: the config refusal, or the first registration refusal.
 pub fn build_app(database_url: &str) -> Result<ParityApp, HorsiesError> {
-    let mut config = AppConfig::from_database_url(database_url, horsies::OutageTolerance::none(), horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"));
+    let mut config = AppConfig::from_database_url(
+        database_url,
+        horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
+    );
     config.database.pool_size = 5;
     config.database.max_overflow = 5;
     config.database.retain_rerun_input_default = true;

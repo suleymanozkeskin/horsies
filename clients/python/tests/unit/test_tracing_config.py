@@ -118,14 +118,14 @@ class TestSetting:
 
     def test_the_setting_is_read_from_its_kind(self) -> None:
         config = AppConfig.model_validate(
-            {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'tracing': {'kind': 'no_tracing'}},
+            {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'idempotency_key_horizon': timedelta(days=1), 'tracing': {'kind': 'no_tracing'}},
         )
         assert config.tracing == NoTracing()
 
     def test_a_setting_of_another_kind_is_refused(self) -> None:
         with pytest.raises(ValidationError):
             AppConfig.model_validate(
-                {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'tracing': {'kind': 'zipkin'}},
+                {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'idempotency_key_horizon': timedelta(days=1), 'tracing': {'kind': 'zipkin'}},
             )
 
     def test_an_attempt_span_is_a_child_of_the_send_span_by_default(self) -> None:
@@ -139,7 +139,7 @@ class TestSetting:
         config = AppConfig.model_validate(
             {
                 'database': _BROKER,
-                'database_outage_tolerance': {'kind': 'none'},
+                'database_outage_tolerance': {'kind': 'none'}, 'idempotency_key_horizon': timedelta(days=1),
                 'tracing': {'kind': 'otel_tracing', 'parentage': {'kind': 'linked_to_send'}},
             },
         )

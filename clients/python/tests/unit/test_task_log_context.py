@@ -250,13 +250,13 @@ class TestTheSetting:
     def test_json_logs_are_accepted_in_both_forms(self) -> None:
         assert AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_BROKER, log_format=JsonLogs()).log_format == JsonLogs()
         assert AppConfig.model_validate(
-            {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'log_format': {'kind': 'json_logs'}},
+            {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'idempotency_key_horizon': timedelta(days=1), 'log_format': {'kind': 'json_logs'}},
         ).log_format == JsonLogs()
 
     def test_another_kind_is_refused(self) -> None:
         with pytest.raises(ValidationError):
             _ = AppConfig.model_validate(
-                {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'log_format': {'kind': 'xml_logs'}},
+                {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'idempotency_key_horizon': timedelta(days=1), 'log_format': {'kind': 'xml_logs'}},
             )
 
 

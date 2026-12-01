@@ -1058,7 +1058,7 @@ def _config_errors(**fields: object) -> list[HorsiesError]:
     """The errors that AppConfig validation raises for `fields`, one or
     collected; empty when the config is valid."""
     try:
-        AppConfig.model_validate({'database': BROKER, 'database_outage_tolerance': {'kind': 'none'}, **fields})
+        AppConfig.model_validate({'database': BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'idempotency_key_horizon': timedelta(days=1), **fields})
     except MultipleValidationErrors as collected:
         return list(collected.report.refusals)
     except HorsiesError as error:
@@ -2015,7 +2015,7 @@ class TestWorkerStateSnapshotInterval:
                 {
                     'queue_mode': QueueMode.DEFAULT,
                     'database': BROKER,
-                    'database_outage_tolerance': {'kind': 'none'},
+                    'database_outage_tolerance': {'kind': 'none'}, 'idempotency_key_horizon': timedelta(days=1),
                     'recovery': {'worker_state_snapshot_interval_ms': 120_000},
                 },
             )

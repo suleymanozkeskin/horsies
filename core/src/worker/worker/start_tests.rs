@@ -534,8 +534,11 @@ async fn a_duration_above_the_maximum_refuses_the_start_unless_recovery_is_off()
         crate::ByteSize::from_mebibytes(256),
     )
     .expect("106 s and 256 MiB are inside their bounds");
-    let mut app_config =
-        AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies", tolerance, crate::test_support::TEST_KEY_HORIZON);
+    let mut app_config = AppConfig::from_database_url(
+        "postgresql://horsies@127.0.0.1:1/horsies",
+        tolerance,
+        crate::test_support::TEST_KEY_HORIZON,
+    );
     let worker = worker_of_app_config(
         unreachable_broker(),
         app_config.clone(),
@@ -578,8 +581,11 @@ async fn the_liveness_rule_takes_the_regain_bound_of_the_declared_duration() {
         crate::ByteSize::from_mebibytes(256),
     )
     .expect("25 s and 256 MiB are inside their bounds");
-    let app_config =
-        AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies", tolerance, crate::test_support::TEST_KEY_HORIZON);
+    let app_config = AppConfig::from_database_url(
+        "postgresql://horsies@127.0.0.1:1/horsies",
+        tolerance,
+        crate::test_support::TEST_KEY_HORIZON,
+    );
     let worker = worker_of_app_config(
         unreachable_broker(),
         app_config,
@@ -634,7 +640,11 @@ async fn a_profile_budget_needs_a_tolerance_and_replaces_the_app_budget() {
     .expect("60 s and 256 MiB are inside their bounds");
     let with = worker_of_profile(
         unreachable_broker(),
-        AppConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies", tolerance, crate::test_support::TEST_KEY_HORIZON),
+        AppConfig::from_database_url(
+            "postgresql://horsies@127.0.0.1:1/horsies",
+            tolerance,
+            crate::test_support::TEST_KEY_HORIZON,
+        ),
         WorkerConfig::default(),
         idle_child_of_any_kind(),
         test_profile(&profile_budget),

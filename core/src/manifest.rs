@@ -681,12 +681,11 @@ mod tests {
             ("OBSERVE_ONLY", SchemaMode::ObserveOnly),
             ("ASSUME_INITIALIZED", SchemaMode::AssumeInitialized),
         ] {
-            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#)
-                .replacen(
-                    "\"schema\": \"MIGRATE_AND_VALIDATE\"",
-                    &format!("\"schema\": \"{wire}\""),
-                    1,
-                );
+            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
+                "\"schema\": \"MIGRATE_AND_VALIDATE\"",
+                &format!("\"schema\": \"{wire}\""),
+                1,
+            );
             let manifest = parse_producer_manifest(&text).expect("a known schema mode");
             assert_eq!(manifest.schema, mode);
         }

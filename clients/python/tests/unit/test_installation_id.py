@@ -157,6 +157,8 @@ class TestInstallationLine:
                 task_count=1,
                 declared_error_codes={},
                 crash_rules={},
+                app_key_horizon=timedelta(days=1),
+                key_horizons={},
                 tracing=NoTracing(),
                 installation=_Recorded(installation_id=STORED),  # pyright: ignore[reportArgumentType]
             )
@@ -164,6 +166,7 @@ class TestInstallationLine:
             'ok: all validations passed\n'
             '  1 task(s) registered\n'
             '  declared error codes: none\n'
+            '  idempotency key horizon: 1 d (app)\n'
             f'  installation id: {STORED}\n'
             '  tracing: off'
         )
@@ -282,7 +285,9 @@ def _mock_app() -> mock.MagicMock:
     app.registered_task_names = mock.MagicMock(return_value=['resize'])
     app.declared_error_codes = mock.MagicMock(return_value={})
     app.crash_rules = mock.MagicMock(return_value={})
+    app.key_horizons = mock.MagicMock(return_value={})
     app.config = mock.MagicMock()
+    app.config.idempotency_key_horizon = timedelta(days=1)
     app.config.tracing = NoTracing()
     app.config.log_format = None
     app.config.database = PostgresConfig(
@@ -315,6 +320,7 @@ class TestCheckCommandLive:
             'ok: all validations passed\n'
             '  1 task(s) registered\n'
             '  declared error codes: none\n'
+            '  idempotency key horizon: 1 d (app)\n'
             f'{NO_TABLE_LINE}\n'
             '  tracing: off\n'
         )

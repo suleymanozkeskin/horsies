@@ -12,9 +12,10 @@ from typing import (
     assert_never,
 )
 from uuid import UUID
-from datetime import datetime, timedelta
+from datetime import datetime
 import psycopg
 from horsies._catalog.manifest import dump_producer_manifest
+from horsies.core.models.key_horizon import SendKey
 from horsies._core import (
     ExecutionClassCoverageRecord,
     ExecutionClassReportRecord,
@@ -865,7 +866,7 @@ def _enqueue_start_of(
 
 
 def _check_key_encodes(
-    task_name: str, idempotency_key: KeyedSend | None,
+    task_name: str, idempotency_key: SendKey | None,
 ) -> Result[None, DatabaseInvalidInput]:
     """Refuse an idempotency key that UTF-8 cannot encode (a lone surrogate)
     before the core's request reads it as UTF-8 text. The refusal is the one
@@ -875,7 +876,7 @@ def _check_key_encodes(
     match idempotency_key:
         case None:
             return Ok(None)
-        case KeyedSend(key=key):
+        case SendKey(key=key):
             try:
                 _ = key.encode('utf-8')
             except UnicodeEncodeError as exc:
@@ -886,6 +887,18 @@ def _check_key_encodes(
             return Ok(None)
         case _ as unreachable:
             assert_never(unreachable)
+
+
+def _core_key(idempotency_key: SendKey | None) -> KeyedSend | None:
+    """The core's key of a send whose key encodes as UTF-8
+    (`_check_key_encodes`). A horizon outside 1 microsecond to 1825 days
+    raises `ValueError`: the client resolves a checked horizon
+    (`horsies.core.models.key_horizon`), so it is a defect."""
+    match idempotency_key:
+        case None:
+            return None
+        case SendKey(key=key, horizon_us=horizon_us):
+            return KeyedSend(key=key, horizon_us=horizon_us)
 
 
 def _rerun_input_policy(retain_rerun_input: bool | None) -> RerunInputPolicy:
@@ -913,7 +926,7 @@ def _enqueue_request(
     task_options: str | None,
     retention_class_key: str,
     retain_rerun_input: bool | None,
-    idempotency_key: KeyedSend | None,
+    idempotency_key: SendKey | None,
     send_kind: SendKind,
     trace: TraceArgument,
 ) -> Result[EnqueueRequest, DatabaseInvalidInput]:
@@ -965,7 +978,7 @@ def _enqueue_request(
         start=start,
         good_until=good_until,
         task_options_json=task_options,
-        idempotency_key=idempotency_key,
+        idempotency_key=_core_key(idempotency_key),
         retention_class_key=retention_class_key,
         rerun_input=_rerun_input_policy(retain_rerun_input),
         send_kind=send_kind.value,
@@ -1255,7 +1268,7 @@ class PostgresBroker:
         task_options: Optional[str] = None,
         retention_class_key: RetentionClassKey | None = DEFAULT_RETENTION_CLASS_KEY,
         retain_rerun_input: Optional[bool] = None,
-        idempotency_key: KeyedSend | None = None,
+        idempotency_key: SendKey | None = None,
         trace: TraceArgument = NO_TRACE_CARRIER,
     ) -> Result[UUID, DatabaseEnqueueError]:
         """Write one PENDING task row, or answer the send that wrote it,
@@ -2300,7 +2313,7 @@ class PostgresBroker:
         delay_seconds: Optional[int] = None,
         good_until: Optional[datetime] = None,
         task_options: Optional[str] = None,
-        idempotency_key: KeyedSend | None = None,
+        idempotency_key: SendKey | None = None,
         retention_class_key: RetentionClassKey | None = DEFAULT_RETENTION_CLASS_KEY,
         retain_rerun_input: Optional[bool] = None,
         trace: TraceArgument = NO_TRACE_CARRIER,

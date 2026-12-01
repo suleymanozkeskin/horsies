@@ -230,8 +230,10 @@ async def payment_status(task_id: UUID) -> JSONResponse:
 
 <!-- check: skip partial -- shows the one changed field of the app config -->
 ```python
+from datetime import timedelta
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

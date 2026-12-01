@@ -271,7 +271,10 @@ async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
             None,
             Some(task_id),
             None,
-            crate::SendKey::Keyed { key: "bind-key", horizon: two_hours },
+            crate::SendKey::Keyed {
+                key: "bind-key",
+                horizon: two_hours,
+            },
             period_days(2),
             Some(false),
             SendKind::First,
@@ -312,7 +315,10 @@ async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
             None,
             Some(task_id),
             None,
-            crate::SendKey::Keyed { key: "different-bind-key", horizon: two_hours },
+            crate::SendKey::Keyed {
+                key: "different-bind-key",
+                horizon: two_hours,
+            },
             period_days(2),
             Some(false),
             SendKind::First,
@@ -349,7 +355,10 @@ async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
             None,
             Some(task_id),
             None,
-            crate::SendKey::Keyed { key: "rejected-bind-key", horizon: two_hours },
+            crate::SendKey::Keyed {
+                key: "rejected-bind-key",
+                horizon: two_hours,
+            },
             period_days(2),
             Some(false),
             SendKind::First,
@@ -467,8 +476,11 @@ async fn a_keyed_send_stores_its_horizon_exact_to_the_microsecond() {
 async fn broker_retain_default_is_inherited_and_explicit_false_wins() {
     let pool = migrated_pool().await;
     clear_enqueue_state(&pool).await;
-    let broker =
-        PostgresBroker::from_test_url_with_enqueue_policy(pool.url(), true, crate::ClientFamily::Rust);
+    let broker = PostgresBroker::from_test_url_with_enqueue_policy(
+        pool.url(),
+        true,
+        crate::ClientFamily::Rust,
+    );
     let sent_at = Utc::now();
 
     let inherited = broker

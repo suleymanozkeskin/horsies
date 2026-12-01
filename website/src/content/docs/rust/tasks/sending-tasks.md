@@ -76,14 +76,24 @@ In a worker child, a send goes through the child's own producer handle, whose po
 
 ```rust
 use chrono::{Duration, Utc};
-use horsies::{SendRetention, TaskSendOptions, WholeSeconds};
+use horsies::{
+    IdempotencyKey, IdempotencyKeyInvalid, KeyHorizon, SendRetention, TaskSendOptions, WholeSeconds,
+};
 
-fn invoice_options(invoice_id: u64) -> TaskSendOptions {
-    TaskSendOptions::new()
+fn invoice_options(invoice_id: u64) -> Result<TaskSendOptions, IdempotencyKeyInvalid> {
+    Ok(TaskSendOptions::new()
         .delay(WholeSeconds::from_secs(60))
         .good_until(Utc::now() + Duration::hours(1))
-        .idempotency_key(format!("invoice-{invoice_id}"))
-        .retention(SendRetention::Forever)
+        .idempotency_key(IdempotencyKey::new(format!("invoice-{invoice_id}"))?)
+        .retention(SendRetention::Forever))
+}
+
+/// A key with its own horizon: it holds the task for 3 days after the task
+/// ends, in place of the task's and the app's horizon.
+fn receipt_options(order_id: u64) -> Result<TaskSendOptions, IdempotencyKeyInvalid> {
+    let three_days = KeyHorizon::from_days(3).expect("three days is a key horizon");
+    let key = IdempotencyKey::new(format!("receipt:{order_id}"))?.with_horizon(three_days);
+    Ok(TaskSendOptions::new().idempotency_key(key))
 }
 ```
 
@@ -91,7 +101,7 @@ fn invoice_options(invoice_id: u64) -> TaskSendOptions {
 |--------|------|
 | `delay(WholeSeconds)` | The task starts no earlier than the delay after the send. The stored row has `enqueue_delay_seconds`. Without it, the task starts when a worker claims it |
 | `good_until(deadline)` | The task expires when no worker started it by `deadline` |
-| `idempotency_key(key)` | Stores the task once per key within the app's reservation window (24 hours): a second send of the same command answers with the task that holds the key |
+| `idempotency_key(IdempotencyKey)` | Stores the task once per key until the key horizon after the end of the task: a second send of the same command answers with the task that holds the key; another command with the key is `IdempotencyKeyConflict`. The horizon is the key's (`IdempotencyKey::with_horizon`), else the task's (`idempotency_key_horizon` attribute), else `AppConfig::idempotency_key_horizon`. A horizon above the retention period of the send's class is `ValidationFailed`, and nothing is written |
 | `retention(SendRetention)` | The retention of the task's history record |
 | `retain_forever()` | `retention(SendRetention::Forever)` |
 

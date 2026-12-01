@@ -696,6 +696,8 @@ Config/broker (HRS-200-HRS-299):
 - HRS-230 OUTAGE_TOLERANCE_INVALID (an outage duration or a held results budget is outside its bound)
 - HRS-231 HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE (a worker profile sets held_results_budget while the app declares OutageTolerance.none())
 - HRS-232 CHECK_INSTALLATION_READ_FAILED (the live check could not read the installation id after the connection check passed: the statement failed, or the row does not decode)
+- HRS-233 KEY_HORIZON_INVALID (an idempotency key horizon is outside 1 microsecond to 1825 days)
+- HRS-234 KEY_HORIZON_ABOVE_RETENTION (the key horizon of a task, its own or the app's, is above the retention period of the task's history record)
 Registry (HRS-300-HRS-399):
 <!-- members: HorsiesErrorCode part -->
 - HRS-300 TASK_NOT_REGISTERED

@@ -53,6 +53,7 @@ def _make_app(retention: RetentionConfig) -> MagicMock:
     app.config.resend_on_transient_error = False
     app.config.payload = PayloadPolicy()
     app.config.retention = retention
+    app.config.idempotency_key_horizon = timedelta(days=1)
     app.are_sends_suppressed.return_value = False
     app.send_telemetry.return_value = NO_SEND_TELEMETRY
     app.validate_queue.return_value = MAPPED_QUEUE
@@ -303,7 +304,8 @@ class TestEveryPathResolvesAlike:
         """Rides the same bypass; fixed with it rather than left behind."""
         stamped = _stamp(_make_app(_MAPPED), path, idempotency_key='k1')
 
-        assert stamped['idempotency_key'] == 'k1'
+        assert stamped['idempotency_key'].key == 'k1'
+        assert stamped['idempotency_key'].horizon_us == 86_400_000_000
 
 
 def test_a_class_key_string_is_refused_with_the_replacement() -> None:

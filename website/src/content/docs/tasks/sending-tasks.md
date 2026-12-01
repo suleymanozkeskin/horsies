@@ -268,9 +268,50 @@ In an async function, use `send_async()` and `resend_async()`.
 
 ### Make a Send Repeatable
 
-Pass `idempotency_key` to `with_options()`, as in the example above. A repeat of the same send returns `Ok(TaskHandle)` for the first task. A repeat with another command returns `Err(TaskSendIdempotencyKeyConflict)`, whose `owner_task_id` names the first task. A key outside 1 to 255 UTF-8 bytes returns `Err(TaskSendValidationFailed)`, and nothing is written. The key rules and the reservation window are on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key).
+Pass `idempotency_key` to `with_options()`, as in the example above. A repeat of the same send returns `Ok(TaskHandle)` for the first task. A repeat with another command returns `Err(TaskSendIdempotencyKeyConflict)`, whose `owner_task_id` names the first task. A key outside 1 to 255 UTF-8 bytes returns `Err(TaskSendValidationFailed)`, and nothing is written. The key rules are on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key).
 
-The reservation window is the `idempotency_reservation_window` argument of `PostgresBroker`. `AppConfig` has no field for it, so `app.get_broker()` uses the default of 24 hours.
+### The Key Horizon
+
+A key holds its task while the task is live and for the key horizon after the task ends. After the horizon the key is free, and a send with it starts a new task. The database measures the horizon on its own clock.
+
+The horizon is declared at three levels. A send takes the key's horizon, else the task's, else the app's:
+
+| Level | Where | Required |
+|-------|-------|----------|
+| App | `AppConfig(idempotency_key_horizon=timedelta(...))` | Yes |
+| Task | `@app.task(..., idempotency_key_horizon=timedelta(...))` | No |
+| Key | `with_options(idempotency_key=IdempotencyKey(key, horizon=timedelta(...)))` | No |
+
+```python
+from datetime import timedelta
+
+from horsies import Err, IdempotencyKey, Ok, Result, TaskError
+
+from myapp.instance import app
+
+
+@app.task('send_invoice', idempotency_key_horizon=timedelta(days=7))
+def send_invoice(*, order_id: str) -> Result[None, TaskError]:
+    return Ok(None)
+
+
+def send_invoice_once(order_id: str) -> None:
+    key = IdempotencyKey(f'invoice:{order_id}', horizon=timedelta(days=3))
+    match send_invoice.with_options(idempotency_key=key).send(order_id=order_id):
+        case Ok(handle):
+            print(f'invoice task {handle.task_id}')
+        case Err(error):
+            print(f'invoice not queued: {error.code}')
+```
+
+Bounds:
+
+- Each horizon is from 1 microsecond to 1825 days. A value outside raises `ConfigurationError` with `KEY_HORIZON_INVALID` where it is declared (the config, the decorator or `IdempotencyKey`).
+- The horizon of a task (its own, else the app's) must be at most the retention period of the task's history record: its queue's `queue_retention`, else the 30-day default. A longer one raises `ConfigurationError` with `KEY_HORIZON_ABOVE_RETENTION` when the task is defined. After the record is gone, a repeat would name a task that cannot be read.
+- A send whose horizon is above the retention period of its own class (a key horizon, or a shorter `retention=`) returns `Err(TaskSendValidationFailed)`, and nothing is written. A record kept forever caps the horizon at 1825 days.
+- A repeat with the same key and another horizon is still a repeat: the first reservation keeps its horizon.
+
+`horsies check` prints the app's horizon and the horizon of each task, with the level that declares it.
 
 ## Things to Avoid
 
@@ -346,6 +387,7 @@ The resend methods take a `TaskSendResendable`: `TaskSendEnqueueFailed` or `Task
 Set `resend_on_transient_error=True` in `AppConfig` to resend a transient enqueue failure before the send returns the error. The default is `False`. The resend rules are on [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#resend-transient-failures).
 
 ```python
+from datetime import timedelta
 from horsies import AppConfig, OutageTolerance, Horsies, QueueMode
 
 from myapp.config import database_config
@@ -353,6 +395,7 @@ from myapp.config import database_config
 app = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=database_config,
         resend_on_transient_error=True,
@@ -416,12 +459,6 @@ The class is snapshotted on the row at enqueue and decides which history
 partition the record moves to at terminalization; it cannot be changed
 afterwards. A resend replays the class its original send chose, so editing
 `queue_retention` governs later sends and never reaches a task in flight.
-
-### `PostgresBroker(config, *, idempotency_reservation_window: timedelta | None = None, ...)`
-
-| Parameter | Type | Default | Description |
-| --------- | ---- | ------- | ----------- |
-| `idempotency_reservation_window` | `timedelta \| None` | 24 hours | Time that a key stays reserved after its task is terminal. Must be greater than zero and at most 30 days. The constructor raises `ValueError` outside this range |
 
 ### `.resend(error) -> TaskSendResult[TaskHandle[T]]`
 

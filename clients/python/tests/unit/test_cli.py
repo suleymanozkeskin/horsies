@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from horsies.core.models.outage_tolerance import OutageTolerance
+from horsies.core.models.key_horizon import TaskKeyHorizon
 from horsies._catalog import worker_manifest as wire
 from horsies.core.app import Horsies
 from horsies._core import crash_rule_of_stored_options
@@ -623,6 +624,7 @@ def _make_mock_app() -> MagicMock:
     app.import_task_modules = MagicMock()
     app.registered_task_names = MagicMock(return_value=[])
     app.crash_rules = MagicMock(return_value={})
+    app.key_horizons = MagicMock(return_value={})
 
     # Config sub-objects
     queue_mode = MagicMock()
@@ -651,6 +653,7 @@ def _make_mock_app() -> MagicMock:
         'default': WorkerProfile(isolated=IsolatedChildren(count=1)),
     }
     app.config.tracing = NoTracing()
+    app.config.idempotency_key_horizon = timedelta(days=1)
     return app
 
 
@@ -1247,6 +1250,7 @@ class TestCheckCommand:
             'ok: all validations passed\n'
             '  2 task(s) registered\n'
             '  declared error codes: none\n'
+            '  idempotency key horizon: 1 d (app)\n'
             '  tracing: off\n'
         )
 
@@ -1279,6 +1283,7 @@ class TestCheckCommand:
             '  declared error codes:\n'
             '    charge: RATE_LIMITED, CARD_DECLINED\n'
             '    send_mail: BOUNCED\n'
+            '  idempotency key horizon: 1 d (app)\n'
             '  tracing: off\n'
         )
 
@@ -1339,6 +1344,37 @@ class TestCheckCommand:
             '    charge_card: ends FAILED on a crash; a crash is never retried\n'
             '    send_receipt: retried after a crash, at most 4 attempts\n'
             '    sync_ledger: ends FAILED on a crash; a crash is never retried\n'
+            '  idempotency key horizon: 1 d (app)\n'
+            '  tracing: off\n'
+        )
+
+    @patch('horsies.core.cli.setup_logging', autospec=True)
+    @patch('horsies.core.cli.discover_app', autospec=True)
+    def test_the_success_text_prints_the_key_horizon_of_each_task_in_name_order(
+        self,
+        mock_discover: MagicMock,
+        _mock_logging: MagicMock,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        app = _make_mock_app()
+        app.registered_task_names.return_value = ['refund', 'receipt']
+        app.declared_error_codes.return_value = {}
+        app.config.idempotency_key_horizon = timedelta(hours=36)
+        app.key_horizons.return_value = {
+            'refund': TaskKeyHorizon(timedelta(hours=36), 'app'),
+            'receipt': TaskKeyHorizon(timedelta(days=7), 'task'),
+        }
+        mock_discover.return_value = (app, 'app', 'my.mod', None)
+
+        with pytest.raises(SystemExit) as exc_info:
+            check_command(_make_check_namespace())
+        assert exc_info.value.code == 0
+
+        # The lines of the Rust client's `CheckPassed`, then the tracing line.
+        assert capsys.readouterr().out.endswith(
+            '  idempotency key horizon: 36 h (app)\n'
+            '    receipt: 7 d (task)\n'
+            '    refund: 36 h (app)\n'
             '  tracing: off\n'
         )
 

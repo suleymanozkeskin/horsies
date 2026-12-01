@@ -1103,7 +1103,11 @@ fn the_key_horizon_maps_to_the_config_and_refuses_each_bound() {
     );
     for refused in [0_u64, crate::KEY_HORIZON_MAX_MICROS + 1] {
         document["idempotency_key_horizon"] = json!(refused);
-        assert_eq!(refused_path(&document), "idempotency_key_horizon", "{refused}");
+        assert_eq!(
+            refused_path(&document),
+            "idempotency_key_horizon",
+            "{refused}"
+        );
     }
 }
 

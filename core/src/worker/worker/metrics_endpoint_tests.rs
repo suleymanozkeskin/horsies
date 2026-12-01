@@ -45,7 +45,11 @@ const SNAPSHOT_INTERVAL_MS: u64 = 1_000;
 /// The app config of the test worker: the snapshot every second, a claim
 /// loop that polls every 100 ms.
 fn test_app_config(url: &str) -> AppConfig {
-    let mut config = AppConfig::from_database_url(url, crate::OutageTolerance::none(), crate::test_support::TEST_KEY_HORIZON);
+    let mut config = AppConfig::from_database_url(
+        url,
+        crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
+    );
     config.recovery.worker_state_snapshot_interval_ms = SNAPSHOT_INTERVAL_MS;
     config.resilience.notify_poll_interval_ms = 100;
     config

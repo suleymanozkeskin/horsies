@@ -97,6 +97,7 @@ Each refusal writes nothing and is not retryable. The message names the task and
 `app.rerun_task_in_async` is `rerun_task_in_async` with the tracing setting of the app. With `AppConfig(tracing=OtelTracing())`, the new task stores the trace carrier of the caller's current OpenTelemetry context, with its trace id. Each attempt of the new task is then a child of the caller's span. The rerun opens no span of its own.
 
 ```python
+from datetime import timedelta
 from opentelemetry import trace
 from pydantic import SecretStr
 
@@ -105,6 +106,7 @@ from horsies import AppConfig, OutageTolerance, Horsies, OtelTracing, PostgresCo
 app = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
         ),

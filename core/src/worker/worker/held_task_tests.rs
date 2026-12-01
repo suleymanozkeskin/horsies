@@ -397,7 +397,11 @@ async fn the_stop_waits_for_an_outcome_write_that_is_tried_again() {
     let dir = test_dir("held-task-write-retry");
     let pid_file = dir.join("child.pid");
     let worker = worker_holding_one_task(
-        AppConfig::from_database_url(database.url(), crate::OutageTolerance::none(), crate::test_support::TEST_KEY_HORIZON),
+        AppConfig::from_database_url(
+            database.url(),
+            crate::OutageTolerance::none(),
+            crate::test_support::TEST_KEY_HORIZON,
+        ),
         &pid_file,
         SHORT_DRAIN_SECS,
     )

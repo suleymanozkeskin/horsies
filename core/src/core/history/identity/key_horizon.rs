@@ -245,7 +245,11 @@ impl EffectiveKeyHorizon {
     /// The horizon of a send: the key's, else the task's, else the app's.
     /// `task` and `key` are `None` when that level declares no horizon.
     /// Pure.
-    pub const fn resolve(app: KeyHorizon, task: Option<KeyHorizon>, key: Option<KeyHorizon>) -> Self {
+    pub const fn resolve(
+        app: KeyHorizon,
+        task: Option<KeyHorizon>,
+        key: Option<KeyHorizon>,
+    ) -> Self {
         match (key, task) {
             (Some(horizon), _) => Self {
                 horizon,
@@ -323,7 +327,10 @@ impl KeyHorizonAboveRetention {
     pub fn to_horsies_error(&self, source: KeyHorizonSource) -> HorsiesError {
         HorsiesError::new(self.to_string())
             .with_code(HorsiesErrorCode::KeyHorizonAboveRetention)
-            .with_note(format!("the horizon is declared at the {} level", source.as_str()))
+            .with_note(format!(
+                "the horizon is declared at the {} level",
+                source.as_str()
+            ))
             .with_help(format!(
                 "declare a key horizon of at most {}, or keep the task's history record longer \
                  (AppConfig.retention.queue_retention)",
@@ -429,9 +436,18 @@ mod tests {
 
     #[test]
     fn each_constructor_counts_its_unit() {
-        assert_eq!(KeyHorizon::from_seconds(2).map(KeyHorizon::micros), Ok(2_000_000));
-        assert_eq!(KeyHorizon::from_minutes(3).map(KeyHorizon::micros), Ok(180_000_000));
-        assert_eq!(KeyHorizon::from_hours(4).map(KeyHorizon::micros), Ok(14_400_000_000));
+        assert_eq!(
+            KeyHorizon::from_seconds(2).map(KeyHorizon::micros),
+            Ok(2_000_000)
+        );
+        assert_eq!(
+            KeyHorizon::from_minutes(3).map(KeyHorizon::micros),
+            Ok(180_000_000)
+        );
+        assert_eq!(
+            KeyHorizon::from_hours(4).map(KeyHorizon::micros),
+            Ok(14_400_000_000)
+        );
         assert_eq!(days(5).micros(), 432_000_000_000);
         assert_eq!(
             KeyHorizon::from_duration(Duration::from_micros(1_500)).map(KeyHorizon::micros),
@@ -456,7 +472,9 @@ mod tests {
             days(1)
         );
         assert!(serde_json::from_str::<KeyHorizon>("0").is_err());
-        assert!(serde_json::from_str::<KeyHorizon>(&(KEY_HORIZON_MAX_MICROS + 1).to_string()).is_err());
+        assert!(
+            serde_json::from_str::<KeyHorizon>(&(KEY_HORIZON_MAX_MICROS + 1).to_string()).is_err()
+        );
     }
 
     #[test]
@@ -465,7 +483,10 @@ mod tests {
         assert_eq!(KeyHorizon::from_hours(36).unwrap().to_string(), "36 h");
         assert_eq!(KeyHorizon::from_minutes(90).unwrap().to_string(), "90 min");
         assert_eq!(KeyHorizon::from_seconds(2).unwrap().to_string(), "2 s");
-        assert_eq!(KeyHorizon::from_micros(1_500).unwrap().to_string(), "1500 µs");
+        assert_eq!(
+            KeyHorizon::from_micros(1_500).unwrap().to_string(),
+            "1500 µs"
+        );
     }
 
     #[test]
@@ -500,7 +521,10 @@ mod tests {
 
     #[test]
     fn a_horizon_at_the_cap_passes_and_above_it_is_refused() {
-        assert_eq!(check_key_horizon("receipt", days(7), period(7)), Ok(days(7)));
+        assert_eq!(
+            check_key_horizon("receipt", days(7), period(7)),
+            Ok(days(7))
+        );
         let above = KeyHorizon::from_micros(7 * MICROS_PER_DAY + 1).unwrap();
         let refused = check_key_horizon("receipt", above, period(7)).unwrap_err();
         assert_eq!(
@@ -529,8 +553,11 @@ mod tests {
 
     #[test]
     fn an_invalid_horizon_names_its_code() {
-        let error = KeyHorizonInvalid::NotPositive.to_horsies_error("AppConfig.idempotency_key_horizon");
+        let error =
+            KeyHorizonInvalid::NotPositive.to_horsies_error("AppConfig.idempotency_key_horizon");
         assert_eq!(error.code, Some(HorsiesErrorCode::KeyHorizonInvalid));
-        assert!(error.message.starts_with("AppConfig.idempotency_key_horizon: "));
+        assert!(error
+            .message
+            .starts_with("AppConfig.idempotency_key_horizon: "));
     }
 }

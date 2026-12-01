@@ -746,19 +746,23 @@ const MIGRATION_SOURCES: [MigrationSource; 16] = [
     // The migration builds no index, publishes no reader and writes no row.
     // It replaces horsies_key_reservation_claim in place (the window bound)
     // and replaces the CHECK horsies_key_reservations_window_range (dropped,
-    // then added NOT VALID; migration 1015 validates it).
+    // then added NOT VALID; migration 1015 validates it). Online: the DROP
+    // and the ADD ... NOT VALID hold ACCESS EXCLUSIVE for a catalog change
+    // only; no row is read.
     MigrationSource {
         version: LATER_MIGRATION_FILES[13].0,
         description: "key horizon",
         script: SqlScript::new("migration_1014_key_horizon", LATER_MIGRATION_FILES[13].2),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
         exact_indexes: &[],
         retired_indexes: &[],
     },
     // The migration builds no index, publishes no reader and writes no row.
     // It validates the CHECK horsies_key_reservations_window_range of
-    // migration 1014, in its own transaction.
+    // migration 1014, in its own transaction. Online: VALIDATE CONSTRAINT
+    // reads the rows under SHARE UPDATE EXCLUSIVE, which keyed sends pass.
     MigrationSource {
         version: LATER_MIGRATION_FILES[14].0,
         description: "key horizon validate",
@@ -768,6 +772,7 @@ const MIGRATION_SOURCES: [MigrationSource; 16] = [
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
         exact_indexes: &[],
         retired_indexes: &[],
     },

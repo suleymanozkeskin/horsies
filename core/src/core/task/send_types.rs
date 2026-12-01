@@ -139,7 +139,9 @@ impl TaskSendPayload {
             ),
             field(
                 "idempotency_key",
-                RecordValue::OptionalStr(self.idempotency_key.as_ref().map(|sent| sent.key.as_str())),
+                RecordValue::OptionalStr(
+                    self.idempotency_key.as_ref().map(|sent| sent.key.as_str()),
+                ),
             ),
             field(
                 "idempotency_key_horizon_us",

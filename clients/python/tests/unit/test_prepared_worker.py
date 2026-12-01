@@ -81,7 +81,6 @@ def _manifest_json(profile: str | None) -> str:
         tasks={'app.tasks.add': TaskFacts(execution=Execution.ISOLATED, error_codes=())},
         handlers=(),
         child_launch=launch,
-        idempotency_reservation_window=timedelta(minutes=1),
     )
     return wire.dump_worker_manifest(manifest)
 

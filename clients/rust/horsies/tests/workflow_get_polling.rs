@@ -138,7 +138,11 @@ async fn start_one_node_workflow(url: &str, name: &str) -> Uuid {
 /// Checks that the workflow is RUNNING: that read opens the connection of
 /// the app's core pool.
 async fn listener_refused_handle(url: &str, workflow_id: Uuid) -> WorkflowHandle<u32> {
-    let mut config = AppConfig::from_database_url(url, horsies::OutageTolerance::none(), horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"));
+    let mut config = AppConfig::from_database_url(
+        url,
+        horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
+    );
     config.database.session_database = horsies::SessionDatabase::Separate {
         url: format!(
             "postgresql://postgres:none@127.0.0.1:1/listener_refused_{}",

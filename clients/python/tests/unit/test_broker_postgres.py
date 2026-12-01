@@ -93,6 +93,7 @@ from horsies.core.models.tasks import (
 )
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
 from horsies.core.types.status import TaskAttemptOutcome, TaskStatus
+from horsies.core.models.key_horizon import SendKey
 
 
 # ---------------------------------------------------------------------------
@@ -409,7 +410,7 @@ class TestEnqueueThroughCore:
                 broker,
                 send_kind=SendKind.REPEAT,
                 delay_seconds=30,
-                idempotency_key='order-17',
+                idempotency_key=SendKey(key='order-17', horizon_us=86_400_000_000),
                 retain_rerun_input=False,
                 priority=50,
             )
@@ -420,7 +421,8 @@ class TestEnqueueThroughCore:
         assert built['input_json'] == '{"x":1}'
         assert built['priority'] == 50
         assert built['send_kind'] == 'REPEAT'
-        assert built['idempotency_key'] == 'order-17'
+        assert built['idempotency_key'].key == 'order-17'
+        assert built['idempotency_key'].horizon_us == 86_400_000_000
         assert built['retention_class_key'] == 'standard_30d'
         assert built['rerun_input'] == 'DROP'
         assert isinstance(built['start'], CoreStartAfterDelay)
@@ -2105,7 +2107,7 @@ class TestEnqueueInputRefusal:
             task_id=SEND_TASK_ID,
             send_kind=SendKind.FIRST,
             sent_at=datetime.now(timezone.utc),
-            idempotency_key=key,
+            idempotency_key=SendKey(key=key, horizon_us=86_400_000_000),
         )
 
         _assert_refused_with_cause(
@@ -2122,7 +2124,7 @@ class TestEnqueueInputRefusal:
             task_id=SEND_TASK_ID,
             send_kind=SendKind.FIRST,
             sent_at=datetime.now(timezone.utc),
-            idempotency_key='\ud800',
+            idempotency_key=SendKey(key='\ud800', horizon_us=86_400_000_000),
         )
 
         cause_text = (
@@ -2162,6 +2164,7 @@ class TestEnqueueInputRefusal:
         app.config.queue_mode.name = 'DEFAULT'
         app.config.resend_on_transient_error = False
         app.config.payload = PayloadPolicy()
+        app.config.idempotency_key_horizon = timedelta(days=1)
         app.are_sends_suppressed.return_value = False
         app.send_telemetry.return_value = NO_SEND_TELEMETRY
         app.validate_queue.return_value = 'default'

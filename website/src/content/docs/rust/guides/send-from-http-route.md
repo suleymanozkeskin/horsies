@@ -145,7 +145,7 @@ A client that repeats a request after a 503 sends the same `Idempotency-Key` hea
 <!-- rust-check: skip partial -- replaces the handler of the block above -->
 ```rust
 use axum::http::HeaderMap;
-use horsies::TaskSendOptions;
+use horsies::{IdempotencyKey, TaskSendOptions};
 
 async fn authorize(
     State(app): State<SharedApp>,
@@ -170,6 +170,16 @@ async fn authorize(
                 .into_response();
         }
     };
+    let key = match IdempotencyKey::new(key) {
+        Ok(key) => key,
+        Err(_too_long_or_empty) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "IDEMPOTENCY_KEY_INVALID" })),
+            )
+                .into_response();
+        }
+    };
     let options = TaskSendOptions::new().idempotency_key(key);
     match authorize_payment::with_options(options)
         .send(&app, order_id, body.amount_cents)
@@ -188,8 +198,8 @@ async fn authorize(
 - A repeat with the same key and the same command returns `Ok(handle)` of the first task. The handler answers 202 with the same task id.
 - A send with the same key and another command is `Err(TaskSendError::IdempotencyKeyConflict)`. The handler answers 409. `owner_task_id` names the task that holds the key.
 - The conflict is not retryable. A repeat of the same call returns the same conflict while the other task holds the key. `resend` refuses it. The caller sends the same command, or uses another key.
-- The reservation of a key ends `reservation_window` after its task finishes. A send with the key after that time starts a new task.
-- A key must have 1 to 255 UTF-8 bytes. A key outside the size is `Err(TaskSendError::ValidationFailed)`.
+- A key holds its task until the key horizon after the task finishes: the key's horizon, else the task's, else `AppConfig::idempotency_key_horizon`. A send with the key after that time starts a new task.
+- A key must have 1 to 255 UTF-8 bytes. `IdempotencyKey::new` refuses a key outside the size; the handler answers 400.
 
 ### Send Without Reading the Result
 
@@ -288,7 +298,7 @@ Register the handler with `.route("/payments/{task_id}", get(payment_status))`, 
 ```rust
 let config = AppConfig {
     resend_on_transient_error: true,
-    ..AppConfig::from_database_url(DATABASE_URL, horsies::OutageTolerance::none())
+    ..AppConfig::from_database_url(DATABASE_URL, horsies::OutageTolerance::none(), horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"))
 };
 ```
 

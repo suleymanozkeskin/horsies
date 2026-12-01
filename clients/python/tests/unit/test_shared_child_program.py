@@ -6,7 +6,6 @@ and the stop frame, and reads the child's frames.
 """
 
 from __future__ import annotations
-from datetime import timedelta
 
 import os
 import socket

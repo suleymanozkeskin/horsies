@@ -690,8 +690,11 @@ async fn a_separate_session_url_counts_its_session_pool_against_the_server() {
     assert_eq!(without_session_pool, u64::from(usable));
     assert!(total > u64::from(usable));
     let database_url = migrated_database_url().await;
-    let mut config =
-        AppConfig::from_database_url(database_url.clone(), crate::OutageTolerance::none(), crate::test_support::TEST_KEY_HORIZON);
+    let mut config = AppConfig::from_database_url(
+        database_url.clone(),
+        crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
+    );
     config.database.session_database = crate::core::config::SessionDatabase::Separate {
         url: with_application_name(&database_url, "horsies_session_pool_check"),
     };

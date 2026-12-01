@@ -64,7 +64,11 @@ fn build_app() -> Result<Horsies, HorsiesError> {
     let config = AppConfig {
         schedule: Some(schedule),
         worker_profiles: BTreeMap::from([(DEFAULT_PROFILE.to_owned(), isolated_profile())]),
-        ..AppConfig::from_database_url(database_url(), horsies::OutageTolerance::none(), horsies::KeyHorizon::from_days(1)?)
+        ..AppConfig::from_database_url(
+            database_url(),
+            horsies::OutageTolerance::none(),
+            horsies::KeyHorizon::from_days(1)?,
+        )
     };
     let mut app = Horsies::new(config)?;
     let _record_heartbeat = record_heartbeat::register(&mut app)?;

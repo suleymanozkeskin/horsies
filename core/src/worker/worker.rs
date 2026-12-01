@@ -3429,7 +3429,11 @@ mod tests {
                 crate::ClientFamily::Rust,
             )),
             crate::test_support::child_specs::no_child_specs(),
-            AppConfig::from_database_url(url, crate::OutageTolerance::none(), crate::test_support::TEST_KEY_HORIZON),
+            AppConfig::from_database_url(
+                url,
+                crate::OutageTolerance::none(),
+                crate::test_support::TEST_KEY_HORIZON,
+            ),
             WorkerConfig::default(),
             SelectedProfile {
                 name: "default".to_owned(),
@@ -3461,7 +3465,11 @@ mod tests {
                 crate::ClientFamily::Rust,
             )),
             crate::test_support::child_specs::no_child_specs(),
-            AppConfig::from_database_url(url, crate::OutageTolerance::none(), crate::test_support::TEST_KEY_HORIZON),
+            AppConfig::from_database_url(
+                url,
+                crate::OutageTolerance::none(),
+                crate::test_support::TEST_KEY_HORIZON,
+            ),
             WorkerConfig::default(),
             SelectedProfile {
                 name: "empty".to_owned(),
@@ -3507,7 +3515,11 @@ mod tests {
                     crate::ClientFamily::Rust,
                 )),
                 crate::test_support::child_specs::no_child_specs(),
-                AppConfig::from_database_url(url, crate::OutageTolerance::none(), crate::test_support::TEST_KEY_HORIZON),
+                AppConfig::from_database_url(
+                    url,
+                    crate::OutageTolerance::none(),
+                    crate::test_support::TEST_KEY_HORIZON,
+                ),
                 WorkerConfig::default(),
                 SelectedProfile {
                     name: name.to_owned(),

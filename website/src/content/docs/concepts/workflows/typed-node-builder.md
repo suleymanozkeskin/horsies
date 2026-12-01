@@ -15,11 +15,13 @@ The `.node()` method on `TaskFunction` creates `TaskNode` instances with static 
 ### Basic Usage
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 ))
 

@@ -28,7 +28,6 @@ pub use horsies_core::core::config::{
     TcpKeepalivesConfig, TcpUserTimeoutConfig,
 };
 pub use horsies_core::manifest::PoolRecycle;
-pub use horsies_core::{KeyHorizon, KeyHorizonInvalid, KEY_HORIZON_MAX_DAYS};
 pub use horsies_core::{
     mask_database_url, AppConfig, AppConfigError, CronEnumTerm, CronNumericTerm, CronOrdinal,
     CronSchedule, CustomQueueConfig, CustomQueueConfigError, DailySchedule, DaySelector,
@@ -38,6 +37,7 @@ pub use horsies_core::{
     RetentionConfigError, ScheduleConfig, SchedulePattern, TaskSchedule, Weekday, WeeklySchedule,
     WorkerResilienceConfig,
 };
+pub use horsies_core::{KeyHorizon, KeyHorizonInvalid, KEY_HORIZON_MAX_DAYS};
 
 /// The refusals of the rules that only a Rust app has, in profile name
 /// order. Pure.
@@ -87,8 +87,11 @@ mod tests {
     /// `NoPreload` is not.
     #[test]
     fn a_profile_with_a_preload_is_refused_with_its_path() {
-        let mut config =
-            AppConfig::from_database_url("postgresql://db/horsies", crate::OutageTolerance::none(), crate::TEST_KEY_HORIZON);
+        let mut config = AppConfig::from_database_url(
+            "postgresql://db/horsies",
+            crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
+        );
         for (name, preload) in [
             ("app", ChildPreload::App),
             ("library", ChildPreload::Library),
@@ -118,8 +121,11 @@ mod tests {
     /// path and its bounds.
     #[test]
     fn horsies_new_refuses_every_profile_value_outside_its_bound_at_once() {
-        let mut config =
-            AppConfig::from_database_url("postgresql://db/horsies", crate::OutageTolerance::none(), crate::TEST_KEY_HORIZON);
+        let mut config = AppConfig::from_database_url(
+            "postgresql://db/horsies",
+            crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
+        );
         let _previous = config.worker_profiles.insert(
             "web".to_owned(),
             WorkerProfile {
@@ -152,8 +158,11 @@ mod tests {
 
     #[test]
     fn a_config_without_profiles_has_no_rust_refusal() {
-        let config =
-            AppConfig::from_database_url("postgresql://db/horsies", crate::OutageTolerance::none(), crate::TEST_KEY_HORIZON);
+        let config = AppConfig::from_database_url(
+            "postgresql://db/horsies",
+            crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
+        );
         assert!(rust_config_refusals(&config).is_empty());
     }
 }

@@ -23,10 +23,10 @@ What a worker, a scheduler and a check do is on the shared pages: [Worker Archit
 ```rust
 use std::process::ExitCode;
 
-use horsies::{AppConfig, OutageTolerance, Horsies, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, ValidationReport};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
     Horsies::new(config)
 }
 
@@ -57,10 +57,10 @@ A binary with a command line of its own (for example a service that also runs ot
 ```rust
 use std::process::ExitCode;
 
-use horsies::{AppConfig, OutageTolerance, ChildHostExit, ChildMode, Horsies, ValidationReport, WorkerRunOptions};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, ChildHostExit, ChildMode, Horsies, ValidationReport, WorkerRunOptions};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
     Horsies::new(config)
 }
 
@@ -224,10 +224,10 @@ A check that passes prints its text on stdout and exits with code 0. The text ho
 use std::process::ExitCode;
 
 use horsies::cli::LogFormat;
-use horsies::{AppConfig, OutageTolerance, Horsies, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, ValidationReport};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
     Horsies::new(config)
 }
 

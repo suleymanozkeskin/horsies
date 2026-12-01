@@ -27,7 +27,6 @@ from horsies._catalog.manifest import (
     KEEPALIVE_SECONDS_MIN,
     MANIFEST_VERSION,
     POOL_CONNECTIONS_MAX,
-    RESERVATION_WINDOW_MICROS_MAX,
     POOL_SIZE_MAX,
     TCP_USER_TIMEOUT_MS_MAX,
     WHOLE_SECONDS_MAX,
@@ -47,16 +46,11 @@ from horsies._catalog.manifest import (
 )
 from horsies.core.errors import ConfigurationError, HorsiesErrorCode
 from horsies.core.models.retention import RetentionConfig
-from horsies.core.history.identity.keys import (
-    IDEMPOTENCY_WINDOW_MAX,
-    validate_reservation_window,
-)
 import horsies.core.manifest as manifest_module
 from horsies._core import InstallCoverage
 from horsies.core.manifest import (
     core_database_url,
     install_coverage_of,
-    reservation_window_micros,
     tcp_keepalives_of,
     tcp_user_timeout_of,
     to_producer_manifest,
@@ -96,7 +90,7 @@ OUTSIDE_PRODUCER_MANIFEST: Final[frozenset[str]] = frozenset(
 # Manifest paths that come from to_producer_manifest's parameters or from
 # the manifest version, not from PostgresConfig.
 NOT_FROM_CONFIG: Final[frozenset[str]] = frozenset(
-    {'manifest_version', 'schema', 'send.idempotency_reservation_window'},
+    {'manifest_version', 'schema'},
 )
 
 # Most nesting levels of a manifest document. The producer manifest has 3.
@@ -150,7 +144,6 @@ def test_every_manifest_field_has_a_source() -> None:
     manifest = to_producer_manifest(
         _config_with_every_value_set(),
         schema='MIGRATE_AND_VALIDATE',
-        idempotency_reservation_window=timedelta(seconds=60),
     )
     document: object = json.loads(dump_producer_manifest(manifest))
     sources = set(MAPPED_FIELDS.values()) | NOT_FROM_CONFIG
@@ -166,7 +159,6 @@ def test_a_config_resolves_field_by_field() -> None:
     manifest = to_producer_manifest(
         _config_with_every_value_set(),
         schema='OBSERVE_ONLY',
-        idempotency_reservation_window=timedelta(days=1),
     )
     assert manifest == ProducerManifest(
         manifest_version=MANIFEST_VERSION,
@@ -192,7 +184,6 @@ def test_a_config_resolves_field_by_field() -> None:
         schema='OBSERVE_ONLY',
         send=SendManifest(
             retain_rerun_input_default=True,
-            idempotency_reservation_window=86_400_000_000,
         ),
     )
 
@@ -201,7 +192,6 @@ def test_the_dump_is_the_json_document_the_core_parses() -> None:
     manifest = to_producer_manifest(
         PostgresConfig(database_url=SecretStr(MAIN_URL)),
         schema='MIGRATE_AND_VALIDATE',
-        idempotency_reservation_window=timedelta(seconds=60),
     )
     document: object = json.loads(dump_producer_manifest(manifest))
     assert document == {
@@ -227,7 +217,6 @@ def test_the_dump_is_the_json_document_the_core_parses() -> None:
         'schema': 'MIGRATE_AND_VALIDATE',
         'send': {
             'retain_rerun_input_default': False,
-            'idempotency_reservation_window': 60_000_000,
         },
     }
     assert manifest.database.session_database == SessionDatabaseSameAsDatabaseUrl()
@@ -239,7 +228,6 @@ def _database_of(field: str, value: object) -> DatabaseManifest:
     return to_producer_manifest(
         config,
         schema='MIGRATE_AND_VALIDATE',
-        idempotency_reservation_window=timedelta(seconds=60),
     ).database
 
 
@@ -368,7 +356,6 @@ def test_keepalive_values_at_the_core_bounds_reach_the_manifest(
     manifest = to_producer_manifest(
         config,
         schema='MIGRATE_AND_VALIDATE',
-        idempotency_reservation_window=timedelta(seconds=60),
     )
     assert manifest.database.tcp_keepalives == TcpKeepalivesConfigOn(
         idle_seconds=seconds,
@@ -454,44 +441,14 @@ def test_the_core_reads_the_postgresql_scheme(url: str) -> None:
     assert core_database_url(url) == 'postgresql://user:secret@host/app'
 
 
-@pytest.mark.parametrize(
-    ('window', 'micros'),
-    [
-        (timedelta(microseconds=1), 1),
-        (timedelta(seconds=1, microseconds=500_000), 1_500_000),
-        (timedelta(hours=24), 86_400_000_000),
-        (IDEMPOTENCY_WINDOW_MAX, RESERVATION_WINDOW_MICROS_MAX),
-    ],
-    ids=['one-microsecond', 'one-and-a-half-seconds', 'default-day', 'thirty-days'],
-)
-def test_a_valid_window_reaches_the_manifest_in_exact_microseconds(
-    window: timedelta,
-    micros: int,
-) -> None:
-    validated = validate_reservation_window(window)
+def test_the_send_section_holds_no_key_horizon() -> None:
+    """Each keyed send carries its own horizon (`KeyedSend`); the producer
+    manifest of a handle holds none."""
     manifest = to_producer_manifest(
         PostgresConfig(database_url=SecretStr(MAIN_URL)),
         schema='MIGRATE_AND_VALIDATE',
-        idempotency_reservation_window=validated,
     )
-    assert manifest.send.idempotency_reservation_window == micros
-    assert timedelta(microseconds=micros) == window
-
-
-def test_python_s_window_bound_is_the_manifest_s() -> None:
-    assert IDEMPOTENCY_WINDOW_MAX // timedelta(microseconds=1) == RESERVATION_WINDOW_MICROS_MAX
-
-
-@pytest.mark.parametrize(
-    'window',
-    [timedelta(0), timedelta(microseconds=-1), IDEMPOTENCY_WINDOW_MAX + timedelta(microseconds=1)],
-    ids=['zero', 'negative', 'past-thirty-days'],
-)
-def test_a_window_that_the_validator_refuses_is_a_defect_here(window: timedelta) -> None:
-    with pytest.raises(ValueError):
-        validate_reservation_window(window)
-    with pytest.raises(AssertionError, match='reservation window'):
-        reservation_window_micros(window)
+    assert manifest.send == SendManifest(retain_rerun_input_default=False)
 
 
 @pytest.mark.parametrize(
@@ -514,7 +471,6 @@ def test_an_assume_initialized_manifest_dumps_its_mode() -> None:
     manifest = to_producer_manifest(
         PostgresConfig(database_url=SecretStr(MAIN_URL)),
         schema=wire_schema_mode(AppSchemaMode.ASSUME_INITIALIZED),
-        idempotency_reservation_window=timedelta(hours=24),
     )
     document: object = json.loads(dump_producer_manifest(manifest))
     assert cast('dict[str, object]', document)['schema'] == 'ASSUME_INITIALIZED'

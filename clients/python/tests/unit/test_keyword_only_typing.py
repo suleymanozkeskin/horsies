@@ -8,7 +8,6 @@ keyword form does not, guarding against a future change to the send/ParamSpec
 typing silently regressing the call-site catch.
 """
 from __future__ import annotations
-from datetime import timedelta
 
 import json
 import subprocess

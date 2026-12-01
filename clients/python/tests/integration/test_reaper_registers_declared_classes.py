@@ -62,7 +62,6 @@ class TestReaperRegistersDeclaredClasses:
             tasks={},
             handlers=(),
             child_launch=launch,
-            idempotency_reservation_window=timedelta(hours=24),
         )
 
         assert manifest.retention.retention_periods == (DECLARED_DURATION.days,)

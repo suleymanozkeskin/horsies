@@ -11,7 +11,6 @@ task holds the GIL in C code.
 """
 
 from __future__ import annotations
-from datetime import timedelta
 
 import asyncio
 import os

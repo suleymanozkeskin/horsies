@@ -78,7 +78,8 @@ fn refuse_key_horizon_above_retention(
     task: &RegisteredTask,
     queue: &str,
 ) -> Result<(), HorsiesError> {
-    let resolved = EffectiveKeyHorizon::resolve(config.idempotency_key_horizon, task.key_horizon(), None);
+    let resolved =
+        EffectiveKeyHorizon::resolve(config.idempotency_key_horizon, task.key_horizon(), None);
     let retention = config.retention.resolve_queue_retention(queue);
     check_key_horizon(name, resolved.horizon(), retention)
         .map(|_horizon| ())
@@ -338,8 +339,15 @@ mod tests {
         assert!(register_on(&default_config(), plain_task().with_key_horizon(days(30))).is_ok());
         let refused = register_on(&default_config(), plain_task().with_key_horizon(days(31)))
             .expect_err("31 days is above the 30-day default");
-        assert_eq!(refused.code, Some(HorsiesErrorCode::KeyHorizonAboveRetention));
-        assert!(refused.message.contains("task 'echo'"), "{}", refused.message);
+        assert_eq!(
+            refused.code,
+            Some(HorsiesErrorCode::KeyHorizonAboveRetention)
+        );
+        assert!(
+            refused.message.contains("task 'echo'"),
+            "{}",
+            refused.message
+        );
         assert_eq!(refused.notes, ["the horizon is declared at the task level"]);
     }
 
@@ -352,11 +360,8 @@ mod tests {
             idempotency_key_horizon: days(90),
             ..custom_config()
         };
-        let refused = register_on(
-            &long_app,
-            task_with_options(Some("critical"), false),
-        )
-        .expect_err("90 days is above the 30-day default");
+        let refused = register_on(&long_app, task_with_options(Some("critical"), false))
+            .expect_err("90 days is above the 30-day default");
         assert_eq!(refused.notes, ["the horizon is declared at the app level"]);
         let mut forever = long_app.clone();
         let _previous = forever

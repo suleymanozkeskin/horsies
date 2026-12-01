@@ -13,6 +13,7 @@ the W3C propagator and restores the one that it found.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 import subprocess

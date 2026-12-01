@@ -59,7 +59,11 @@ async fn charge(amount_cents: u64) -> Result<String, TaskError<ChargeCode>> {
 }
 
 fn build_app() -> Result<Horsies, HorsiesError> {
-    let mut config = AppConfig::from_database_url(database_url(), horsies::OutageTolerance::none(), horsies::KeyHorizon::from_days(1)?);
+    let mut config = AppConfig::from_database_url(
+        database_url(),
+        horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1)?,
+    );
     config.worker_profiles = BTreeMap::from([(DEFAULT_PROFILE.to_owned(), isolated_profile())]);
     let mut app = Horsies::new(config)?;
     let _add = add::register(&mut app)?;

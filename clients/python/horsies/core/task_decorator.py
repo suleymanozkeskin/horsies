@@ -82,9 +82,10 @@ from horsies.core.utils.loop_runner import (
     async_context_message,
     in_running_event_loop,
 )
-from horsies._core import IdMintRefused, KeyedSend, mint_task_id as core_mint_task_id
+from horsies._core import IdMintRefused, mint_task_id as core_mint_task_id
 from horsies.core.models.key_horizon import (
     IdempotencyKey,
+    SendKey,
     key_horizon_micros,
     resolve_key_horizon,
 )
@@ -1103,7 +1104,7 @@ class TaskFunctionWithOptions(Protocol[P, T, C]):
 
 # ---- Broker-to-TaskSendError mapping ----
 
-def _keyed_send(payload: TaskSendPayload) -> KeyedSend | None:
+def _keyed_send(payload: TaskSendPayload) -> SendKey | None:
     """The core's key of the send of `payload`: its key and horizon, or None
     for an unkeyed send. Pure.
 
@@ -1114,7 +1115,7 @@ def _keyed_send(payload: TaskSendPayload) -> KeyedSend | None:
         case None, None:
             return None
         case str() as key, int() as horizon_us:
-            return KeyedSend(key=key, horizon_us=horizon_us)
+            return SendKey(key=key, horizon_us=horizon_us)
         case key, horizon_us:
             raise AssertionError(
                 'a send payload holds the key and its horizon together; '

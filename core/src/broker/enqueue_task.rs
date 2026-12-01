@@ -144,7 +144,10 @@ pub(crate) enum EnqueueKey {
     Unkeyed,
     /// The scoped key digest, reserved for `horizon` after its task
     /// finishes.
-    Keyed { digest: [u8; 32], horizon: KeyHorizon },
+    Keyed {
+        digest: [u8; 32],
+        horizon: KeyHorizon,
+    },
 }
 
 impl EnqueueKey {

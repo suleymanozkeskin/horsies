@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use super::broker::{PostgresConfig, PostgresConfigError};
 use super::no_member_after_the_tag;
 use super::outage_tolerance::OutageTolerance;
-use crate::core::history::identity::key_horizon::KeyHorizon;
 use super::payload::PayloadPolicy;
 use super::queue::{CustomQueueConfig, QueueMode, DEFAULT_QUEUE_NAME};
 use super::recovery::{RecoveryConfig, RecoveryConfigError};
@@ -18,6 +17,7 @@ use super::worker_profile::{
 };
 use crate::core::defaults::{DEFAULT_CLAIM_LEASE_MS, MAX_CLAIM_RENEW_AGE_MS};
 use crate::core::error::HorsiesError;
+use crate::core::history::identity::key_horizon::KeyHorizon;
 
 /// Application configuration.
 ///
@@ -2513,7 +2513,10 @@ EXTRA
             let text = format!(
                 r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": {refused}, "database": {{"database_url": "postgresql://localhost/db"}}}}"#
             );
-            assert!(serde_json::from_str::<AppConfig>(&text).is_err(), "{refused}");
+            assert!(
+                serde_json::from_str::<AppConfig>(&text).is_err(),
+                "{refused}"
+            );
         }
         let accepted: AppConfig = serde_json::from_str(
             r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 2000000, "database": {"database_url": "postgresql://localhost/db"}}"#,

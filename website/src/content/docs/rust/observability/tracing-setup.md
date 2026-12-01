@@ -26,13 +26,13 @@ The worker starts the app's binary again for each child, and every line of `main
 ```rust
 use std::process::ExitCode;
 
-use horsies::{AppConfig, OutageTolerance, Horsies, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, ValidationReport};
 use opentelemetry::global;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{SdkTracerProvider, SpanExporter};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
     Horsies::new(config)
 }
 

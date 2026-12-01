@@ -107,6 +107,17 @@ def resolve_key_horizon(
 
 
 @dataclass(frozen=True, slots=True)
+class SendKey:
+    """The idempotency key of one send and its resolved horizon in
+    microseconds, as the broker takes it (`PostgresBroker.enqueue_async`).
+    The broker checks that the key encodes as UTF-8, then hands both to the
+    core (`horsies._core.KeyedSend`), which checks the rest."""
+
+    key: str
+    horizon_us: int
+
+
+@dataclass(frozen=True, slots=True)
 class TaskKeyHorizon:
     """The key horizon of a registered task's keyed sends that name no
     horizon of their own: the task's (`level='task'`), else the app's
