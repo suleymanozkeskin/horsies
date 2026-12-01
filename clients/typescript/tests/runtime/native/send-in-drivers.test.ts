@@ -318,7 +318,7 @@ describe("app.sendIn with a database", () => {
     }
   });
 
-  test("pg: a client closed in its transaction is STATEMENT_FAILED connectionLost with the driver's error, ABORTED, WHOLE_TRANSACTION", async () => {
+  test("pg: a client closed in its transaction is STATEMENT_FAILED notADatabaseError with the driver's error, ABORTED, DRIVER_RULE", async () => {
     const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
 
     await client.connect();
@@ -331,10 +331,10 @@ describe("app.sendIn with a database", () => {
 
     assert.ok(!outcome.ok && outcome.error.kind === "statementFailed", JSON.stringify(outcome));
     assert.equal(outcome.error.code, "STATEMENT_FAILED");
-    assert.deepEqual(outcome.error.sqlState, { kind: "connectionLost" });
+    assert.deepEqual(outcome.error.sqlState, { kind: "notADatabaseError" });
     assert.equal(outcome.error.driverError.message, "Client was closed and is not queryable");
     assert.equal(outcome.error.transactionAfter, "ABORTED");
-    assert.equal(outcome.error.retry, "WHOLE_TRANSACTION");
+    assert.equal(outcome.error.retry, "DRIVER_RULE");
   });
 
   test("postgres.js: a transaction whose connection is destroyed is STATEMENT_FAILED connectionLost, ABORTED, WHOLE_TRANSACTION", async () => {

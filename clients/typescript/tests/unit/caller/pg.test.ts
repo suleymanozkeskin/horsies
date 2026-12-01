@@ -156,32 +156,21 @@ describe("pgTransaction", () => {
     }
   });
 
-  test("pg: an error with no SQLSTATE on a client that ended or is not queryable is connectionLost", async () => {
-    const states: readonly (readonly [string, boolean])[] = [
-      ["_ending", true],
-      ["_ended", true],
-      ["_queryable", false],
-    ];
+  test("pg: the error of a client that was closed has no public signal and is notADatabaseError", async () => {
+    const driverError = new Error("Client was closed and is not queryable");
+    const { client } = fakeClient(async () => Promise.reject(driverError));
 
-    for (const [field, value] of states) {
-      const driverError = new Error("Client was closed and is not queryable");
-      const { client } = fakeClient(async () => Promise.reject(driverError));
+    Object.assign(client, { _ending: true, _ended: true, _queryable: false });
 
-      Object.assign(client, { [field]: value });
-
-      assert.deepEqual(
-        await pgTransaction(client).queryOne(STATEMENT),
-        { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "connectionLost" } } },
-        field,
-      );
-    }
+    assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "notADatabaseError" } },
+    });
   });
 
   test("pg: an error with no SQLSTATE on an open client is notADatabaseError", async () => {
     const driverError = new Error("could not encode the parameter");
     const { client } = fakeClient(async () => Promise.reject(driverError));
-
-    Object.assign(client, { _ending: false, _ended: false, _queryable: true });
 
     assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), {
       ok: false,

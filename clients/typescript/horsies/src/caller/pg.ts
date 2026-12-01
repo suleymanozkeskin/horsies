@@ -133,7 +133,7 @@ async function pgQueryOne(client: PgClient, statement: CallerStatement): Promise
       types: TEXT_PARSERS,
     });
   } catch (cause) {
-    return err(driverFailed(cause, (error) => driverSqlState(error, pgConnectionAfter(client, error))));
+    return err(driverFailed(cause, (error) => driverSqlState(error, pgConnectionAfter(error))));
   }
 
   const notText = result.fields.find((field) => field.format !== TEXT_FORMAT);
@@ -153,26 +153,16 @@ const PG_CONNECTION_GONE_CODES: ReadonlySet<string> = new Set(["ECONNRESET", "EP
 const PG_CONNECTION_TERMINATED = "Connection terminated";
 
 /**
- * What `pg` reports about the connection of `client` after `error`: gone for a socket error (`ECONNRESET`, `EPIPE`),
- * for its "Connection terminated" error, and for a client that ended (`end()` ran, the connection ended, or a
- * connection error made it not queryable: the client's own `_ending`, `_ended` and `_queryable`, which `pg` 8 keeps
- * and no public method gives). Pure: reads only.
+ * What `pg` reports about the connection of `client` after `error`: gone for a socket error (`ECONNRESET`, `EPIPE`)
+ * and for its "Connection terminated" error. These are public signals; the adapter reads no private field of `pg`.
+ * Pure: reads only.
  */
-function pgConnectionAfter(client: PgClient, error: Error): DriverConnectionAfter {
+function pgConnectionAfter(error: Error): DriverConnectionAfter {
   const code = driverErrorCode(error);
 
-  if ((code !== undefined && PG_CONNECTION_GONE_CODES.has(code)) || error.message.startsWith(PG_CONNECTION_TERMINATED)) {
-    return CONNECTION_GONE;
-  }
-
-  return pgClientEnded(client) ? CONNECTION_GONE : CONNECTION_NOT_KNOWN_GONE;
-}
-
-/** Whether the `pg` client `client` ended or can no longer run a query. Pure: reads only. */
-function pgClientEnded(client: PgClient): boolean {
-  return (
-    Reflect.get(client, "_ending") === true || Reflect.get(client, "_ended") === true || Reflect.get(client, "_queryable") === false
-  );
+  return (code !== undefined && PG_CONNECTION_GONE_CODES.has(code)) || error.message.startsWith(PG_CONNECTION_TERMINATED)
+    ? CONNECTION_GONE
+    : CONNECTION_NOT_KNOWN_GONE;
 }
 
 /** The transaction of a connection whose `pg` transaction status is `status`. Pure. */

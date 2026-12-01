@@ -822,8 +822,7 @@ export async function placeOrder(app: Horsies, client: PoolClient, orderId: numb
   or `MAY_HAVE_WRITTEN`, roll back; `WHOLE_TRANSACTION` means run the whole
   transaction again. The call never resends.
 - A driver error with no SQLSTATE after which the driver reports its
-  connection gone (`pg`: `ECONNRESET`, `Connection terminated`, an ended
-  client; `postgres.js`: `CONNECTION_CLOSED`, `CONNECTION_ENDED`,
+  connection gone (`pg`: `ECONNRESET`, `Connection terminated`; `postgres.js`: `CONNECTION_CLOSED`, `CONNECTION_ENDED`,
   `CONNECTION_DESTROYED`, `ECONNRESET`) is `statementFailed` with `sqlState`
   `connectionLost`: `ABORTED`, `WHOLE_TRANSACTION`. A SQLSTATE wins.
 - A `CommandReadError` has `code` (a `CommandReadErrorCode`), `message` and

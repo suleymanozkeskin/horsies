@@ -55,7 +55,7 @@ there is no migration contract between pre-1.0 versions.
   failure of a `CallerTransaction` carries `sqlState` (`SqlStateOf`): an
   adapter written by a user sets it. A driver error with no SQLSTATE after
   which the driver reports its connection gone is `connectionLost` (`pg`:
-  `ECONNRESET`, `EPIPE`, `Connection terminated`, an ended client;
+  `ECONNRESET`, `EPIPE`, `Connection terminated`;
   `postgres.js`: `CONNECTION_CLOSED`, `CONNECTION_ENDED`,
   `CONNECTION_DESTROYED`, `ECONNRESET`, `EPIPE`), and a send gives
   `statementFailed` with `ABORTED` and `WHOLE_TRANSACTION`; a SQLSTATE wins.
