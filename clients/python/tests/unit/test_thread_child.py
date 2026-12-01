@@ -243,6 +243,21 @@ class TestRunTable:
         ]
         assert table.count() == 0
 
+    def test_a_run_counts_for_the_claim_lease_from_add_until_finish(self) -> None:
+        """The run counts from ``add`` until ``finish`` queued its end: an
+        idle child holds no run, so the lease does not apply to it."""
+        runs = CountedRuns()
+        table = ThreadRunTable(2, _RecordingWriter(), _Clock(), runs=runs)
+        frame = _frame(1)
+        table.add(frame, _thread_work(frame), RunCancel())
+        assert runs.held == 1
+
+        _ = table.returned(1, set_running(OK_END))
+        assert runs.held == 1
+        table.finish(1, RssMb(5.0))
+
+        assert runs.held == 0
+
     def test_a_marker_that_met_the_stopped_core_reports_the_result_of_the_body(
         self,
     ) -> None:

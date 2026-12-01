@@ -358,7 +358,7 @@ impl ChildFrames {
         Self { frames }
     }
 
-    async fn next(&mut self) -> ChildFrame {
+    pub(super) async fn next(&mut self) -> ChildFrame {
         tokio::time::timeout(FRAME_WAIT, self.frames.recv())
             .await
             .expect("a child frame within the wait")

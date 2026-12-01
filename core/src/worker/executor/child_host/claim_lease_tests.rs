@@ -1,39 +1,52 @@
 //! The claim lease of a task child: the verdict of the watch, the clock
-//! that the control thread fills, and, in probe processes, the exit with
-//! the claim-lease code at the end of a lease that no renewal moved, also
-//! when the log of the cause cannot be written.
+//! that the control thread fills, the count of the runs of the shared serve
+//! loops, and, in probe processes, the exit with the claim-lease code at
+//! the end of a lease that no renewal moved, also when the log of the cause
+//! cannot be written, and through the real child host.
 
 use std::future::Future;
 use std::io::{BufRead, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use uuid::Uuid;
 
+use super::args::ChildArgs;
 use super::cancel_tests::{
     async_task, async_work, blocking_task, context_with, dispatch, returns_one,
-    run_frame as cancel_run_frame, shared_run_frame, thread_work, LONG_TIMEOUT_MS,
+    run_frame as cancel_run_frame, shared_run_frame, thread_work, ChildFrames, LONG_TIMEOUT_MS,
+    TASK_NAME,
 };
 use super::claim_lease::{
     lease_end_line, lease_verdict, start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseEndLog,
     LeaseState, LeaseVerdict, LEASE_END_LOG_BOUND, LEASE_WATCH_TICK,
 };
+use super::host::{run_child_host, ChildApp, ChildLogSetup, ChildStartHook};
+use super::host_core::HostCoreWatch;
 use super::host_link::{start_host_frame_link, HostLinkItem};
 use super::host_link_tests::{init_bytes, ISOLATED_KIND};
-use super::link::{start_control_thread, LeaseIntake};
-use super::seats::{serve_isolated, serve_shared_async, serve_shared_thread, PollWatch};
+use super::link::{read_frame, start_control_thread, LeaseIntake};
+use super::seats::{
+    serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
+};
 use super::start_tests::{remove_task, seed_claimed};
 use crate::broker::OrphanSelfHeal;
+use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::TestPool;
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ClaimLease, ClaimLeaseMs, FrameReader, IsolatedWork, ParentFrame,
-    RunFrame, RunRef, TaskInputText, CLAIM_LEASE_ENDED_EXIT_CODE,
+    decode_child_frame, encode_parent_frame, ChildConnection, ChildFrame, ChildKind, ChildLogLevel,
+    ChildPool, ChildProgram, ClaimLease, ClaimLeaseMs, DatabaseUrl, FrameReader, InitFrame,
+    IsolatedChild, IsolatedWork, ParentFrame, PoolMaxSize, PoolMinSize, ProcessId, RunFrame,
+    RunRef, TaskInputText, TaskSendPool, CLAIM_LEASE_ENDED_EXIT_CODE,
 };
 
 /// The lease of the probes that must end: short, and many watch ticks long.
@@ -74,6 +87,14 @@ const PROBE_SEATS: usize = 2;
 const PROBE_FRAME_BOUND: usize = 16;
 const PROBE_RUNTIME_THREADS: usize = 2;
 const PROBE_TEST: &str = "worker::executor::child_host::claim_lease_tests::claim_lease_probe";
+/// The descriptor number of the child's socket in the `child-host` probe.
+const PROBE_SOCKET_FD_ENV: &str = "HORSIES_TEST_CLAIM_LEASE_PROBE_SOCKET_FD";
+/// The most child frames a test reads before the frame it waits for.
+const MAX_CHILD_FRAMES: usize = 64;
+/// The time between two checks of a probe process that may have ended.
+const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(5);
+/// A lease far past every test: the run frames of the count tests.
+const LONG_LEASE_MS: u64 = 600_000;
 
 fn lease_ms(milliseconds: u64) -> ClaimLease {
     ClaimLease::Until {
@@ -517,6 +538,145 @@ fn write_parent_bytes(mut parent: &UnixStream, bytes: &[u8]) {
     parent.write_all(bytes).expect("the parent side writes");
 }
 
+/// The body of the `child-host` probe: the real child host serves on the
+/// socket of [`PROBE_SOCKET_FD_ENV`], with the test process as its worker
+/// parent, and one task of [`TASK_NAME`] whose body sleeps past every
+/// bound. It returns only when the child host returned.
+fn child_host_probe() {
+    let fd = std::env::var(PROBE_SOCKET_FD_ENV)
+        .expect("the socket descriptor is set")
+        .parse()
+        .expect("a descriptor number");
+    // SAFETY: getppid takes no argument.
+    let parent_pid = u32::try_from(unsafe { libc::getppid() }).expect("a parent pid");
+    let mut registry = TaskRegistry::new();
+    registry
+        .register(TASK_NAME, async_task(SleepsAsync))
+        .expect("one task registers");
+    let app = ChildApp {
+        registry: Arc::new(registry),
+        hostname: "claim-lease-probe".to_owned(),
+        start_hook: ChildStartHook::NoHook,
+        producer_manifest: super::producer::test_producer_manifest(),
+        log_setup: ChildLogSetup::NoSetup,
+        family: crate::ClientFamily::Rust,
+        body_scope: super::BodyScope::NoScope,
+        handler_child: super::HandlerChildApp::without_handlers(),
+        event_loop: super::EventLoopWatch::RuntimeOnly,
+        exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
+        host_core: HostCoreWatch::NoHostCore,
+    };
+    let args = ChildArgs {
+        socket_fd: fd,
+        worker_pid: ProcessId::new(parent_pid).expect("a parent pid in bounds"),
+    };
+    let end = run_child_host(app, args);
+    panic!("the child host returned {end:?} before the lease watch ended the probe");
+}
+
+/// The init frame of an isolated Rust child on the test database `url`.
+fn probe_init(url: &str) -> InitFrame {
+    InitFrame {
+        program: ChildProgram::Host,
+        log_level: ChildLogLevel::Info,
+        database_url: DatabaseUrl::new(url.to_owned()),
+        connection: ChildConnection::default(),
+        process_name: "horsies-child".to_owned(),
+        child_kind: ChildKind::Isolated(IsolatedChild {
+            pool: ChildPool {
+                min_size: PoolMinSize::new(0).expect("a min_size"),
+                max_size: PoolMaxSize::new(1).expect("a max_size"),
+                check: true,
+            },
+            task_send_pool: TaskSendPool::new(1).expect("a task send pool"),
+        }),
+    }
+}
+
+/// Read the child frames of `parent` until the ready frame.
+fn until_ready(parent: &UnixStream) {
+    parent
+        .set_read_timeout(Some(PROBE_WAIT))
+        .expect("the read timeout is set");
+    let mut reader = FrameReader::new();
+    let mut stream = parent;
+    for _ in 0..MAX_CHILD_FRAMES {
+        let raw = match read_frame(&mut stream, &mut reader) {
+            Ok(raw) => raw,
+            Err(end) => panic!("the child host sent no ready frame: {end:?}"),
+        };
+        match decode_child_frame(&raw.meta, raw.body) {
+            Ok(ChildFrame::Ready(_)) => return,
+            Ok(ChildFrame::BootFailed(failed)) => {
+                panic!("the child host failed to boot: {failed:?}")
+            }
+            Ok(_other) => {}
+            Err(refusal) => panic!("the child host sent a frame that does not decode: {refusal}"),
+        }
+    }
+    panic!("the child host sent {MAX_CHILD_FRAMES} frames and no ready frame");
+}
+
+/// The exit status of `process` within `bound`; a process still running at
+/// the bound is killed and gives `None`.
+fn exit_code_within(process: &mut std::process::Child, bound: Duration) -> Option<i32> {
+    let until = Instant::now() + bound;
+    while Instant::now() < until {
+        match process.try_wait().expect("the probe process is waited on") {
+            Some(status) => return status.code(),
+            None => std::thread::sleep(PROBE_POLL_INTERVAL),
+        }
+    }
+    let _killed = process.kill();
+    let _reaped = process.wait();
+    None
+}
+
+/// Run the `child-host` probe as the worker parent of the real child host:
+/// the init frame on the test database `url`, the wait for the ready
+/// frame, then the run frame of the claimed row `task_id` with the lease of
+/// [`SHORT_LEASE_MS`] and no renewal. The time counts from that send.
+fn run_child_host_probe(url: &str, task_id: Uuid, claimed_at: DateTime<Utc>) -> ProbeRun {
+    let (parent, child_end) = UnixStream::pair().expect("a socket pair");
+    let child_fd = child_end.as_raw_fd();
+    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    let _command = command
+        .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
+        .env(PROBE_ENV, "child-host")
+        .env(PROBE_SOCKET_FD_ENV, child_fd.to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // SAFETY: the closure runs in the forked child before exec and calls
+    // only fcntl, which is async-signal-safe, on a descriptor the child
+    // inherited: it clears close-on-exec, so the probe keeps the socket.
+    unsafe {
+        let _command = command.pre_exec(move || match libc::fcntl(child_fd, libc::F_SETFD, 0) {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let mut process = command.spawn().expect("the probe process runs");
+    drop(child_end);
+    write_parent_frame(&parent, &ParentFrame::Init(probe_init(url)));
+    until_ready(&parent);
+    let sent = Instant::now();
+    write_parent_frame(
+        &parent,
+        &ParentFrame::Run {
+            run: cancel_run_frame(task_id, claimed_at),
+            claim_lease: lease_ms(SHORT_LEASE_MS),
+        },
+    );
+    let code = exit_code_within(&mut process, PROBE_WAIT);
+    let after_lease_sent = sent.elapsed();
+    drop(parent);
+    ProbeRun {
+        code,
+        after_lease_sent,
+    }
+}
+
 /// A log that writes each error event to the standard error with one
 /// blocking write, as the Rust client's log does.
 struct BlockingStderrLog;
@@ -626,6 +786,8 @@ fn stderr_full_probe() {
 ///   error that is a full pipe ([`stderr_full_probe`]).
 /// - `serve-isolated`, `serve-shared-async`, `serve-shared-thread`: the
 ///   serve loop of that kind holds the run ([`serve_probe`]).
+/// - `child-host`: the real child host (`run_child_host`) on the socket
+///   that the test passes; the test is its parent ([`child_host_probe`]).
 #[test]
 fn claim_lease_probe() {
     let Some(case) = std::env::var_os(PROBE_ENV) else {
@@ -680,6 +842,7 @@ fn claim_lease_probe() {
         Some("host-link") => return host_link_probe(LinkProbeStderr::AsGiven),
         Some("host-link-stderr-full") => return host_link_probe(LinkProbeStderr::Full),
         Some("lease-ends-stderr-full") => return stderr_full_probe(),
+        Some("child-host") => return child_host_probe(),
         Some("serve-isolated") => return serve_probe(ServeKind::Isolated),
         Some("serve-shared-async") => return serve_probe(ServeKind::SharedAsync),
         Some("serve-shared-thread") => return serve_probe(ServeKind::SharedThread),
@@ -925,6 +1088,114 @@ async fn a_run_of_the_shared_async_serve_loop_ends_the_child_at_its_lease() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_of_the_shared_thread_serve_loop_ends_the_child_at_its_lease() {
     a_run_of_the_serve_loop_ends_the_child_at_its_lease(ServeKind::SharedThread).await;
+}
+
+/// The real child host (`run_child_host`) counts the run of its serve loop
+/// in the runs that its lease watch reads: with no renewal, the child ends
+/// at the end of the lease of its run frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_child_host_counts_its_runs_for_its_lease_watch() {
+    let pool = migrated_pool().await;
+    let (task_id, claimed_at) = seed_claimed(&pool, false).await;
+    let url = pool.url().to_owned();
+    let run = tokio::task::spawn_blocking(move || run_child_host_probe(&url, task_id, claimed_at))
+        .await
+        .expect("the probe runner does not panic");
+    assert_ended_at_lease("child-host", &run, Duration::from_millis(SHORT_LEASE_MS));
+    remove_task(&pool, task_id).await;
+}
+
+/// An async body that returns at once.
+struct ReturnsAsync;
+
+impl AsyncTaskFn for ReturnsAsync {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move { returns_one() })
+    }
+}
+
+/// A blocking body that returns at once.
+struct ReturnsBlocking;
+
+impl BlockingTaskFn for ReturnsBlocking {
+    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        returns_one()
+    }
+}
+
+/// The shared serve loop of a count test.
+#[derive(Debug, Clone, Copy)]
+enum SharedLoop {
+    Async,
+    Thread,
+}
+
+/// The runs that `held` counts when the end of the run comes out of
+/// `child`.
+async fn held_at_the_end_frame(child: &mut ChildFrames, held: &HeldRuns) -> usize {
+    for _ in 0..MAX_CHILD_FRAMES {
+        match child.next().await {
+            ChildFrame::SharedResult(_) => return held.count(),
+            _other => {}
+        }
+    }
+    panic!("the serve loop sent {MAX_CHILD_FRAMES} frames and no end of the run");
+}
+
+/// A run of the shared serve loop `kind` counts until its end is queued:
+/// when the end frame comes out, the count is back at zero.
+async fn a_shared_run_that_ended_is_no_longer_held(kind: SharedLoop) {
+    let pool = migrated_pool().await;
+    let (task_id, claimed_at) = seed_claimed(&pool, false).await;
+    let (task, work) = match kind {
+        SharedLoop::Async => (async_task(ReturnsAsync), async_work(LONG_TIMEOUT_MS)),
+        SharedLoop::Thread => (blocking_task(ReturnsBlocking), thread_work(LONG_TIMEOUT_MS)),
+    };
+    let (context, mut child) = context_with(&pool, task);
+    let held = context.held_runs.clone();
+    let run = RunRef {
+        dispatch: dispatch(1),
+        task_id,
+    };
+    let (parent, mut frames) = tokio::sync::mpsc::channel(PROBE_FRAME_BOUND);
+    let serve = async {
+        match kind {
+            SharedLoop::Async => {
+                let watch = PollWatch::without_thread(Instant::now());
+                serve_shared_async(context, watch, &mut frames, PROBE_SEATS).await
+            }
+            SharedLoop::Thread => serve_shared_thread(context, &mut frames, PROBE_SEATS).await,
+        }
+    };
+    let script = async {
+        parent
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, claimed_at, work),
+                claim_lease: lease_ms(LONG_LEASE_MS),
+            })
+            .await
+            .expect("the serve loop reads");
+        let held_at_end = held_at_the_end_frame(&mut child, &held).await;
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        held_at_end
+    };
+    let (end, held_at_end) = tokio::join!(serve, script);
+    assert_eq!(held_at_end, 0, "{kind:?}: the ended run is still counted");
+    assert_eq!(end, TaskServeEnd::Stopped, "{kind:?}");
+    remove_task(&pool, task_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_of_the_shared_async_serve_loop_counts_until_its_end() {
+    a_shared_run_that_ended_is_no_longer_held(SharedLoop::Async).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_of_the_shared_thread_serve_loop_counts_until_its_end() {
+    a_shared_run_that_ended_is_no_longer_held(SharedLoop::Thread).await;
 }
 
 /// The watch reads the lease often enough that its exit comes within a few
