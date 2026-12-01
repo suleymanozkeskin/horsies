@@ -917,12 +917,19 @@ async fn refused_start(broker: &PostgresBroker, spec: &WorkflowSpec) -> Workflow
         .into_workflow_error()
 }
 
-/// A start in either form that meets the start function that an advance
-/// dropped is `ReleaseLineAdvanced`: one read of the line, within the
-/// deadline of the start.
+/// A start in either form, of a handle that the line admitted before the
+/// advance began, that meets the start function that the advance dropped is
+/// `ReleaseLineAdvanced`: one read of the line, within the deadline of the
+/// start. (A handle whose first operation comes after the advance began is
+/// refused by its line check before any statement.)
 #[tokio::test]
 async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line_advanced() {
     let pool = crate::test_support::migrated_pool().await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    broker
+        .ensure_schema_initialized()
+        .await
+        .expect("the line admits the handle before the advance");
     crate::test_support::begin_advance_past_this_build(&pool).await;
     sql::raw_sql(
         "ALTER FUNCTION horsies_workflow_start RENAME TO horsies_workflow_start_of_next_line",
@@ -930,7 +937,6 @@ async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line
     .execute(&pool)
     .await
     .expect("drop this build's signature, as an advance migration would");
-    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
 
     for (form, spec) in start_forms() {
         let refused = refused_start(&broker, &spec).await;
