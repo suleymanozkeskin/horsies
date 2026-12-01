@@ -102,6 +102,19 @@ def spawn_then_hang(*, marker: str) -> Result[str, TaskError]:
     return Ok('unreachable')
 
 
+@app.task(name='e2e_isolation_crash_mid_body')
+def crash_mid_body(*, marker_path: str) -> Result[str, TaskError]:
+    """Append one line ``<pid> <start ms>`` to the marker, then SIGKILL this
+    child. The default retry policy applies: no retry on ``WORKER_CRASHED``.
+    The lines of the marker count the body starts."""
+    import signal
+
+    with open(marker_path, 'a', encoding='ascii') as marker:
+        marker.write(f'{os.getpid()} {time.time_ns() // 1_000_000}\n')
+    os.kill(os.getpid(), signal.SIGKILL)
+    return Ok('unreachable')
+
+
 @app.task(name='e2e_isolation_fork_helper')
 def fork_helper_then_hang(*, helper_seconds: float) -> Result[str, TaskError]:
     if os.fork() == 0:
