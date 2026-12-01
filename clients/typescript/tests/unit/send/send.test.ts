@@ -346,7 +346,7 @@ describe("the send error codes", () => {
       error !== "sent" && error.kind === "releaseLineAdvanced"
         ? [error.code, error.retryable, error.taskId, error.stored, error.ownLine, error.payload.taskName]
         : [],
-      ["RELEASE_LINE_ADVANCED", false, TASK_ID, "Settled(3)", 2n, "report"],
+      ["RELEASE_LINE_ADVANCED", false, TASK_ID, "Settled(3)", 2, "report"],
     );
     assert.deepEqual(error !== "sent" ? Object.keys(error) : [], ["kind", "code", "retryable", "taskId", "stored", "ownLine"]);
   });
@@ -362,9 +362,30 @@ describe("the send error codes", () => {
       error !== "sent" && error.kind === "releaseLineNotYetAdvanced"
         ? [error.code, error.retryable, error.taskId, error.stored, error.ownLine, error.payload.taskName]
         : [],
-      ["RELEASE_LINE_NOT_YET_ADVANCED", true, TASK_ID, "Settled(3)", 2n, "report"],
+      ["RELEASE_LINE_NOT_YET_ADVANCED", true, TASK_ID, "Settled(3)", 2, "report"],
     );
     assert.deepEqual(error !== "sent" ? Object.keys(error) : [], ["kind", "code", "retryable", "taskId", "stored", "ownLine"]);
+  });
+
+  test("a release line outside 1 to 65535 is a defect of the bridge that names the slot, never a clamp", () => {
+    const raw = rawReleaseLineRefused("report", "TaskSendReleaseLineAdvanced");
+
+    const withLine = (line: bigint): Parameters<typeof sendErrorOfRaw>[0] => ({
+      ...raw,
+      slots: raw.slots.map((slot) => (slot.name === "own_line" ? { name: slot.name, value: { kind: "integer", value: line } as const } : slot)),
+    });
+
+    const lineOf = (line: bigint): unknown => {
+      const error = sendErrorOfRaw(withLine(line));
+
+      return error.kind === "releaseLineAdvanced" ? error.ownLine : error.kind;
+    };
+
+    assert.deepEqual([lineOf(1n), lineOf(65_535n)], [1, 65_535]);
+
+    for (const outside of [0n, 65_536n, -1n, 2n ** 64n]) {
+      assert.throws(() => lineOf(outside), /releaseLineOfNative: own_line is -?\d+, outside the release lines 1 to 65535/u);
+    }
   });
 
   test("the payload of an error is not in JSON.stringify of the error", async () => {

@@ -388,12 +388,12 @@ pub enum SendInErrorDetail {
     },
     ReleaseLineAdvanced {
         stored: ReleaseLineStageRecord,
-        own: u32,
+        own_line: u32,
         seen: LineAdvanceSeenRecord,
     },
     ReleaseLineNotYetAdvanced {
         stored: ReleaseLineStageRecord,
-        own: u32,
+        own_line: u32,
     },
     TransactionOnOtherDatabase {
         database: String,
@@ -930,7 +930,7 @@ fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
         TaskSendInError::ReleaseLineAdvanced { stored, own, seen } => {
             SendInErrorDetail::ReleaseLineAdvanced {
                 stored: stored.into(),
-                own: line_number(own),
+                own_line: line_number(own),
                 seen: match seen {
                     LineAdvanceSeen::FenceAnswered => LineAdvanceSeenRecord::FenceAnswered,
                     LineAdvanceSeen::MissingFunction { sql_state } => {
@@ -944,7 +944,7 @@ fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
         TaskSendInError::ReleaseLineNotYetAdvanced { stored, own } => {
             SendInErrorDetail::ReleaseLineNotYetAdvanced {
                 stored: stored.into(),
-                own: line_number(own),
+                own_line: line_number(own),
             }
         }
         TaskSendInError::TransactionOnOtherDatabase {

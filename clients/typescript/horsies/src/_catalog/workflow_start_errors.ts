@@ -49,7 +49,7 @@ export interface WorkflowStartReleaseLineAdvanced {
   readonly workflowName: string;
   readonly workflowId: string;
   readonly stored: string;
-  readonly ownLine: bigint;
+  readonly ownLine: number;
 }
 
 export interface WorkflowStartReleaseLineNotYetAdvanced {
@@ -60,7 +60,7 @@ export interface WorkflowStartReleaseLineNotYetAdvanced {
   readonly workflowName: string;
   readonly workflowId: string;
   readonly stored: string;
-  readonly ownLine: bigint;
+  readonly ownLine: number;
 }
 
 export type WorkflowStartCoreError =
@@ -141,6 +141,19 @@ export type NativeWorkflowStartCoreError =
   | NativeWorkflowStartEnqueueFailed
   | NativeWorkflowStartReleaseLineAdvanced
   | NativeWorkflowStartReleaseLineNotYetAdvanced;
+
+const MIN_RELEASE_LINE = 1n;
+const MAX_RELEASE_LINE = 65_535n;
+
+function releaseLineOfNative(line: bigint, subject: string): number {
+  if (line < MIN_RELEASE_LINE || line > MAX_RELEASE_LINE) {
+    throw new Error(
+      `releaseLineOfNative: ${subject} is ${String(line)}, outside the release lines ${String(MIN_RELEASE_LINE)} to ${String(MAX_RELEASE_LINE)}`,
+    );
+  }
+
+  return Number(line);
+}
 
 function unknownClass(converter: string, raw: { readonly class: string }): never {
   throw new Error(`${converter}: unknown class name ${raw.class}`);
@@ -231,7 +244,7 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
         workflowName: raw.slots.workflow_name,
         workflowId: raw.slots.workflow_id,
         stored: raw.slots.stored,
-        ownLine: raw.slots.own_line,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
 
       return Object.freeze(
@@ -250,7 +263,7 @@ export function workflowStartCoreErrorFromNative(raw: NativeWorkflowStartCoreErr
         workflowName: raw.slots.workflow_name,
         workflowId: raw.slots.workflow_id,
         stored: raw.slots.stored,
-        ownLine: raw.slots.own_line,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
 
       return Object.freeze(

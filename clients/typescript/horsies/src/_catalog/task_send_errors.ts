@@ -74,7 +74,7 @@ export interface TaskSendReleaseLineAdvanced {
   readonly payload: TaskSendPayload;
   readonly message: string;
   readonly stored: string;
-  readonly ownLine: bigint;
+  readonly ownLine: number;
 }
 
 export interface TaskSendReleaseLineNotYetAdvanced {
@@ -85,7 +85,7 @@ export interface TaskSendReleaseLineNotYetAdvanced {
   readonly payload: TaskSendPayload;
   readonly message: string;
   readonly stored: string;
-  readonly ownLine: bigint;
+  readonly ownLine: number;
 }
 
 export type TaskSendCoreError =
@@ -211,6 +211,19 @@ function optionalInstantOfMicroseconds(microseconds: bigint | null): Temporal.In
   }
 
   return instantOfMicroseconds(microseconds);
+}
+
+const MIN_RELEASE_LINE = 1n;
+const MAX_RELEASE_LINE = 65_535n;
+
+function releaseLineOfNative(line: bigint, subject: string): number {
+  if (line < MIN_RELEASE_LINE || line > MAX_RELEASE_LINE) {
+    throw new Error(
+      `releaseLineOfNative: ${subject} is ${String(line)}, outside the release lines ${String(MIN_RELEASE_LINE)} to ${String(MAX_RELEASE_LINE)}`,
+    );
+  }
+
+  return Number(line);
 }
 
 function unknownClass(converter: string, raw: { readonly class: string }): never {
@@ -349,7 +362,7 @@ export function taskSendCoreErrorFromNative(raw: NativeTaskSendCoreError): TaskS
         payload: taskSendPayloadFromNative(raw.slots.payload),
         message: raw.slots.message,
         stored: raw.slots.stored,
-        ownLine: raw.slots.own_line,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
 
       return Object.freeze(
@@ -369,7 +382,7 @@ export function taskSendCoreErrorFromNative(raw: NativeTaskSendCoreError): TaskS
         payload: taskSendPayloadFromNative(raw.slots.payload),
         message: raw.slots.message,
         stored: raw.slots.stored,
-        ownLine: raw.slots.own_line,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
 
       return Object.freeze(

@@ -671,7 +671,7 @@ export async function sendValidation(orderId: string): Promise<void> {
     }
     case "releaseLineNotYetAdvanced":
       // Nothing was written; `resend` takes it after the advance of the release line settles.
-      console.warn(`release line ${sent.error.stored}; this build: ${String(sent.error.ownLine)}`);
+      console.warn(`release line ${sent.error.stored}; this build: ${sent.error.ownLine}`);
       break;
     case "releaseLineAdvanced":
       // The database moved past the release line of this build: a build of the newer line sends.
@@ -758,8 +758,8 @@ its `code`:
 | `payloadMismatch` | `PAYLOAD_MISMATCH` | `taskId`, `payload`, `message` | The task id exists with another command or key. Nothing was written |
 | `idempotencyKeyConflict` | `IDEMPOTENCY_KEY_CONFLICT` | `taskId`, `payload`, `message`, `ownerTaskId`, `retryable: false` | Another task holds the key with another command. Nothing was written. Not retryable, and `resend` refuses it: send the owner's command, or use another key |
 | `enqueueFailed` | `ENQUEUE_FAILED` | `taskId`, `payload`, `message`, `retryable`, `cause` | The enqueue failed. The row may or may not exist. `retryable` is the classification of the cause |
-| `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`bigint`), `retryable: false` | The database admits a newer release line than this build's (`ownLine`); `stored` is the stored line as text. Nothing was written. `resend` refuses it: a build of the database's line sends |
-| `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`bigint`), `retryable: true` | The database does not admit this build's release line yet (an older line, or the advance migrations run). Nothing was written. `resend` succeeds after the advance settles |
+| `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: false` | The database admits a newer release line than this build's (`ownLine`); `stored` is the stored line as text. Nothing was written. `resend` refuses it: a build of the database's line sends |
+| `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: true` | The database does not admit this build's release line yet (an older line, or the advance migrations run). Nothing was written. `resend` succeeds after the advance settles |
 | `seatRelayFull` | `SEAT_RELAY_FULL` | `message`, `retryable: true`, `cause` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing was sent; send again |
 
 - `cause` is the cause that the send met: the server's error, no answer,

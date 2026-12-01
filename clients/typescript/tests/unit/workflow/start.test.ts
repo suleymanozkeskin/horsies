@@ -203,7 +203,7 @@ describe("app.start", () => {
         [started.error.kind, started.error.code, started.error.retryable, started.error.workflowName, started.error.workflowId],
         [kind, code, retryable, "hello", WORKFLOW_ID],
       );
-      assert.deepEqual([started.error.stored, started.error.ownLine], ["Settled(3)", 2n]);
+      assert.deepEqual([started.error.stored, started.error.ownLine], ["Settled(3)", 2]);
       assert.equal(core.starts.length, 1);
     }
   });

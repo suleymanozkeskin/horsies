@@ -102,7 +102,7 @@ export interface DatabaseReleaseLineAdvanced {
   readonly retryable: false;
   readonly message: string;
   readonly stored: string;
-  readonly ownLine: bigint;
+  readonly ownLine: number;
 }
 
 export interface DatabaseReleaseLineNotYetAdvanced {
@@ -111,7 +111,7 @@ export interface DatabaseReleaseLineNotYetAdvanced {
   readonly retryable: true;
   readonly message: string;
   readonly stored: string;
-  readonly ownLine: bigint;
+  readonly ownLine: number;
 }
 
 export type DatabaseCoreError =
@@ -239,6 +239,19 @@ export type NativeDatabaseCoreError =
   | NativeDatabaseWaitInsideTask
   | NativeDatabaseReleaseLineAdvanced
   | NativeDatabaseReleaseLineNotYetAdvanced;
+
+const MIN_RELEASE_LINE = 1n;
+const MAX_RELEASE_LINE = 65_535n;
+
+function releaseLineOfNative(line: bigint, subject: string): number {
+  if (line < MIN_RELEASE_LINE || line > MAX_RELEASE_LINE) {
+    throw new Error(
+      `releaseLineOfNative: ${subject} is ${String(line)}, outside the release lines ${String(MIN_RELEASE_LINE)} to ${String(MAX_RELEASE_LINE)}`,
+    );
+  }
+
+  return Number(line);
+}
 
 function unknownClass(converter: string, raw: { readonly class: string }): never {
   throw new Error(`${converter}: unknown class name ${raw.class}`);
@@ -554,7 +567,7 @@ export function databaseCoreErrorFromNative(raw: NativeDatabaseCoreError): Datab
         retryable: false,
         message: raw.slots.message,
         stored: raw.slots.stored,
-        ownLine: raw.slots.own_line,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
 
       return Object.freeze(
@@ -571,7 +584,7 @@ export function databaseCoreErrorFromNative(raw: NativeDatabaseCoreError): Datab
         retryable: true,
         message: raw.slots.message,
         stored: raw.slots.stored,
-        ownLine: raw.slots.own_line,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
 
       return Object.freeze(

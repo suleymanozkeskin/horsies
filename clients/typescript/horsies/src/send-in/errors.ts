@@ -99,17 +99,17 @@ export interface TaskSendInHandleConnectFailed extends SendInErrorFields<"handle
   readonly cause: CoreFailure;
 }
 
-/** The database admits a newer release line than this build's (`own`). */
+/** The database admits a newer release line than this build's (`ownLine`). */
 export interface TaskSendInReleaseLineAdvanced extends SendInErrorFields<"releaseLineAdvanced", typeof TaskSendInErrorCode.RELEASE_LINE_ADVANCED> {
   readonly stored: LineStage;
-  readonly own: number;
+  readonly ownLine: number;
   readonly seen: LineAdvanceSeen;
 }
 
-/** The database does not admit this build's line (`own`) yet. The statement wrote nothing. */
+/** The database does not admit this build's line (`ownLine`) yet. The statement wrote nothing. */
 export interface TaskSendInReleaseLineNotYetAdvanced extends SendInErrorFields<"releaseLineNotYetAdvanced", typeof TaskSendInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED> {
   readonly stored: LineStage;
-  readonly own: number;
+  readonly ownLine: number;
 }
 
 /** The statement ran on a horsies database of another installation than the app's handle. It wrote nothing. */
@@ -339,11 +339,11 @@ function detailError(
         kind: detail.kind,
         ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_ADVANCED),
         stored: lineStage(detail.stored),
-        own: detail.own,
+        ownLine: detail.ownLine,
         seen: lineAdvanceSeen(detail.seen),
       };
     case "releaseLineNotYetAdvanced":
-      return { kind: detail.kind, ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED), stored: lineStage(detail.stored), own: detail.own };
+      return { kind: detail.kind, ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED), stored: lineStage(detail.stored), ownLine: detail.ownLine };
     case "transactionOnOtherDatabase":
       return {
         kind: detail.kind,

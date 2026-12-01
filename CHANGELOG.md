@@ -63,7 +63,8 @@ and there is no migration contract between pre-1.0 versions.
   `TaskSendReleaseLineAdvanced` and `TaskSendReleaseLineNotYetAdvanced`,
   and `WorkflowStartError` gains `WorkflowStartReleaseLineAdvanced` and
   `WorkflowStartReleaseLineNotYetAdvanced`, each with `stored` (the stored
-  line as text) and `ownLine` (`bigint`). `app.resend` takes
+  line as text) and `ownLine` (a `number`, 1 to 65535; a core value outside
+  that range is a defect of the bridge and throws). `app.resend` takes
   `RELEASE_LINE_NOT_YET_ADVANCED` (`RetryableSendError`), and
   `app.resendStart` takes it as `RetryableStartError<R>`; the automatic
   resend of `resendOnTransientError` does not send it again. The web
@@ -71,7 +72,9 @@ and there is no migration contract between pre-1.0 versions.
   Breaking: new members in `TaskSendError`, `SendFailure`,
   `RetryableSendError`, `WorkflowStartError` and `DatabaseErrorCode`; the
   parameter of `app.resendStart` is `RetryableStartError<R>`; the
-  documented exit codes of `<entry> worker` were 0, 1 and 2.
+  documented exit codes of `<entry> worker` were 0, 1 and 2; the field `own`
+  of the `app.sendIn` errors `releaseLineAdvanced` and
+  `releaseLineNotYetAdvanced` is now `ownLine`.
 
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a

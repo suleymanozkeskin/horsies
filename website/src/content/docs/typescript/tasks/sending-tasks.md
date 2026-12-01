@@ -154,8 +154,8 @@ Bounds:
 | `payloadMismatch` | `PAYLOAD_MISMATCH` | `TaskSendPayloadMismatch` | `taskId`, `payload`, `message` | Refused by the typecheck |
 | `payloadTooLarge` | `PAYLOAD_TOO_LARGE` | `TaskSendPayloadTooLarge` | `message`, `sizeBytes`, `limitBytes` (both `bigint`) | Refused by the typecheck |
 | `idempotencyKeyConflict` | `IDEMPOTENCY_KEY_CONFLICT` | `TaskSendIdempotencyKeyConflict` | `taskId`, `payload`, `message`, `ownerTaskId`, `retryable: false` | Refused by the typecheck |
-| `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `TaskSendReleaseLineAdvanced` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`bigint`), `retryable: false` | Refused by the typecheck |
-| `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `RetryableSendError<O, E>` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`bigint`), `retryable: true` | Accepted |
+| `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `TaskSendReleaseLineAdvanced` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: false` | Refused by the typecheck |
+| `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `RetryableSendError<O, E>` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: true` | Accepted |
 | `seatRelayFull` | `SEAT_RELAY_FULL` | `SeatRelayFull` | `message`, `retryable: true`, `cause` | Refused by the typecheck |
 
 - `ENQUEUE_FAILED`: the row may or may not exist. `retryable` is the classification of the cause: `true` when the condition may clear. `cause` is the cause that the send met, or `{ kind: "noCause" }`.
@@ -203,7 +203,7 @@ export async function charge(app: Horsies, orderId: string): Promise<TaskHandle<
       return undefined;
     case "releaseLineNotYetAdvanced":
     case "releaseLineAdvanced":
-      console.warn(`release line ${sent.error.stored} in the database; this build: ${String(sent.error.ownLine)}`);
+      console.warn(`release line ${sent.error.stored} in the database; this build: ${sent.error.ownLine}`);
       return undefined;
     case "validationFailed":
     case "payloadTooLarge":
