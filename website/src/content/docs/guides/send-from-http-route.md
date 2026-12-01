@@ -144,7 +144,7 @@ async def authorize(
 - A repeat with the same key and the same command returns `Ok(handle)` of the first task. The route answers 202 with the same task id.
 - A send with the same key and another command is `Err(TaskSendIdempotencyKeyConflict)`. The route answers 409. `owner_task_id` names the task that holds the key.
 - The conflict is not retryable. A repeat of the same call returns the same conflict while the other task holds the key. `resend` refuses it. The caller sends the same command, or uses another key.
-- The reservation of a key ends `reservation_window` after its task finishes. A send with the key after that time starts a new task.
+- The reservation of a key ends at its key horizon after its task finishes. A send with the key after that time starts a new task.
 - A key must have 1 to 255 UTF-8 bytes. FastAPI answers 422 when the header is missing. A key outside the size is `Err(TaskSendValidationFailed)`.
 
 ### Send Without Reading the Result

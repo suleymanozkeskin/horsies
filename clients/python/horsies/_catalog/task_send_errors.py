@@ -41,7 +41,7 @@ class TaskSendPayload:
     # else the task's, else the app's. ``None`` exactly when
     # ``idempotency_key`` is ``None``. A replayed send claims with the same
     # horizon.
-    idempotency_key_horizon_us: int | None = None
+    idempotency_key_horizon_micros: int | None = None
     # The retention class snapshotted at enqueue. ``None`` means forever,
     # so the field defaults to the immutable 30-day class rather than to
     # ``None``: a payload that never had the field set must not read as

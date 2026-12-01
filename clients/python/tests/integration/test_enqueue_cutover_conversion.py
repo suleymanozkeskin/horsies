@@ -145,7 +145,7 @@ async def enqueue_keyed(
         send_kind=SendKind.FIRST,
         input_json=send.input_json,
         sent_at=send.sent_at,
-        idempotency_key=SendKey(key=key, horizon_us=86_400_000_000),
+        idempotency_key=SendKey(key=key, horizon_micros=86_400_000_000),
     )
 
 

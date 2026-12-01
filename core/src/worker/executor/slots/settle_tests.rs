@@ -311,6 +311,7 @@ fn writer(pool: &TestPool) -> OutcomeWriter {
         WORKER_ID.to_owned(),
         PayloadPolicy::default(),
         successes,
+        crate::worker::executor::slots::outcome::test_holding(),
     )
 }
 
@@ -1022,16 +1023,18 @@ fn unreachable_writer() -> OutcomeWriter {
     writer(&pool)
 }
 
-/// The retry waits of one write stage: 0.5 s, 1 s and 2 s.
-const ONE_STAGE_OF_WAITS: Duration = Duration::from_millis(3_500);
+/// The longest a settlement runs past its end-write span: the last send,
+/// which may start just before the span ends.
+const PAST_THE_SPAN: Duration = Duration::from_secs(1);
 
 /// The write and its log lines (the order is
 /// `exit_not_seen_tests::a_deadline_kill_gives_no_end_before_the_exit_is_seen`):
-/// a write that keeps failing is sent again up to its bound; a timeout
-/// runs its crash recovery stage after the last retry of its own write, a
-/// loop kill or a crash has one stage only. Each settles as spent retries.
-/// Each failed send of the `TASK_TIMEOUT` write is logged with the task and
-/// the stage, and the end of its retries at error with the task.
+/// a write that keeps failing is sent again until its end-write span ends; a
+/// timeout runs its crash recovery stage after the sends of its own write,
+/// within the same span; a loop kill or a crash has one stage only. Each
+/// settles as a span that ended with the row unchanged. Each failed send of
+/// the `TASK_TIMEOUT` write that is sent again is logged with the task and
+/// the stage, and the hand-over at error with the task.
 #[tokio::test]
 async fn a_failing_timeout_write_runs_crash_recovery_after_its_own_retries() {
     let claimed = task(1, ExecutionClass::SharedAsync);
@@ -1065,11 +1068,14 @@ async fn a_failing_timeout_write_runs_crash_recovery_after_its_own_retries() {
         .await;
     let two_stages = started.elapsed();
 
-    assert_eq!(loop_kill, Settlement::RetriesExhausted);
-    assert_eq!(timed_out, Settlement::RetriesExhausted);
-    assert!(one_stage >= ONE_STAGE_OF_WAITS, "{one_stage:?}");
-    assert!(one_stage < 2 * ONE_STAGE_OF_WAITS, "{one_stage:?}");
-    assert!(two_stages >= 2 * ONE_STAGE_OF_WAITS, "{two_stages:?}");
+    let span = super::outcome::TEST_END_WRITE_SPAN;
+    let ended = Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged);
+    assert_eq!(loop_kill, ended);
+    assert_eq!(timed_out, ended);
+    assert!(one_stage >= span, "{one_stage:?}");
+    assert!(one_stage < span + PAST_THE_SPAN, "{one_stage:?}");
+    assert!(two_stages >= span, "{two_stages:?}");
+    assert!(two_stages < span + PAST_THE_SPAN, "{two_stages:?}");
     let timeout_write_retries = capture.lines_starting(
         tracing::Level::WARN,
         &format!(
@@ -1079,7 +1085,7 @@ async fn a_failing_timeout_write_runs_crash_recovery_after_its_own_retries() {
     );
     assert_eq!(
         timeout_write_retries.len(),
-        usize::try_from(super::outcome::WriteStage::TimeoutWrite.max_retries()).unwrap(),
+        usize::try_from(super::outcome::TIMEOUT_WRITE_SENDS.get() - 1).unwrap(),
         "{timeout_write_retries:?}"
     );
     let task_id = claimed.task_id.to_string();
@@ -1098,7 +1104,8 @@ const RESULT_MARKER: &str = "result-marker-7f3c";
 /// Python `test_worker_helpers.py::TestFinalizeErrorLogOmitsResult::test_log_line_has_result_length_not_result`
 /// (case `retries_exhausted`; the line of a write that is not tried again
 /// has the same form): the success write of a plain task fails on every
-/// retry, and its log lines name the task and leave out the result text.
+/// send of its span, and its log lines name the task and leave out the
+/// result text.
 /// The length of the result has no counterpart: Python logs the `data` dict
 /// of its finalize error with the result replaced by its length; the core's
 /// error is typed and carries no result.
@@ -1114,11 +1121,14 @@ async fn a_failed_success_write_logs_the_task_and_not_the_result() {
         .settle(&claimed, reported_result(ResultEnvelopeText::new(envelope)))
         .await;
 
-    assert_eq!(settled, Settlement::RetriesExhausted);
+    assert_eq!(
+        settled,
+        Settlement::EndWriteSpanEnded(crate::events::SpanEndState::RowUnchanged)
+    );
     let task_id = claimed.task_id.to_string();
     let exhausted = capture.lines_starting(
         tracing::Level::ERROR,
-        &format!("Finalize retries exhausted for task {task_id}"),
+        &format!("the end-write span of task {task_id} ended"),
     );
     assert_eq!(exhausted.len(), 1, "{exhausted:?}");
     assert_eq!(exhausted[0].field("task_id"), Some(task_id.as_str()));

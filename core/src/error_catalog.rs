@@ -633,7 +633,7 @@ pub const TASK_SEND_PAYLOAD: RecordClass = RecordClass {
                    claims with the same key it first sent.",
         },
         RecordField {
-            name: "idempotency_key_horizon_us",
+            name: "idempotency_key_horizon_micros",
             field_type: RecordFieldType::OptionalInt,
             default: FieldDefault::NoneValue,
             note: "The key horizon that the send resolved, in microseconds: the key's,\n\
@@ -1132,7 +1132,7 @@ mod tests {
                     FieldDefault::NoneValue
                 ),
                 (
-                    "idempotency_key_horizon_us",
+                    "idempotency_key_horizon_micros",
                     RecordFieldType::OptionalInt,
                     FieldDefault::NoneValue
                 ),

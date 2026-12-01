@@ -144,7 +144,7 @@ def _error_of(result: Result[Any, DatabaseEnqueueError]) -> DatabaseEnqueueError
             id='command-rule',
         ),
         pytest.param(
-            {'idempotency_key': SendKey(key='k' * 256, horizon_us=86_400_000_000)},
+            {'idempotency_key': SendKey(key='k' * 256, horizon_micros=86_400_000_000)},
             f'idempotency key refused for {TASK_NAME}: '
             'idempotency key must be at most 255 UTF-8 bytes',
             'idempotency key must be at most 255 UTF-8 bytes',
@@ -353,7 +353,7 @@ async def test_a_key_that_another_task_holds_is_idempotency_key_conflict(
         send_kind=SendKind.FIRST,
         input_json='{"value":2}',
         sent_at=datetime.now(timezone.utc),
-        idempotency_key=SendKey(key=key, horizon_us=86_400_000_000),
+        idempotency_key=SendKey(key=key, horizon_micros=86_400_000_000),
     )
 
     assert is_err(error)

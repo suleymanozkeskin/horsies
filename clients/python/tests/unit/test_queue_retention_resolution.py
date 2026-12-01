@@ -305,7 +305,7 @@ class TestEveryPathResolvesAlike:
         stamped = _stamp(_make_app(_MAPPED), path, idempotency_key='k1')
 
         assert stamped['idempotency_key'].key == 'k1'
-        assert stamped['idempotency_key'].horizon_us == 86_400_000_000
+        assert stamped['idempotency_key'].horizon_micros == 86_400_000_000
 
 
 def test_a_class_key_string_is_refused_with_the_replacement() -> None:

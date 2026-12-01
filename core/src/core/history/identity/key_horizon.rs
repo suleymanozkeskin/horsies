@@ -88,7 +88,8 @@ impl From<KeyHorizonInvalid> for HorsiesError {
 /// How long an idempotency key holds its task after the end of that task:
 /// whole microseconds, [`KEY_HORIZON_MIN_MICROS`] to
 /// [`KEY_HORIZON_MAX_MICROS`]. Frozen. The JSON form is the number of
-/// microseconds, read through [`KeyHorizon::from_micros`].
+/// microseconds, read through [`KeyHorizon::from_micros`]; a refused value
+/// names `KEY_HORIZON_INVALID`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyHorizon(u64);
 
@@ -200,7 +201,12 @@ impl Serialize for KeyHorizon {
 impl<'de> Deserialize<'de> for KeyHorizon {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let micros = u64::deserialize(deserializer)?;
-        Self::from_micros(micros).map_err(serde::de::Error::custom)
+        Self::from_micros(micros).map_err(|refused| {
+            serde::de::Error::custom(format!(
+                "KEY_HORIZON_INVALID ({}): {refused}",
+                HorsiesErrorCode::KeyHorizonInvalid
+            ))
+        })
     }
 }
 
@@ -311,7 +317,8 @@ pub fn retention_cap(retention: EnqueueRetention) -> KeyHorizon {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "the key horizon of task '{task}' is {horizon}, above the retention of its history record, \
-     {} ({}); after the record is gone a replay would name a task that cannot be read",
+     {} ({}); after the record is gone a replay would name a task that cannot be read. \
+     The horizon is the key's, else the task's, else the app's",
     retention.class_key(),
     retention_cap(*retention)
 )]

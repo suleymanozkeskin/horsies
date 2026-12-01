@@ -336,6 +336,9 @@ horsies web horsies.toml --host 0.0.0.0 --authorization trusted-header --enable-
 A config file:
 
 ```toml
+# The unit of the key horizon is microseconds: 86400000000 is one day.
+idempotency_key_horizon_micros = 86400000000
+
 [database_outage_tolerance]
 kind = "none"
 

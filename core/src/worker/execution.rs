@@ -12,13 +12,15 @@
 //! - **Finalize Phase 1** — `persist_terminal_state`: terminal DB write
 //! - **Finalize Phase 2** — `finalize_workflow_phase`: workflow callback + NOTIFY
 //!
-//! Error recovery uses per-phase retry budgets (Phase 1: 3, Phase 2: 5).
+//! Error recovery: phase 1 is sent again within the end-write span of the
+//! outcome writer; phase 2 has a retry budget of 5.
 //! Phase 2 replays consume the durable v33 outbox row; terminal live rows are
 //! no longer a recovery authority after the v35 move-to-history cutover.
 
 use chrono::{DateTime, Utc};
 use serde_json::value::RawValue;
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -31,6 +33,7 @@ use crate::broker::attempt_writes::{
 use crate::broker::child_writes::query_within;
 use crate::broker::core_rows::{column, one_row, scalar, StatementLog};
 use crate::broker::listener::notify_task_queue;
+#[cfg(test)]
 use crate::broker::terminalization::terminalize;
 use crate::broker::PostgresBroker;
 use crate::core::codec::check_json_text;
@@ -41,9 +44,10 @@ use crate::core::codec::user_value::{
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
 use crate::core::lifecycle::{
     AfterFailure, AttemptPlacement, AttemptWriteRefusal, FailedAttemptOutcome, OwnedClaim,
-    PhaseTwoStep, TerminalizationCommand, TerminalizationOutcome, UnreportedAttemptOutcome,
-    WorkflowSuccessOutcome,
+    PhaseTwoStep, UnreportedAttemptOutcome, WorkflowSuccessOutcome,
 };
+#[cfg(test)]
+use crate::core::lifecycle::{TerminalizationCommand, TerminalizationOutcome};
 use crate::core::task::error::{OperationalCode, TaskError, TaskErrorCode};
 use crate::core::task::result::{read_task_result_text, TaskResult, TaskResultText};
 use crate::core::workflow::context::{WORKFLOW_CTX_KWARG, WORKFLOW_META_KWARG};
@@ -138,6 +142,56 @@ pub(crate) enum FinalizeStage {
     Phase2Workflow,
 }
 
+/// What a failed write left in the database, and whether another send can
+/// clear its cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteFailure {
+    /// The write changed nothing: it was not sent, or the database refused it
+    /// for a cause that may clear. Another send may apply.
+    RowUnchanged,
+    /// The write was sent and its answer was lost: it may have committed.
+    /// Another send replays it; a committed write answers as applied.
+    CommitUnknown,
+    /// No send can clear the cause: the database refused the statement for
+    /// good, the value does not encode, or a row broke its contract.
+    Refused,
+}
+
+impl WriteFailure {
+    /// The failure of a broker call that failed with `error`. Pure.
+    ///
+    /// A statement failure is read by its own outcome and transience; any
+    /// other broker error by [`crate::broker::BrokerError::is_retryable`]: an error that may
+    /// clear changed nothing.
+    pub(crate) fn of_broker_error(error: &crate::broker::BrokerError) -> WriteFailure {
+        match error {
+            crate::broker::BrokerError::Statement(failure) => match (failure, failure.transience())
+            {
+                (_, crate::db::Transience::Permanent) => WriteFailure::Refused,
+                (StatementFailure::OutcomeUnknown { .. }, crate::db::Transience::Transient) => {
+                    WriteFailure::CommitUnknown
+                }
+                (
+                    StatementFailure::NotSent { .. } | StatementFailure::StatementRefused { .. },
+                    crate::db::Transience::Transient,
+                ) => WriteFailure::RowUnchanged,
+            },
+            other => match other.is_retryable() {
+                true => WriteFailure::RowUnchanged,
+                false => WriteFailure::Refused,
+            },
+        }
+    }
+
+    /// Whether another send can clear the cause.
+    pub(crate) fn retryable(self) -> bool {
+        match self {
+            WriteFailure::RowUnchanged | WriteFailure::CommitUnknown => true,
+            WriteFailure::Refused => false,
+        }
+    }
+}
+
 /// Structured error for finalize phase failures.
 ///
 /// Carries enough context for the phase-aware retry logic to decide
@@ -147,15 +201,22 @@ pub(crate) struct FinalizeError {
     pub stage: FinalizeStage,
     pub task_id: Uuid,
     pub message: String,
-    pub retryable: bool,
+    pub failure: WriteFailure,
+}
+
+impl FinalizeError {
+    /// Whether another send can clear the cause.
+    pub(crate) fn retryable(&self) -> bool {
+        self.failure.retryable()
+    }
 }
 
 impl std::fmt::Display for FinalizeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "FinalizeError(stage={:?}, task={}, retryable={}, msg={})",
-            self.stage, self.task_id, self.retryable, self.message
+            "FinalizeError(stage={:?}, task={}, failure={:?}, msg={})",
+            self.stage, self.task_id, self.failure, self.message
         )
     }
 }
@@ -164,8 +225,6 @@ impl std::fmt::Display for FinalizeError {
 // Finalize retry bounds (Python `core/worker/runtime.py`)
 // ---------------------------------------------------------------------------
 
-/// Phase 1 finalize gets 3 retries (matches Python `_FINALIZE_PHASE1_MAX_RETRIES`).
-pub(crate) const PHASE1_MAX_RETRIES: u32 = 3;
 /// Phase 2 finalize gets 5 retries (matches Python `_FINALIZE_PHASE2_MAX_RETRIES`).
 const PHASE2_MAX_RETRIES: u32 = 5;
 /// Base delay for phase-level retry backoff.
@@ -466,6 +525,7 @@ pub(crate) async fn persist_terminal_state(
                 fence,
                 is_workflow_task,
                 AttemptPlacement::NotObserved,
+                test_end_write_deadline(broker),
             )
             .await
         }
@@ -509,8 +569,25 @@ pub(crate) async fn persist_terminal_state(
                 },
                 placement: AttemptPlacement::NotObserved,
             };
-            persist_failed_attempt(broker, &command, task.log(), is_workflow_task).await
+            persist_failed_attempt(
+                broker,
+                &command,
+                task.log(),
+                is_workflow_task,
+                test_end_write_deadline(broker),
+            )
+            .await
         }
+    }
+}
+
+/// The end-write deadline of one send of the broker's main pool, for the
+/// tests that call the persist functions directly.
+#[cfg(test)]
+pub(crate) fn test_end_write_deadline(broker: &PostgresBroker) -> WorkDeadline {
+    match broker.core_pools_for_write() {
+        Ok((open, _write)) => open.main().end_write_deadline(),
+        Err(error) => panic!("the test broker has no core pool: {error}"),
     }
 }
 
@@ -543,7 +620,9 @@ fn retry_request_for(
 
 /// Persist a success, or fail a result that is not valid JSON. `log` names
 /// the attempt in the records of the write; `placement` is the placement of
-/// the attempt that its attempt row keeps.
+/// the attempt that its attempt row keeps; `deadline` bounds the write.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn persist_ok_result(
     broker: &PostgresBroker,
     task_id: Uuid,
@@ -552,6 +631,7 @@ pub(crate) async fn persist_ok_result(
     fence: OwnedClaim,
     is_workflow_task: bool,
     placement: AttemptPlacement,
+    deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     // Wrap the task's result bytes via `&RawValue`: parsing validates the JSON,
     // and the adjacently-tagged wrapper embeds the original bytes verbatim
@@ -567,6 +647,7 @@ pub(crate) async fn persist_ok_result(
                 is_workflow_task,
                 &parse_error.to_string(),
                 placement,
+                deadline,
             )
             .await
         }
@@ -574,7 +655,17 @@ pub(crate) async fn persist_ok_result(
     let result_json = serde_json::to_string(&TaskResult::Ok(raw))
         .map_err(|error| envelope_error(task_id, &error))?;
     match is_workflow_task {
-        true => persist_workflow_success(broker, task_id, fence, result_json, placement).await,
+        true => {
+            persist_workflow_success(
+                broker,
+                task_id,
+                fence,
+                &Arc::from(result_json),
+                placement,
+                deadline,
+            )
+            .await
+        }
         false => persist_plain_success(broker, task_id, fence, result_json, placement).await,
     }
 }
@@ -582,6 +673,7 @@ pub(crate) async fn persist_ok_result(
 /// The success of a plain task: one statement on the main core pool locks the
 /// RUNNING row under the full fence, writes the attempt, moves the row and
 /// sends the capacity wake of the row's queue.
+#[cfg(test)]
 async fn persist_plain_success(
     broker: &PostgresBroker,
     task_id: Uuid,
@@ -615,30 +707,32 @@ async fn persist_plain_success(
             stage: FinalizeStage::Phase1Persist,
             task_id,
             message: "complete-fused returned no outcome".to_owned(),
-            retryable: false,
+            failure: WriteFailure::Refused,
         }),
     }
 }
 
-/// The success of a workflow task, in one statement. Phase 2 is owed after
-/// it applies.
-async fn persist_workflow_success(
+/// The success of a workflow task whose stored envelope is `result_json`, in
+/// one statement within `deadline`. The command shares the envelope: it
+/// clones the pointer, not the text. Phase 2 is owed after it applies.
+pub(crate) async fn persist_workflow_success(
     broker: &PostgresBroker,
     task_id: Uuid,
     fence: OwnedClaim,
-    result_json: String,
+    result_json: &Arc<str>,
     placement: AttemptPlacement,
+    deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let command = FinishWorkflowSuccess {
         task_id,
         fence,
-        result_json,
+        result_json: Arc::clone(result_json),
         placement,
     };
     let (open, _write) = broker
         .core_pools_for_write()
         .map_err(|error| phase1_error(task_id, "workflow success", &error))?;
-    let outcome = finish_workflow_success(open.main(), broker.statement_log(), &command)
+    let outcome = finish_workflow_success(open.main(), broker.statement_log(), &command, deadline)
         .await
         .map_err(|error| phase1_error(task_id, "workflow success", &error))?;
     match outcome {
@@ -661,7 +755,8 @@ async fn persist_workflow_success(
 /// `WORKER_SERIALIZATION_ERROR`, never retried, with the decode diagnosis as
 /// the attempt message (Python `ResultUndecodable`). `log` names the
 /// attempt in the records of the write; `placement` is the placement of the
-/// attempt that its attempt row keeps.
+/// attempt that its attempt row keeps; `deadline` bounds the write.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn persist_undecodable_result(
     broker: &PostgresBroker,
     task_id: Uuid,
@@ -670,6 +765,7 @@ pub(crate) async fn persist_undecodable_result(
     is_workflow_task: bool,
     diagnosis: &str,
     placement: AttemptPlacement,
+    deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let message = format!("failed to parse task result JSON: {diagnosis}");
     let error = TaskError::built_in(OperationalCode::WorkerSerializationError, message.clone());
@@ -689,7 +785,7 @@ pub(crate) async fn persist_undecodable_result(
         },
         placement,
     };
-    persist_failed_attempt(broker, &command, log, is_workflow_task).await
+    persist_failed_attempt(broker, &command, log, is_workflow_task, deadline).await
 }
 
 /// Write a failed attempt in one statement and map its outcome to what is
@@ -697,17 +793,18 @@ pub(crate) async fn persist_undecodable_result(
 /// wake in the statement; a workflow task's failure owes phase 2; a retry
 /// wakes the queue when it is due; a replay owes what the committed write
 /// owed; a refusal owes nothing. `log` names the attempt of `command` in
-/// the records of the write.
+/// the records of the write; `deadline` bounds the write.
 pub(crate) async fn persist_failed_attempt(
     broker: &PostgresBroker,
     command: &FinishFailedAttempt,
     log: AttemptLog,
     is_workflow_task: bool,
+    deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let (open, _write) = broker
         .core_pools_for_write()
         .map_err(|error| phase1_error(command.task_id, "failed attempt", &error))?;
-    let outcome = finish_failed_attempt(open.main(), broker.statement_log(), command)
+    let outcome = finish_failed_attempt(open.main(), broker.statement_log(), command, deadline)
         .await
         .map_err(|error| phase1_error(command.task_id, "failed attempt", &error))?;
     after_failed_attempt(broker, command, log, is_workflow_task, outcome).await
@@ -735,11 +832,12 @@ pub(crate) async fn persist_unreported_attempt(
     command: &FinishFailedAttempt,
     log: AttemptLog,
     is_workflow_task: bool,
+    deadline: WorkDeadline,
 ) -> Result<UnreportedAttemptWrite, FinalizeError> {
     let (open, _write) = broker
         .core_pools_for_write()
         .map_err(|error| phase1_error(command.task_id, "unreported attempt", &error))?;
-    let outcome = finish_unreported_attempt(open.main(), broker.statement_log(), command)
+    let outcome = finish_unreported_attempt(open.main(), broker.statement_log(), command, deadline)
         .await
         .map_err(|error| phase1_error(command.task_id, "unreported attempt", &error))?;
     match outcome {
@@ -875,13 +973,31 @@ async fn replay_of_committed_write(
     }
 }
 
+/// The deadline of one send of an end write of `task_id` that starts now
+/// with `span_left` of its end-write span: the end-write deadline of the
+/// broker's main pool within `span_left`. Built once per send, before its
+/// checkout, and passed to every statement of the send.
+///
+/// Errors: a phase-1 [`FinalizeError`] when the core pools cannot be built
+/// (nothing sent).
+pub(crate) fn end_write_deadline(
+    broker: &PostgresBroker,
+    task_id: Uuid,
+    span_left: Duration,
+) -> Result<WorkDeadline, FinalizeError> {
+    let (open, _write) = broker
+        .core_pools_for_write()
+        .map_err(|error| phase1_error(task_id, "end write", &error))?;
+    Ok(open.main().end_write_deadline_within(span_left))
+}
+
 /// The phase-1 error of a failed write: retryable when the connection failed.
 fn phase1_error(task_id: Uuid, write: &str, error: &crate::broker::BrokerError) -> FinalizeError {
     FinalizeError {
         stage: FinalizeStage::Phase1Persist,
         task_id,
         message: format!("{write} write failed: {error}"),
-        retryable: error.is_retryable(),
+        failure: WriteFailure::of_broker_error(error),
     }
 }
 
@@ -892,7 +1008,7 @@ fn envelope_error(task_id: Uuid, error: &serde_json::Error) -> FinalizeError {
         stage: FinalizeStage::Phase1Persist,
         task_id,
         message: format!("failed to encode the result envelope: {error}"),
-        retryable: false,
+        failure: WriteFailure::Refused,
     }
 }
 
@@ -956,7 +1072,7 @@ pub(crate) async fn finalize_workflow_phase(
                 stage: FinalizeStage::Phase2Workflow,
                 task_id,
                 message: format!("capacity wake of queue {queue_name:?} failed: {error}"),
-                retryable: error.is_retryable(),
+                failure: WriteFailure::of_broker_error(&error),
             };
             let (open, _write) = broker.core_pools_for_write().map_err(wake_error)?;
             send_phase2_wake(open.main(), broker.statement_log(), &wake)
@@ -1077,7 +1193,10 @@ async fn finish_workflow_node(
         stage: FinalizeStage::Phase2Workflow,
         task_id,
         message: format!("workflow node finish failed: {error}"),
-        retryable: error.is_retryable(),
+        failure: match error.is_retryable() {
+            true => WriteFailure::RowUnchanged,
+            false => WriteFailure::Refused,
+        },
     })?;
     node_finish_outcome(task_id, log, disposition, parent_advances)
 }
@@ -1111,7 +1230,7 @@ fn node_finish_outcome(
                  phase-2 recovery counts it",
                 failure.as_str()
             ),
-            retryable: false,
+            failure: WriteFailure::Refused,
         }),
     }
 }
@@ -1155,7 +1274,7 @@ async fn load_pending_phase_two(
         stage: FinalizeStage::Phase2Workflow,
         task_id,
         message: format!("failed to load the phase-2 record: {error}"),
-        retryable: error.is_retryable(),
+        failure: WriteFailure::of_broker_error(&error),
     };
     let (open, _write) = broker.core_pools_for_write().map_err(read_error)?;
     let statement = &PENDING_PHASE_TWO_EXISTS;
@@ -1353,7 +1472,7 @@ async fn retry_phase2(
         .await;
         match finished {
             Ok(owed) => return Ok(owed),
-            Err(error) if !error.retryable => {
+            Err(error) if !error.retryable() => {
                 tracing::error!(
                     task_id = %work.task_id,
                     attempt = log.attempt.get(),

@@ -410,7 +410,7 @@ class TestEnqueueThroughCore:
                 broker,
                 send_kind=SendKind.REPEAT,
                 delay_seconds=30,
-                idempotency_key=SendKey(key='order-17', horizon_us=86_400_000_000),
+                idempotency_key=SendKey(key='order-17', horizon_micros=86_400_000_000),
                 retain_rerun_input=False,
                 priority=50,
             )
@@ -422,7 +422,7 @@ class TestEnqueueThroughCore:
         assert built['priority'] == 50
         assert built['send_kind'] == 'REPEAT'
         assert built['idempotency_key'].key == 'order-17'
-        assert built['idempotency_key'].horizon_us == 86_400_000_000
+        assert built['idempotency_key'].horizon_micros == 86_400_000_000
         assert built['retention_class_key'] == 'standard_30d'
         assert built['rerun_input'] == 'DROP'
         assert isinstance(built['start'], CoreStartAfterDelay)
@@ -2107,7 +2107,7 @@ class TestEnqueueInputRefusal:
             task_id=SEND_TASK_ID,
             send_kind=SendKind.FIRST,
             sent_at=datetime.now(timezone.utc),
-            idempotency_key=SendKey(key=key, horizon_us=86_400_000_000),
+            idempotency_key=SendKey(key=key, horizon_micros=86_400_000_000),
         )
 
         _assert_refused_with_cause(
@@ -2124,7 +2124,7 @@ class TestEnqueueInputRefusal:
             task_id=SEND_TASK_ID,
             send_kind=SendKind.FIRST,
             sent_at=datetime.now(timezone.utc),
-            idempotency_key=SendKey(key='\ud800', horizon_us=86_400_000_000),
+            idempotency_key=SendKey(key='\ud800', horizon_micros=86_400_000_000),
         )
 
         cause_text = (

@@ -495,7 +495,7 @@ mod tests {
     fn a_toml_config_keeps_its_broker_section() {
         let config = parse_config(
             Path::new("horsies.toml"),
-            "idempotency_key_horizon = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://pool/horsies\"\npgbouncer_transaction_mode = \
+            "idempotency_key_horizon_micros = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://pool/horsies\"\npgbouncer_transaction_mode = \
              true\n[database.session_database]\nkind = \"SEPARATE\"\nurl = \
              \"postgresql://direct/horsies\"\n",
         )
@@ -513,11 +513,11 @@ mod tests {
     fn an_unknown_toml_key_is_refused_by_name() {
         for (text, key) in [
             (
-                "databse_url = \"x\"\nidempotency_key_horizon = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\n",
+                "databse_url = \"x\"\nidempotency_key_horizon_micros = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\n",
                 "databse_url",
             ),
             (
-                "idempotency_key_horizon = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\npool_sise = 3\n",
+                "idempotency_key_horizon_micros = 86400000000\n[database_outage_tolerance]\nkind = \"none\"\n[database]\ndatabase_url = \"postgresql://h/d\"\npool_sise = 3\n",
                 "pool_sise",
             ),
         ] {

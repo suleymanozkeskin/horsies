@@ -113,7 +113,7 @@ fn receipt_options(order_id: u64) -> Result<TaskSendOptions, IdempotencyKeyInval
 | `Forever` | Forever |
 | `Period(RetentionDays)` | For a period of whole days that this deployment registers: the 30-day default, a period of `queue_retention`, or one of `retention_periods`. Build it with `RetentionDays::parse_period(chrono::Duration::days(n))`. Another period is refused with the allowed periods |
 
-The meaning of the reservation window and of retention is on [Retention Config](/horsies/configuration/retention-config/).
+The meaning of the key horizon and of retention is on [The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon) and [Retention Config](/horsies/configuration/retention-config/).
 
 ## TaskSendError
 

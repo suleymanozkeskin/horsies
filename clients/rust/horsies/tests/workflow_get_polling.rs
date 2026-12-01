@@ -224,7 +224,7 @@ async fn end_the_node(database: &TestDatabase, worker: &PostgresBroker, workflow
                 worker_id: WORKER.to_owned(),
                 claimed_at,
             },
-            result_json,
+            result_json: result_json.into(),
             placement: horsies_core::core::lifecycle::AttemptPlacement::NotObserved,
         })
         .await

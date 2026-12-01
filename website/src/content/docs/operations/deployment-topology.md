@@ -8,7 +8,7 @@ tags: [operations, topology, deployment, postgres, dedicated instance, failover,
 
 # Deployment Topology
 
-PostgreSQL holds the correctness contract of horsies. A claim takes a new claim generation, and each later write of the attempt is fenced on it. The end of a task is one transaction. Recovery reads rows and timestamps. One task state exists only in a process: a result between the return of the task body and the commit of its end. A worker stop in that span, or a database that stays unreachable for more than about 3.5 s when the task ends, loses the result, and the task ends `WORKER_CRASHED` or is retried by policy. Run horsies on a dedicated PostgreSQL instance, and give that instance replication settings that keep each committed transaction.
+PostgreSQL holds the correctness contract of horsies. A claim takes a new claim generation, and each later write of the attempt is fenced on it. The end of a task is one transaction. Recovery reads rows and timestamps. One task state exists only in a process: a result between the return of the task body and the commit of its end. A worker stop in that span, or a database that stays unreachable when the task ends for longer than the end-write span: `min(regain bound, finalizing_stale_threshold_ms)` from the end of the body under `OutageTolerance.tolerate`, and one send under `OutageTolerance.none()` or for a result larger than the free part of `held_results_budget`, loses the result, and the task ends `WORKER_CRASHED` or is retried by policy. Run horsies on a dedicated PostgreSQL instance, and give that instance replication settings that keep each committed transaction.
 
 ## Why and When
 
@@ -61,10 +61,10 @@ A failover promotes a standby to primary. Under asynchronous replication, the st
 
 A commit whose reply did not arrive is a different case. The write fails with a retryable connection error, and it is sent again on a new connection:
 
-- The worker sends a failed write of a task end again, up to the retry bound of its stage.
+- The worker sends a failed write of a task end again, within the end-write span of the end.
 - A send returns a retryable error. `resend_on_transient_error`, or the resend method of the client, sends it again with the same task id.
 
-The repeat applies the write once. A write that reached the new primary is not applied a second time. The worker repeats a task end only within its retry bound, about 3.5 s. After that, the result is dropped: see the lost task end row of the table below.
+The repeat applies the write once. A write that reached the new primary is not applied a second time. The worker repeats a task end only within the end-write span: `min(regain bound, finalizing_stale_threshold_ms)` from the end of the body under `OutageTolerance.tolerate`, and one send under `OutageTolerance.none()` or for a result larger than the free part of `held_results_budget`. After that, the result is dropped: see the lost task end row of the table below.
 
 ### Settings That Lose No Commit
 
@@ -153,7 +153,7 @@ When the horsies instance uses asynchronous replication, design for a task body 
 
 - Make each effect outside horsies idempotent. Key the effect by a value of the task input. A send that is repeated after a lost send can carry a new task id.
 - Put `WORKER_CRASHED` in `retry_for` of a task that must run again, not end `FAILED`, after a lost task end. See [Retry Policy](/horsies/tasks/retry-policy/).
-- Keep the idempotency key of each send with its application write. After a failover, repeat the sends of the period before it with the same keys. A send whose task exists returns that task. A lost send enqueues its task again. This holds only inside the reservation window: see [Guarantees That End with Retention](/horsies/configuration/retention-config/#guarantees-that-end-with-retention).
+- Keep the idempotency key of each send with its application write. After a failover, repeat the sends of the period before it with the same keys. A send whose task exists returns that task. A lost send enqueues its task again. This holds only inside the key horizon: see [Guarantees That End with Retention](/horsies/configuration/retention-config/#guarantees-that-end-with-retention).
 - Start each workflow with a deterministic workflow id. After a failover, repeat the starts of the period before it with the same ids.
 
 ## Things to Avoid

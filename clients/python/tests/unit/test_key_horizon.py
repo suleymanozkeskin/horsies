@@ -11,7 +11,7 @@ from pydantic import SecretStr
 
 from horsies import IdempotencyKey
 from horsies._catalog.worker_manifest import KEY_HORIZON_MICROS_MAX
-from horsies._core import KeyedSend, key_horizon_refusal, key_horizon_text
+from horsies._core import SentKey, key_horizon_refusal, key_horizon_text
 from horsies.core.app import Horsies
 from horsies.core.errors import ConfigurationError, HorsiesErrorCode
 from horsies.core.models.app import AppConfig
@@ -107,11 +107,11 @@ class TestTheKeyLevel:
 
     def test_the_core_key_refuses_a_horizon_outside_the_bound(self) -> None:
         with pytest.raises(ValueError):
-            KeyedSend(key='k', horizon_us=0)
+            SentKey(key='k', horizon_micros=0)
         with pytest.raises(ValueError):
-            KeyedSend(key='k', horizon_us=KEY_HORIZON_MICROS_MAX + 1)
-        keyed = KeyedSend(key='k', horizon_us=KEY_HORIZON_MICROS_MAX)
-        assert (keyed.key, keyed.horizon_us) == ('k', KEY_HORIZON_MICROS_MAX)
+            SentKey(key='k', horizon_micros=KEY_HORIZON_MICROS_MAX + 1)
+        keyed = SentKey(key='k', horizon_micros=KEY_HORIZON_MICROS_MAX)
+        assert (keyed.key, keyed.horizon_micros) == ('k', KEY_HORIZON_MICROS_MAX)
 
 
 class TestTheResolution:
@@ -137,16 +137,16 @@ class TestTheResolution:
 
 class TestThePayload:
     def test_a_keyed_payload_gives_the_core_its_key_and_horizon(self) -> None:
-        keyed = _keyed_send(_payload(idempotency_key='k', idempotency_key_horizon_us=2_000_000))
+        keyed = _keyed_send(_payload(idempotency_key='k', idempotency_key_horizon_micros=2_000_000))
         assert keyed is not None
-        assert (keyed.key, keyed.horizon_us) == ('k', 2_000_000)
+        assert (keyed.key, keyed.horizon_micros) == ('k', 2_000_000)
         assert _keyed_send(_payload()) is None
 
     def test_a_payload_with_one_of_the_two_fields_is_a_defect(self) -> None:
         with pytest.raises(AssertionError, match='together'):
             _keyed_send(_payload(idempotency_key='k'))
         with pytest.raises(AssertionError, match='together'):
-            _keyed_send(_payload(idempotency_key_horizon_us=1))
+            _keyed_send(_payload(idempotency_key_horizon_micros=1))
 
 
 class TestTheCapAtTheTaskDefinition:

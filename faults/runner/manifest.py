@@ -27,7 +27,7 @@ from faults.runner.model import (
 )
 
 SUPPORTED_MANIFEST_VERSION: Final = 1
-_HARNESS_ROW_ID_RE: Final = re.compile(r'L\d+[A-Z]?')
+_HARNESS_ROW_ID_RE: Final = re.compile(r'L\d+(?:[A-Z]|(?:-[a-zA-Z0-9]+)+)?')
 ALLOWED_ENTRY_KEYS: Final[frozenset[str]] = frozenset(
     {
         'cell',
@@ -100,7 +100,10 @@ def _validate_id_format(
     match runner:
         case RunnerKind.HARNESS_ROW:
             if _HARNESS_ROW_ID_RE.fullmatch(entry_id) is None:
-                return f'{context}: harness-row id must be L<number>[A-Z], got {entry_id!r}'
+                return (
+                    f'{context}: harness-row id must be L<number>[A-Z] or '
+                    f'L<number>-<segment>..., got {entry_id!r}'
+                )
         case RunnerKind.PYTEST:
             if '::' not in entry_id:
                 return f'{context}: pytest id must be <file>::<node_id>, got {entry_id!r}'

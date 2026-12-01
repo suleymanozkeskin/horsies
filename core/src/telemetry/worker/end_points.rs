@@ -8,7 +8,9 @@
 //! | [`WorkerTelemetry::attempt_ended`], a run | `AttemptEnded` | `horsies.task.attempts`, `horsies.task.attempts.end_not_known`, `horsies.task.run.duration` |
 //! | [`WorkerTelemetry::attempt_recorded`] | `AttemptRecorded` | `horsies.task.record.duration`, `horsies.task.retries` |
 //! | [`WorkerTelemetry::finalize_retried`] | none | `horsies.finalize.retries` |
-//! | [`WorkerTelemetry::held_bytes_changed`] | none | `horsies.finalize.held_bytes` |
+//! | [`WorkerTelemetry::held_ends_changed`] | none | `horsies.finalize.held_ends`, `horsies.finalize.held_bytes` |
+//! | [`WorkerTelemetry::end_not_held`] | none | `horsies.finalize.unheld_ends` |
+//! | [`WorkerTelemetry::end_write_span_ended`] | none | `horsies.finalize.span_ended` |
 //!
 //! A run whose task an operator cancelled counts with the outcome
 //! `CANCELLED` and the code `TASK_CANCELLED`, whether its child reported the
@@ -246,7 +248,7 @@ fn record_of(settled: Settlement) -> Result<AttemptRecord, i32> {
         Settlement::NotHeld => AttemptRecord::NotHeld,
         Settlement::RecordedByCancel => AttemptRecord::RecordedByCancel,
         Settlement::LeftToRecovery => AttemptRecord::LeftToRecovery,
-        Settlement::RetriesExhausted => AttemptRecord::RetriesExhausted,
+        Settlement::EndWriteSpanEnded(last_send) => AttemptRecord::EndWriteSpanEnded { last_send },
         Settlement::WriteFailed => AttemptRecord::WriteFailed,
     })
 }
@@ -296,17 +298,38 @@ impl WorkerTelemetry {
         }
     }
 
-    /// The held ends of the worker now hold `held` bytes of results.
-    pub(crate) fn held_bytes_changed(&self, held: ByteSize) {
+    /// The worker now holds `count` ends, with `held` bytes of results.
+    pub(crate) fn held_ends_changed(&self, count: usize, held: ByteSize) {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                // A gauge holds an `f64`: exact up to 2^53 bytes, above every
-                // held results budget.
-                let _recorded = on
+                // A gauge holds an `f64`: exact up to 2^53, above every held
+                // results budget and every seat count.
+                let _count = on.metrics.finalize_held_ends.set((), count as f64);
+                let _bytes = on
                     .metrics
                     .finalize_held_bytes
                     .set((), held.size_bytes() as f64);
+            }
+        }
+    }
+
+    /// An end was not held: it gets one send.
+    pub(crate) fn end_not_held(&self) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.finalize_unheld_ends.add((), 1);
+            }
+        }
+    }
+
+    /// The end-write span of an end ended before a send applied.
+    pub(crate) fn end_write_span_ended(&self) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _recorded = on.metrics.finalize_span_ended.add((), 1);
             }
         }
     }
@@ -483,7 +506,7 @@ impl TelemetryOn {
             | Settlement::NotHeld
             | Settlement::RecordedByCancel
             | Settlement::LeftToRecovery
-            | Settlement::RetriesExhausted
+            | Settlement::EndWriteSpanEnded(_)
             | Settlement::WriteFailed => {}
         }
         let record = match record_of(settled) {

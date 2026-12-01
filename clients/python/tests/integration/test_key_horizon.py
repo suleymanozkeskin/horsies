@@ -164,6 +164,12 @@ async def test_a_key_horizon_above_the_class_period_writes_nothing(
 
     key = f'capped-{uuid4()}'
     over_default = IdempotencyKey(key, horizon=timedelta(days=31))
+    async with engine.connect() as connection:
+        reservations_before = (
+            await connection.execute(
+                text('SELECT count(*) FROM horsies_key_reservations'),
+            )
+        ).scalar_one()
     refused = await capped.with_options(idempotency_key=over_default).send_async(value=1)
     match refused:
         case Err(TaskSendValidationFailed() as error):
@@ -171,7 +177,7 @@ async def test_a_key_horizon_above_the_class_period_writes_nothing(
         case other:
             raise AssertionError(f'a 31-day horizon on the 30-day class gave {other}')
     async with engine.connect() as connection:
-        reservations = (
+        tasks = (
             await connection.execute(
                 text(
                     'SELECT count(*) FROM horsies_tasks '
@@ -179,7 +185,13 @@ async def test_a_key_horizon_above_the_class_period_writes_nothing(
                 ),
             )
         ).scalar_one()
-    assert reservations == 0
+        reservations = (
+            await connection.execute(
+                text('SELECT count(*) FROM horsies_key_reservations'),
+            )
+        ).scalar_one()
+    assert tasks == 0
+    assert reservations == reservations_before
 
     kept_forever = await capped.with_options(
         idempotency_key=over_default, retention=None,

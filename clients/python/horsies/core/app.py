@@ -2129,8 +2129,8 @@ class Horsies:
 
     def key_horizons(self) -> dict[str, TaskKeyHorizon]:
         """The key horizon of each registered task, by task name in name
-        order: the task's declared horizon (`level='task'`), else the app's
-        (`level='app'`). A key of a send can replace it. Pure."""
+        order: the task's declared horizon (`source='task'`), else the app's
+        (`source='app'`). A key of a send can replace it. Pure."""
         horizons: dict[str, TaskKeyHorizon] = {}
         for name in sorted(self.tasks.keys_list()):
             match self.tasks[name].idempotency_key_horizon:

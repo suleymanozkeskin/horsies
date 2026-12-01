@@ -27,6 +27,15 @@
 //!
 //! An answer resolves only after the statement of its batch returned: an
 //! `Applied` row is committed when its writer reads it.
+//!
+//! Each row comes with the end of the end-write span of its send. At each
+//! take, a flusher first answers each queued row whose span ended, with
+//! [`RowNotWritten::SpanEndedInQueue`] and no statement. Then a row with at
+//! least the statement bound `I` of its span left (the uncut end-write
+//! deadline) joins a batch of such rows, whose statement has the deadline
+//! `I`; a row with less left is written alone, with the time it has left.
+//! So no row's send runs past its own span, and no row cuts the deadline of
+//! a row with more time left.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -37,6 +46,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::oneshot;
 use tokio::task::{JoinError, JoinSet};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::config::child_sizing::{FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS};
@@ -64,11 +74,12 @@ const STEADY_FLUSHERS: usize = FINALIZE_BATCH_FLUSHERS as usize;
 /// One plain success to write: the task, the claim generation that fences
 /// the write, the result envelope text that history stores, and the
 /// placement of the attempt that the phase record of its attempt row keeps.
+/// The envelope is shared: a send again clones the pointer, not the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlainSuccess {
     pub task_id: Uuid,
     pub claimed_at: DateTime<Utc>,
-    pub result_json: String,
+    pub result_json: Arc<str>,
     pub placement: AttemptPlacement,
 }
 
@@ -113,6 +124,10 @@ impl SuccessBatch {
         &self.rows
     }
 }
+
+/// The end of the end-write span of one row's send: the statement that
+/// carries the row ends by then (and by its deadline plus the cancel end).
+pub type SpanEnd = Instant;
 
 /// Why the statement of a batch gave no outcome per row. The same error is
 /// the answer of every row of the batch.
@@ -230,13 +245,16 @@ impl BatchOutcomes {
 /// Writes one batch as one statement: the batched success statement on the
 /// worker pool, or a scripted write in a test.
 pub trait SuccessBatchWrite: Send + Sync + 'static {
-    /// Write `batch` in one statement, on one checkout of the worker pool.
+    /// Write `batch` in one statement, on one checkout of the worker pool,
+    /// with the end-write deadline of `span_end`, the earliest span end of
+    /// its rows.
     ///
     /// Outcomes: `Ok` with one outcome per row; `Err` with the error of the
     /// statement, which every row of the batch gets.
     fn write(
         &self,
         batch: &SuccessBatch,
+        span_end: SpanEnd,
     ) -> impl Future<Output = Result<BatchOutcomes, BatchWriteError>> + Send;
 }
 
@@ -258,6 +276,10 @@ pub enum RowNotWritten {
     /// row stays RUNNING, and stale RUNNING recovery fails it.
     #[error("the worker stop cancelled the batch writes before the row was sent")]
     NotSentAtStop,
+    /// The end-write span of the row's send ended while the row waited in
+    /// the queue: the row was not sent and did not change.
+    #[error("the end-write span of the row ended before its batch was sent; the row was not sent")]
+    SpanEndedInQueue,
 }
 
 /// What [`FinalizeBatcher::close`] saw.
@@ -376,12 +398,33 @@ struct RowKey(u64);
 struct QueuedRow {
     key: RowKey,
     row: PlainSuccess,
+    span_end: SpanEnd,
 }
 
 /// Why a submit is refused. Both are defects of the caller.
 enum SubmitRefusal {
     Closed,
     QueueFull { held: usize },
+}
+
+/// How much of its span a queued row has left at a take, against the
+/// statement bound `I` of the batcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpanLeft {
+    /// At least `I`: its send has the uncut deadline, as every row of a
+    /// batch of such rows.
+    Full,
+    /// Less than `I`: its send has the time left, so it is written alone.
+    Short,
+}
+
+/// How much of its span a row whose span ends at `span_end` has left at
+/// `now`, against `statement_bound`. Pure.
+fn span_left_at(span_end: SpanEnd, now: Instant, statement_bound: Duration) -> SpanLeft {
+    match span_end.saturating_duration_since(now) >= statement_bound {
+        true => SpanLeft::Full,
+        false => SpanLeft::Short,
+    }
 }
 
 /// What a flusher takes from the queue.
@@ -413,6 +456,7 @@ impl State {
     fn admit(
         &mut self,
         row: PlainSuccess,
+        span_end: SpanEnd,
         answer: oneshot::Sender<RowAnswer>,
         max_queued_rows: NonZeroUsize,
         bounds: FlusherBounds,
@@ -428,7 +472,7 @@ impl State {
         }
         let key = RowKey(self.next_key);
         self.next_key = self.next_key.wrapping_add(1);
-        self.queue.push_back(QueuedRow { key, row });
+        self.queue.push_back(QueuedRow { key, row, span_end });
         let _absent = self.answers.insert(key, answer);
         let role = match (
             self.running.steady < bounds.steady,
@@ -446,13 +490,38 @@ impl State {
         Ok(role)
     }
 
-    /// Take the queued rows, oldest first, up to [`FUSED_BATCH_MAX_ROWS`].
+    /// Answer each queued row whose span ended by `now` with
+    /// [`RowNotWritten::SpanEndedInQueue`]: it is never sent. The rows left
+    /// keep their order.
+    fn answer_span_ended(&mut self, now: Instant) {
+        let (ended, waiting): (VecDeque<QueuedRow>, VecDeque<QueuedRow>) = self
+            .queue
+            .drain(..)
+            .partition(|queued| queued.span_end <= now);
+        self.queue = waiting;
+        for queued in ended {
+            // Every queued row keeps its answer channel until it is answered;
+            // a caller that left does not read the answer.
+            if let Some(sender) = self.answers.remove(&queued.key) {
+                let _unread = sender.send(Err(RowNotWritten::SpanEndedInQueue));
+            }
+        }
+    }
+
+    /// Take the queued rows for one statement at `now`, oldest first, up to
+    /// [`FUSED_BATCH_MAX_ROWS`], after the rows whose span ended are
+    /// answered ([`State::answer_span_ended`]).
     ///
-    /// A surge flusher takes nothing while less than a full batch waits. A
-    /// row whose task id the batch already holds stays queued, first in
-    /// line, for the next batch. Taking nothing ends the flusher: its count
-    /// is lowered here, so a submit never sees a flusher that ended.
-    fn take_batch(&mut self, role: FlusherRole) -> Taken {
+    /// The oldest row decides the batch: a row with less than
+    /// `statement_bound` of its span left ([`SpanLeft::Short`]) is taken
+    /// alone; else the batch takes the rows with at least that much left,
+    /// and the short rows stay queued, first in line. A surge flusher takes
+    /// nothing while less than a full batch waits. A row whose task id the
+    /// batch already holds stays queued, first in line, for the next batch.
+    /// Taking nothing ends the flusher: its count is lowered here, so a
+    /// submit never sees a flusher that ended.
+    fn take_batch(&mut self, role: FlusherRole, now: Instant, statement_bound: Duration) -> Taken {
+        self.answer_span_ended(now);
         let full_batch_waits = self.queue.len() >= FUSED_BATCH_MAX_ROWS;
         let mut taken: Vec<QueuedRow> = Vec::new();
         match (role, full_batch_waits) {
@@ -464,9 +533,23 @@ impl State {
                     let Some(queued) = self.queue.pop_front() else {
                         break;
                     };
-                    match task_ids.insert(queued.row.task_id) {
-                        true => taken.push(queued),
-                        false => skipped.push(queued),
+                    let left = span_left_at(queued.span_end, now, statement_bound);
+                    match (
+                        taken.is_empty(),
+                        left,
+                        task_ids.contains(&queued.row.task_id),
+                    ) {
+                        (true, SpanLeft::Short, _) => {
+                            taken.push(queued);
+                            break;
+                        }
+                        (false, SpanLeft::Short, _) | (_, SpanLeft::Full, true) => {
+                            skipped.push(queued);
+                        }
+                        (_, SpanLeft::Full, false) => {
+                            let _new = task_ids.insert(queued.row.task_id);
+                            taken.push(queued);
+                        }
                     }
                 }
                 for queued in skipped.into_iter().rev() {
@@ -511,6 +594,9 @@ impl State {
 /// What the flushers share.
 struct Shared<W: SuccessBatchWrite> {
     write: W,
+    /// `I`: the end-write deadline of a statement whose rows each have at
+    /// least this much of their span left.
+    statement_bound: Duration,
     max_queued_rows: NonZeroUsize,
     bounds: FlusherBounds,
     state: Mutex<State>,
@@ -540,7 +626,7 @@ impl<W: SuccessBatchWrite> Shared<W> {
     /// unknown outcome, a broken contract) is the answer of every row.
     async fn write_and_answer(&self, rows: &[QueuedRow]) {
         let batch = batch_of(rows);
-        let error = match self.write.write(&batch).await {
+        let error = match self.write.write(&batch, earliest_span_end(rows)).await {
             Ok(outcomes) => {
                 tracing::debug!(rows = rows.len(), "the finalize batch wrote its rows");
                 for (queued, outcome) in rows.iter().zip(outcomes.into_outcomes()) {
@@ -579,7 +665,7 @@ impl<W: SuccessBatchWrite> Shared<W> {
     /// Write one row as a batch of one.
     async fn write_alone(&self, queued: &QueuedRow) -> RowAnswer {
         let batch = batch_of(std::slice::from_ref(queued));
-        match self.write.write(&batch).await {
+        match self.write.write(&batch, queued.span_end).await {
             Ok(outcomes) => Ok(outcomes
                 .into_outcomes()
                 .into_iter()
@@ -609,6 +695,16 @@ fn after_failure(error: &BatchWriteError, rows: usize) -> AfterFailure {
         ) => AfterFailure::AnswerEveryRow,
         (BatchWriteError::Refused { .. }, _) => AfterFailure::WriteEachAlone,
     }
+}
+
+/// The earliest span end of `rows`, which [`State::take_batch`] took: one
+/// row at least. For a batch of rows with the full statement bound left, it
+/// is at least that bound away; a short row is alone. Pure.
+fn earliest_span_end(rows: &[QueuedRow]) -> SpanEnd {
+    rows.iter()
+        .map(|queued| queued.span_end)
+        .min()
+        .expect("take_batch takes at least one row")
 }
 
 /// The batch of rows that [`State::take_batch`] took: 1 to the maximum, no
@@ -675,7 +771,9 @@ async fn flush<W: SuccessBatchWrite>(shared: Arc<Shared<W>>, role: FlusherRole) 
         ended: false,
     };
     loop {
-        let taken = shared.lock_state().take_batch(role);
+        let taken = shared
+            .lock_state()
+            .take_batch(role, Instant::now(), shared.statement_bound);
         let rows = match taken {
             Taken::Batch(rows) => rows,
             Taken::Ended => {
@@ -745,15 +843,20 @@ impl<W: SuccessBatchWrite> Clone for FinalizeBatcher<W> {
 }
 
 impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
-    /// A batcher that writes with `write`. Starts no flusher.
+    /// A batcher that writes with `write`. `statement_bound` is the
+    /// end-write deadline of a statement with no span cut (`I`, the runner
+    /// heartbeat interval on a worker pool): a row with less of its span
+    /// left is written alone. Starts no flusher.
     pub fn new(
         write: W,
+        statement_bound: Duration,
         max_queued_rows: NonZeroUsize,
         flushers: FlusherBound,
     ) -> FinalizeBatcher<W> {
         FinalizeBatcher {
             shared: Arc::new(Shared {
                 write,
+                statement_bound,
                 max_queued_rows,
                 bounds: flushers.split(),
                 state: Mutex::new(State {
@@ -785,21 +888,27 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
         self.shared.lock_state().running
     }
 
-    /// Queue `row` and start the flusher that the flush rule asks for.
-    /// Returns at once; the row is queued when this returns.
+    /// Queue `row`, whose send ends by `span_end`, and start the flusher
+    /// that the flush rule asks for. Returns at once; the row is queued when
+    /// this returns.
     ///
     /// Must run inside a tokio runtime: a flusher is a task.
     ///
     /// Panics (defects of the caller): the batcher is closed; the queue
     /// holds `max_queued_rows` rows. Also raises the panic of a flusher that
     /// ended with one.
-    pub fn submit(&self, row: PlainSuccess) -> PendingRow {
+    pub fn submit(&self, row: PlainSuccess, span_end: SpanEnd) -> PendingRow {
         let task_id = row.task_id;
         let (sender, receiver) = oneshot::channel();
         let (admitted, flusher_panic) = {
             let mut state = self.shared.lock_state();
-            let admitted =
-                state.admit(row, sender, self.shared.max_queued_rows, self.shared.bounds);
+            let admitted = state.admit(
+                row,
+                span_end,
+                sender,
+                self.shared.max_queued_rows,
+                self.shared.bounds,
+            );
             if let Ok(Some(role)) = admitted {
                 let _abort = state.flushers.spawn(flush(Arc::clone(&self.shared), role));
             }
@@ -820,10 +929,10 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
         }
     }
 
-    /// Queue `row` and wait for its answer ([`FinalizeBatcher::submit`],
-    /// then [`PendingRow::answer`]).
-    pub async fn complete(&self, row: PlainSuccess) -> RowAnswer {
-        self.submit(row).answer().await
+    /// Queue `row`, whose send ends by `span_end`, and wait for its answer
+    /// ([`FinalizeBatcher::submit`], then [`PendingRow::answer`]).
+    pub async fn complete(&self, row: PlainSuccess, span_end: SpanEnd) -> RowAnswer {
+        self.submit(row, span_end).answer().await
     }
 
     /// Refuse new rows, and wait up to `timeout` for the flushers to write

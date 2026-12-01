@@ -4,7 +4,8 @@
 use chrono::{DateTime, Utc};
 use horsies_core::manifest::WholeSeconds;
 use horsies_core::{
-    EnqueueRetention, KeyHorizon, RetentionConfig, RetentionDays, IDEMPOTENCY_KEY_MAX_BYTES,
+    BrokerRefusalCause, EnqueueRetention, KeyHorizon, RetentionConfig, RetentionDays,
+    TaskSendError, IDEMPOTENCY_KEY_MAX_BYTES,
 };
 
 /// When a send asks the task to start.
@@ -41,6 +42,19 @@ pub enum IdempotencyKeyInvalid {
     /// The key is longer than [`IDEMPOTENCY_KEY_MAX_BYTES`] UTF-8 bytes.
     #[error("the idempotency key is {bytes} UTF-8 bytes; the most is {IDEMPOTENCY_KEY_MAX_BYTES}")]
     TooLong { bytes: usize },
+}
+
+impl From<IdempotencyKeyInvalid> for TaskSendError {
+    /// The refusal of a key text as a send error, so a send function that
+    /// returns `Result<_, TaskSendError>` can use `?` on
+    /// [`IdempotencyKey::new`]. The class is the one of Python's send:
+    /// `VALIDATION_FAILED`, nothing written.
+    fn from(refused: IdempotencyKeyInvalid) -> Self {
+        Self::ValidationFailed {
+            message: refused.to_string(),
+            cause: BrokerRefusalCause::Check,
+        }
+    }
 }
 
 /// The idempotency key of one send: 1 to [`IDEMPOTENCY_KEY_MAX_BYTES`] UTF-8
@@ -251,6 +265,23 @@ mod tests {
             defaults.chosen_retention(),
             SendRetention::FromQueueOrDefault
         );
+    }
+
+    #[test]
+    fn a_refused_key_text_is_a_validation_failed_send_error() {
+        fn key_of(text: &str) -> Result<IdempotencyKey, TaskSendError> {
+            Ok(IdempotencyKey::new(text)?)
+        }
+        for text in [String::new(), "k".repeat(256)] {
+            match key_of(&text) {
+                Err(TaskSendError::ValidationFailed { message, cause }) => {
+                    assert_eq!(cause, BrokerRefusalCause::Check);
+                    assert!(message.contains("idempotency key"), "{message}");
+                }
+                other => panic!("expected ValidationFailed, got {other:?}"),
+            }
+        }
+        assert!(key_of("k").is_ok());
     }
 
     #[test]

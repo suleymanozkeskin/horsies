@@ -48,8 +48,9 @@ pub struct AppConfig {
     /// How long an idempotency key holds its task after the end of that task,
     /// for every keyed send of the app. A task declaration or a key can
     /// replace it. Required, with no default: the right value is how late a
-    /// repeat of the workload can arrive. The JSON form is the number of
-    /// microseconds.
+    /// repeat of the workload can arrive. The JSON and TOML key is
+    /// `idempotency_key_horizon_micros`, a number of microseconds.
+    #[serde(rename = "idempotency_key_horizon_micros")]
     pub idempotency_key_horizon: KeyHorizon,
 
     /// Cluster-wide cap on concurrently RUNNING tasks. Default:
@@ -1319,7 +1320,7 @@ mod tests {
     #[test]
     fn the_cluster_cap_json_form_is_tagged() {
         let capped: AppConfig = serde_json::from_str(
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": {"kind": "cluster_cap", "tasks": 20}}"#,
         )
         .expect("a tagged cap parses");
@@ -1328,13 +1329,13 @@ mod tests {
             ClusterCapSetting::ClusterCap { tasks: 20 }
         );
         let uncapped: AppConfig = serde_json::from_str(
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": {"kind": "no_cluster_cap"}}"#,
         )
         .expect("no cap parses");
         assert_eq!(uncapped.cluster_wide_cap, ClusterCapSetting::NoClusterCap);
         assert!(serde_json::from_str::<AppConfig>(
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "cluster_wide_cap": 20}"#,
         )
         .is_err());
@@ -1622,22 +1623,22 @@ mod tests {
     /// config or in a nested config is refused, not dropped.
     #[test]
     fn unknown_keys_are_refused_at_every_level() {
-        let accepted = r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"}}"#;
+        let accepted = r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"}}"#;
         let config: AppConfig = serde_json::from_str(accepted).expect("known keys only");
         assert!(config.validate().is_empty());
 
         let refused = [
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"}, "prefetch": 1}"#,
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db", "pool": 1}}"#,
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"}, "prefetch": 1}"#,
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db", "pool": 1}}"#,
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "queue_mode": "custom", "custom_queues": [{"name": "a", "prio": 1}]}"#,
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "payload": {"reject": 10}}"#,
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "resilience": {"db_retry_initial": 500}}"#,
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "recovery": {"check_interval": 500}}"#,
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"},
                 "schedule": {"schedules": [], "interval": 1}}"#,
         ];
         for json in refused {
@@ -1660,7 +1661,7 @@ mod tests {
         (
             "extra_app_config",
             "EXTRA
-idempotency_key_horizon = 86400000000
+idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1670,7 +1671,7 @@ database_url = \"postgresql://localhost/db\"
         ),
         (
             "extra_postgres_config",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1681,7 +1682,7 @@ EXTRA
         ),
         (
             "extra_pool_recycle",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1695,7 +1696,7 @@ EXTRA
         ),
         (
             "extra_tcp_keepalives",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1711,7 +1712,7 @@ EXTRA
         ),
         (
             "extra_tcp_user_timeout",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1725,7 +1726,7 @@ EXTRA
         ),
         (
             "extra_pool_recycle_never",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1738,7 +1739,7 @@ EXTRA
         ),
         (
             "extra_tcp_keepalives_off",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1751,7 +1752,7 @@ EXTRA
         ),
         (
             "extra_tcp_user_timeout_system_default",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1765,7 +1766,7 @@ EXTRA
         (
             "extra_custom_queue_config",
             "queue_mode = \"custom\"
-idempotency_key_horizon = 86400000000
+idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1778,7 +1779,7 @@ EXTRA
         ),
         (
             "extra_payload_policy",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1790,7 +1791,7 @@ EXTRA
         ),
         (
             "extra_recovery_config",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1802,7 +1803,7 @@ EXTRA
         ),
         (
             "extra_retention_config",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1814,7 +1815,7 @@ EXTRA
         ),
         (
             "extra_worker_resilience_config",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1826,7 +1827,7 @@ EXTRA
         ),
         (
             "extra_worker_profile",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1838,7 +1839,7 @@ EXTRA
         ),
         (
             "extra_isolated_children",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1852,7 +1853,7 @@ EXTRA
         ),
         (
             "extra_no_isolated_children",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1865,7 +1866,7 @@ EXTRA
         ),
         (
             "extra_isolated_recycle",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1880,7 +1881,7 @@ EXTRA
         ),
         (
             "extra_task_limit",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1897,7 +1898,7 @@ EXTRA
         ),
         (
             "extra_no_task_limit",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1913,7 +1914,7 @@ EXTRA
         ),
         (
             "extra_memory_limit",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1930,7 +1931,7 @@ EXTRA
         ),
         (
             "extra_no_memory_limit",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1946,7 +1947,7 @@ EXTRA
         ),
         (
             "extra_isolated_pool",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1961,7 +1962,7 @@ EXTRA
         ),
         (
             "extra_pool_size",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1978,7 +1979,7 @@ EXTRA
         ),
         (
             "extra_shared_async_children",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -1993,7 +1994,7 @@ EXTRA
         ),
         (
             "extra_no_shared_async_children",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2006,7 +2007,7 @@ EXTRA
         ),
         (
             "extra_shared_recycle",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2022,7 +2023,7 @@ EXTRA
         ),
         (
             "extra_shared_pool",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2038,7 +2039,7 @@ EXTRA
         ),
         (
             "extra_pool_size_setting",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2056,7 +2057,7 @@ EXTRA
         ),
         (
             "extra_pool_size_from_seats",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2073,7 +2074,7 @@ EXTRA
         ),
         (
             "extra_executor_threads",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2091,7 +2092,7 @@ EXTRA
         ),
         (
             "extra_executor_threads_from_seats",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2108,7 +2109,7 @@ EXTRA
         ),
         (
             "extra_shared_thread_children",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2123,7 +2124,7 @@ EXTRA
         ),
         (
             "extra_no_shared_thread_children",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2136,7 +2137,7 @@ EXTRA
         ),
         (
             "extra_parent_pool",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2148,7 +2149,7 @@ EXTRA
         ),
         (
             "extra_claim_limits",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2160,7 +2161,7 @@ EXTRA
         ),
         (
             "extra_schedule_config",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2172,7 +2173,7 @@ EXTRA
         ),
         (
             "extra_task_schedule",
-            "idempotency_key_horizon = 86400000000
+            "idempotency_key_horizon_micros = 86400000000
 [database_outage_tolerance]
 kind = 'none'
 
@@ -2210,7 +2211,7 @@ EXTRA
 
     fn with_profiles(document: &str) -> AppConfig {
         serde_json::from_str(&format!(
-            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": 86400000000, "database": {{"database_url": "postgresql://localhost/db"}},
+            r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": 86400000000, "database": {{"database_url": "postgresql://localhost/db"}},
                 "worker_profiles": {document}}}"#
         ))
         .expect("the worker profiles parse")
@@ -2222,7 +2223,7 @@ EXTRA
     #[test]
     fn worker_profiles_default_to_none_and_are_kept_by_name() {
         let config: AppConfig =
-            serde_json::from_str(r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 86400000000, "database": {"database_url": "postgresql://localhost/db"}}"#)
+            serde_json::from_str(r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://localhost/db"}}"#)
                 .expect("known keys only");
         assert!(config.worker_profiles.is_empty());
         assert!(AppConfig::from_database_url(
@@ -2506,20 +2507,24 @@ EXTRA
         )
         .expect_err("the key horizon has no default");
         assert!(
-            missing.to_string().contains("idempotency_key_horizon"),
+            missing
+                .to_string()
+                .contains("idempotency_key_horizon_micros"),
             "{missing}"
         );
         for refused in ["0", "157680000000001"] {
             let text = format!(
-                r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon": {refused}, "database": {{"database_url": "postgresql://localhost/db"}}}}"#
+                r#"{{"database_outage_tolerance": {{"kind": "none"}}, "idempotency_key_horizon_micros": {refused}, "database": {{"database_url": "postgresql://localhost/db"}}}}"#
             );
+            let error = serde_json::from_str::<AppConfig>(&text)
+                .expect_err("a horizon outside its bound is refused");
             assert!(
-                serde_json::from_str::<AppConfig>(&text).is_err(),
-                "{refused}"
+                error.to_string().contains("KEY_HORIZON_INVALID"),
+                "{refused}: {error}"
             );
         }
         let accepted: AppConfig = serde_json::from_str(
-            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon": 2000000, "database": {"database_url": "postgresql://localhost/db"}}"#,
+            r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 2000000, "database": {"database_url": "postgresql://localhost/db"}}"#,
         )
         .expect("two seconds is a key horizon");
         assert_eq!(
