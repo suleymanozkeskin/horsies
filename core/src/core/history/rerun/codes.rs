@@ -30,9 +30,10 @@ pub enum RerunErrorCode {
     /// The idempotency key of the command is not a valid idempotency key.
     /// Nothing was written.
     IdempotencyKeyRefused,
-    /// The task id source refused to mint the id of the new task. Nothing
-    /// was written.
-    IdMintRefused,
+    /// A check before the write refused the rerun: the id of the new task
+    /// could not be minted. Nothing was written. The text of the send's
+    /// member of the same failure.
+    ValidationFailed,
     /// The database records another client family, or none. Nothing was
     /// written.
     ClientFamilyMismatch,
