@@ -23,7 +23,8 @@ use crate::monitoring::{
 };
 use crate::{
     CallerTransactionAfter, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
-    HorsiesErrorCode, OperationalCode, OutcomeCode, RerunErrorCode, RetrievalCode, SendInRetry,
+    HorsiesErrorCode, OperationalCode, OutcomeCode, RerunErrorCode, RerunInErrorCode, RetrievalCode,
+    SendInRetry,
     TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode, TaskSendInErrorCode, TaskStatus,
     TransactionNotUsableReason, WorkflowHandleErrorCode, WorkflowNodeStatus,
     WorkflowStartErrorCode, WorkflowStatus,
@@ -144,6 +145,7 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <SendInRetry as CodeEnum>::CATALOG,
     <TaskSendInErrorCode as CodeEnum>::CATALOG,
     <CommandReadErrorCode as CodeEnum>::CATALOG,
+    <RerunInErrorCode as CodeEnum>::CATALOG,
     <HorsiesErrorCode as CodeEnum>::CATALOG,
 ];
 
@@ -344,12 +346,60 @@ mod tests {
                 "ANSWER_UNREADABLE",
             ]
         );
+        let rerun_codes: Vec<&str> = <RerunInErrorCode as CodeEnum>::CATALOG
+            .members
+            .iter()
+            .map(|member| member.value)
+            .collect();
+        assert_eq!(
+            rerun_codes,
+            [
+                "ASYNC_CONTEXT",
+                "APP_DATABASE_NOT_DECLARED",
+                "TRANSACTION_NOT_USABLE",
+                "HANDLE_CONNECT_FAILED",
+                "ID_MINT_REFUSED",
+                "RELEASE_LINE_ADVANCED",
+                "RELEASE_LINE_NOT_YET_ADVANCED",
+                "TRANSACTION_ON_OTHER_DATABASE",
+                "REFUSED",
+                "CLIENT_FAMILY_MISMATCH",
+                "UNKNOWN_STORED_FAMILY",
+                "IDEMPOTENCY_KEY_REFUSED",
+                "RETRY_CODE_NOT_DECLARED",
+                "TASK_NOT_REGISTERED",
+                "HORSIES_SCHEMA_MISSING",
+                "RELEASE_LINE_NOT_READ",
+                "STATEMENT_FAILED",
+                "ROW_REFUSED",
+            ]
+        );
+        // The failures that a send in the caller's transaction shares have
+        // its code text.
+        for shared in &rerun_codes {
+            match send_codes.contains(shared) {
+                true => {}
+                false => assert!(
+                    [
+                        "ID_MINT_REFUSED",
+                        "CLIENT_FAMILY_MISMATCH",
+                        "UNKNOWN_STORED_FAMILY",
+                        "IDEMPOTENCY_KEY_REFUSED",
+                        "RETRY_CODE_NOT_DECLARED",
+                        "TASK_NOT_REGISTERED",
+                    ]
+                    .contains(shared),
+                    "{shared}"
+                ),
+            }
+        }
         for catalog in [
             <TransactionNotUsableReason as CodeEnum>::CATALOG,
             <CallerTransactionAfter as CodeEnum>::CATALOG,
             <SendInRetry as CodeEnum>::CATALOG,
             <TaskSendInErrorCode as CodeEnum>::CATALOG,
             <CommandReadErrorCode as CodeEnum>::CATALOG,
+            <RerunInErrorCode as CodeEnum>::CATALOG,
         ] {
             assert_eq!(catalog.module, "send_in", "{}", catalog.type_name);
         }

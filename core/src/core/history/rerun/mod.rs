@@ -3,6 +3,7 @@ pub mod codes;
 pub mod input_envelope;
 pub mod operations;
 pub mod provenance;
+pub mod rerun_in;
 pub mod steps;
 
 pub use caller::{
@@ -14,6 +15,10 @@ pub use codes::RerunErrorCode;
 pub use operations::{
     DeclaredCodes, NotEligibleReason, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy,
     RerunError, RerunOutcome,
+};
+pub use rerun_in::{
+    rerun_command_result, rerun_in_read, RecordedRerunCommand, RerunApplied, RerunInError,
+    RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite, RerunRefused,
 };
 pub use steps::{
     decode_rerun_write, prepare_rerun_write, rerun_read, RerunPreparation, RerunRefusal,

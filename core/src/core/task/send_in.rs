@@ -674,6 +674,76 @@ impl<E, I> TaskSendInError<E, I> {
     }
 }
 
+/// The class of a driver error of a statement in the caller's transaction,
+/// after the line read that a missing function or table needs
+/// ([`crate::PostgresBroker::caller_statement_failure`]). One class for every
+/// command kind: a send ([`TaskSendInError`]) and a rerun
+/// ([`crate::RerunInError`]) take it through `From`. The server aborted the
+/// caller's transaction in every case.
+#[derive(Debug)]
+pub enum CallerStatementFailure<E> {
+    /// A missing function or table, and the stored line moved past this
+    /// build's line (`own`).
+    ReleaseLineAdvanced {
+        stored: LineStage,
+        own: ReleaseLine,
+        seen: LineAdvanceSeen,
+    },
+    /// A missing function or table, and the stored line did not move past
+    /// this build's line.
+    HorsiesSchemaMissing {
+        database: AppDatabaseName,
+        sql_state: SqlStateCode,
+    },
+    /// A missing function or table, and the read of the stored line failed.
+    ReleaseLineNotRead {
+        database: AppDatabaseName,
+        sql_state: SqlStateCode,
+        cause: LineReadFailure,
+    },
+    /// Any other driver error.
+    StatementFailed {
+        database: AppDatabaseName,
+        sql_state: SqlStateOf,
+        driver_error: E,
+    },
+}
+
+impl<E> From<CallerStatementFailure<E>> for TaskSendInError<E> {
+    fn from(failure: CallerStatementFailure<E>) -> Self {
+        match failure {
+            CallerStatementFailure::ReleaseLineAdvanced { stored, own, seen } => {
+                Self::ReleaseLineAdvanced { stored, own, seen }
+            }
+            CallerStatementFailure::HorsiesSchemaMissing {
+                database,
+                sql_state,
+            } => Self::HorsiesSchemaMissing {
+                database,
+                sql_state,
+            },
+            CallerStatementFailure::ReleaseLineNotRead {
+                database,
+                sql_state,
+                cause,
+            } => Self::ReleaseLineNotRead {
+                database,
+                sql_state,
+                cause,
+            },
+            CallerStatementFailure::StatementFailed {
+                database,
+                sql_state,
+                driver_error,
+            } => Self::StatementFailed {
+                database,
+                sql_state,
+                driver_error,
+            },
+        }
+    }
+}
+
 /// Why the stored release line could not be read after the statement met a
 /// missing function or table.
 #[derive(Debug, thiserror::Error)]

@@ -304,8 +304,14 @@ pub use crate::core::history::rerun::{
     DeclaredCodes, NotEligibleReason, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy,
     RerunError, RerunErrorCode, RerunOutcome,
 };
+// The rerun of a terminal task in the caller's transaction, as a command.
+pub use crate::core::history::rerun::{
+    rerun_command_result, rerun_in_read, RecordedRerunCommand, RerunApplied, RerunInError,
+    RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite, RerunRefused,
+};
 pub use crate::core::task::send_in::{
-    classify_send_in_failure, statement_retry, CallerTransactionAfter, CommandId, CommandIdInvalid,
+    classify_send_in_failure, statement_retry, CallerStatementFailure, CallerTransactionAfter,
+    CommandId, CommandIdInvalid,
     CommandReadError, CommandReadErrorCode, CommandReadHandleError, CommandResult,
     FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInFailure, SendInHandleError,
     SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError, TaskSendInErrorCode,

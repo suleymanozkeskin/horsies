@@ -175,6 +175,27 @@ pub enum NotEligibleReason {
     WorkflowTask,
 }
 
+impl NotEligibleReason {
+    /// The wire text, as the clients and the answer of a rerun command name
+    /// the reason.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CompletedSource => "COMPLETED_SOURCE",
+            Self::WorkflowTask => "WORKFLOW_TASK",
+        }
+    }
+
+    /// The reason of its wire text, or `None` for a text that names no
+    /// reason. Pure.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "COMPLETED_SOURCE" => Some(Self::CompletedSource),
+            "WORKFLOW_TASK" => Some(Self::WorkflowTask),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RerunOutcome {
     Enqueued {
