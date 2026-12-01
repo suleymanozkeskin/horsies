@@ -799,9 +799,11 @@ async fn unheld_rows_behind_statements_past_their_span_are_answered_not_sent() {
     assert_eq!(rig.ends.ends_in_flight(), 0);
 }
 
-/// The same queue, with the database back while the three rows wait: each
-/// row has less than `I` of its span left at the take, so it is sent alone
-/// with the time it has left, and its one send ends within `I` of its read.
+/// The same queue, with the database back while the three rows wait. The
+/// flushers are free again only when their statements end, `I` + `E` after
+/// they started; each queued row then has less than `I` less
+/// `SHORT_SPAN_SLACK` of its span left, so it is written alone with the time
+/// it has left, and its one send ends within `I` of its read.
 #[tokio::test(start_paused = true)]
 async fn unheld_rows_behind_statements_are_sent_within_their_span() {
     let profile = DEFAULT_ONE_HOST;
