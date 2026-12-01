@@ -247,6 +247,7 @@ from .core.brokers.result_types import (
     DatabaseOperationError,
     DatabaseResult,
     DatabaseEnqueueError,
+    DatabaseSchemaInstallError,
     DatabaseSyncCallError,
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
@@ -261,8 +262,15 @@ from .core.brokers.result_types import (
     DatabaseAsyncContext,
     DatabaseListenerDisabled,
     DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     DatabaseWaitInsideTask,
+)
+from .core.models.schema_install import (
+    SchemaInstall,
+    SchemaInstallNotRun,
+    SchemaInstalled,
 )
 from .core.types.error_detail import NoCause
 from .core.models.health import (
@@ -670,6 +678,7 @@ __all__ = [
     'DatabaseOperationError',
     'DatabaseResult',
     'DatabaseEnqueueError',
+    'DatabaseSchemaInstallError',
     'DatabaseSyncCallError',
     'DatabaseOperationFailed',
     'DatabaseOperationFailedCode',
@@ -684,8 +693,14 @@ __all__ = [
     'DatabaseAsyncContext',
     'DatabaseListenerDisabled',
     'DatabaseReleaseLineAdvanced',
+    'DatabaseReleaseLineNewer',
     'DatabaseReleaseLineNotYetAdvanced',
+    'DatabaseReleaseLineSuperseded',
     'DatabaseWaitInsideTask',
+    # The schema install of the app (Horsies.install_schema)
+    'SchemaInstall',
+    'SchemaInstalled',
+    'SchemaInstallNotRun',
     'SendKind',
     # Core errors: the exception of a failed database call, and the errors of a
     # call that the core of the process cannot run

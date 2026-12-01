@@ -1756,3 +1756,160 @@ replace = '    let command_id = CommandId::mint().expect("mint");'
 command = "cargo test -p horsies-typescript --lib -- sends::rerun_in::tests::the_facts_build_the_read_with_the_installation_the_source_and_the_command_id"
 expect = "fail"
 timeout_minutes = 45
+
+# ---- One schema install call: the release line refusals as their own classes, the answer by schema mode, the ping as a probe ----
+
+[[check]]
+id = "install-schema-line-refusal-is-schema-init-failed"
+file = "core/src/broker/result_types.rs"
+find = "            BrokerError::ReleaseLine(refusal) => Self::release_line_install_refused(refusal),"
+replace = "            BrokerError::ReleaseLine(refusal) => Self::schema_init_failed(BrokerError::ReleaseLine(refusal)),"
+command = "cargo test -p horsies-core --lib -- broker::result_types::tests::a_release_line_refusal_of_a_schema_install_is_its_own_class handle::tests::an_install_that_the_release_line_refuses_is_the_class_of_the_refusal handle::tests::an_observing_install_on_an_empty_database_is_not_yet_advanced"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-superseded-names-own-line"
+file = "core/src/broker/result_types.rs"
+find = "                to_line: to,"
+replace = "                to_line: own_line,"
+command = "cargo test -p horsies-core --lib -- broker::result_types::tests::a_release_line_refusal_of_a_schema_install_is_its_own_class handle::tests::an_install_that_the_release_line_refuses_is_the_class_of_the_refusal"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-observing-mode-answers-installed"
+file = "core/src/handle.rs"
+find = '''        (Ok(()), SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized) => {
+            Ok(SchemaInstall::NotRun)
+        }'''
+replace = '''        (Ok(()), SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized) => {
+            Ok(SchemaInstall::Installed {
+                version: expected_schema_version(),
+            })
+        }'''
+command = "cargo test -p horsies-core --lib -- handle::tests::the_answer_of_a_schema_step_follows_its_mode_and_its_error handle::tests::an_observing_install_on_an_installed_database_is_not_run"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-rust-ping-installs"
+file = "clients/rust/horsies/src/reads/health.rs"
+find = '''        self.reads_handle()
+            .broker()
+            .await'''
+replace = '''        self.reads_handle()
+            .initialized_broker()
+            .await'''
+command = "cargo test -p horsies --features tokio-postgres --test install_schema -- the_database_ping_runs_no_schema_statement"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-bridge-not-run-is-installed"
+file = "clients/python/bridge/src/operations/schema.rs"
+find = "        Ok(SchemaInstall::NotRun) => InstallOutcome::NotRun(SchemaInstallNotRunRecord {}),"
+replace = "        Ok(SchemaInstall::NotRun) => InstallOutcome::Installed(SchemaInstalledRecord { version: 0 }),"
+command = "cargo test -p horsies-python --lib -- operations::schema::tests::each_answer_of_the_core_install_is_its_record"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-python-installed-is-not-run"
+file = "clients/python/horsies/core/brokers/postgres.py"
+find = "            return Ok(SchemaInstalled(version=version))"
+replace = "            return Ok(SchemaInstallNotRun())"
+command = "cd clients/python && uv run pytest tests/unit/test_broker_postgres.py::TestInstallSchema::test_an_installed_record_is_installed_at_its_version -q"
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-python-line-refusal-dropped"
+file = "clients/python/horsies/core/brokers/postgres.py"
+find = '''        case (
+            DatabaseReleaseLineNewer()
+            | DatabaseReleaseLineNotYetAdvanced()
+            | DatabaseReleaseLineSuperseded()
+        ):
+            return Err(outcome)
+'''
+replace = ""
+command = "cd clients/python && uv run pytest tests/unit/test_broker_postgres.py::TestInstallSchema -q"
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-python-sync-form-on-a-loop"
+file = "clients/python/horsies/core/app.py"
+find = '''        if in_running_event_loop():
+            from horsies.core.brokers.result_types import DatabaseAsyncContext
+'''
+replace = '''        if False:
+            from horsies.core.brokers.result_types import DatabaseAsyncContext
+'''
+command = '''cd clients/python && uv run pytest "tests/unit/test_sync_facade_async_context.py::test_app_facade_returns_async_context[install_schema]" -q'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-scheduler-skips-the-app-call"
+file = "clients/python/horsies/core/cli.py"
+find = "        result = await app.install_schema_async()"
+replace = "        result = await app.get_broker()._install_schema_async()  # pyright: ignore[reportPrivateUsage]"
+command = "cd clients/python && uv run pytest tests/unit/test_ensure_schema_retry.py::TestEnsureSchemaWithRetry::test_succeeds_on_first_attempt -q"
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-first-failure-kept"
+file = "core/src/handle.rs"
+find = '''    pub async fn install_schema(&self) -> Result<SchemaInstall, DatabaseOperationError> {
+        let installed = match self.broker().await {
+            Ok(broker) => broker.ensure_schema_initialized().await,
+            Err(error) => Err(error),
+        };
+'''
+replace = '''    pub async fn install_schema(&self) -> Result<SchemaInstall, DatabaseOperationError> {
+        static FIRST_FAILED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if FIRST_FAILED.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(DatabaseOperationError::schema_install_failed(
+                BrokerError::ReleaseLineChanged,
+            ));
+        }
+        let installed = match self.broker().await {
+            Ok(broker) => broker.ensure_schema_initialized().await,
+            Err(error) => Err(error),
+        };
+        if installed.is_err() {
+            FIRST_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+'''
+command = "cargo test -p horsies-core --lib -- handle::tests::a_failed_install_is_not_kept_and_the_next_call_runs_the_step_again"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-pre-line-schema-installs"
+file = "core/src/broker/release_line/boot.rs"
+find = '''        LineReading::SchemaBeforeLine => {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: own,
+            });
+        }'''
+replace = '''        LineReading::SchemaBeforeLine => {
+            return not_settled_verdict(StoredLine::SchemaBeforeLine, own, mode);
+        }'''
+command = "cargo test -p horsies-core --lib -- handle::tests::an_install_on_a_schema_before_the_release_line_is_not_yet_advanced"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-failure-has-the-ping-code"
+file = "core/src/handle.rs"
+find = "        (Err(error), _) => Err(DatabaseOperationError::schema_install_failed(error)),"
+replace = "        (Err(error), _) => Err(DatabaseOperationError::database_ping_failed(error)),"
+command = "cargo test -p horsies --features tokio-postgres --test install_schema -- an_install_that_cannot_reach_the_database_is_schema_init_failed"
+expect = "fail"
+timeout_minutes = 45

@@ -111,7 +111,8 @@ pub(crate) struct ChildParts {
 }
 
 impl Horsies {
-    /// An app whose handle installs the schema at its first operation
+    /// An app whose handle installs the schema at its first operation, or at
+    /// [`Horsies::install_schema`]
     /// ([`SchemaMode::MigrateAndValidate`], Python's default).
     ///
     /// Validates `config` and builds the producer manifest, with the app

@@ -1,4 +1,5 @@
-"""Unit tests for _ensure_schema_with_retry in horsies.core.cli."""
+"""Unit tests for _ensure_schema_with_retry in horsies.core.cli: the retry of
+``Horsies.install_schema_async`` before the scheduler starts."""
 
 from __future__ import annotations
 
@@ -9,10 +10,20 @@ import pytest
 
 from psycopg import InterfaceError, OperationalError
 
-from horsies.core.brokers.result_types import DatabaseErrorCode, DatabaseOperationError, DatabaseOperationFailed
+from horsies.core.brokers.result_types import (
+    DatabaseErrorCode,
+    DatabaseOperationError,
+    DatabaseOperationFailed,
+    DatabaseReleaseLineNewer,
+    DatabaseReleaseLineNotYetAdvanced,
+)
 from horsies.core.cli import _ensure_schema_with_retry
 from horsies.core.models.resilience import WorkerResilienceConfig
+from horsies.core.models.schema_install import SchemaInstalled
 from horsies.core.types.result import Err, Ok
+
+_INSTALLED = Ok(SchemaInstalled(version=1022))
+"""The answer of an install that ran."""
 
 
 def _schema_err(
@@ -36,22 +47,22 @@ class TestEnsureSchemaWithRetry:
     """Tests for _ensure_schema_with_retry."""
 
     async def test_succeeds_on_first_attempt(self) -> None:
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(return_value=Ok(None))
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(return_value=_INSTALLED)
         resilience = WorkerResilienceConfig()
         logger = logging.getLogger('test')
 
-        await _ensure_schema_with_retry(broker, resilience, logger)
+        await _ensure_schema_with_retry(app, resilience, logger)
 
-        broker.ensure_schema_initialized.assert_awaited_once()
+        app.install_schema_async.assert_awaited_once()
 
     async def test_retries_on_transient_error_then_succeeds(self) -> None:
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             side_effect=[
                 _schema_err('connection refused', cause=OperationalError('connection refused')),
                 _schema_err('connection refused', cause=OperationalError('connection refused')),
-                Ok(None),
+                _INSTALLED,
             ]
         )
         resilience = WorkerResilienceConfig(
@@ -61,13 +72,13 @@ class TestEnsureSchemaWithRetry:
         logger = logging.getLogger('test')
 
         with patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
-        assert broker.ensure_schema_initialized.await_count == 3
+        assert app.install_schema_async.await_count == 3
 
     async def test_raises_immediately_on_non_retryable_error(self) -> None:
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             return_value=_schema_err(
                 'bad config',
                 retryable=False,
@@ -78,13 +89,13 @@ class TestEnsureSchemaWithRetry:
         logger = logging.getLogger('test')
 
         with pytest.raises(RuntimeError, match='bad config'):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
-        broker.ensure_schema_initialized.assert_awaited_once()
+        app.install_schema_async.assert_awaited_once()
 
     async def test_exhausts_max_attempts_then_raises(self) -> None:
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             return_value=_schema_err(
                 'connection refused',
                 cause=OperationalError('connection refused'),
@@ -101,18 +112,18 @@ class TestEnsureSchemaWithRetry:
             patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock),
             pytest.raises(RuntimeError, match='connection refused'),
         ):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
         # Should have tried: 1 initial + 3 retries = 4 calls
         # (attempts counter goes 1,2,3 and on 3 it checks 3 <= 3 → True,
         #  then 4th fail → attempts=4, 4 <= 3 → False → raise)
-        assert broker.ensure_schema_initialized.await_count == 4
+        assert app.install_schema_async.await_count == 4
 
     async def test_infinite_retries_when_max_attempts_zero(self) -> None:
         """max_attempts=0 means infinite retries; verify it keeps going."""
         call_count = 0
 
-        def fail_then_succeed() -> Ok[None] | Err[DatabaseOperationError]:
+        def fail_then_succeed() -> Ok[SchemaInstalled] | Err[DatabaseOperationError]:
             nonlocal call_count
             call_count += 1
             if call_count <= 10:
@@ -120,10 +131,10 @@ class TestEnsureSchemaWithRetry:
                     'connection refused',
                     cause=OperationalError('connection refused'),
                 )
-            return Ok(None)
+            return _INSTALLED
 
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(side_effect=fail_then_succeed)
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(side_effect=fail_then_succeed)
         resilience = WorkerResilienceConfig(
             database_retry_initial_ms=100,
             database_retry_max_ms=500,
@@ -132,19 +143,19 @@ class TestEnsureSchemaWithRetry:
         logger = logging.getLogger('test')
 
         with patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
         assert call_count == 11
 
     async def test_backoff_delays_increase(self) -> None:
         """Verify that sleep delays increase between retries."""
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             side_effect=[
                 _schema_err('fail', cause=OperationalError('fail')),
                 _schema_err('fail', cause=OperationalError('fail')),
                 _schema_err('fail', cause=OperationalError('fail')),
-                Ok(None),
+                _INSTALLED,
             ]
         )
         resilience = WorkerResilienceConfig(
@@ -158,7 +169,7 @@ class TestEnsureSchemaWithRetry:
             patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock) as mock_sleep,
             patch('horsies.core.cli.random.uniform', return_value=0.0),
         ):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
         delays = [call.args[0] for call in mock_sleep.await_args_list]
         assert len(delays) == 3
@@ -170,14 +181,14 @@ class TestEnsureSchemaWithRetry:
 
     async def test_backoff_capped_at_max_ms(self) -> None:
         """Delay stops growing once it hits database_retry_max_ms."""
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             side_effect=[
                 _schema_err('fail', cause=OperationalError('fail')),
                 _schema_err('fail', cause=OperationalError('fail')),
                 _schema_err('fail', cause=OperationalError('fail')),
                 _schema_err('fail', cause=OperationalError('fail')),
-                Ok(None),
+                _INSTALLED,
             ]
         )
         resilience = WorkerResilienceConfig(
@@ -191,7 +202,7 @@ class TestEnsureSchemaWithRetry:
             patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock) as mock_sleep,
             patch('horsies.core.cli.random.uniform', return_value=0.0),
         ):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
         delays = [call.args[0] for call in mock_sleep.await_args_list]
         assert len(delays) == 4
@@ -206,11 +217,11 @@ class TestEnsureSchemaWithRetry:
 
     async def test_delay_floor_at_100ms(self) -> None:
         """Sleep delay never drops below 0.1s even with negative jitter."""
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             side_effect=[
                 _schema_err('fail', cause=OperationalError('fail')),
-                Ok(None),
+                _INSTALLED,
             ],
         )
         resilience = WorkerResilienceConfig(
@@ -225,21 +236,21 @@ class TestEnsureSchemaWithRetry:
             patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock) as mock_sleep,
             patch('horsies.core.cli.random.uniform', return_value=-25.0),
         ):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
         delay = mock_sleep.await_args_list[0].args[0]
         assert delay == pytest.approx(0.1)
 
     async def test_retries_on_interface_error(self) -> None:
         """InterfaceError is also retryable, not just OperationalError."""
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             side_effect=[
                 _schema_err(
                     'server closed connection',
                     cause=InterfaceError('server closed connection'),
                 ),
-                Ok(None),
+                _INSTALLED,
             ],
         )
         resilience = WorkerResilienceConfig(
@@ -249,14 +260,14 @@ class TestEnsureSchemaWithRetry:
         logger = logging.getLogger('test')
 
         with patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
-        assert broker.ensure_schema_initialized.await_count == 2
+        assert app.install_schema_async.await_count == 2
 
     async def test_max_attempts_one_boundary(self) -> None:
         """max_attempts=1: initial try + 1 retry = 2 total calls, then raise."""
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             return_value=_schema_err(
                 'connection refused',
                 cause=OperationalError('connection refused'),
@@ -273,17 +284,17 @@ class TestEnsureSchemaWithRetry:
             patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock),
             pytest.raises(RuntimeError, match='connection refused'),
         ):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
-        assert broker.ensure_schema_initialized.await_count == 2
+        assert app.install_schema_async.await_count == 2
 
     async def test_logs_retry_message(self, caplog: pytest.LogCaptureFixture) -> None:
         """Each retry logs an error with attempt count and delay info."""
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             side_effect=[
                 _schema_err('connection refused', cause=OperationalError('connection refused')),
-                Ok(None),
+                _INSTALLED,
             ],
         )
         resilience = WorkerResilienceConfig(
@@ -298,7 +309,7 @@ class TestEnsureSchemaWithRetry:
             patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock),
             patch('horsies.core.cli.random.uniform', return_value=0.0),
         ):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
         retry_logs = [r for r in caplog.records if 'Retrying in' in r.message]
         assert len(retry_logs) == 1
@@ -306,8 +317,8 @@ class TestEnsureSchemaWithRetry:
 
     async def test_logs_exhaustion_message(self, caplog: pytest.LogCaptureFixture) -> None:
         """Final failure logs error with total attempt count."""
-        broker = AsyncMock()
-        broker.ensure_schema_initialized = AsyncMock(
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(
             return_value=_schema_err(
                 'connection refused',
                 cause=OperationalError('connection refused'),
@@ -325,7 +336,7 @@ class TestEnsureSchemaWithRetry:
             patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock),
             pytest.raises(RuntimeError),
         ):
-            await _ensure_schema_with_retry(broker, resilience, logger)
+            await _ensure_schema_with_retry(app, resilience, logger)
 
         exhaustion_logs = [
             r for r in caplog.records
@@ -333,3 +344,38 @@ class TestEnsureSchemaWithRetry:
         ]
         assert len(exhaustion_logs) == 1
         assert '2 attempts' in exhaustion_logs[0].message
+
+    async def test_retries_a_line_that_is_not_yet_advanced_then_succeeds(self) -> None:
+        """``RELEASE_LINE_NOT_YET_ADVANCED`` is retryable: the scheduler
+        waits for the advance to this build's line to settle."""
+        not_yet = DatabaseReleaseLineNotYetAdvanced(
+            message='release line 2 is not yet admitted', stored='SETTLED at 1', own_line=2,
+        )
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(side_effect=[Err(not_yet), _INSTALLED])
+        resilience = WorkerResilienceConfig(
+            database_retry_initial_ms=100,
+            database_retry_max_ms=500,
+        )
+        logger = logging.getLogger('test')
+
+        with patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock):
+            await _ensure_schema_with_retry(app, resilience, logger)
+
+        assert app.install_schema_async.await_count == 2
+
+    async def test_raises_at_once_on_a_newer_line(self) -> None:
+        """``RELEASE_LINE_NEWER`` is not retryable: the build is wrong for the
+        database, so the command ends at the first answer."""
+        newer = DatabaseReleaseLineNewer(
+            message='release line 2 is older than the database', stored='SETTLED at 3', own_line=2,
+        )
+        app = AsyncMock()
+        app.install_schema_async = AsyncMock(return_value=Err(newer))
+        resilience = WorkerResilienceConfig()
+        logger = logging.getLogger('test')
+
+        with pytest.raises(RuntimeError, match='older than the database'):
+            await _ensure_schema_with_retry(app, resilience, logger)
+
+        app.install_schema_async.assert_awaited_once()

@@ -164,6 +164,7 @@ def test_broker_close_returns_async_context(app: Horsies) -> None:
 
 APP_CALLS: dict[str, Callable[[Horsies], Any]] = {
     'get_task_info': lambda app: app.get_task_info(TASK_ID),
+    'install_schema': lambda app: app.install_schema(),
     'ping_database': lambda app: app.ping_database(),
     'ping_workers': lambda app: app.ping_workers(),
     'list_worker_states': lambda app: app.list_worker_states(),
@@ -492,6 +493,11 @@ BLOCKING_SITES: dict[str, BlockingSite] = {
         lambda app, broker: app.get_task_info(UUID(TASK_ID)),
         'task_info',
         DatabaseErrorCode.TASK_INFO_QUERY_FAILED,
+    ),
+    'app.install_schema': BlockingSite(
+        lambda app, broker: app.install_schema(),
+        'install_schema',
+        DatabaseErrorCode.SCHEMA_INIT_FAILED,
     ),
     'app.ping_database': BlockingSite(
         lambda app, broker: app.ping_database(),

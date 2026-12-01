@@ -68,6 +68,8 @@ SHAPES: Final[tuple[ClassShape, ...]] = (
     ClassShape(result_types.DatabaseListenerDisabled, broker_errors.DatabaseListenerDisabled, (('message', False),), 'LISTENER_DISABLED', never_retryable=True),
     ClassShape(result_types.DatabaseWaitInsideTask, broker_errors.DatabaseWaitInsideTask, (('message', False),), 'WAIT_INSIDE_TASK', never_retryable=True),
     ClassShape(result_types.DatabaseReleaseLineAdvanced, broker_errors.DatabaseReleaseLineAdvanced, (('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_ADVANCED', never_retryable=True),
+    ClassShape(result_types.DatabaseReleaseLineNewer, broker_errors.DatabaseReleaseLineNewer, (('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_NEWER', never_retryable=True),
+    ClassShape(result_types.DatabaseReleaseLineSuperseded, broker_errors.DatabaseReleaseLineSuperseded, (('message', False), ('own_line', True), ('to_line', True),), 'RELEASE_LINE_SUPERSEDED', never_retryable=True),
     ClassShape(handle_types.WorkflowHandleNotFound, workflow_handle_errors.WorkflowHandleNotFound, (('message', False), ('workflow_id', True),), 'WORKFLOW_NOT_FOUND', never_retryable=True),
     ClassShape(handle_types.WorkflowHandleDatabaseOperationFailed, workflow_handle_errors.WorkflowHandleDatabaseOperationFailed, (('message', False), ('retryable', True), ('workflow_id', True), ('cause', False),), 'DATABASE_OPERATION_FAILED', never_retryable=False),
     ClassShape(handle_types.WorkflowHandleStoredDataInvalid, workflow_handle_errors.WorkflowHandleStoredDataInvalid, (('message', False), ('workflow_id', True), ('cause', False),), 'STORED_DATA_INVALID', never_retryable=True),
@@ -207,6 +209,10 @@ def test_each_public_union_is_the_generated_union_and_its_client_only_classes() 
         | result_types.DatabaseNoTypeAvailable
     )
     assert result_types.DatabaseEnqueueError.__value__ is broker_errors.DatabaseCoreEnqueueError
+    assert (
+        result_types.DatabaseSchemaInstallError.__value__
+        is broker_errors.DatabaseCoreSchemaInstallError
+    )
     assert handle_types.WorkflowHandleError.__value__ is workflow_handle_errors.HandleCoreError
     assert errors.MonitoringQueryError.__value__ is monitoring_errors.MonitoringQueryCoreError
     assert task_actions.TaskActionError.__value__ is monitoring_errors.TaskActionCoreError

@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Callable
 from typing import Literal, final
 
-from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
+from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseCoreSchemaInstallError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
 from horsies._catalog.monitoring_errors import MonitoringQueryCoreError, TaskActionCoreError
 from horsies._catalog.workflow_handle_errors import WorkflowHandleDatabaseOperationFailed, WorkflowHandleResumeRecoveryFailed, WorkflowHandleStoredDataInvalid
 from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineAdvanced, WorkflowStartReleaseLineNotYetAdvanced
@@ -164,12 +164,12 @@ class CoreHandle:
         """The worker connection step of the live check: each profile against the server connection
         limit. No profile, or PgBouncer transaction mode, connects nothing. Reads only.
         """
-    def install_schema(self) -> SchemaInstalled | SchemaInstallNotRun | DatabaseOperationFailed:
-        """Apply the embedded migrations, check the schema version, then run the startup coverage
-        pass that creates the history leaves of the current UTC day and the lookahead, once per
-        handle. Writes.
+    def install_schema(self) -> SchemaInstalledRecord | SchemaInstallNotRunRecord | DatabaseCoreSchemaInstallError:
+        """Run the schema step of the handle now: read the release line, apply the embedded
+        migrations, check the schema version, then run the startup coverage pass that creates the
+        history leaves of the current UTC day and the lookahead, once per handle. Writes.
         """
-    def install_schema_async(self) -> asyncio.Future[SchemaInstalled | SchemaInstallNotRun | DatabaseOperationFailed]:
+    def install_schema_async(self) -> asyncio.Future[SchemaInstalledRecord | SchemaInstallNotRunRecord | DatabaseCoreSchemaInstallError]:
         """The awaitable form of the method above."""
     def with_install_coverage(self, install_coverage: InstallCoverage) -> CoreHandle:
         """A new handle of the same manifest and pool profile whose schema install ends with the
@@ -813,14 +813,14 @@ class IdMintRefused:
 
 
 @final
-class SchemaInstalled:
+class SchemaInstalledRecord:
     """The migrations ran, and the database is at version."""
     @property
     def version(self) -> int: ...
 
 
 @final
-class SchemaInstallNotRun:
+class SchemaInstallNotRunRecord:
     """The handle was built with the OBSERVE_ONLY or the ASSUME_INITIALIZED schema mode, so the install ran nothing."""
 
 

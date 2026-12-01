@@ -271,16 +271,20 @@ class TestBrokerTaskListsAndPasses:
 
 
 class TestBrokerSchemaInstall:
+    @pytest.mark.parametrize('form', ['install_schema', 'install_schema_async'])
     @pytest.mark.parametrize('refusal', _refusals())
     def test_the_schema_install_raises_the_refusal(
-        self, broker: PostgresBroker, refusal: CoreError,
+        self, broker: PostgresBroker, form: str, refusal: CoreError,
     ) -> None:
-        call = _raising(broker, 'install_schema_async', refusal)
+        call = _raising(broker, form, refusal)
 
-        _assert_raises_once(
-            refusal, call, lambda: asyncio.run(broker.ensure_schema_initialized()),
-        )
-        assert broker._initialized is False
+        match form:
+            case 'install_schema':
+                _assert_raises_once(refusal, call, broker._install_schema_blocking)
+            case _:
+                _assert_raises_once(
+                    refusal, call, lambda: asyncio.run(broker._install_schema_async()),
+                )
 
 
 class TestBrokerClose:

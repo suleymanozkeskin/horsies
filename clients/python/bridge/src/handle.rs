@@ -452,10 +452,14 @@ impl CoreHandle {
         )
     }
 
-    /// Apply the embedded migrations, check the schema version, then run the
-    /// startup coverage pass, once per handle: `SchemaInstalled`,
-    /// `SchemaInstallNotRun` (an `OBSERVE_ONLY` or `ASSUME_INITIALIZED`
-    /// handle), or the generated broker error class with `SCHEMA_INIT_FAILED`. Writes.
+    /// Run the schema step of the handle now: read the release line, apply
+    /// the embedded migrations, check the schema version, then run the
+    /// startup coverage pass, once per handle: `SchemaInstalledRecord`,
+    /// `SchemaInstallNotRunRecord` (an `OBSERVE_ONLY` or
+    /// `ASSUME_INITIALIZED` handle), or the generated broker error class of
+    /// the failure: `SCHEMA_INIT_FAILED`, or the release line refusal
+    /// (`RELEASE_LINE_NEWER`, `RELEASE_LINE_NOT_YET_ADVANCED`,
+    /// `RELEASE_LINE_SUPERSEDED`). Writes.
     fn install_schema(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let core = checked_core(py)?;
         call_blocking(

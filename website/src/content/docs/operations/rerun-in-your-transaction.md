@@ -318,7 +318,7 @@ The new row replays what the source request specified: its input, its options an
 
 **Locks.** The first statement holds `ACCESS SHARE` on the history leaf of the source until your transaction ends. The prune of that leaf waits for your transaction. While it waits, readers and writers of that leaf queue behind it, up to the `lock_timeout` of the prune. Keep a transaction that reruns short. The release-line fence and the locks of a keyed rerun are as for a send.
 
-**Install at startup.** The statement reads the retention classes in its snapshot. Install the schema on the app's handle at startup, before the first transaction that reruns: `await app.get_broker().ensure_schema_initialized()`. A class that the first install of the handle registers after your snapshot is not seen, and the rerun is `RerunInRefused` with `RerunRetentionClassNotRegistered`.
+**Install at startup.** The statement reads the retention classes in its snapshot. Install the schema on the app's handle at startup, before the first transaction that reruns: `await app.install_schema_async()` (see [Install at Startup](/horsies/configuration/broker-config/#install-at-startup)). A class that the first install of the handle registers after your snapshot is not seen, and the rerun is `RerunInRefused` with `RerunRetentionClassNotRegistered`.
 
 **Answer rows.** Each refusal (except an unregistered retention class) and each key replay writes one row of `horsies_command_answers`. A rerun that enqueued has the task row as its answer. A row is kept for the retention period of the class of the new task. No row expires for the `forever` class.
 

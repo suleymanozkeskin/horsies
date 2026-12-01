@@ -7,7 +7,7 @@ tags: [rust, monitoring, health, ping, worker state, stale tasks]
 
 # Health Reads
 
-The app has the health reads of the Python app. Each read connects the app's handle, installs the schema once per handle as a send does, and reads only. What each read means is on [Worker & Database Health](/horsies/monitoring/worker-health/).
+The app has the health reads of the Python app. `ping_database` connects the app's handle and runs one `SELECT 1`: it runs no schema statement. Every other read connects the app's handle, installs the schema once per handle as a send does, and reads only. To install the schema at startup, call `install_schema` ([Install at Startup](/horsies/rust/configuration/app-config/#install-at-startup)). What each read means is on [Worker & Database Health](/horsies/monitoring/worker-health/).
 
 ```rust
 use std::num::NonZeroUsize;
@@ -30,7 +30,7 @@ async fn check_health(app: &Horsies) -> Result<(), DatabaseOperationError> {
 
 | Method | Returns | Failure code |
 |--------|---------|--------------|
-| `ping_database()` | `DatabasePing`: the latency of a timed `SELECT 1` round trip | `DATABASE_PING_FAILED` |
+| `ping_database()` | `DatabasePing`: the latency of a timed `SELECT 1` round trip. No schema statement | `DATABASE_PING_FAILED` |
 | `ping_workers(target, wait, min_responses)` | `Vec<WorkerPong>`: the distinct replies by worker id | `INVALID_INPUT` for a zero `wait`, with no statement; `LISTENER_DISABLED` for an app whose schema mode has no listener; `WORKER_PING_FAILED` |
 | `list_worker_states()` | `Vec<WorkerStateSnapshot>`: the latest snapshot of every worker that reported one, idle workers included | `MONITORING_QUERY_FAILED` |
 | `get_worker_state(worker_id)` | `Option<WorkerStateSnapshot>`: `None` when the worker never reported one | `MONITORING_QUERY_FAILED` |
@@ -40,7 +40,7 @@ async fn check_health(app: &Horsies) -> Result<(), DatabaseOperationError> {
 | `get_execution_class_coverage()` | `ExecutionClassCoverage`: for each pending stream of an execution class, whether a live worker can run it | `MONITORING_QUERY_FAILED` |
 | `get_execution_class_report()` | `ExecutionClassReport`: the load of each execution class over the live workers | `MONITORING_QUERY_FAILED` |
 
-Every read returns `Result<_, DatabaseOperationError>`, an enum with one variant per state and the methods `code()`, `message()` and `retryable()`. A failed read is `OperationFailed` with the `DatabaseOperationFailedCode` of the read, a refused argument is `InvalidInput`, and an app with no listener is `ListenerDisabled`. A failed connect or schema install has the code of the read. The message is Python's: `ping_database failed: <cause>`, `ping_workers failed: <cause>`, `<read> failed: <cause>`. `OperationFailed` carries its `cause`, a `Box<BrokerOperationSource>` (the `BrokerError`, a refused class read, a snapshot that does not read, a refused subscription); `InvalidInput` carries `BrokerRefusalCause::Check`. A stored worker snapshot of another shape is `MONITORING_QUERY_FAILED`, and the message names the worker and the column.
+Every read returns `Result<_, DatabaseOperationError>`, an enum with one variant per state and the methods `code()`, `message()` and `retryable()`. A failed read is `OperationFailed` with the `DatabaseOperationFailedCode` of the read, a refused argument is `InvalidInput`, and an app with no listener is `ListenerDisabled`. A failed connect, or a failed schema install of a read that installs, has the code of the read. The message is Python's: `ping_database failed: <cause>`, `ping_workers failed: <cause>`, `<read> failed: <cause>`. `OperationFailed` carries its `cause`, a `Box<BrokerOperationSource>` (the `BrokerError`, a refused class read, a snapshot that does not read, a refused subscription); `InvalidInput` carries `BrokerRefusalCause::Check`. A stored worker snapshot of another shape is `MONITORING_QUERY_FAILED`, and the message names the worker and the column.
 
 A `WorkerStateSnapshot` holds `child_count`, `claim_limits` (a `ClaimLimits`; `claimed_per_worker` is `NoTaskLimit` when the profile sets none; the effective limit is then the seat count, the sum of the capacities in `execution_class_budgets`), `slot_health` (`SlotHealth::AllServing` or `SlotHealth::SlotsDown { slots }`) and `execution_class_budgets` (`ExecutionClassBudgets`). The monitoring routes answer with the same types: `horsies::monitoring` exports `WorkerPong`, `DownSlot`, `SlotHealth`, `SnapshotProfile`, `ExecutionClassReport`, `PendingStream`, `StreamCoverageState`, `StreamWait`, `WorkerExecutionClassLoad` and `BudgetLoad`, one type per record.
 

@@ -33,8 +33,8 @@ from horsies._core import (
     StartAt as CoreStartAt,
     StartNow as CoreStartNow,
     TraceCarrier,
-    SchemaInstalled,
-    SchemaInstallNotRun,
+    SchemaInstalledRecord,
+    SchemaInstallNotRunRecord,
     RawResultAbsent,
     RawResultRecordRecord,
     TaskAttemptRecord,
@@ -69,8 +69,12 @@ from horsies.core.brokers.result_types import (
     DatabaseListenerDisabled,
     DatabaseOperationFailed,
     DatabasePayloadMismatch,
+    DatabaseReleaseLineNewer,
+    DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded,
     StoredResult,
 )
+from horsies.core.models.schema_install import SchemaInstallNotRun, SchemaInstalled
 from horsies.core.codec.json_io import EmptyJsonTextError, SerializationError
 from horsies.core.models.health import (
     DatabasePing,
@@ -124,15 +128,12 @@ _FAMILY_MISMATCH = CorePreconditionFailed(
 
 
 def _make_broker(database_url: str = 'postgresql://u:p@localhost/db') -> Any:
-    """A PostgresBroker that counts as initialized; a test replaces its core
-    handle with a double. Building it does no I/O."""
+    """A PostgresBroker whose core handle a test replaces with a double.
+    Building it does no I/O."""
     from horsies.core.models.broker import PostgresConfig
     from horsies.core.brokers.postgres import PostgresBroker
 
-    broker = PostgresBroker(PostgresConfig(database_url=database_url))
-    # Mark as initialized to skip the schema install.
-    broker._initialized = True
-    return broker
+    return PostgresBroker(PostgresConfig(database_url=database_url))
 
 
 def _recording_thread(threads: list[threading.Thread], answer: object) -> MagicMock:
@@ -1867,114 +1868,98 @@ class TestClose:
 
 
 @pytest.mark.unit
-class TestEnsureSchemaInitialized:
-    """ensure_schema_initialized maps the record of the core install to its result."""
+class TestInstallSchema:
+    """The broker's install call (the call of ``Horsies.install_schema_async``)
+    maps the answer of the core install to its result."""
 
     @staticmethod
-    def _uninitialized(outcome: object) -> Any:
-        """A broker that has not installed, whose core install answers ``outcome``."""
+    def _answering(outcome: object) -> Any:
+        """A broker whose core install answers ``outcome``."""
         broker = _make_broker()
-        broker._initialized = False
         handle = MagicMock()
         handle.install_schema_async = AsyncMock(return_value=outcome)
         broker._core_handle = handle
         return broker
 
     @pytest.mark.asyncio
-    async def test_an_initialized_broker_does_not_call_the_core(self) -> None:
-        broker = _make_broker()
-        handle = MagicMock()
-        handle.install_schema_async = AsyncMock()
-        broker._core_handle = handle
+    async def test_an_installed_record_is_installed_at_its_version(self) -> None:
+        broker = self._answering(MagicMock(spec=SchemaInstalledRecord, version=1022))
 
-        result = await broker.ensure_schema_initialized()
+        result = await broker._install_schema_async()
 
-        assert result == Ok(None)
-        handle.install_schema_async.assert_not_awaited()
+        assert result == Ok(SchemaInstalled(version=1022))
+        broker._core_handle.install_schema_async.assert_awaited_once_with()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('outcome_class', [SchemaInstalled, SchemaInstallNotRun])
-    async def test_an_install_is_ok_once_per_broker(self, outcome_class: type) -> None:
-        broker = self._uninitialized(MagicMock(spec=outcome_class))
+    async def test_a_not_run_record_is_not_run(self) -> None:
+        broker = self._answering(MagicMock(spec=SchemaInstallNotRunRecord))
 
-        first = await broker.ensure_schema_initialized()
-        second = await broker.ensure_schema_initialized()
+        result = await broker._install_schema_async()
 
-        assert (first, second) == (Ok(None), Ok(None))
-        broker._core_handle.install_schema_async.assert_awaited_once_with()
-        assert broker._initialized is True
+        assert result == Ok(SchemaInstallNotRun())
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        'schema_mode', [SchemaMode.OBSERVE_ONLY, SchemaMode.ASSUME_INITIALIZED],
+        'refusal',
+        [
+            DatabaseReleaseLineNewer(
+                message='the database is at a newer line', stored='SETTLED at 3', own_line=2,
+            ),
+            DatabaseReleaseLineNotYetAdvanced(
+                message='the database does not admit this line yet', stored='SETTLED at 1', own_line=2,
+            ),
+            DatabaseReleaseLineSuperseded(
+                message='an advance away from this line runs', own_line=2, to_line=3,
+            ),
+        ],
     )
-    async def test_a_broker_that_installs_nothing_calls_the_core_once_for_the_release_line(
-        self, schema_mode: SchemaMode,
-    ) -> None:
-        """The core's schema step reads the stored release line in every
-        schema mode, so a broker of ``OBSERVE_ONLY`` or ``ASSUME_INITIALIZED``
-        calls it once, as an installing broker does."""
-        from pydantic import SecretStr
+    async def test_a_release_line_refusal_is_its_own_class(self, refusal: object) -> None:
+        """A refusal of the stored release line keeps the core's class, not
+        ``SCHEMA_INIT_FAILED``: a deploy job branches on it."""
+        broker = self._answering(refusal)
 
-        from horsies.core.models.broker import PostgresConfig
-        from horsies.core.brokers.postgres import PostgresBroker
+        result = await broker._install_schema_async()
 
-        broker = PostgresBroker(
-            PostgresConfig(database_url=SecretStr('postgresql://u:p@localhost/db')),
-            schema_mode=schema_mode,
-        )
-        assert broker._initialized is False
-        handle = MagicMock()
-        handle.install_schema_async = AsyncMock(return_value=MagicMock(spec=SchemaInstallNotRun))
-        broker._core_handle = handle
-
-        first = await broker.ensure_schema_initialized()
-        second = await broker.ensure_schema_initialized()
-
-        assert (first, second) == (Ok(None), Ok(None))
-        handle.install_schema_async.assert_awaited_once_with()
+        assert is_err(result)
+        assert result.err_value is refusal
 
     @pytest.mark.asyncio
     async def test_a_failed_install_is_schema_init_failed_and_runs_again(self) -> None:
-        broker = self._uninitialized(
-            DatabaseOperationFailed(code=DatabaseErrorCode.SCHEMA_INIT_FAILED, message='the database was installed by the RUST client', retryable=False, cause=_FAMILY_MISMATCH),
-        )
+        failed = DatabaseOperationFailed(code=DatabaseErrorCode.SCHEMA_INIT_FAILED, message='the database was installed by the RUST client', retryable=False, cause=_FAMILY_MISMATCH)
+        broker = self._answering(failed)
 
-        first = await broker.ensure_schema_initialized()
-        second = await broker.ensure_schema_initialized()
+        first = await broker._install_schema_async()
+        second = await broker._install_schema_async()
 
         assert is_err(first)
-        failed = first.err_value
-        assert failed.code is DatabaseErrorCode.SCHEMA_INIT_FAILED
-        assert failed.retryable is False
-        assert 'installed by the RUST client' in failed.message
-        assert failed.cause is _FAMILY_MISMATCH
+        assert first.err_value is failed
+        assert first.err_value.cause is _FAMILY_MISMATCH
         assert is_err(second)
         assert broker._core_handle.install_schema_async.await_count == 2
-        assert broker._initialized is False
 
     @pytest.mark.asyncio
     async def test_a_core_that_cannot_run_the_install_is_schema_init_failed(self) -> None:
-        broker = self._uninitialized(None)
+        broker = self._answering(None)
         error = TooManyPendingCalls('CoreHandle.install_schema_async', 65_536)
         broker._core_handle.install_schema_async = AsyncMock(side_effect=error)
 
-        result = await broker.ensure_schema_initialized()
+        result = await broker._install_schema_async()
 
         assert is_err(result)
         failed = result.err_value
+        assert isinstance(failed, DatabaseOperationFailed)
         assert failed.code is DatabaseErrorCode.SCHEMA_INIT_FAILED
         assert failed.retryable is True
         assert failed.cause is error
 
     @pytest.mark.asyncio
     async def test_another_failure_code_is_a_defect(self) -> None:
-        broker = self._uninitialized(
+        broker = self._answering(
             DatabaseOperationFailed(code=DatabaseErrorCode.DATABASE_PING_FAILED, message='x', retryable=False, cause=CoreConnectionError('test_operation', 'x', True)),
         )
 
         with pytest.raises(AssertionError, match='DATABASE_PING_FAILED'):
-            await broker.ensure_schema_initialized()
+            await broker._install_schema_async()
 
 
 def _assert_refused_with_cause(
@@ -2219,7 +2204,6 @@ class TestEnqueueInputRefusal:
     async def test_refused_input_needs_no_schema_init(self) -> None:
         """With no server, a bad input is still INVALID_INPUT."""
         broker = _refusing_broker()
-        broker._initialized = False
 
         result = await broker.enqueue_async(
             'my_task', task_id=SEND_TASK_ID, send_kind=SendKind.FIRST, sent_at=datetime.now(timezone.utc), priority=0,
@@ -2231,7 +2215,6 @@ class TestEnqueueInputRefusal:
     @pytest.mark.asyncio
     async def test_refused_task_options_need_no_schema_init(self) -> None:
         broker = _refusing_broker()
-        broker._initialized = False
 
         result = await broker.enqueue_async(
             'my_task', task_id=SEND_TASK_ID, send_kind=SendKind.FIRST, sent_at=datetime.now(timezone.utc), task_options='{bad',

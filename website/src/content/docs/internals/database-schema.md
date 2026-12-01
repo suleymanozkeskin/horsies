@@ -49,7 +49,7 @@ The files of migration 1000:
 | `0007_scheduler_monitoring_functions.sql` | The schedule fire and slot id functions, and the monitoring reads: task detail, list, facets, status counts and breakdown, stale and expired lists, workflow names, runs, run and node, schedules |
 | `0008_history_maintenance_functions.sql` | The history maintenance functions: the coverage probe, retention class registration, leaf creation, the reader publication and the miss classifier |
 
-The broker installs the schema at its first initialization (`ensure_schema_initialized`, or the first
+The broker installs the schema at its first initialization (`Horsies.install_schema`, or the first
 enqueue, result wait, task info read, workflow start or scheduler start):
 
 1. It reads the state of the current schema, with no lock.

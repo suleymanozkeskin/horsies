@@ -87,9 +87,9 @@ impl Suite {
         };
         let app = crate::build_app(instance, &connection)
             .unwrap_or_else(|error| panic!("build the app of {}: {error}", instance.name()));
-        // The first operation installs the schema, before any worker starts.
-        let _ping = app
-            .ping_database()
+        // The schema install of the app, before any worker starts.
+        let _installed = app
+            .install_schema()
             .await
             .unwrap_or_else(|error| panic!("install the schema in {}: {error}", db.name()));
         Suite {

@@ -18,8 +18,8 @@ The library uses two distinct error systems:
    match on the variant. A method with fewer failures returns a subset:
    ``enqueue_async`` returns ``Result[UUID, DatabaseEnqueueError]``,
    ``enqueue`` adds ``DatabaseSyncCallError``, and
-   ``ensure_schema_initialized`` returns
-   ``Result[None, DatabaseOperationFailed]``.
+   ``Horsies.install_schema_async`` returns
+   ``Result[SchemaInstall, DatabaseSchemaInstallError]``.
 
 Where Result stops and exceptions take over (the "stop line"):
 
@@ -64,6 +64,7 @@ from horsies._catalog.broker_errors import (
     DatabaseAsyncContext as DatabaseAsyncContext,
     DatabaseCoreEnqueueError as DatabaseCoreEnqueueError,
     DatabaseCoreError as DatabaseCoreError,
+    DatabaseCoreSchemaInstallError as DatabaseCoreSchemaInstallError,
     DatabaseEnqueueFailed as DatabaseEnqueueFailed,
     DatabaseIdempotencyKeyConflict as DatabaseIdempotencyKeyConflict,
     DatabaseInvalidInput as DatabaseInvalidInput,
@@ -74,7 +75,9 @@ from horsies._catalog.broker_errors import (
     DatabaseOperationFailedCode as DatabaseOperationFailedCode,
     DatabasePayloadMismatch as DatabasePayloadMismatch,
     DatabaseReleaseLineAdvanced as DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNewer as DatabaseReleaseLineNewer,
     DatabaseReleaseLineNotYetAdvanced as DatabaseReleaseLineNotYetAdvanced,
+    DatabaseReleaseLineSuperseded as DatabaseReleaseLineSuperseded,
     DatabaseWaitInsideTask as DatabaseWaitInsideTask,
 )
 from horsies.core.types.error_detail import NoCause
@@ -142,6 +145,13 @@ type DatabaseEnqueueError = DatabaseCoreEnqueueError
 type DatabaseSyncCallError = DatabaseAsyncContext
 """The failure that a sync facade adds to its async method: it was called
 inside a running event loop. Nothing ran."""
+
+
+type DatabaseSchemaInstallError = DatabaseCoreSchemaInstallError
+"""Every failure of ``Horsies.install_schema_async``: ``DatabaseOperationFailed``
+with ``SCHEMA_INIT_FAILED``, or the refusal of the stored release line
+(``DatabaseReleaseLineNewer``, ``DatabaseReleaseLineNotYetAdvanced``,
+``DatabaseReleaseLineSuperseded``)."""
 
 
 @dataclass(slots=True, frozen=True)
