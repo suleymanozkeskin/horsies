@@ -54,6 +54,11 @@ use crate::operations::queue_starts::{count_queue_starts_operation, QueueStartsR
 use crate::operations::release::{release_claims_operation, ReleaseClaimsRequest};
 use crate::operations::result::{raw_result_record_operation, result_wait_bound};
 use crate::operations::schema::{install_operation, schema_status_operation};
+use crate::operations::send_in::{
+    app_database_record, command_id_of, first_send_command_id, prepare_send_in_operation,
+    send_in_failure_operation, task_send_command_result_operation, AppDatabaseAnswer,
+    DeclaredAppDatabaseRecord,
+};
 use crate::operations::stale_claims::requeue_stale_claimed_operation;
 use crate::operations::stale_running::mark_stale_running_operation;
 use crate::operations::success::{
@@ -496,6 +501,125 @@ impl CoreHandle {
             "CoreHandle.enqueue_async",
             CallKind::Write,
             enqueue_operation(self.connection(), request.get().command()),
+        )
+    }
+
+    /// The app database `name` that the handle's manifest declares:
+    /// `DeclaredAppDatabase`, or `AppDatabaseNotDeclaredRecord` with the
+    /// declared names. Pure: reads the manifest, starts no runtime.
+    fn app_database(&self, name: &str) -> AppDatabaseAnswer {
+        app_database_record(&self.connection, name)
+    }
+
+    /// Check one send in the caller's transaction and build its statement:
+    /// `SendInPrepared`, the generated broker error class of a refused check
+    /// (`DatabaseInvalidInput`, `DatabaseInvalidTaskOptions`,
+    /// `DatabaseEnqueueFailed`), or `SendInHandleFailed`. The handle installs
+    /// the schema once (by its schema mode) and reads the installation id;
+    /// nothing is written in the caller's transaction. A request whose send
+    /// kind is `REPEAT`, or whose task id is not a UUIDv7, raises
+    /// `ValueError`.
+    fn prepare_send_in(
+        &self,
+        py: Python<'_>,
+        request: &Bound<'_, EnqueueRequest>,
+    ) -> PyResult<Py<PyAny>> {
+        let command = request.get().command();
+        let command_id = first_send_command_id(&command)?;
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.prepare_send_in",
+            CallKind::Write,
+            prepare_send_in_operation(self.connection(), command, command_id),
+        )
+    }
+
+    /// The awaitable form of `prepare_send_in`.
+    fn prepare_send_in_async<'py>(
+        &self,
+        py: Python<'py>,
+        request: &Bound<'_, EnqueueRequest>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let command = request.get().command();
+        let command_id = first_send_command_id(&command)?;
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.prepare_send_in_async",
+            CallKind::Write,
+            prepare_send_in_operation(self.connection(), command, command_id),
+        )
+    }
+
+    /// The send error of a send statement that the caller's driver failed
+    /// on `database`, with the SQLSTATE `sql_state` that the driver gave
+    /// (`None`: it gave none). A missing function or table reads the stored
+    /// release line once on the handle. Reads only.
+    fn send_in_failure(
+        &self,
+        py: Python<'_>,
+        database: &Bound<'_, DeclaredAppDatabaseRecord>,
+        sql_state: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.send_in_failure",
+            CallKind::Read,
+            send_in_failure_operation(self.connection(), database.get().declared(), sql_state),
+        )
+    }
+
+    /// The awaitable form of `send_in_failure`.
+    fn send_in_failure_async<'py>(
+        &self,
+        py: Python<'py>,
+        database: &Bound<'_, DeclaredAppDatabaseRecord>,
+        sql_state: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.send_in_failure_async",
+            CallKind::Read,
+            send_in_failure_operation(self.connection(), database.get().declared(), sql_state),
+        )
+    }
+
+    /// The answer of the task send `command_id` (a UUIDv7): one read on the
+    /// handle. Reads only; installs no schema. An id that is not a UUIDv7
+    /// raises `ValueError`.
+    fn task_send_command_result(&self, py: Python<'_>, command_id: Uuid) -> PyResult<Py<PyAny>> {
+        let command_id = command_id_of(command_id)?;
+        let core = checked_core(py)?;
+        call_blocking(
+            py,
+            core,
+            "CoreHandle.task_send_command_result",
+            CallKind::Read,
+            task_send_command_result_operation(self.connection(), command_id),
+        )
+    }
+
+    /// The awaitable form of `task_send_command_result`.
+    fn task_send_command_result_async<'py>(
+        &self,
+        py: Python<'py>,
+        command_id: Uuid,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let command_id = command_id_of(command_id)?;
+        let core = checked_core(py)?;
+        call_async(
+            py,
+            core,
+            "CoreHandle.task_send_command_result_async",
+            CallKind::Read,
+            task_send_command_result_operation(self.connection(), command_id),
         )
     }
 

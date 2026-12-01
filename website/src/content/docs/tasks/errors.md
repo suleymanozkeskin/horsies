@@ -327,6 +327,7 @@ deployment pattern.
 | HRS-232 | `CHECK_INSTALLATION_READ_FAILED` | The live check could not read the installation id after the connection check passed: the statement failed (the cause is in the note), or the row does not decode |
 | HRS-233 | `KEY_HORIZON_INVALID` | An idempotency key horizon (of the app, a task or a key) is outside 1 microsecond to 1825 days |
 | HRS-234 | `KEY_HORIZON_ABOVE_RETENTION` | The key horizon of a task (its own, else the app's) is above the retention period of the task's history record: its queue's `queue_retention`, else the 30-day default |
+| HRS-235 | `CONFIG_INVALID_APP_DATABASES` | An `app_databases` entry of the app config is not valid: a name that is not 1 to 63 bytes of `[a-z][a-z0-9_]*`, or more than 64 entries |
 
 ### Registry (HRS-300-HRS-399)
 

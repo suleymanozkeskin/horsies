@@ -698,6 +698,7 @@ Config/broker (HRS-200-HRS-299):
 - HRS-232 CHECK_INSTALLATION_READ_FAILED (the live check could not read the installation id after the connection check passed: the statement failed, or the row does not decode)
 - HRS-233 KEY_HORIZON_INVALID (an idempotency key horizon is outside 1 microsecond to 1825 days)
 - HRS-234 KEY_HORIZON_ABOVE_RETENTION (the key horizon of a task, its own or the app's, is above the retention period of the task's history record)
+- HRS-235 CONFIG_INVALID_APP_DATABASES (an app_databases entry of the app config is not valid: a name outside 1 to 63 bytes of [a-z][a-z0-9_]*, or more than 64 entries)
 Registry (HRS-300-HRS-399):
 <!-- members: HorsiesErrorCode part -->
 - HRS-300 TASK_NOT_REGISTERED
@@ -877,6 +878,7 @@ Each entry: Title -- summary -> URL
 - Atomic Enqueue and Topology -- send after commit, resend_on_transient_error, idempotency_key window and limits, no send API joins a caller transaction -> /horsies/operations/atomic-enqueue-and-topology/
 - Deploying Code Changes -- renamed or removed tasks and parameters, in-flight rows, old and new workers, error codes per change -> /horsies/operations/deploying-code-changes/
 - Code Change Examples -- the Python code of the deploy steps: a parameter with a default, two names for one task, a model field with a default, a renamed field with AliasChoices -> /horsies/operations/code-change-examples/
+- Send in Your Transaction -- the Python send_in and send_in_async: send a task in the caller's SQLAlchemy or psycopg 3 transaction (AppTransaction, AppConfig.app_databases, SameAsHorsiesDatabase), Queued with the command id, command_result after the commit, parse_command_id, the closed TaskSendInError with transaction_after and retry -> /horsies/operations/send-in-your-transaction/
 - Rerun in Your Transaction -- the Python rerun_task_in_async: re-execute a terminal task as a new task in the caller's transaction, RerunCommand, RerunEnqueuePolicy, RerunOutcome, registered_task_codes (the stored retry list is checked against the app's declared codes: RETRY_CODE_NOT_DECLARED, TASK_NOT_REGISTERED) -> /horsies/operations/rerun-in-your-transaction/
 - Testing -- direct task calls, TaskOutcome kwargs, WorkflowContext.from_serialized, HORSIES_SUPPRESS_SENDS -> /horsies/operations/testing/
 - Autovacuum Tuning -- per-table autovacuum settings for high-churn tables, verification queries -> /horsies/operations/autovacuum-tuning/
@@ -996,6 +998,7 @@ horsies[web], create_monitoring_app, MonitoringAuthorizationPolicy, MonitoringUI
 cancel task, rerun task, pause workflow, resume workflow, cancel workflow, actions, CancelPolicy, INCLUDE_RUNNING, horsies_task_cancel -> /horsies/monitoring/action-semantics/
 cancellation, TaskRuntime.cancel_state, CancelRequested, CancelNotRequested, CancelCause, RunCancelState -> /horsies/tasks/defining-tasks/#cancellation
 rerun_task_in_async, RerunCommand, RerunEnqueuePolicy, RerunOutcome, RerunEnqueued -> /horsies/operations/rerun-in-your-transaction/
+send_in, send_in_async, AppTransaction, app_databases, SameAsHorsiesDatabase, command_result, Queued, TaskSendInError -> /horsies/operations/send-in-your-transaction/
 AliasChoices, renamed model field, task alias, deploy -> /horsies/operations/code-change-examples/
 autovacuum, vacuum, high-churn tables -> /horsies/operations/autovacuum-tuning/
 deployment topology, dedicated instance, failover, asynchronous replication, synchronous replication, synchronous_commit, synchronous_standby_names, standby, lost commit -> /horsies/operations/deployment-topology/

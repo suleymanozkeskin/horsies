@@ -48,6 +48,7 @@ from horsies.core.errors import ConfigurationError, HorsiesErrorCode
 from horsies.core.models.retention import RetentionConfig
 import horsies.core.manifest as manifest_module
 from horsies._core import InstallCoverage
+from horsies.core.models.app_database import NO_APP_DATABASES
 from horsies.core.manifest import (
     core_database_url,
     install_coverage_of,
@@ -144,6 +145,7 @@ def test_every_manifest_field_has_a_source() -> None:
     manifest = to_producer_manifest(
         _config_with_every_value_set(),
         schema='MIGRATE_AND_VALIDATE',
+        app_databases=NO_APP_DATABASES,
     )
     document: object = json.loads(dump_producer_manifest(manifest))
     sources = set(MAPPED_FIELDS.values()) | NOT_FROM_CONFIG
@@ -159,6 +161,7 @@ def test_a_config_resolves_field_by_field() -> None:
     manifest = to_producer_manifest(
         _config_with_every_value_set(),
         schema='OBSERVE_ONLY',
+        app_databases=NO_APP_DATABASES,
     )
     assert manifest == ProducerManifest(
         manifest_version=MANIFEST_VERSION,
@@ -193,6 +196,7 @@ def test_the_dump_is_the_json_document_the_core_parses() -> None:
     manifest = to_producer_manifest(
         PostgresConfig(database_url=SecretStr(MAIN_URL)),
         schema='MIGRATE_AND_VALIDATE',
+        app_databases=NO_APP_DATABASES,
     )
     document: object = json.loads(dump_producer_manifest(manifest))
     assert document == {
@@ -230,6 +234,7 @@ def _database_of(field: str, value: object) -> DatabaseManifest:
     return to_producer_manifest(
         config,
         schema='MIGRATE_AND_VALIDATE',
+        app_databases=NO_APP_DATABASES,
     ).database
 
 
@@ -358,6 +363,7 @@ def test_keepalive_values_at_the_core_bounds_reach_the_manifest(
     manifest = to_producer_manifest(
         config,
         schema='MIGRATE_AND_VALIDATE',
+        app_databases=NO_APP_DATABASES,
     )
     assert manifest.database.tcp_keepalives == TcpKeepalivesConfigOn(
         idle_seconds=seconds,
@@ -449,6 +455,7 @@ def test_the_send_section_holds_no_key_horizon() -> None:
     manifest = to_producer_manifest(
         PostgresConfig(database_url=SecretStr(MAIN_URL)),
         schema='MIGRATE_AND_VALIDATE',
+        app_databases=NO_APP_DATABASES,
     )
     assert manifest.send == SendManifest(retain_rerun_input_default=False)
 
@@ -473,6 +480,7 @@ def test_an_assume_initialized_manifest_dumps_its_mode() -> None:
     manifest = to_producer_manifest(
         PostgresConfig(database_url=SecretStr(MAIN_URL)),
         schema=wire_schema_mode(AppSchemaMode.ASSUME_INITIALIZED),
+        app_databases=NO_APP_DATABASES,
     )
     document: object = json.loads(dump_producer_manifest(manifest))
     assert cast('dict[str, object]', document)['schema'] == 'ASSUME_INITIALIZED'

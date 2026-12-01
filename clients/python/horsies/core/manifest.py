@@ -17,6 +17,8 @@ that the core accepts. A refusal by the core is a defect of this function.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from horsies._catalog.manifest import (
     MANIFEST_VERSION,
     DatabaseManifest,
@@ -44,6 +46,7 @@ from horsies.core.manifest_database import (
     tcp_user_timeout_with,
 )
 from horsies._core import InstallCoverage
+from horsies.core.models.app_database import AppDatabase, app_databases_manifest
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.retention import RetentionConfig
 from horsies.core.models.schema_mode import SchemaMode as PublicSchemaMode
@@ -53,8 +56,11 @@ def to_producer_manifest(
     config: PostgresConfig,
     *,
     schema: SchemaMode,
+    app_databases: Mapping[str, AppDatabase],
 ) -> ProducerManifest:
-    """The producer manifest of `config`.
+    """The producer manifest of `config`, whose handle declares
+    `app_databases` (`AppConfig.app_databases`; `NO_APP_DATABASES` for a
+    handle that serves no send in a caller's transaction).
 
     Pure: no I/O. `schema` comes from the caller.
     """
@@ -65,9 +71,7 @@ def to_producer_manifest(
         send=SendManifest(
             retain_rerun_input_default=config.retain_rerun_input_default,
         ),
-        # The Python client has no send in the caller's transaction yet, so
-        # its handle declares no app database.
-        app_databases={},
+        app_databases=app_databases_manifest(app_databases),
     )
 
 

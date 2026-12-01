@@ -87,6 +87,7 @@ from ..periods import parse_retention_period, period_class_key
 from horsies.core.types.result import Err, Ok, Result
 from ..identity.keys import validate_reservation_window
 from horsies._catalog.history import TaskAbsenceReason
+from horsies._catalog.send_in import TransactionNotUsableReason
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,21 +219,14 @@ class RerunKeyReplay:
     existing_task_id: UUID
 
 
-class TransactionNotUsableReason(Enum):
-    """Why a connection of the caller cannot carry a rerun."""
-
-    NO_OPEN_TRANSACTION = 'NO_OPEN_TRANSACTION'
-    AUTOCOMMIT = 'AUTOCOMMIT'
-    AUTOCOMMIT_NOT_READABLE = 'AUTOCOMMIT_NOT_READABLE'
-    NOT_CONNECTED = 'NOT_CONNECTED'
-
-
 @dataclass(frozen=True, slots=True)
 class TransactionNotUsable:
     """The connection of the caller cannot carry the rerun: it has no open
     transaction, it is in ``AUTOCOMMIT`` mode (each statement commits at
     once), its driver connection reports no autocommit flag so the mode is
-    unknown, or it holds no driver connection. The rerun commits or rolls back with the caller's own writes only
+    unknown, or it holds no driver connection. ``reason`` is one of these
+    four members of the core's ``TransactionNotUsableReason``; the send in
+    the caller's transaction gives the others. The rerun commits or rolls back with the caller's own writes only
     inside an open transaction, so no statement ran and nothing was written.
 
     ``subject`` names what was refused and ``cause`` says why. Retry on a
@@ -355,6 +349,12 @@ def _connection_refusal(
                 'the connection has no open transaction, so the rerun would '
                 'not commit or roll back with the writes of the caller'
             )
+        case TransactionNotUsableReason.FAILED_TRANSACTION:
+            cause = 'the transaction failed; the server refuses every statement until a rollback'
+        case TransactionNotUsableReason.NOT_POSTGRESQL:
+            cause = 'the connection is not a PostgreSQL connection'
+        case TransactionNotUsableReason.RESULT_NOT_TEXT:
+            cause = 'the driver returns result values in binary form'
         case _ as unreachable:
             assert_never(unreachable)
     return TransactionNotUsable(

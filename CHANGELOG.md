@@ -37,6 +37,37 @@ and there is no migration contract between pre-1.0 versions.
   adapter written by a user sets it. The new page "Send in Your Transaction"
   states the semantics.
 
+- **Python: send a task in the caller's transaction.** The new
+  `AppConfig.app_databases` declares the databases whose transactions a
+  send joins (`{"core": SameAsHorsiesDatabase()}`; a name outside 1 to 63
+  bytes of `[a-z][a-z0-9_]*`, or more than 64 entries, is `HRS-235`
+  `CONFIG_INVALID_APP_DATABASES`); the app's producer manifest carries them.
+  `task.send_in(AppTransaction(connection, database="core"), **inputs)` and
+  `send_in_async`, also after `with_options(...)`, run one statement in the
+  open transaction of a SQLAlchemy `Connection` / `AsyncConnection` or a
+  psycopg 3 `Connection` / `AsyncConnection`, and return
+  `Ok(Queued(command_id))`; they never commit, roll back or change a
+  setting. A connection that cannot hold the statement is refused before
+  any statement (`TaskSendInTransactionNotUsable` with a
+  `TransactionNotUsableReason`: `NO_OPEN_TRANSACTION`, `FAILED_TRANSACTION`,
+  `AUTOCOMMIT`, `AUTOCOMMIT_NOT_READABLE`, `NOT_CONNECTED`, `NOT_POSTGRESQL`).
+  A refusal that the statement knows returns at the call
+  (`TaskSendInRefused(TaskKeyConflict(holder_task_id))`, the transaction
+  usable). Every `TaskSendIn...` error carries `transaction_after` (a
+  `CallerTransactionAfter`) and `retry` (a `SendInRetry`), as the core
+  decides them; a driver error keeps its SQLSTATE (psycopg `sqlstate`;
+  through SQLAlchemy the driver error's `sqlstate` or `pgcode`, asyncpg
+  included). `app.command_result(command_id)` and `command_result_async`
+  read the answer after the commit (`CommandApplied(TaskEnqueued(handle))`,
+  `CommandApplied(TaskKeyReplayed(handle))`, `CommandRefused(...)`,
+  `CommandNotRecorded()` before the commit or after a rollback);
+  `task.parse_command_id(text)` reads a stored id back. The rerun's
+  `TransactionNotUsableReason` is now the core's generated catalog
+  (`horsies._catalog.send_in`), with three more members that the rerun does
+  not give. Core: `TransactionNotUsableReason`, `CallerTransactionAfter`
+  and `SendInRetry` are code catalogs of the clients (module `send_in`). The
+  new page "Send in Your Transaction" states the semantics.
+
 - **Rust: send a task in the caller's transaction.** The new
   `AppConfig::app_databases` declares the databases whose transactions a
   send joins (`AppDatabases::new([("core",

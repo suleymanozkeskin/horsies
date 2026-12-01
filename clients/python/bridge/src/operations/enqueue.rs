@@ -218,10 +218,32 @@ pub async fn enqueue_operation(
     connection: BrokerConnection,
     command: Arc<EnqueueCommand>,
 ) -> SendOutcome {
-    let retention = match send_retention(&command.retention_class_key) {
-        Ok(retention) => retention,
+    let send = match checked_send(&command, connection.retain_rerun_input_default()) {
+        Ok(send) => send,
         Err(error) => return refused(&command.task_name, error),
     };
+    let broker = match connection.initialized_broker().await {
+        Ok(broker) => broker,
+        Err(error) => return refused(&command.task_name, error),
+    };
+    match broker.enqueue_checked(&send, command.send_kind).await {
+        Ok(task_id) => Outcome::Done(Enqueued { task_id }),
+        Err(error) => refused(&command.task_name, error),
+    }
+}
+
+/// The refusals of `command` that need no connection (`CheckedSend::check`),
+/// with the request's trace: the checked send, or the refusal. A command
+/// that keeps no rerun-input choice takes `retain_rerun_input_default`, the
+/// handle's. Touches no database; reads the clock.
+///
+/// Errors: the `BrokerError` of the retention class key (`send_retention`)
+/// or of the check. Nothing is written.
+pub(crate) fn checked_send(
+    command: &EnqueueCommand,
+    retain_rerun_input_default: bool,
+) -> Result<CheckedSend<'_>, BrokerError> {
+    let retention = send_retention(&command.retention_class_key)?;
     let (enqueued_at, enqueue_delay_seconds) = match command.start {
         StartRule::Now => (None, None),
         StartRule::AfterDelay { seconds } => (None, Some(seconds)),
@@ -230,8 +252,8 @@ pub async fn enqueue_operation(
     let retain_rerun_input = command
         .rerun_input
         .keep()
-        .unwrap_or_else(|| connection.retain_rerun_input_default());
-    let send = match CheckedSend::check(
+        .unwrap_or(retain_rerun_input_default);
+    let send = CheckedSend::check(
         &command.task_name,
         &command.input_json,
         &command.queue_name,
@@ -245,17 +267,24 @@ pub async fn enqueue_operation(
         send_key(command.idempotency_key.as_ref()),
         retention,
         retain_rerun_input,
-    ) {
-        Ok(send) => send.with_trace(command.trace.clone()),
-        Err(error) => return refused(&command.task_name, error),
-    };
-    let broker = match connection.initialized_broker().await {
-        Ok(broker) => broker,
-        Err(error) => return refused(&command.task_name, error),
-    };
-    match broker.enqueue_checked(&send, command.send_kind).await {
-        Ok(task_id) => Outcome::Done(Enqueued { task_id }),
-        Err(error) => refused(&command.task_name, error),
+    )?;
+    Ok(send.with_trace(command.trace.clone()))
+}
+
+impl EnqueueCommand {
+    /// The task id of the send.
+    pub(crate) fn task_id(&self) -> Uuid {
+        self.task_id
+    }
+
+    /// The task name of the send.
+    pub(crate) fn task_name(&self) -> &str {
+        &self.task_name
+    }
+
+    /// Whether the send is the first send of its task id.
+    pub(crate) fn send_kind(&self) -> SendKind {
+        self.send_kind
     }
 }
 
@@ -293,10 +322,16 @@ fn send_retention(class_key: &str) -> Result<EnqueueRetention, BrokerError> {
 /// broker catalog's class that the core decides
 /// (`DatabaseOperationError::enqueue_error`). Pure.
 fn refused(task_name: &str, error: BrokerError) -> SendOutcome {
-    Outcome::Failed(BrokerFailure::of_operation_error(
+    Outcome::Failed(refusal_failure(task_name, error))
+}
+
+/// The broker catalog's class of a send of `task_name` that failed with
+/// `error`, with the subject `enqueue`. Pure.
+pub(crate) fn refusal_failure(task_name: &str, error: BrokerError) -> BrokerFailure {
+    BrokerFailure::of_operation_error(
         ENQUEUE_SUBJECT,
         DatabaseOperationError::enqueue_error(task_name, error),
-    ))
+    )
 }
 
 #[cfg(test)]

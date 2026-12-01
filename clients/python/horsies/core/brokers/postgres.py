@@ -2,6 +2,7 @@
 from __future__ import annotations
 import asyncio, hashlib, contextlib, os, time
 from collections.abc import AsyncGenerator
+from collections.abc import Mapping
 from typing import (
     Any,
     ClassVar,
@@ -61,6 +62,28 @@ from horsies._core import (
     StaleRunningRecovered,
     StaleRunningScanFailed,
     StaleRunningScanFull,
+    AppDatabaseNotDeclaredRecord,
+    CommandAnswerUnreadableRecord,
+    CommandClassNotRegisteredRecord,
+    CommandEnqueuedRecord,
+    CommandKeyConflictRecord,
+    CommandKeyReplayedRecord,
+    CommandNotRecordedRecord,
+    CommandPendingRecord,
+    CommandReadFailedRecord,
+    CommandReadHandleFailedRecord,
+    DeclaredAppDatabase,
+    SendInClassNotRegistered,
+    SendInHandleFailed,
+    SendInKeyConflict,
+    SendInLineAdvanced,
+    SendInLineNotRead,
+    SendInLineNotYetAdvanced,
+    SendInOtherInstallation,
+    SendInPrepared,
+    SendInRowRefused,
+    SendInSchemaMissing,
+    SendInStatementFailed,
 )
 from horsies.core.brokers.enqueue_task import (
     SendKind,
@@ -71,6 +94,7 @@ from horsies.core.brokers.worker_state_records import (
     execution_class_report_of,
     worker_state_snapshot,
 )
+from horsies._catalog.broker_errors import DatabaseCoreEnqueueError
 from horsies.core.brokers.result_types import (
     DatabaseAsyncContext,
     DatabaseEnqueueError,
@@ -94,6 +118,7 @@ from horsies.core.manifest import (
     to_producer_manifest,
     wire_schema_mode,
 )
+from horsies.core.models.app_database import NO_APP_DATABASES, AppDatabase
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.recovery import OrphanTaskAuditReport
 from horsies.core.models.retention import RetentionConfig
@@ -803,6 +828,43 @@ SIGNED_32_BIT_MAX: Final = 2**31 - 1
 
 type CoreEnqueueStart = CoreStartNow | CoreStartAfterDelay | CoreStartAt
 type CoreSendOutcome = Enqueued | DatabaseEnqueueError
+type SendInPrepareAnswer = (
+    SendInPrepared
+    | DatabaseInvalidInput
+    | DatabaseInvalidTaskOptions
+    | DatabaseEnqueueFailed
+    | SendInHandleFailed
+    | CoreCallRefusal
+)
+"""What the preparation of a send in the caller's transaction gives: the
+statement, the refusal of the check (nothing written), the failure of the
+app's handle, or the refusal of the core call."""
+type SendInFailureRecord = (
+    SendInKeyConflict
+    | SendInClassNotRegistered
+    | SendInLineAdvanced
+    | SendInLineNotYetAdvanced
+    | SendInOtherInstallation
+    | SendInSchemaMissing
+    | SendInLineNotRead
+    | SendInStatementFailed
+    | SendInRowRefused
+)
+"""The core's record of a send error after its statement."""
+type CommandResultAnswer = (
+    CommandEnqueuedRecord
+    | CommandKeyReplayedRecord
+    | CommandKeyConflictRecord
+    | CommandClassNotRegisteredRecord
+    | CommandPendingRecord
+    | CommandNotRecordedRecord
+    | CommandReadHandleFailedRecord
+    | CommandReadFailedRecord
+    | CommandAnswerUnreadableRecord
+    | CoreCallRefusal
+)
+"""What the read of a task send's answer gives, or the refusal of the core
+call."""
 type RerunInputPolicy = Literal['APP_DEFAULT', 'KEEP', 'DROP']
 
 
@@ -1028,6 +1090,66 @@ def _enqueue_result(outcome: CoreSendOutcome) -> Result[UUID, DatabaseEnqueueErr
             assert_never(unreachable)
 
 
+def send_in_request(
+    task_name: str,
+    queue_name: str,
+    *,
+    task_id: UUID,
+    input_json: str | None,
+    priority: int,
+    sent_at: datetime,
+    delay_seconds: int | None,
+    good_until: datetime | None,
+    task_options: str | None,
+    retention_class_key: RetentionClassKey | None,
+    idempotency_key: SendKey | None,
+    trace: TraceArgument,
+) -> Result[EnqueueRequest, DatabaseInvalidInput]:
+    """The core's request of the first send of `task_id` in the caller's
+    transaction, after the client rules of a send (`_enqueue_request`).
+    Pure."""
+    return _enqueue_request(
+        task_id=task_id,
+        task_name=task_name,
+        queue_name=queue_name,
+        priority=priority,
+        input_json=input_json,
+        sent_at=sent_at,
+        enqueued_at=None,
+        delay_seconds=delay_seconds,
+        good_until=good_until,
+        task_options=task_options,
+        retention_class_key=resolve_retention_class_key(retention_class_key),
+        retain_rerun_input=None,
+        idempotency_key=idempotency_key,
+        send_kind=SendKind.FIRST,
+        trace=trace,
+    )
+
+
+def _send_in_prepare_answer(
+    answer: SendInPrepared | DatabaseCoreEnqueueError | SendInHandleFailed,
+) -> SendInPrepareAnswer:
+    """The preparation answer of the core. The check of a send refuses with
+    an input, options or class key class only; a conflict class is a defect
+    of the core. Pure."""
+    match answer:
+        case (
+            SendInPrepared()
+            | DatabaseInvalidInput()
+            | DatabaseInvalidTaskOptions()
+            | DatabaseEnqueueFailed()
+            | SendInHandleFailed()
+        ):
+            return answer
+        case DatabasePayloadMismatch() | DatabaseIdempotencyKeyConflict():
+            raise AssertionError(
+                f'the check of a send in the caller\'s transaction gave {type(answer).__name__}',
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 class PostgresBroker:
     """
     PostgreSQL-based task broker with LISTEN/NOTIFY for real-time updates.
@@ -1066,6 +1188,7 @@ class PostgresBroker:
         *,
         schema_mode: SchemaMode = SchemaMode.MIGRATE_AND_VALIDATE,
         retention: RetentionConfig | None = None,
+        app_databases: Mapping[str, AppDatabase] = NO_APP_DATABASES,
     ):
         self.config = config
         # OBSERVE_ONLY and ASSUME_INITIALIZED make this broker incapable of
@@ -1100,6 +1223,7 @@ class PostgresBroker:
                 to_producer_manifest(
                     config,
                     schema=wire_schema_mode(schema_mode),
+                    app_databases=app_databases,
                 ),
             ),
             pool_profile=self._CORE_POOL_PROFILE,
@@ -1337,6 +1461,78 @@ class PostgresBroker:
         except CoreError as exc:
             return _enqueue_core_error(task_name, call_refusal_or_raise(exc))
         return _enqueue_result(outcome)
+
+    def app_database(
+        self, name: str,
+    ) -> DeclaredAppDatabase | AppDatabaseNotDeclaredRecord:
+        """The app database `name` that this broker's app declares
+        (`AppConfig.app_databases`), or the record of an undeclared name.
+        Pure: reads the handle's manifest."""
+        return self._core_handle.app_database(name)
+
+    def prepare_send_in(
+        self, request: EnqueueRequest,
+    ) -> SendInPrepareAnswer:
+        """Check the send of `request` in the caller's transaction and build
+        its statement (`CoreHandle.prepare_send_in`), on the calling thread.
+        The handle installs the schema once by its schema mode and reads the
+        installation id; nothing is written in the caller's transaction. The
+        caller checks first that no event loop runs on this thread. Raises
+        `ForkedAfterCoreStart` and `CoreStopped`."""
+        try:
+            answer = self._core_handle.prepare_send_in(request)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+        return _send_in_prepare_answer(answer)
+
+    async def prepare_send_in_async(
+        self, request: EnqueueRequest,
+    ) -> SendInPrepareAnswer:
+        """The awaitable form of `prepare_send_in`."""
+        try:
+            answer = await self._core_handle.prepare_send_in_async(request)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+        return _send_in_prepare_answer(answer)
+
+    def send_in_failure(
+        self, database: DeclaredAppDatabase, sql_state: str | None,
+    ) -> SendInFailureRecord | CoreCallRefusal:
+        """The core's record of a send statement that the caller's driver
+        failed with `sql_state` (`None`: it gave none), on `database`. A
+        missing function or table reads the stored line once on the handle.
+        Raises `ForkedAfterCoreStart` and `CoreStopped`."""
+        try:
+            return self._core_handle.send_in_failure(database, sql_state)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    async def send_in_failure_async(
+        self, database: DeclaredAppDatabase, sql_state: str | None,
+    ) -> SendInFailureRecord | CoreCallRefusal:
+        """The awaitable form of `send_in_failure`."""
+        try:
+            return await self._core_handle.send_in_failure_async(database, sql_state)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    def task_send_command_result(self, command_id: UUID) -> CommandResultAnswer:
+        """The recorded answer of the task send `command_id`, read on the
+        calling thread. Reads only; installs no schema. Raises
+        `ForkedAfterCoreStart` and `CoreStopped`."""
+        try:
+            return self._core_handle.task_send_command_result(command_id)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
+
+    async def task_send_command_result_async(
+        self, command_id: UUID,
+    ) -> CommandResultAnswer:
+        """The awaitable form of `task_send_command_result`."""
+        try:
+            return await self._core_handle.task_send_command_result_async(command_id)
+        except CoreError as exc:
+            return call_refusal_or_raise(exc)
 
     async def get_raw_result_record_async(
         self,
