@@ -491,7 +491,9 @@ fn worker_generation(
 
 /// Delete one bounded batch of liveness rows of ended workers: at most
 /// `batch` rows of workers that own no CLAIMED or RUNNING row and whose
-/// liveness lock no session holds. Returns the number of rows deleted.
+/// liveness lock no session holds. A row with a recorded regain bound is
+/// first marked and kept, and deleted by a later call once the mark is the
+/// regain bound old (migration 1020). Returns the number of rows deleted.
 ///
 /// One statement on `pool`, checked out as reserved work; it commits alone.
 /// An owner with no row is never judged gone, so a deleted row delays no

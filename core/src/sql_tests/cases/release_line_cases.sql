@@ -215,6 +215,12 @@ SELECT rl_expect_sqlstate('take: a NULL queue',
     $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[NULL]::text[], ARRAY[]::text[])$q$, '22023');
 SELECT rl_expect_sqlstate('take: an unknown class',
     $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY['SHARED']::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: more than 100000 task names',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY(SELECT 'n' || g FROM generate_series(1, 100001) g), ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: more than 100000 queues',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY(SELECT 'q' || g FROM generate_series(1, 100001) g), ARRAY[]::text[])$q$, '22023');
+SELECT rl_expect_sqlstate('take: more than 3 classes',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-c', 2, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY['ISOLATED', 'ISOLATED', 'ISOLATED', 'ISOLATED']::text[])$q$, '22023');
 SELECT rl_expect('take: no tolerance (0 ms) is recorded as 0', rl_take('R-c', 2), 'TAKEN:SETTLED:2:-');
 UPDATE horsies_worker_liveness SET outage_tolerance_ms = 0 WHERE worker_id = 'R-c';
 SELECT rl_expect_sqlstate('liveness row: a partial record is refused',

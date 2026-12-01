@@ -16,7 +16,12 @@
 //!    run (it registers the name, claims the queue and serves the class)
 //!    goes back to the queue with a short random wait before its next claim
 //!    and no attempt charged. A row that no worker can run stays claimed and
-//!    is dispatched: the child fails it with `WORKER_RESOLUTION_ERROR`.
+//!    is dispatched: the child fails it with `WORKER_RESOLUTION_ERROR`. The
+//!    pass gives one [`NameAnswer`] per such task name, from which the
+//!    worker learns the names to skip in its next claims
+//!    ([`crate::worker::claim_skips`]). When the return statement fails, the
+//!    registered rows are still dispatched and the unregistered claims stay
+//!    for the stop or the stale-claim requeue ([`ClaimPassEnd::ReturnFailed`]).
 //! 5. The other rows, in claim order, are for dispatch.
 //!
 //! A stop asked during a pass cuts it after the step it is in
@@ -127,6 +132,18 @@ pub enum ClaimBatchLimit {
     NoCap,
 }
 
+/// What one claim pass learned about a task name that this worker does not
+/// register, from the return of unregistered claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameAnswer {
+    /// At least one row of the name went back to the queue because another
+    /// worker can run it (`RELEASED`).
+    RunsElsewhere,
+    /// No row of the name went back: no worker can run them
+    /// (`NO_CAPABLE_WORKER`); they are dispatched here and fail.
+    RunsNowhere,
+}
+
 /// What one claim pass did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClaimPassCounts {
@@ -150,10 +167,13 @@ impl ClaimPassCounts {
     ///
     /// A row returned as unregistered asks for no pass: it waits before its
     /// next claim, and a pass at once would only find the rows of names
-    /// that this worker does not register again, before their wait.
+    /// that this worker does not register again, before their wait. So a
+    /// capped pass counts only the rows that it kept: a capped pass whose
+    /// rows all went back asks for no pass, and each pass that runs again
+    /// holds at least one slot more, so the free slots bound the run.
     ///
     /// A dropped row used budget that ready work could have had, and frees
-    /// no slot, so no capacity release follows. A capped pass that took rows
+    /// no slot, so no capacity release follows. A capped pass that kept rows
     /// can stop with free slots. A short take can stop with free slots while
     /// rows that its plan did not choose are ready. In each case the NOTIFY
     /// of that work was already consumed. A short take asks for another pass
@@ -161,7 +181,7 @@ impl ClaimPassCounts {
     /// a row were short. Pure.
     pub fn left_unannounced_work(&self, limit: ClaimBatchLimit, short_passes_before: u32) -> bool {
         let capped_pass_took_rows = match limit {
-            ClaimBatchLimit::CapsThePass => self.claimed > 0,
+            ClaimBatchLimit::CapsThePass => self.claimed > self.returned_unregistered,
             ClaimBatchLimit::NoCap => false,
         };
         let short_take_repasses = match self.take {
@@ -181,18 +201,31 @@ impl ClaimPassCounts {
     }
 }
 
-/// The rows of a pass to dispatch, in claim order, and what the pass did.
+/// The rows of a pass to dispatch, in claim order, what the pass did, and
+/// one answer per task name that the return of unregistered claims
+/// answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedForDispatch {
     pub counts: ClaimPassCounts,
     pub rows: Vec<ClaimedRow>,
+    pub learned: Vec<(String, NameAnswer)>,
 }
 
 /// How one claim pass ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ClaimPassEnd {
     /// Every step ran: the rows to dispatch.
     Ran(ClaimedForDispatch),
+    /// The return of unregistered claims failed: the rows of registered task
+    /// names are still for dispatch, in claim order; the unregistered claims
+    /// are not dispatched and stay CLAIMED by this worker (the stop or the
+    /// stale-claim requeue returns them), counted as dropped. The pass
+    /// learned no name. The caller counts the pass as failed for its
+    /// backoff.
+    ReturnFailed {
+        dispatch: ClaimedForDispatch,
+        error: BrokerError,
+    },
     /// The stop was asked during the pass: the pass ended after the step it
     /// was in. `claimed` rows of the claim statement are not dispatched;
     /// those still CLAIMED by this worker wait for the stop, which returns
@@ -247,9 +280,12 @@ pub trait ClaimPassSteps: Send + Sync {
 /// [`ClaimPassEnd::CutAtStop`] and runs no later step. So a stop waits for
 /// at most the step in flight.
 ///
-/// Errors: the [`BrokerError`] of the first step that failed. The claim
-/// committed before a later step fails: rows not yet returned or dispatched
-/// return to the queue when their lease expires.
+/// Errors: the [`BrokerError`] of the claim, the workflow filter or the
+/// class return. The claim committed before a later step fails: rows not
+/// yet returned or dispatched return to the queue when their lease expires.
+/// A failed return of unregistered claims is not an error of the pass: it
+/// ends with [`ClaimPassEnd::ReturnFailed`], which still dispatches the
+/// registered rows.
 pub async fn claim_for_dispatch<S: ClaimPassSteps>(
     steps: &S,
     request: &ClaimPassRequest,
@@ -272,29 +308,50 @@ pub async fn claim_for_dispatch<S: ClaimPassSteps>(
     if stop.is_cancelled() {
         return Ok(cut);
     }
-    let UnregisteredStep {
-        rows,
-        returned: returned_unregistered,
-    } = return_unregistered_rows(steps, classed, registered, telemetry).await?;
+    let step = return_unregistered_rows(steps, classed, registered, telemetry).await;
     if stop.is_cancelled() {
         return Ok(cut);
     }
-    Ok(ClaimPassEnd::Ran(ClaimedForDispatch {
-        counts: ClaimPassCounts {
-            claimed,
-            dropped: claimed - rows.len() - returned_unregistered,
-            returned_unregistered,
-            take: pass.take,
-        },
-        rows,
-    }))
+    let dispatch =
+        |rows: Vec<ClaimedRow>, returned_unregistered: usize, learned| ClaimedForDispatch {
+            counts: ClaimPassCounts {
+                claimed,
+                dropped: claimed - rows.len() - returned_unregistered,
+                returned_unregistered,
+                take: pass.take,
+            },
+            rows,
+            learned,
+        };
+    match step {
+        UnregisteredStep::Ran {
+            rows,
+            returned,
+            learned,
+        } => Ok(ClaimPassEnd::Ran(dispatch(rows, returned, learned))),
+        UnregisteredStep::Failed { registered, error } => Ok(ClaimPassEnd::ReturnFailed {
+            dispatch: dispatch(registered, 0, Vec::new()),
+            error,
+        }),
+    }
 }
 
-/// The rows that the return of unregistered claims left for dispatch, in
-/// claim order, and the count of rows that it sent back to the queue.
-struct UnregisteredStep {
-    rows: Vec<ClaimedRow>,
-    returned: usize,
+/// How the return of unregistered claims of one pass ended.
+enum UnregisteredStep {
+    /// The return ran (or the pass had no unregistered row): the rows left
+    /// for dispatch, in claim order, the count of rows that went back to the
+    /// queue, and one answer per answered task name.
+    Ran {
+        rows: Vec<ClaimedRow>,
+        returned: usize,
+        learned: Vec<(String, NameAnswer)>,
+    },
+    /// The return statement failed: the rows of registered task names, in
+    /// claim order. The unregistered claims stay CLAIMED by this worker.
+    Failed {
+        registered: Vec<ClaimedRow>,
+        error: BrokerError,
+    },
 }
 
 /// Send each row of a task name that `registered` does not hold to the
@@ -302,33 +359,55 @@ struct UnregisteredStep {
 /// (`Released`) is not dispatched and gets one `ClaimReleased`
 /// (`RegisteredElsewhere`) in `telemetry`; a row whose claim was lost is not
 /// dispatched; a row that no worker can run stays, in its place, for the
-/// dispatch that fails it. A pass with no such row runs no statement.
+/// dispatch that fails it. A pass with no such row runs no statement. A
+/// failed statement keeps the registered rows for dispatch and logs the
+/// unregistered claims that stay.
 async fn return_unregistered_rows<S: ClaimPassSteps>(
     steps: &S,
     rows: Vec<ClaimedRow>,
     registered: &RegisteredClasses,
     telemetry: &WorkerTelemetry,
-) -> Result<UnregisteredStep, BrokerError> {
+) -> UnregisteredStep {
     let claims: Vec<(Uuid, DateTime<Utc>)> = rows
         .iter()
         .filter(|row| registered.class_of(&row.task_name).is_none())
         .map(|row| (row.id, row.claimed_at))
         .collect();
     if claims.is_empty() {
-        return Ok(UnregisteredStep { rows, returned: 0 });
+        return UnregisteredStep::Ran {
+            rows,
+            returned: 0,
+            learned: Vec::new(),
+        };
     }
-    let outcomes: HashMap<Uuid, UnregisteredReturn> = steps
-        .return_unregistered(&claims)
-        .await?
-        .into_iter()
-        .collect();
+    let outcomes: HashMap<Uuid, UnregisteredReturn> = match steps.return_unregistered(&claims).await
+    {
+        Ok(outcomes) => outcomes.into_iter().collect(),
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                unreturned = claims.len(),
+                "the return of {} claims of task names that this worker does not register failed: \
+                 {error}; the registered rows of the pass are dispatched, and those claims stay \
+                 with this worker until the stop or the stale-claim requeue returns them",
+                claims.len(),
+            );
+            let registered = rows
+                .into_iter()
+                .filter(|row| registered.class_of(&row.task_name).is_some())
+                .collect();
+            return UnregisteredStep::Failed { registered, error };
+        }
+    };
     let mut kept = Vec::with_capacity(rows.len());
     let mut returned: usize = 0;
+    let mut answers: HashMap<String, NameAnswer> = HashMap::new();
     for row in rows {
         match outcomes.get(&row.id) {
             None => kept.push(row),
             Some(UnregisteredReturn::Released) => {
                 returned += 1;
+                let _previous = answers.insert(row.task_name.clone(), NameAnswer::RunsElsewhere);
                 telemetry.released(
                     row.id,
                     &row.task_name,
@@ -346,6 +425,9 @@ async fn return_unregistered_rows<S: ClaimPassSteps>(
                 );
             }
             Some(UnregisteredReturn::NoCapableWorker) => {
+                let _first = answers
+                    .entry(row.task_name.clone())
+                    .or_insert(NameAnswer::RunsNowhere);
                 tracing::warn!(
                     task_id = %row.id,
                     attempt = attempt_of(row.retry_count).get(),
@@ -363,10 +445,11 @@ async fn return_unregistered_rows<S: ClaimPassSteps>(
             Some(UnregisteredReturn::NotHeld) => {}
         }
     }
-    Ok(UnregisteredStep {
+    UnregisteredStep::Ran {
         rows: kept,
         returned,
-    })
+        learned: answers.into_iter().collect(),
+    }
 }
 
 /// Drop the rows of paused or cancelled workflows; `telemetry` gets one

@@ -53,17 +53,19 @@ use crate::db::{
 };
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
+use crate::worker::retry::MIN_RETRY_DELAY_SECONDS;
 
 /// The most rows one release statement takes (the bound of
 /// `horsies_release_claims`).
 pub const MAX_RELEASED_CLAIMS: usize = 1000;
 
-/// `horsies_claim`. Parameters in order: worker id, queues, queue
-/// priorities, queue caps, hard cap mode, budgets, routes, prefetch buffer,
-/// claims per worker, claim batch, cluster cap, lease in ms, lock keys.
+/// `horsies_claim` (migration 1020). Parameters in order: worker id,
+/// queues, queue priorities, queue caps, hard cap mode, budgets, routes,
+/// prefetch buffer, claims per worker, claim batch, cluster cap, lease in
+/// ms, lock keys, skipped task names.
 static CLAIM_PASS: TypedStatement = TypedStatement::new(
     "claim_pass",
-    "SELECT * FROM horsies_claim($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+    "SELECT * FROM horsies_claim($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
     &[
         ParameterType::Text,
         ParameterType::Jsonb,
@@ -78,6 +80,7 @@ static CLAIM_PASS: TypedStatement = TypedStatement::new(
         ParameterType::Int4,
         ParameterType::Int8,
         ParameterType::Jsonb,
+        ParameterType::TextArray,
     ],
 );
 
@@ -125,20 +128,21 @@ static RELEASE_UNREGISTERED_CLAIMS: TypedStatement = TypedStatement::new(
 /// The least wait before the next claim of a row that the return of an
 /// unregistered claim sent back (its `next_retry_at`). Without a wait, the
 /// row is at the head of the claim order, and the next pass of a worker that
-/// does not register its name takes it again at once. One second is the
-/// floor of a charged retry (`MIN_RETRY_DELAY_SECONDS`): a return that
-/// charges nothing never comes back sooner than a charged retry. A worker
-/// that can run the row takes it at its first pass after the wait, so the
-/// wait adds at most this floor plus [`UNREGISTERED_RECLAIM_JITTER`] to the
-/// row's latency per return.
-pub(crate) const UNREGISTERED_RECLAIM_FLOOR: Duration = Duration::from_secs(1);
+/// does not register its name takes it again at once. It is the floor of a
+/// charged retry ([`MIN_RETRY_DELAY_SECONDS`]): a return that charges
+/// nothing never comes back sooner than a charged retry. The wait is not a
+/// bound on the row's latency: the row goes to the first worker that claims
+/// it after the wait, and a worker that cannot run it skips its name for
+/// [`crate::worker::claim_skips::SKIP_SPAN`] after the return.
+pub(crate) const UNREGISTERED_RECLAIM_FLOOR: Duration =
+    Duration::from_millis((MIN_RETRY_DELAY_SECONDS * MILLIS_PER_SECOND) as u64);
+
+/// Milliseconds in one second, for the floor above.
+const MILLIS_PER_SECOND: f64 = 1000.0;
 
 /// The widest random part added to [`UNREGISTERED_RECLAIM_FLOOR`], drawn per
 /// row. The rows of one return come back spread over this span, not at one
-/// instant, so the next pass of one worker does not take them back as a
-/// block, and the claims of the waiting rows spread over the passes of all
-/// workers. One second, the floor itself: the latency per return is at most
-/// two seconds.
+/// instant, so they do not reach the next claims as one block.
 pub(crate) const UNREGISTERED_RECLAIM_JITTER: Duration = Duration::from_secs(1);
 
 /// `horsies_release_unstarted_attempt`. Parameters in order: task id, claim
@@ -277,6 +281,63 @@ pub struct ClaimPassRequest {
     /// The advisory keys of the cap accounting; the function takes them in
     /// ascending order.
     pub lock_keys: Vec<i64>,
+    /// The task names whose rows the pass neither plans nor takes.
+    pub skipped_task_names: SkippedTaskNames,
+}
+
+/// The most task names that one claim pass skips: the bound of
+/// `p_skip_task_names` of `horsies_claim` (migration 1020).
+pub(crate) const MAX_SKIPPED_TASK_NAMES: usize = 256;
+
+/// The task names that one claim pass does not take
+/// (`p_skip_task_names` of `horsies_claim`): rows of these names are
+/// neither planned nor taken, from either arm. At most 256 names
+/// (`MAX_SKIPPED_TASK_NAMES`), each once. A worker skips a name for a
+/// bounded span after it returned a row of that name to the queue because
+/// another worker can run it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedTaskNames {
+    names: Vec<String>,
+}
+
+/// More distinct task names than one claim pass skips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a claim pass skips at most {MAX_SKIPPED_TASK_NAMES} task names, not {given}")]
+pub(crate) struct TooManySkippedTaskNames {
+    pub(crate) given: usize,
+}
+
+impl SkippedTaskNames {
+    /// A pass that skips no task name.
+    pub fn none() -> SkippedTaskNames {
+        SkippedTaskNames { names: Vec::new() }
+    }
+
+    /// The distinct names of `names`, in their first order. Pure.
+    ///
+    /// Errors: [`TooManySkippedTaskNames`] for more than
+    /// [`MAX_SKIPPED_TASK_NAMES`] distinct names.
+    pub(crate) fn of_names(
+        names: impl IntoIterator<Item = String>,
+    ) -> Result<SkippedTaskNames, TooManySkippedTaskNames> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let distinct: Vec<String> = names
+            .into_iter()
+            .filter(|name| seen.insert(name.clone()))
+            .collect();
+        match distinct.len() <= MAX_SKIPPED_TASK_NAMES {
+            true => Ok(SkippedTaskNames { names: distinct }),
+            false => Err(TooManySkippedTaskNames {
+                given: distinct.len(),
+            }),
+        }
+    }
+
+    /// The names, each once.
+    #[cfg(test)]
+    pub(crate) fn names(&self) -> &[String] {
+        &self.names
+    }
 }
 
 /// One row the pass claimed: everything the worker needs to dispatch it and
@@ -417,6 +478,7 @@ pub(crate) async fn claim_pass(
         .value(&cluster_wide_cap)
         .value(&lease_ms)
         .value(&lock_keys)
+        .value(&request.skipped_task_names.names)
         .finish();
     log.log(statement);
     let rows = pool

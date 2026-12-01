@@ -271,8 +271,11 @@ pub(crate) async fn owner_gone_step(
 /// Delete one batch of liveness rows of ended workers on `pool`
 /// (`horsies_forget_ended_worker_liveness`): rows of workers that own no
 /// CLAIMED or RUNNING row and whose liveness lock no session holds, at most
-/// [`LIVENESS_FORGET_BATCH`]. The statement runs alone as reserved work and
-/// commits alone; a full batch leaves the rest to the next sweep.
+/// [`LIVENESS_FORGET_BATCH`]. From migration 1020, the first sweep that
+/// finds such a row with a recorded regain bound marks it and keeps it; a
+/// sweep after the mark is the regain bound old deletes it. The statement
+/// runs alone as reserved work and commits alone; a full batch leaves the
+/// rest to the next sweep.
 ///
 /// Returns the number of rows deleted.
 ///

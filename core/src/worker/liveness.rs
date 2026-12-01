@@ -57,7 +57,7 @@ mod take;
 
 pub use ride_through::RideThrough;
 pub use take::LivenessLineRefusal;
-pub(crate) use take::{LivenessRecord, WorkerCapability};
+pub(crate) use take::{CapabilityTooLarge, LivenessRecord, WorkerCapability};
 use take::{LivenessTakeStatement, LockTake};
 
 use std::panic::AssertUnwindSafe;

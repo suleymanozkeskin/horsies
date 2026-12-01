@@ -5,7 +5,7 @@
 //! claim plan: the queues in claim order, their priorities and caps, the
 //! budget of each execution class and the class each served row class
 //! claims into, the limits, the lease and the advisory keys of the cap
-//! accounting. The outcome is `ClaimPassRecord` (the claimed rows in
+//! accounting; the pass skips no task name. The outcome is `ClaimPassRecord` (the claimed rows in
 //! dispatch order and the rows the take missed) or `ClaimPassFailed`. The
 //! dispatch of the claimed rows stays with the caller.
 
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use horsies_core::{
     BrokerError, ClaimClasses, ClaimPass, ClaimPassRequest as CoreClaimPassRequest, ClaimTake,
-    ClaimedRow, Execution,
+    ClaimedRow, Execution, SkippedTaskNames,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -129,6 +129,7 @@ impl ClaimPassRequest {
                 cluster_wide_cap,
                 claim_lease_ms,
                 lock_keys,
+                skipped_task_names: SkippedTaskNames::none(),
             }),
         })
     }

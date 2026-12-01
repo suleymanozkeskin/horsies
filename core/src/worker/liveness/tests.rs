@@ -148,6 +148,7 @@ fn test_capability() -> WorkerCapability {
         vec!["liveness_test_queue".to_owned()],
         vec![crate::core::task::Execution::Isolated],
     )
+    .expect("a test capability within the bounds")
 }
 
 /// The values each take of a test worker writes: this build's line, the

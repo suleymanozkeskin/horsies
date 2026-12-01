@@ -63,7 +63,8 @@
 //!   liveness row with each take), its drain flag, and
 //!   `horsies_release_unregistered_claims`, the return of claims of task
 //!   names that the claiming worker does not register while a live worker
-//!   can run them.
+//!   can run them, and the task names that a claim skips
+//!   (`p_skip_task_names` of `horsies_claim`).
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -492,8 +493,10 @@ enum ReaderPublication {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MigrationLocking {
     /// Changes that hold ACCESS EXCLUSIVE on an existing table only for a
-    /// catalog change (a nullable column with no default, a function
-    /// replaced or added, a new table), and concurrent index steps. Runs
+    /// catalog change (a nullable column with no default, or a column with
+    /// a constant default, which PostgreSQL 11 and later keep in the
+    /// catalog with no rewrite and no scan; a function replaced or added; a
+    /// new table), and concurrent index steps. Runs
     /// beside live workers; each lock wait of its transaction is at most
     /// the online lock wait ([`online_lock_wait`]).
     Online,
@@ -826,9 +829,10 @@ const MIGRATION_SOURCES: [MigrationSource; 18] = [
     // draining NOT NULL with the constant default false, which PostgreSQL 11
     // and later keep in the catalog with no rewrite and no scan), and
     // functions; it builds no index and adds no CHECK to an existing table.
-    // It replaces horsies_take_worker_liveness with a new signature (DROP,
-    // then CREATE). Online: the ACCESS EXCLUSIVE of the ADD COLUMN is a
-    // catalog change only.
+    // It replaces horsies_take_worker_liveness, horsies_claim,
+    // horsies_claim_candidates and horsies_claim_plan with new signatures
+    // (DROP, then CREATE). Online: the ACCESS EXCLUSIVE of the ADD COLUMN is
+    // a catalog change only.
     MigrationSource {
         version: LATER_MIGRATION_FILES[16].0,
         description: "worker capabilities",

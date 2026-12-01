@@ -10,6 +10,7 @@ use tokio_postgres::Row;
 use crate::broker::release_line::{LineStage, ReleaseLine};
 use crate::core::task::Execution;
 use crate::db::LockStatement;
+use crate::telemetry::declared::MAX_DECLARED_NAMES;
 
 /// The take: one text parameter (the worker id), the release line
 /// (`integer`), three bounds in whole milliseconds (`bigint`), and the
@@ -38,18 +39,55 @@ pub(crate) struct WorkerCapability {
     classes: Vec<Execution>,
 }
 
+/// The most task names, and the most queues, that one capability holds:
+/// the bound of `p_task_names` and of `p_queues` of
+/// `horsies_take_worker_liveness` (migration 1020). It is the bound of one
+/// declared name set of the telemetry ([`MAX_DECLARED_NAMES`]).
+pub(crate) const MAX_CAPABILITY_NAMES: usize = MAX_DECLARED_NAMES;
+
+/// A capability past the bound of the take: the worker does not start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum CapabilityTooLarge {
+    #[error(
+        "the worker registers {count} task names; the liveness take publishes at most \
+         {MAX_CAPABILITY_NAMES}"
+    )]
+    TaskNames { count: usize },
+    #[error(
+        "the worker claims {count} queues; the liveness take publishes at most \
+         {MAX_CAPABILITY_NAMES}"
+    )]
+    Queues { count: usize },
+}
+
 impl WorkerCapability {
     /// The capability of these task names, queues and classes. The order
     /// and repeats do not count: the take stores each set sorted, once.
+    /// `classes` comes from a claim plan, so it holds each class at most
+    /// once (at most 3, the bound of `p_classes`). Pure.
+    ///
+    /// Errors: [`CapabilityTooLarge`] for more than
+    /// [`MAX_CAPABILITY_NAMES`] task names or queues.
     pub(crate) fn new(
         task_names: Vec<String>,
         queues: Vec<String>,
         classes: Vec<Execution>,
-    ) -> WorkerCapability {
-        WorkerCapability {
-            task_names,
-            queues,
-            classes,
+    ) -> Result<WorkerCapability, CapabilityTooLarge> {
+        match (
+            task_names.len() > MAX_CAPABILITY_NAMES,
+            queues.len() > MAX_CAPABILITY_NAMES,
+        ) {
+            (true, _) => Err(CapabilityTooLarge::TaskNames {
+                count: task_names.len(),
+            }),
+            (false, true) => Err(CapabilityTooLarge::Queues {
+                count: queues.len(),
+            }),
+            (false, false) => Ok(WorkerCapability {
+                task_names,
+                queues,
+                classes,
+            }),
         }
     }
 }
@@ -331,7 +369,8 @@ mod tests {
             vec!["tasks.send_email".to_owned()],
             vec!["default".to_owned(), "mail".to_owned()],
             vec![Execution::Isolated, Execution::SharedAsync],
-        );
+        )
+        .expect("a capability within the bounds");
         let statement = LivenessTakeStatement::new(
             "worker-1",
             LivenessRecord {
@@ -357,5 +396,33 @@ mod tests {
             vec!["ISOLATED".to_owned(), "SHARED_ASYNC".to_owned()]
         );
         assert_eq!(statement.parameters().len(), 8);
+    }
+
+    /// A capability past the bound of the take is refused before the take:
+    /// the bound of the task names and the bound of the queues; at the
+    /// bound it is taken.
+    #[test]
+    fn a_capability_past_the_bound_of_the_take_is_refused() {
+        let names = |count: usize| -> Vec<String> {
+            (0..count).map(|index| format!("name_{index}")).collect()
+        };
+        assert_eq!(
+            WorkerCapability::new(names(MAX_CAPABILITY_NAMES + 1), names(1), Vec::new()),
+            Err(CapabilityTooLarge::TaskNames {
+                count: MAX_CAPABILITY_NAMES + 1,
+            })
+        );
+        assert_eq!(
+            WorkerCapability::new(names(1), names(MAX_CAPABILITY_NAMES + 1), Vec::new()),
+            Err(CapabilityTooLarge::Queues {
+                count: MAX_CAPABILITY_NAMES + 1,
+            })
+        );
+        assert!(WorkerCapability::new(
+            names(MAX_CAPABILITY_NAMES),
+            names(MAX_CAPABILITY_NAMES),
+            vec![Execution::Isolated],
+        )
+        .is_ok());
     }
 }

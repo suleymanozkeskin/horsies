@@ -22,7 +22,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::claims::{ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow};
+use crate::broker::claims::{
+    ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow, SkippedTaskNames, MAX_SKIPPED_TASK_NAMES,
+};
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
 use crate::broker::release_line::RELEASE_LINE;
@@ -36,6 +38,7 @@ use crate::core::history::maintenance::coverage::{
 use crate::db::{
     ChannelName, CheckoutClass, ConnectPlan, ParameterType, PayloadEvent, PayloadFilter,
     PayloadSubscription, Reserve, TypedStatement, WakeEvent, WakeSubscription,
+    WORST_END_AFTER_DEADLINE,
 };
 use crate::process_exit::ProcessExit;
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
@@ -49,8 +52,9 @@ use crate::worker::children::{
 };
 use crate::worker::claim_pass::{
     claim_for_dispatch, BrokerClaimSteps, ClaimBatchLimit, ClaimPassCounts, ClaimPassEnd,
-    RegisteredClasses,
+    NameAnswer, RegisteredClasses,
 };
+use crate::worker::claim_skips::{LearnedSkips, SKIP_SPAN};
 use crate::worker::config::WorkerConfig;
 use crate::worker::end_write_span::{EndHolding, HeldSpan, SingleSendSpan};
 use crate::worker::error::WorkerError;
@@ -77,8 +81,9 @@ use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound};
 use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
-    liveness_connect_plan, start_liveness_lock, HeldWork, LivenessRecord, LivenessRule,
-    LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock, WorkerCapability,
+    liveness_connect_plan, start_liveness_lock, CapabilityTooLarge, HeldWork, LivenessRecord,
+    LivenessRule, LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock,
+    WorkerCapability,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -95,20 +100,27 @@ use crate::worker::worker_state::ClaimColumns;
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
 /// How one turn of the claim loop's pass ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum ClaimTurn {
     /// The pass ran: what it did.
     Passed(ClaimPassCounts),
     /// The stop cut the pass after the statement it was in: its `claimed`
     /// rows were not dispatched.
     CutAtStop { claimed: usize },
+    /// The return of unregistered claims failed: the registered rows of the
+    /// pass were dispatched, and the unregistered claims stay with this
+    /// worker. The loop treats `error` as a failed pass (its backoff).
+    ReturnFailed {
+        counts: ClaimPassCounts,
+        error: WorkerError,
+    },
 }
 
 impl ClaimTurn {
     /// The rows the claim statement of the pass took.
     fn claimed(&self) -> usize {
         match self {
-            ClaimTurn::Passed(counts) => counts.claimed,
+            ClaimTurn::Passed(counts) | ClaimTurn::ReturnFailed { counts, .. } => counts.claimed,
             ClaimTurn::CutAtStop { claimed } => *claimed,
         }
     }
@@ -1058,18 +1070,96 @@ async fn release_own_claims(
     OwnClaimsReleased::StatementsSpent { requeued }
 }
 
-/// Log how the release of the rows still claimed at the stop ended.
-/// Mark the liveness row of `worker_id` draining
-/// (`horsies_mark_worker_draining`) on the main core pool of `broker`, and
-/// log what the write did. A failed write leaves the worker counted as able
-/// to run its task names until its liveness row ends with the stop.
-async fn mark_draining(broker: Arc<PostgresBroker>, worker_id: String) {
-    let marked = match broker.core_pools_for_write() {
-        Ok((open, _write)) => {
-            mark_worker_draining(open.main(), broker.statement_log(), &worker_id).await
+/// The drain flag write of a stopping worker.
+enum DrainMarkWrite {
+    /// The write runs on its own task. It ends by itself by `ends_by`: the
+    /// deadline of one unit of parent work plus the cancel grace
+    /// ([`WORST_END_AFTER_DEADLINE`]), from its start.
+    Running {
+        task: JoinHandle<()>,
+        ends_by: tokio::time::Instant,
+    },
+    /// The core pools were not open: no write ran (logged).
+    NotStarted,
+}
+
+/// How the wait for the drain flag write ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrainMarkEnd {
+    /// The write ended (its outcome is logged by the write).
+    Ended,
+    /// The write had not ended by its bound: it was cancelled; its commit is
+    /// unknown.
+    CutAtBound,
+    /// The task of the write panicked or was cancelled.
+    TaskFailed,
+    /// No write ran.
+    NotStarted,
+}
+
+/// Start the drain flag write of `worker_id` (`horsies_mark_worker_draining`)
+/// on the main core pool of `broker`, on its own task, beside the stop. A
+/// write that cannot start (the core pools are not open) is logged.
+fn start_drain_mark(broker: &Arc<PostgresBroker>, worker_id: &str) -> DrainMarkWrite {
+    match broker.core_pools_for_write() {
+        Ok((open, write)) => {
+            let bound = open
+                .main()
+                .worker_parent_work_bound()
+                .saturating_add(WORST_END_AFTER_DEADLINE);
+            let ends_by = tokio::time::Instant::now() + bound;
+            let log = broker.statement_log();
+            let worker_id = worker_id.to_owned();
+            let task = tokio::spawn(async move {
+                let _write = write;
+                let marked = mark_worker_draining(open.main(), log, &worker_id).await;
+                log_drain_mark(&worker_id, marked);
+            });
+            DrainMarkWrite::Running { task, ends_by }
         }
-        Err(error) => Err(error),
-    };
+        Err(error) => {
+            log_drain_mark(worker_id, Err(error));
+            DrainMarkWrite::NotStarted
+        }
+    }
+}
+
+/// Wait for the drain flag write until it ends, at most until its own
+/// bound, which runs from the start of the write. So the wait releases the
+/// liveness lock no later than the steps of the stop or one statement bound
+/// after the stop began, whichever is later; both fit in the lock release
+/// bound. A write cut at its bound is cancelled and logged: peers may then
+/// count this worker as able to run its task names until its lock is free.
+async fn finish_drain_mark(write: DrainMarkWrite) -> DrainMarkEnd {
+    match write {
+        DrainMarkWrite::NotStarted => DrainMarkEnd::NotStarted,
+        DrainMarkWrite::Running { mut task, ends_by } => {
+            match tokio::time::timeout_at(ends_by, &mut task).await {
+                Ok(Ok(())) => DrainMarkEnd::Ended,
+                Ok(Err(join_error)) => {
+                    tracing::warn!(
+                        error = %join_error,
+                        "the drain flag write ended with no outcome: {join_error}",
+                    );
+                    DrainMarkEnd::TaskFailed
+                }
+                Err(_elapsed) => {
+                    task.abort();
+                    tracing::warn!(
+                        "the drain flag write did not end within its statement bound; it is \
+                         cancelled, and its commit is unknown",
+                    );
+                    DrainMarkEnd::CutAtBound
+                }
+            }
+        }
+    }
+}
+
+/// Log what the drain flag write of `worker_id` did. A failed write leaves
+/// the worker counted as able to run its task names until its liveness row
+/// ends with the stop.
+fn log_drain_mark(worker_id: &str, marked: Result<DrainMark, crate::broker::BrokerError>) {
     match marked {
         Ok(DrainMark::Draining) => {
             tracing::debug!(worker_id, "the liveness row is marked draining")
@@ -1088,6 +1178,34 @@ async fn mark_draining(broker: Arc<PostgresBroker>, worker_id: String) {
     }
 }
 
+/// Apply the name answers of one claim pass to `skips`, and log what
+/// changed. A name that the full list refused is not skipped: its rows are
+/// claimed and returned again at each pass.
+fn learn_skips(skips: &mut LearnedSkips, learned: &[(String, NameAnswer)]) {
+    let counts = skips.learn(learned, tokio::time::Instant::now());
+    if counts.skipped > 0 || counts.ended > 0 {
+        tracing::debug!(
+            skipped = counts.skipped,
+            ended = counts.ended,
+            "claims skip {} task names that another worker runs, for {}s each; {} skips ended \
+             because no worker can run their rows",
+            counts.skipped,
+            SKIP_SPAN.as_secs(),
+            counts.ended,
+        );
+    }
+    if counts.refused > 0 {
+        tracing::warn!(
+            refused = counts.refused,
+            "the skip list holds {MAX_SKIPPED_TASK_NAMES} task names that this worker does not \
+             register; {} more such names are claimed and returned to the queue at each pass. \
+             Give worker images with different task sets their own queues",
+            counts.refused,
+        );
+    }
+}
+
+/// Log how the release of the rows still claimed at the stop ended.
 fn log_own_claims_released(released: &OwnClaimsReleased) {
     match released {
         OwnClaimsReleased::Drained { requeued: 0 } => {}
@@ -1919,8 +2037,13 @@ impl Worker {
     }
 
     /// The arguments of one claim pass with `classes`, the budgets and
-    /// routes of the slots now (Python `_claim_params`).
-    fn claim_request(&self, classes: ClaimClasses) -> ClaimPassRequest {
+    /// routes of the slots now (Python `_claim_params`), and the task names
+    /// that this worker skips now (`skipped_task_names`).
+    fn claim_request(
+        &self,
+        classes: ClaimClasses,
+        skipped_task_names: SkippedTaskNames,
+    ) -> ClaimPassRequest {
         let ordered = self.ordered_queues();
         let queue_priority: std::collections::HashMap<String, i32> = ordered
             .iter()
@@ -1957,24 +2080,31 @@ impl Worker {
             max_claim_batch: Self::claim_limit(claim.per_queue_per_pass),
             cluster_wide_cap: self.app_config.cluster_wide_cap.claim_parameter(),
             claim_lease_ms: claim_lease(&self.app_config),
+            skipped_task_names,
         }
     }
 
     /// One claim pass (Python `_claim_and_dispatch_all`): the claim with the
-    /// budgets and routes of the slots now, the workflow filter, the row
-    /// class check, then each row to the pool of its kind. A row of a queue
-    /// that `hold` checks waits in `hold` with the budget of its route; then
-    /// the start check admits the held rows that their queue's count leaves
-    /// room for and that a free child of their budget takes now, also on a
-    /// pass that claimed nothing. A row of a class that the plan does not
-    /// serve is submitted at once: it reaches no child, and its claim goes
-    /// back to the queue (`NoChildOfItsKind`), as for an uncapped queue.
+    /// budgets and routes of the slots now and the task names of `skips`,
+    /// the workflow filter, the row class check, the return of unregistered
+    /// claims, then each row to the pool of its kind. The answers of the
+    /// return go into `skips`. A row of a queue that `hold` checks waits in
+    /// `hold` with the budget of its route; then the start check admits the
+    /// held rows that their queue's count leaves room for and that a free
+    /// child of their budget takes now, also on a pass that claimed nothing.
+    /// A row of a class that the plan does not serve is submitted at once:
+    /// it reaches no child, and its claim goes back to the queue
+    /// (`NoChildOfItsKind`), as for an uncapped queue.
     ///
     /// A stop asked during the pass ends it after the statement it is in
     /// ([`ClaimTurn::CutAtStop`]): no later step runs and no row of the pass
     /// is dispatched; the stop returns its CLAIMED rows to their queue
     /// ([`release_own_claims`]). A stop asked after the dispatch skips the
     /// start check; the stop returns the held rows ([`return_held_rows`]).
+    ///
+    /// A failed return of unregistered claims still dispatches the
+    /// registered rows and runs the start check; the turn is
+    /// [`ClaimTurn::ReturnFailed`].
     ///
     /// Errors: the error of the claim, the filter, the class return or the
     /// start check. The rows the claim committed before a later step failed
@@ -1987,23 +2117,60 @@ impl Worker {
         writer: &Arc<OutcomeWriter>,
         writes: &mut JoinSet<()>,
         hold: &mut QueueCapHold,
+        skips: &mut LearnedSkips,
     ) -> Result<ClaimTurn, WorkerError> {
         let service = children.service();
-        let plan = service.plan();
-        let request = self.claim_request(service.claim_classes());
-        let claimed = match claim_for_dispatch(
+        let request = self.claim_request(
+            service.claim_classes(),
+            skips.current(tokio::time::Instant::now()),
+        );
+        let end = claim_for_dispatch(
             steps,
             &request,
             &self.registered,
             &self.telemetry,
             &self.cancel,
         )
-        .await?
-        {
-            ClaimPassEnd::Ran(claimed) => claimed,
-            ClaimPassEnd::CutAtStop { claimed } => return Ok(ClaimTurn::CutAtStop { claimed }),
-        };
-        for row in claimed.rows {
+        .await?;
+        match end {
+            ClaimPassEnd::Ran(claimed) => {
+                learn_skips(skips, &claimed.learned);
+                self.dispatch_claimed(children, writer, writes, hold, claimed.rows)
+                    .await?;
+                Ok(ClaimTurn::Passed(claimed.counts))
+            }
+            ClaimPassEnd::ReturnFailed {
+                dispatch: claimed,
+                error,
+            } => {
+                self.dispatch_claimed(children, writer, writes, hold, claimed.rows)
+                    .await?;
+                Ok(ClaimTurn::ReturnFailed {
+                    counts: claimed.counts,
+                    error: WorkerError::from(error),
+                })
+            }
+            ClaimPassEnd::CutAtStop { claimed } => Ok(ClaimTurn::CutAtStop { claimed }),
+        }
+    }
+
+    /// Dispatch the rows of a pass, in claim order: a row of a queue that
+    /// `hold` checks waits there with the budget of its route, any other row
+    /// goes to the pool of its kind. Then, unless the stop was asked, the
+    /// start check admits the held rows that fit now.
+    ///
+    /// Errors: the error of the start check; the rows submitted before it
+    /// run, and the held rows stay held.
+    async fn dispatch_claimed(
+        &self,
+        children: &WorkerChildren,
+        writer: &Arc<OutcomeWriter>,
+        writes: &mut JoinSet<()>,
+        hold: &mut QueueCapHold,
+        rows: Vec<ClaimedRow>,
+    ) -> Result<(), WorkerError> {
+        let plan = children.service().plan();
+        for row in rows {
             match (hold.holds(&row.queue_name), plan.route(row.execution)) {
                 (true, ClaimRoute::ServedBy(budget)) => hold.hold(row, budget),
                 (false, _) | (true, ClaimRoute::NotServed) => {
@@ -2012,7 +2179,7 @@ impl Worker {
             }
         }
         if self.cancel.is_cancelled() {
-            return Ok(ClaimTurn::Passed(claimed.counts));
+            return Ok(());
         }
         let admitted = admit_held_rows(&self.broker, &self.worker_id, hold, || {
             children.free_capacity()
@@ -2029,7 +2196,7 @@ impl Worker {
                 },
             );
         }
-        Ok(ClaimTurn::Passed(claimed.counts))
+        Ok(())
     }
 
     /// Submit one claimed row to the pool of its kind, and spawn the write
@@ -2087,6 +2254,7 @@ impl Worker {
     ) -> Option<WorkerError> {
         let ClaimGateInputs { lock, held_ends } = gate_inputs;
         let steps = BrokerClaimSteps::new(Arc::clone(&self.broker), self.worker_id.clone());
+        let mut skips = LearnedSkips::new();
         let mut claim_backoff = RetryBackoff::from_config(&self.app_config.resilience);
         let mut short_passes: u32 = 0;
         let poll_interval =
@@ -2103,12 +2271,12 @@ impl Worker {
             match gate {
                 ClaimGate::Open => {
                     let pass = self
-                        .claim_and_dispatch(&steps, children, writer, writes, hold)
+                        .claim_and_dispatch(&steps, children, writer, writes, hold, &mut skips)
                         .await;
                     self.telemetry.claim_pass(match &pass {
+                        Ok(ClaimTurn::ReturnFailed { .. }) | Err(_) => ClaimPassResult::Failed,
                         Ok(turn) if turn.claimed() > 0 => ClaimPassResult::Claimed,
                         Ok(_) => ClaimPassResult::Empty,
-                        Err(_) => ClaimPassResult::Failed,
                     });
                     match pass {
                         Ok(ClaimTurn::CutAtStop { claimed }) => {
@@ -2128,7 +2296,9 @@ impl Worker {
                                 continue;
                             }
                         }
-                        Err(error) if error.is_retryable() && claim_backoff.can_retry() => {
+                        Ok(ClaimTurn::ReturnFailed { error, .. }) | Err(error)
+                            if error.is_retryable() && claim_backoff.can_retry() =>
+                        {
                             let delay = claim_backoff.next_delay_seconds();
                             tracing::warn!(
                                 error = %error,
@@ -2145,7 +2315,7 @@ impl Worker {
                             }
                             continue;
                         }
-                        Err(error) => {
+                        Ok(ClaimTurn::ReturnFailed { error, .. }) | Err(error) => {
                             tracing::error!(
                                 error = %error,
                                 attempts = claim_backoff.attempts(),
@@ -2275,20 +2445,23 @@ impl Worker {
         // worker's capability with its generation, so the worker is never
         // live without it: before its claim loop, its start hook and any
         // send of its tasks.
-        let capability = self.capability(children.service().plan());
-        let liveness_start = self
-            .start_liveness_with_resilience(
-                &HeldWork {
-                    dispatches: live.clone(),
-                    ends: held_ends.clone(),
-                },
-                &liveness_setup,
-                LivenessTake {
-                    lock_release_bound: stop_bounds.lock_release(),
-                    capability: &capability,
-                },
-            )
-            .await;
+        let liveness_start = match self.capability(children.service().plan()) {
+            Ok(capability) => {
+                self.start_liveness_with_resilience(
+                    &HeldWork {
+                        dispatches: live.clone(),
+                        ends: held_ends.clone(),
+                    },
+                    &liveness_setup,
+                    LivenessTake {
+                        lock_release_bound: stop_bounds.lock_release(),
+                        capability: &capability,
+                    },
+                )
+                .await
+            }
+            Err(refused) => Err(WorkerError::Config(refused.to_string())),
+        };
         let StartedLivenessLock {
             running: liveness,
             holder: liveness_holder,
@@ -2422,13 +2595,10 @@ impl Worker {
         self.cancel.cancel();
         // The drain begins: from the flag on, a peer that claims a row of a
         // task name that only this worker registers runs it as today instead
-        // of waiting for this worker. The write runs beside the stop and adds
-        // nothing to its bound; one that has not ended when the liveness lock
-        // is released is cancelled.
-        let drain_mark = tokio::spawn(mark_draining(
-            Arc::clone(&self.broker),
-            self.worker_id.clone(),
-        ));
+        // of waiting for this worker. The write runs beside the stop; the
+        // stop waits for it before the liveness lock is released, at most
+        // until its own statement bound from here.
+        let drain_mark = start_drain_mark(&self.broker, &self.worker_id);
         let drain = self.profile.profile.drain_timeout.get();
         RunningChildren::stop_pools(children, drain).await;
         // Rows that waited for their queue cap never reached a child: return
@@ -2464,7 +2634,7 @@ impl Worker {
         let services = services.stop_runner_beats().await;
         // Every task ended: the liveness lock is released, so a peer may
         // recover a row that the stop left at its next passes.
-        drain_mark.abort();
+        let _drain_mark_end = finish_drain_mark(drain_mark).await;
         liveness.stop().await;
         RunningChildren::stop_spawner(spawner).await;
         tracing::info!("Worker stopped");
@@ -2779,7 +2949,9 @@ impl Worker {
     /// What this worker can run: the task names it registers, the queues it
     /// claims ([`Worker::ordered_queues`]) and the row classes that `plan`
     /// serves. Pure.
-    fn capability(&self, plan: ClaimPlan) -> WorkerCapability {
+    ///
+    /// Errors: [`CapabilityTooLarge`] past the bound of the liveness take.
+    fn capability(&self, plan: ClaimPlan) -> Result<WorkerCapability, CapabilityTooLarge> {
         WorkerCapability::new(
             self.registered.task_names().map(str::to_owned).collect(),
             self.ordered_queues(),
@@ -4324,8 +4496,9 @@ mod tests {
     /// liveness lock is taken: its take records the lock release bound of
     /// the same bounds whose drain the stop waits for. The take publishes
     /// the worker's capability before the start hook and the claim loop
-    /// run; the drain flag write starts with the stop and is cancelled
-    /// before the liveness lock is released.
+    /// run; the drain flag write starts with the stop, and the stop waits
+    /// for it (at most its bound) right before the liveness lock is
+    /// released.
     #[test]
     fn the_stop_runs_in_python_order() {
         let source = include_str!("worker.rs");
@@ -4342,10 +4515,11 @@ mod tests {
         };
         let claim_loop = at(".claim_loop(");
         let cancel = at("self.cancel.cancel();\n        // The drain begins");
-        let drain_mark = at("let drain_mark = tokio::spawn(mark_draining(");
-        let drain_mark_end = at("drain_mark.abort();\n        liveness.stop().await;");
+        let drain_mark = at("let drain_mark = start_drain_mark(&self.broker, &self.worker_id);");
+        let drain_mark_end =
+            at("let _drain_mark_end = finish_drain_mark(drain_mark).await;\n        liveness.stop().await;");
         let drain = at("let drain = self.profile.profile.drain_timeout.get();");
-        let capability = at("let capability = self.capability(children.service().plan());");
+        let capability = at("match self.capability(children.service().plan()) {");
         let start_hook = at("OnStarted::Call(hook) => hook().await");
         let pools = at("RunningChildren::stop_pools(children, drain).await");
         let held = at("return_held_rows(&mut hold, &writer, &mut writes, &self.telemetry);");
@@ -4357,7 +4531,7 @@ mod tests {
         let release = at("liveness.stop().await;\n        RunningChildren::stop_spawner(spawner)");
         let spawner = at("RunningChildren::stop_spawner(spawner).await");
         let bounds = at("StopBounds::of_worker(claims, ");
-        let take = at("capability: &capability,\n                },\n            )");
+        let take = at("capability: &capability,\n                    },\n                )");
         assert!(bounds < take);
         assert!(capability < take);
         assert!(take < start_hook);
@@ -4378,6 +4552,49 @@ mod tests {
         assert!(beats < release);
         assert!(release < spawner);
         assert_eq!(serve.matches("StopBounds::of_worker(").count(), 1);
+    }
+
+    /// The stop waits for a drain flag write that ends before its bound,
+    /// and the write's commit is not cut.
+    #[tokio::test(start_paused = true)]
+    async fn the_stop_waits_for_a_drain_flag_write_that_ends() {
+        let started = tokio::time::Instant::now();
+        let write = DrainMarkWrite::Running {
+            task: tokio::spawn(tokio::time::sleep(Duration::from_secs(2))),
+            ends_by: started + Duration::from_secs(5),
+        };
+
+        let end = finish_drain_mark(write).await;
+
+        assert_eq!(end, DrainMarkEnd::Ended);
+        assert_eq!(started.elapsed(), Duration::from_secs(2));
+    }
+
+    /// A drain flag write that has not ended waits up to its bound, no
+    /// longer; then it is cut.
+    #[tokio::test(start_paused = true)]
+    async fn the_stop_waits_for_a_drain_flag_write_at_most_its_bound() {
+        let started = tokio::time::Instant::now();
+        let write = DrainMarkWrite::Running {
+            task: tokio::spawn(std::future::pending::<()>()),
+            ends_by: started + Duration::from_secs(5),
+        };
+
+        let end = finish_drain_mark(write).await;
+
+        assert_eq!(end, DrainMarkEnd::CutAtBound);
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
+    }
+
+    /// With no write started, the stop does not wait.
+    #[tokio::test(start_paused = true)]
+    async fn the_stop_does_not_wait_when_no_drain_flag_write_started() {
+        let started = tokio::time::Instant::now();
+
+        let end = finish_drain_mark(DrainMarkWrite::NotStarted).await;
+
+        assert_eq!(end, DrainMarkEnd::NotStarted);
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
     /// Each turn of the claim loop reads the claim gate (the liveness lock,
@@ -4426,6 +4643,40 @@ mod tests {
             .expect("the claim loop gets the view of the started liveness lock");
         assert!(liveness < view);
         assert!(view < loop_call);
+    }
+
+    /// Each claim pass sends the task names that the worker skips at its
+    /// start, and the answers of a pass that ran go into the skip list after
+    /// its claim; the claim loop keeps one list for all its passes.
+    #[test]
+    fn each_claim_pass_skips_the_learned_names_and_learns_from_its_answers() {
+        let source = include_str!("worker.rs");
+        let section = |start: &str, end: &str| {
+            let from = &source[source
+                .find(start)
+                .unwrap_or_else(|| panic!("{start} in worker.rs"))..];
+            &from[..from
+                .find(end)
+                .unwrap_or_else(|| panic!("{end} after {start}"))]
+        };
+        let pass = section("async fn claim_and_dispatch(", "async fn dispatch_claimed(");
+        let at = |text: &str| {
+            pass.find(text)
+                .unwrap_or_else(|| panic!("{text} in claim_and_dispatch"))
+        };
+        let request = at("skips.current(tokio::time::Instant::now())");
+        let claim = at("claim_for_dispatch(");
+        let learn = at("learn_skips(skips, &claimed.learned);");
+        assert!(request < claim);
+        assert!(claim < learn);
+        let claim_loop = section("async fn claim_loop(", "async fn serve(");
+        let list = claim_loop
+            .find("let mut skips = LearnedSkips::new();")
+            .expect("the claim loop holds one skip list");
+        let turn = claim_loop.find("loop {").expect("the loop of the turns");
+        assert!(list < turn);
+        assert!(claim_loop
+            .contains(".claim_and_dispatch(&steps, children, writer, writes, hold, &mut skips)"));
     }
 
     /// The handler child starts once the first generation of the task

@@ -29,7 +29,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1014 | `core/migrations/1014_key_horizon.sql` | The key horizon: `horsies_key_reservation_claim` and the CHECK `horsies_key_reservations_window_range` admit a reservation window up to 1825 days (the CHECK added `NOT VALID`) |
 | 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
 | 1016 | `core/migrations/1016_release_unstarted_attempt.sql` | The release of an attempt whose child ran no task code: `horsies_release_unstarted_attempt` returns the row to `PENDING` in its class from `CLAIMED` (`RELEASED_CLAIMED`) or from `RUNNING` with no finalizing marker (`RELEASED_STARTED`) at the caller's owner and claim generation, with no attempt row and the retry count kept; any other row is `NOT_HELD` |
-| 1020 | `core/migrations/1020_worker_capabilities.sql` | The capability of each live worker: the table `horsies_worker_capabilities` (one row per distinct set of registered task names, claimed queues and served execution classes, keyed by its SHA-256), and three columns on `horsies_worker_liveness` (`capability_hash`, `draining`, `lock_free_seen_at`). `horsies_take_worker_liveness` takes the capability and writes it with the generation. `horsies_mark_worker_draining` sets the drain flag. `horsies_release_unregistered_claims` returns claims of task names that the claiming worker does not register to the queue, with a reclaim delay, while a live worker that is not draining can run them, and answers `NO_CAPABLE_WORKER` otherwise. `horsies_forget_ended_worker_liveness` keeps a row in its grace and deletes capabilities that no worker names |
+| 1020 | `core/migrations/1020_worker_capabilities.sql` | The capability of each live worker: the table `horsies_worker_capabilities` (one row per distinct set of registered task names, claimed queues and served execution classes, keyed by its SHA-256), and three columns on `horsies_worker_liveness` (`capability_hash`, `draining`, `lock_free_seen_at`). `horsies_take_worker_liveness` takes the capability and writes it with the generation. `horsies_mark_worker_draining` sets the drain flag. `horsies_release_unregistered_claims` returns claims of task names that the claiming worker does not register to the queue, with a reclaim delay, while a live worker that is not draining can run them, and answers `NO_CAPABLE_WORKER` otherwise. `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_skip_task_names`, the task names whose rows the pass neither plans nor takes. `horsies_forget_ended_worker_liveness` marks an ended worker at its first sweep, deletes its row after its regain bound, and deletes capabilities that no worker names |
 
 The files of migration 1000:
 
@@ -496,7 +496,7 @@ see one generation; see [Worker Liveness Lock](/horsies/workers/heartbeats-recov
 | `lock_release_bound_ms` | `bigint` | The longest time from the worker's stop until its lock is free, in milliseconds |
 | `capability_hash` | `bytea` | The worker's row of `horsies_worker_capabilities`, written by each acquisition (migration 1020). NULL in a row that a worker of an earlier build wrote: such a worker counts as able to run nothing |
 | `draining` | `boolean` | `true` from the start of the worker's stop (`horsies_mark_worker_draining`); an acquisition during the stop keeps it (migration 1020) |
-| `lock_free_seen_at` | `timestamptz` | The first time a return of an unregistered claim found this worker's lock free at this generation; each acquisition clears it (migration 1020) |
+| `lock_free_seen_at` | `timestamptz` | The first time a return of an unregistered claim, or a sweep of ended workers, found this worker's lock free at this generation; each acquisition clears it (migration 1020) |
 
 The four columns of migration 1012 are written by each acquisition, all four or none: a row that a worker of an
 earlier build wrote holds none of them.
@@ -518,8 +518,10 @@ transaction, so a worker is never live without its capability.
 A worker that claims a row of a task name that it does not register returns the row to its queue, with a reclaim
 delay of one to two seconds and no attempt charged, while a worker can run it: its liveness row is not draining, its
 capability holds the task name, the queue and the class of the row, and its lock is held, or its lock is free and
-was first found free less than its regain bound ago (the grace of a brief lock loss). Otherwise the claiming worker
-runs the row, and it fails with `WORKER_RESOLUTION_ERROR`.
+was first found free less than its regain bound ago (the grace of a brief lock loss). The returning worker then skips
+the task name in its claims for 30 seconds (`p_skip_task_names` of `horsies_claim`). Otherwise the claiming worker
+runs the row, and it fails with `WORKER_RESOLUTION_ERROR`. The return matches each row once per distinct capability
+that a live or graced worker names, not once per worker.
 
 ## horsies_release_line
 
@@ -607,7 +609,7 @@ ahead of writes. A deployment that withholds it must run an external coverage jo
 | Heartbeats | Hourly partition drop, `heartbeat_leaf_horizon_hours` after the hour ends | `heartbeat_leaf_horizon_hours` |
 | Terminal workflow records (`horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_events`) | Batched row delete by the reaper sweep | `terminal_record_retention_hours` |
 | Worker states | Batched row delete, same sweep | `worker_state_retention_hours` |
-| Worker liveness generations (`horsies_worker_liveness`) | Batched row delete, same sweep: rows of workers that own no CLAIMED or RUNNING row and whose lock no session holds; a row whose free lock a return of an unregistered claim found less than its regain bound ago is kept | none |
+| Worker liveness generations (`horsies_worker_liveness`) | Batched row delete, same sweep: rows of workers that own no CLAIMED or RUNNING row and whose lock no session holds. The first sweep that finds such a row marks it (`lock_free_seen_at`) and keeps it; a sweep after the mark is the row's regain bound old deletes it. A row with no recorded regain bound is deleted at once | none |
 | Worker capabilities (`horsies_worker_capabilities`) | Batched row delete, same sweep: rows that no liveness row names and that no acquisition named for a day | none |
 
 Workflow-record deletes run in batches of `retention_delete_batch_size` rows (default 500), one transaction per

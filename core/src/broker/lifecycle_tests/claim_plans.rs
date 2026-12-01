@@ -21,7 +21,7 @@ const CLAIM: &str = r#"SELECT row_kind FROM horsies_claim(
     $1, '["default"]'::jsonb, '{"default": 100}'::jsonb, '{}'::jsonb, TRUE,
     '{"ISOLATED": 20}'::jsonb,
     '{"ISOLATED": "ISOLATED", "SHARED_ASYNC": "ISOLATED", "SHARED_THREAD": "ISOLATED"}'::jsonb,
-    0, 0, 0, NULL, 30000, '[]'::jsonb
+    0, 0, 0, NULL, 30000, '[]'::jsonb, ARRAY[]::text[]
 )"#;
 /// The settings that send the plans of the statements inside a function as
 /// notices, for the rest of the transaction.

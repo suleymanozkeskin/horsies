@@ -6,7 +6,9 @@
 //! One case per outcome: a live worker that can run the row (`RELEASED`,
 //! then that worker claims it), no such worker (`NO_CAPABLE_WORKER`), only
 //! a draining one, one of another queue or class, a free lock within and
-//! past the regain bound, and a lost claim (`NOT_HELD`).
+//! past the regain bound, and a lost claim (`NOT_HELD`). Then the claim of
+//! a worker that skips a task name, and the sweep that marks an ended
+//! worker before it deletes its row.
 //!
 //! The cases on the shared database use task names and queues of their own,
 //! so the liveness rows of other tests never fit their rows. The cases with
@@ -17,7 +19,8 @@ use uuid::Uuid;
 
 use super::support::*;
 use crate::broker::claims::{
-    claim_pass, release_unregistered_claims, ReleaseBatch, ReturnUnregistered, UnregisteredReturn,
+    claim_pass, release_unregistered_claims, ClaimTake, ReleaseBatch, ReturnUnregistered,
+    SkippedTaskNames, UnregisteredReturn,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::core_pool_for_test_url;
@@ -509,4 +512,132 @@ async fn the_return_refuses_a_bad_delay_and_arrays_of_different_lengths() {
     assert_eq!(no_worker.sqlstate(), Some("22023"), "{no_worker:?}");
     assert_eq!(row_state(&pool, task_id).await.0, "CLAIMED");
     cleanup_tasks(&pool, &[task_id]).await;
+}
+
+/// A PENDING row of `task_name` on `queue` with `priority`.
+async fn pending_row(pool: &TestPool, queue: &'static str, task_name: &str, priority: i32) -> Uuid {
+    let task_id = seed_task(
+        pool,
+        &TaskSeed {
+            queue_name: queue,
+            ..TaskSeed::pending()
+        },
+    )
+    .await;
+    let _named = sql::query("UPDATE horsies_tasks SET task_name = $2, priority = $3 WHERE id = $1")
+        .bind(task_id)
+        .bind(task_name)
+        .bind(priority)
+        .execute(pool)
+        .await
+        .expect("name the task and set its priority");
+    task_id
+}
+
+/// A worker that learned that another worker runs a task name skips it: its
+/// claim pass of one row neither plans nor takes the row of that name at the
+/// head of the queue, and takes the row behind it in full (no short take).
+/// The next pass of a worker that skips nothing (a capable one) takes the
+/// skipped row.
+#[tokio::test]
+async fn a_pass_that_skips_a_name_leaves_its_rows_to_a_capable_worker() {
+    const QUEUE: &str = "unregistered_claims_skip";
+    let pool = pool().await;
+    let skipped = own_task_name();
+    let head = pending_row(&pool, QUEUE, &skipped, 1).await;
+    let behind = pending_row(&pool, QUEUE, &own_task_name(), 100).await;
+    let core = core_pool_for_test_url(pool.url());
+
+    let incapable = crate::broker::claims::ClaimPassRequest {
+        worker_id: format!("incapable-{}", Uuid::new_v4()),
+        max_claim_batch: 1,
+        skipped_task_names: SkippedTaskNames::of_names([skipped.clone()])
+            .expect("one skipped name"),
+        ..claim_request(QUEUE)
+    };
+    let pass = claim_pass(&core, StatementLog::Off, &incapable)
+        .await
+        .expect("the claim pass of the incapable worker");
+    assert_eq!(
+        pass.claimed.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![behind]
+    );
+    assert_eq!(pass.take, ClaimTake::Full);
+    assert_eq!(row_state(&pool, head).await.0, "PENDING");
+
+    let capable = crate::broker::claims::ClaimPassRequest {
+        worker_id: format!("capable-{}", Uuid::new_v4()),
+        ..claim_request(QUEUE)
+    };
+    let pass = claim_pass(&core, StatementLog::Off, &capable)
+        .await
+        .expect("the claim pass of the capable worker");
+    assert_eq!(
+        pass.claimed.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![head]
+    );
+    cleanup_tasks(&pool, &[head, behind]).await;
+}
+
+/// The sweep of ended workers marks an ended worker at its first sweep and
+/// keeps its row with its drain flag; a sweep within the regain bound keeps
+/// it; a sweep after the mark is the regain bound old deletes it.
+#[tokio::test]
+async fn the_sweep_marks_an_ended_worker_first_and_deletes_it_after_the_regain_bound() {
+    let (database, pool) = own_database().await;
+    let ended = format!("ended-{}", Uuid::new_v4());
+    live_worker(
+        database.url(),
+        &ended,
+        &Capability {
+            task_names: &["unregistered.test.sweep"],
+            queues: &["unregistered_claims_sweep"],
+            classes: &["ISOLATED"],
+        },
+    )
+    .await
+    .close()
+    .await;
+    let _draining =
+        sql::query("UPDATE horsies_worker_liveness SET draining = true WHERE worker_id = $1")
+            .bind(&ended)
+            .execute(&pool)
+            .await
+            .expect("mark the worker draining");
+    let core = core_pool_for_test_url(pool.url());
+
+    let first = forget_ended_workers(&core, StatementLog::Off)
+        .await
+        .expect("the first sweep");
+    assert_eq!(first, 0);
+    assert_eq!(marked(&pool, &ended).await, Some(true));
+    let draining: bool =
+        sql::query_scalar("SELECT draining FROM horsies_worker_liveness WHERE worker_id = $1")
+            .bind(&ended)
+            .fetch_one(&pool)
+            .await
+            .expect("read the drain flag");
+    assert!(draining);
+    let within = forget_ended_workers(&core, StatementLog::Off)
+        .await
+        .expect("a sweep within the grace");
+    assert_eq!(within, 0);
+    assert_eq!(marked(&pool, &ended).await, Some(true));
+
+    let _aged = sql::query(
+        "UPDATE horsies_worker_liveness
+         SET lock_free_seen_at = clock_timestamp() - make_interval(secs => $2::float8)
+         WHERE worker_id = $1",
+    )
+    .bind(&ended)
+    .bind((REGAIN_BOUND_MS as f64) / 1000.0 + 1.0)
+    .execute(&pool)
+    .await
+    .expect("age the free-lock mark past the regain bound");
+    let past = forget_ended_workers(&core, StatementLog::Off)
+        .await
+        .expect("a sweep past the grace");
+    assert_eq!(past, 1);
+    assert_eq!(marked(&pool, &ended).await, None);
+    database.drop().await;
 }

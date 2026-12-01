@@ -83,16 +83,23 @@ A claim selects rows by queue, execution class and due time, not by task name. S
 
 Each worker publishes what it can run when it takes its liveness lock, before its first claim: the task names it registers, the queues it claims and the execution classes it serves. A worker that claims a row of a name that it does not register does this:
 
-- A live worker that is not stopping registers the name, claims the row's queue and serves the row's class: the row goes back to its queue with no attempt charged. It is not claimed again for one to two seconds, so the worker that can run it takes it at one of its next claim passes. The release counts in `horsies_task_claims_released_total{reason="registered_elsewhere"}`.
+- A live worker that is not stopping registers the name, claims the row's queue and serves the row's class: the row goes back to its queue with no attempt charged, and no worker claims it for one to two seconds. The returning worker then leaves that task name out of its claims for 30 seconds. So each worker that cannot run the name claims and returns its rows at most once per 30 seconds, and the rows go to the workers that can run them. The release counts in `horsies_task_claims_released_total{reason="registered_elsewhere"}`.
 - No such worker exists: the claiming worker runs the row, and it fails with `WORKER_RESOLUTION_ERROR`, as a name that no build registers.
 
-A worker that is stopping (from SIGTERM or SIGINT on) does not count. A worker whose liveness lock is lost for a short time still counts, for its regain bound from the first claim that found the lock free: the worker takes its lock again within that bound, or it stops. After the last worker that registers a name stopped, a row of that name fails at its next claim.
+The wait of a returned row is not bounded by the one to two seconds. It ends when a worker that can run the row claims it: at the next claim pass of such a worker after the wait, and that pass comes at its next wake (a new row, a freed slot, or the poll interval).
 
-Each return costs one claim and one release, once per one to two seconds per waiting row, on the workers that do not register the name.
+A worker that is stopping (from SIGTERM or SIGINT on) does not count. A worker whose liveness lock is lost for a short time still counts, for its regain bound from the first claim or sweep that found the lock free: the worker takes its lock again within that bound, or it stops. After the last worker that registers a name stopped, a row of that name fails at its next claim; a worker that skips the name claims it again at most 30 seconds later.
+
+Costs, per row of a name that the claiming worker does not register:
+
+- Each return writes two row versions of the task and sends two task status notifications, once per 30 seconds per worker that cannot run the name.
+- A returned row keeps its place in the claim order. During its wait the claim scan of every worker reads it and passes over it.
+- A worker that skips names filters out the rows of those names in its own claim scan, and reads them before it reaches the rows behind them.
+- A worker skips at most 256 names. Past that, the rows of more names are claimed and returned at each of its claim passes, and the worker logs a warning.
 
 ### Workers With Different Task Sets
 
-Two worker images of one app can register different task sets for a long time, for example when each image discovers a different list of task modules. Rows then wait while a worker that can run them lives, and the workers that cannot run them claim and return them again and again.
+Two worker images of one app can register different task sets for a long time, for example when each image discovers a different list of task modules. Rows then wait while a worker that can run them lives, and the workers that cannot run them claim and return them once per 30 seconds each, with the costs above.
 
 Give each task set its own queues, and start each image with only the queues of its tasks. A worker then claims only rows that it can run.
 
