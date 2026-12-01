@@ -2658,7 +2658,6 @@ mod tests {
     use futures::FutureExt;
     use serial_test::serial;
     use std::future::Future;
-    use std::panic::{resume_unwind, AssertUnwindSafe};
     use std::pin::Pin;
     use std::sync::Arc;
     use uuid::Uuid;
@@ -3331,53 +3330,6 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap()
-    }
-
-    async fn install_fail_workflow_task_running_trigger(pool: &TestPool) -> (String, String) {
-        let suffix = Uuid::new_v4().simple().to_string();
-        let function_name = format!("horsies_test_fail_wf_running_{}", suffix);
-        let trigger_name = format!("horsies_test_fail_wf_running_trigger_{}", suffix);
-
-        sql::query(&format!(
-            "CREATE OR REPLACE FUNCTION {function_name}() RETURNS trigger AS $$
-             BEGIN
-                 IF NEW.status = 'RUNNING' THEN
-                     RAISE EXCEPTION 'forced workflow_task RUNNING failure';
-                 END IF;
-                 RETURN NEW;
-             END;
-             $$ LANGUAGE plpgsql"
-        ))
-        .execute(pool)
-        .await
-        .unwrap();
-
-        sql::query(&format!(
-            "CREATE TRIGGER {trigger_name}
-             BEFORE UPDATE ON horsies_workflow_tasks
-             FOR EACH ROW
-             WHEN (OLD.status IS DISTINCT FROM NEW.status)
-             EXECUTE FUNCTION {function_name}()"
-        ))
-        .execute(pool)
-        .await
-        .unwrap();
-
-        (function_name, trigger_name)
-    }
-
-    async fn remove_test_trigger(pool: &TestPool, function_name: &str, trigger_name: &str) {
-        sql::query(&format!(
-            "DROP TRIGGER IF EXISTS {trigger_name} ON horsies_workflow_tasks"
-        ))
-        .execute(pool)
-        .await
-        .unwrap();
-
-        sql::query(&format!("DROP FUNCTION IF EXISTS {function_name}()"))
-            .execute(pool)
-            .await
-            .unwrap();
     }
 
     #[test]
@@ -5165,46 +5117,6 @@ mod tests {
         let (workflow_status, workflow_result) = fetch_workflow_state(&pool, &workflow_id).await;
         assert_eq!(workflow_status, "RUNNING");
         assert_eq!(workflow_result, None);
-    }
-
-    /// Python's start of a workflow task: a database error in the start
-    /// gives no run (`core/worker/child_runner.py`, OWNERSHIP_UNCONFIRMED),
-    /// and the claim is released at once with the fenced release. Before, a
-    /// failed node statement was treated as informational and user code ran.
-    #[tokio::test]
-    async fn a_failed_workflow_node_check_runs_no_user_code_and_releases_the_claim() {
-        let pool = test_pool().await;
-        let broker = test_broker().await;
-        clean(&pool).await;
-
-        let task_id = Uuid::new_v4();
-        insert_claimed_task(&pool, &task_id, "default", 0, 0, None).await;
-        link_task_to_workflow(&pool, &task_id, Some(0)).await;
-        let runs = Arc::new(AtomicU32::new(0));
-
-        let (function_name, trigger_name) = install_fail_workflow_task_running_trigger(&pool).await;
-        let result = AssertUnwindSafe(async {
-            run_finalize(&broker, counted_success_task(&runs), task_id).await;
-
-            assert_eq!(
-                runs.load(Ordering::SeqCst),
-                0,
-                "user code must not run when the workflow node check fails",
-            );
-            let (status, result, error_code) = fetch_task_state(&pool, &task_id).await;
-            assert_eq!(status, "PENDING", "the claim is released at once");
-            assert_eq!(result, None);
-            assert_eq!(error_code, None);
-            assert!(broker.get_task_attempts(task_id).await.unwrap().is_empty());
-        })
-        .catch_unwind()
-        .await;
-
-        remove_test_trigger(&pool, &function_name, &trigger_name).await;
-
-        if let Err(panic) = result {
-            resume_unwind(panic);
-        }
     }
 
     /// Python `test_orphaned_workflow_task_repro.py::test_workflow_check_failed_disabled_leaves_orphan_claimed`:

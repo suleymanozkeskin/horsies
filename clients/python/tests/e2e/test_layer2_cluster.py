@@ -1379,11 +1379,14 @@ async def test_softcap_owner_transition_after_worker_crash(
 # ---------------------------------------------------------------------------
 
 
-REFUSED_FOR_WORKER_A: Final = ('horsies_start_attempt(', 'horsies_release_claims(')
+REFUSED_FOR_WORKER_A: Final = ('horsies_start_attempt(', 'horsies_release_unstarted_attempt(')
 """The statements that the connections of worker A and of its child cannot
 run: the start of a claimed task (``horsies_start_attempt``, sent by the
-child) and the release of that claim (``horsies_release_claims``, sent by
-the worker)."""
+child) and the release of the unstarted attempt
+(``horsies_release_unstarted_attempt``, sent by the worker after the child
+stopped with ``OWNERSHIP_UNCONFIRMED``). A refused release is sent again
+within the end-write span; the row stays CLAIMED, and only its claim lease
+returns it."""
 
 REFUSED_ONCE_A_HOLDS_THE_TASK: Final = (*REFUSED_FOR_WORKER_A, 'horsies_claim(')
 """Worker A's refusals once it holds the task: also its claims. Its claim
@@ -1473,10 +1476,10 @@ async def test_requeue_db_error_age_guard_recovery(
     Scenario:
       1. Enqueue task.
       2. Start Worker A through a proxy that refuses the start of the task
-         in its child and the release of the claim in the worker
-         (``REFUSED_FOR_WORKER_A``): A claims the task, its child cannot
-         start it, and the release fails, so the task stays CLAIMED while
-         A lives and renews its claims. Once A holds the task, the proxy
+         in its child and the release of the unstarted attempt in the
+         worker (``REFUSED_FOR_WORKER_A``): A claims the task, its child
+         cannot start it, and the release fails, so the task stays CLAIMED
+         while A lives and renews its claims. Once A holds the task, the proxy
          also refuses A's claims (``REFUSED_ONCE_A_HOLDS_THE_TASK``).
       3. Age guard (max_claim_renew_age_ms=5s) stops lease renewal.
       4. Start Worker B (directly on the database): reclaims the now-expired
@@ -1584,7 +1587,7 @@ async def test_requeue_db_error_age_guard_recovery(
                 )
 
                 # 8. The fault reached worker A: the proxy refused the start of
-                #    its child and the release of its claim.
+                #    its child and the release of its unstarted attempt.
                 refused = await _wait_for_refusals(proxy, REFUSAL_EVIDENCE_TIMEOUT_S)
                 _kill_requeue_worker(worker_a)
                 assert set(REFUSED_FOR_WORKER_A) <= set(refused), (

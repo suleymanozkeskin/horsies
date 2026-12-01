@@ -8,13 +8,15 @@ use crate::test_support::sql::{self, TestConnection, TestPool};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::key_horizon::{KEY_HORIZON_MAX_DAYS, KEY_HORIZON_MAX_MICROS};
 use super::reservations::{
     claim_key_reservation, cleanup_expired_reservations, terminalize_key_reservation,
     ReservationClaim,
 };
 
 const HOUR_MICROS: i64 = 3_600 * 1_000_000;
-const THIRTY_ONE_DAYS_MICROS: i64 = 31 * 86_400 * 1_000_000;
+/// One microsecond above the longest key horizon.
+const ABOVE_KEY_HORIZON_MICROS: i64 = KEY_HORIZON_MAX_MICROS as i64 + 1;
 
 fn digest(text: &str) -> Vec<u8> {
     Sha256::digest(text.as_bytes()).to_vec()
@@ -56,9 +58,10 @@ async fn shared_pool() -> TestPool {
 }
 
 /// `TestClaimReplayConflict.test_window_above_maximum_is_rejected_before_mutation`:
-/// the claim function refuses a window above 30 days and writes nothing.
+/// the claim function refuses a window one microsecond above the longest key
+/// horizon and writes nothing.
 #[tokio::test]
-async fn a_window_above_thirty_days_is_refused_before_any_write() {
+async fn a_window_above_the_key_horizon_maximum_is_refused_before_any_write() {
     let pool = shared_pool().await;
     let key = fresh_key();
     let mut connection = pool.acquire().await.expect("acquire claimer");
@@ -66,20 +69,21 @@ async fn a_window_above_thirty_days_is_refused_before_any_write() {
         &mut connection,
         &key,
         1,
-        THIRTY_ONE_DAYS_MICROS,
+        ABOVE_KEY_HORIZON_MICROS,
         1,
         &digest("command"),
         Uuid::new_v4(),
     )
     .await
-    .expect_err("a window above 30 days is refused");
+    .expect_err("a window above the key horizon maximum is refused");
     drop(connection);
     match refused {
         crate::test_support::sql::CallError::Database(error) => {
             let database_error = error.as_database_error().expect("a database refusal");
             assert_eq!(database_error.code().code(), "22023");
+            let bound = format!("at most {KEY_HORIZON_MAX_DAYS} days");
             assert!(
-                database_error.message().contains("30 days"),
+                database_error.message().contains(&bound),
                 "{}",
                 database_error.message()
             );
