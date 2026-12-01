@@ -27,7 +27,7 @@ import type { WorkflowContract } from "./workflow/define.ts";
 import type { WorkflowHandle, WorkflowHandleById } from "./workflow/handle.ts";
 import type { BuildReturn } from "./workflow/node.ts";
 import type { StartOptions } from "./workflow/start.ts";
-import type { StartEnqueueFailed, WorkflowStartError } from "./workflow/start-error.ts";
+import type { RetryableStartError, WorkflowStartError } from "./workflow/start-error.ts";
 import { type ChildStartHook, onChildStartFor, provideFor, type ProviderFactory } from "./child/app-members.ts";
 import type { StateKey } from "./child/state.ts";
 import type { EventTypeName } from "./_catalog/worker_manifest.ts";
@@ -211,8 +211,8 @@ export class Horsies {
   }
 
   /**
-   * Send again the payload of `ENQUEUE_FAILED`, under the same task id. Takes an error
-   * of another app instance too, when this app lists its task.
+   * Send again the payload of `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`, under the same task id. Takes an
+   * error of another app instance too, when this app lists its task.
    */
   async resend<O, E extends string>(error: RetryableSendError<O, E>): Promise<Result<TaskHandle<O, E>, TaskSendError<O, E>>> {
     return resend(this.#context.send, error);
@@ -231,9 +231,9 @@ export class Horsies {
     return this.#workflows.start(workflow, parameters, options);
   }
 
-  /** Send again the spec of `ENQUEUE_FAILED`, under the same workflow id. */
+  /** Send again the spec of `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`, under the same workflow id. */
   async resendStart<R extends BuildReturn>(
-    error: StartEnqueueFailed<R>,
+    error: RetryableStartError<R>,
   ): Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>> {
     return this.#workflows.resendStart(error);
   }

@@ -20,6 +20,7 @@ import {
   rawCommandConflict,
   rawIdConflict,
   rawStartEnqueueFailed,
+  rawStartReleaseLineRefused,
   rawValidationFailed,
   SPEC_DATA,
   WORKFLOW_ID,
@@ -187,6 +188,26 @@ describe("app.start", () => {
     assert.equal(core.starts.length, 1);
   });
 
+  test("each refusal of the release line is its start error, with the stored line and the own line", async () => {
+    const expected = [
+      ["WorkflowStartReleaseLineAdvanced", "releaseLineAdvanced", "RELEASE_LINE_ADVANCED", false],
+      ["WorkflowStartReleaseLineNotYetAdvanced", "releaseLineNotYetAdvanced", "RELEASE_LINE_NOT_YET_ADVANCED", true],
+    ] as const;
+
+    for (const [className, kind, code, retryable] of expected) {
+      const core = fakeCore({ started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", className) }] });
+      const started = await createWorkflowArea(contextOf(core)).start(hello, { who: "eu" });
+
+      assert(!started.ok && (started.error.kind === "releaseLineAdvanced" || started.error.kind === "releaseLineNotYetAdvanced"));
+      assert.deepEqual(
+        [started.error.kind, started.error.code, started.error.retryable, started.error.workflowName, started.error.workflowId],
+        [kind, code, retryable, "hello", WORKFLOW_ID],
+      );
+      assert.deepEqual([started.error.stored, started.error.ownLine], ["Settled(3)", 2]);
+      assert.equal(core.starts.length, 1);
+    }
+  });
+
   test("the start observer wraps the core's start and gives its carrier", async () => {
     const carrier: TraceArgument = { kind: "carrier", carrier: { traceparent: "00-a-b-01" }, traceIdHex: "a" };
     const seen: string[] = [];
@@ -257,6 +278,51 @@ describe("app.resendStart", () => {
         trace: { kind: "noCarrier" },
       },
     ]);
+  });
+
+  test("RELEASE_LINE_NOT_YET_ADVANCED: the retry sends the same text, id and sent instant again, and gives a handle", async () => {
+    const core = fakeCore({
+      started: [
+        { kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineNotYetAdvanced") },
+        { kind: "started" },
+      ],
+    });
+
+    const area = createWorkflowArea(contextOf(core));
+    const started = await area.start(hello, { who: "secret-value" });
+
+    assert(!started.ok && started.error.code === "RELEASE_LINE_NOT_YET_ADVANCED");
+    assert.deepEqual(Object.keys(started.error), ["kind", "code", "retryable", "workflowName", "workflowId", "stored", "ownLine"]);
+
+    const retried = await area.resendStart(started.error);
+
+    assert(retried.ok);
+    assert.equal(core.prepares.length, 1, "the retry prepares nothing");
+    assert.deepEqual(core.starts.slice(1), [
+      {
+        specData: SPEC_DATA,
+        workflowId: WORKFLOW_ID,
+        sentAtMicros: 1_795_687_200_123_456n,
+        trace: { kind: "noCarrier" },
+      },
+    ]);
+  });
+
+  test("RELEASE_LINE_ADVANCED keeps no retry: resendStart gives VALIDATION_FAILED, and the core is not called again", async () => {
+    const core = fakeCore({
+      started: [{ kind: "failed", error: rawStartReleaseLineRefused("hello", "WorkflowStartReleaseLineAdvanced") }],
+    });
+
+    const area = createWorkflowArea(contextOf(core));
+    const started = await area.start(hello, { who: "eu" });
+
+    assert(!started.ok && started.error.code === "RELEASE_LINE_ADVANCED");
+
+    // SAFETY: a JavaScript caller can pass an error that the type of resendStart refuses.
+    const retried = await area.resendStart(started.error as never);
+
+    assert(!retried.ok && retried.error.code === "VALIDATION_FAILED");
+    assert.equal(core.starts.length, 1);
   });
 
   test("an ENQUEUE_FAILED that no start of this process gave: VALIDATION_FAILED, and the core is not called", async () => {

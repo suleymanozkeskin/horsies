@@ -1,7 +1,7 @@
 // The errors of a workflow start: the workflow start catalog of the core, generated
-// (`src/_catalog/workflow_start_errors.ts`), told apart by `code`. `ENQUEUE_FAILED` carries the types of its workflow
-// for the handle that `resendStart` gives; the spec data text and the facts of the retry are kept out of the error
-// (not a member, so `JSON.stringify` of an error never holds the params).
+// (`src/_catalog/workflow_start_errors.ts`), told apart by `code`. `ENQUEUE_FAILED` and `RELEASE_LINE_NOT_YET_ADVANCED`
+// carry the types of their workflow for the handle that `resendStart` gives; the spec data text and the facts of the
+// retry are kept out of the error (not a member, so `JSON.stringify` of an error never holds the params).
 
 import type { CoreCause, NoCause } from "../_catalog/error_detail.ts";
 import {
@@ -11,6 +11,8 @@ import {
   workflowStartCoreErrorFromNative,
   type WorkflowStartEnqueueFailed,
   type WorkflowStartIdConflict,
+  type WorkflowStartReleaseLineAdvanced,
+  type WorkflowStartReleaseLineNotYetAdvanced,
   type WorkflowStartValidationFailed,
 } from "../_catalog/workflow_start_errors.ts";
 import type { RawCatalogError } from "../native/values/records.ts";
@@ -26,6 +28,20 @@ export declare const startTypes: unique symbol;
 export type StartEnqueueFailed<R extends BuildReturn> = WorkflowStartEnqueueFailed & { readonly [startTypes]?: R };
 
 /**
+ * `RELEASE_LINE_NOT_YET_ADVANCED` of a start: the database does not admit the release line of this build yet, and
+ * nothing was written; `resendStart` sends the same spec again, and it succeeds after the advance settles.
+ */
+export type StartReleaseLineNotYetAdvanced<R extends BuildReturn> = WorkflowStartReleaseLineNotYetAdvanced & {
+  readonly [startTypes]?: R;
+};
+
+/**
+ * A start error that `resendStart` takes: `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`. It leaves out
+ * `RELEASE_LINE_ADVANCED`: the database moved past the release line of this build, so a repeat never completes.
+ */
+export type RetryableStartError<R extends BuildReturn> = StartEnqueueFailed<R> | StartReleaseLineNotYetAdvanced<R>;
+
+/**
  * The error of a workflow start, told apart by `kind`. `SEAT_RELAY_FULL` comes in a `SHARED_THREAD` body only: the seat
  * relay held its bound and sent nothing, so no tree was written; start again (`resendStart` does not take it).
  */
@@ -33,7 +49,8 @@ export type WorkflowStartError<R extends BuildReturn> =
   | WorkflowStartValidationFailed
   | WorkflowStartIdConflict
   | WorkflowStartCommandConflict
-  | StartEnqueueFailed<R>
+  | WorkflowStartReleaseLineAdvanced
+  | RetryableStartError<R>
   | SeatRelayFull;
 
 /** What a retry of a failed start sends again: the same text, id, sent instant, and the nodes for typed reads. */
@@ -57,11 +74,11 @@ export function startErrorOfRaw(raw: RawCatalogError): WorkflowStartCoreError {
   return workflowStartCoreErrorFromNative(nativeCatalogValue(raw) as unknown as NativeWorkflowStartCoreError);
 }
 
-/** `ENQUEUE_FAILED` with its retry kept out of the error. Pure apart from the kept retry. */
-export function withRetry<R extends BuildReturn>(
-  error: WorkflowStartEnqueueFailed,
+/** A start error that `resendStart` takes, with its retry kept out of the error. Pure apart from the kept retry. */
+export function withRetry<R extends BuildReturn, E extends WorkflowStartEnqueueFailed | WorkflowStartReleaseLineNotYetAdvanced>(
+  error: E,
   retry: StartRetry,
-): StartEnqueueFailed<R> {
+): E & { readonly [startTypes]?: R } {
   retries.set(error, Object.freeze(retry));
 
   return error;

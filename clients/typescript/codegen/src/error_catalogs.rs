@@ -96,6 +96,22 @@ const RAW_PARAMETER: &str = "raw";
 /// know.
 const UNKNOWN_CLASS_FUNCTION: &str = "unknownClass";
 
+/// The name of the `Int` slot that holds a release line. The public value
+/// gives it as a `number`; the converter checks its bounds.
+const RELEASE_LINE_SLOT: &str = "own_line";
+
+/// The lowest and the highest release line: the bounds of the core's
+/// `ReleaseLine` (a `NonZeroU16`).
+const RELEASE_LINE_MIN: i128 = 1;
+const RELEASE_LINE_MAX: i128 = u16::MAX as i128;
+
+/// The module constants of [`RELEASE_LINE_MIN`] and [`RELEASE_LINE_MAX`].
+const MIN_RELEASE_LINE_CONSTANT: &str = "MIN_RELEASE_LINE";
+const MAX_RELEASE_LINE_CONSTANT: &str = "MAX_RELEASE_LINE";
+
+/// The module function that narrows a release line to a `number`.
+const RELEASE_LINE_FUNCTION: &str = "releaseLineOfNative";
+
 /// The nanoseconds of one microsecond. The bridge gives an instant as a
 /// `bigint` of epoch microseconds, the stored precision.
 const NANOSECONDS_PER_MICROSECOND: i128 = 1_000;
@@ -650,7 +666,7 @@ fn public_member(class: &ErrorClass, slot: ClassSlot, codes: &CodeCatalog) -> In
         ClassSlot::AlwaysRetryable => InterfaceMember::new(RETRYABLE_SLOT, "true"),
         ClassSlot::Field {
             name, slot_type, ..
-        } => InterfaceMember::new(public_name(name), public_field_type(slot_type)),
+        } => InterfaceMember::new(public_name(name), public_slot_type(name, slot_type)),
         ClassSlot::Cause { cause_type } => {
             InterfaceMember::new(CAUSE_SLOT, cause_type_text(cause_type))
         }
@@ -662,7 +678,31 @@ fn public_name(name: &str) -> String {
     property_key(&camel_case_of_snake(name))
 }
 
-/// The TypeScript type of a field of the public value. Pure.
+/// The TypeScript type of the field `name` of the public value: `number`
+/// for the release line slot ([`RELEASE_LINE_SLOT`]), else the type of
+/// its slot type. Pure.
+fn public_slot_type(name: &str, slot_type: SlotType) -> String {
+    match is_release_line_slot(name, slot_type) {
+        true => "number".to_owned(),
+        false => public_field_type(slot_type),
+    }
+}
+
+/// Whether the field `name` holds a release line: an `Int` slot with the
+/// name [`RELEASE_LINE_SLOT`]. Pure.
+fn is_release_line_slot(name: &str, slot_type: SlotType) -> bool {
+    match slot_type {
+        SlotType::Int => name == RELEASE_LINE_SLOT,
+        SlotType::Str
+        | SlotType::Bool
+        | SlotType::Uuid
+        | SlotType::UuidText
+        | SlotType::TaskStatus
+        | SlotType::TaskSendPayload => false,
+    }
+}
+
+/// The TypeScript type of a field of the native value. Pure.
 fn public_field_type(slot_type: SlotType) -> String {
     match slot_type {
         SlotType::Str | SlotType::Uuid | SlotType::UuidText => "string".to_owned(),
@@ -856,6 +896,7 @@ fn nested_object_type(members: &[InterfaceMember]) -> String {
 /// converters. Pure.
 fn function_sections(contents: &ErrorModule, rendered: &[RenderedCatalog]) -> Vec<String> {
     let mut sections = instant_helper_sections(&contents.records);
+    sections.extend(release_line_helper_sections(rendered));
     match rendered {
         [] => {}
         [_, ..] => sections.push(unknown_class_function()),
@@ -912,6 +953,45 @@ fn instant_helper_sections(records: &[RecordClass]) -> Vec<String> {
         ));
     }
     sections
+}
+
+/// The bounds and the function that narrow a release line to a `number`:
+/// none when no class of the module has a release line field. The function
+/// throws on a value outside the bounds of the core's `ReleaseLine`; that is
+/// a defect of the bridge, never clamped. Pure.
+fn release_line_helper_sections(rendered: &[RenderedCatalog]) -> Vec<String> {
+    let holds_line = rendered.iter().any(|entry| {
+        entry.classes.iter().any(|class| {
+            class_slots(class).into_iter().any(|slot| match slot {
+                ClassSlot::Field {
+                    name, slot_type, ..
+                } => is_release_line_slot(name, slot_type),
+                ClassSlot::CodeMember { .. }
+                | ClassSlot::CodeSubset { .. }
+                | ClassSlot::NeverRetryable
+                | ClassSlot::AlwaysRetryable
+                | ClassSlot::Cause { .. } => false,
+            })
+        })
+    });
+    match holds_line {
+        false => Vec::new(),
+        true => vec![
+            format!(
+                "const {MIN_RELEASE_LINE_CONSTANT} = {};\nconst {MAX_RELEASE_LINE_CONSTANT} = {};",
+                bigint_literal(RELEASE_LINE_MIN),
+                bigint_literal(RELEASE_LINE_MAX)
+            ),
+            format!(
+                "function {RELEASE_LINE_FUNCTION}(line: bigint, subject: string): number {{\n  \
+                 if (line < {MIN_RELEASE_LINE_CONSTANT} || line > {MAX_RELEASE_LINE_CONSTANT}) {{\n    \
+                 throw new Error(\n      \
+                 `{RELEASE_LINE_FUNCTION}: ${{subject}} is ${{String(line)}}, outside the release \
+                 lines ${{String({MIN_RELEASE_LINE_CONSTANT})}} to ${{String({MAX_RELEASE_LINE_CONSTANT})}}`,\n    \
+                 );\n  }}\n\n  return Number(line);\n}}"
+            ),
+        ],
+    }
 }
 
 /// The module function that throws on a class name that this build does
@@ -1095,6 +1175,9 @@ fn slot_value(class: &ErrorClass, slot: ClassSlot, codes: &CodeCatalog) -> (Stri
 fn field_value(slots: &str, name: &str, slot_type: SlotType) -> String {
     let read = property_access(slots, name);
     match slot_type {
+        SlotType::Int if is_release_line_slot(name, slot_type) => {
+            format!("{RELEASE_LINE_FUNCTION}({read}, {})", string_literal(name))
+        }
         SlotType::TaskSendPayload => format!(
             "{}({read})",
             converter_name(record_type_name(&TASK_SEND_PAYLOAD))

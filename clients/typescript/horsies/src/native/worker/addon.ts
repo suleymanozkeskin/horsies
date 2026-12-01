@@ -62,7 +62,10 @@ export type WorkerBootCauseName =
   | "PLACEMENT_REFUSED"
   | "SPAWNER_START_FAILED"
   | "CONFIG_REFUSED"
-  | "LISTENER_REFUSED";
+  | "LISTENER_REFUSED"
+  | "RELEASE_LINE_NEWER"
+  | "RELEASE_LINE_SUPERSEDED"
+  | "RELEASE_LINE_NOT_YET_ADVANCED";
 
 /** Why a worker that was ready failed, as the core names it. */
 export type WorkerFailCauseName =
@@ -70,13 +73,40 @@ export type WorkerFailCauseName =
   | "RUNNER_HEARTBEAT_LOST"
   | "POOL_FAILED"
   | "BASELINE_OVER_LIMIT"
-  | "CLAIM_FAILED";
+  | "CLAIM_FAILED"
+  | "RELEASE_LINE_NOT_YET_ADVANCED";
 
-/** How a worker run ended. `message` names the subject and the cause. */
+/**
+ * Why a running worker was superseded, as the core names it: the line watch saw an advance request from the worker's
+ * line (`ADVANCE_REQUESTED`), or the database past the worker's line (`ADVANCED_WHILE_RUNNING`).
+ */
+export type SupersededReasonName = "ADVANCE_REQUESTED" | "ADVANCED_WHILE_RUNNING";
+
+/**
+ * How a worker run ended. `message` names the subject and the cause. `exitCode` is the exit code that the core
+ * gives to the end (`WorkerRunEnd::exit().code()`); the CLI exits with it. `superseded`: an advance to the release line
+ * `toLine` superseded the line of this build; the worker stopped claiming and drained.
+ */
 export type WorkerRunEnded =
-  | { readonly kind: "stopped" }
-  | { readonly kind: "bootFailed"; readonly cause: WorkerBootCauseName; readonly message: string }
-  | { readonly kind: "failed"; readonly cause: WorkerFailCauseName; readonly message: string };
+  | { readonly kind: "stopped"; readonly exitCode: number }
+  | {
+      readonly kind: "bootFailed";
+      readonly cause: WorkerBootCauseName;
+      readonly message: string;
+      readonly exitCode: number;
+    }
+  | {
+      readonly kind: "failed";
+      readonly cause: WorkerFailCauseName;
+      readonly message: string;
+      readonly exitCode: number;
+    }
+  | {
+      readonly kind: "superseded";
+      readonly toLine: number;
+      readonly reason: SupersededReasonName;
+      readonly exitCode: number;
+    };
 
 /** The connectivity step of the live check that refused. */
 export type ConnectivityStep = "CONNECT" | "POOL_SETTINGS" | "MAIN_URL" | "SESSION_URL" | "LISTENER";

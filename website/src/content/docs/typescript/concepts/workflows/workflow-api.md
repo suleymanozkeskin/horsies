@@ -407,7 +407,7 @@ List every workflow that a process starts or reads, and every child workflow, in
 | Method | Returns |
 |--------|---------|
 | `app.start(workflow, parameters, options?)` | `Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>` |
-| `app.resendStart(error)` | `Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>`: the start again of an `ENQUEUE_FAILED` error |
+| `app.resendStart(error)` | `Promise<Result<WorkflowHandle<R>, WorkflowStartError<R>>>`: the start again of an `ENQUEUE_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED` error |
 | `app.workflowHandle(workflow, workflowId)` | `WorkflowHandleById<R>`: the handle of a stored workflow id. No I/O |
 
 `parameters` takes the plain parameters of the workflow; an optional or a defaulted one may be left out. A workflow with a required `h.taskOutcome` parameter cannot start with `app.start` (type error): only a sub-workflow node runs it. `StartOptions` has one member: `workflowId`, a `WorkflowId` (`WorkflowId.parse(text)`). Left out, the start gives the workflow a new UUID.
@@ -504,9 +504,11 @@ The workflow id comes from the task's input, so the workflow starts once: after 
 | `idConflict` | `WORKFLOW_ID_CONFLICT` | `false` | `existingWorkflowName` | The id belongs to another workflow name. Nothing was written |
 | `commandConflict` | `WORKFLOW_COMMAND_CONFLICT` | `false` | - | The id holds a workflow of the same name that another start command started, or a sub-workflow. Nothing was written |
 | `enqueueFailed` | `ENQUEUE_FAILED` | The classification of the cause | `cause` | The connect, the schema install or the start failed. When the commit reply was lost, the workflow may exist |
+| `releaseLineAdvanced` | `RELEASE_LINE_ADVANCED` | `false` | `stored`, `ownLine` (`number`, 1 to 65535) | The database admits a newer release line than the line of this build (`ownLine`); `stored` is the stored line as text. Nothing was written. A build of the database's line starts it |
+| `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `true` | `stored`, `ownLine` (`number`, 1 to 65535) | The database does not admit the release line of this build yet. Nothing was written. `resendStart` succeeds after the advance settles |
 | `seatRelayFull` | `SEAT_RELAY_FULL` | `true` | `cause` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing was written |
 
-`app.resendStart(error)` takes only an `ENQUEUE_FAILED` error; another code is a type error. It sends the same spec again, with the same workflow id and the same sent instant. A workflow that the failed attempt wrote comes back as the handle of that workflow. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
+`app.resendStart(error)` takes only an `ENQUEUE_FAILED` or a `RELEASE_LINE_NOT_YET_ADVANCED` error (`RetryableStartError<R>`); another code is a type error. It sends the same spec again, with the same workflow id and the same sent instant. A workflow that the failed attempt wrote comes back as the handle of that workflow. The meaning of each code is on the [Errors Reference](/horsies/tasks/errors/#workflow-start-error-codes).
 
 ```ts
 export async function startWithRetry(): Promise<void> {
@@ -529,9 +531,11 @@ export async function startWithRetry(): Promise<void> {
       }
 
       break;
+    case "releaseLineNotYetAdvanced":
     case "validationFailed":
     case "idConflict":
     case "commandConflict":
+    case "releaseLineAdvanced":
     case "seatRelayFull":
       console.error(started.error.message);
       break;

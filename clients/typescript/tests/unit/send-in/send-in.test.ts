@@ -159,7 +159,7 @@ describe("a send whose statement the core answers", () => {
 
   test("RELEASE_LINE_ADVANCED names the stored stage, this build's line, and the fence", async () => {
     const record = errorRecord(
-      { kind: "releaseLineAdvanced", stored: { kind: "migrating", from: 1, to: 2 }, own: 1, seen: { kind: "fenceAnswered" } },
+      { kind: "releaseLineAdvanced", stored: { kind: "migrating", from: 1, to: 2 }, ownLine: 1, seen: { kind: "fenceAnswered" } },
       "USABLE_NOTHING_WRITTEN",
       "NEVER",
     );
@@ -173,14 +173,14 @@ describe("a send whose statement the core answers", () => {
       transactionAfter: "USABLE_NOTHING_WRITTEN",
       retry: "NEVER",
       stored: { kind: "migrating", from: 1, to: 2 },
-      own: 1,
+      ownLine: 1,
       seen: { kind: "fenceAnswered" },
     });
   });
 
   test("RELEASE_LINE_NOT_YET_ADVANCED is retried after the line settles", async () => {
     const record = errorRecord(
-      { kind: "releaseLineNotYetAdvanced", stored: { kind: "settled", line: 1 }, own: 2 },
+      { kind: "releaseLineNotYetAdvanced", stored: { kind: "settled", line: 1 }, ownLine: 2 },
       "USABLE_NOTHING_WRITTEN",
       "AFTER_LINE_SETTLES",
     );
@@ -309,7 +309,7 @@ describe("a statement that the caller's driver fails", () => {
       {
         kind: "releaseLineAdvanced",
         stored: { kind: "settled", line: 2 },
-        own: 1,
+        ownLine: 1,
         seen: { kind: "missingFunction", sqlState: "42883" },
       },
       "ABORTED",

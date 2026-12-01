@@ -613,10 +613,11 @@ bun app.ts check --live
 | Exit code | Meaning |
 |---|---|
 | 0 | Stopped at `SIGTERM` or `SIGINT` after the drain, the check passed, or `upgrade` ended with the database at this build's release line |
-| 1 | A refused check or profile, a failed start, a failed run, an address that does not bind, an `upgrade` that did not settle this build's line, a command that threw |
+| 1 | A refused check or profile, a failed start (`RELEASE_LINE_NOT_YET_ADVANCED` included), a failed run, an address that does not bind, an `upgrade` that did not settle this build's line, a command that threw |
 | 2 | Arguments that do not parse, no command, an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats; the core ended the process (it fails closed) |
 | 79 | `worker`: the worker lost its liveness lock; the core ended the process (it fails closed) |
+| 82 | `worker`: superseded, do not restart. An advance of the release line superseded the running worker and it drained (`cli.run` ends the process after its log wait), or the start met a database whose line moved past this build (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`). A worker that finds the database past its line while it runs is ended at once, with no drain, and exits 82 too, also when its stop ends first or fails. The exit code of each run end is the `exitCode` that the core gives. Set `RestartPreventExitStatus=82` in systemd. An abandoned advance request keeps every older worker stopped with 82 until `horsies upgrade` runs again or one older worker starts and withdraws it |
 
 ### The child command
 

@@ -80,6 +80,7 @@ node main.ts worker --profile default --metrics-listen 0.0.0.0:9464
 - A `--metrics-listen` value that the core refuses is an argument error: exit code 2. An address that does not bind does not stop the worker. See [When the Address Does Not Bind](/horsies/observability/metrics/#when-the-address-does-not-bind).
 - The check of the app runs before the worker starts. A refused check writes its report on stderr and exits with code 1. The other causes of exit code 1 are on [Worker Setup](/horsies/typescript/workers/worker-setup/#run-a-worker).
 - `SIGTERM` or `SIGINT` stops the worker. It drains within the drain timeout of the profile and exits with code 0. A later signal writes one line and changes nothing. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown).
+- A worker that an advance of the release line superseded drains and exits with code 82. A start that the release line refuses exits with code 82 (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`) or 1 (`RELEASE_LINE_NOT_YET_ADVANCED`). A running worker whose line the database no longer admits (the line moved back) fails with `RELEASE_LINE_NOT_YET_ADVANCED` and exits with code 1. See [Exit Code 82](#exit-code-82).
 
 ### `check`
 
@@ -256,15 +257,16 @@ The fields of the core's records are on [Logs](/horsies/observability/logs/).
 
 ## Exit Codes
 
-The exit codes of `cli.run` in a process that runs a command:
+The exit codes of `cli.run` in a process that runs a command. For `worker`, the exit code of a run end is the `exitCode` of `WorkerRunEnded`, which the core gives; a refusal before the run exits 1.
 
 | Code | Meaning |
 |------|---------|
 | 0 | The worker, the scheduler, the web server or the metrics server stopped at `SIGTERM` or `SIGINT`, the check passed, or `upgrade` ended with the database at this build's release line |
-| 1 | Any other end: a refused check, a refused profile, a start that failed, a worker that failed, an address that does not bind, an `upgrade` that did not settle this build's line, or a command that threw |
+| 1 | Any other end of the core, and every refusal before the run: a refused check, a refused profile, a start that failed (other than the two start causes of 82), a worker that failed, an address that does not bind, an `upgrade` that did not settle this build's line, or a command that threw |
 | 2 | Arguments that do not parse, no command, or an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| 82 | `worker`: superseded, do not restart. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). A build of the newer line replaces it. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
 
 A worker child ends with one of these codes. The worker reads the code to name how the child ended.
 
@@ -280,6 +282,22 @@ A worker child ends with one of these codes. The worker reads the code to name h
 | 81 | A shared thread child reached `recycle.above` while it held runs. See [Thread Seats](/horsies/typescript/workers/thread-seats/#the-memory-bound-of-the-child) |
 | 83 | The claim lease of the child ended while it held a run: the worker confirmed none of the claims of its runs within its fail-closed window (for example, the worker process was stopped). The child ended itself with every run it held |
 | 173 | A provider or a child start hook threw, rejected or ran past its bound |
+
+### Exit Code 82
+
+Exit code 82 means "superseded, do not restart". `<entry> worker` exits with it in two cases:
+
+- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks and ended its liveness row. The run ends with `{ kind: "superseded", toLine, reason }` (`toLine`: the line that the advance moves to); `cli.run` waits at most 2,000 ms for the core log records, then ends the process with the `exitCode` of the run end, which is 82. The core gives that code: the command has no exit rule of its own. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and ends the run `superseded` with the reason `ADVANCED_WHILE_RUNNING` at once, with no drain, and the process exits 82; the fail-closed watchdog ends the process with 82 when the run does not end first. If the stop of the worker ends first, the exit is 82 too, also after a failed stop; the stop error is logged. An advance request together with a stop error ends the run with that error: the exit is 1.
+- A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from the line of this build runs (`RELEASE_LINE_SUPERSEDED`).
+
+A build of the newer line replaces the worker. Do not restart the same build:
+
+- systemd: set `RestartPreventExitStatus=82`.
+- Kubernetes: the pod restarts and exits 82 again until the rollout replaces it. Such a restart takes no lock and does not delay the advance.
+
+A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
+
+An abandoned advance request stops the whole older fleet until an operator acts. When the `horsies upgrade` run dies during the drain, the request stays with no holder. Every worker of the older line has stopped with 82, and a supervisor that does not restart on 82 keeps them stopped. To resume, run `horsies upgrade` with the newer build again (it continues the drain), or start one worker of the older line: a worker that finds an abandoned request of its own line withdraws it, and the fleet resumes on the older line.
 
 ## The `horsies` Bin
 

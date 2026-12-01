@@ -278,7 +278,9 @@ npx horsies skills install --target DIR [--force]
   commands on Bun.
 - Exit codes of the entry: 0 after an operator stop, a passing check or an
   `upgrade` that ends with the database at this build's release line, 1 for
-  a failure, 2 for arguments that do not parse.
+  a failure, 2 for arguments that do not parse, 82 for a `worker` that an
+  advance of the release line superseded ("superseded, do not restart").
+  The core gives the exit code of a worker run end (`WorkerRunEnded.exitCode`).
 - `upgrade` advances the release line of the app's database to this build's
   line: run it once per contract change, before the workers of the new build
   start. `SIGTERM` or `SIGINT` cancels it at its next safe point. A refused

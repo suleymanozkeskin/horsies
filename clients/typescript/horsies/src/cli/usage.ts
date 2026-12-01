@@ -25,6 +25,13 @@ export const EXIT_FAILED: CommandExitCode = 1;
 /** Arguments that do not parse. */
 export const EXIT_USAGE: CommandExitCode = 2;
 
+/**
+ * The exit code of the `worker` command: a code of every command, or the exit code that the core gives to a run end
+ * (`WorkerRunEnded.exitCode`: 0, 1 or 82). No other command takes a code from the core, so the type of the other
+ * commands stays `CommandExitCode`.
+ */
+export type WorkerExitCode = number;
+
 /** Where a command writes its lines. */
 export interface CommandOutput {
   /** Write one line to stdout. */

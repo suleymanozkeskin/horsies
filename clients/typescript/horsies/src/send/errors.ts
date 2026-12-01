@@ -1,6 +1,6 @@
 // The errors of a send: the task send catalog of the core, generated (`src/_catalog/task_send_errors.ts`), told apart
-// by `kind`. The two errors that `resend` takes carry the contract's types and hold the prepared payload in a
-// member that is not enumerable, so `JSON.stringify` of an error never holds the input.
+// by `kind`. The errors that `resend` takes carry the contract's types and hold the prepared payload in a member that
+// is not enumerable, so `JSON.stringify` of an error never holds the input.
 
 import type { CoreCause, NoCause } from "../_catalog/error_detail.ts";
 import {
@@ -11,6 +11,8 @@ import {
   type TaskSendIdempotencyKeyConflict,
   type TaskSendPayloadMismatch,
   type TaskSendPayloadTooLarge,
+  type TaskSendReleaseLineAdvanced,
+  type TaskSendReleaseLineNotYetAdvanced,
   type TaskSendSuppressed,
   type TaskSendValidationFailed,
 } from "../_catalog/task_send_errors.ts";
@@ -28,10 +30,16 @@ export type SentTypes<O, E extends string> = { readonly output: O; readonly code
 export type WithSentTypes<V, O, E extends string> = V & { readonly [sentTypes]?: SentTypes<O, E> };
 
 /**
- * The send error that `resend` takes: the row may or may not exist (`ENQUEUE_FAILED`). It leaves out
- * `IDEMPOTENCY_KEY_CONFLICT` (`retryable: false`): a repeat of the same send does not complete it.
+ * A send error that `resend` takes: the row may or may not exist (`ENQUEUE_FAILED`), or the database does not admit
+ * the release line of this build yet (`RELEASE_LINE_NOT_YET_ADVANCED`; nothing was written, and the resend succeeds
+ * after the advance settles). It leaves out `IDEMPOTENCY_KEY_CONFLICT` and `RELEASE_LINE_ADVANCED`
+ * (`retryable: false`): a repeat of the same send does not complete either.
  */
-export type RetryableSendError<O, E extends string> = WithSentTypes<TaskSendEnqueueFailed, O, E>;
+export type RetryableSendError<O, E extends string> = WithSentTypes<
+  TaskSendEnqueueFailed | TaskSendReleaseLineNotYetAdvanced,
+  O,
+  E
+>;
 
 /** A send error of the task send catalog, or the seat relay at its bound. */
 export type SendFailure =
@@ -41,6 +49,8 @@ export type SendFailure =
   | TaskSendPayloadMismatch
   | TaskSendPayloadTooLarge
   | TaskSendIdempotencyKeyConflict
+  | TaskSendReleaseLineAdvanced
+  | TaskSendReleaseLineNotYetAdvanced
   | SeatRelayFull;
 
 /** The error of a send, told apart by `kind`. */
@@ -50,6 +60,7 @@ export type TaskSendError<O, E extends string> =
   | TaskSendPayloadMismatch
   | TaskSendPayloadTooLarge
   | TaskSendIdempotencyKeyConflict
+  | TaskSendReleaseLineAdvanced
   | SeatRelayFull
   | RetryableSendError<O, E>;
 

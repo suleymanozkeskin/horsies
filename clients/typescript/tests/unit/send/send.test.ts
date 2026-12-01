@@ -41,6 +41,7 @@ import {
   rawKeyConflict,
   rawPayloadMismatch,
   rawPayloadTooLarge,
+  rawReleaseLineRefused,
   rawValidationFailed,
   SENT_AT_MICROS,
   TASK_ID,
@@ -136,7 +137,9 @@ function retryable(raw: Parameters<typeof sendErrorOfRaw>[0]): RetryableSendErro
 
   switch (error.code) {
     case "ENQUEUE_FAILED":
+    case "RELEASE_LINE_NOT_YET_ADVANCED":
       return error;
+    case "RELEASE_LINE_ADVANCED":
     case "IDEMPOTENCY_KEY_CONFLICT":
     case "SEND_SUPPRESSED":
     case "VALIDATION_FAILED":
@@ -332,6 +335,59 @@ describe("the send error codes", () => {
     assert.equal(error !== "sent" ? JSON.stringify(error).includes('"retryable":false') : false, true);
   });
 
+  test("RELEASE_LINE_ADVANCED from the enqueue: not retryable, with the task id, the stored line and the own line", async () => {
+    const { context } = harness({
+      script: { enqueued: [{ kind: "failed", error: rawReleaseLineRefused("report", "TaskSendReleaseLineAdvanced") }] },
+    });
+
+    const error = await sendReport(context);
+
+    assert.deepEqual(
+      error !== "sent" && error.kind === "releaseLineAdvanced"
+        ? [error.code, error.retryable, error.taskId, error.stored, error.ownLine, error.payload.taskName]
+        : [],
+      ["RELEASE_LINE_ADVANCED", false, TASK_ID, "Settled(3)", 2, "report"],
+    );
+    assert.deepEqual(error !== "sent" ? Object.keys(error) : [], ["kind", "code", "retryable", "taskId", "stored", "ownLine"]);
+  });
+
+  test("RELEASE_LINE_NOT_YET_ADVANCED from the enqueue: retryable, with the task id, the stored line and the own line", async () => {
+    const { context } = harness({
+      script: { enqueued: [{ kind: "failed", error: rawReleaseLineRefused("report", "TaskSendReleaseLineNotYetAdvanced") }] },
+    });
+
+    const error = await sendReport(context);
+
+    assert.deepEqual(
+      error !== "sent" && error.kind === "releaseLineNotYetAdvanced"
+        ? [error.code, error.retryable, error.taskId, error.stored, error.ownLine, error.payload.taskName]
+        : [],
+      ["RELEASE_LINE_NOT_YET_ADVANCED", true, TASK_ID, "Settled(3)", 2, "report"],
+    );
+    assert.deepEqual(error !== "sent" ? Object.keys(error) : [], ["kind", "code", "retryable", "taskId", "stored", "ownLine"]);
+  });
+
+  test("a release line outside 1 to 65535 is a defect of the bridge that names the slot, never a clamp", () => {
+    const raw = rawReleaseLineRefused("report", "TaskSendReleaseLineAdvanced");
+
+    const withLine = (line: bigint): Parameters<typeof sendErrorOfRaw>[0] => ({
+      ...raw,
+      slots: raw.slots.map((slot) => (slot.name === "own_line" ? { name: slot.name, value: { kind: "integer", value: line } as const } : slot)),
+    });
+
+    const lineOf = (line: bigint): unknown => {
+      const error = sendErrorOfRaw(withLine(line));
+
+      return error.kind === "releaseLineAdvanced" ? error.ownLine : error.kind;
+    };
+
+    assert.deepEqual([lineOf(1n), lineOf(65_535n)], [1, 65_535]);
+
+    for (const outside of [0n, 65_536n, -1n, 2n ** 64n]) {
+      assert.throws(() => lineOf(outside), /releaseLineOfNative: own_line is -?\d+, outside the release lines 1 to 65535/u);
+    }
+  });
+
   test("the payload of an error is not in JSON.stringify of the error", async () => {
     const { context } = harness({ script: { enqueued: [{ kind: "failed", error: rawEnqueueFailed("report", true) }] } });
     const error = await sendReport(context);
@@ -390,6 +446,18 @@ describe("the resend rule", () => {
 
     assert.equal(codeOf(await sendReport(context)), "ENQUEUE_FAILED");
     assert.equal(producer.enqueues.length, 1);
+  });
+
+  test("on: a refusal of the release line is not sent again, RELEASE_LINE_NOT_YET_ADVANCED included", async () => {
+    for (const className of ["TaskSendReleaseLineAdvanced", "TaskSendReleaseLineNotYetAdvanced"] as const) {
+      const { context, producer, pauses } = harness({
+        resend: true,
+        script: { enqueued: [{ kind: "failed", error: rawReleaseLineRefused("report", className) }] },
+      });
+
+      assert.notEqual(codeOf(await sendReport(context)), "sent", className);
+      assert.deepEqual([producer.enqueues.length, pauses], [1, []], className);
+    }
   });
 
   test("on: an IDEMPOTENCY_KEY_CONFLICT is not sent again", async () => {
@@ -481,6 +549,32 @@ describe("resend", () => {
     assert.equal(producer.prepares.length, 0);
   });
 
+  test("of RELEASE_LINE_NOT_YET_ADVANCED: one REPEAT enqueue of the payload, under the same task id", async () => {
+    const { context, producer } = harness();
+    const retried = await resend(context, retryable(rawReleaseLineRefused("report", "TaskSendReleaseLineNotYetAdvanced")));
+
+    assert.equal(retried.ok ? retried.value.taskId : "", TASK_ID);
+    assert.deepEqual(
+      producer.enqueues.map((call) => [call.sendKind, call.request.taskId, call.request.inputJson]),
+      [["REPEAT", TASK_ID, '{"n":1}']],
+    );
+    assert.equal(producer.prepares.length, 0);
+  });
+
+  test("of RELEASE_LINE_ADVANCED (not retryable): VALIDATION_FAILED that names the code, and no enqueue", async () => {
+    const { context, producer } = harness();
+    const advanced = sendErrorOfRaw(rawReleaseLineRefused("report", "TaskSendReleaseLineAdvanced"));
+    // SAFETY: a JavaScript caller can pass an error that the type of resend refuses.
+    const retried = await resend(context, advanced as unknown as RetryableSendError<number, string>);
+
+    assert.equal(retried.ok ? "" : retried.error.code, "VALIDATION_FAILED");
+    assert.equal(
+      retried.ok ? "" : retried.error.message,
+      "resend takes ENQUEUE_FAILED and RELEASE_LINE_NOT_YET_ADVANCED only; RELEASE_LINE_ADVANCED is not retryable",
+    );
+    assert.deepEqual(producer.enqueues, []);
+  });
+
   test("of a payload with a key and no key horizon: a ClientDefect, and no enqueue", async () => {
     const { context, producer } = harness();
     const raw = rawEnqueueFailed("report", true);
@@ -515,7 +609,7 @@ describe("resend", () => {
     assert.equal(retried.ok ? "" : retried.error.code, "VALIDATION_FAILED");
     assert.equal(
       retried.ok ? "" : retried.error.message,
-      "resend takes ENQUEUE_FAILED only; IDEMPOTENCY_KEY_CONFLICT is not retryable",
+      "resend takes ENQUEUE_FAILED and RELEASE_LINE_NOT_YET_ADVANCED only; IDEMPOTENCY_KEY_CONFLICT is not retryable",
     );
     assert.deepEqual(producer.enqueues, []);
   });
@@ -529,7 +623,7 @@ describe("resend", () => {
     assert.equal(retried.ok ? "" : retried.error.code, "VALIDATION_FAILED");
     assert.equal(
       retried.ok ? "" : retried.error.message,
-      "resend takes ENQUEUE_FAILED only; PAYLOAD_MISMATCH is not retryable",
+      "resend takes ENQUEUE_FAILED and RELEASE_LINE_NOT_YET_ADVANCED only; PAYLOAD_MISMATCH is not retryable",
     );
     assert.deepEqual(producer.enqueues, []);
   });

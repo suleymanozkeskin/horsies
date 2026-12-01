@@ -96,6 +96,24 @@ export interface DatabaseWaitInsideTask {
   readonly message: string;
 }
 
+export interface DatabaseReleaseLineAdvanced {
+  readonly kind: "releaseLineAdvanced";
+  readonly code: "RELEASE_LINE_ADVANCED";
+  readonly retryable: false;
+  readonly message: string;
+  readonly stored: string;
+  readonly ownLine: number;
+}
+
+export interface DatabaseReleaseLineNotYetAdvanced {
+  readonly kind: "releaseLineNotYetAdvanced";
+  readonly code: "RELEASE_LINE_NOT_YET_ADVANCED";
+  readonly retryable: true;
+  readonly message: string;
+  readonly stored: string;
+  readonly ownLine: number;
+}
+
 export type DatabaseCoreError =
   | DatabaseOperationFailed
   | DatabaseEnqueueFailed
@@ -105,14 +123,18 @@ export type DatabaseCoreError =
   | DatabaseInvalidTaskOptions
   | DatabaseInvalidInput
   | DatabaseListenerDisabled
-  | DatabaseWaitInsideTask;
+  | DatabaseWaitInsideTask
+  | DatabaseReleaseLineAdvanced
+  | DatabaseReleaseLineNotYetAdvanced;
 
 export type DatabaseCoreEnqueueError =
   | DatabaseEnqueueFailed
   | DatabasePayloadMismatch
   | DatabaseIdempotencyKeyConflict
   | DatabaseInvalidTaskOptions
-  | DatabaseInvalidInput;
+  | DatabaseInvalidInput
+  | DatabaseReleaseLineAdvanced
+  | DatabaseReleaseLineNotYetAdvanced;
 
 export interface NativeDatabaseOperationFailed {
   readonly class: "DatabaseOperationFailed";
@@ -186,6 +208,24 @@ export interface NativeDatabaseWaitInsideTask {
   };
 }
 
+export interface NativeDatabaseReleaseLineAdvanced {
+  readonly class: "DatabaseReleaseLineAdvanced";
+  readonly slots: {
+    readonly message: string;
+    readonly stored: string;
+    readonly own_line: bigint;
+  };
+}
+
+export interface NativeDatabaseReleaseLineNotYetAdvanced {
+  readonly class: "DatabaseReleaseLineNotYetAdvanced";
+  readonly slots: {
+    readonly message: string;
+    readonly stored: string;
+    readonly own_line: bigint;
+  };
+}
+
 /** The value that the bridge gives: the class name and the instance slots by core name. */
 export type NativeDatabaseCoreError =
   | NativeDatabaseOperationFailed
@@ -196,7 +236,22 @@ export type NativeDatabaseCoreError =
   | NativeDatabaseInvalidTaskOptions
   | NativeDatabaseInvalidInput
   | NativeDatabaseListenerDisabled
-  | NativeDatabaseWaitInsideTask;
+  | NativeDatabaseWaitInsideTask
+  | NativeDatabaseReleaseLineAdvanced
+  | NativeDatabaseReleaseLineNotYetAdvanced;
+
+const MIN_RELEASE_LINE = 1n;
+const MAX_RELEASE_LINE = 65_535n;
+
+function releaseLineOfNative(line: bigint, subject: string): number {
+  if (line < MIN_RELEASE_LINE || line > MAX_RELEASE_LINE) {
+    throw new Error(
+      `releaseLineOfNative: ${subject} is ${String(line)}, outside the release lines ${String(MIN_RELEASE_LINE)} to ${String(MAX_RELEASE_LINE)}`,
+    );
+  }
+
+  return Number(line);
+}
 
 function unknownClass(converter: string, raw: { readonly class: string }): never {
   throw new Error(`${converter}: unknown class name ${raw.class}`);
@@ -496,6 +551,40 @@ export function databaseCoreErrorFromNative(raw: NativeDatabaseCoreError): Datab
         code: "WAIT_INSIDE_TASK",
         retryable: false,
         message: raw.slots.message,
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "DatabaseReleaseLineAdvanced": {
+      const value: DatabaseReleaseLineAdvanced = {
+        kind: "releaseLineAdvanced",
+        code: "RELEASE_LINE_ADVANCED",
+        retryable: false,
+        message: raw.slots.message,
+        stored: raw.slots.stored,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
+      };
+
+      return Object.freeze(
+        Object.defineProperties(value, {
+          message: { enumerable: false },
+        }),
+      );
+    }
+
+    case "DatabaseReleaseLineNotYetAdvanced": {
+      const value: DatabaseReleaseLineNotYetAdvanced = {
+        kind: "releaseLineNotYetAdvanced",
+        code: "RELEASE_LINE_NOT_YET_ADVANCED",
+        retryable: true,
+        message: raw.slots.message,
+        stored: raw.slots.stored,
+        ownLine: releaseLineOfNative(raw.slots.own_line, "own_line"),
       };
 
       return Object.freeze(

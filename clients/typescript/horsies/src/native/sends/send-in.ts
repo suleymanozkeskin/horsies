@@ -79,10 +79,10 @@ export type SendInErrorDetail =
   | {
       readonly kind: "releaseLineAdvanced";
       readonly stored: ReleaseLineStageRecord;
-      readonly own: number;
+      readonly ownLine: number;
       readonly seen: LineAdvanceSeenRecord;
     }
-  | { readonly kind: "releaseLineNotYetAdvanced"; readonly stored: ReleaseLineStageRecord; readonly own: number }
+  | { readonly kind: "releaseLineNotYetAdvanced"; readonly stored: ReleaseLineStageRecord; readonly ownLine: number }
   | {
       readonly kind: "transactionOnOtherDatabase";
       readonly database: string;

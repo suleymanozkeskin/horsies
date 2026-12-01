@@ -235,6 +235,14 @@ describe("cli.run", () => {
     assert.deepEqual(table.calls, [["check", "--live"]]);
   });
 
+  test("a worker command that resolves with 82 ends the process with 82 after the wait for the core log records", async () => {
+    const table: CommandTable = { ...recordingTable(0), worker: async () => 82 };
+    const deps = fakeDeps(main("worker", "--profile", "io"), table, ["waiting", "waiting", "empty"]);
+
+    assert.equal(await endedCode(runCli(testApp(), deps)), 82);
+    assert.deepEqual(deps.pauses, [EXIT_LOG_POLL_MS, EXIT_LOG_POLL_MS]);
+  });
+
   test("an unknown command ends the process with 2 and the usage", async () => {
     const deps = fakeDeps(main("serve"), recordingTable(0));
 
