@@ -1,5 +1,5 @@
 //! The send of a task in a transaction that the caller owns
-//! (`horsies_send_in`, migration 1018), and the answers of commands
+//! (`horsies_send_in`, migration 1019), and the answers of commands
 //! (`horsies_command_result`).
 //!
 //! - A send in the caller's transaction is a command. Its id
@@ -16,10 +16,12 @@
 //!   ([`classify_send_in_failure`]): a missing function or table is
 //!   [`TaskSendInError::HorsiesSchemaMissing`], or
 //!   [`TaskSendInError::ReleaseLineAdvanced`] when the database moved past
-//!   this build's line.
+//!   this build's line, or [`TaskSendInError::ReleaseLineNotRead`] when the
+//!   read of the stored line failed.
 //! - The answer of a command is read later, after the caller's commit
-//!   ([`CommandResult`]). A command that has not committed, rolled back, or
-//!   outlived its retention is [`CommandResult::NotRecorded`].
+//!   ([`CommandResult`]). A command that has not committed, rolled back,
+//!   wrote nothing, or outlived its retention is
+//!   [`CommandResult::NotRecorded`].
 //!
 //! The catalogs of this module ([`TaskSendInError`], [`CommandResult`],
 //! [`TaskSendApplied`], [`TaskSendRefused`], [`CommandReadError`],
@@ -121,14 +123,20 @@ pub enum TaskSendApplied {
     KeyReplayed { task_id: Uuid },
 }
 
-/// The refused answer of a task send. The send wrote nothing but its
-/// answer.
+/// The refused answer of a task send. The send created no task and claimed
+/// no key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskSendRefused {
     /// The idempotency key holds the task `holder_task_id` with another
-    /// command.
+    /// command. A send in the caller's transaction records this answer.
     KeyConflict { holder_task_id: Uuid },
-    /// The database has no retention class `class_key`.
+    /// The database has no retention class `class_key` in the snapshot of
+    /// the statement. A send in the caller's transaction records no answer
+    /// for it, so the command id stays unused: a new transaction can send
+    /// the same command once the class is registered (the schema install of
+    /// the app's handle registers the classes of the app's config). Under
+    /// `REPEATABLE READ` or `SERIALIZABLE` the snapshot is the caller's
+    /// transaction's: a class registered after it is not seen.
     RetentionClassNotRegistered { class_key: String },
 }
 
@@ -160,7 +168,8 @@ pub enum CommandResult<A, R> {
     /// command whose statement ran in the horsies database never has it.
     Pending,
     /// No record of the command: its transaction has not committed, it
-    /// rolled back, or the answer is past its retention.
+    /// rolled back, the command wrote nothing (a retention class that is not
+    /// registered), or the answer is past its retention.
     NotRecorded,
 }
 
@@ -254,13 +263,19 @@ pub enum SendInHandleError {
     /// installed, or it is older than this build.
     #[error("the horsies database has no installation table")]
     NoInstallationTable,
+    /// The schema install of the app's handle failed
+    /// ([`crate::broker::PostgresBroker::ensure_schema_initialized`]; a handle
+    /// of schema mode `MIGRATE_AND_VALIDATE` installs before the first send,
+    /// as a plain send does). Retry as [`BrokerError::is_retryable`] says.
+    #[error("the schema install of the app's handle failed: {0}")]
+    SchemaInstall(BrokerError),
 }
 
 impl SendInHandleError {
     /// Whether the cause may clear, so a repeat can succeed.
     pub fn transience(&self) -> Transience {
         match self {
-            Self::ClientFamily(error) => match error.is_retryable() {
+            Self::ClientFamily(error) | Self::SchemaInstall(error) => match error.is_retryable() {
                 true => Transience::Transient,
                 false => Transience::Permanent,
             },
@@ -277,8 +292,9 @@ pub enum CallerTransactionAfter {
     Unchanged,
     /// The statement ran and wrote nothing; the transaction is usable.
     UsableNothingWritten,
-    /// The statement wrote only the refused answer; the transaction is
-    /// usable. A commit records the refusal; a rollback removes it.
+    /// The statement wrote only the refused answer (a key conflict); the
+    /// transaction is usable. A commit records the refusal; a rollback
+    /// removes it.
     UsableAnswerWritten,
     /// The server aborted the transaction, or its connection is gone: roll
     /// it back.
@@ -301,6 +317,10 @@ pub enum SendInRetry {
     /// The database admits a newer line, or runs the advance migrations: the
     /// send can succeed after the line settles.
     AfterLineSettles,
+    /// The send can succeed in a new transaction once its cause is fixed:
+    /// the retention class of the send is registered. The statement wrote
+    /// nothing, so the same command id can be sent again.
+    InNewTransaction,
     /// A serialization failure, a deadlock or a lost connection: roll back
     /// and run the whole transaction again.
     WholeTransaction,
@@ -367,7 +387,8 @@ pub enum TaskSendInError<E> {
         expected: InstallationId,
         found: FoundInstallation,
     },
-    /// The statement refused the send; it wrote only its answer.
+    /// The statement refused the send. A key conflict wrote only its
+    /// answer; a retention class that is not registered wrote nothing.
     #[error("the send was refused: {0}")]
     Refused(TaskSendRefused),
     /// The database of the caller's transaction has no horsies schema, its
@@ -376,6 +397,22 @@ pub enum TaskSendInError<E> {
     HorsiesSchemaMissing {
         database: AppDatabaseName,
         sql_state: SqlStateCode,
+    },
+    /// The statement met a missing function or table (`sql_state`), and the
+    /// read of the stored release line on the app's handle failed
+    /// (`cause`): whether the database has no horsies schema or moved past
+    /// this build's line is not known. The server aborted the caller's
+    /// transaction. A read that waits behind a line transition (the settle
+    /// of an advance holds the line row) ends here at the handle's caller
+    /// deadline.
+    #[error(
+        "the send statement on app database {database} met a missing function or table \
+         ({sql_state}), and the release line read failed: {cause}"
+    )]
+    ReleaseLineNotRead {
+        database: AppDatabaseName,
+        sql_state: SqlStateCode,
+        cause: LineReadFailure,
     },
     /// The caller's driver failed the statement.
     #[error("the send statement failed on app database {database}: {driver_error}")]
@@ -414,12 +451,18 @@ impl<E> TaskSendInError<E> {
             | Self::TransactionOnOtherDatabase { .. } => {
                 CallerTransactionAfter::UsableNothingWritten
             }
-            Self::Refused(_) => CallerTransactionAfter::UsableAnswerWritten,
+            Self::Refused(TaskSendRefused::KeyConflict { .. }) => {
+                CallerTransactionAfter::UsableAnswerWritten
+            }
+            Self::Refused(TaskSendRefused::RetentionClassNotRegistered { .. }) => {
+                CallerTransactionAfter::UsableNothingWritten
+            }
             Self::ReleaseLineAdvanced {
                 seen: LineAdvanceSeen::MissingFunction { .. },
                 ..
             }
             | Self::HorsiesSchemaMissing { .. }
+            | Self::ReleaseLineNotRead { .. }
             | Self::StatementFailed { .. } => CallerTransactionAfter::Aborted,
             Self::RowRefused { .. } => CallerTransactionAfter::MayHaveWritten,
         }
@@ -434,6 +477,13 @@ impl<E> TaskSendInError<E> {
                 Transience::Permanent => SendInRetry::Never,
             },
             Self::ReleaseLineNotYetAdvanced { .. } => SendInRetry::AfterLineSettles,
+            Self::Refused(TaskSendRefused::RetentionClassNotRegistered { .. }) => {
+                SendInRetry::InNewTransaction
+            }
+            Self::ReleaseLineNotRead { cause, .. } => match cause.transience() {
+                Transience::Transient => SendInRetry::WhenCauseClears,
+                Transience::Permanent => SendInRetry::Never,
+            },
             Self::StatementFailed { sql_state, .. } => statement_retry(*sql_state),
             Self::Suppressed
             | Self::ValidationFailed { .. }
@@ -442,9 +492,37 @@ impl<E> TaskSendInError<E> {
             | Self::TransactionNotUsable { .. }
             | Self::ReleaseLineAdvanced { .. }
             | Self::TransactionOnOtherDatabase { .. }
-            | Self::Refused(_)
+            | Self::Refused(TaskSendRefused::KeyConflict { .. })
             | Self::HorsiesSchemaMissing { .. }
             | Self::RowRefused { .. } => SendInRetry::Never,
+        }
+    }
+}
+
+/// Why the stored release line could not be read after the statement met a
+/// missing function or table.
+#[derive(Debug, thiserror::Error)]
+pub enum LineReadFailure {
+    /// The app's handle was closed, and its pools could not be opened
+    /// again: the connection settings were refused. Not retryable.
+    #[error("the app's handle could not connect: {0}")]
+    PoolsNotReopened(PoolSettingsError),
+    /// The read failed or ran past the caller deadline of the handle's main
+    /// pool ([`LineReadFailure::transience`]).
+    #[error("the release line read failed: {0}")]
+    ReadFailed(StatementFailure),
+    /// The stored line does not decode: a defect of the stored row or of the
+    /// reader. Not retryable.
+    #[error("the stored release line does not decode: {detail}")]
+    LineUnreadable { detail: String },
+}
+
+impl LineReadFailure {
+    /// Whether the cause may clear, so a repeat of the read can answer.
+    pub fn transience(&self) -> Transience {
+        match self {
+            Self::ReadFailed(failure) => failure.transience(),
+            Self::PoolsNotReopened(_) | Self::LineUnreadable { .. } => Transience::Permanent,
         }
     }
 }
@@ -495,7 +573,7 @@ pub fn classify_send_in_failure(sql_state: SqlStateOf) -> SendInFailure {
     }
 }
 
-/// `horsies_send_in` (migration 1018): one first send of a task in the
+/// `horsies_send_in` (migration 1019): one first send of a task in the
 /// caller's transaction. Parameters in order: the release line of the
 /// build, the installation id of the caller's handle, the command id (the
 /// task id), task name, queue name, priority, input, task options,
@@ -579,8 +657,9 @@ pub(crate) static SEND_IN_COLUMNS: [CallerColumn; 7] = [
 /// What the row of [`SEND_IN`] answered when the send is not queued.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendInRefusal {
-    /// `REFUSED_KEY_CONFLICT` or `REFUSED_RETENTION_CLASS_NOT_REGISTERED`:
-    /// the statement wrote only its answer.
+    /// `REFUSED_KEY_CONFLICT` (the statement wrote only its answer) or
+    /// `REFUSED_RETENTION_CLASS_NOT_REGISTERED` (the statement wrote
+    /// nothing).
     Refused(TaskSendRefused),
     /// `RELEASE_LINE_ADVANCED`, with the stored line of the row.
     ReleaseLineAdvanced { stored: LineStage },
@@ -814,7 +893,6 @@ pub enum RecordedCommand {
         command_kind: String,
         answer: String,
         subject_task_id: Option<Uuid>,
-        class_key: Option<String>,
     },
     /// No answer row, and a live or history task holds the id.
     Task,
@@ -825,8 +903,10 @@ pub enum RecordedCommand {
 /// The task-send answer of what the read found for `command_id`. Pure.
 ///
 /// Errors: [`CommandReadError::AnswerUnreadable`] for an answer row of
-/// another command kind, an unknown answer, or columns that its answer does
-/// not set.
+/// another command kind, an unknown answer, or an answer without its
+/// subject task. A send in the caller's transaction records no answer for a
+/// retention class that is not registered, so this read never gives
+/// [`TaskSendRefused::RetentionClassNotRegistered`].
 pub fn task_send_result(
     command_id: CommandId,
     recorded: RecordedCommand,
@@ -841,27 +921,18 @@ pub fn task_send_result(
             command_kind,
             answer,
             subject_task_id,
-            class_key,
-        } => match (
-            command_kind.as_str(),
-            answer.as_str(),
-            subject_task_id,
-            class_key,
-        ) {
-            ("TASK_SEND", "KEY_REPLAYED", Some(task_id), None) => {
+        } => match (command_kind.as_str(), answer.as_str(), subject_task_id) {
+            ("TASK_SEND", "KEY_REPLAYED", Some(task_id)) => {
                 Ok(CommandResult::Applied(TaskSendApplied::KeyReplayed {
                     task_id,
                 }))
             }
-            ("TASK_SEND", "KEY_CONFLICT", Some(holder_task_id), None) => {
+            ("TASK_SEND", "KEY_CONFLICT", Some(holder_task_id)) => {
                 Ok(CommandResult::Refused(TaskSendRefused::KeyConflict {
                     holder_task_id,
                 }))
             }
-            ("TASK_SEND", "RETENTION_CLASS_NOT_REGISTERED", None, Some(class_key)) => Ok(
-                CommandResult::Refused(TaskSendRefused::RetentionClassNotRegistered { class_key }),
-            ),
-            (kind, answer, _, _) => Err(unreadable(format!(
+            (kind, answer, _) => Err(unreadable(format!(
                 "answer {answer:?} of kind {kind:?} with columns that no task-send answer has"
             ))),
         },

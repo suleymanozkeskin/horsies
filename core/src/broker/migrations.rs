@@ -57,11 +57,13 @@
 //!   Version 1016 (`1016_release_unstarted_attempt.sql`) adds
 //!   `horsies_release_unstarted_attempt`, the release of an attempt whose
 //!   child ran no task code, from CLAIMED or from RUNNING with no
-//!   finalizing marker. Version 1018 (`1018_send_in.sql`) adds
+//!   finalizing marker. Version 1019 (`1019_send_in.sql`) adds
 //!   `horsies_send_in`, the send of a task in a transaction that the caller
 //!   owns, the answers of commands (`horsies_command_answers`), their read
 //!   (`horsies_command_result`) and their cleanup
-//!   (`horsies_command_answer_cleanup`).
+//!   (`horsies_command_answer_cleanup`), and replaces
+//!   `horsies_key_reservation_claim` in place: it reads a found reservation
+//!   `FOR KEY SHARE`.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -275,8 +277,8 @@ pub(crate) const KEY_HORIZON_VALIDATE_MIGRATION_VERSION: i64 = 1015;
 pub(crate) const RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION: i64 = 1016;
 
 /// Version of the migration that adds the send of a task in the caller's
-/// transaction and the answers of commands (`core/migrations/1018_send_in.sql`).
-pub(crate) const SEND_IN_MIGRATION_VERSION: i64 = 1018;
+/// transaction and the answers of commands (`core/migrations/1019_send_in.sql`).
+pub(crate) const SEND_IN_MIGRATION_VERSION: i64 = 1019;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
@@ -366,8 +368,8 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 17] = [
     ),
     (
         SEND_IN_MIGRATION_VERSION,
-        "1018_send_in.sql",
-        include_str!("../../migrations/1018_send_in.sql"),
+        "1019_send_in.sql",
+        include_str!("../../migrations/1019_send_in.sql"),
     ),
 ];
 
@@ -820,12 +822,14 @@ const MIGRATION_SOURCES: [MigrationSource; 18] = [
     },
     // The migration changes no existing table: it adds the table
     // horsies_command_answers with its index (built in the transaction on
-    // the new, empty table) and three functions, and writes no row. Online:
-    // no lock on an existing table.
+    // the new, empty table) and three functions, replaces
+    // horsies_key_reservation_claim in place (the lock of a found
+    // reservation), and writes no row. Online: no lock on an existing table;
+    // CREATE OR REPLACE FUNCTION locks only the function row of the catalog.
     MigrationSource {
         version: LATER_MIGRATION_FILES[16].0,
         description: "send in",
-        script: SqlScript::new("migration_1018_send_in", LATER_MIGRATION_FILES[16].2),
+        script: SqlScript::new("migration_1019_send_in", LATER_MIGRATION_FILES[16].2),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,

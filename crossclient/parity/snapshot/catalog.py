@@ -988,7 +988,6 @@ _COMMAND_ANSWERS: Final = TableRules(
         ('command_kind', EXACT),
         ('answer', EXACT),
         ('subject_task_id', TASK_ID),
-        ('class_key', EXACT),
         ('recorded_at', RUN_CLOCK),
         ('expires_at', ORDER),
     ),

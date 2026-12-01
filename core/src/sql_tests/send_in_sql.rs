@@ -1,8 +1,10 @@
-//! The send in the caller's transaction of migration 1018: the
+//! The send in the caller's transaction of migration 1019: the
 //! single-session cases (`cases/send_in_cases.sql`), and the cases of two
 //! sessions: the answer read before and after the caller's commit, a
-//! rollback, and two transactions that send one key (`READ COMMITTED` with
-//! a commit or a rollback of the first, and `REPEATABLE READ`).
+//! rollback, two transactions that send one key (`READ COMMITTED` with a
+//! commit or a rollback of the first, and `REPEATABLE READ`), and the lock
+//! that a replayed or refused send holds while the caller's transaction
+//! stays open.
 
 use std::time::Duration;
 
@@ -44,9 +46,60 @@ LANGUAGE sql AS $$
         'NO_CARRIER', NULL, NULL
     ) s
 $$;
+
+-- One plain keyed send (horsies_enqueue_task) of sin2.task as p_id, keyed with the digest of p_key_seed, with the
+-- fingerprint of p_fingerprint_seed. It returns outcome:task_id.
+CREATE FUNCTION sin2_plain_send(p_id uuid, p_key_seed text, p_fingerprint_seed text) RETURNS text
+LANGUAGE sql AS $$
+    SELECT e.outcome || ':' || e.task_id::text
+    FROM horsies_enqueue_task(
+        p_id, 'sin2.task', 'q_sin2', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(), 'NOW', NULL, NULL,
+        1::smallint, sha256(p_fingerprint_seed::bytea), 'FIRST_RUN', NULL, NULL, 'KEYED', sha256(p_key_seed::bytea),
+        1::smallint, interval '1 hour', 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line()
+    ) e
+$$;
+
+-- The write of the key's reservation at the end of its task, as the single move runs it
+-- (horsies_move_task_to_history) and as the batched move runs it (horsies_move_tasks_to_history).
+CREATE FUNCTION sin2_end_holder(p_key_seed text, p_holder uuid) RETURNS boolean LANGUAGE sql AS $$
+    SELECT horsies_key_reservation_terminalize(sha256(p_key_seed::bytea), p_holder, now())
+$$;
+
+CREATE FUNCTION sin2_end_holder_batch(p_key_seed text, p_holder uuid) RETURNS integer LANGUAGE sql AS $$
+    SELECT horsies_key_reservation_terminalize_batch(ARRAY[sha256(p_key_seed::bytea)], ARRAY[p_holder], now())
+$$;
+
+-- One FOR UPDATE NOWAIT attempt at the reservation of the key: LOCKED, or BUSY when another transaction holds a lock
+-- that conflicts with it (as a delete of the reservation would wait). The lock ends with the calling statement.
+CREATE FUNCTION sin2_try_lock_for_update(p_key_seed text) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM horsies_key_reservations
+    WHERE idempotency_key_digest = sha256(p_key_seed::bytea)
+    FOR UPDATE NOWAIT;
+    RETURN 'LOCKED';
+EXCEPTION WHEN lock_not_available THEN
+    RETURN 'BUSY';
+END
+$$;
 "#;
 
 const SEND_SQL: &str = "SELECT sin2_send($1, $2, $3)";
+
+const PLAIN_SEND_SQL: &str = "SELECT sin2_plain_send($1, $2, $3)";
+
+const END_HOLDER_SQL: &str = "SELECT sin2_end_holder($1, $2)";
+
+const END_HOLDER_BATCH_SQL: &str = "SELECT sin2_end_holder_batch($1, $2)";
+
+const TRY_LOCK_FOR_UPDATE_SQL: &str = "SELECT sin2_try_lock_for_update($1)";
+
+const DISPOSITION_SQL: &str =
+    "SELECT disposition::text FROM horsies_key_reservations WHERE idempotency_key_digest = sha256($1::text::bytea)";
+
+/// The lock wait of the session that must not wait on the caller's open
+/// transaction: a wait ends with `55P03` within this bound and fails the
+/// test.
+const NO_WAIT_LOCK_TIMEOUT_SQL: &str = "SET lock_timeout = '2s'";
 
 const RESULT_SQL: &str = "SELECT source FROM horsies_command_result($1)";
 
@@ -112,6 +165,39 @@ async fn written(session: &Session, id: uuid::Uuid) -> (i64, i64, i64) {
         .await
         .unwrap_or_else(|error| panic!("count what {id} wrote: {}", describe(&error)));
     (row.get(0), row.get(1), row.get(2))
+}
+
+/// One plain keyed send of `id` on `session`: its `outcome:task_id`.
+async fn plain_send(session: &Session, id: uuid::Uuid, key: &str, fingerprint: &str) -> String {
+    session
+        .client()
+        .query_one(PLAIN_SEND_SQL, &[&id, &key, &fingerprint])
+        .await
+        .unwrap_or_else(|error| panic!("plain send {id}: {}", describe(&error)))
+        .get(0)
+}
+
+/// One statement of `sql` with the key `key` and the task `holder`: its
+/// one value.
+async fn holder_write<T>(session: &Session, sql: &str, key: &str, holder: uuid::Uuid) -> T
+where
+    T: for<'row> tokio_postgres::types::FromSql<'row>,
+{
+    session
+        .client()
+        .query_one(sql, &[&key, &holder])
+        .await
+        .unwrap_or_else(|error| panic!("{sql} for {holder}: {}", describe(&error)))
+        .get(0)
+}
+
+async fn one_text(session: &Session, sql: &str, key: &str) -> String {
+    session
+        .client()
+        .query_one(sql, &[&key])
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {}", describe(&error)))
+        .get(0)
 }
 
 async fn tasks(session: &Session) -> i64 {
@@ -299,4 +385,72 @@ async fn a_repeatable_read_send_after_another_commit_of_its_key_is_a_serializati
     );
     second.run_script("COMMIT", "COMMIT").await;
     assert_eq!(tasks(&observer).await, 1);
+}
+
+/// A send in the caller's transaction that replays a held key, or is
+/// refused by it, holds the key's reservation `FOR KEY SHARE` until the
+/// caller's transaction ends, and no other session waits for it: the end
+/// write of the key's task (the single move's and the batched move's
+/// reservation update) and plain sends of the key end within
+/// [`NO_WAIT_LOCK_TIMEOUT_SQL`]. A lock that a delete of the reservation
+/// takes is still refused while the caller's transaction is open. One case
+/// per answer: `KEY_REPLAYED` and `REFUSED_KEY_CONFLICT`.
+#[tokio::test]
+async fn a_replayed_or_refused_send_holds_no_lock_that_the_end_of_the_holder_or_a_plain_send_waits_for(
+) {
+    for (fingerprint, expected) in [
+        ("f-held", "KEY_REPLAYED"),
+        ("f-other", "REFUSED_KEY_CONFLICT"),
+    ] {
+        let database = BaselineDatabase::create(&[SETUP_SQL]).await;
+        let (caller, other) = (database.session().await, database.session().await);
+        other
+            .run_script("NO_WAIT_LOCK_TIMEOUT_SQL", NO_WAIT_LOCK_TIMEOUT_SQL)
+            .await;
+        let (holder, sent) = (command(12), command(13));
+        assert_eq!(
+            plain_send(&other, holder, "held", "f-held").await,
+            format!("INSERTED:{holder}")
+        );
+        caller.run_script("BEGIN", "BEGIN").await;
+        assert_eq!(
+            send(&caller, sent, Some("held"), fingerprint).await,
+            format!("{expected}:{holder}")
+        );
+
+        assert_eq!(
+            one_text(&other, TRY_LOCK_FOR_UPDATE_SQL, "held").await,
+            "BUSY",
+            "{expected}: the caller's transaction holds the reservation"
+        );
+        other.run_script("BEGIN", "BEGIN").await;
+        assert!(
+            holder_write::<bool>(&other, END_HOLDER_SQL, "held", holder).await,
+            "{expected}: the single move's reservation write"
+        );
+        other.run_script("ROLLBACK", "ROLLBACK").await;
+        assert_eq!(
+            plain_send(&other, command(14), "held", "f-held").await,
+            format!("KEY_REPLAY:{holder}"),
+            "{expected}"
+        );
+        assert_eq!(
+            plain_send(&other, command(15), "held", "f-other").await,
+            format!("KEY_CONFLICT:{holder}"),
+            "{expected}"
+        );
+        assert_eq!(
+            holder_write::<i32>(&other, END_HOLDER_BATCH_SQL, "held", holder).await,
+            1,
+            "{expected}: the batched move's reservation write"
+        );
+
+        caller.run_script("COMMIT", "COMMIT").await;
+        assert_eq!(written(&other, sent).await, (0, 1, 0), "{expected}");
+        assert_eq!(
+            one_text(&other, DISPOSITION_SQL, "held").await,
+            "TERMINAL",
+            "{expected}"
+        );
+    }
 }

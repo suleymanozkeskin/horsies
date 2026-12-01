@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::installation::{InstallationId, RecordedInstallation};
 use crate::broker::release_line::{
-    missing_function_verdict, read_line_stage, MissingFunctionVerdict, RELEASE_LINE,
+    missing_function_verdict, read_line_stage, MissingFunctionVerdict, StageReadError, RELEASE_LINE,
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::{
@@ -17,9 +17,9 @@ use crate::core::history::rerun::caller::{
 };
 use crate::core::task::send_in::{
     classify_send_in_failure, send_in_answer, task_send_result, CommandId, CommandIdInvalid,
-    CommandReadError, CommandResult, LineAdvanceSeen, RecordedCommand, SendInFailure,
-    SendInHandleError, SendInRefusal, TaskSendApplied, TaskSendInError, TaskSendRefused, SEND_IN,
-    SEND_IN_COLUMNS,
+    CommandReadError, CommandResult, LineAdvanceSeen, LineReadFailure, RecordedCommand,
+    SendInFailure, SendInHandleError, SendInRefusal, TaskSendApplied, TaskSendInError,
+    TaskSendRefused, SEND_IN, SEND_IN_COLUMNS,
 };
 use crate::db::{CheckoutClass, ParameterType, Row, TypedStatement};
 
@@ -53,6 +53,16 @@ impl SendInStatement {
     /// queued, else the [`SendInRefusal`]. Pure.
     pub fn answer(&self, row: &CallerRow) -> Result<CommandId, SendInRefusal> {
         send_in_answer(&self.statement, row, self.installation).map(|()| self.command_id)
+    }
+}
+
+/// The cause of a failed read of the stored line. Pure.
+fn line_read_failure(read: StageReadError) -> LineReadFailure {
+    match read {
+        StageReadError::Statement(failure) => LineReadFailure::ReadFailed(failure),
+        StageReadError::RowDecode(decode) => LineReadFailure::LineUnreadable {
+            detail: decode.to_string(),
+        },
     }
 }
 
@@ -135,11 +145,10 @@ impl CheckedSend<'_> {
 }
 
 /// `horsies_command_result($1)`: the recorded answer of the command `$1`.
-/// One row: `source`, `command_kind`, `answer`, `subject_task_id`,
-/// `class_key`.
+/// One row: `source`, `command_kind`, `answer`, `subject_task_id`.
 static COMMAND_RESULT: TypedStatement = TypedStatement::new(
     "command_result",
-    "SELECT source, command_kind, answer, subject_task_id, class_key \
+    "SELECT source, command_kind, answer, subject_task_id \
      FROM horsies_command_result($1)",
     &[ParameterType::Uuid],
 );
@@ -165,34 +174,40 @@ fn recorded_command(rows: &[Row]) -> Result<RecordedCommand, RowDecodeError> {
     let command_kind: Option<String> = column(row, statement, "command_kind")?;
     let answer: Option<String> = column(row, statement, "answer")?;
     let subject_task_id: Option<Uuid> = column(row, statement, "subject_task_id")?;
-    let class_key: Option<String> = column(row, statement, "class_key")?;
-    match (source.as_str(), command_kind, answer) {
-        ("ANSWER", Some(command_kind), Some(answer)) => Ok(RecordedCommand::Answer {
-            command_kind,
-            answer,
-            subject_task_id,
-            class_key,
-        }),
-        ("TASK", None, None) if subject_task_id.is_none() && class_key.is_none() => {
-            Ok(RecordedCommand::Task)
+    match (source.as_str(), command_kind, answer, subject_task_id) {
+        ("ANSWER", Some(command_kind), Some(answer), subject_task_id) => {
+            Ok(RecordedCommand::Answer {
+                command_kind,
+                answer,
+                subject_task_id,
+            })
         }
-        ("NOT_RECORDED", None, None) if subject_task_id.is_none() && class_key.is_none() => {
-            Ok(RecordedCommand::NotRecorded)
-        }
-        (other, _, _) => Err(shape(format!(
+        ("TASK", None, None, None) => Ok(RecordedCommand::Task),
+        ("NOT_RECORDED", None, None, None) => Ok(RecordedCommand::NotRecorded),
+        (other, _, _, _) => Err(shape(format!(
             "source {other:?} with columns that the function does not set for it"
         ))),
     }
 }
 
 impl PostgresBroker {
-    /// What a send in the caller's transaction needs from the app's handle:
-    /// the client family check of a write ([`Self::ensure_client_family_for_write`]),
-    /// then the installation id ([`Self::installation`], kept for the life of
-    /// the handle once read). Reads only; installs no schema.
+    /// What a send in the caller's transaction needs from the app's handle,
+    /// as a plain send's handle does it: the schema install by the handle's
+    /// schema mode ([`Self::ensure_schema_initialized`]: the migrations and
+    /// the coverage pass once per handle under `MIGRATE_AND_VALIDATE`,
+    /// nothing under `OBSERVE_ONLY`), the client family check of a write
+    /// ([`Self::ensure_client_family_for_write`]; a handle whose install ran
+    /// has passed it), then the installation id ([`Self::installation`],
+    /// kept for the life of the handle once read). The install writes on the
+    /// handle's own connections, never in the caller's transaction, so the
+    /// classes of the app's config are registered before the caller's
+    /// transaction sends.
     ///
     /// Errors: [`SendInHandleError`]. Nothing was sent.
     pub async fn send_in_installation(&self) -> Result<InstallationId, SendInHandleError> {
+        self.ensure_schema_initialized()
+            .await
+            .map_err(SendInHandleError::SchemaInstall)?;
         self.ensure_client_family_for_write()
             .await
             .map_err(SendInHandleError::ClientFamily)?;
@@ -218,8 +233,9 @@ impl PostgresBroker {
     ///   main core pool: [`TaskSendInError::ReleaseLineAdvanced`] when the
     ///   database moved past this build's line, else
     ///   [`TaskSendInError::HorsiesSchemaMissing`]. A line read that fails
-    ///   is logged and gives `HorsiesSchemaMissing`. The driver error is
-    ///   not kept: its SQLSTATE names it.
+    ///   or runs past that deadline is
+    ///   [`TaskSendInError::ReleaseLineNotRead`] with its cause. The driver
+    ///   error is not kept: its SQLSTATE names it.
     /// - Every other driver error is [`TaskSendInError::StatementFailed`].
     ///
     /// The caller's transaction is aborted in every case; the line read
@@ -243,14 +259,10 @@ impl PostgresBroker {
         let open = match self.core.pools() {
             Ok(open) => open,
             Err(refused) => {
-                tracing::warn!(
-                    %refused,
-                    "a send in the caller's transaction met a missing function, and the handle \
-                     could not open its pools to read the release line: {refused}",
-                );
-                return TaskSendInError::HorsiesSchemaMissing {
+                return TaskSendInError::ReleaseLineNotRead {
                     database,
                     sql_state: missing,
+                    cause: LineReadFailure::PoolsNotReopened(refused),
                 };
             }
         };
@@ -269,17 +281,11 @@ impl PostgresBroker {
                     sql_state: missing,
                 },
             },
-            Err(read) => {
-                tracing::warn!(
-                    %read,
-                    "a send in the caller's transaction met a missing function, and the release \
-                     line read failed: {read}",
-                );
-                TaskSendInError::HorsiesSchemaMissing {
-                    database,
-                    sql_state: missing,
-                }
-            }
+            Err(read) => TaskSendInError::ReleaseLineNotRead {
+                database,
+                sql_state: missing,
+                cause: line_read_failure(read),
+            },
         }
     }
 

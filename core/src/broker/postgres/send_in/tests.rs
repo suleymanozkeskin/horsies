@@ -17,8 +17,10 @@ use crate::core::history::rerun::caller::{CallerTransaction, OwnTransaction, Sql
 use crate::core::task::send_in::{FoundInstallation, SendInRefusal};
 use crate::db::{CorePool, IsolationLevel};
 use crate::test_support::sql::{self, TestPool};
-use crate::test_support::{begin_advance_past_this_build, migrated_pool, test_deadline};
-use crate::LineStage;
+use crate::test_support::{
+    begin_advance_past_this_build, migrated_pool, test_deadline, TestDatabase,
+};
+use crate::{CallerTransactionAfter, LineStage};
 
 /// The task of every send of these tests.
 const TASK_NAME: &str = "send_in.task";
@@ -116,6 +118,61 @@ async fn the_handle_gives_the_stored_installation_id() {
         .await
         .unwrap();
     assert_eq!(fixture.installation, InstallationId::from_uuid(stored));
+}
+
+/// The count of horsies relations in `database`.
+async fn horsies_relations(database: &TestDatabase) -> i64 {
+    database
+        .client()
+        .query_one(
+            "SELECT count(*) FROM pg_class WHERE relname LIKE 'horsies%'",
+            &[],
+        )
+        .await
+        .expect("count horsies relations")
+        .get(0)
+}
+
+/// A handle of schema mode `MIGRATE_AND_VALIDATE` on a database with no
+/// horsies schema installs the schema before it reads the installation id,
+/// as a plain send's handle does.
+#[tokio::test]
+async fn a_send_in_handle_installs_the_schema_on_a_fresh_database() {
+    let database = TestDatabase::create_empty().await;
+    let broker = PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
+    let installation = broker
+        .send_in_installation()
+        .await
+        .expect("the handle installs the schema, then reads the id");
+    let stored: Uuid = database
+        .client()
+        .query_one("SELECT installation_id FROM horsies_installation", &[])
+        .await
+        .expect("read the stored installation id")
+        .get(0);
+    assert_eq!(installation, InstallationId::from_uuid(stored));
+    drop(broker);
+    database.drop().await;
+}
+
+/// A handle of schema mode `OBSERVE_ONLY` installs nothing: on a database
+/// with no horsies schema the family check of a write fails, and no horsies
+/// relation exists afterwards.
+#[tokio::test]
+async fn an_observe_only_send_in_handle_installs_nothing() {
+    let database = TestDatabase::create_empty().await;
+    let broker = PostgresBroker::from_test_url_observe_only(database.url(), ClientFamily::Rust);
+    let refused = broker
+        .send_in_installation()
+        .await
+        .expect_err("the database has no family row");
+    assert!(
+        matches!(refused, SendInHandleError::ClientFamily(_)),
+        "{refused}"
+    );
+    assert_eq!(horsies_relations(&database).await, 0);
+    drop(broker);
+    database.drop().await;
 }
 
 /// The send is queued in the caller's transaction. Before the caller's
@@ -284,12 +341,14 @@ async fn a_key_replay_is_queued_and_its_answer_names_the_first_task() {
 }
 
 /// A retention class that the database does not hold is refused at the
-/// call, with its key; no task is written.
+/// call, with its key, and nothing is written: after the commit the handle
+/// reads `NotRecorded`. Once the class is registered, the same command
+/// sent in a new transaction is queued.
 #[tokio::test]
-async fn a_class_that_is_not_registered_is_refused_at_the_call() {
+async fn a_class_that_is_not_registered_is_refused_at_the_call_and_the_command_stays_unused() {
     let fixture = fixture().await;
     let retention = EnqueueRetention::from_class_key("standard_9d").expect("a class key");
-    let send = checked("{}", SendKey::Unkeyed, retention)
+    let send = checked("{}", keyed("class-not-registered"), retention)
         .send_in_statement(fixture.installation)
         .unwrap();
     let mut connection = fixture.core.checkout(CheckoutClass::Batch).await.unwrap();
@@ -297,18 +356,52 @@ async fn a_class_that_is_not_registered_is_refused_at_the_call() {
         .begin(IsolationLevel::ServerDefault, test_deadline())
         .await
         .unwrap();
+    let refusal = SendInRefusal::Refused(TaskSendRefused::RetentionClassNotRegistered {
+        class_key: "standard_9d".to_owned(),
+    });
     assert_eq!(
         send_in(&mut transaction, &send).await.unwrap(),
-        Err(SendInRefusal::Refused(
-            TaskSendRefused::RetentionClassNotRegistered {
-                class_key: "standard_9d".to_owned()
-            }
-        ))
+        Err(refusal.clone())
+    );
+    assert_eq!(
+        refusal
+            .into_error::<std::io::Error>(core_database())
+            .transaction_after(),
+        CallerTransactionAfter::UsableNothingWritten
     );
     transaction.commit(test_deadline()).await.unwrap();
     assert_eq!(
         written(&fixture.pool, send.command_id().as_uuid()).await,
-        (0, 1, 0)
+        (0, 0, 0)
+    );
+    assert_eq!(
+        fixture
+            .broker
+            .task_send_command_result(send.command_id())
+            .await
+            .unwrap(),
+        CommandResult::NotRecorded
+    );
+
+    sql::query(
+        "INSERT INTO horsies_retention_classes (class_key, class_kind, retention_days, \
+         heartbeat_horizon_hours, created_at) VALUES ('standard_9d', 'PERIOD', 9, NULL, now())",
+    )
+    .execute(&fixture.pool)
+    .await
+    .expect("register the class");
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, test_deadline())
+        .await
+        .unwrap();
+    assert_eq!(
+        send_in(&mut transaction, &send).await.unwrap(),
+        Ok(send.command_id())
+    );
+    transaction.commit(test_deadline()).await.unwrap();
+    assert_eq!(
+        written(&fixture.pool, send.command_id().as_uuid()).await,
+        (1, 0, 1)
     );
 }
 
@@ -428,6 +521,39 @@ async fn a_missing_function_is_schema_missing_until_the_line_advances() {
                 own,
                 seen: LineAdvanceSeen::MissingFunction { sql_state },
             } if from == RELEASE_LINE && to == next && own == RELEASE_LINE && sql_state == missing
+        ),
+        "{error}"
+    );
+}
+
+/// A missing function whose line read then fails is `ReleaseLineNotRead`
+/// with the cause of the read, not `HorsiesSchemaMissing`; the caller's
+/// transaction is aborted.
+#[tokio::test]
+async fn a_failed_line_read_after_a_missing_function_is_release_line_not_read() {
+    let fixture = fixture().await;
+    sql::query("ALTER FUNCTION horsies_release_line_state() RENAME TO moved_release_line_state")
+        .execute(&fixture.pool)
+        .await
+        .expect("move the line read away on the database of this test");
+    let missing = SqlStateCode::parse("42883").unwrap();
+    let error = fixture
+        .broker
+        .send_in_failure(
+            core_database(),
+            SqlStateOf::Database(missing),
+            "driver error",
+        )
+        .await;
+    assert_eq!(error.transaction_after(), CallerTransactionAfter::Aborted);
+    assert!(
+        matches!(
+            &error,
+            TaskSendInError::ReleaseLineNotRead {
+                database,
+                sql_state,
+                cause: LineReadFailure::ReadFailed(_),
+            } if database.as_str() == "core" && *sql_state == missing
         ),
         "{error}"
     );

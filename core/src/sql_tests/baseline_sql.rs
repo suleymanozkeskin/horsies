@@ -400,7 +400,8 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         dropped_functions: &[],
     },
     // The send of a task in the caller's transaction and the answers of
-    // commands.
+    // commands; horsies_key_reservation_claim is replaced in place (its read
+    // of a found reservation is FOR KEY SHARE).
     MigrationObjects {
         version: SEND_IN_MIGRATION_VERSION,
         added_tables: &["horsies_command_answers"],

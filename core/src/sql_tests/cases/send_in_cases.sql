@@ -1,6 +1,7 @@
--- The send in the caller's transaction of migration 1018 on a fresh install: each outcome of horsies_send_in, the
--- fence before every other check, the answers it records and their expiry, horsies_command_result for each source,
--- horsies_command_answer_cleanup, and the shape of horsies_command_answers. Single-session cases only; the
+-- The send in the caller's transaction of migration 1019 on a fresh install: each outcome of horsies_send_in, the
+-- fence before every other check, the refusal of a command id that is used already, the answers it records and their
+-- expiry, horsies_command_result for each source, horsies_command_answer_cleanup, and the shape of
+-- horsies_command_answers. Single-session cases only; the
 -- two-session cases (a read before the caller's commit, a rollback, two transactions that send one key) are in
 -- sql_tests/send_in_sql.rs. The caller runs the script in one transaction and rolls it back, so statement_timestamp()
 -- moves between statements and now() is one instant.
@@ -95,12 +96,12 @@ CREATE FUNCTION sin_plain_keyed(p_id uuid, p_fingerprint_seed text, p_key_seed t
     )
 $$;
 
--- The answer row of p_command as one text: kind, answer, subject, class key, and the expiry as the interval after
--- recorded_at ('-' for none); 'none' when no row.
+-- The answer row of p_command as one text: kind, answer, subject, and the expiry as the interval after recorded_at
+-- ('-' for none); 'none' when no row.
 CREATE FUNCTION sin_answer(p_command uuid) RETURNS text LANGUAGE sql AS $$
     SELECT COALESCE(
         (SELECT concat_ws(':', a.command_kind, a.answer, COALESCE(a.subject_task_id::text, '-'),
-            COALESCE(a.class_key, '-'), COALESCE((a.expires_at - a.recorded_at)::text, '-'))
+            COALESCE((a.expires_at - a.recorded_at)::text, '-'))
          FROM horsies_command_answers a WHERE a.command_id = p_command),
         'none')
 $$;
@@ -108,7 +109,7 @@ $$;
 -- What horsies_command_result answers for p_command, as one text.
 CREATE FUNCTION sin_result(p_command uuid) RETURNS text LANGUAGE sql AS $$
     SELECT concat_ws(':', r.source, COALESCE(r.command_kind, '-'), COALESCE(r.answer, '-'),
-        COALESCE(r.subject_task_id::text, '-'), COALESCE(r.class_key, '-'))
+        COALESCE(r.subject_task_id::text, '-'))
     FROM horsies_command_result(p_command) r
 $$;
 
@@ -136,7 +137,7 @@ SELECT sin_expect('enqueued: the task row carries the send',
     (SELECT concat_ws(':', task_name, queue_name, retention_class_key, idempotency_key_digest IS NULL, rerun_of_task_id IS NULL)
      FROM horsies_tasks WHERE id = sin_id(1)),
     'sin.task:q_sin:forever:t:t');
-SELECT sin_expect('enqueued: the result reads the task', sin_result(sin_id(1)), 'TASK:-:-:-:-');
+SELECT sin_expect('enqueued: the result reads the task', sin_result(sin_id(1)), 'TASK:-:-:-');
 
 SELECT sin_expect('enqueued: a keyed send claims its key for the command',
     sin_send(build_release_line(), sin_installation(), sin_id(2), 'standard_7d', 'k2', 'f2'), 'ENQUEUED:-:-:-:-:-:-');
@@ -155,13 +156,13 @@ SELECT sin_expect('replay: the same command under the key is KEY_REPLAYED with t
 SELECT sin_expect('replay: no task and no reservation of the command, one answer',
     sin_written(sin_id(4)), '0:1:0');
 SELECT sin_expect('replay: the answer names the holder; the forever class does not expire',
-    sin_answer(sin_id(4)), 'TASK_SEND:KEY_REPLAYED:' || sin_id(3) || ':-:-');
+    sin_answer(sin_id(4)), 'TASK_SEND:KEY_REPLAYED:' || sin_id(3) || ':-');
 SELECT sin_expect('replay: the result reads the answer',
-    sin_result(sin_id(4)), 'ANSWER:TASK_SEND:KEY_REPLAYED:' || sin_id(3) || ':-');
+    sin_result(sin_id(4)), 'ANSWER:TASK_SEND:KEY_REPLAYED:' || sin_id(3));
 SELECT sin_expect('replay: a registered period class expires the answer after its period',
     sin_send(build_release_line(), sin_installation(), sin_id(5), 'standard_7d', 'k3', 'f3')
         || '|' || sin_answer(sin_id(5)),
-    'KEY_REPLAYED:' || sin_id(3) || ':-:-:-:-:-|TASK_SEND:KEY_REPLAYED:' || sin_id(3) || ':-:7 days');
+    'KEY_REPLAYED:' || sin_id(3) || ':-:-:-:-:-|TASK_SEND:KEY_REPLAYED:' || sin_id(3) || ':7 days');
 
 ------------------------------------------------------------------------------------------------------------------------
 -- REFUSED_KEY_CONFLICT: the key holds another command
@@ -173,9 +174,9 @@ SELECT sin_expect('conflict: another command under the key is refused with the h
 SELECT sin_expect('conflict: no task and no reservation of the command, one answer',
     sin_written(sin_id(6)), '0:1:0');
 SELECT sin_expect('conflict: the answer names the holder',
-    sin_answer(sin_id(6)), 'TASK_SEND:KEY_CONFLICT:' || sin_id(3) || ':-:-');
+    sin_answer(sin_id(6)), 'TASK_SEND:KEY_CONFLICT:' || sin_id(3) || ':-');
 SELECT sin_expect('conflict: the result reads the refusal',
-    sin_result(sin_id(6)), 'ANSWER:TASK_SEND:KEY_CONFLICT:' || sin_id(3) || ':-');
+    sin_result(sin_id(6)), 'ANSWER:TASK_SEND:KEY_CONFLICT:' || sin_id(3));
 SELECT sin_expect('conflict: the holder keeps its one reservation',
     (SELECT count(*)::text FROM horsies_key_reservations WHERE idempotency_key_digest = sha256('k3'::bytea)), '1');
 
@@ -186,13 +187,21 @@ SELECT sin_expect('conflict: the holder keeps its one reservation',
 SELECT sin_expect('class: a class that is not registered is refused with its key',
     sin_send(build_release_line(), sin_installation(), sin_id(7), 'standard_9d', 'k7', 'f7'),
     'REFUSED_RETENTION_CLASS_NOT_REGISTERED:-:standard_9d:-:-:-:-');
-SELECT sin_expect('class: no task and no key claimed, one answer', sin_written(sin_id(7)), '0:1:0');
+SELECT sin_expect('class: no task, no key claimed and no answer', sin_written(sin_id(7)), '0:0:0');
 SELECT sin_expect('class: no reservation of the key',
     (SELECT count(*)::text FROM horsies_key_reservations WHERE idempotency_key_digest = sha256('k7'::bytea)), '0');
-SELECT sin_expect('class: the answer expires after the period that the key names',
-    sin_answer(sin_id(7)), 'TASK_SEND:RETENTION_CLASS_NOT_REGISTERED:-:standard_9d:9 days');
-SELECT sin_expect('class: the result reads the refusal',
-    sin_result(sin_id(7)), 'ANSWER:TASK_SEND:RETENTION_CLASS_NOT_REGISTERED:-:standard_9d');
+SELECT sin_expect('class: the refusal is not recorded', sin_answer(sin_id(7)), 'none');
+SELECT sin_expect('class: the result reads nothing', sin_result(sin_id(7)), 'NOT_RECORDED:-:-:-');
+SELECT sin_expect('class: a refused command',
+    sin_send(build_release_line(), sin_installation(), sin_id(15), 'standard_8d', 'k15', 'f15'),
+    'REFUSED_RETENTION_CLASS_NOT_REGISTERED:-:standard_8d:-:-:-:-');
+INSERT INTO horsies_retention_classes (class_key, class_kind, retention_days, heartbeat_horizon_hours, created_at)
+VALUES ('standard_8d', 'PERIOD', 8, NULL, now());
+SELECT sin_expect('class: the same command id is sent once the class is registered',
+    sin_send(build_release_line(), sin_installation(), sin_id(15), 'standard_8d', 'k15', 'f15'),
+    'ENQUEUED:-:-:-:-:-:-');
+SELECT sin_expect('class: the command after the class is registered: its task and its key',
+    sin_written(sin_id(15)), '1:0:1');
 
 ------------------------------------------------------------------------------------------------------------------------
 -- OTHER_INSTALLATION
@@ -206,6 +215,9 @@ SELECT sin_expect('installation: no reservation of the key',
     (SELECT count(*)::text FROM horsies_key_reservations WHERE idempotency_key_digest = sha256('k8'::bytea)), '0');
 SELECT sin_expect('installation: OTHER_INSTALLATION is checked before the class',
     sin_send(build_release_line(), '00000000-0000-4000-8000-000000000001', sin_id(8), 'standard_9d', NULL, 'f8'),
+    'OTHER_INSTALLATION:-:-:stored:-:-:-');
+SELECT sin_expect('installation: OTHER_INSTALLATION is checked before the command id',
+    sin_send(build_release_line(), '00000000-0000-4000-8000-000000000001', sin_id(1), 'forever', NULL, 'f1'),
     'OTHER_INSTALLATION:-:-:stored:-:-:-');
 CREATE TEMPORARY TABLE sin_saved_installation AS SELECT * FROM horsies_installation;
 DELETE FROM horsies_installation;
@@ -243,7 +255,7 @@ SELECT sin_expect_sqlstate('arguments: the checks of horsies_enqueue_task apply'
 SELECT sin_expect('arguments: a refused call writes nothing', sin_written(sin_id(10)), '0:0:0');
 
 ------------------------------------------------------------------------------------------------------------------------
--- A command id that a task already holds is a defect: 23505
+-- A command id that a task or an answer holds already is a defect: 23505, before any write
 ------------------------------------------------------------------------------------------------------------------------
 
 SELECT sin_expect_sqlstate('reuse: the id of an enqueued command',
@@ -252,6 +264,18 @@ SELECT sin_expect_sqlstate('reuse: the id of a plain task with another command',
     $q$SELECT sin_send(build_release_line(), sin_installation(), sin_id(3), 'forever', NULL, 'other')$q$, '23505');
 SELECT sin_expect_sqlstate('reuse: an answered command id answered again',
     $q$SELECT sin_send(build_release_line(), sin_installation(), sin_id(6), 'forever', 'k3', 'other')$q$, '23505');
+SELECT sin_expect_sqlstate('reuse: the id of a live task, with a class that is not registered',
+    $q$SELECT sin_send(build_release_line(), sin_installation(), sin_id(1), 'standard_9d', NULL, 'f1')$q$, '23505');
+SELECT sin_expect_sqlstate('reuse: the id of an answer, with a registered class and no key',
+    $q$SELECT sin_send(build_release_line(), sin_installation(), sin_id(4), 'forever', NULL, 'f4')$q$, '23505');
+SELECT sin_expect_sqlstate('reuse: the id of a task in history',
+    $q$SELECT sin_send(build_release_line(), sin_installation(), '00000000-0000-7000-8000-00000000f001', 'forever',
+        NULL, 'h')$q$,
+    '23505');
+SELECT sin_expect('reuse: a refused reuse writes nothing',
+    sin_written(sin_id(1)) || '/' || sin_written(sin_id(4)) || '/'
+        || sin_written('00000000-0000-7000-8000-00000000f001'),
+    '1:0:0/0:1:0/0:0:0');
 
 ------------------------------------------------------------------------------------------------------------------------
 -- horsies_command_result
@@ -259,19 +283,26 @@ SELECT sin_expect_sqlstate('reuse: an answered command id answered again',
 
 SELECT sin_expect_sqlstate('result: no command id', $q$SELECT * FROM horsies_command_result(NULL)$q$, '22023');
 SELECT sin_expect('result: an id that no source holds is not recorded',
-    sin_result(sin_id(99)), 'NOT_RECORDED:-:-:-:-');
+    sin_result(sin_id(99)), 'NOT_RECORDED:-:-:-');
 SELECT sin_expect('result: a task in history is the answer',
-    sin_result('00000000-0000-7000-8000-00000000f001'), 'TASK:-:-:-:-');
-INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, class_key, recorded_at,
-    expires_at)
-VALUES (sin_id(11), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), NULL, now() - interval '2 days', now() - interval '1 day');
+    sin_result('00000000-0000-7000-8000-00000000f001'), 'TASK:-:-:-');
+INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, recorded_at, expires_at)
+VALUES (sin_id(11), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), now() - interval '2 days', now() - interval '1 day');
 SELECT sin_expect('result: an answer past its expiry is not recorded, before the cleanup deletes it',
-    sin_result(sin_id(11)), 'NOT_RECORDED:-:-:-:-');
-INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, class_key, recorded_at,
-    expires_at)
-VALUES (sin_id(12), 'TASK_SEND', 'KEY_CONFLICT', sin_id(3), NULL, now() - interval '1 day', now() + interval '1 day');
+    sin_result(sin_id(11)), 'NOT_RECORDED:-:-:-');
+SELECT sin_expect_sqlstate('reuse: the id of an expired answer that the cleanup has not deleted',
+    $q$SELECT sin_send(build_release_line(), sin_installation(), sin_id(11), 'forever', NULL, 'f11')$q$, '23505');
+INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, recorded_at, expires_at)
+VALUES (sin_id(12), 'TASK_SEND', 'KEY_CONFLICT', sin_id(3), now() - interval '1 day', now() + interval '1 day');
 SELECT sin_expect('result: an answer before its expiry is read',
-    sin_result(sin_id(12)), 'ANSWER:TASK_SEND:KEY_CONFLICT:' || sin_id(3) || ':-');
+    sin_result(sin_id(12)), 'ANSWER:TASK_SEND:KEY_CONFLICT:' || sin_id(3));
+-- An answer row and a task with one id: horsies_send_in never writes both (the command id check), so the case writes
+-- the answer row by hand, and deletes it after the check.
+INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, recorded_at, expires_at)
+VALUES (sin_id(1), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), now(), NULL);
+SELECT sin_expect('result: the answer row is read before the task',
+    sin_result(sin_id(1)), 'ANSWER:TASK_SEND:KEY_REPLAYED:' || sin_id(3));
+DELETE FROM horsies_command_answers WHERE command_id = sin_id(1);
 
 ------------------------------------------------------------------------------------------------------------------------
 -- horsies_command_answer_cleanup
@@ -279,9 +310,8 @@ SELECT sin_expect('result: an answer before its expiry is read',
 
 SELECT sin_expect_sqlstate('cleanup: a batch of 0', $q$SELECT horsies_command_answer_cleanup(0)$q$, '22023');
 SELECT sin_expect_sqlstate('cleanup: no batch size', $q$SELECT horsies_command_answer_cleanup(NULL)$q$, '22023');
-INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, class_key, recorded_at,
-    expires_at)
-VALUES (sin_id(13), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), NULL, now() - interval '3 days', now() - interval '2 days');
+INSERT INTO horsies_command_answers (command_id, command_kind, answer, subject_task_id, recorded_at, expires_at)
+VALUES (sin_id(13), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), now() - interval '3 days', now() - interval '2 days');
 SELECT sin_expect('cleanup: one batch of 1 deletes the oldest expired answer', horsies_command_answer_cleanup(1)::text,
     '1');
 SELECT sin_expect('cleanup: the oldest expiry went first', sin_written(sin_id(13)) || '/' || sin_written(sin_id(11)),
@@ -290,7 +320,7 @@ SELECT sin_expect('cleanup: the next call deletes the other expired answer', hor
     '1');
 SELECT sin_expect('cleanup: no expired answer is left', horsies_command_answer_cleanup(10)::text, '0');
 SELECT sin_expect('cleanup: unexpired answers and answers with no expiry stay',
-    concat_ws(',', sin_written(sin_id(12)), sin_written(sin_id(4)), sin_written(sin_id(5)), sin_written(sin_id(7))),
+    concat_ws(',', sin_written(sin_id(12)), sin_written(sin_id(4)), sin_written(sin_id(5)), sin_written(sin_id(6))),
     '0:1:0,0:1:0,0:1:0,0:1:0');
 
 ------------------------------------------------------------------------------------------------------------------------
@@ -298,30 +328,23 @@ SELECT sin_expect('cleanup: unexpired answers and answers with no expiry stay',
 ------------------------------------------------------------------------------------------------------------------------
 
 SELECT sin_expect_sqlstate('table: a key answer names its subject',
-    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'TASK_SEND', 'KEY_REPLAYED', NULL, NULL, now(), NULL)$q$,
+    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'TASK_SEND', 'KEY_REPLAYED', NULL, now(), NULL)$q$,
     '23514');
-SELECT sin_expect_sqlstate('table: a key answer has no class key',
-    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'TASK_SEND', 'KEY_CONFLICT', sin_id(3), 'forever',
-        now(), NULL)$q$,
-    '23514');
-SELECT sin_expect_sqlstate('table: a class answer names its class and no subject',
+SELECT sin_expect_sqlstate('table: a class that is not registered has no stored answer',
     $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'TASK_SEND', 'RETENTION_CLASS_NOT_REGISTERED',
-        sin_id(3), 'standard_9d', now(), NULL)$q$,
+        sin_id(3), now(), NULL)$q$,
     '23514');
 SELECT sin_expect_sqlstate('table: an unknown answer',
-    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'TASK_SEND', 'ENQUEUED', NULL, NULL, now(), NULL)$q$,
+    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'TASK_SEND', 'ENQUEUED', sin_id(3), now(), NULL)$q$,
     '23514');
 SELECT sin_expect_sqlstate('table: an unknown kind',
-    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'RUN_START', 'KEY_REPLAYED', sin_id(3), NULL, now(),
-        NULL)$q$,
+    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'RUN_START', 'KEY_REPLAYED', sin_id(3), now(), NULL)$q$,
     '23514');
 SELECT sin_expect_sqlstate('table: an expiry not after the record',
-    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), NULL, now(),
-        now())$q$,
+    $q$INSERT INTO horsies_command_answers VALUES (sin_id(20), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), now(), now())$q$,
     '23514');
 SELECT sin_expect_sqlstate('table: one answer per command',
-    $q$INSERT INTO horsies_command_answers VALUES (sin_id(4), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), NULL, now(),
-        NULL)$q$,
+    $q$INSERT INTO horsies_command_answers VALUES (sin_id(4), 'TASK_SEND', 'KEY_REPLAYED', sin_id(3), now(), NULL)$q$,
     '23505');
 
 ------------------------------------------------------------------------------------------------------------------------

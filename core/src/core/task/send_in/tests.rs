@@ -556,6 +556,20 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::WhenCauseClears,
         ),
         (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::SchemaInstall(
+                BrokerError::ConnectionFailed("connection refused".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::WhenCauseClears,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::SchemaInstall(
+                BrokerError::InvalidStatus("a refused install".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
             TaskSendInError::ReleaseLineAdvanced {
                 stored: stage,
                 own: RELEASE_LINE,
@@ -600,9 +614,39 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::Never,
         ),
         (
+            TaskSendInError::Refused(TaskSendRefused::RetentionClassNotRegistered {
+                class_key: "standard_9d".to_owned(),
+            }),
+            UsableNothingWritten,
+            SendInRetry::InNewTransaction,
+        ),
+        (
             TaskSendInError::HorsiesSchemaMissing {
                 database: database(),
                 sql_state: SqlStateCode::parse("42883").unwrap(),
+            },
+            Aborted,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::ReleaseLineNotRead {
+                database: database(),
+                sql_state: SqlStateCode::parse("42883").unwrap(),
+                cause: LineReadFailure::ReadFailed(StatementFailure::NotSent {
+                    statement: "release_line_stage",
+                    cause: crate::db::NotSentCause::ConnectionClosed,
+                }),
+            },
+            Aborted,
+            SendInRetry::WhenCauseClears,
+        ),
+        (
+            TaskSendInError::ReleaseLineNotRead {
+                database: database(),
+                sql_state: SqlStateCode::parse("42P01").unwrap(),
+                cause: LineReadFailure::LineUnreadable {
+                    detail: "an unknown state".to_owned(),
+                },
             },
             Aborted,
             SendInRetry::Never,
@@ -672,17 +716,11 @@ fn each_transaction_reason_has_its_wire_text() {
 // The answer of a recorded command
 // ---------------------------------------------------------------------------
 
-fn recorded_answer(
-    kind: &str,
-    answer: &str,
-    subject: Option<Uuid>,
-    class_key: Option<&str>,
-) -> RecordedCommand {
+fn recorded_answer(kind: &str, answer: &str, subject: Option<Uuid>) -> RecordedCommand {
     RecordedCommand::Answer {
         command_kind: kind.to_owned(),
         answer: answer.to_owned(),
         subject_task_id: subject,
-        class_key: class_key.map(str::to_owned),
     }
 }
 
@@ -702,7 +740,7 @@ fn each_recorded_task_send_answer_is_its_command_result() {
     assert_eq!(
         task_send_result(
             id,
-            recorded_answer("TASK_SEND", "KEY_REPLAYED", Some(HOLDER), None)
+            recorded_answer("TASK_SEND", "KEY_REPLAYED", Some(HOLDER))
         )
         .unwrap(),
         CommandResult::Applied(TaskSendApplied::KeyReplayed { task_id: HOLDER })
@@ -710,26 +748,11 @@ fn each_recorded_task_send_answer_is_its_command_result() {
     assert_eq!(
         task_send_result(
             id,
-            recorded_answer("TASK_SEND", "KEY_CONFLICT", Some(HOLDER), None)
+            recorded_answer("TASK_SEND", "KEY_CONFLICT", Some(HOLDER))
         )
         .unwrap(),
         CommandResult::Refused(TaskSendRefused::KeyConflict {
             holder_task_id: HOLDER
-        })
-    );
-    assert_eq!(
-        task_send_result(
-            id,
-            recorded_answer(
-                "TASK_SEND",
-                "RETENTION_CLASS_NOT_REGISTERED",
-                None,
-                Some("standard_7d")
-            )
-        )
-        .unwrap(),
-        CommandResult::Refused(TaskSendRefused::RetentionClassNotRegistered {
-            class_key: "standard_7d".to_owned()
         })
     );
 }
@@ -738,16 +761,11 @@ fn each_recorded_task_send_answer_is_its_command_result() {
 fn a_recorded_answer_outside_the_task_send_answers_is_unreadable() {
     let id = command_id();
     for recorded in [
-        recorded_answer("TASK_RERUN", "KEY_REPLAYED", Some(HOLDER), None),
-        recorded_answer("TASK_SEND", "ENQUEUED", None, None),
-        recorded_answer("TASK_SEND", "KEY_REPLAYED", None, None),
-        recorded_answer("TASK_SEND", "KEY_CONFLICT", Some(HOLDER), Some("forever")),
-        recorded_answer(
-            "TASK_SEND",
-            "RETENTION_CLASS_NOT_REGISTERED",
-            Some(HOLDER),
-            None,
-        ),
+        recorded_answer("TASK_RERUN", "KEY_REPLAYED", Some(HOLDER)),
+        recorded_answer("TASK_SEND", "ENQUEUED", None),
+        recorded_answer("TASK_SEND", "KEY_REPLAYED", None),
+        recorded_answer("TASK_SEND", "KEY_CONFLICT", None),
+        recorded_answer("TASK_SEND", "RETENTION_CLASS_NOT_REGISTERED", None),
     ] {
         let refused = task_send_result(id, recorded.clone()).expect_err("unreadable");
         assert!(

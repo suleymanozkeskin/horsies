@@ -438,9 +438,8 @@ mod tests {
     ) {
         sql::query(&format!(
             "INSERT INTO horsies_command_answers (
-                command_id, command_kind, answer, subject_task_id, class_key, recorded_at,
-                expires_at
-             ) VALUES ($1, 'TASK_SEND', 'KEY_REPLAYED', $2, NULL, NOW() - INTERVAL '2 hours',
+                command_id, command_kind, answer, subject_task_id, recorded_at, expires_at
+             ) VALUES ($1, 'TASK_SEND', 'KEY_REPLAYED', $2, NOW() - INTERVAL '2 hours',
                        {expires_at})"
         ))
         .bind(command_id)

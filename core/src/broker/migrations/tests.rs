@@ -3859,7 +3859,7 @@ fn release_unstarted_attempt_position() -> usize {
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, drops nothing, alters nothing,
 /// replaces nothing and writes no row: it creates one function
-/// (`horsies_release_unstarted_attempt`). Migration 1018 follows it.
+/// (`horsies_release_unstarted_attempt`). Later migrations follow it.
 #[test]
 fn the_release_of_an_unstarted_attempt_is_the_seventeenth_migration() {
     let chain = embedded_migrations();
@@ -3867,7 +3867,7 @@ fn the_release_of_an_unstarted_attempt_is_the_seventeenth_migration() {
     let position = release_unstarted_attempt_position();
     let migration = &chain[position];
     assert_eq!(position, 16);
-    assert_eq!(send_in_position(), position + 1);
+    assert!(send_in_position() > position);
     assert_eq!(version, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION);
     assert_eq!(migration.version, 1016);
     assert_eq!(migration.description, "release unstarted attempt");
@@ -3928,23 +3928,37 @@ fn the_release_of_an_unstarted_attempt_is_the_seventeenth_migration() {
     );
 }
 
-/// The position of migration 1018 in the embedded chain: the number of
+/// The position of migration 1019 in the embedded chain: the number of
 /// migrations that a database before it holds.
 fn send_in_position() -> usize {
     embedded_migrations()
         .iter()
         .position(|migration| migration.version == SEND_IN_MIGRATION_VERSION)
-        .expect("migration 1018 is a link of the chain")
+        .expect("migration 1019 is a link of the chain")
 }
 
-/// Migration 1018 is the newest link of the chain: it publishes no reader,
+/// The text of `horsies_key_reservation_claim` in the migration text
+/// `text`: from its `CREATE OR REPLACE FUNCTION` line to the end of its
+/// body.
+fn key_claim_text_of(text: &str) -> &str {
+    let start = text
+        .find("\nCREATE OR REPLACE FUNCTION horsies_key_reservation_claim(")
+        .expect("the migration replaces the key claim");
+    let length = text[start..]
+        .find("\n$$;")
+        .expect("the key claim body ends");
+    &text[start..start + length]
+}
+
+/// Migration 1019 is the newest link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, locks no existing table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
-/// schema, holds no transaction control, drops nothing, alters nothing,
-/// replaces nothing and writes no row: it creates one table
-/// (`horsies_command_answers`) with one index, and three functions
-/// (`horsies_send_in`, `horsies_command_result`,
-/// `horsies_command_answer_cleanup`). The file list of the harnesses ends
+/// schema, holds no transaction control, drops nothing, alters nothing and
+/// writes no row: it creates one table (`horsies_command_answers`) with one
+/// index, and three functions (`horsies_send_in`, `horsies_command_result`,
+/// `horsies_command_answer_cleanup`), and it replaces one function in place
+/// (`horsies_key_reservation_claim`, whose read of a found reservation is
+/// `FOR KEY SHARE`, not `FOR UPDATE`). The file list of the harnesses ends
 /// with this file.
 #[test]
 fn the_send_in_the_caller_transaction_is_the_newest_migration() {
@@ -3957,7 +3971,7 @@ fn the_send_in_the_caller_transaction_is_the_newest_migration() {
     assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
     assert_eq!(position, chain.len() - 1);
     assert_eq!(version, SEND_IN_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1018);
+    assert_eq!(migration.version, 1019);
     assert_eq!(migration.description, "send in");
     assert_eq!(migration.locking, MigrationLocking::Online);
     assert!(migration.admitted_families.is_empty());
@@ -3990,13 +4004,23 @@ fn the_send_in_the_caller_transaction_is_the_newest_migration() {
             !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
             "the migration holds transaction control: {statement}"
         );
-        for refused in ["ALTER ", "DROP ", "CREATE OR REPLACE "] {
+        for refused in ["ALTER ", "DROP "] {
             assert!(
                 !statement.starts_with(refused),
                 "the migration changes an existing object: {statement}"
             );
         }
+        assert!(
+            !statement.starts_with("CREATE OR REPLACE ")
+                || statement
+                    .starts_with("CREATE OR REPLACE FUNCTION HORSIES_KEY_RESERVATION_CLAIM("),
+            "the migration replaces another object: {statement}"
+        );
     }
+    let claim = key_claim_text_of(text);
+    assert!(claim.contains("\n        FOR KEY SHARE;\n"), "{claim}");
+    assert!(!claim.contains("FOR UPDATE"), "{claim}");
+    assert_eq!(text.matches("\nCREATE OR REPLACE ").count(), 1);
     assert_eq!(text.matches("\nCREATE TABLE ").count(), 1);
     assert_eq!(
         text.matches("\nCREATE TABLE horsies_command_answers (")
@@ -4025,8 +4049,8 @@ fn the_send_in_the_caller_transaction_is_the_newest_migration() {
     assert_eq!(files.last(), Some(&(version, name, text)));
 }
 
-/// A build whose chain ends before migration 1018 meets a database that
-/// applied migration 1018: the classification refuses it as newer.
+/// A build whose chain ends before migration 1019 meets a database that
+/// applied migration 1019: the classification refuses it as newer.
 #[test]
 fn a_chain_without_the_send_in_refuses_a_database_that_has_it() {
     let chain = embedded_migrations();
@@ -6063,7 +6087,7 @@ fn each_migration_declares_how_it_locks() {
             (1014, online),
             (1015, online),
             (1016, online),
-            (1018, online),
+            (1019, online),
         ]
     );
     assert_eq!(
