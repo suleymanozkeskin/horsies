@@ -31,6 +31,7 @@ fn config() -> AppConfig {
     AppConfig::from_database_url(
         "postgresql://app@db.example/horsies",
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     )
 }
 

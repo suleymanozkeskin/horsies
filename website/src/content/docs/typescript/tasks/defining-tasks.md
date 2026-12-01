@@ -49,6 +49,7 @@ const validateOrder = defineTask({
 | `timeoutMs` | `number` | The deadline of a run, from 1,000 to 4,294,967,295. Required for `SHARED_ASYNC` and `SHARED_THREAD` |
 | `cancelGraceMs` | `number` | From 100 to 10,000. Not taken by `SHARED_THREAD`. See [Cancellation](/horsies/typescript/tasks/cancellation/) |
 | `retryPolicy` | `RetryPolicy` | See [Retry Policy](#retry-policy) |
+| `idempotencyKeyHorizon` | `Temporal.Duration` | How long an idempotency key holds a task of this contract after the end of that task: days and smaller units, 1 microsecond to 1825 days, at most the retention period of the task's queue. Left out: the app's `idempotencyKeyHorizon`. A key with its own horizon replaces it. See [The Key Horizon](/horsies/typescript/tasks/sending-tasks/#the-key-horizon) |
 | `workflowContext` | `boolean` | `true`: a workflow node of the task may name `workflowContextFrom`. See [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/) |
 
 `goodUntil` is not a contract field: set a deadline per send. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/).
@@ -61,6 +62,7 @@ import { Horsies, OutageTolerance } from "horsies";
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [validateOrder],
 });
 
@@ -122,6 +124,7 @@ const fetchQuote = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [fetchQuote],
 });
 
@@ -173,6 +176,7 @@ const sendReceipt = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   queueMode: "custom",
   customQueues: [{ name: "payments" }, { name: "email" }],
   tasks: [chargeCard, sendReceipt],
@@ -271,6 +275,7 @@ const recordPayment = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [recordPayment],
 });
 

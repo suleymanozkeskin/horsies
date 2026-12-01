@@ -5,6 +5,7 @@ the core calls. No database: each test ends before `PreparedWorker.run`, and
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import dataclasses
 import json
@@ -42,6 +43,7 @@ def _app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:secret@localhost:5432/db'),
             ),

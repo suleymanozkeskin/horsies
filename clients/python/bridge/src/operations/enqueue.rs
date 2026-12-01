@@ -18,7 +18,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use horsies_core::telemetry::trace_carrier::SendTrace;
 use horsies_core::{
-    BrokerError, CheckedSend, DatabaseOperationError, EnqueueRefusal, EnqueueRetention, SendKind,
+    BrokerError, CheckedSend, DatabaseOperationError, EnqueueRefusal, EnqueueRetention, KeyHorizon,
+    SendKey, SendKind,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -40,15 +41,58 @@ pub struct EnqueueCommand {
     start: StartRule,
     good_until: Option<DateTime<Utc>>,
     task_options_json: Option<String>,
-    idempotency_key: Option<String>,
+    idempotency_key: Option<SentKeyValue>,
     retention_class_key: String,
     rerun_input: RerunInputPolicy,
     send_kind: SendKind,
     trace: SendTrace,
 }
 
+/// The key of one send and the horizon that the client resolved for it.
+#[derive(Clone, Debug)]
+pub struct SentKeyValue {
+    key: String,
+    horizon: KeyHorizon,
+}
+
+/// The idempotency key of one send and its key horizon in microseconds: the
+/// key's horizon, else the task's, else the app's, as the client resolved
+/// it. A horizon outside 1 to 157680000000000 microseconds (1825 days)
+/// raises `ValueError`: the client checks each declared horizon first, so it
+/// is a defect of the client.
+#[pyclass(module = "horsies._core", frozen)]
+pub struct SentKey {
+    value: SentKeyValue,
+}
+
+#[pymethods]
+impl SentKey {
+    #[new]
+    #[pyo3(signature = (*, key, horizon_micros))]
+    fn new(key: String, horizon_micros: u64) -> PyResult<Self> {
+        let horizon = KeyHorizon::from_micros(horizon_micros)
+            .map_err(|refused| PyValueError::new_err(refused.to_string()))?;
+        Ok(Self {
+            value: SentKeyValue { key, horizon },
+        })
+    }
+
+    /// The idempotency key.
+    #[getter]
+    fn key(&self) -> &str {
+        &self.value.key
+    }
+
+    /// The key horizon, in microseconds.
+    #[getter]
+    fn horizon_micros(&self) -> u64 {
+        self.value.horizon.micros()
+    }
+}
+
 /// A frozen send request. `None` for `good_until`, `task_options_json` or
-/// `idempotency_key` means no deadline, no options, no key.
+/// `idempotency_key` means no deadline, no options, no key; a key is a
+/// `SentKey` with its horizon.
 /// `retention_class_key` is the stored class key (`forever`, or
 /// `standard_<days>d`); the core checks it at the send. `send_kind` is
 /// `FIRST` for the first send of the task id and `REPEAT` for a send retry;
@@ -96,7 +140,7 @@ impl EnqueueRequest {
         start: StartArgument<'_>,
         good_until: Option<Bound<'_, PyAny>>,
         task_options_json: Option<String>,
-        idempotency_key: Option<String>,
+        idempotency_key: Option<Bound<'_, SentKey>>,
         retention_class_key: String,
         rerun_input: &str,
         send_kind: &str,
@@ -116,7 +160,7 @@ impl EnqueueRequest {
             start: start.rule(),
             good_until,
             task_options_json,
-            idempotency_key,
+            idempotency_key: idempotency_key.map(|keyed| keyed.get().value.clone()),
             retention_class_key,
             rerun_input: RerunInputPolicy::parse(rerun_input)?,
             send_kind: send_kind_of(send_kind).map_err(PyValueError::new_err)?,
@@ -198,7 +242,7 @@ pub async fn enqueue_operation(
         command.task_options_json.as_deref(),
         Some(command.task_id),
         enqueue_delay_seconds,
-        command.idempotency_key.as_deref(),
+        send_key(command.idempotency_key.as_ref()),
         retention,
         retain_rerun_input,
     ) {
@@ -212,6 +256,17 @@ pub async fn enqueue_operation(
     match broker.enqueue_checked(&send, command.send_kind).await {
         Ok(task_id) => Outcome::Done(Enqueued { task_id }),
         Err(error) => refused(&command.task_name, error),
+    }
+}
+
+/// The key of a send as the core's check takes it. Pure.
+fn send_key(keyed: Option<&SentKeyValue>) -> SendKey<'_> {
+    match keyed {
+        None => SendKey::Unkeyed,
+        Some(keyed) => SendKey::Keyed {
+            key: &keyed.key,
+            horizon: keyed.horizon,
+        },
     }
 }
 

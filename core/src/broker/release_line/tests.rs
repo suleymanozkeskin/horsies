@@ -147,7 +147,7 @@ async fn send(broker: &PostgresBroker) -> Result<Uuid, BrokerError> {
             None,
             Some(crate::core::history::identity::uuid7::mint_task_id().unwrap()),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Default,
             Some(false),
             SendKind::First,

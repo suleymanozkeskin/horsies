@@ -150,7 +150,7 @@ ends, and the setting that moves the end.
 
 | Guarantee | Record | Ends | Setting |
 |---|---|---|---|
-| A repeat of a keyed send returns the first task, or a conflict that names it | The key reservation | It holds while the task is live. It ends when the reservation window has passed after the end of the task: 24 hours by default, at most 30 days | The reservation window; see [Make the Send Repeatable](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key) |
+| A repeat of a keyed send returns the first task, or a conflict that names it | The key reservation | It holds while the task is live. It ends when the key horizon has passed after the end of the task. The horizon is the key's, else the task's, else the app's, at most 1825 days and at most the period of the retention class of the task | The key horizon ([The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon)); see [Make the Send Repeatable](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key) |
 | A start with the same workflow id returns the first workflow | The workflow row | At least `terminal_record_retention_hours` after the end of the workflow: 720 hours (30 days) by default. The next retention sweep deletes it. A workflow that has a live task keeps its row | `terminal_record_retention_hours`; `None` keeps the rows |
 | A read of a finished task: its status, result, error and attempts. A rerun of the task | The task history record. The attempts are archived in it | At least the period of its retention class after the end of the task: 30 days by default. See [Retention classes](#retention-classes) | `queue_retention`, or the retention of the send; `None` keeps the record |
 | A read of the heartbeats of a task | The hourly heartbeat partition | At least `heartbeat_leaf_horizon_hours` after the end of its UTC hour: 6 hours by default, 2 to 48. The next maintenance pass drops it | `heartbeat_leaf_horizon_hours` |
@@ -158,9 +158,9 @@ ends, and the setting that moves the end.
 For a longer dedupe or audit horizon, raise the setting, or keep your own
 record of the key or of the outcome.
 
-The records end independently. A key reservation can outlive the history
-record of its task: a repeat of the send then returns the id of a task
-whose record is gone.
+The key horizon of a task is at most the period of its retention class.
+A key reservation therefore ends no later than the history record of its
+task.
 
 ## Retention classes
 

@@ -16,7 +16,11 @@ pub const UNUSED_DATABASE_URL: &str = "postgresql://guard_test:guard_test@localh
 
 /// `Default` queue mode: the one implicit queue `default`.
 pub fn default_mode_config(database_url: &str) -> AppConfig {
-    AppConfig::from_database_url(database_url, horsies::OutageTolerance::none())
+    AppConfig::from_database_url(
+        database_url,
+        horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
+    )
 }
 
 /// `Custom` queue mode with `fast` (priority 1, cap 10) and `slow`
@@ -36,7 +40,11 @@ pub fn custom_mode_config() -> AppConfig {
                 max_concurrency: Some(5),
             },
         ]),
-        ..AppConfig::from_database_url(UNUSED_DATABASE_URL, horsies::OutageTolerance::none())
+        ..AppConfig::from_database_url(
+            UNUSED_DATABASE_URL,
+            horsies::OutageTolerance::none(),
+            horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
+        )
     }
 }
 

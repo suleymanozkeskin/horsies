@@ -99,6 +99,13 @@ export interface TaskDefinition<
   readonly execution?: X;
   readonly retryPolicy?: RetryPolicy<NoInfer<E>>;
   /**
+   * How long an idempotency key holds a task of this contract after the end of that task: a `Temporal.Duration` in
+   * days and smaller units, from 1 microsecond to 1825 days, and at most the retention period of the task's history
+   * record on its queue. A key with its own horizon (`idempotencyKey: { key, horizon }`) replaces it. Left out: the
+   * app's `idempotencyKeyHorizon`.
+   */
+  readonly idempotencyKeyHorizon?: Temporal.Duration;
+  /**
    * The task takes the workflow context: a workflow node of the task may name `workflowContextFrom`, and the core gives
    * the body the results of those nodes. Left out: no context.
    */

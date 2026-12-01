@@ -97,11 +97,13 @@ A database belongs to one client: the core refuses a database that another clien
 ## Quick Example
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Result, TaskError, Ok, Err, Succeeded, Failed
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb"),
     ),

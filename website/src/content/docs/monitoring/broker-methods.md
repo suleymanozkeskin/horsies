@@ -11,6 +11,7 @@ tags: [monitoring, broker, api]
 All broker methods return `DatabaseResult[T]` — either `Ok(value)` on success or `Err(DatabaseOperationError)` on failure. `DatabaseOperationError` is a union of frozen variants; match on the variant ([Broker Errors](/horsies/tasks/error-types/#broker-errors-databaseresult)). Every variant carries a `retryable` flag: `True` when the core classifies the cause as transient (connection blip), `False` when it does not clear by itself (a refused argument, schema drift, code bug).
 
 ```python
+from datetime import timedelta
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -18,6 +19,7 @@ from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, is_ok, 
 
 app = Horsies(AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:pass@localhost:5432/mydb"),
     ),

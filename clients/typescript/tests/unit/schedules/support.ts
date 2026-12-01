@@ -60,7 +60,7 @@ export function appOf(config: HorsiesConfig, scheduleCalls?: ScheduleCoreCalls):
 
 /** The app of the default queue mode with `report`, `ping` and `upstreamOnly`. */
 export function defaultModeApp(): Horsies {
-  return appOf({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [report, ping, upstreamOnly] });
+  return appOf({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [report, ping, upstreamOnly] });
 }
 
 /** The app of the custom queues `standard` and `urgent` with `sync`. */
@@ -68,6 +68,7 @@ export function customModeApp(): Horsies {
   return appOf({
     database: { databaseUrl: DATABASE_URL },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     queueMode: "custom",
     customQueues: [
       { name: "standard", priority: 50 },

@@ -9,6 +9,7 @@ is the answer of the Python app before the switch to the core's handler.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import re
 from dataclasses import dataclass, field
@@ -48,7 +49,7 @@ ACT_HEADERS: Final = {INTENT_HEADER: INTENT_VALUE}
 
 def make_horsies_app() -> Horsies:
     """A horsies app whose broker can never connect."""
-    return Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))))
+    return Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))))
 
 
 @dataclass
@@ -476,6 +477,7 @@ class TestFleetMetricLabels:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)),
                 queue_mode=QueueMode.CUSTOM,
                 custom_queues=[CustomQueueConfig(name='(unknown)')],

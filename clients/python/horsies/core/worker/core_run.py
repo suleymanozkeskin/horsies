@@ -26,7 +26,6 @@ import signal
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
 from types import FrameType
 from typing import TYPE_CHECKING, Final, assert_never
 
@@ -34,7 +33,6 @@ from horsies import _core
 from horsies._catalog import worker_manifest as wire
 from horsies.core.app import Horsies
 from horsies.core.errors import ConfigurationError, HorsiesErrorCode, HorsiesError
-from horsies.core.history.identity.keys import IDEMPOTENCY_WINDOW_DEFAULT
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.gc_policy import freeze_startup_objects
 from horsies.core.worker.row_class import registered_task_classes
@@ -184,7 +182,6 @@ def worker_manifest_json(
         tasks=tasks,
         handlers=handlers,
         child_launch=child_launch,
-        idempotency_reservation_window=_reservation_window(),
     )
     return Ok(wire.dump_worker_manifest(manifest))
 
@@ -226,12 +223,6 @@ def main_module_locator_error(refused: MainModuleLocator) -> ConfigurationError:
     )
     error.location = None
     return error
-
-
-def _reservation_window() -> timedelta:
-    """The reservation window of a keyed send from a worker child: the
-    default of `PostgresBroker`, the one window the CLI broker uses."""
-    return IDEMPOTENCY_WINDOW_DEFAULT
 
 
 def _install_stop_handlers(

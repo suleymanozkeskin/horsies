@@ -11,6 +11,7 @@ to return a mock whose `get_raw_result_record_async` yields a crafted
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -51,6 +52,7 @@ def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url='postgresql://u:p@localhost/db',
             ),

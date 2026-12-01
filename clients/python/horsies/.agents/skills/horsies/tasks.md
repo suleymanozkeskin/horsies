@@ -361,7 +361,7 @@ def send(*args: P.args, **kwargs: P.kwargs) -> TaskSendResult[TaskHandle[T]]
 async def send_async(*args: P.args, **kwargs: P.kwargs) -> TaskSendResult[TaskHandle[T]]
 
 # Per-send options builder (returns TaskFunctionWithOptions with .send/.send_async)
-def with_options(*, good_until: datetime | None = None, idempotency_key: str | None = None, retention: SendRetention = <unset>, delay_seconds: int | None = None) -> TaskFunctionWithOptions[P, T]
+def with_options(*, good_until: datetime | None = None, idempotency_key: str | IdempotencyKey | None = None, retention: SendRetention = <unset>, delay_seconds: int | None = None) -> TaskFunctionWithOptions[P, T]
 # retention's default is absence, not 30 days: omitting it takes the
 # queue's mapping, while choosing timedelta(days=30) overrides one.
 # delay_seconds: whole seconds, 0 or more; None (the default) sends now.
@@ -417,8 +417,14 @@ rows; a resend under the same key with a *different* request returns
 `Err(TaskSendIdempotencyKeyConflict)`. Its `owner_task_id` names the task
 that holds the key. While the owner task is
 live, the key stays reserved. After the owner task finishes, the key clears
-when the reservation window (24 h by default) has passed; a send with the key
-after that time starts a new task. A repeat of the same send does not complete
+when the key horizon has passed; a send with the key after that time starts a
+new task. The horizon is the key's (`IdempotencyKey(key, horizon=timedelta(...))`
+as `idempotency_key=`), else the task's
+(`@app.task(..., idempotency_key_horizon=timedelta(...))`), else
+`AppConfig.idempotency_key_horizon` (required). Each is 1 microsecond to 1825
+days (`KEY_HORIZON_INVALID`). A task's horizon above the retention period of
+its queue is `KEY_HORIZON_ABOVE_RETENTION` at definition; a send's horizon
+above the period of its class is `Err(TaskSendValidationFailed)`. A repeat of the same send does not complete
 it, so the error is not retryable: send the same command as the owner task, or
 use another key. The resend methods refuse the error. A resend that changes the key of a sent task id returns
 `PAYLOAD_MISMATCH`. Keys are not a rerun contract — they deduplicate enqueues.

@@ -148,15 +148,13 @@ OUTSIDE_WORKER_MANIFEST: Final[frozenset[str]] = frozenset(
     {'pool_size', 'max_overflow'},
 )
 
-WINDOW: Final = timedelta(hours=24)
-
-
 def _app_config(**overrides: Any) -> AppConfig:
     fields: dict[str, Any] = {
         'database_outage_tolerance': OutageTolerance.tolerate(
             duration=timedelta(seconds=60),
             held_results_budget=ByteSize.mebibytes(256),
         ),
+        'idempotency_key_horizon': timedelta(days=1),
         'database': PostgresConfig(database_url=SecretStr(MAIN_URL)),
     }
     return AppConfig(**{**fields, **overrides})
@@ -956,7 +954,6 @@ def _document_launch(launch: wire.ChildLaunchManifest) -> dict[str, Any]:
         tasks={},
         handlers=(),
         child_launch=launch,
-        idempotency_reservation_window=WINDOW,
     )
     document = cast('dict[str, Any]', json.loads(wire.dump_worker_manifest(manifest)))
     return cast('dict[str, Any]', document['child_launch'])
@@ -1220,8 +1217,7 @@ class TestDocument:
             },
             handlers=(),
             child_launch=_launch(),
-            idempotency_reservation_window=WINDOW,
-        )
+            )
         return cast('dict[str, Any]', json.loads(wire.dump_worker_manifest(manifest)))
 
     def test_the_document_holds_every_section(self) -> None:
@@ -1239,10 +1235,8 @@ class TestDocument:
                 'error_codes': ['RATE_LIMITED', 'NOT_FOUND'],
             },
         }
-        assert document['send'] == {
-            'retain_rerun_input_default': False,
-            'idempotency_reservation_window': WINDOW // timedelta(microseconds=1),
-        }
+        assert document['send'] == {'retain_rerun_input_default': False}
+        assert document['idempotency_key_horizon'] == 86_400_000_000
 
     def test_a_metrics_endpoint_is_written_with_its_host_and_port(self) -> None:
         endpoint = wire.MetricsEndpointListenAddress(host='::1', port=9100)

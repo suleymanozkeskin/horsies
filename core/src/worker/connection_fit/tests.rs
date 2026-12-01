@@ -369,6 +369,7 @@ async fn no_profile_or_transaction_mode_reads_nothing() {
     let mut config = AppConfig::from_database_url(
         "postgresql://postgres:none@127.0.0.1:1/none",
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     );
 
     assert!(check_worker_connections(&config, &broker).await.is_empty());
@@ -392,6 +393,7 @@ async fn a_profile_value_outside_its_bound_is_refused_and_nothing_is_read() {
     let mut config = AppConfig::from_database_url(
         "postgresql://postgres:none@127.0.0.1:1/none",
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     );
     let outside = input::WorkerProfile {
         isolated: input::IsolatedChildren::new(0).into(),
@@ -418,6 +420,7 @@ async fn an_unreadable_limit_is_one_error_and_no_profile_is_compared() {
     let mut config = AppConfig::from_database_url(
         "postgresql://postgres:none@127.0.0.1:1/none",
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     );
     let _replaced = config
         .worker_profiles
@@ -472,8 +475,7 @@ fn unreachable_handle(pgbouncer_transaction_mode: bool) -> CoreConnection {
         },
         "schema": "OBSERVE_ONLY",
         "send": {
-            "retain_rerun_input_default": false,
-            "idempotency_reservation_window": 86400000000_u64
+            "retain_rerun_input_default": false
         }
     });
     let manifest =
@@ -548,6 +550,7 @@ async fn each_child_kind_counts_its_own_pool_against_the_server() {
     let mut config = AppConfig::from_database_url(
         migrated_database_url().await,
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     );
     config.worker_profiles = BTreeMap::from([
         ("big".to_owned(), input::WorkerProfile::from(big)),
@@ -622,6 +625,7 @@ async fn the_parent_pool_of_the_profile_is_counted_against_the_server() {
     let mut config = AppConfig::from_database_url(
         migrated_database_url().await,
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     );
     config.database.pool_size = 1;
     config.database.max_overflow = 0;
@@ -686,8 +690,11 @@ async fn a_separate_session_url_counts_its_session_pool_against_the_server() {
     assert_eq!(without_session_pool, u64::from(usable));
     assert!(total > u64::from(usable));
     let database_url = migrated_database_url().await;
-    let mut config =
-        AppConfig::from_database_url(database_url.clone(), crate::OutageTolerance::none());
+    let mut config = AppConfig::from_database_url(
+        database_url.clone(),
+        crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
+    );
     config.database.session_database = crate::core::config::SessionDatabase::Separate {
         url: with_application_name(&database_url, "horsies_session_pool_check"),
     };
@@ -1279,6 +1286,7 @@ async fn profiles_that_fit_have_no_error() {
     let mut config = AppConfig::from_database_url(
         migrated_database_url().await,
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     );
     config.worker_profiles = BTreeMap::from([(
         "small".to_owned(),

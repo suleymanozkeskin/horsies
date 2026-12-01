@@ -42,6 +42,9 @@ class Send:
     kwargs: tuple[tuple[str, int], ...]
     idempotency_key: str | None = None
     form: SendForm = SendForm.DIRECT
+    key_horizon: timedelta | None = None
+    """The key's own horizon, `None` for a key that takes the task's or the
+    app's."""
 
 
 class ActionKind(Enum):
@@ -193,6 +196,27 @@ SCENARIOS: Final[tuple[Scenario, ...]] = (
         sends=(
             _send('parity.add', ('a', 1), ('b', 1), key='parity-key'),
             _send('parity.add', ('a', 1), ('b', 1), key='parity-key'),
+        ),
+        workflows=(),
+    ),
+    # The key horizon at each level: the app's (`idempotency_key`), the
+    # task's, the key's. Each stores its own window in the reservation.
+    Scenario(
+        name='idempotency_key_task_horizon',
+        profiles=(parity.ISOLATED,),
+        sends=(_send('parity.add_task_horizon', ('a', 1), ('b', 1), key='parity-key'),),
+        workflows=(),
+    ),
+    Scenario(
+        name='idempotency_key_key_horizon',
+        profiles=(parity.ISOLATED,),
+        sends=(
+            Send(
+                task_name='parity.add_task_horizon',
+                kwargs=(('a', 1), ('b', 1)),
+                idempotency_key='parity-key',
+                key_horizon=parity.SEND_KEY_HORIZON,
+            ),
         ),
         workflows=(),
     ),

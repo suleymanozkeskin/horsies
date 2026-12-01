@@ -11,6 +11,7 @@ import type {
   DeadlineFact,
   DeclaredCodesCheck,
   DeclaredCodesFact,
+  DeclaredKeyHorizon,
   DelayFact,
   EnqueueOutcome,
   EnqueueRequest,
@@ -21,6 +22,8 @@ import type {
   ExecutionName,
   ExecutionRecord,
   FinishedStatusName,
+  KeyHorizonCheck,
+  KeyHorizonLines,
   LiveStatusName,
   MaxDelayFact,
   MillisecondsFact,
@@ -40,6 +43,7 @@ import type {
   RetentionRecord,
   RetryFacts,
   SendFacts,
+  SendKeyArg,
   SendKind,
   SendPriority,
   SendsAddon,
@@ -81,6 +85,11 @@ export const crashRuleLinesMatches: SameFunction<
   SendsAddon["crashRuleLines"]
 > = true;
 
+export const keyHorizonLinesMatches: SameFunction<
+  typeof Generated.keyHorizonLines,
+  SendsAddon["keyHorizonLines"]
+> = true;
+
 export const enqueueMatches: SameFunction<typeof Generated.enqueue, SendsAddon["enqueue"]> = true;
 
 export const getResultMatches: SameFunction<typeof Generated.getResult, SendsAddon["getResult"]> = true;
@@ -94,6 +103,11 @@ export const buildTaskErrorMatches: SameFunction<typeof Generated.buildTaskError
 export const prepareSendFactsMatches: SameFunction<
   Generated.SendRules["prepareSendFacts"],
   NativeSendRules["prepareSendFacts"]
+> = true;
+
+export const keyHorizonCheckMethodMatches: SameFunction<
+  Generated.SendRules["keyHorizonCheck"],
+  NativeSendRules["keyHorizonCheck"]
 > = true;
 
 export const sendRulesMatches: Mutual<Generated.SendRules, NativeSendRules> = true;
@@ -129,6 +143,10 @@ export const preparedSendMatches: Mutual<Generated.PreparedSend, PreparedSend> =
 export const sendPriorityMatches: Mutual<Generated.SendPriority, SendPriority> = true;
 export const delayMatches: Mutual<Generated.DelayFact, DelayFact> = true;
 export const optionalTextMatches: Mutual<Generated.OptionalText, OptionalText> = true;
+export const declaredKeyHorizonMatches: Mutual<Generated.DeclaredKeyHorizon, DeclaredKeyHorizon> = true;
+export const keyHorizonCheckMatches: Mutual<Generated.KeyHorizonCheck, KeyHorizonCheck> = true;
+export const keyHorizonLinesTypeMatches: Mutual<Generated.KeyHorizonLines, KeyHorizonLines> = true;
+export const sendKeyMatches: Mutual<Generated.SendKeyArg, SendKeyArg> = true;
 export const enqueueRequestMatches: Mutual<Generated.EnqueueRequest, EnqueueRequest> = true;
 export const sendKindMatches: Mutual<Generated.SendKind, SendKind> = true;
 export const enqueueOutcomeMatches: Mutual<Generated.EnqueueOutcome, EnqueueOutcome> = true;

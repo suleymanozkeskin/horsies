@@ -390,6 +390,7 @@ describe("Horsies.create declares the schedule section of the config", () => {
       {
         database: { databaseUrl: DATABASE_URL },
         databaseOutageTolerance: OutageTolerance.none(),
+        idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
         tasks: [report, ping, upstreamOnly],
         schedule: {
           enabled: false,
@@ -422,6 +423,7 @@ describe("Horsies.create declares the schedule section of the config", () => {
       {
         database: { databaseUrl: DATABASE_URL },
         databaseOutageTolerance: OutageTolerance.none(),
+        idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
         tasks: [report],
         schedule: { schedules: [taskSchedule({ name: "nightly", task: report, input: { format: "pdf" }, pattern: HOURLY })] },
       },

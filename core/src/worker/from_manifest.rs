@@ -514,6 +514,7 @@ fn app_config_of(manifest: &WorkerManifest, database: PostgresConfig) -> AppConf
         retention: manifest.retention.to_config(),
         resilience: manifest.resilience.to_config(),
         database_outage_tolerance: manifest.outage_tolerance.to_config(),
+        idempotency_key_horizon: manifest.idempotency_key_horizon,
         worker_profiles: manifest.config_profiles(),
         schedule: None,
         resend_on_transient_error: false,

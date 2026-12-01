@@ -11,8 +11,11 @@ import type {
   AppConfigCheck,
   CoreRefusal,
   DeclaredCodesCheck,
+  DeclaredKeyHorizon,
   EnqueueOutcome,
   EnqueueRequest,
+  KeyHorizonCheck,
+  KeyHorizonLines,
   NativeSendRules,
   NativeTaskOptions,
   PreparedSend,
@@ -56,14 +59,29 @@ export function fakeTaskOptions(): NativeTaskOptions {
   return { storedText: () => ({ kind: "value", value: OPTIONS_TEXT }) };
 }
 
-/** A fake send rules record: never called; the fake producer prepares sends. */
+/** A fake send rules record: never called; the fake producer prepares sends, and the fake checks check the horizons. */
 export function fakeSendRules(): NativeSendRules {
   return {
     prepareSendFacts: () => {
       throw new Error("fakeSendRules: the fake producer prepares sends");
     },
+    keyHorizonCheck: () => {
+      throw new Error("fakeSendRules: the fake checks check the key horizons");
+    },
   };
 }
+
+/** The text that the fake core gives for a key horizon of `micros` microseconds from `source`. Pure. */
+export function fakeHorizonText(micros: number, source: "app" | "task"): string {
+  return `${micros} µs (${source})`;
+}
+
+/** One cap check of a key horizon that the fake checks received. */
+export type KeyHorizonCheckCall = {
+  readonly taskName: string;
+  readonly queueName: string;
+  readonly declared: DeclaredKeyHorizon;
+};
 
 /** The scripted answers and the call counters of a fake `CoreChecks`. */
 export type FakeChecks = CoreChecks & {
@@ -71,6 +89,8 @@ export type FakeChecks = CoreChecks & {
   readonly optionsFacts: TaskOptionsFacts[];
   /** The schema mode of each config check, in order. */
   readonly schemaModes: SchemaMode[];
+  /** Each cap check of a key horizon, in order. */
+  readonly horizonChecks: KeyHorizonCheckCall[];
 };
 
 /** The scripted answers of the fake core checks. Each answer left out accepts. */
@@ -78,6 +98,8 @@ export type CheckScript = {
   readonly config?: readonly CoreRefusal[];
   readonly codes?: readonly CoreRefusal[];
   readonly options?: readonly CoreRefusal[];
+  /** The refusal of the cap check of each task whose name is a key; a task left out is accepted. */
+  readonly horizons?: ReadonlyMap<string, CoreRefusal>;
 };
 
 /** A fake of the core's check functions with call counters. */
@@ -85,11 +107,13 @@ export function fakeChecks(script: CheckScript = {}): FakeChecks {
   const calls = { configs: 0, codes: 0, options: 0 };
   const optionsFacts: TaskOptionsFacts[] = [];
   const schemaModes: SchemaMode[] = [];
+  const horizonChecks: KeyHorizonCheckCall[] = [];
 
   return {
     calls,
     optionsFacts,
     schemaModes,
+    horizonChecks,
     checkAppConfig: (_json: string, schemaMode: SchemaMode): AppConfigCheck => {
       calls.configs += 1;
       schemaModes.push(schemaMode);
@@ -118,6 +142,18 @@ export function fakeChecks(script: CheckScript = {}): FakeChecks {
     },
     crashRuleLines: (storedOptions: readonly string[]): readonly string[] => {
       return storedOptions.map(() => FAKE_CRASH_RULE_LINE);
+    },
+    keyHorizonLines: (appHorizonMicros: number, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines => ({
+      app: fakeHorizonText(appHorizonMicros, "app"),
+      tasks: tasks.map((declared) =>
+        declared.kind === "declared" ? fakeHorizonText(declared.micros, "task") : fakeHorizonText(appHorizonMicros, "app"),
+      ),
+    }),
+    keyHorizonCheck: (_rules: NativeSendRules, taskName: string, queueName: string, declared: DeclaredKeyHorizon): KeyHorizonCheck => {
+      horizonChecks.push({ taskName, queueName, declared });
+      const refusal = script.horizons?.get(taskName);
+
+      return refusal === undefined ? { kind: "accepted" } : { kind: "refused", refusal };
     },
   };
 }
@@ -312,6 +348,9 @@ export const DATABASE_URL = { kind: "value", value: "postgresql://postgres@127.0
 /** The exception record of no cause. */
 export const NO_CAUSE: ExceptionRecord = { kind: "noCause" };
 
+/** The key horizon of the send payload of the fakes: 3 days, in microseconds. */
+export const PAYLOAD_KEY_HORIZON_MICROS = 259_200_000_000n;
+
 /** The fields of a send payload record, as the bridge gives them. */
 export function payloadFields(taskName: string): RawRecordField[] {
   return [
@@ -324,6 +363,7 @@ export function payloadFields(taskName: string): RawRecordField[] {
     { name: "enqueue_delay_seconds", value: { kind: "integer", value: 30n } },
     { name: "task_options", value: { kind: "text", text: OPTIONS_TEXT } },
     { name: "idempotency_key", value: { kind: "text", text: "key-1" } },
+    { name: "idempotency_key_horizon_micros", value: { kind: "integer", value: PAYLOAD_KEY_HORIZON_MICROS } },
     { name: "retention_class_key", value: { kind: "retainForever" } },
   ];
 }

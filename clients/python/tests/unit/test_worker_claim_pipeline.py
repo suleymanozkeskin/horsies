@@ -14,7 +14,7 @@ Tests cover:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -67,6 +67,7 @@ class TestLeaseHeartbeatValidation:
         ) as exc_info:
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=BROKER,
                 claim_lease_ms=5_000,
                 recovery=RecoveryConfig(claimer_heartbeat_interval_ms=10_000),
@@ -77,6 +78,7 @@ class TestLeaseHeartbeatValidation:
         """claim_lease_ms=20000 with heartbeat=10000 (min_lease=20000) must pass."""
         config = AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=BROKER,
             claim_lease_ms=20_000,
             recovery=RecoveryConfig(claimer_heartbeat_interval_ms=10_000),
@@ -87,6 +89,7 @@ class TestLeaseHeartbeatValidation:
         """claim_lease_ms=60000 with heartbeat=10000 is valid."""
         config = AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=BROKER,
             claim_lease_ms=60_000,
             recovery=RecoveryConfig(claimer_heartbeat_interval_ms=10_000),
@@ -101,6 +104,7 @@ class TestLeaseHeartbeatValidation:
         ) as exc_info:
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=BROKER,
                 # claim_lease_ms=None → default 60_000ms
                 recovery=RecoveryConfig(claimer_heartbeat_interval_ms=35_000),
@@ -112,7 +116,7 @@ class TestLeaseHeartbeatValidation:
 
     def test_default_lease_with_default_heartbeat_passes(self) -> None:
         """Default 60s lease with default 30s heartbeat (min_lease=60000) passes."""
-        config = AppConfig(database_outage_tolerance=OutageTolerance.none(), database=BROKER)
+        config = AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=BROKER)
         assert config.claim_lease_ms is None  # None → worker applies 60s internally
 
 

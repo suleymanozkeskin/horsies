@@ -80,6 +80,7 @@ def _app_config(
 ) -> AppConfig:
     return AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:pass@localhost/db'),
         ),

@@ -22,9 +22,6 @@ export const POOL_SIZE_MAX = 10_000;
 export const POOL_CONNECTIONS_MIN = 0;
 export const POOL_CONNECTIONS_MAX = 10_000;
 
-export const RESERVATION_WINDOW_MICROS_MIN = 1;
-export const RESERVATION_WINDOW_MICROS_MAX = 2_592_000_000_000;
-
 export const MANIFEST_VERSION_MIN = 1;
 export const MANIFEST_VERSION_MAX = 1;
 
@@ -103,7 +100,6 @@ export interface DatabaseManifest {
 
 export interface SendManifest {
   readonly retain_rerun_input_default: boolean;
-  readonly idempotency_reservation_window: number;
 }
 
 export interface ProducerManifest {
@@ -208,10 +204,7 @@ export function databaseManifestToWire(value: DatabaseManifest): ReadonlyMap<str
 }
 
 export function sendManifestToWire(value: SendManifest): ReadonlyMap<string, WireJson> {
-  return new Map<string, WireJson>([
-    ["retain_rerun_input_default", value.retain_rerun_input_default],
-    ["idempotency_reservation_window", integerToWire(value.idempotency_reservation_window, "SendManifest.idempotency_reservation_window")],
-  ]);
+  return new Map<string, WireJson>([["retain_rerun_input_default", value.retain_rerun_input_default]]);
 }
 
 export function producerManifestToWire(value: ProducerManifest): ReadonlyMap<string, WireJson> {

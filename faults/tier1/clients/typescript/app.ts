@@ -412,6 +412,8 @@ export function buildApp(dbUrlOverride?: string): Result<Horsies, string> {
 
   const baseConfig: HorsiesConfig = {
     databaseOutageTolerance: tolerance,
+    // A keyed send of a fault row and its resend fit in one day.
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     database: {
       databaseUrl: { kind: "value", value: resolvedDbUrl },
       connection: { kind: "direct", sessionDatabase },

@@ -1,6 +1,7 @@
 """Unit tests for strict retry/error-code validation in task decorators."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 from enum import Enum
@@ -32,6 +33,7 @@ def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url='postgresql://user:pass@localhost/db',
             ),

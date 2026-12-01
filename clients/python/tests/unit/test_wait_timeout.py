@@ -1,6 +1,7 @@
 """A result get refuses a wait timeout that no wait can use, before any read."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import uuid
@@ -134,14 +135,14 @@ class TestBrokerAndApp:
         assert core_handle.mock_calls == []
 
     def test_app_get_raw_result_returns_the_broker_refusal(self) -> None:
-        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=_UNREACHABLE_URL)))
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=_UNREACHABLE_URL)))
 
         result = asyncio.run(app.get_raw_result_async(uuid.uuid4(), wait_ms=-1))
 
         assert isinstance(result.unwrap_err(), DatabaseInvalidInput)
 
     def test_app_get_result_refuses_before_any_read(self) -> None:
-        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=_UNREACHABLE_URL)))
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=_UNREACHABLE_URL)))
 
         result = asyncio.run(app.get_result_async(uuid.uuid4(), wait_ms=-1))
 

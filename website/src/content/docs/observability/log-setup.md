@@ -13,12 +13,14 @@ tags: [observability, logging, json, python]
 ### Write JSON Lines
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import AppConfig, OutageTolerance, Horsies, JsonLogs, PostgresConfig
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),

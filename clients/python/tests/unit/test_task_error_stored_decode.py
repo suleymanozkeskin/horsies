@@ -6,6 +6,7 @@ refusal or drops its cause.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from types import SimpleNamespace
 from typing import Any
@@ -126,6 +127,7 @@ def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://u:p@localhost/db'),
             ),

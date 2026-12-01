@@ -42,6 +42,7 @@ use crate::core::config::worker_profile::{
     SharedThreadSeats, SharedThreadSetting, TaskCount, TaskLimitSetting, WorkerProfile,
     MAX_DRAIN_TIMEOUT, MAX_TASK_LIMIT,
 };
+use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::task::{DeclaredErrorCodes, Execution};
 use crate::core::PostgresConfig;
 use crate::events::EventTypeName;
@@ -287,6 +288,10 @@ pub struct WorkerManifest {
     pub payload: PayloadManifest,
     /// What the workers do while the database is away.
     pub outage_tolerance: OutageToleranceManifest,
+    /// The app's idempotency key horizon (`AppConfig.idempotency_key_horizon`),
+    /// in microseconds. The worker sends no keyed task; the field keeps the
+    /// worker's app config whole.
+    pub idempotency_key_horizon: KeyHorizon,
     /// The facts of each task that the worker registered, by task name.
     pub tasks: BTreeMap<String, TaskManifest>,
     /// The event handlers of the app. The worker starts its handler child

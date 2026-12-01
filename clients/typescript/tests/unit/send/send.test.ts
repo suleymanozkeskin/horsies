@@ -15,13 +15,15 @@ import {
   servingSuppression,
   SuppressionState,
 } from "../../../horsies/src/app/suppression.ts";
+import { type KeyHorizonMicros, parseKeyHorizon } from "../../../horsies/src/config/key-horizon.ts";
 import type { QueueSetup } from "../../../horsies/src/config/queues.ts";
 import { defineTask } from "../../../horsies/src/contract/public.ts";
 import type { TraceArgument } from "../../../horsies/src/native/values/records.ts";
 import { sendErrorOfRaw, type RetryableSendError, type TaskSendError } from "../../../horsies/src/send/errors.ts";
 import type { TaskSendOptions } from "../../../horsies/src/send/options.ts";
 import { resend, type SendContext, sendTask } from "../../../horsies/src/send/send.ts";
-import { AddonOutsideMainThread } from "../../../horsies/src/thrown-errors.ts";
+import { AddonOutsideMainThread, ClientDefect } from "../../../horsies/src/thrown-errors.ts";
+import type { RawCatalogError } from "../../../horsies/src/native/values/records.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import {
   DATABASE_URL,
@@ -30,6 +32,7 @@ import {
   fakeCoreHandle,
   type FakeProducer,
   OPTIONS_TEXT,
+  PAYLOAD_KEY_HORIZON_MICROS,
   PLAIN_START,
   PREPARED,
   preparedWith,
@@ -49,6 +52,29 @@ const unlisted = defineTask({ name: "unlisted", input: {}, output: h.null() });
 const intSource = defineTask({ name: "int_source", input: {}, output: h.int() });
 const upstreamOnly = defineTask({ name: "upstream_only", input: { upstream: h.taskOutcome(intSource) }, output: h.null() });
 const billed = defineTask({ name: "billed", queue: "billing", input: {}, output: h.null() });
+
+const receipt = defineTask({
+  name: "receipt",
+  input: {},
+  output: h.null(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 7 }),
+});
+
+const MICROSECONDS_PER_DAY = 86_400_000_000;
+
+/** The horizon of `days` days. Throws for a count outside the bounds: a defect of the test. */
+function daysHorizon(days: number): KeyHorizonMicros {
+  const parsed = parseKeyHorizon(Temporal.Duration.from({ days }));
+
+  if (!parsed.ok) {
+    throw new TypeError(`daysHorizon: ${days} days is not a key horizon`);
+  }
+
+  return parsed.value;
+}
+
+/** The app's key horizon of the harness: 1 day. */
+const APP_HORIZON = daysHorizon(1);
 
 /** The sent instant of the tests: `SENT_AT_MICROS` and 999 nanoseconds, which the request cuts. */
 const NOW = Temporal.Instant.fromEpochNanoseconds(SENT_AT_MICROS * 1000n + 999n);
@@ -78,6 +104,7 @@ function harness(parts: HarnessParts = {}): Harness {
   const context: SendContext = {
     contracts: contractLookup(list.entries),
     resendOnTransientError: parts.resend ?? false,
+    keyHorizon: APP_HORIZON,
     core: { kind: "addon", producer, handle: fakeCoreHandle() },
     observer: parts.observer ?? NO_OP_OBSERVER,
     suppression: new SuppressionState(parts.suppression ?? { kind: "open" }, () => undefined),
@@ -168,7 +195,7 @@ describe("a send that the core takes", () => {
       deadline: { kind: "noDeadline" },
       delay: { kind: "seconds", seconds: 30 },
       taskOptions: { kind: "text", text: OPTIONS_TEXT },
-      idempotencyKey: { kind: "text", text: "key-1" },
+      idempotencyKey: { kind: "keyed", key: "key-1", horizonMicros: MICROSECONDS_PER_DAY },
       retention: PREPARED.kind === "prepared" ? PREPARED.retention : { kind: "forever" },
     });
   });
@@ -376,6 +403,61 @@ describe("the resend rule", () => {
   });
 });
 
+describe("the key horizon of a send", () => {
+  /** The key of the one enqueue of a send of `contract` with `options`. */
+  async function sentKey(contract: object, options: TaskSendOptions): Promise<unknown> {
+    const { context, producer } = harness({ contracts: [report, receipt] });
+    const sent = await sendTask(context, contract, {}, options);
+
+    assert.equal(sent.ok, true);
+
+    return producer.enqueues[0]?.request.idempotencyKey;
+  }
+
+  test("an unkeyed send carries no key", async () => {
+    assert.deepEqual(await sentKey(receipt, {}), { kind: "unkeyed" });
+  });
+
+  test("a key of a task that declares no horizon carries the app's horizon", async () => {
+    const { context, producer } = harness();
+
+    await sendReport(context, { n: 1 }, { idempotencyKey: "key-1" });
+    assert.deepEqual(producer.enqueues[0]?.request.idempotencyKey, {
+      kind: "keyed",
+      key: "key-1",
+      horizonMicros: MICROSECONDS_PER_DAY,
+    });
+  });
+
+  test("a key of a task that declares a horizon carries the task's horizon", async () => {
+    assert.deepEqual(await sentKey(receipt, { idempotencyKey: "receipt:42" }), {
+      kind: "keyed",
+      key: "receipt:42",
+      horizonMicros: 7 * MICROSECONDS_PER_DAY,
+    });
+  });
+
+  test("a key with its own horizon carries it, in place of the task's and the app's", async () => {
+    const options: TaskSendOptions = { idempotencyKey: { key: "receipt:42", horizon: Temporal.Duration.from({ hours: 3 }) } };
+
+    assert.deepEqual(await sentKey(receipt, options), {
+      kind: "keyed",
+      key: "receipt:42",
+      horizonMicros: 3 * 3_600_000_000,
+    });
+  });
+
+  test("a key horizon outside its bounds is VALIDATION_FAILED, with no prepare and no enqueue", async () => {
+    const { context, producer } = harness();
+    const options: TaskSendOptions = { idempotencyKey: { key: "key-1", horizon: Temporal.Duration.from({ days: 1826 }) } };
+    const outcome = await sendReport(context, { n: 1 }, options);
+
+    assert.equal(codeOf(outcome), "VALIDATION_FAILED");
+    assert.match(outcome === "sent" ? "" : outcome.message, /idempotencyKey: horizon: a key horizon is from 1 microsecond to 1825 days/);
+    assert.deepEqual([producer.prepares.length, producer.enqueues.length], [0, 0]);
+  });
+});
+
 describe("resend", () => {
   test("of ENQUEUE_FAILED: one REPEAT enqueue of the payload, under the same task id", async () => {
     const { context, producer } = harness();
@@ -393,10 +475,35 @@ describe("resend", () => {
       deadline: { kind: "until", epochMicros: SENT_AT_MICROS + 60_000_000n },
       delay: { kind: "seconds", seconds: 30 },
       taskOptions: { kind: "text", text: OPTIONS_TEXT },
-      idempotencyKey: { kind: "text", text: "key-1" },
+      idempotencyKey: { kind: "keyed", key: "key-1", horizonMicros: Number(PAYLOAD_KEY_HORIZON_MICROS) },
       retention: { kind: "forever" },
     });
     assert.equal(producer.prepares.length, 0);
+  });
+
+  test("of a payload with a key and no key horizon: a ClientDefect, and no enqueue", async () => {
+    const { context, producer } = harness();
+    const raw = rawEnqueueFailed("report", true);
+
+    const withoutHorizon: RawCatalogError = {
+      ...raw,
+      slots: raw.slots.map((slot) =>
+        slot.value.kind === "sendPayload"
+          ? {
+              ...slot,
+              value: {
+                kind: "sendPayload",
+                fields: slot.value.fields.map((field) =>
+                  field.name === "idempotency_key_horizon_micros" ? { ...field, value: { kind: "absent" } } : field,
+                ),
+              },
+            }
+          : slot,
+      ),
+    };
+
+    await assert.rejects(resend(context, retryable(withoutHorizon)), ClientDefect);
+    assert.deepEqual(producer.enqueues, []);
   });
 
   test("of IDEMPOTENCY_KEY_CONFLICT (not retryable): VALIDATION_FAILED, and no enqueue", async () => {
@@ -464,7 +571,7 @@ describe("resend", () => {
 describe("the suppression of sends", () => {
   async function sendInProcess(start: ProcessStart, variables: Readonly<Record<string, string>> = {}): Promise<string> {
     const environment = fakeEnvironment({ start, variables });
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [report] }, environment);
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [report] }, environment);
 
     if (!created.ok) {
       throw new Error("the app is refused");
@@ -503,7 +610,7 @@ describe("the suppression of sends", () => {
 
   test("HORSIES_SUPPRESS_SENDS is read at each send: set after Horsies.create, it suppresses", async () => {
     const variables: Record<string, string> = {};
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [report] }, fakeEnvironment({ variables }));
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [report] }, fakeEnvironment({ variables }));
 
     if (!created.ok) {
       throw new Error("the app is refused");
@@ -542,7 +649,7 @@ describe("the suppression of sends", () => {
 
 describe("a send in a worker thread with no core", () => {
   test("throws AddonOutsideMainThread", async () => {
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [report] }, fakeEnvironment({ mainThread: false }));
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [report] }, fakeEnvironment({ mainThread: false }));
 
     if (!created.ok) {
       throw new Error("the app is refused");

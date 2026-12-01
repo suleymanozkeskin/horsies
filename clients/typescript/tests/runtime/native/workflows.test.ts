@@ -45,6 +45,7 @@ function testApp(): Horsies {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     tasks: [greet],
     workflows: [hello, parent],
   });

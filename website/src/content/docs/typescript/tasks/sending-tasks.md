@@ -23,6 +23,7 @@ const sendReceipt = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [sendReceipt],
 });
 
@@ -53,11 +54,11 @@ A send runs these steps in order, and stops at the first refusal. Every refusal 
 
 1. The list check: a contract that the app does not list returns `VALIDATION_FAILED`.
 2. The suppression check: a suppressed send returns `SEND_SUPPRESSED`. See [Suppressed Sends](#suppressed-sends).
-3. The options check: the first option that breaks its rule, in the order `idempotencyKey`, `goodUntil`, `delaySeconds`, `retention`, returns `VALIDATION_FAILED`.
+3. The options check: the first option that breaks its rule, in the order `idempotencyKey` (with its horizon), `goodUntil`, `delaySeconds`, `retention`, returns `VALIDATION_FAILED`.
 4. The upstream check: a contract with a required `h.taskOutcome(contract)` parameter returns `VALIDATION_FAILED`.
 5. The read-back of the input: the client encodes the input to text, decodes the text with the contract's types, and encodes that value again. A refusal, or two different texts, returns `VALIDATION_FAILED`.
 6. The core's prepare step: the retention of the send (`VALIDATION_FAILED` for a period that the app does not register), the payload bound (`PAYLOAD_TOO_LARGE`), a new task id, and the priority of the task's queue.
-7. One enqueue through the core.
+7. One enqueue through the core. The core's check of the send runs first: a key horizon above the retention period of the send's class returns `VALIDATION_FAILED`, and nothing is written.
 
 A send on a `worker_threads` thread that the app code started throws `AddonOutsideMainThread`: the addon loads only on the main thread of a process.
 
@@ -87,7 +88,7 @@ export async function sendInvoiceReceipt(invoiceId: number): Promise<void> {
 |--------|------|------|
 | `delaySeconds` | `number` | Whole seconds from 0 to 4,294,967,295 before a worker may start the task. Left out: no delay |
 | `goodUntil` | `Temporal.Instant` | The task expires if no worker starts it before this instant. An instant of the years 1 to 9999; a part below the microsecond is cut toward the past |
-| `idempotencyKey` | `string` | A key of 1 to 255 UTF-8 bytes, with no lone surrogate. A second send of the same command with the key in its reservation window gives the task that holds the key |
+| `idempotencyKey` | `string \| IdempotencyKey` | A key of 1 to 255 UTF-8 bytes, with no lone surrogate. Until the [key horizon](#the-key-horizon) after the end of its task, a second send of the same command with the key gives the task that holds the key. `{ key, horizon }` names the horizon of this send |
 | `retention` | `SendRetention` | The retention of the task's history record. Left out: the retention of the task's queue, else the 30-day default |
 
 A delay is the only start option. A send has no start time.
@@ -99,7 +100,47 @@ A delay is the only start option. A send has no start time.
 | `{ kind: "period", days }` | For a period of whole days that the app registers: the 30-day default, a period of `retention.queueRetention`, or a period of `retention.retentionPeriods`. Another period returns `VALIDATION_FAILED`, and the message names the allowed periods |
 | `{ kind: "forever" }` | Forever |
 
-The meaning of the reservation window and of retention is on [Retention Config](/horsies/configuration/retention-config/) and [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key).
+The meaning of retention is on [Retention Config](/horsies/configuration/retention-config/) and [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key).
+
+### The Key Horizon
+
+A key holds its task while the task is live and for the key horizon after the task ends. After the horizon the key is free, and a send with it starts a new task. The database measures the horizon on its own clock.
+
+Three sources declare the horizon. A send takes the key's horizon, else the task's, else the app's:
+
+| Source | Where | Required |
+|--------|-------|----------|
+| App | `idempotencyKeyHorizon` of `Horsies.create` (`AppConfigInput`) | Yes |
+| Task | `idempotencyKeyHorizon` of `defineTask` | No |
+| Key | `idempotencyKey: { key, horizon }` of a send (`IdempotencyKey`) | No |
+
+```ts
+import type { IdempotencyKey } from "horsies";
+
+const sendInvoice = defineTask({
+  name: "send_invoice",
+  input: { orderId: h.string() },
+  output: h.null(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 7 }),
+});
+
+export async function sendInvoiceOnce(orderId: string): Promise<void> {
+  const key: IdempotencyKey = { key: `invoice:${orderId}`, horizon: Temporal.Duration.from({ days: 3 }) };
+  const sent = await app.send(sendInvoice, { orderId }, { idempotencyKey: key });
+
+  if (!sent.ok) {
+    console.error(sent.error.code, sent.error.message);
+  }
+}
+```
+
+Bounds:
+
+- Each horizon is a `Temporal.Duration` in days and smaller units (a year, a month or a week has no fixed length), a whole number of microseconds, from 1 microsecond to 1825 days. `Horsies.create` refuses an app or task horizon outside with `HRS-233` (`KEY_HORIZON_INVALID`); a send with a key horizon outside returns `VALIDATION_FAILED`.
+- The horizon of a task (its own, else the app's) must be at most the retention period of the task's history record: its queue's `retention.queueRetention`, else the 30-day default. `Horsies.create` refuses a longer one with `HRS-234` (`KEY_HORIZON_ABOVE_RETENTION`). After the record is gone, a repeat would name a task that cannot be read.
+- A send whose horizon is above the retention period of its own class (a key horizon, or a shorter `retention`) returns `VALIDATION_FAILED`, and nothing is written. A record kept forever caps the horizon at 1825 days.
+- A repeat with the same key and another horizon is still a repeat: the first reservation keeps its horizon.
+- `resend` sends the key with the horizon that the first send resolved.
 
 ## TaskSendError
 

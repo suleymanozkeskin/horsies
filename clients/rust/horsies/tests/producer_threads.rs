@@ -233,6 +233,7 @@ fn child_counts_the_threads_of_a_first_send() {
     let mut app = Horsies::new(AppConfig::from_database_url(
         url,
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .expect("the producer app");
     let echo_function = echo::register(&mut app).expect("register the task");

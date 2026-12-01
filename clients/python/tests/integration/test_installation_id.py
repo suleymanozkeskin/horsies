@@ -9,6 +9,7 @@ thread the live check refuses with ``CHECK_LIVE_ASYNC_CONTEXT``.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import os
@@ -54,6 +55,7 @@ def _app(url: str) -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url=SecretStr(url)),
         )
     )
@@ -151,9 +153,11 @@ def _write_app_module(directory: Path, url: str) -> None:
         'from horsies.core.app import Horsies\n'
         'from horsies.core.models.app import AppConfig\n'
         'from horsies.core.models.broker import PostgresConfig\n'
+        'from datetime import timedelta\n'
         'from horsies.core.models.outage_tolerance import OutageTolerance\n'
         'app = Horsies(AppConfig(\n'
         '    database_outage_tolerance=OutageTolerance.none(),\n'
+        '    idempotency_key_horizon=timedelta(days=1),\n'
         f'    database=PostgresConfig(database_url={url!r}),\n'
         '))\n'
     )

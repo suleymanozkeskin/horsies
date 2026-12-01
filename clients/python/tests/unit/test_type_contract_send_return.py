@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, ForwardRef, Literal, Optional
 from unittest.mock import MagicMock, patch
 
@@ -74,6 +74,7 @@ def _real_app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url='postgresql://user:password@localhost/unused',
             ),

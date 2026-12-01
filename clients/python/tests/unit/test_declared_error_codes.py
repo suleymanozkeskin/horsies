@@ -9,6 +9,7 @@ function, with the codes of the task's and the app's exception mappers.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from collections.abc import Mapping
 from enum import Enum
@@ -69,6 +70,7 @@ def _app(
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@127.0.0.1:1/none'),
             ),

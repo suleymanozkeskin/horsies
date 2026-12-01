@@ -215,7 +215,7 @@ async fn enqueue_probe(
             None,
             Some(task_id),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             payload.retention,
             None,
             SendKind::First,

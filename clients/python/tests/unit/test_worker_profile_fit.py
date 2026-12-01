@@ -2,6 +2,7 @@
 server limit (``horsies check --live``), which the core runs."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 import uuid
@@ -39,7 +40,7 @@ def _app(
     **broker_fields: Any,
 ) -> Horsies:
     return Horsies(
-        AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_broker(**broker_fields), worker_profiles=profiles),
+        AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_broker(**broker_fields), worker_profiles=profiles),
     )
 
 

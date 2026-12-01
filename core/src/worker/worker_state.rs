@@ -832,6 +832,7 @@ mod tests {
         let mut app_config = AppConfig::from_database_url(
             "postgresql://unused/test",
             crate::OutageTolerance::none(),
+            crate::test_support::TEST_KEY_HORIZON,
         );
         app_config.recovery.worker_state_snapshot_interval_ms = 10;
         let worker_config = WorkerConfig::default();
@@ -1270,6 +1271,7 @@ mod tests {
         let mut app_config = AppConfig::from_database_url(
             "postgresql://unused/test",
             crate::OutageTolerance::none(),
+            crate::test_support::TEST_KEY_HORIZON,
         );
         app_config.recovery.worker_state_snapshot_interval_ms = 60_000;
         let worker_config = WorkerConfig::default();
@@ -1383,6 +1385,7 @@ mod tests {
             AppConfig::from_database_url(
                 "postgresql://unused/test",
                 crate::OutageTolerance::none(),
+                crate::test_support::TEST_KEY_HORIZON,
             ),
             new_reaper_health(),
             children,
@@ -1799,6 +1802,7 @@ mod tests {
         let mut app_config = AppConfig::from_database_url(
             "postgresql://unused/test",
             crate::OutageTolerance::none(),
+            crate::test_support::TEST_KEY_HORIZON,
         );
         app_config.recovery.worker_state_snapshot_interval_ms = 60_000;
         let cancel = CancellationToken::new();
@@ -1874,6 +1878,7 @@ mod tests {
         let mut app_config = AppConfig::from_database_url(
             "postgresql://unused/test",
             crate::OutageTolerance::none(),
+            crate::test_support::TEST_KEY_HORIZON,
         );
         app_config.recovery.worker_state_snapshot_interval_ms = 60_000;
         let worker_config = WorkerConfig::default();

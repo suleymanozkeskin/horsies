@@ -9,11 +9,13 @@ tags: [configuration, AppConfig]
 ## Basic Usage
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, QueueMode
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 )
@@ -28,6 +30,7 @@ app = Horsies(config)
 | `custom_queues` | `list[CustomQueueConfig]` | `None` | Queue definitions (CUSTOM mode only) |
 | `database` | `PostgresConfig` | required | Database connection settings |
 | `database_outage_tolerance` | `NoOutageTolerance \| ToleratedOutage` | required | What the workers do while the database is away: `OutageTolerance.none()` or `OutageTolerance.tolerate(duration=..., held_results_budget=...)`; see [Database Outage Tolerance](#database-outage-tolerance) |
+| `idempotency_key_horizon` | `timedelta` | required | How long an idempotency key holds its task after the task ends, for every keyed send of the app: 1 microsecond to 1825 days. A task or a key can replace it; see [The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon) |
 | `cluster_wide_cap` | `ClusterCap \| NoClusterCap` | `NoClusterCap()` | Max in-flight tasks cluster-wide: `ClusterCap(tasks=N)`, or no cap |
 | `prefetch_buffer` | `int` | `0` | 0 = hard cap mode, >0 = soft cap with prefetch |
 | `claim_lease_ms` | `int` | `None` | Claim lease duration (required if prefetch_buffer > 0; optional override in hard cap mode) |
@@ -62,12 +65,14 @@ tolerant = AppConfig(
         duration=timedelta(seconds=60),
         held_results_budget=ByteSize.mebibytes(256),
     ),
+    idempotency_key_horizon=timedelta(days=1),
 )
 
 # The worker holds no result through an outage.
 strict = AppConfig(
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
 )
 ```
 
@@ -119,12 +124,14 @@ The rules of each mode are on [Queue Modes](/horsies/concepts/queue-modes/).
 `custom_queues` must be `None` or omitted. A task names no queue: it goes to the `default` queue.
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError
 from horsies import QueueMode
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 )
@@ -140,10 +147,12 @@ def cleanup_sessions() -> Result[str, TaskError]:
 Each task names its queue with `queue`.
 
 ```python
+from datetime import timedelta
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError, QueueMode, CustomQueueConfig
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="critical", priority=1, max_concurrency=10),
@@ -196,8 +205,10 @@ Limit total in-flight tasks across all workers:
 
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
+from datetime import timedelta
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(...),
     cluster_wide_cap=ClusterCap(tasks=100),  # Max 100 in-flight tasks (RUNNING + CLAIMED)
@@ -214,9 +225,11 @@ Control whether workers can prefetch tasks beyond their running capacity:
 
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
+from datetime import timedelta
 # Hard cap mode (default) - strict enforcement, fair distribution
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(...),
     prefetch_buffer=0,  # No prefetch, workers only claim what they can run
 )
@@ -224,6 +237,7 @@ config = AppConfig(
 # Soft cap mode - allows prefetch with lease expiry
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(...),
     prefetch_buffer=4,      # Prefetch up to 4 extra tasks per worker
     claim_lease_ms=5000,    # Prefetched claims expire after 5 seconds
@@ -256,10 +270,12 @@ Coverage by boundary:
 | Task results at completion | yes | never — by design |
 
 ```python
+from datetime import timedelta
 from horsies import PayloadPolicy, OutageTolerance
 
 AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=database,
     payload=PayloadPolicy(
         warn_bytes=1_048_576,      # warn above 1 MiB (default)
@@ -279,10 +295,12 @@ nothing.
 Override crash recovery defaults. The fields, their defaults and their ranges are on [Recovery Config](/horsies/configuration/recovery-config/#fields). The heartbeat timing rules are on [Timing Guidelines](/horsies/workers/heartbeats-recovery/#timing-guidelines).
 
 ```python
+from datetime import timedelta
 from horsies import RecoveryConfig, OutageTolerance
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=database,
     recovery=RecoveryConfig(
         # Claimer detection
@@ -352,6 +370,7 @@ from horsies import AppConfig, OutageTolerance, RetentionConfig
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=database,
     retention=RetentionConfig(
         queue_retention={
@@ -393,10 +412,12 @@ RetentionConfig(
 Configure worker retry/backoff and NOTIFY fallback polling. The fields and their ranges are on [Resilience](/horsies/workers/worker-architecture/#resilience).
 
 ```python
+from datetime import timedelta
 from horsies import WorkerResilienceConfig, OutageTolerance
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=database,
     resilience=WorkerResilienceConfig(
         database_retry_initial_ms=500,      # initial backoff on DB errors
@@ -414,10 +435,11 @@ Enable scheduled tasks:
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
 from horsies import ScheduleConfig, TaskSchedule, DailySchedule, OutageTolerance
-from datetime import time
+from datetime import time, timedelta
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(...),
     schedule=ScheduleConfig(
         enabled=True,
@@ -532,8 +554,10 @@ The limits that these configs set are on [Concurrency](/horsies/workers/concurre
 
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
+from datetime import timedelta
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(...),
 )
@@ -549,8 +573,10 @@ The `default` profile holds `isolated=IsolatedChildren(count=8)`.
 
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
+from datetime import timedelta
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     cluster_wide_cap=ClusterCap(tasks=20),
     database=PostgresConfig(...),
@@ -571,8 +597,10 @@ horsies worker myapp.instance:app --profile default
 
 <!-- check: skip elided -- ... stands for a config shown on other pages -->
 ```python
+from datetime import timedelta
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="stripe", priority=1, max_concurrency=3),

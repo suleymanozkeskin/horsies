@@ -340,6 +340,7 @@ async fn a_family_row_that_holds_no_client_family_is_refused_with_its_value() {
     let app = Horsies::new(AppConfig::from_database_url(
         database.url(),
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .unwrap();
     match app.rerun_task(command, policy()).await {
