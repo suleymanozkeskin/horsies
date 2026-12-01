@@ -18,7 +18,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies::{
     task, AppConfig, AppDatabase, AppDatabases, AppTransaction, CallerTransaction,
-    CallerTransactionAfter, CommandReadError, CommandResult, DeclaredAppDatabase,
+    CallerTransactionAfter, CommandId, CommandReadError, CommandResult, DeclaredAppDatabase,
     FoundInstallation, Horsies, IdempotencyKey, LineAdvanceSeen, LineStage, Queued, SendInRetry,
     SqlStateCode, SqlStateOf, SqlxCaller, TaskError, TaskFunction, TaskSendApplied,
     TaskSendInError, TaskSendOptions, TaskSendRefused, TokioPostgresCaller, WholeSeconds,
@@ -76,6 +76,8 @@ async fn send_receipt(order_id: u32) -> Result<u32, TaskError<Infallible>> {
 type ReceiptFunction = TaskFunction<send_receipt::Input, u32, Infallible>;
 type ReceiptQueued = Queued<TaskSendApplied<u32, Infallible>, TaskSendRefused>;
 type ReceiptResult = CommandResult<TaskSendApplied<u32, Infallible>, TaskSendRefused>;
+type ReceiptCommandId = CommandId<TaskSendApplied<u32, Infallible>, TaskSendRefused>;
+type ReceiptSendInError<D> = TaskSendInError<D, ReceiptCommandId>;
 
 async fn pool_of(url: &str) -> PgPool {
     PgPoolOptions::new()
@@ -118,7 +120,7 @@ async fn send_in_sqlx(
     core: &DeclaredAppDatabase,
     options: TaskSendOptions,
     order_id: u32,
-) -> Result<ReceiptQueued, TaskSendInError<sqlx::Error>> {
+) -> Result<ReceiptQueued, ReceiptSendInError<sqlx::Error>> {
     let mut caller = SqlxCaller::new(transaction);
     function
         .send_in_with_options(
@@ -258,19 +260,18 @@ async fn a_key_conflict_is_refused_at_the_call_and_recorded_at_the_commit() {
     let refused = send_in_sqlx(&function, &mut transaction, &core, keyed("conflict"), 8)
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            TaskSendInError::Refused(TaskSendRefused::KeyConflict { holder_task_id })
-                if holder_task_id == holder
-        ),
-        "{refused:?}"
-    );
     assert_eq!(
         refused.transaction_after(),
         CallerTransactionAfter::UsableAnswerWritten
     );
     assert_eq!(refused.retry(), SendInRetry::Never);
+    let command_id = match refused {
+        TaskSendInError::Refused {
+            command_id,
+            refusal: TaskSendRefused::KeyConflict { holder_task_id },
+        } if holder_task_id == holder => command_id,
+        other => panic!("expected Refused(KeyConflict), got {other:?}"),
+    };
     assert_usable(&mut transaction).await;
     transaction.commit().await.unwrap();
 
@@ -282,7 +283,7 @@ async fn a_key_conflict_is_refused_at_the_call_and_recorded_at_the_commit() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let command_id = function.parse_command_id(&recorded.to_string()).unwrap();
+    assert_eq!(recorded, command_id.as_uuid());
     assert!(matches!(
         app.command_result(&command_id).await,
         Ok(CommandResult::Refused(TaskSendRefused::KeyConflict { holder_task_id }))
@@ -292,34 +293,82 @@ async fn a_key_conflict_is_refused_at_the_call_and_recorded_at_the_commit() {
     database.drop().await;
 }
 
-/// The same command under a held key is queued; after the commit its
-/// answer is `KeyReplayed` with the handle of the first task, and no task
-/// has the command id.
-#[tokio::test]
-async fn a_key_replay_is_queued_and_its_answer_names_the_first_task() {
-    let database = TestDatabase::create().await;
-    let pool = pool_of(database.url()).await;
-    let (app, function, core) = app_on(database.url());
-    let first = function
-        .send_with_options(keyed("replay"), send_receipt::Input { order_id: 7 })
+/// The task of a plain send of `order_id` under the key `key`.
+async fn first_keyed_task(function: &ReceiptFunction, key: &str, order_id: u32) -> Uuid {
+    function
+        .send_with_options(keyed(key), send_receipt::Input { order_id })
         .await
         .unwrap()
-        .task_id();
+        .task_id()
+}
 
-    let mut transaction = pool.begin().await.unwrap();
-    let queued = send_in_sqlx(&function, &mut transaction, &core, keyed("replay"), 7)
-        .await
-        .unwrap();
-    transaction.commit().await.unwrap();
-
+/// After the commit, the queued send `queued` is a key replay of the task
+/// `first`: no task has its command id, and its answer is `KeyReplayed`
+/// with the handle of `first`. A send whose options were dropped is
+/// unkeyed: its own task exists and its answer is `Enqueued`.
+async fn assert_key_replayed(app: &Horsies, pool: &PgPool, queued: &ReceiptQueued, first: Uuid) {
     let command_id = queued.command_id();
-    assert!(!task_exists(&pool, command_id.as_uuid()).await);
+    assert!(!task_exists(pool, command_id.as_uuid()).await);
     match app.command_result(&command_id).await {
         Ok(CommandResult::Applied(TaskSendApplied::KeyReplayed(handle))) => {
             assert_eq!(handle.task_id(), first);
         }
         other => panic!("expected KeyReplayed, got {other:?}"),
     }
+}
+
+/// The same command under a held key, sent through the generated
+/// `with_options(..).send_in`, is queued; after the commit its answer is
+/// `KeyReplayed` with the handle of the first task, and no task has the
+/// command id. The key reaches the statement only through the options of
+/// the generated helper.
+#[tokio::test]
+async fn a_key_replay_is_queued_and_its_answer_names_the_first_task() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let (app, function, core) = app_on(database.url());
+    let first = first_keyed_task(&function, "replay", 7).await;
+
+    let mut transaction = pool.begin().await.unwrap();
+    let queued = {
+        let mut caller = SqlxCaller::new(&mut transaction);
+        send_receipt::with_options(keyed("replay"))
+            .send_in(&app, &mut AppTransaction::new(&mut caller, &core), 7)
+            .await
+            .unwrap()
+    };
+    transaction.commit().await.unwrap();
+
+    assert_key_replayed(&app, &pool, &queued, first).await;
+    pool.close().await;
+    database.drop().await;
+}
+
+/// The same command under a held key, sent through
+/// `TaskFunction::with_options(..).send_in`, is a key replay: the options of
+/// the function's send reach the statement.
+#[tokio::test]
+async fn a_key_replay_through_the_options_of_the_function_is_queued() {
+    let database = TestDatabase::create().await;
+    let pool = pool_of(database.url()).await;
+    let (app, function, core) = app_on(database.url());
+    let first = first_keyed_task(&function, "function-replay", 7).await;
+
+    let mut transaction = pool.begin().await.unwrap();
+    let queued = {
+        let mut caller = SqlxCaller::new(&mut transaction);
+        function
+            .with_options(keyed("function-replay"))
+            .send_in(
+                &mut AppTransaction::new(&mut caller, &core),
+                send_receipt::Input { order_id: 7 },
+            )
+            .await
+            .unwrap()
+    };
+    transaction.commit().await.unwrap();
+
+    assert_key_replayed(&app, &pool, &queued, first).await;
     pool.close().await;
     database.drop().await;
 }
@@ -357,19 +406,18 @@ async fn a_retention_class_that_is_not_registered_is_refused_and_writes_nothing(
     let refused = send_in_sqlx(&function, &mut transaction, &core, options, 7)
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            &refused,
-            TaskSendInError::Refused(TaskSendRefused::RetentionClassNotRegistered { class_key })
-                if class_key == "standard_9d"
-        ),
-        "{refused:?}"
-    );
     assert_eq!(
         refused.transaction_after(),
         CallerTransactionAfter::UsableNothingWritten
     );
     assert_eq!(refused.retry(), SendInRetry::InNewTransaction);
+    let command_id = match refused {
+        TaskSendInError::Refused {
+            command_id,
+            refusal: TaskSendRefused::RetentionClassNotRegistered { class_key },
+        } if class_key == "standard_9d" => command_id,
+        other => panic!("expected Refused(RetentionClassNotRegistered), got {other:?}"),
+    };
     assert_usable(&mut transaction).await;
     transaction.commit().await.unwrap();
     let tasks: i64 = sqlx::query_scalar("SELECT count(*) FROM horsies_tasks")
@@ -377,6 +425,15 @@ async fn a_retention_class_that_is_not_registered_is_refused_and_writes_nothing(
         .await
         .unwrap();
     assert_eq!(tasks, 0);
+    let answers: i64 = sqlx::query_scalar("SELECT count(*) FROM horsies_command_answers")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(answers, 0);
+    assert!(matches!(
+        app.command_result(&command_id).await,
+        Ok(CommandResult::NotRecorded)
+    ));
     pool.close().await;
     database.drop().await;
 }
@@ -959,4 +1016,39 @@ async fn a_row_outside_the_statement_is_refused_and_a_lost_connection_follows_th
     );
     assert_eq!(failed.retry(), SendInRetry::DriverRule);
     database.drop().await;
+}
+
+/// `future` is `Send`. Pure: the check is the compile.
+fn assert_send<F: Send>(_future: &F) {}
+
+/// The futures of a send in the caller's transaction, through each adapter
+/// and each call shape, and of the read of its answer are `Send`: an axum
+/// handler or a `tokio::spawn` task can await them. The check is the
+/// compile of this function; it runs no statement.
+#[allow(dead_code)]
+fn the_send_in_futures_of_both_adapters_are_send(
+    app: &Horsies,
+    function: &ReceiptFunction,
+    core: &DeclaredAppDatabase,
+    sqlx_transaction: &mut sqlx::Transaction<'_, Postgres>,
+    tokio_postgres_transaction: &mut tokio_postgres::Transaction<'_>,
+    command_id: &ReceiptCommandId,
+) {
+    let mut sqlx_caller = SqlxCaller::new(sqlx_transaction);
+    let mut on_sqlx = AppTransaction::new(&mut sqlx_caller, core);
+    assert_send(&function.send_in(&mut on_sqlx, send_receipt::Input { order_id: 1 }));
+    assert_send(&send_receipt::send_in(app, &mut on_sqlx, 1));
+    let mut tokio_postgres_caller = TokioPostgresCaller::new(tokio_postgres_transaction);
+    let mut on_tokio_postgres = AppTransaction::new(&mut tokio_postgres_caller, core);
+    assert_send(
+        &function
+            .with_options(TaskSendOptions::new())
+            .send_in(&mut on_tokio_postgres, send_receipt::Input { order_id: 1 }),
+    );
+    assert_send(&send_receipt::with_options(TaskSendOptions::new()).send_in(
+        app,
+        &mut on_tokio_postgres,
+        1,
+    ));
+    assert_send(&app.command_result(command_id));
 }
