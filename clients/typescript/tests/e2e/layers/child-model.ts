@@ -12,17 +12,21 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { describe } from "node:test";
 
 import { type TaskAttempt, type TaskHandle, TaskId } from "#horsies";
 import { loadAddon } from "#horsies";
 import { TEST_DRAIN_TIMEOUT_MS } from "../src/instances.ts";
 import * as basic from "../src/tasks/basic.ts";
+import * as crash from "../src/tasks/crash.ts";
 import * as fencing from "../src/tasks/fencing.ts";
 import * as shared from "../src/tasks/shared.ts";
 import { runtimeName } from "../src/tasks/waits.ts";
 import { dataMembers, errorCode, failed, failedCode, infoOf, sentHandle, succeeded } from "../support/outcome.ts";
-import { exitText } from "../support/process.ts";
+import { found, NOT_YET, pollFor } from "../support/poll.ts";
+import { exitText, processAlive, type TestProcess } from "../support/process.ts";
+import { neverDuring, pollUntil } from "../support/rows.ts";
 import { e2eTest, type Suite } from "../support/suite.ts";
 
 // The addon of these tests is the one that the entry of the lane loads (`entry/`).
@@ -33,6 +37,24 @@ const RESULT_WAIT_MS = 30_000;
 
 /** How long the neighbour of a stuck task runs. */
 const NEIGHBOUR_MS = 8_000;
+
+/** The longest wait for the outcome of a task that crashes in every attempt: the attempts, the retry waits, the new children. */
+const CRASH_RETRY_WAIT_MS = 90_000;
+
+/** How long a test watches for an attempt or a body start that must not come after the end of a task. */
+const NO_MORE_ATTEMPTS_MS = 5_000;
+
+/** How long a sibling of a crashing task runs: it is still running at the crash and ends after it. */
+const SIBLING_MS = 4_000;
+
+/** How long the resident tasks of a shared child wait: they are still waiting at the crash. */
+const RESIDENT_WAIT_MS = 20_000;
+
+/** The most time that the children of a killed worker have to end: the bound of "promptly". */
+const PARENT_DEATH_BOUND_MS = 10_000;
+
+/** The longest wait for the marker that holds the process id of a child. */
+const PID_MARKER_WAIT_MS = 30_000;
 
 /** The process id of the isolated child of a split profile. */
 async function isolatedPid(suite: Suite): Promise<number> {
@@ -55,6 +77,61 @@ async function firstAttempt<O, E extends string>(handle: TaskHandle<O, E>): Prom
   assert.ok(attempt !== undefined, `task ${handle.taskId} has no first attempt`);
 
   return attempt;
+}
+
+/** The number of body starts that the body marker of `token` holds. */
+function bodyStarts(suite: Suite, token: string): number {
+  const marker = suite.markers.read(crash.bodyMarkerName(token));
+
+  return marker.kind === "absent" ? 0 : marker.text.split("\n").filter((line) => line !== "").length;
+}
+
+/** The process id and the start time, in ms since 1970, of the first body line of `token`. */
+function firstBodyLine(suite: Suite, token: string): { readonly pid: number; readonly startMs: number } {
+  const marker = suite.markers.read(crash.bodyMarkerName(token));
+
+  assert.ok(marker.kind === "found", `the body marker of ${token} exists`);
+
+  const [pid, startMs] = (marker.text.split("\n")[0] ?? "").split(" ");
+
+  assert.ok(pid !== undefined && startMs !== undefined && Number.isInteger(Number(pid)) && Number.isInteger(Number(startMs)), `the body marker of ${token} holds pid and start: ${marker.text}`);
+
+  return { pid: Number(pid), startMs: Number(startMs) };
+}
+
+/** The attempts that the row of `handle` holds, with their error codes. */
+async function attemptCodes<O, E extends string>(handle: TaskHandle<O, E>): Promise<readonly string[]> {
+  return (await infoOf(handle)).attempts.map((attempt) => (attempt.errorCode.kind === "recorded" ? attempt.errorCode.value : "NOT_RECORDED"));
+}
+
+/** Fail the test when, within `NO_MORE_ATTEMPTS_MS`, `handle` gets more than `attempts` attempts or `token` more body starts. */
+async function noMoreThan<O, E extends string>(suite: Suite, handle: TaskHandle<O, E>, token: string, attempts: number): Promise<void> {
+  await neverDuring(NO_MORE_ATTEMPTS_MS, `more than ${String(attempts)} attempts or body starts`, async () => {
+    return bodyStarts(suite, token) > attempts || (await infoOf(handle)).attempts.length > attempts;
+  });
+}
+
+/** The process id of the parent of process `pid`, from `ps`. */
+function parentPidOf(pid: number): number {
+  return Number(execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).trim());
+}
+
+/** The process id that a task wrote to its marker `<token>-pid`. */
+async function pidMarker(suite: Suite, token: string): Promise<number> {
+  return pollFor(PID_MARKER_WAIT_MS, `the pid marker of ${token}`, async () => {
+    const marker = suite.markers.read(`${token}-pid`);
+
+    return marker.kind === "found" ? found(Number(marker.text)) : NOT_YET;
+  });
+}
+
+/** Kill each process of `pids` that lives, so a failed test leaves none. */
+function killLeft(pids: readonly number[]): void {
+  for (const pid of pids) {
+    if (processAlive(pid)) {
+      process.kill(pid, "SIGKILL");
+    }
+  }
 }
 
 describe("the child model", () => {
@@ -216,6 +293,113 @@ describe("the child model", () => {
     });
   }
 
+  e2eTest("a crash in the middle of a body gives one attempt row and one body start: FAILED with WORKER_CRASHED", "default", async (suite) => {
+    const worker = await suite.worker("isolated-1");
+    const token = randomUUID();
+    const handle = await sentHandle("e2e_crash_mid_body", suite.app.send(crash.crashMidBody, { token }));
+
+    assert.equal(await failedCode(handle, RESULT_WAIT_MS), "WORKER_CRASHED");
+    await noMoreThan(suite, handle, token, 1);
+
+    const info = await infoOf(handle);
+
+    assert.deepEqual([info.status, info.retryCount], ["FAILED", 0]);
+    assert.deepEqual(await attemptCodes(handle), ["WORKER_CRASHED"]);
+    assert.equal(bodyStarts(suite, token), 1, "the body started once");
+    assert.equal(worker.exitState().kind, "running", `the worker ended with the child: ${exitText(worker.exitState())}`);
+  });
+
+  e2eTest("a task that crashes in every attempt, with a bounded retry on WORKER_CRASHED, runs max_retries + 1 attempts and ends FAILED with WORKER_CRASHED", "default", async (suite) => {
+    const worker = await suite.worker("isolated-1");
+    const token = randomUUID();
+    const handle = await sentHandle("e2e_crash_every_time", suite.app.send(crash.crashEveryTime, { token }));
+    const attempts = crash.CRASH_MAX_RETRIES + 1;
+
+    assert.equal(await failedCode(handle, CRASH_RETRY_WAIT_MS), "WORKER_CRASHED");
+    await noMoreThan(suite, handle, token, attempts);
+
+    const info = await infoOf(handle);
+
+    assert.deepEqual([info.status, info.retryCount], ["FAILED", crash.CRASH_MAX_RETRIES]);
+    assert.deepEqual(info.attempts.map((attempt) => attempt.attempt).toSorted((left, right) => left - right), Array.from({ length: attempts }, (_unused, index) => index + 1));
+    assert.deepEqual(await attemptCodes(handle), Array.from({ length: attempts }, () => "WORKER_CRASHED"));
+    assert.equal(bodyStarts(suite, token), attempts, "each attempt started the body once");
+    assert.equal(worker.exitState().kind, "running", `the worker ended with the child: ${exitText(worker.exitState())}`);
+  });
+
+  e2eTest("a crash of an isolated child leaves a sibling task in another child running to its result", "default", async (suite) => {
+    const worker = await suite.worker("isolated-2");
+    const sibling = await sentHandle("e2e_stamp", suite.app.send(basic.stamp, { durationMs: SIBLING_MS }));
+
+    await suite.rows.waitForStatus(sibling.taskId, "RUNNING", RESULT_WAIT_MS);
+
+    const token = randomUUID();
+    const crashing = await sentHandle("e2e_crash_mid_body", suite.app.send(crash.crashMidBody, { token }));
+
+    assert.equal(await failedCode(crashing, RESULT_WAIT_MS), "WORKER_CRASHED");
+
+    const crashed = firstBodyLine(suite, token);
+    const siblingStamp = stampParts(await succeeded(sibling, RESULT_WAIT_MS));
+
+    assert.notEqual(siblingStamp.pid, crashed.pid, "the sibling ran in another child");
+    assert.ok(siblingStamp.start < crashed.startMs && crashed.startMs < siblingStamp.end, "the sibling was running when the crashing body started");
+    assert.deepEqual([(await infoOf(sibling)).status, (await infoOf(sibling)).retryCount, (await infoOf(sibling)).attempts.length], ["COMPLETED", 0, 1]);
+    assert.equal(worker.exitState().kind, "running", `the worker ended with the child: ${exitText(worker.exitState())}`);
+  });
+
+  e2eTest("a crash of a shared async child fails every task in it with WORKER_CRASHED; an isolated task runs on, and a new shared child serves", "default", async (suite) => {
+    const worker = await suite.worker("split-isolated-1-shared-1x4");
+    const isolatedSibling = await sentHandle("e2e_slow", suite.app.send(basic.slow, { durationMs: SIBLING_MS }));
+    const residents = [];
+
+    for (let index = 0; index < 2; index += 1) {
+      residents.push(await sentHandle("e2e_shared_sleep", suite.app.send(shared.sharedSleep, { milliseconds: RESIDENT_WAIT_MS })));
+    }
+
+    for (const resident of [isolatedSibling, ...residents]) {
+      await suite.rows.waitForStatus(resident.taskId, "RUNNING", RESULT_WAIT_MS);
+    }
+
+    const token = randomUUID();
+    const crashing = await sentHandle("e2e_shared_crash", suite.app.send(crash.sharedCrash, { token }));
+
+    for (const handle of [crashing, ...residents]) {
+      assert.equal(await failedCode(handle, RESULT_WAIT_MS), "WORKER_CRASHED");
+      assert.deepEqual([(await infoOf(handle)).status, (await infoOf(handle)).retryCount, (await infoOf(handle)).attempts.length], ["FAILED", 0, 1]);
+    }
+
+    assert.equal(await succeeded(isolatedSibling, RESULT_WAIT_MS), `slept_${String(SIBLING_MS)}`);
+
+    const next = stampParts(await succeeded(await sentHandle("e2e_shared_sleep", suite.app.send(shared.sharedSleep, { milliseconds: 100 })), RESULT_WAIT_MS));
+
+    assert.notEqual(next.pid, firstBodyLine(suite, token).pid, "a new shared child served the next task");
+    assert.equal(worker.exitState().kind, "running", `the worker ended with the child: ${exitText(worker.exitState())}`);
+  });
+
+  e2eTest("the children of a worker that dies stop within the bound", "default", async (suite) => {
+    const worker = await suite.worker("isolated-2");
+    const tokens = [randomUUID(), randomUUID()];
+    const children: number[] = [];
+
+    try {
+      for (const token of tokens) {
+        await sentHandle("e2e_pid_then_wait", suite.app.send(crash.pidThenWait, { token }));
+        children.push(await pidMarker(suite, token));
+      }
+
+      assert.equal(new Set(children).size, tokens.length, "each task runs in a child of its own");
+
+      for (const child of children) {
+        assert.equal(parentPidOf(child), worker.pid, `process ${String(child)} is a child of the worker`);
+      }
+
+      await killParentAlone(worker);
+      await pollUntil(PARENT_DEATH_BOUND_MS, `every child of the killed worker (${children.join(", ")}) has ended`, async () => children.every((child) => !processAlive(child)));
+    } finally {
+      killLeft(children);
+    }
+  });
+
   e2eTest("an isolated child is replaced after its task limit: six tasks run in at least three children", "default", async (suite) => {
     await suite.worker("recycle-after-2-tasks");
 
@@ -249,6 +433,12 @@ describe("the child model", () => {
     }
   });
 });
+
+/** Kill the worker process alone with `SIGKILL`, not its group: its children are left to end by themselves. */
+async function killParentAlone(worker: TestProcess): Promise<void> {
+  worker.signal("SIGKILL");
+  await worker.waitExit(PARENT_DEATH_BOUND_MS);
+}
 
 /** The task id that a body gave. Fails the test for a text that is not an id. */
 function sentIdOf(text: string): TaskId {

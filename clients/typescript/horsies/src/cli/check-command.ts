@@ -16,7 +16,7 @@ import { liveCheckOutcome } from "../check/live-check.ts";
 import { type CheckOutcome, type CheckPassed, passedText, reportText } from "../check/report.ts";
 import { staticCheck } from "../check/static-check.ts";
 import { type CommandLogging, configureCommandLogging, logWarning } from "../logging.ts";
-import { checkAppConfig, checkTaskOptions, parseDeclaredErrorCodes } from "../native/sends/sends.ts";
+import { checkAppConfig, checkTaskOptions, crashRuleLines, parseDeclaredErrorCodes } from "../native/sends/sends.ts";
 import type { LiveCheckOutcome } from "../native/worker/addon.ts";
 import { checkLive } from "../native/worker/worker.ts";
 import { ok, type Result } from "../wire/result.ts";
@@ -77,7 +77,7 @@ export interface CheckCommandDeps {
 
 /** The dependencies of `check` for the app of `context` in this process; `commandLogging` sets the log of the command. */
 export function processCheckCommandDeps(context: AppContext, commandLogging: CommandLogging = configureCommandLogging): CheckCommandDeps {
-  const checks = { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions };
+  const checks = { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines };
 
   return {
     output: processOutput(),

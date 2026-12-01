@@ -59,6 +59,8 @@ use uuid::Uuid;
 
 use pyo3::exceptions::PyValueError;
 
+use horsies_core::core::task::crash_rule::CrashRule;
+
 use crate::process_core::{CoreStatus, PanicRule};
 
 /// The allocator of musl targets (see `Cargo.toml`).
@@ -165,6 +167,56 @@ fn trace_link_refusal(template: &str) -> Option<String> {
     horsies_core::web::TraceLinkTemplate::parse(template)
         .err()
         .map(|refused| refused.to_string())
+}
+
+/// The crash rule of a task whose crash is not retried: the task ends
+/// `FAILED` on the crash. `line` is the text that `horsies check` prints
+/// after the task name.
+#[pyclass(module = "horsies._core", frozen, get_all)]
+struct EndsFailed {
+    line: String,
+}
+
+/// The crash rule of a task whose crash is retried: a crash starts a new
+/// attempt, up to `attempts` attempts in all (2 to 21). `line` is the text
+/// that `horsies check` prints after the task name.
+#[pyclass(module = "horsies._core", frozen, get_all)]
+struct RetriedUpTo {
+    attempts: Py<AttemptCount>,
+    line: String,
+}
+
+/// The attempts of a task whose crash is retried: `value` is 2 to 21
+/// (`max_retries + 1`).
+#[pyclass(module = "horsies._core", frozen, get_all)]
+struct AttemptCount {
+    value: u32,
+}
+
+/// The crash rule of the task whose stored task options text is
+/// `task_options` (`None`: a row with no options), read as the worker reads
+/// it: `EndsFailed` or `RetriedUpTo`. Pure: no I/O, and it starts no
+/// runtime.
+#[pyfunction]
+fn crash_rule_of_stored_options(py: Python<'_>, task_options: Option<&str>) -> PyResult<Py<PyAny>> {
+    let rule = CrashRule::of_stored_options(task_options);
+    let line = rule.to_string();
+    match rule {
+        CrashRule::EndsFailed => Py::new(py, EndsFailed { line })?.into_py_any(py),
+        CrashRule::RetriedUpTo(attempts) => Py::new(
+            py,
+            RetriedUpTo {
+                attempts: Py::new(
+                    py,
+                    AttemptCount {
+                        value: attempts.get(),
+                    },
+                )?,
+                line,
+            },
+        )?
+        .into_py_any(py),
+    }
 }
 
 /// Read the effective level of every `horsies` logger again, after a change
@@ -434,6 +486,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     module.add_function(wrap_pyfunction!(set_panic_rule, module)?)?;
     module.add_function(wrap_pyfunction!(trace_link_refusal, module)?)?;
+    module.add_function(wrap_pyfunction!(crash_rule_of_stored_options, module)?)?;
+    module.add_class::<EndsFailed>()?;
+    module.add_class::<RetriedUpTo>()?;
+    module.add_class::<AttemptCount>()?;
     frames::add_frames(module)?;
     errors::add_errors(module)?;
     core_failures::add_failure_classes(module)?;

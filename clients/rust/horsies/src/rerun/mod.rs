@@ -48,8 +48,8 @@ use crate::Horsies;
 pub use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, EnqueueRetention,
     IdempotencyKeyError, NotEligibleReason, RecordedFamily, RegisteredTaskCodes, RerunCommand,
-    RerunEnqueuePolicy, RerunError, RerunOutcome, RerunRowError, StatementValue, TaskAbsenceReason,
-    UnknownStoredFamily, Uuid7Error,
+    RerunEnqueuePolicy, RerunError, RerunOutcome, RerunRowError, SqlStateCode, SqlStateCodeRefused,
+    SqlStateOf, StatementValue, TaskAbsenceReason, UnknownStoredFamily, Uuid7Error,
 };
 #[cfg(feature = "sqlx")]
 pub use sqlx_adapter::SqlxCaller;
@@ -324,6 +324,10 @@ mod tests {
                 false => Ok(self.rows.remove(0)),
             };
             async move { next }
+        }
+
+        fn sql_state(_error: &ScriptedFailure) -> SqlStateOf {
+            SqlStateOf::NotADatabaseError
         }
     }
 

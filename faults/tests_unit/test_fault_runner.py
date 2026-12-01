@@ -115,8 +115,8 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     kind_counts = Counter(cell_kind_by_cell.values())
     assert kind_counts[CellKind.ROW] == 81
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 50
-    assert kind_counts[CellKind.SUITE_GAP] == 34
+    assert kind_counts[CellKind.LINK] == 51
+    assert kind_counts[CellKind.SUITE_GAP] == 33
     assert kind_counts[CellKind.UNMAPPED] == 3
 
 
@@ -688,3 +688,20 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
     assert dur == 4.2
     assert summary == 'kill observed'
     assert doc_ref == 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
+
+
+def test_ts_resolver_reads_the_title_of_a_seat_test_on_the_next_line(tmp_path: Path) -> None:
+    ts_file = tmp_path / 'seat.ts'
+    ts_file.write_text(
+        'seatTest(\n'
+        '  "a title on its own line",\n'
+        '  "thread_profiles",\n'
+        '  async () => {},\n'
+        ');\n'
+        'seatTest("a title on the call line", "thread_profiles", async () => {});\n',
+        encoding='utf-8',
+    )
+    assert _extract_regex_titles(ts_file, _E2E_TEST_TITLE_RE) == {
+        'a title on its own line',
+        'a title on the call line',
+    }

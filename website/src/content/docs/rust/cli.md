@@ -170,7 +170,7 @@ An unknown command, or no command, is an argument error: exit code 2.
 | `--live` | off | Also connect to the database, and compare each worker profile with the connection limit of the server |
 | `--log-level LEVEL` | `WARNING` | See [Logs](#logs) |
 
-A check that passes prints its text on stdout and exits with code 0. A refused check prints its report on stderr and exits with code 1. `--live` installs no schema. It connects with a handle of its own in the schema mode `ObserveOnly`, whatever the schema mode of the app, and closes it at the end.
+A check that passes prints its text on stdout and exits with code 0. The text holds the task count, the declared error codes, and the crash rule of each task in name order ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)). `CheckPassed::crash_rules()` returns the same rules by task name. A refused check prints its report on stderr and exits with code 1. `--live` installs no schema. It connects with a handle of its own in the schema mode `ObserveOnly`, whatever the schema mode of the app, and closes it at the end.
 
 ### `metrics`
 

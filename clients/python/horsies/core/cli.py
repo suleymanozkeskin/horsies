@@ -24,8 +24,10 @@ from typing import Any, Final, NoReturn, assert_never
 
 from horsies._catalog import worker_manifest as wire
 from horsies._core import (
+    EndsFailed,
     ListenAddress,
     ListenAddressRefused,
+    RetriedUpTo,
     parse_listen_address,
 )
 from horsies.core.app import Horsies
@@ -741,6 +743,7 @@ def check_command(args: argparse.Namespace) -> None:
             check_passed_text(
                 task_count=len(app.registered_task_names()),
                 declared_error_codes=app.declared_error_codes(),
+                crash_rules=app.crash_rules(),
                 tracing=app.config.tracing,
             ),
         )
@@ -776,13 +779,15 @@ def check_passed_text(
     *,
     task_count: int,
     declared_error_codes: Mapping[str, tuple[str, ...]],
+    crash_rules: Mapping[str, EndsFailed | RetriedUpTo],
     tracing: OtelTracing | NoTracing,
 ) -> str:
     """The success text of `horsies check`: the task count, then the
     declared error codes of each task that declares some, in task name
-    order, or `none`, then the tracing setting (`tracing_label`). The Rust
-    client prints the same lines before the tracing line (`CheckPassed`'s
-    `Display`). Pure."""
+    order, or `none`, then, when a task is registered, the crash rule of
+    each task in task name order (the `line` of the core's rule), then the tracing
+    setting (`tracing_label`). The Rust client prints the same lines before
+    the tracing line (`CheckPassed`'s `Display`). Pure."""
     lines = ['ok: all validations passed', f'  {task_count} task(s) registered']
     match len(declared_error_codes):
         case 0:
@@ -793,6 +798,12 @@ def check_passed_text(
                 f'    {task_name}: {", ".join(codes)}'
                 for task_name, codes in sorted(declared_error_codes.items())
             )
+    if crash_rules:
+        lines.append('  after a worker crash (WORKER_CRASHED):')
+        lines.extend(
+            f'    {task_name}: {rule.line}'
+            for task_name, rule in sorted(crash_rules.items())
+        )
     lines.append(f'  tracing: {tracing_label(tracing)}')
     return '\n'.join(lines)
 

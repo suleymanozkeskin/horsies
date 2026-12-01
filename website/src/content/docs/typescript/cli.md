@@ -104,7 +104,11 @@ A check that passes writes its text on stdout and exits with code 0:
 ok: all validations passed
   1 task(s) registered
   declared error codes: none
+  after a worker crash (WORKER_CRASHED):
+    greet: ends FAILED on a crash; a crash is never retried
 ```
+
+After the declared error codes, the text has one crash rule line for each listed task, in task name order, as the Python and Rust clients print it. The core gives each line from the stored options of the task. A task with no retry policy, or one whose `retryFor` does not list `WORKER_CRASHED`, ends `FAILED` on a crash. A task that lists it prints `retried after a crash, at most N attempts`, where N is the retries plus one. The section is absent when the app lists no task.
 
 A refused check writes its report on stderr and exits with code 1:
 
