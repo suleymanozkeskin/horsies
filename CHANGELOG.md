@@ -93,10 +93,10 @@ and there is no migration contract between pre-1.0 versions.
   `WorkerRunCompleted`; Rust `Horsies::run_worker` returns
   `Result<WorkerEnded, WorkerRunError>` (`WorkerEnded::Stopped` or
   `WorkerEnded::Superseded`), and `WorkerStopped` is removed; the documented exit contract of `horsies worker`
-  was 0 or 1. With systemd, set `RestartPreventExitStatus=82`. An abandoned
-  advance request (the upgrade run died during the drain) keeps the older
-  workers stopped until an operator runs the upgrade again or starts one
-  older worker, which withdraws the request.
+  was 0 or 1. Start the worker again after exit code 82, with a wait. An
+  abandoned advance request (the upgrade run died during the drain) has no
+  holder: a restarted older worker withdraws it, or an operator runs the
+  upgrade again.
 
 - **`horsies upgrade`: the operator command that advances the release line
   (Python, Rust). Breaking: an install into a schema before the release line
@@ -173,7 +173,7 @@ and there is no migration contract between pre-1.0 versions.
   `RELEASE_LINE_NOT_YET_ADVANCED`. Each run end carries `exitCode`, the
   exit code that the core gives to the end, and `<entry> worker` exits with
   it after the bounded wait of `cli.run` for the core log records: 0 for a
-  stop, 82 ("superseded, do not restart") for a superseded run and for the
+  stop, 82 ("superseded") for a superseded run and for the
   start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`, 1 for
   each other end. `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the
   generated exit-code catalog. `TaskSendError` gains
@@ -676,7 +676,7 @@ and there is no migration contract between pre-1.0 versions.
     written, no claimed row left, the runner heartbeats not failed closed;
     `horsies_end_worker_liveness` now answers `OWNS_ROWS` and keeps the row of
     a worker that owns a CLAIMED or RUNNING row), releases the lock and exits
-    with code 82 ("superseded, do not restart"); a stop that ends with an
+    with code 82 ("superseded"); a stop that ends with an
     error exits with that error. A database at no settled line or at a line
     below the worker's (the line moved back, for example a restore) stops the
     worker the same way: it stops claiming, drains, keeps its liveness row and
