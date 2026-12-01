@@ -298,7 +298,7 @@ services:
     command:
       - horsies
       - metrics
-      - faults.tier1.app.instance:app
+      - faults.tier1.app.web_mount:observe_app
       - --metrics-listen
       - 0.0.0.0:9101
     networks:
@@ -406,6 +406,7 @@ services:
       - fault_shared:/fault-shared
       - ./out:/fault-out
       - ../../website/src/content/docs:/workspace/website/src/content/docs:ro
+      - ../../core/src:/workspace/core/src:ro
     depends_on:
       postgres:
         condition: service_healthy

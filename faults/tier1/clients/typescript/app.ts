@@ -350,7 +350,10 @@ const ALL_TASKS = [
 // App builder matching faults/tier1/app/config.py profiles
 // ---------------------------------------------------------------------------
 
-export function buildApp(dbUrlOverride?: string): Result<Horsies, string> {
+export function buildApp(
+  dbUrlOverride?: string,
+  options?: { readonly observeOnly?: boolean },
+): Result<Horsies, string> {
   const profileRaw = (process.env["FAULT_PROFILE"] ?? "fast").trim().toLowerCase();
   const isDefaultBounds = profileRaw === "default-bounds";
   const connectTimeoutS = isDefaultBounds ? null : 1;
@@ -432,6 +435,7 @@ export function buildApp(dbUrlOverride?: string): Result<Horsies, string> {
     databaseOutageTolerance: tolerance,
     // A keyed send of a fault row and its resend fit in one day.
     idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
+    ...(options?.observeOnly ? { schemaMode: "OBSERVE_ONLY" as const } : {}),
     database: {
       databaseUrl: { kind: "value", value: resolvedDbUrl },
       connection: { kind: "direct", sessionDatabase },

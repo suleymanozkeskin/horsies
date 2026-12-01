@@ -109,6 +109,16 @@ fn main() -> ExitCode {
         if first == "web-mount" {
             return run_web_mount(rest);
         }
+        if first == "metrics" {
+            let app = match build_observe_only_app(None) {
+                Ok(a) => a,
+                Err(error) => {
+                    eprintln!("horsies-fault-rust metrics build_observe_only_app failed: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            return horsies::cli::run(app);
+        }
         if first == "ctl" {
             let direct = std::env::var("FAULT_DIRECT_DB_URL")
                 .ok()

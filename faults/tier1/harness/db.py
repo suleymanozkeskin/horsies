@@ -12,10 +12,12 @@ custom decoders of internal columns and no wait helpers.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Final
 
 import psycopg
@@ -25,6 +27,19 @@ POSTGRES_CONNECT_TIMEOUT_S: Final = 3
 POSTGRES_READY_POLL_S: Final = 0.3
 APP_CONNECTION_POLL_S: Final = 0.2
 LISTEN_GONE_POLL_S: Final = 0.02
+PG_QUERY_CANCELED_SQLSTATE: Final = '57014'
+DEFAULT_PROBE_CONNECT_TIMEOUT_S: Final = 1
+DEFAULT_PROBE_STATEMENT_TIMEOUT_MS: Final = 1_000
+DEFAULT_PROBE_WALL_TIMEOUT_S: Final = 2.0
+
+
+class PostgresProbeResult(str, Enum):
+    """Closed classification of a database-protocol ``SELECT 1`` liveness probe."""
+
+    ANSWERED = 'ANSWERED'
+    NO_ANSWER_WITHIN_TIMEOUT = 'NO_ANSWER_WITHIN_TIMEOUT'
+    CONNECTION_REFUSED = 'CONNECTION_REFUSED'
+    PROBE_ERROR = 'PROBE_ERROR'
 
 EXTERNAL_TABLES_DDL: Final = """
 CREATE TABLE IF NOT EXISTS fault_fenced_state (
@@ -87,6 +102,165 @@ def wait_postgres(db_url: str, *, timeout_s: float = 45.0) -> None:
             last_err = exc
             time.sleep(POSTGRES_READY_POLL_S)
     raise RuntimeError(f'PostgreSQL did not become ready within {timeout_s}s: {last_err}')
+
+
+def classify_postgres_probe_error(exc: BaseException) -> PostgresProbeResult:
+    """Classify a PostgreSQL probe exception into a closed ``PostgresProbeResult``. Pure.
+
+    Only hang / connect-timeout / ``statement_timeout`` errors map to
+    ``NO_ANSWER_WITHIN_TIMEOUT``. TCP connection refusal maps to
+    ``CONNECTION_REFUSED``. Wrong URL, authentication, DNS, or unexpected errors
+    map to ``PROBE_ERROR`` so they never masquerade as a paused server.
+    """
+    if isinstance(exc, TimeoutError):
+        return PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    sqlstate = getattr(exc, 'sqlstate', None)
+    if not isinstance(sqlstate, str):
+        diag = getattr(exc, 'diag', None)
+        sqlstate = getattr(diag, 'sqlstate', None) if diag is not None else None
+    if isinstance(sqlstate, str) and sqlstate == PG_QUERY_CANCELED_SQLSTATE:
+        return PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    if isinstance(exc, psycopg.OperationalError):
+        msg = str(exc).lower()
+        if 'timeout expired' in msg or 'timed out' in msg:
+            return PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+        if 'connection refused' in msg:
+            return PostgresProbeResult.CONNECTION_REFUSED
+    return PostgresProbeResult.PROBE_ERROR
+
+
+async def probe_postgres_liveness(
+    db_url: str,
+    *,
+    connect_timeout_s: int = DEFAULT_PROBE_CONNECT_TIMEOUT_S,
+    statement_timeout_ms: int = DEFAULT_PROBE_STATEMENT_TIMEOUT_MS,
+    wall_timeout_s: float = DEFAULT_PROBE_WALL_TIMEOUT_S,
+) -> PostgresProbeResult:
+    """Prove at the database protocol layer whether PostgreSQL answers ``SELECT 1``.
+
+    Uses ``psycopg.AsyncConnection`` with libpq ``connect_timeout``, PostgreSQL
+    ``statement_timeout``, and an ``asyncio.wait_for`` wall bound so a frozen
+    container (TCP handshake accepted by the kernel, PostgreSQL process paused)
+    never leaks a blocked helper thread and returns
+    ``PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT``.
+    """
+    if connect_timeout_s < 1:
+        raise ValueError(f'connect_timeout_s must be >= 1, got {connect_timeout_s}')
+    if statement_timeout_ms < 1:
+        raise ValueError(f'statement_timeout_ms must be >= 1, got {statement_timeout_ms}')
+    if wall_timeout_s <= 0.0:
+        raise ValueError(f'wall_timeout_s must be > 0, got {wall_timeout_s}')
+
+    async def _run() -> PostgresProbeResult:
+        conn: psycopg.AsyncConnection[Any] | None = None
+        try:
+            conn = await psycopg.AsyncConnection.connect(
+                db_url,
+                connect_timeout=connect_timeout_s,
+                options=f'-c statement_timeout={statement_timeout_ms}',
+                autocommit=True,
+            )
+            async with conn.cursor() as cur:
+                await cur.execute('SELECT 1')
+                await cur.fetchone()
+            return PostgresProbeResult.ANSWERED
+        finally:
+            if conn is not None and not conn.closed:
+                await conn.close()
+
+    try:
+        return await asyncio.wait_for(_run(), timeout=wall_timeout_s)
+    except Exception as exc:
+        return classify_postgres_probe_error(exc)
+
+
+DDL_GUARD_TRIGGER_NAME: Final = 'fault_l15_ddl_guard'
+
+
+def install_ddl_guard(db_url: str) -> bool:
+    """Install a PostgreSQL ``ddl_command_start`` event trigger on ``db_url`` to prove zero DDL.
+
+    Creates ``fault_ddl_events`` and ``fault_l15_record_ddl()`` before enabling the trigger so
+    harness setup itself records zero rows, then reads back ``pg_event_trigger`` to confirm
+    the guard is enabled.
+    """
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'DROP EVENT TRIGGER IF EXISTS {DDL_GUARD_TRIGGER_NAME}')
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS fault_ddl_events (
+                    id BIGSERIAL PRIMARY KEY,
+                    command_tag TEXT NOT NULL,
+                    event_name TEXT NOT NULL,
+                    app_name TEXT NOT NULL,
+                    occurred_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+                )
+                """,
+            )
+            cur.execute('TRUNCATE fault_ddl_events')
+            cur.execute(
+                """
+                CREATE OR REPLACE FUNCTION fault_l15_record_ddl() RETURNS event_trigger
+                LANGUAGE plpgsql AS $$
+                BEGIN
+                    INSERT INTO fault_ddl_events (command_tag, event_name, app_name)
+                    VALUES (TG_TAG, TG_EVENT, COALESCE(current_setting('application_name', true), ''));
+                END;
+                $$
+                """,
+            )
+            cur.execute(
+                f'CREATE EVENT TRIGGER {DDL_GUARD_TRIGGER_NAME} ON ddl_command_start '
+                'EXECUTE FUNCTION fault_l15_record_ddl()',
+            )
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM pg_event_trigger
+                WHERE evtname = %s
+                  AND evtenabled <> 'D'
+                """,
+                (DDL_GUARD_TRIGGER_NAME,),
+            )
+            row = cur.fetchone()
+            return bool(row is not None and int(row[0]) == 1)
+
+
+def read_ddl_events(db_url: str) -> list[dict[str, str]]:
+    """Return every DDL command captured by ``fault_l15_ddl_guard`` since installation."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT command_tag, event_name, app_name, occurred_at::text
+                FROM fault_ddl_events
+                ORDER BY id
+                """,
+            )
+            return [
+                {
+                    'command_tag': str(r[0]),
+                    'event_name': str(r[1]),
+                    'app_name': str(r[2]),
+                    'occurred_at': str(r[3]),
+                }
+                for r in cur.fetchall()
+            ]
+
+
+def remove_ddl_guard(db_url: str) -> bool:
+    """Drop ``fault_l15_ddl_guard`` and read back ``pg_event_trigger`` to verify removal."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f'DROP EVENT TRIGGER IF EXISTS {DDL_GUARD_TRIGGER_NAME}')
+            cur.execute('DROP FUNCTION IF EXISTS fault_l15_record_ddl()')
+            cur.execute(
+                'SELECT COUNT(*) FROM pg_event_trigger WHERE evtname = %s',
+                (DDL_GUARD_TRIGGER_NAME,),
+            )
+            row = cur.fetchone()
+            return bool(row is not None and int(row[0]) == 0)
 
 
 def ensure_external_tables(db_url: str) -> None:

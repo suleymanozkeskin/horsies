@@ -3057,30 +3057,90 @@ cell = "web-under-db-failure/db-stop"
 guarantee = "web-under-db-failure"
 client = "python"
 runner = "harness-row"
-id = "L15-python"
+id = "L15-python-cold"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python FastAPI web mount + horsies metrics collector under db.refuse and db.pause"
+note = "Python observe-only FastAPI web mount cold boot under db.refuse (UNKNOWN, bounded 503, zero DDL, recovery to MATCH + 200)"
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "python"
+runner = "harness-row"
+id = "L15-python-refuse"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Python observe-only FastAPI web mount + horsies metrics collector under warm db.refuse"
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "python"
+runner = "harness-row"
+id = "L15-python-pause"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Python observe-only FastAPI web mount + horsies metrics collector under warm db.pause"
 
 [[entry]]
 cell = "web-under-db-failure/db-stop"
 guarantee = "web-under-db-failure"
 client = "rust"
 runner = "harness-row"
-id = "L15-rust"
+id = "L15-rust-cold"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust axum web mount + horsies metrics collector under db.refuse and db.pause"
+note = "Rust observe-only axum web mount cold boot under db.refuse (UNKNOWN, bounded 503, zero DDL, recovery to MATCH + 200)"
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "rust"
+runner = "harness-row"
+id = "L15-rust-refuse"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Rust observe-only axum web mount + horsies metrics collector under warm db.refuse"
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "rust"
+runner = "harness-row"
+id = "L15-rust-pause"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Rust observe-only axum web mount + horsies metrics collector under warm db.pause"
 
 [[entry]]
 cell = "web-under-db-failure/db-stop"
 guarantee = "web-under-db-failure"
 client = "typescript"
 runner = "harness-row"
-id = "L15-ts"
+id = "L15-ts-cold"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript createMonitoringHandler web mount + horsies metrics collector under db.refuse and db.pause"
+note = "TypeScript observe-only createMonitoringHandler web mount cold boot under db.refuse (UNKNOWN, bounded 503, zero DDL, recovery to MATCH + 200)"
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "typescript"
+runner = "harness-row"
+id = "L15-ts-refuse"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "TypeScript observe-only createMonitoringHandler web mount + horsies metrics collector under warm db.refuse"
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "typescript"
+runner = "harness-row"
+id = "L15-ts-pause"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "TypeScript observe-only createMonitoringHandler web mount + horsies metrics collector under warm db.pause"
 
 [[entry]]
 cell = "web-under-db-failure/mapping"

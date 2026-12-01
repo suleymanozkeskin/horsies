@@ -421,13 +421,23 @@ async function runWebMount(app: Horsies, args: readonly string[]): Promise<numbe
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] === "web-mount") {
-    const built = buildApp();
+    const built = buildApp(undefined, { observeOnly: true });
     if (!built.ok) {
       process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.error}\n`);
       process.exitCode = 1;
       return;
     }
     process.exitCode = await runWebMount(built.value, argv.slice(1));
+    return;
+  }
+  if (argv[0] === "metrics") {
+    const built = buildApp(undefined, { observeOnly: true });
+    if (!built.ok) {
+      process.stderr.write(`horsies-fault-ts: buildApp refused: ${built.error}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.exitCode = await cli.run(built.value);
     return;
   }
   if (argv[0] === "ctl") {

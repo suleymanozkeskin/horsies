@@ -485,16 +485,23 @@ def build_app_config(
         if pool_timeout_seconds is not None
         else _resolve_pool_timeout_override(timing)
     )
-    pg_kwargs: dict[str, object] = {
-        'database_url': SecretStr(resolved_db_url),
-        'session_database': session_db,
-        'pool_pre_ping': pool_pre_ping,
-        'pool_size': pool_size,
-        'max_overflow': max_overflow,
-    }
     if resolved_pool_timeout is not None:
-        pg_kwargs['pool_timeout_seconds'] = resolved_pool_timeout
-    database = PostgresConfig(**pg_kwargs)  # type: ignore[arg-type]
+        database = PostgresConfig(
+            database_url=SecretStr(resolved_db_url),
+            session_database=session_db,
+            pool_pre_ping=pool_pre_ping,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            pool_timeout_seconds=resolved_pool_timeout,
+        )
+    else:
+        database = PostgresConfig(
+            database_url=SecretStr(resolved_db_url),
+            session_database=session_db,
+            pool_pre_ping=pool_pre_ping,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+        )
 
     if timing.name == 'default-bounds':
         return AppConfig(

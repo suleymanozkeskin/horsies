@@ -2293,9 +2293,12 @@ class L15HttpRequestObservation:
 
 @dataclass(frozen=True, slots=True)
 class L15ColdBootObservation:
-    """Cold-started web mount against an unreachable database (``db.refuse``)."""
+    """Cold-started observe-only web mount against an unreachable database (``db.refuse``)."""
 
+    client: str
     proxy_disabled_proven: bool
+    ddl_trigger_installed: bool
+    ddl_events_count: int
     meta_status_code: int | None
     meta_schema_state: str | None
     meta_actions: str | None
@@ -2304,31 +2307,40 @@ class L15ColdBootObservation:
     read_status_code: int | None
     read_elapsed_s: float | None
     read_upper_bound_s: float
+    recovered_meta_status_code: int | None
     recovered_meta_schema_state: str | None
     recovered_meta_actions: str | None
+    recovered_read_status_code: int | None
+    web_running_after: bool
     setup_failed: bool = False
+    cleanup_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class L15FaultSubcaseObservation:
-    """Warm mounted web UI and standalone fleet collector under ``db.refuse`` or ``db.pause``."""
+    """Warm observe-only mounted web UI and standalone fleet collector under ``db.refuse`` or ``db.pause``."""
 
+    client: str
     mechanism: L15FaultMechanism
     fault_proven_at_source: bool
     pre_fault_backends_connected: bool
+    ddl_trigger_installed: bool
+    ddl_events_count: int
     web_requests: tuple[L15HttpRequestObservation, ...]
+    request_lower_bound_s: float
     request_upper_bound_s: float
     meta_status_during_fault: int | None
     meta_schema_state_during_fault: str | None
     web_metrics_status: int | None
     web_metrics_elapsed_s: float | None
+    web_metrics_lower_bound_s: float
     web_metrics_upper_bound_s: float
     web_metrics_failed_queries_count: int
-    expected_fleet_queries: int
+    expected_fleet_queries: tuple[str, ...]
     collector_running_during_fault: bool
     collector_status_during_fault: int | None
     collector_failed_queries_during_fault: int
-    collector_errors_delta: int
+    collector_per_query_errors_delta: tuple[tuple[str, int], ...]
     collector_stale_gauge_absent: bool
     web_running_after_fault: bool
     collector_running_after_fault: bool
@@ -2337,139 +2349,173 @@ class L15FaultSubcaseObservation:
     post_recovery_collector_failed_queries: int
     post_recovery_collector_schema_gauge_present: bool
     setup_failed: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class L15Observation:
-    """Combined per-client L15 observation across cold-boot, ``db.refuse``, and ``db.pause``."""
-
-    client: str
-    cold_boot: L15ColdBootObservation | None
-    refuse: L15FaultSubcaseObservation | None
-    pause: L15FaultSubcaseObservation | None
     cleanup_failed: bool = False
 
 
-def _evaluate_l15_cold_boot(c: L15ColdBootObservation | None) -> tuple[Verdict, str | None]:
-    if c is None or c.setup_failed:
-        return Verdict.SETUP_FAILED, None
-    # INCONCLUSIVE before RED: fault did not hold or no HTTP answer arrived from server.
-    if (
-        not c.proxy_disabled_proven
-        or c.meta_status_code is None
-        or c.meta_schema_state == 'MATCH'
-        or c.read_status_code == 200
-    ):
-        return Verdict.INCONCLUSIVE, None
+def decide_l15_cold_boot_verdict(obs: L15ColdBootObservation) -> VerdictDecision:
+    """Decide per-client L15 cold-boot verdict under ``db.refuse``. Pure.
 
-    frag = (
-        f'cold_boot:proxy_disabled=True,'
-        f'meta={c.meta_status_code}/{c.meta_schema_state}/{c.meta_actions}/'
-        f'{c.meta_disabled_reason},'
-        f'read={c.read_status_code}@{c.read_elapsed_s}s,'
-        f'recovered={c.recovered_meta_schema_state}/{c.recovered_meta_actions}'
+    Checks SETUP_FAILED and INCONCLUSIVE before RED, enforces zero DDL captured by
+    the database event trigger, requires ``schema_state="UNKNOWN"`` (never ``ABSENT``),
+    bounded HTTP 503 on ``/api/tasks``, and recovery to ``MATCH``/``ENABLED`` plus a
+    real ``GET /api/tasks`` 200 without restarting the web process. Cleanup errors
+    never hide a proven RED.
+    """
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
+    if (
+        not obs.proxy_disabled_proven
+        or not obs.ddl_trigger_installed
+        or obs.meta_status_code is None
+        or obs.meta_schema_state == 'MATCH'
+        or obs.read_status_code == 200
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'client={obs.client};cold_boot:proxy_disabled=True,ddl_events={obs.ddl_events_count},'
+        f'meta={obs.meta_status_code}/{obs.meta_schema_state}/{obs.meta_actions}/'
+        f'{obs.meta_disabled_reason},'
+        f'read={obs.read_status_code}@{obs.read_elapsed_s}s<={obs.read_upper_bound_s:g}s,'
+        f'recovered_meta={obs.recovered_meta_status_code}/{obs.recovered_meta_schema_state}/'
+        f'{obs.recovered_meta_actions},'
+        f'recovered_read={obs.recovered_read_status_code},'
+        f'web_alive={obs.web_running_after}'
     )
     ok = (
-        c.meta_status_code == 200
-        and c.meta_schema_state == 'UNKNOWN'
-        and c.meta_actions == 'DISABLED'
-        and c.meta_disabled_reason == 'SCHEMA_UNKNOWN'
-        and c.meta_base_path == '/monitoring'
-        and c.read_status_code == 503
-        and c.read_elapsed_s is not None
-        and 0.0 <= c.read_elapsed_s <= c.read_upper_bound_s
-        and c.recovered_meta_schema_state == 'MATCH'
-        and c.recovered_meta_actions == 'ENABLED'
+        obs.ddl_events_count == 0
+        and obs.meta_status_code == 200
+        and obs.meta_schema_state == 'UNKNOWN'
+        and obs.meta_actions == 'DISABLED'
+        and obs.meta_disabled_reason == 'SCHEMA_UNKNOWN'
+        and obs.meta_base_path == '/monitoring'
+        and obs.read_status_code == 503
+        and obs.read_elapsed_s is not None
+        and 0.0 <= obs.read_elapsed_s <= obs.read_upper_bound_s
+        and obs.recovered_meta_status_code == 200
+        and obs.recovered_meta_schema_state == 'MATCH'
+        and obs.recovered_meta_actions == 'ENABLED'
+        and obs.recovered_read_status_code == 200
+        and obs.web_running_after
     )
-    return (Verdict.GREEN if ok else Verdict.RED), frag
+    if not ok:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 
-def _evaluate_l15_fault_subcase(
-    sub: L15FaultSubcaseObservation | None,
-) -> tuple[Verdict, str | None]:
-    if sub is None or sub.setup_failed:
-        return Verdict.SETUP_FAILED, None
+def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> VerdictDecision:
+    """Decide per-client L15 warm ``db.refuse`` or ``db.pause`` verdict. Pure.
+
+    Checks SETUP_FAILED and INCONCLUSIVE before RED:
+    - source fault proof (proxy disabled + zero backends for refuse; paused + unresponsive
+      protocol probe for pause);
+    - pre-fault backend presence and active DDL guard trigger;
+    - no DB leak (200/409) during the fault;
+    - for ``db.pause``, lower-bound latency check so an instant refusal cannot masquerade
+      as a frozen server;
+    - per-query collector error counter growth (>= 1 on every expected fleet query),
+      strict retained ``MATCH`` on warm ``/api/meta``, zero DDL events, bounded latency,
+      and clean zero-restart recovery. Cleanup errors never hide a proven RED.
+    """
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
     if (
-        not sub.fault_proven_at_source
-        or not sub.pre_fault_backends_connected
-        or not sub.web_requests
-        or sub.expected_fleet_queries <= 0
+        not obs.fault_proven_at_source
+        or not obs.pre_fault_backends_connected
+        or not obs.ddl_trigger_installed
+        or not obs.web_requests
+        or not obs.expected_fleet_queries
     ):
-        return Verdict.INCONCLUSIVE, None
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     # If any read/action request succeeded (HTTP 200) or returned 409 (DB answered
     # ALREADY_TERMINAL on cancel) during the fault, the DB outage did not hold.
-    if any(r.status_code in (200, 409) for r in sub.web_requests):
-        return Verdict.INCONCLUSIVE, None
+    if any(r.status_code in (200, 409) for r in obs.web_requests):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    # Under db.pause (lower bound > 0), an HTTP 503 finishing below the derived wait floor
+    # cannot be distinguished from an instant TCP refusal -> INCONCLUSIVE before RED.
+    if obs.request_lower_bound_s > 0.0 and any(
+        r.status_code == 503 and r.elapsed_s < obs.request_lower_bound_s
+        for r in obs.web_requests
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        obs.web_metrics_lower_bound_s > 0.0
+        and obs.web_metrics_status == 200
+        and obs.web_metrics_elapsed_s is not None
+        and obs.web_metrics_elapsed_s < obs.web_metrics_lower_bound_s
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
-    statuses = [r.status_code for r in sub.web_requests]
-    max_req_s = round(max(r.elapsed_s for r in sub.web_requests), 3)
-    frag = (
-        f'{sub.mechanism.value}:fault_proven=True,'
-        f'statuses={statuses},max_req_s={max_req_s}<={sub.request_upper_bound_s:g}s,'
-        f'meta={sub.meta_status_during_fault}/{sub.meta_schema_state_during_fault},'
-        f'web_metrics={sub.web_metrics_status}@{sub.web_metrics_elapsed_s}s'
-        f'(failed={sub.web_metrics_failed_queries_count}/{sub.expected_fleet_queries}),'
-        f'collector_alive={sub.collector_running_during_fault}/{sub.collector_running_after_fault},'
-        f'collector_failed={sub.collector_failed_queries_during_fault}/{sub.expected_fleet_queries},'
-        f'collector_err_delta={sub.collector_errors_delta},'
-        f'recovered_read={sub.post_recovery_read_status},'
-        f'recovered_collector_failed={sub.post_recovery_collector_failed_queries}'
+    expected_count = len(obs.expected_fleet_queries)
+    delta_map = dict(obs.collector_per_query_errors_delta)
+    min_query_err_delta = min(
+        (delta_map.get(q, 0) for q in obs.expected_fleet_queries),
+        default=0,
+    )
+    total_query_err_delta = sum(delta_map.get(q, 0) for q in obs.expected_fleet_queries)
+    statuses = [r.status_code for r in obs.web_requests]
+    min_req_s = round(min(r.elapsed_s for r in obs.web_requests), 3)
+    max_req_s = round(max(r.elapsed_s for r in obs.web_requests), 3)
+    proof = (
+        f'client={obs.client};{obs.mechanism.value}:fault_proven=True,'
+        f'ddl_events={obs.ddl_events_count},'
+        f'statuses={statuses},req_s=[{min_req_s},{max_req_s}]'
+        f'in[{obs.request_lower_bound_s:g},{obs.request_upper_bound_s:g}],'
+        f'meta={obs.meta_status_during_fault}/{obs.meta_schema_state_during_fault},'
+        f'web_metrics={obs.web_metrics_status}@{obs.web_metrics_elapsed_s}s'
+        f'in[{obs.web_metrics_lower_bound_s:g},{obs.web_metrics_upper_bound_s:g}]'
+        f'(failed={obs.web_metrics_failed_queries_count}/{expected_count}),'
+        f'collector_alive={obs.collector_running_during_fault}/{obs.collector_running_after_fault},'
+        f'collector_failed={obs.collector_failed_queries_during_fault}/{expected_count},'
+        f'collector_per_query_err_min={min_query_err_delta}(sum={total_query_err_delta}),'
+        f'recovered_read={obs.post_recovery_read_status},'
+        f'recovered_collector_failed={obs.post_recovery_collector_failed_queries}'
     )
 
     requests_ok = all(
         (not r.timed_out)
         and r.transport_error is None
         and r.status_code == 503
-        and 0.0 <= r.elapsed_s <= sub.request_upper_bound_s
-        for r in sub.web_requests
+        and obs.request_lower_bound_s <= r.elapsed_s <= obs.request_upper_bound_s
+        for r in obs.web_requests
     )
     meta_ok = (
-        sub.meta_status_during_fault == 200
-        and sub.meta_schema_state_during_fault in ('MATCH', 'UNKNOWN')
+        obs.meta_status_during_fault == 200
+        and obs.meta_schema_state_during_fault == 'MATCH'
     )
     web_metrics_ok = (
-        sub.web_metrics_status == 200
-        and sub.web_metrics_elapsed_s is not None
-        and 0.0 <= sub.web_metrics_elapsed_s <= sub.web_metrics_upper_bound_s
-        and sub.web_metrics_failed_queries_count == sub.expected_fleet_queries
+        obs.web_metrics_status == 200
+        and obs.web_metrics_elapsed_s is not None
+        and obs.web_metrics_lower_bound_s
+        <= obs.web_metrics_elapsed_s
+        <= obs.web_metrics_upper_bound_s
+        and obs.web_metrics_failed_queries_count == expected_count
     )
     collector_fault_ok = (
-        sub.collector_running_during_fault
-        and sub.collector_status_during_fault == 200
-        and sub.collector_failed_queries_during_fault == sub.expected_fleet_queries
-        and sub.collector_errors_delta >= sub.expected_fleet_queries
-        and sub.collector_stale_gauge_absent
+        obs.collector_running_during_fault
+        and obs.collector_status_during_fault == 200
+        and obs.collector_failed_queries_during_fault == expected_count
+        and all(delta_map.get(q, 0) >= 1 for q in obs.expected_fleet_queries)
+        and obs.collector_stale_gauge_absent
     )
     recovery_ok = (
-        sub.web_running_after_fault
-        and sub.collector_running_after_fault
-        and sub.post_recovery_read_status == 200
-        and sub.post_recovery_meta_schema_state == 'MATCH'
-        and sub.post_recovery_collector_failed_queries == 0
-        and sub.post_recovery_collector_schema_gauge_present
+        obs.web_running_after_fault
+        and obs.collector_running_after_fault
+        and obs.post_recovery_read_status == 200
+        and obs.post_recovery_meta_schema_state == 'MATCH'
+        and obs.post_recovery_collector_failed_queries == 0
+        and obs.post_recovery_collector_schema_gauge_present
     )
-    ok = requests_ok and meta_ok and web_metrics_ok and collector_fault_ok and recovery_ok
-    return (Verdict.GREEN if ok else Verdict.RED), frag
-
-
-def decide_l15_verdict(obs: L15Observation) -> VerdictDecision:
-    """Decide per-client L15 verdict across cold-boot, ``db.refuse``, and ``db.pause``. Pure.
-
-    Evaluates every subcase independently so a proven RED in one subcase is never
-    hidden by an INCONCLUSIVE or SETUP_FAILED in a sibling subcase, and cleanup
-    errors never hide a proven RED.
-    """
-    cold_v, cold_frag = _evaluate_l15_cold_boot(obs.cold_boot)
-    refuse_v, refuse_frag = _evaluate_l15_fault_subcase(obs.refuse)
-    pause_v, pause_frag = _evaluate_l15_fault_subcase(obs.pause)
-    proof_parts = [p for p in (cold_frag, refuse_frag, pause_frag) if p is not None]
-    proof = f'client={obs.client};' + ';'.join(proof_parts) if proof_parts else None
-
-    verdicts = (cold_v, refuse_v, pause_v)
-    if Verdict.RED in verdicts:
+    ok = (
+        obs.ddl_events_count == 0
+        and requests_ok
+        and meta_ok
+        and web_metrics_ok
+        and collector_fault_ok
+        and recovery_ok
+    )
+    if not ok:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-    if obs.cleanup_failed or Verdict.SETUP_FAILED in verdicts:
-        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
-    if Verdict.INCONCLUSIVE in verdicts:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)

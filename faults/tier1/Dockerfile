@@ -18,8 +18,8 @@ COPY tier1/dist /tmp/wheelhouse
 RUN uv venv --python 3.13 /opt/venv \
     && uv pip install --python /opt/venv/bin/python \
         /tmp/wheelhouse/horsies-*.whl \
-        "fastapi>=0.115.0" \
-        "uvicorn>=0.30.0" \
+        "fastapi==0.165.0" \
+        "uvicorn==0.55.0" \
         "psycopg[binary]>=3.3.7" \
         "pytest>=8.3.4" \
         "pytest-asyncio>=0.25.0" \
