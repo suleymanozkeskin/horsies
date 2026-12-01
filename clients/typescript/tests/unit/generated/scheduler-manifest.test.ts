@@ -11,6 +11,12 @@ const MANIFEST: SchedulerManifest = {
   manifest_version: 1,
   enabled: true,
   check_interval_seconds: 1,
+  resilience: {
+    database_retry_initial_ms: 500,
+    database_retry_max_ms: 30_000,
+    database_retry_max_attempts: { kind: "ATTEMPTS", attempts: 7 },
+    notify_poll_interval_ms: 5000,
+  },
   schedules: [
     {
       name: "nightly-report",
@@ -58,6 +64,10 @@ const MANIFEST_TEXT = [
   String.raw`{"manifest_version":1,`,
   String.raw`"enabled":true,`,
   String.raw`"check_interval_seconds":1,`,
+  String.raw`"resilience":{"database_retry_initial_ms":500,`,
+  String.raw`"database_retry_max_ms":30000,`,
+  String.raw`"database_retry_max_attempts":{"kind":"ATTEMPTS","attempts":7},`,
+  String.raw`"notify_poll_interval_ms":5000},`,
   String.raw`"schedules":[{"name":"nightly-report",`,
   String.raw`"activation":{"kind":"ENABLED",`,
   String.raw`"pattern_json":"{\"kind\":\"daily\",\"time\":\"09:00:00\"}",`,
