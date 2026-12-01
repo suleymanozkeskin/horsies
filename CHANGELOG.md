@@ -505,6 +505,32 @@ and there is no migration contract between pre-1.0 versions.
   longer public; `worker::claim_pass::claim_for_dispatch` takes the stop
   token and returns `ClaimPassEnd` (`Ran` or `CutAtStop`).
 
+- **Worker: host suspend detection on Linux.** With `fail_stale_running` on,
+  the runner beat watchdog of a worker on Linux reads `CLOCK_BOOTTIME` next
+  to the monotonic clock at each watch (every 250 ms). When the boot clock
+  moved more than the monotonic clock by at least one watch interval, the
+  worker's kernel went through a suspend (suspend to RAM, suspend to idle,
+  hibernate): the beat writer runs one pass at once, so the runs whose
+  claims were recovered during the suspend are found and stopped without
+  waiting for the next beat interval. Every suspend arms a check in two
+  stages. A pass that started after the suspend must get an answer from the
+  beat statement by the end of the fail-closed window counted on the boot
+  clock (half of `running_stale_threshold_ms`), and never sooner than two
+  beat attempts plus the first retry wait (2 x (interval + 10 s) + 250 ms:
+  22.25 s at a 1 s interval, 80.25 s at 30 s). The claim-state read of its
+  misses must then end within two reads (2 x (2 s + 5 s + 10 s) = 34 s) of
+  that answer; a pass with no misses ends the check at its answer.
+  Otherwise the worker fails closed with exit code 77, as when its beats
+  stop; the log line names the cause (`reason` = `beats_overdue`,
+  `resume_unanswered` or `resume_unconfirmed`). The windows and the child
+  claim leases still count on the monotonic clock: a suspend alone stops no
+  run whose claim holds. A hypervisor pause, a live-migration stop or a
+  stop of the VM process does not go through the kernel's suspend path:
+  both clocks stop or move together, and no suspend is seen. On other
+  platforms, and when the boot clock cannot be read (logged at startup),
+  the watchdog reads the monotonic clock only and sees no suspend; after a
+  resume, the next regular beat pass finds the lost runs.
+
 - **Worker: the claim lease of a child.** With `fail_stale_running` on, each
   child that holds a run has a claim lease: the run frame carries the first
   one, computed when the frame is sent, and after each covered runner beat
