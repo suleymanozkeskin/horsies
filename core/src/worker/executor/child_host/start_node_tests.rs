@@ -217,6 +217,7 @@ async fn workflow_task_still_transitions_node_to_running() {
             }
         ),
         Started::Stopped(reason) => panic!("a linked workflow task starts, not {reason:?}"),
+        Started::Defect(defect) => panic!("a linked workflow task starts: {}", defect.error),
     }
     let (node_status, node_started_at): (String, Option<DateTime<Utc>>) = sql::query_as(
         "SELECT status, started_at FROM horsies_workflow_tasks WHERE workflow_id = $1",
@@ -343,6 +344,7 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
             Started::Running { .. } => "running",
             Started::Stopped(StopReason::OrphanCancelled) => "aborted",
             Started::Stopped(other) => panic!("unexpected stop of the start: {other:?}"),
+            Started::Defect(defect) => panic!("unexpected start defect: {}", defect.error),
         };
 
         let persisted: Option<String> =

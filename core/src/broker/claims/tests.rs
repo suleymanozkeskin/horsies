@@ -772,3 +772,52 @@ fn a_claimed_row_carries_its_stored_trace_id() {
     );
     assert!(pass.claimed[1].trace_id.log_field().is_none());
 }
+
+/// Each known answer of `horsies_release_unstarted_attempt` decodes to its
+/// variant.
+#[test]
+fn each_answer_of_the_unstarted_release_decodes() {
+    let answers = [
+        (
+            "RELEASED_CLAIMED",
+            UnstartedRelease::Released(UnstartedReleased::FromClaimed),
+        ),
+        (
+            "RELEASED_STARTED",
+            UnstartedRelease::Released(UnstartedReleased::FromRunning),
+        ),
+        ("NOT_HELD", UnstartedRelease::NotHeld),
+    ];
+    for (text, expected) in answers {
+        assert_eq!(
+            decode_unstarted_release(task(1), &[text.to_owned()]),
+            Ok(expected),
+            "{text}"
+        );
+    }
+    for released in [
+        UnstartedReleased::FromClaimed,
+        UnstartedReleased::FromRunning,
+    ] {
+        assert_eq!(
+            decode_unstarted_release(task(1), &[released.answer().to_owned()]),
+            Ok(UnstartedRelease::Released(released))
+        );
+    }
+}
+
+/// An unknown answer, no row and two rows break the row contract of the
+/// release; each names the task.
+#[test]
+fn an_unstarted_release_that_breaks_its_row_contract_is_refused() {
+    let refused = [
+        vec!["RELEASED".to_owned()],
+        vec![],
+        vec!["NOT_HELD".to_owned(), "NOT_HELD".to_owned()],
+    ];
+    for answers in refused {
+        let error = decode_unstarted_release(task(7), &answers)
+            .expect_err("a broken row contract is refused");
+        assert!(error.contains(&task(7).to_string()), "{error}");
+    }
+}

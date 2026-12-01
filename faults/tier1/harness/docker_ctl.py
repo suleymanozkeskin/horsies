@@ -14,7 +14,9 @@ import socket
 import struct
 import time
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 
@@ -44,6 +46,28 @@ class ContainerState:
     pid: int
     started_at: str
     finished_at: str
+
+
+class ChildProcState(str, Enum):
+    """Closed classification of a child process sample from ``/proc/<pid>/status``."""
+
+    RUNNING = 'RUNNING'
+    STOPPED_OR_ZOMBIE = 'STOPPED_OR_ZOMBIE'
+    GONE = 'GONE'
+    NOT_SAMPLED = 'NOT_SAMPLED'
+    PROBE_FAILED = 'PROBE_FAILED'
+
+
+def classify_proc_state_sample(rc: int, stdout: str) -> ChildProcState:
+    """Classify ``proc_state`` shell probe ``(rc, stdout)`` into a closed ``ChildProcState``. Pure."""
+    if rc != 0:
+        return ChildProcState.PROBE_FAILED
+    val = stdout.strip()
+    if not val or val == 'GONE':
+        return ChildProcState.GONE
+    if val in ('Z', 'T', 't', 'X', 'x'):
+        return ChildProcState.STOPPED_OR_ZOMBIE
+    return ChildProcState.RUNNING
 
 
 class DockerCtl:
@@ -383,6 +407,148 @@ class DockerCtl:
             return None
         val = out.strip()
         return None if (not val or val == 'GONE') else val
+
+    def sample_proc_state(self, service: str, pid: int) -> ChildProcState:
+        """Sample ``/proc/<pid>/status`` and distinguish gone from probe failure."""
+        script = (
+            'p="/proc/$1/status"; '
+            'if [ ! -f "$p" ]; then echo GONE; exit 0; fi; '
+            'while IFS= read -r line; do '
+            'case "$line" in State:*) set -- $line; echo "$2"; exit 0;; esac; '
+            'done < "$p"; echo GONE'
+        )
+        try:
+            rc, out = self.exec_run(
+                service,
+                ['/bin/sh', '-c', script, '--', str(pid)],
+            )
+        except Exception:
+            return ChildProcState.PROBE_FAILED
+        return classify_proc_state_sample(rc, out)
+
+    def find_network_info(self, network: str = 'fault_net') -> tuple[str, str]:
+        """Return ``(network_id, network_name)`` for Compose ``network`` in this project."""
+        filters = json.dumps(
+            {
+                'label': [
+                    f'com.docker.compose.project={self._project}',
+                    f'com.docker.compose.network={network}',
+                ]
+            }
+        )
+        qs = urllib.parse.urlencode({'filters': filters})
+        networks = self._request_json('GET', f'/networks?{qs}')
+        if not networks:
+            raise RuntimeError(
+                f'No Docker network found for network={network!r} in project={self._project!r}'
+            )
+        entry = networks[0]
+        return str(entry['Id']), str(entry.get('Name', ''))
+
+    def find_network(self, network: str = 'fault_net') -> str:
+        """Return the Docker network ID for Compose ``network`` in this project."""
+        net_id, _ = self.find_network_info(network)
+        return net_id
+
+    def _container_network_refs(self, service: str) -> tuple[set[str], set[str]]:
+        """Return ``(network_ids, network_names)`` attached to ``service`` (running or stopped)."""
+        cid = self.find_service(service)
+        info = self._request_json('GET', f'/containers/{cid}/json')
+        nets = (info.get('NetworkSettings') or {}).get('Networks') or {}
+        ids: set[str] = set()
+        names: set[str] = set()
+        for net_name, entry in nets.items():
+            if net_name:
+                names.add(str(net_name))
+            if isinstance(entry, dict):
+                net_id = str(entry.get('NetworkID', '')).strip()
+                if net_id:
+                    ids.add(net_id)
+        return ids, names
+
+    def container_network_ids(self, service: str) -> set[str]:
+        """Return the set of Docker network IDs currently attached to ``service``."""
+        ids, _ = self._container_network_refs(service)
+        return ids
+
+    def is_connected_to_network(
+        self,
+        service: str,
+        network_id: str,
+        *,
+        network_name: str | None = None,
+    ) -> bool:
+        """Return whether ``service`` is attached to ``network_id`` (running or stopped).
+
+        Docker populates ``NetworkID`` only while a container is running; for a
+        stopped container attached to a network, ``NetworkSettings.Networks``
+        holds the network name key with ``NetworkID == ''``. Passing
+        ``network_name`` (from :meth:`find_network_info`) verifies attachment in
+        both states.
+        """
+        ids, names = self._container_network_refs(service)
+        if network_id in ids:
+            return True
+        return bool(network_name and network_name in names)
+
+    def disconnect_network(
+        self,
+        service: str,
+        *,
+        network: str = 'fault_net',
+        force: bool = False,
+    ) -> str:
+        """Disconnect ``service`` from Compose ``network`` (returning the network ID)."""
+        net_id = self.find_network(network)
+        cid = self.find_service(service)
+        self._request_json(
+            'POST',
+            f'/networks/{net_id}/disconnect',
+            body={'Container': cid, 'Force': force},
+            allowed_statuses=(200,),
+        )
+        return net_id
+
+    def connect_network(
+        self,
+        service: str,
+        *,
+        network: str = 'fault_net',
+        aliases: Sequence[str] | None = None,
+    ) -> str:
+        """Connect ``service`` to Compose ``network`` if not already connected.
+
+        Restores ``aliases`` (defaulting to ``[service]`` only, not arbitrary
+        Compose-assigned secondary aliases or static IP addresses).
+        """
+        net_id, net_name = self.find_network_info(network)
+        if self.is_connected_to_network(service, net_id, network_name=net_name):
+            return net_id
+        cid = self.find_service(service)
+        endpoint_aliases = list(aliases) if aliases is not None else [service]
+        self._request_json(
+            'POST',
+            f'/networks/{net_id}/connect',
+            body={
+                'Container': cid,
+                'EndpointConfig': {'Aliases': endpoint_aliases},
+            },
+            allowed_statuses=(200,),
+        )
+        return net_id
+
+    def ensure_connected_to_network(
+        self,
+        service: str,
+        *,
+        network: str = 'fault_net',
+    ) -> bool:
+        """Reconnect ``service`` to ``network`` if detached; returns ``True`` if reconnected."""
+        net_id, net_name = self.find_network_info(network)
+        if self.is_connected_to_network(service, net_id, network_name=net_name):
+            return False
+        self.connect_network(service, network=network)
+        return True
 
 
 def _demux_docker_streams(raw: bytes) -> tuple[str, str]:

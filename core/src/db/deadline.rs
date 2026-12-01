@@ -231,9 +231,8 @@ impl WorkDeadline {
     }
 
     /// The start attempt of a run that begins now: [`START_ATTEMPT_BOUND`]
-    /// (Python `RUNNING_ATTEMPT_TIMEOUT_S`). The start, its miss path and
-    /// the release of the claim after a failed start share it. Reads the
-    /// monotonic clock.
+    /// (Python `RUNNING_ATTEMPT_TIMEOUT_S`). The start and its miss path
+    /// share it. Reads the monotonic clock.
     pub fn start_attempt() -> WorkDeadline {
         WorkDeadline::child_write(START_ATTEMPT_BOUND)
     }

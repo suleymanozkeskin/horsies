@@ -581,7 +581,7 @@ def _run_harness_rows_batch(
     try:
         dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
         build_services: list[str] = []
-        create_services: list[str] = ['worker', 'reaper']
+        create_services: list[str] = ['worker', 'reaper', 'worker-direct', 'client-direct']
         if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
             build_services.append('worker')
         if (dist_dir / 'rust' / 'horsies-fault-rust').is_file():

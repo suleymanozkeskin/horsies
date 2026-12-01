@@ -25,6 +25,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
 
+use crate::broker::claims::UnstartedReleased;
 use crate::core::task::{DeclaredErrorCodes, Execution};
 use crate::events::{AnyEvent, EventTypeName, UnionEvent, WorkerIdText};
 use crate::telemetry::catalog::MetricId;
@@ -215,6 +216,7 @@ struct PointMetrics {
     finalize_held_ends: Gauge<()>,
     finalize_unheld_ends: Counter<()>,
     finalize_span_ended: Counter<()>,
+    finalize_unstarted_released: Counter<(UnstartedReleased,)>,
     claim_passes: Counter<(ClaimPassResult,)>,
     recovery_tasks: Counter<(RecoveryAction,)>,
     recovery_failures: Counter<(RecoveryStep,)>,
@@ -248,6 +250,7 @@ impl PointMetrics {
             finalize_held_ends: registry.gauge(MetricId::FinalizeHeldEnds)?,
             finalize_unheld_ends: registry.counter(MetricId::FinalizeUnheldEnds)?,
             finalize_span_ended: registry.counter(MetricId::FinalizeSpanEnded)?,
+            finalize_unstarted_released: registry.counter(MetricId::FinalizeUnstartedReleased)?,
             claim_passes: registry.counter(MetricId::ClaimPasses)?,
             recovery_tasks: registry.counter(MetricId::RecoveryTasks)?,
             recovery_failures: registry.counter(MetricId::RecoveryPassFailures)?,

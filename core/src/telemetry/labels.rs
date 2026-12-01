@@ -16,6 +16,7 @@
 //! metric handle takes its label values as these types, so a value outside
 //! the set of its label does not type-check.
 
+use crate::broker::claims::UnstartedReleased;
 use crate::catalog::{CodeCatalog, CodeEnum};
 use crate::telemetry::catalog::MetricId;
 use crate::worker::executor::protocol::StopReason;
@@ -36,6 +37,7 @@ pub enum LabelName {
     ErrorCode,
     Reason,
     Stage,
+    From,
     Action,
     Step,
     Result,
@@ -65,6 +67,7 @@ impl LabelName {
             Self::ErrorCode => "error_code",
             Self::Reason => "reason",
             Self::Stage => "stage",
+            Self::From => "from",
             Self::Action => "action",
             Self::Step => "step",
             Self::Result => "result",
@@ -96,6 +99,7 @@ impl LabelName {
             Self::ErrorCode => "error.type",
             Self::Reason => "horsies.reason",
             Self::Stage => "horsies.finalize.stage",
+            Self::From => "horsies.finalize.from",
             Self::Action => "horsies.recovery.action",
             Self::Step => "horsies.recovery.step",
             Self::Result => "horsies.result",
@@ -328,6 +332,7 @@ impl LabelValue for WriteStage {
         "phase1_persist",
         "timeout_write",
         "future",
+        "unstarted_release",
     ])]);
 
     fn position(self) -> u32 {
@@ -335,6 +340,20 @@ impl LabelValue for WriteStage {
             Self::PhaseOne => 0,
             Self::TimeoutWrite => 1,
             Self::CrashRecovery => 2,
+            Self::UnstartedRelease => 3,
+        }
+    }
+}
+
+/// The `from` label of `horsies.finalize.unstarted_released`: the status
+/// that the release of the unstarted attempt returned the row from.
+impl LabelValue for UnstartedReleased {
+    const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::Listed(&["claimed", "running"])]);
+
+    fn position(self) -> u32 {
+        match self {
+            Self::FromClaimed => 0,
+            Self::FromRunning => 1,
         }
     }
 }
@@ -961,6 +980,11 @@ mod tests {
             WriteStage::PhaseOne,
             WriteStage::TimeoutWrite,
             WriteStage::CrashRecovery,
+            WriteStage::UnstartedRelease,
+        ]);
+        assert_positions(&[
+            UnstartedReleased::FromClaimed,
+            UnstartedReleased::FromRunning,
         ]);
         assert_positions(&MetricId::ALL);
         assert_positions(&ReleaseReason::ALL);
@@ -1003,9 +1027,12 @@ mod tests {
             WriteStage::PhaseOne,
             WriteStage::TimeoutWrite,
             WriteStage::CrashRecovery,
+            WriteStage::UnstartedRelease,
         ] {
             assert_eq!(text_of(stage), stage.log_name());
         }
+        assert_eq!(text_of(UnstartedReleased::FromClaimed), "claimed");
+        assert_eq!(text_of(UnstartedReleased::FromRunning), "running");
         for step in RecoveryStep::ALL {
             assert_eq!(text_of(step), step.as_str());
         }
