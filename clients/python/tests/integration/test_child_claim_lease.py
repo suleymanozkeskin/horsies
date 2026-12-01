@@ -6,7 +6,9 @@ its init frame, waits for the ready frame, and sends one run frame whose
 claim lease is short. No renewal follows. The serve loop of the child kind
 takes the run and counts it for the lease, so the child ends itself with
 ``CLAIM_LEASE_ENDED_EXIT_CODE`` at the end of the lease, within a few watch
-ticks, while the body still runs.
+ticks, while the body still runs. One isolated body holds the GIL in a C
+call for the whole run: the lease is kept on native threads, so the child
+still ends at its lease.
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[2]
 
 TASK_APP: Final = """
 import asyncio
+import ctypes
 import time
 from datetime import timedelta
 
@@ -82,6 +85,13 @@ app = Horsies(
 @app.task(name='lease_isolated')
 def lease_isolated() -> Result[None, TaskError]:
     time.sleep(60)
+    return Ok(None)
+
+
+@app.task(name='lease_isolated_gil')
+def lease_isolated_gil() -> Result[None, TaskError]:
+    # PyDLL keeps the GIL during the foreign call.
+    ctypes.PyDLL(None).sleep(60)
     return Ok(None)
 
 
@@ -144,6 +154,7 @@ def _shared_thread_run(task_id: uuid.UUID, task_name: str) -> bytes:
 
 CASES: Final = {
     'isolated': LeaseCase(isolated_kind(), 'lease_isolated', 'ISOLATED', _isolated_run),
+    'isolated_gil': LeaseCase(isolated_kind(), 'lease_isolated_gil', 'ISOLATED', _isolated_run),
     'shared_async': LeaseCase(
         shared_async_kind(),
         'lease_shared_async',

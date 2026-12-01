@@ -75,6 +75,7 @@ from horsies.core.worker.thread_child import (
     serve_runs,
 )
 
+from tests.fixtures.run_count import CountedRuns
 from tests.fixtures.core_frames import (
     async_work,
     isolated_cancel_frame,
@@ -206,7 +207,7 @@ class TestRunTable:
     def _table(self, seats: int = 2) -> tuple[ThreadRunTable, _RecordingWriter, _Clock]:
         writer = _RecordingWriter()
         clock = _Clock()
-        return ThreadRunTable(seats, writer, clock), writer, clock
+        return ThreadRunTable(seats, writer, clock, runs=CountedRuns()), writer, clock
 
     def test_a_deadline_fires_at_its_time_and_once(self) -> None:
         table, writer, clock = self._table()
@@ -628,7 +629,7 @@ class TestRunTable:
 
     def test_the_deadline_thread_fires_on_the_real_clock_and_stops(self) -> None:
         writer = _RecordingWriter()
-        table = ThreadRunTable(1, writer)
+        table = ThreadRunTable(1, writer, runs=CountedRuns())
         thread = threading.Thread(target=table.serve_deadlines, daemon=True)
         thread.start()
         frame = _frame(1)
@@ -708,7 +709,7 @@ def seats_of() -> (
         behaviors: dict[str, Callable[[], str]],
     ) -> tuple[ThreadSeats, ThreadRunTable, _RecordingWriter, _Program]:
         writer = _RecordingWriter()
-        table = ThreadRunTable(seats, writer)
+        table = ThreadRunTable(seats, writer, runs=CountedRuns())
         program = _Program(behaviors)
         seat_threads = ThreadSeats(seats, table, program, _rss)
         seat_threads.start()
@@ -926,13 +927,13 @@ class TestServeRuns:
         inbox = ParentFrameInbox()
         for frame in frames:
             inbox.put(frame)
-        table = ThreadRunTable(2, _RecordingWriter(), _Clock())
+        table = ThreadRunTable(2, _RecordingWriter(), _Clock(), runs=CountedRuns())
         serve_runs(inbox, table, taker)
         return table
 
     def test_runs_go_to_the_seats_until_the_stop(self) -> None:
         taker = _Taker()
-        table = ThreadRunTable(2, _RecordingWriter(), _Clock())
+        table = ThreadRunTable(2, _RecordingWriter(), _Clock(), runs=CountedRuns())
         inbox = ParentFrameInbox()
         inbox.put(_frame(1))
         inbox.put(_frame(2, work=REFUSAL_WORK))
@@ -1020,7 +1021,7 @@ class TestAnOperatorCancel:
     def _table(self) -> tuple[ThreadRunTable, _RecordingWriter, _Clock]:
         writer = _RecordingWriter()
         clock = _Clock()
-        return ThreadRunTable(2, writer, clock), writer, clock
+        return ThreadRunTable(2, writer, clock, runs=CountedRuns()), writer, clock
 
     def test_a_cancel_while_the_body_runs_is_reported_at_once_and_ends_the_run(
         self,
@@ -1138,7 +1139,7 @@ class TestAnOperatorCancel:
     def test_serve_runs_gives_the_cancel_to_its_run(self) -> None:
         taker = _Taker()
         writer = _RecordingWriter()
-        table = ThreadRunTable(2, writer, _Clock())
+        table = ThreadRunTable(2, writer, _Clock(), runs=CountedRuns())
         inbox = ParentFrameInbox()
         inbox.put(_frame(1))
         inbox.put(shared_cancel_frame(dispatch=1, task_id=_task_id(1)))
@@ -1169,7 +1170,7 @@ class TestAnOperatorCancel:
         inbox.put(isolated_cancel_frame(task_id=_task_id(1)))
         inbox.put(stop_frame())
         with pytest.raises(_Exited):
-            serve_runs(inbox, ThreadRunTable(1, _RecordingWriter(), _Clock()), _Taker())
+            serve_runs(inbox, ThreadRunTable(1, _RecordingWriter(), _Clock(), runs=CountedRuns()), _Taker())
         assert exits == [
             (
                 'parent sent the cancel of an isolated run to a shared thread child',

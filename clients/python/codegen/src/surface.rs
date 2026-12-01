@@ -3708,6 +3708,44 @@ const FRAME_CLASSES: &[StubClass] = &[
         ],
     },
     StubClass {
+        name: "ChildFrameLink",
+        doc: "The reader of the channel from the worker parent, on a native thread of the core,\nwith the claim lease of the child: the lease of each frame is recorded at its receipt,\nthe runs held are counted, and the lease watch runs, none of it under the GIL.",
+        constructor: Constructor::Parameters(&[positional("fd", "int")]),
+        properties: &[],
+        methods: &[
+            StubFunction {
+                name: "next_frame",
+                parameters: &[positional("timeout_s", "float | None")],
+                returns: TypeText::Plain("InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameOverBound | FrameRefused | ParentProtocolMismatch"),
+                doc: "The next parent frame, in the order of the channel, or the refusal of the next\nframe; waits with the GIL released, at most timeout_s seconds unless it is None. A\ntask child gets no ClaimLeaseFrame after its init frame. Raises EOFError at the end of\nthe channel, TimeoutError when no frame came in time, OSError when a read failed.",
+            },
+            StubFunction {
+                name: "begin_run",
+                parameters: &[],
+                returns: TypeText::Plain("None"),
+                doc: "A serve loop took a run: it counts for the claim lease until end_run.",
+            },
+            StubFunction {
+                name: "end_run",
+                parameters: &[],
+                returns: TypeText::Plain("None"),
+                doc: "The run of an earlier begin_run ended. Raises RuntimeError when no run is held.",
+            },
+            StubFunction {
+                name: "runs_held",
+                parameters: &[],
+                returns: TypeText::Plain("int"),
+                doc: "The runs that the serve loops hold now.",
+            },
+            StubFunction {
+                name: "start_lease_watch",
+                parameters: &[],
+                returns: TypeText::Plain("None"),
+                doc: "Start the lease watch on a native thread: it ends the process with\nCLAIM_LEASE_ENDED_EXIT_CODE once the lease ended while a run is held. Raises OSError\nwhen the OS refuses the thread.",
+            },
+        ],
+    },
+    StubClass {
         name: "TaskResult",
         doc: "The task produced a result envelope: a value or a task error.",
         constructor: Constructor::Parameters(&[keyword("envelope", "str")]),

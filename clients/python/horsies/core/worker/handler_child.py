@@ -109,7 +109,7 @@ from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     PARENT_GONE_EXIT_CODE,
     HandlerBootFn,
-    ParentFrameReader,
+    ParentFrames,
     _exit_bad_parent_frame,
     _read_rss,
     _send_child_frame,
@@ -754,7 +754,7 @@ def start_handlers(
 
 
 def _read_handler_frames(
-    reader: ParentFrameReader,
+    reader: ParentFrames,
     dispatch: EventDispatch,
     stopped: threading.Event,
 ) -> None:
@@ -790,7 +790,7 @@ def _read_handler_frames(
 
 
 def start_handler_control_thread(
-    reader: ParentFrameReader,
+    reader: ParentFrames,
     dispatch: EventDispatch,
     stopped: threading.Event,
 ) -> Result[None, BootFailedFrame]:
@@ -847,7 +847,7 @@ def exit_after_handler_stop(
 
 def serve_handler_child(
     sock: socket.socket,
-    reader: ParentFrameReader,
+    reader: ParentFrames,
     init: core.InitFrame,
     kind: core.HandlerChildKind,
     boot: HandlerBootFn,

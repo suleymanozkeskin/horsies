@@ -30,7 +30,11 @@ there is no migration contract between pre-1.0 versions.
   fence decides whether it applies. A child with no run ignores the lease;
   with `fail_stale_running` off no lease is enforced. Across a host suspend
   the child's monotonic clock stops with it, so a suspend alone never ends a
-  child. Protocol version 6: the run frames carry `claim_lease`, and the
+  child. The Python child reads the worker's frames on a native thread of the
+  core (`horsies._core.ChildFrameLink`), where the lease of each frame is
+  recorded at its receipt, and its lease watch and exit are native too: a
+  task body that holds the GIL, for example in a C call, delays none of them.
+  That exit flushes no Python buffer. Protocol version 6: the run frames carry `claim_lease`, and the
   parent frame `claim_lease` renews it (a version-5 child and a version-6
   worker refuse each other by the protocol check). Breaking: log and alert
   rules that read child exit codes see code 83.

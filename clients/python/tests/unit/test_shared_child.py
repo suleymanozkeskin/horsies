@@ -36,7 +36,6 @@ from horsies.core.telemetry.attempt_span import (
 from horsies.core.types.result import Ok, Result
 from horsies.core.worker import child_main, run_mark, shared_child
 from horsies.core.worker.child_inbox import ParentFrameInbox
-from horsies.core.worker.claim_lease import ClaimLeaseWatch
 from horsies.core.worker.child_frames import (
     BootFailedFrame,
     CancelFiredFrame,
@@ -87,6 +86,7 @@ from tests.fixtures.core_frames import (
     shared_run_frame,
     stop_frame,
 )
+from tests.fixtures.run_count import CountedRuns
 from tests.fixtures.run_return import STARTED_AT, set_running
 
 EXECUTOR_THREADS = 4
@@ -239,7 +239,7 @@ class _Harness:
         self.built: list[SeatLoop] = []
 
     async def serve(self, inbox: ParentFrameInbox) -> None:
-        seat_loop = SeatLoop(self.seats, EXECUTOR_THREADS, self.writer, _rss)  # type: ignore[arg-type]
+        seat_loop = SeatLoop(self.seats, EXECUTOR_THREADS, self.writer, _rss, CountedRuns())  # type: ignore[arg-type]
         seat_loop.install_marks()
         self.built.append(seat_loop)
         await seat_loop.serve(inbox, self.started)
@@ -1850,7 +1850,7 @@ class TestTheStartOfTheLoop:
                     _kind(seats=1, executor_threads=EXECUTOR_THREADS),
                     _HookSetsItsExecutor(),
                     writer,  # type: ignore[arg-type]
-                    ClaimLeaseWatch(),
+                    CountedRuns(),
                 ),
             )
             await _until(lambda: any(isinstance(f, ReadyFrame) for f in writer.frames))
@@ -1916,7 +1916,7 @@ class TestTheStartOfTheLoop:
                     kind,
                     _StartsTheSeats(),
                     writer,  # type: ignore[arg-type]
-                    ClaimLeaseWatch(),
+                    CountedRuns(),
                 ),
             )
             await _until(lambda: any(isinstance(f, ReadyFrame) for f in writer.frames))
@@ -1939,7 +1939,7 @@ class TestTheStartOfTheLoop:
         exits: list[tuple[str, int]],
     ) -> None:
         async def scenario() -> None:
-            seat_loop = SeatLoop(1, EXECUTOR_THREADS, _RecordingWriter(), _rss)  # type: ignore[arg-type]
+            seat_loop = SeatLoop(1, EXECUTOR_THREADS, _RecordingWriter(), _rss, CountedRuns())  # type: ignore[arg-type]
             seat_loop.install_marks()
             loop = asyncio.get_running_loop()
             loop._default_executor = None  # pyright: ignore[reportAttributeAccessIssue]

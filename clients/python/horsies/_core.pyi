@@ -3278,6 +3278,32 @@ class FrameReader:
 
 
 @final
+class ChildFrameLink:
+    """The reader of the channel from the worker parent, on a native thread of the core,
+    with the claim lease of the child: the lease of each frame is recorded at its receipt,
+    the runs held are counted, and the lease watch runs, none of it under the GIL.
+    """
+    def __init__(self, fd: int) -> None: ...
+    def next_frame(self, timeout_s: float | None) -> InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameOverBound | FrameRefused | ParentProtocolMismatch:
+        """The next parent frame, in the order of the channel, or the refusal of the next
+        frame; waits with the GIL released, at most timeout_s seconds unless it is None. A
+        task child gets no ClaimLeaseFrame after its init frame. Raises EOFError at the end of
+        the channel, TimeoutError when no frame came in time, OSError when a read failed.
+        """
+    def begin_run(self) -> None:
+        """A serve loop took a run: it counts for the claim lease until end_run."""
+    def end_run(self) -> None:
+        """The run of an earlier begin_run ended. Raises RuntimeError when no run is held."""
+    def runs_held(self) -> int:
+        """The runs that the serve loops hold now."""
+    def start_lease_watch(self) -> None:
+        """Start the lease watch on a native thread: it ends the process with
+        CLAIM_LEASE_ENDED_EXIT_CODE once the lease ended while a run is held. Raises OSError
+        when the OS refuses the thread.
+        """
+
+
+@final
 class TaskResult:
     """The task produced a result envelope: a value or a task error."""
     def __init__(self, *, envelope: str) -> None: ...
