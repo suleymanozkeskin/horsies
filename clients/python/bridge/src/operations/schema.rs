@@ -150,7 +150,7 @@ mod tests {
             install_outcome(Ok(SchemaInstall::NotRun)),
             InstallOutcome::NotRun(_)
         ));
-        let failed = DatabaseOperationError::schema_install_failed(BrokerError::ConnectionFailed(
+        let failed = DatabaseOperationError::schema_init_failed(BrokerError::ConnectionFailed(
             "connection refused".to_owned(),
         ));
         match install_outcome(Err(failed)) {

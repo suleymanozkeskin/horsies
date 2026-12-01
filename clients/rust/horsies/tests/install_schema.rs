@@ -142,7 +142,7 @@ async fn the_blocking_install_answers_off_a_runtime_and_refuses_on_one() {
     let on_the_runtime = app_on(&url, SchemaMode::MigrateAndValidate)
         .blocking()
         .install_schema();
-    let off_the_runtime = tokio::task::spawn_blocking(move || {
+    let joined = tokio::task::spawn_blocking(move || {
         std::thread::spawn(move || {
             app_on(&url, SchemaMode::MigrateAndValidate)
                 .blocking()
@@ -151,8 +151,11 @@ async fn the_blocking_install_answers_off_a_runtime_and_refuses_on_one() {
         .join()
     })
     .await
-    .expect("the thread of the blocking call is joined")
-    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    .expect("the thread of the blocking call is joined");
+    let off_the_runtime = match joined {
+        Ok(answer) => answer,
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
     database.drop().await;
 
     match on_the_runtime {

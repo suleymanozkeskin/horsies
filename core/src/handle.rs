@@ -208,7 +208,7 @@ impl CoreConnection {
     /// and answers the same. A failure is not kept: the next call, or the
     /// next send, runs the step again.
     ///
-    /// Errors ([`DatabaseOperationError::schema_install_failed`]):
+    /// Errors (`DatabaseOperationError::schema_install_failed`):
     /// `RELEASE_LINE_NEWER`, `RELEASE_LINE_NOT_YET_ADVANCED` and
     /// `RELEASE_LINE_SUPERSEDED` when the stored release line refuses this
     /// build (nothing was written); `SCHEMA_INIT_FAILED` for every other

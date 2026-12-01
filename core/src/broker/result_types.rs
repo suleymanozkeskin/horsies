@@ -560,7 +560,7 @@ impl DatabaseOperationError {
     /// - Every other error, the refusals of the write fence included (the
     ///   install sends no producer write): `SCHEMA_INIT_FAILED`
     ///   ([`Self::schema_init_failed`]).
-    pub fn schema_install_failed(error: BrokerError) -> Self {
+    pub(crate) fn schema_install_failed(error: BrokerError) -> Self {
         match error {
             BrokerError::ReleaseLine(refusal) => Self::release_line_install_refused(refusal),
             BrokerError::InvalidWorkflowNodeStatus
@@ -597,7 +597,7 @@ impl DatabaseOperationError {
 
     /// The variant of the release line refusal `refusal` of a schema
     /// install, with the message `Schema install refused: {refusal}`. Pure.
-    pub fn release_line_install_refused(refusal: ReleaseLineRefusal) -> Self {
+    fn release_line_install_refused(refusal: ReleaseLineRefusal) -> Self {
         let message = format!("Schema install refused: {refusal}");
         match refusal {
             ReleaseLineRefusal::Newer { stored, own_line } => Self::ReleaseLineNewer {
