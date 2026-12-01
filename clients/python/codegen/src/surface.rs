@@ -157,7 +157,10 @@ const TRACE_CARRIER_PARAMETERS: &[StubParameter] = &[
 
 const CORE_HANDLE_PARAMETERS: &[StubParameter] = &[
     positional("manifest_json", "str"),
-    keyword("pool_profile", "Literal['PRODUCER', 'WORKER', 'MONITORING']"),
+    keyword(
+        "pool_profile",
+        "Literal['PRODUCER', 'WORKER', 'MONITORING']",
+    ),
 ];
 
 const SET_PANIC_RULE_PARAMETERS: &[StubParameter] =
