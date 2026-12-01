@@ -26,6 +26,7 @@ use crate::broker::migrations::{
     START_COMMAND_FINGERPRINT_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
     TYPESCRIPT_CLIENT_FAMILY_MIGRATION_VERSION, WORKER_PROFILE_NAME_MIGRATION_VERSION,
+    WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
 };
 
 const FUNCTION_CALLS_SQL: &str = include_str!("cases/baseline_function_calls.sql");
@@ -396,6 +397,14 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_tables: &[],
         dropped_tables: &[],
         added_functions: &["horsies_release_unstarted_attempt"],
+        dropped_functions: &[],
+    },
+    // The settle of a RUNNING node of an ended workflow.
+    MigrationObjects {
+        version: WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &["horsies_workflow_settle_ended_node"],
         dropped_functions: &[],
     },
 ];

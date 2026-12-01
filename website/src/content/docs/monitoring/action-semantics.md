@@ -252,9 +252,18 @@ badges it `draining` rather than treating it as an error, because it is not one.
 On the timeline, the task of a draining node keeps its segments after the end
 of the run, and the time axis grows with them.
 
-A draining node can persist indefinitely if the worker executing it crashed: the
-reaper ignores nodes under non-running workflows, so nothing reclaims it. That
-is a visible, explainable state, not a stuck action.
+A draining node ends when its task ends:
+
+- A task that ends with a result, or fails with no retry, writes the node
+  `COMPLETED` or `FAILED`. This includes a crash under the default crash rule:
+  the reaper's phase-2 recovery writes the node `FAILED`.
+- A task whose attempt the retry policy retries (for example, a crash with
+  `WORKER_CRASHED` in `retry_for`) does not run again. The claim of the retry,
+  or the stop before its start, cancels the task. The reaper's workflow
+  recovery then writes the node `SKIPPED`, with the task's end time as its
+  `completed_at`, within one reaper pass (`check_interval_ms`).
+- A sub-workflow node of a cancelled run is written `SKIPPED` the same way,
+  when its child workflow has ended.
 
 **Settled when:** the run reads `CANCELLED` and no node remains `PENDING`,
 `READY`, or `ENQUEUED`. Nodes still `RUNNING` do not block this — draining is

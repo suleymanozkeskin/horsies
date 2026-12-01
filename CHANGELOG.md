@@ -8,6 +8,26 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: a draining node of a cancelled workflow ends (migration 1017).** A
+  workflow cancel leaves a `RUNNING` node running until its task ends. When
+  the retry policy retried that task (for example a crash with
+  `WORKER_CRASHED` in `retry_for`), the claim of the retry, or the stop before
+  its start, cancelled it and left the node `RUNNING` with no task: no
+  recovery case read nodes of a workflow that is not `RUNNING`. A `RUNNING`
+  sub-workflow node of a cancelled parent stayed `RUNNING` the same way. The
+  reaper's global workflow pass has a new case: for each such node of a
+  `CANCELLED` or `EXPIRED` workflow, at most 200 per pass, the new function
+  `horsies_workflow_settle_ended_node` writes the node `SKIPPED`, with the
+  end time of its cancelled task, or of its ended child workflow, as
+  `completed_at` (the statement time when the task's record is past its
+  retention). It never writes a node whose task is live, whose child
+  workflow is not terminal, or whose phase-2 record exists. A task that ended
+  with a kind that leaves no such node raises `data_corrupted` (XX001), which
+  the pass logs and counts in the errors of the case, never toward the
+  workflow recovery failure limit. The `workflow_recovery` health snapshot of
+  a worker has the new counter `case5_ended_workflow_node_settled` and the
+  per-case metrics `case5`.
+
 - **Worker: the claim lease of a child.** With `fail_stale_running` on, each
   child that holds a run has a claim lease: the run frame carries the first
   one, computed when the frame is sent, and after each covered runner beat
