@@ -7,6 +7,7 @@ triggers the sites and reads the report.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import ast
 import dataclasses
@@ -198,6 +199,7 @@ def _new_app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr(
                     'postgresql://user:password@localhost/unused',

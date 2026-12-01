@@ -579,6 +579,7 @@ def _traced_producer() -> TracedProducer:
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url=SecretStr(instance.DB_URL)),
             tracing=OtelTracing(),
         ),

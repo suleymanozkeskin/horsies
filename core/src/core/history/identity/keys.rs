@@ -6,11 +6,8 @@ use sha2::{Digest, Sha256};
 /// The most UTF-8 bytes of an idempotency key; a key has at least one.
 pub const IDEMPOTENCY_KEY_MAX_BYTES: usize = 255;
 pub const IDEMPOTENCY_SCOPE_VERSION: i16 = 1;
-pub const IDEMPOTENCY_WINDOW_DEFAULT_HOURS: i64 = 24;
-/// [`IDEMPOTENCY_WINDOW_DEFAULT_HOURS`] in microseconds, the unit of the
-/// window that the database stores (`interval`).
-pub const IDEMPOTENCY_WINDOW_DEFAULT_MICROS: i64 =
-    IDEMPOTENCY_WINDOW_DEFAULT_HOURS * 3_600 * 1_000_000;
+/// The longest reservation window of a rerun's key (`RerunEnqueuePolicy`).
+/// A send's key takes a [`super::key_horizon::KeyHorizon`] instead.
 pub const IDEMPOTENCY_WINDOW_MAX_DAYS: i64 = 30;
 const SCOPE_DOMAIN_V1: &[u8] = b"horsies.enqueue-key.v1";
 
@@ -137,10 +134,6 @@ mod tests {
         assert_eq!(
             reservation_window_micros(Duration::days(IDEMPOTENCY_WINDOW_MAX_DAYS)),
             Ok(2_592_000_000_000)
-        );
-        assert_eq!(
-            reservation_window_micros(Duration::hours(IDEMPOTENCY_WINDOW_DEFAULT_HOURS)),
-            Ok(IDEMPOTENCY_WINDOW_DEFAULT_MICROS)
         );
     }
 

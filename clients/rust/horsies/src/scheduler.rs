@@ -378,6 +378,7 @@ mod tests {
         let mut config = AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         );
         config.schedule = Some(ScheduleConfig {
             enabled,
@@ -405,6 +406,7 @@ mod tests {
         let mut config = AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         );
         config.schedule = Some(ScheduleConfig {
             enabled: true,
@@ -528,6 +530,7 @@ mod tests {
         let mut config = AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         );
         config.queue_mode = crate::QueueMode::Custom;
         config.custom_queues = Some(vec![crate::CustomQueueConfig {
@@ -574,6 +577,7 @@ mod tests {
         let mut config = AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         );
         config.payload = PayloadPolicy {
             reject_bytes: Some(4),
@@ -597,6 +601,7 @@ mod tests {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         assert!(matches!(

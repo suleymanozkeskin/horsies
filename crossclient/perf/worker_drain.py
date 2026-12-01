@@ -163,6 +163,7 @@ def drain_app(dsn: str) -> DrainApp:
         Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=drain_broker(dsn),
                 worker_profiles=DRAIN_WORKER_PROFILES,
             ),

@@ -8,6 +8,7 @@ The calls run on threads that have no event loop, as in a sync application.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import threading
@@ -65,6 +66,7 @@ def one_connection_app(schema_ready: None) -> Generator[OneConnectionApp, None, 
     """App whose broker pool holds exactly one connection, with one task."""
     app = Horsies(AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(
             database_url=SecretStr(DB_URL),

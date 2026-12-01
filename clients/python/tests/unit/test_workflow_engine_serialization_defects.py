@@ -13,6 +13,7 @@ an encode refusal there is a defect too, and raises in the same way.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 # pyright: reportPrivateUsage=false
 
@@ -50,6 +51,7 @@ DATABASE_URL = 'postgresql://u:p@localhost:5432/db'
 def _real_app() -> Horsies:
     return Horsies(AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(database_url=SecretStr(DATABASE_URL)),
     ))
 

@@ -25,6 +25,7 @@ function configOf(tolerance: OutageTolerance, profileBudget?: ByteSize): AppConf
   return {
     database: { databaseUrl: { kind: "value", value: DATABASE_URL } },
     databaseOutageTolerance: tolerance,
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     ...(profileBudget === undefined ? {} : { workerProfiles: { io: { heldResultsBudget: profileBudget } } }),
   };
 }

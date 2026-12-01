@@ -155,6 +155,11 @@ mod tests {
             .to_owned()
     }
 
+    /// The app's key horizon of the test rules: one day.
+    fn one_day_horizon() -> horsies_core::KeyHorizon {
+        horsies_core::KeyHorizon::from_days(1).expect("one day is a key horizon")
+    }
+
     #[test]
     fn a_queue_priority_is_the_default_queue_or_its_configured_value_and_an_unknown_queue_is_refused(
     ) {
@@ -165,6 +170,7 @@ mod tests {
                 reject_bytes: None,
             },
             QueuePriorities::DefaultMode,
+            one_day_horizon(),
         );
         assert_eq!(
             priorities_of(&default_mode, &["default".to_owned()]),
@@ -181,6 +187,7 @@ mod tests {
                 priority: 3,
                 max_concurrency: None,
             }]),
+            one_day_horizon(),
         );
         assert_eq!(
             priorities_of(&custom, &["urgent".to_owned()]),

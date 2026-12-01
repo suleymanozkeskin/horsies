@@ -32,4 +32,4 @@ export type { SeatRelayFull } from "../seats/relay-full.ts";
 
 export { SeatRelayCode } from "../_catalog/task_send.ts";
 
-export type { SendRetention, TaskSendOptions } from "./options.ts";
+export type { IdempotencyKey, SendRetention, TaskSendOptions } from "./options.ts";

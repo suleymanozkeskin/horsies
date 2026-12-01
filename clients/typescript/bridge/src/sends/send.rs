@@ -25,10 +25,9 @@
 use chrono::{DateTime, Utc};
 use horsies_core::core::config::payload::{enforce_payload_policy, PayloadKind};
 use horsies_core::core::task::send_types::send_error_from_enqueue;
-use horsies_core::handle::CoreConnection as LazyHandle;
 use horsies_core::telemetry::trace_carrier::SendTrace;
 use horsies_core::{
-    BrokerError, BrokerRefusalCause, CheckedSend, CustomQueueConfig, EnqueueRetention,
+    BrokerError, BrokerRefusalCause, CheckedSend, CustomQueueConfig, EnqueueRetention, KeyHorizon,
     PayloadPolicy, QueueMode, RetentionConfig, RetentionDays, SendKind as CoreSendKind,
     TaskOptions, TaskSendError, TaskSendPayload,
 };
@@ -44,6 +43,9 @@ use crate::handle::core_handle::CoreHandle;
 use crate::logging::bridge::{started_log, LogBridge};
 use crate::process_core::runtime::{pure_call_refusal, CallRefusal, StartFailure};
 use crate::sends::early_end::thrown_now;
+use crate::sends::key_horizon::{
+    key_horizon_check, DeclaredKeyHorizon, KeyHorizonCheck, SendKeyArg,
+};
 use crate::sends::producer_handle::ProducerHandle;
 use crate::sends::task_options::TaskOptionsRecord;
 use crate::values::boundary::{
@@ -63,14 +65,15 @@ const ENQUEUE_SUBJECT: &str = "enqueue";
 const MAX_EXACT_BYTE_COUNT: f64 = 9_007_199_254_740_991.0;
 
 /// The rules of an accepted app config that each send applies: the retention
-/// config, the payload policy and the priority of each queue. JavaScript
-/// gets it from `checkAppConfig`; it has no constructor.
+/// config, the payload policy, the priority of each queue and the app's key
+/// horizon. JavaScript gets it from `checkAppConfig`; it has no constructor.
 #[napi]
 #[derive(Clone, Debug)]
 pub struct SendRules {
     retention: RetentionConfig,
     payload: PayloadPolicy,
     queues: QueuePriorities,
+    key_horizon: KeyHorizon,
 }
 
 impl SendRules {
@@ -79,11 +82,13 @@ impl SendRules {
         retention: RetentionConfig,
         payload: PayloadPolicy,
         queues: QueuePriorities,
+        key_horizon: KeyHorizon,
     ) -> Self {
         Self {
             retention,
             payload,
             queues,
+            key_horizon,
         }
     }
 
@@ -300,6 +305,36 @@ impl SendRules {
             }
         })
     }
+
+    /// The cap check of the key horizon of the task `task_name` on
+    /// `queue_name`: its `declared` horizon, else the app's, against the
+    /// retention period of the class that a send on the queue stamps when it
+    /// names none. A refusal has the code `KEY_HORIZON_ABOVE_RETENTION` and
+    /// names the source of the horizon. A declared count outside the bounds
+    /// throws `CLIENT_DEFECT`: the package checks the bounds first. Pure:
+    /// starts nothing.
+    #[napi(ts_return_type = "NativeEnvelope<KeyHorizonCheck>")]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "napi-rs passes the arguments of a JavaScript call by value"
+    )]
+    pub fn key_horizon_check(
+        &self,
+        task_name: String,
+        queue_name: String,
+        declared: DeclaredKeyHorizon,
+    ) -> Envelope<KeyHorizonCheck> {
+        sync_call("key_horizon_check", || match declared.horizon("declared") {
+            Ok(horizon) => Envelope::Value(key_horizon_check(
+                self.key_horizon,
+                &self.retention,
+                &task_name,
+                &queue_name,
+                horizon,
+            )),
+            Err(refusal) => Envelope::Thrown(refusal.into()),
+        })
+    }
 }
 
 impl SendRules {
@@ -495,7 +530,7 @@ pub struct EnqueueRequest {
     pub deadline: DeadlineFact,
     pub delay: DelayFact,
     pub task_options: OptionalText,
-    pub idempotency_key: OptionalText,
+    pub idempotency_key: SendKeyArg,
     pub retention: RetentionRecord,
 }
 
@@ -613,7 +648,7 @@ fn command_of(
             good_until: request.deadline.instant()?,
             enqueue_delay_seconds,
             task_options: request.task_options.text(),
-            idempotency_key: request.idempotency_key.text(),
+            idempotency_key: request.idempotency_key.sent_key()?,
             retention: request.retention.retention()?,
         },
         send_kind: send_kind.core(),
@@ -626,7 +661,7 @@ fn command_of(
 /// handle, then the write. The outcome is named by the send catalog.
 async fn enqueue_operation(producer: ProducerHandle, command: EnqueueCommand) -> EnqueueOutcome {
     let handle = producer.lazy_handle();
-    let send = match checked_send(handle, &command) {
+    let send = match checked_send(handle.manifest().send.retain_rerun_input_default, &command) {
         Ok(send) => send,
         Err(error) => return enqueue_failed(&command, &error),
     };
@@ -671,12 +706,13 @@ fn enqueue_failure_record(command: &EnqueueCommand, error: &BrokerError) -> RawC
 }
 
 /// The core's checks of the send of `command` that need no connection, with
-/// the rerun-input default of `handle`'s manifest. Touches no database;
-/// reads the clock.
-fn checked_send<'command>(
-    handle: &LazyHandle,
-    command: &'command EnqueueCommand,
-) -> Result<CheckedSend<'command>, BrokerError> {
+/// the rerun-input default of the handle's manifest. The check refuses a key
+/// horizon above the retention period of the send's class. Touches no
+/// database; reads the clock.
+fn checked_send(
+    retain_rerun_input_default: bool,
+    command: &EnqueueCommand,
+) -> Result<CheckedSend<'_>, BrokerError> {
     let payload = &command.payload;
     Ok(CheckedSend::check(
         &payload.task_name,
@@ -689,9 +725,9 @@ fn checked_send<'command>(
         payload.task_options.as_deref(),
         Some(command.task_id),
         payload.enqueue_delay_seconds,
-        payload.idempotency_key.as_deref(),
+        payload.send_key(),
         payload.retention,
-        handle.manifest().send.retain_rerun_input_default,
+        retain_rerun_input_default,
     )?
     .with_trace(command.trace.clone()))
 }
@@ -728,7 +764,13 @@ mod tests {
                 reject_bytes: Some(100),
             },
             QueuePriorities::DefaultMode,
+            test_key_horizon(),
         )
+    }
+
+    /// The app's key horizon of the test rules: one day.
+    fn test_key_horizon() -> KeyHorizon {
+        KeyHorizon::from_days(1).expect("one day is a key horizon")
     }
 
     fn options() -> TaskOptions {
@@ -878,6 +920,7 @@ mod tests {
                 reject_bytes: None,
             },
             QueuePriorities::DefaultMode,
+            test_key_horizon(),
         );
         let first_warning = TaskOptions {
             task_name: "first_payload_warning".to_owned(),
@@ -923,6 +966,7 @@ mod tests {
             RetentionConfig::default(),
             PayloadPolicy::default(),
             QueuePriorities::of(QueueMode::Custom, Some(queues)),
+            test_key_horizon(),
         )
     }
 
@@ -1005,8 +1049,9 @@ mod tests {
                 deadline: DeadlineFact::NoDeadline,
                 delay: DelayFact::Seconds { seconds: 30.0 },
                 task_options: OptionalText::None,
-                idempotency_key: OptionalText::Text {
-                    text: "report:1".to_owned(),
+                idempotency_key: SendKeyArg::Keyed {
+                    key: "report:1".to_owned(),
+                    horizon_micros: 1_500.0,
                 },
                 retention: RetentionRecord::ClassKey {
                     key: "standard_30d".to_owned(),
@@ -1018,7 +1063,14 @@ mod tests {
         .expect("the request crosses");
         assert_eq!(command.send_kind, CoreSendKind::Repeat);
         assert_eq!(command.payload.enqueue_delay_seconds, Some(30));
-        assert_eq!(command.payload.idempotency_key.as_deref(), Some("report:1"));
+        assert_eq!(
+            command.payload.idempotency_key,
+            Some(horsies_core::SentKey {
+                key: "report:1".to_owned(),
+                horizon: KeyHorizon::from_micros(1_500)
+                    .expect("1500 microseconds is a key horizon"),
+            })
+        );
         assert_eq!(command.payload.task_options, None);
         assert_eq!(command.payload.retention.class_key(), "standard_30d");
     }
@@ -1052,28 +1104,68 @@ mod tests {
         assert_eq!(error.code().wire_value(), "ENQUEUE_FAILED");
     }
 
+    /// The request of an unkeyed first send of the task `report` with the
+    /// input `{}`, on the 30-day default class.
+    fn report_request() -> EnqueueRequest {
+        EnqueueRequest {
+            task_id: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+            task_name: "report".to_owned(),
+            queue_name: "default".to_owned(),
+            priority: 100.0,
+            input_json: "{}".to_owned(),
+            sent_at_micros: bigint_of_i64(1_786_525_812_654_321),
+            deadline: DeadlineFact::NoDeadline,
+            delay: DelayFact::NoDelay,
+            task_options: OptionalText::None,
+            idempotency_key: SendKeyArg::Unkeyed,
+            retention: RetentionRecord::ClassKey {
+                key: "standard_30d".to_owned(),
+            },
+        }
+    }
+
     /// A first send of the task `report` with the input `{}`.
     fn report_command() -> EnqueueCommand {
+        command_of(report_request(), SendKind::First, TraceArgument::NoCarrier)
+            .expect("the request crosses")
+    }
+
+    /// A first send of the task `report` with the key `report:1` and a
+    /// horizon of `horizon_days` days, on the 30-day default class.
+    fn keyed_report_command(horizon_days: f64) -> EnqueueCommand {
         command_of(
             EnqueueRequest {
-                task_id: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
-                task_name: "report".to_owned(),
-                queue_name: "default".to_owned(),
-                priority: 100.0,
-                input_json: "{}".to_owned(),
-                sent_at_micros: bigint_of_i64(1_786_525_812_654_321),
-                deadline: DeadlineFact::NoDeadline,
-                delay: DelayFact::NoDelay,
-                task_options: OptionalText::None,
-                idempotency_key: OptionalText::None,
-                retention: RetentionRecord::ClassKey {
-                    key: "standard_30d".to_owned(),
+                idempotency_key: SendKeyArg::Keyed {
+                    key: "report:1".to_owned(),
+                    horizon_micros: horizon_days * 86_400_000_000.0,
                 },
+                ..report_request()
             },
             SendKind::First,
             TraceArgument::NoCarrier,
         )
         .expect("the request crosses")
+    }
+
+    /// A key horizon at the period of the send's class passes the core's
+    /// check of the send; one day more is refused before any statement, as
+    /// `VALIDATION_FAILED`.
+    #[test]
+    fn a_key_horizon_above_the_class_of_the_send_is_validation_failed() {
+        assert!(checked_send(false, &keyed_report_command(30.0)).is_ok());
+        let command = keyed_report_command(31.0);
+        let refused = match checked_send(false, &command) {
+            Ok(_send) => panic!("a 31-day horizon on the 30-day class is refused"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(refused, BrokerError::EnqueueContract(_)),
+            "{refused:?}"
+        );
+        let EnqueueOutcome::Failed { error } = enqueue_failed(&command, &refused) else {
+            panic!("a refused check is a send error");
+        };
+        assert_eq!(error.class, "TaskSendValidationFailed");
     }
 
     /// A connect or a schema install that fails (here: the listener closed)

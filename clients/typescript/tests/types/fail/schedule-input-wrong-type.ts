@@ -1,4 +1,4 @@
-// expect: TS2322 at 17
+// expect: TS2322 at 18
 // A schedule input with a value of the wrong type for its own task, in a list with an entry of another task.
 
 import { defineTask, type HorsiesConfig, OutageTolerance, taskSchedule } from "../../../horsies/src/index.ts";
@@ -10,6 +10,7 @@ const refreshStock = defineTask({ name: "refresh_stock", input: {}, output: h.nu
 export const config: HorsiesConfig = {
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [buildReport, refreshStock],
   schedule: {
     schedules: [

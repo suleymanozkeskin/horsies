@@ -8,14 +8,16 @@
 // - The parse checks only what the core's config reader needs before it can read the text (`checked.ts`); the core
 //   checks every rule of the config (the bridge's `checkAppConfig`).
 // - A refusal of the cluster cap has the code `HRS-201`; a refusal of a claim field has the code of the prefetch
-//   setting (`HRS-202`); a refusal of an outage duration or a held results budget has the code `HRS-230`.
+//   setting (`HRS-202`); a refusal of an outage duration or a held results budget has the code `HRS-230`; a refusal of
+//   the key horizon has the code `HRS-233`.
 
 import { HorsiesErrorCode } from "../_catalog/error_codes.ts";
-import type { HorsiesError } from "../app/refusal.ts";
+import { refusal, type HorsiesError } from "../app/refusal.ts";
 import type { TracingConfigInput } from "../telemetry/tracing-config.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type DatabaseConfigInput, databaseJson } from "./database.ts";
+import { KEY_HORIZON_HELP, type KeyHorizonMicros, keyHorizonRule, parseKeyHorizon } from "./key-horizon.ts";
 import { type OutageTolerance, outageToleranceJson } from "./outage-tolerance.ts";
 import {
   accepted,
@@ -28,8 +30,10 @@ import {
   entry,
   type IntegerBound,
   type JsonEntry,
+  mapChecked,
   memberPath,
   optionalEntry,
+  refused,
   U32_MAX,
   u32Field,
 } from "./checked.ts";
@@ -62,8 +66,8 @@ export type ClusterCapSetting =
   | { readonly kind: "noClusterCap" };
 
 /**
- * The config of an app, without its task and workflow lists. `database.databaseUrl` and `databaseOutageTolerance` are
- * required; every field left out has the core's default.
+ * The config of an app, without its task and workflow lists. `database.databaseUrl`, `databaseOutageTolerance` and
+ * `idempotencyKeyHorizon` are required; every field left out has the core's default.
  */
 export type AppConfigInput = QueueConfigInput & {
   readonly database: DatabaseConfigInput;
@@ -73,6 +77,14 @@ export type AppConfigInput = QueueConfigInput & {
    * holds no result. No default: the value is a choice of the workload.
    */
   readonly databaseOutageTolerance: OutageTolerance;
+  /**
+   * How long an idempotency key holds its task after the end of that task, for every keyed send of the app: a
+   * `Temporal.Duration` in days and smaller units, a whole number of microseconds, from 1 microsecond to 1825 days, and
+   * at most the retention period of the history record of each task. A task (`idempotencyKeyHorizon` of `defineTask`)
+   * or a key (`idempotencyKey: { key, horizon }`) can replace it. No default: the value is how late a repeat of the
+   * workload can arrive.
+   */
+  readonly idempotencyKeyHorizon: Temporal.Duration;
   /** The most tasks that run at once in the whole cluster, or no cap. Left out: `{ kind: "noClusterCap" }`. */
   readonly clusterWideCap?: ClusterCapSetting;
   readonly claim?: ClaimMode;
@@ -106,6 +118,8 @@ export type AppConfig = {
   readonly resendOnTransientError: boolean;
   readonly schemaMode: SchemaMode;
   readonly logFormat: LogFormat;
+  /** The app's key horizon: the horizon of a keyed send whose task and key declare none. */
+  readonly keyHorizon: KeyHorizonMicros;
   /** The JSON text of the core's `AppConfig`. It holds the database URLs. */
   readonly coreConfigJson: string;
 };
@@ -134,16 +148,27 @@ const SOFT_CAP_PREFETCH_BUFFER: IntegerBound = Object.freeze({
  * The parse checks the shape that the core's config reader needs; the bridge's `checkAppConfig` checks the rules.
  */
 export function parseAppConfig(input: AppConfigInput, environment: EnvironmentRead): Result<AppConfig, readonly HorsiesError[]> {
-  const parsed = coreConfigObject(input, environment);
+  const horizon = checkedKeyHorizon(input.idempotencyKeyHorizon, "idempotencyKeyHorizon");
+  const parsed = coreConfigObject(input, environment, horizon);
 
   switch (parsed.kind) {
     case "refused":
       return err(parsed.refusals);
     case "accepted":
-      return ok(appConfigOf(input, parsed.value));
+      // The object holds the member of the horizon, so an accepted object comes with an accepted horizon.
+      return horizon.kind === "accepted" ? ok(appConfigOf(input, parsed.value, horizon.value)) : err(horizon.refusals);
     default:
       return unreachable(parsed, "parseAppConfig");
   }
+}
+
+/** The app's key horizon, or its refusal at `path` with the code `KEY_HORIZON_INVALID`. Pure. */
+function checkedKeyHorizon(value: Temporal.Duration, path: string): Checked<KeyHorizonMicros> {
+  const parsed = parseKeyHorizon(value);
+
+  return parsed.ok
+    ? accepted(parsed.value)
+    : refused(refusal(HorsiesErrorCode.KEY_HORIZON_INVALID, path, keyHorizonRule(parsed.error), [KEY_HORIZON_HELP]));
 }
 
 /** The JSON text of the core's `AppConfig` of a parsed config. Pure. */
@@ -162,7 +187,11 @@ export function resendOnTransientError(config: AppConfig): boolean {
 }
 
 /** The core's `AppConfig` object of `input`, in the order of the core's fields. */
-function coreConfigObject(input: AppConfigInput, environment: EnvironmentRead): Checked<ConfigObject> {
+function coreConfigObject(
+  input: AppConfigInput,
+  environment: EnvironmentRead,
+  horizon: Checked<KeyHorizonMicros>,
+): Checked<ConfigObject> {
   return checkedObject([
     queueEntries(input),
     entry("database", databaseJson(input.database, environment, "database")),
@@ -170,6 +199,8 @@ function coreConfigObject(input: AppConfigInput, environment: EnvironmentRead): 
       "database_outage_tolerance",
       outageToleranceJson(input.databaseOutageTolerance, "databaseOutageTolerance"),
     ),
+    // The core reads the horizon as a count of microseconds.
+    entry("idempotency_key_horizon_micros", mapChecked(horizon, (micros): ConfigJson => micros)),
     optionalEntry("cluster_wide_cap", input.clusterWideCap, (cap) => clusterCapJson(cap, "clusterWideCap")),
     claimEntries(input.claim, "claim"),
     optionalEntry("max_claim_renew_age_ms", input.maxClaimRenewAgeMs, (value) =>
@@ -231,13 +262,14 @@ function claimEntries(claim: ClaimMode | undefined, path: string): Checked<reado
   }
 }
 
-/** The parsed config of an accepted input and its core object. Pure. */
-function appConfigOf(input: AppConfigInput, core: ConfigObject): AppConfig {
+/** The parsed config of an accepted input, its core object and its key horizon. Pure. */
+function appConfigOf(input: AppConfigInput, core: ConfigObject, keyHorizon: KeyHorizonMicros): AppConfig {
   const config = {
     queues: queueSetupOf(input),
     resendOnTransientError: input.resendOnTransientError === true,
     schemaMode: schemaModeOf(input.schemaMode),
     logFormat: logFormatOf(input.logFormat),
+    keyHorizon,
     coreConfigJson: JSON.stringify(core),
   };
 

@@ -324,6 +324,8 @@ deployment pattern.
 | HRS-230 | `OUTAGE_TOLERANCE_INVALID` | An outage duration or a held results budget is outside its bound: a duration that is not a whole number of milliseconds, below 1 ms or above 3,600,000 ms; a budget of 0 bytes or above 16 GiB |
 | HRS-231 | `HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE` | A worker profile sets `held_results_budget` while the app declares `OutageTolerance.none()` |
 | HRS-232 | `CHECK_INSTALLATION_READ_FAILED` | The live check could not read the installation id after the connection check passed: the statement failed (the cause is in the note), or the row does not decode |
+| HRS-233 | `KEY_HORIZON_INVALID` | An idempotency key horizon (of the app, a task or a key) is outside 1 microsecond to 1825 days |
+| HRS-234 | `KEY_HORIZON_ABOVE_RETENTION` | The key horizon of a task (its own, else the app's) is above the retention period of the task's history record: its queue's `queue_retention`, else the 30-day default |
 
 ### Registry (HRS-300-HRS-399)
 

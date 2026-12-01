@@ -16,6 +16,7 @@ The core's tests of the same rules are in ``core/src/web/tests.rs``.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 import subprocess
@@ -59,7 +60,7 @@ ACT_HEADERS = {INTENT_HEADER: INTENT_VALUE}
 def make_horsies_app() -> Horsies:
     """A horsies app whose broker can never connect."""
     return Horsies(
-        AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)))
+        AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)))
     )
 
 

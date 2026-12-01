@@ -16,6 +16,7 @@ deletes them by that name.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from typing import Final, assert_never
 
@@ -70,7 +71,7 @@ def public_call_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
     ``app_telemetry``. No I/O."""
     match app_telemetry:
         case AppTelemetry.NONE:
-            return Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=public_call_broker(dsn)))
+            return Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=public_call_broker(dsn)))
         case (
             AppTelemetry.TRACING
             | AppTelemetry.TRACING_AND_HANDLER

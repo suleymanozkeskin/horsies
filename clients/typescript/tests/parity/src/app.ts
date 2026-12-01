@@ -99,6 +99,27 @@ export const REFUSED_BROKER_CHECKOUT_WAIT_S = 1;
 /** A plain success. */
 export const add = defineTask({ name: "parity.add", input: { a: h.int(), b: h.int() }, output: h.int() });
 
+/**
+ * The key horizon of `parity.add_task_horizon` (Python `TASK_KEY_HORIZON`, Rust `TASK_KEY_HORIZON_DAYS`): not the app's
+ * 1 day, so a send that takes the task's horizon shows its source.
+ */
+export const TASK_KEY_HORIZON: Temporal.Duration = Temporal.Duration.from({ days: 3 });
+
+/**
+ * The key horizon that a send of the key-source scenario names (Python `SEND_KEY_HORIZON`, Rust
+ * `SEND_KEY_HORIZON_MICROS`): not the app's or the task's, and not a whole second, so the stored window shows the
+ * microsecond.
+ */
+export const SEND_KEY_HORIZON: Temporal.Duration = Temporal.Duration.from({ hours: 36, microseconds: 500 });
+
+/** A plain success whose keyed sends take the task's key horizon. */
+export const addTaskHorizon = defineTask({
+  name: "parity.add_task_horizon",
+  input: { a: h.int(), b: h.int() },
+  output: h.int(),
+  idempotencyKeyHorizon: TASK_KEY_HORIZON,
+});
+
 /** A task error with no retry. */
 export const refuse = defineTask({
   name: "parity.refuse",
@@ -247,6 +268,7 @@ export const parityParent = defineWorkflow(
 /** Every task contract of the app. */
 export const TASKS = [
   add,
+  addTaskHorizon,
   refuse,
   transient,
   sleepPastDeadline,
@@ -289,6 +311,7 @@ export const SCHEDULE_SECTION: ScheduleSection = { schedules: [PARITY_SCHEDULE],
 export function parityConfig(databaseUrl: string): HorsiesConfig {
   return {
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     database: {
       databaseUrl: { kind: "value", value: databaseUrl },
       poolSize: POOL_SIZE,
@@ -332,6 +355,7 @@ export function buildApp(databaseUrl: string): Result<Horsies, string> {
 /** The bodies of the tasks: each one by its contract. Calls no addon function. */
 function implementTasks(app: Horsies): void {
   app.implement(add, ({ a, b }, { ok }) => ok(a + b));
+  app.implement(addTaskHorizon, ({ a, b }, { ok }) => ok(a + b));
   app.implement(refuse, ({ value }, { err }) => err({ code: "REFUSED", message: refusedMessage(value) }));
   app.implement(transient, ({ value }, { err }) => err({ code: "TRANSIENT", message: transientMessage(value) }));
   app.implement(sleepPastDeadline, (_input, { ok }) => {

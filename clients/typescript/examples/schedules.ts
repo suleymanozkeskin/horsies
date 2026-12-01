@@ -36,6 +36,7 @@ const SCHEDULES = [
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [recordHeartbeat, compactLogs],
   schedule: { schedules: SCHEDULES },

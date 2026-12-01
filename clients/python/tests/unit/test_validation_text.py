@@ -11,7 +11,7 @@ import json
 import string
 import traceback
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal, TypedDict, Union, cast
 from unittest.mock import MagicMock
@@ -513,6 +513,7 @@ class TestDefinitionTimeOptions:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url=SecretStr('postgresql://x/y')),
             ),
         )

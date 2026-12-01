@@ -1,6 +1,7 @@
 """App instance with a prefetch buffer: more claimed tasks than free children."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 import time
@@ -21,6 +22,7 @@ DB_URL = e2e_database_url()
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     prefetch_buffer=3,
     claim_lease_ms=60_000,

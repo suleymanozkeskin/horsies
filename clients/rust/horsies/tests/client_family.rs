@@ -40,6 +40,7 @@ async fn the_first_operation_of_an_app_records_the_rust_family() {
     let app = Horsies::new(AppConfig::from_database_url(
         database.url(),
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .expect("the app");
 

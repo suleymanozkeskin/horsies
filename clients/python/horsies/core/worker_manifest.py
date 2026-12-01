@@ -37,7 +37,7 @@ from typing import Final, assert_never, cast
 
 from horsies._catalog import worker_manifest as wire
 from horsies.core.history.periods import parse_retention_period
-from horsies.core.manifest import reservation_window_micros
+from horsies.core.models.key_horizon import key_horizon_micros
 from horsies.core.manifest_database import (
     core_database_url,
     pool_recycle_with,
@@ -129,7 +129,6 @@ def to_worker_manifest(
     tasks: Mapping[str, TaskFacts],
     handlers: Sequence[HandlerFacts],
     child_launch: wire.ChildLaunchManifest,
-    idempotency_reservation_window: timedelta,
 ) -> wire.WorkerManifest:
     """The worker manifest of `config`.
 
@@ -138,8 +137,8 @@ def to_worker_manifest(
     (`MetricsEndpointNoMetricsEndpoint` when the option was not passed);
     `tasks` holds the facts of each registered task by name; `handlers`
     holds the facts of each event handler, in registration order
-    (`handlers_manifest`); `child_launch` comes from `python_child_launch`;
-    the window is one that `validate_reservation_window` accepted. `config`
+    (`handlers_manifest`); `child_launch` comes from `python_child_launch`.
+    `config`
     passed AppConfig validation, which keeps every value within its
     manifest bound; a value above it fails an assertion
     (`worker_claim_manifest`, `payload_manifest`). `worker_ended_spans`
@@ -152,9 +151,6 @@ def to_worker_manifest(
         database=worker_database_manifest(config.database),
         send=wire.SendManifest(
             retain_rerun_input_default=config.database.retain_rerun_input_default,
-            idempotency_reservation_window=reservation_window_micros(
-                idempotency_reservation_window,
-            ),
         ),
         profiles={
             name: worker_profile_manifest(worker_profile)
@@ -168,6 +164,7 @@ def to_worker_manifest(
         resilience=resilience_manifest(config.resilience),
         payload=payload_manifest(config.payload),
         outage_tolerance=outage_tolerance_manifest(config.database_outage_tolerance),
+        idempotency_key_horizon=key_horizon_micros(config.idempotency_key_horizon),
         tasks={name: task_manifest(facts) for name, facts in tasks.items()},
         handlers=handlers_manifest(handlers),
         worker_ended_spans=worker_ended_spans_manifest(config.tracing),

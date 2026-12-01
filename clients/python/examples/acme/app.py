@@ -348,6 +348,7 @@ WORKER_PROFILES: Final[dict[str, WorkerProfile]] = {
 app = Horsies(
     config=AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.CUSTOM,
         custom_queues=QUEUES,
         database=PostgresConfig(database_url=SecretStr(DATABASE.url)),

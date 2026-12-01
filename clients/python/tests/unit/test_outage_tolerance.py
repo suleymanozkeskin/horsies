@@ -147,6 +147,7 @@ class TestInAppConfig:
         none = AppConfig(
             database=DATABASE,
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
         )
         tolerated = OutageTolerance.tolerate(
             duration=timedelta(seconds=60),
@@ -155,6 +156,7 @@ class TestInAppConfig:
         tolerate = AppConfig(
             database=DATABASE,
             database_outage_tolerance=tolerated,
+            idempotency_key_horizon=timedelta(days=1),
         )
         assert none.database_outage_tolerance == NoOutageTolerance()
         assert tolerate.database_outage_tolerance == tolerated
@@ -164,6 +166,7 @@ class TestInAppConfig:
             AppConfig(
                 database=DATABASE,
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 worker_profiles={
                     'web': WorkerProfile(
                         isolated=IsolatedChildren(count=1),
@@ -183,6 +186,7 @@ class TestInAppConfig:
                 duration=timedelta(seconds=60),
                 held_results_budget=ByteSize.mebibytes(256),
             ),
+            idempotency_key_horizon=timedelta(days=1),
             worker_profiles={
                 'web': WorkerProfile(
                     isolated=IsolatedChildren(count=1),

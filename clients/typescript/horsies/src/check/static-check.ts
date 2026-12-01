@@ -27,7 +27,7 @@ import { unreachable } from "../native/call/never.ts";
 import { storedOptionsText } from "../native/sends/sends.ts";
 import { ClientDefect } from "../thrown-errors.ts";
 import { checkWorkflows } from "../workflow/check-cases.ts";
-import { type CheckOutcome, type CheckPassed, type CheckPhaseName, checkReport } from "./report.ts";
+import { type CheckOutcome, type CheckPassed, type CheckPhaseName, checkReport, type KeyHorizonTexts } from "./report.ts";
 
 /** Which refusals a check reads: every area, or every area but those that only a scheduler reads. */
 export type CheckScope = "withSchedules" | "withoutSchedules";
@@ -113,8 +113,9 @@ export function implementationRefusals(context: AppContext): readonly HorsiesErr
 }
 
 /**
- * The summary of a passing check: the listed tasks, the declared codes of each task by name, and the crash rule line
- * of each task by name, which the core gives from the stored options text of the task.
+ * The summary of a passing check: the listed tasks, the declared codes of each task by name, the crash rule line of
+ * each task by name, which the core gives from the stored options text of the task, and the key horizons, which the
+ * core writes.
  */
 function passedOf(context: AppContext, checks: CoreChecks): CheckPassed {
   const declared = context.listed
@@ -122,7 +123,36 @@ function passedOf(context: AppContext, checks: CoreChecks): CheckPassed {
     .flatMap((record) => (record.codes.kind === "declared" && record.codes.codes.length > 0 ? [[record.name, record.codes.codes] as const] : []))
     .toSorted(([left], [right]) => codeUnitOrder(left, right));
 
-  return { taskCount: context.listed.length, declaredErrorCodes: new Map(declared), crashRules: crashRulesOf(context, checks) };
+  return {
+    taskCount: context.listed.length,
+    declaredErrorCodes: new Map(declared),
+    crashRules: crashRulesOf(context, checks),
+    keyHorizons: keyHorizonsOf(context, checks),
+  };
+}
+
+/** The app's key horizon and the horizon of each listed task, in task name order, in the core's words. */
+function keyHorizonsOf(context: AppContext, checks: CoreChecks): KeyHorizonTexts {
+  const entries = context.listed.toSorted((left, right) =>
+    codeUnitOrder(left.task.compiled.record.name, right.task.compiled.record.name),
+  );
+
+  const lines = checks.keyHorizonLines(
+    context.config.keyHorizon,
+    entries.map((entry) => entry.task.compiled.record.keyHorizon),
+  );
+
+  const pairs = entries.map((entry, index): readonly [string, string] => {
+    const text = lines.tasks[index];
+
+    if (text === undefined || lines.tasks.length !== entries.length) {
+      throw new ClientDefect({ subject: "check", rule: "the core gives one key horizon text for each listed task" });
+    }
+
+    return [entry.task.compiled.record.name, text];
+  });
+
+  return { app: lines.app, tasks: new Map(pairs) };
 }
 
 /** The crash rule line of each listed task, in task name order: the core reads the stored options text of each. */

@@ -5,6 +5,10 @@
 // queue in the accepted config); one enqueue with
 // `FIRST`, wrapped by the send observer; with `resendOnTransientError`, a retryable `ENQUEUE_FAILED` is sent again with
 // `REPEAT`, at most `RESEND_COUNT` times. Every refusal before the enqueue writes nothing.
+//
+// A keyed send carries the horizon of its key, else of its task, else of the app (`resolveKeyHorizon`); the core's
+// check of the send refuses a horizon above the retention period of the send's class (`VALIDATION_FAILED`). A resend
+// carries the key and the horizon of the payload.
 
 import type { CoreAccess } from "../app/core-access.ts";
 import type { SendObserver } from "../app/observers.ts";
@@ -12,12 +16,21 @@ import type { SuppressionState } from "../app/suppression.ts";
 import type { TaskSendPayload } from "../_catalog/task_send_errors.ts";
 import { encodeParametersWithReadBack } from "../codec/read-back.ts";
 import { refusalText } from "../codec/refusal.ts";
+import { type KeyHorizonMicros, resolveKeyHorizon } from "../config/key-horizon.ts";
 import type { CompiledContract } from "../contract/compile.ts";
 import { contractRecord } from "../contract/definition.ts";
 import { type TaskId, taskIdFromCore } from "../contract/ids.ts";
-import type { EnqueueRequest, OptionalText, RetentionRecord, SendKind, SendPriority } from "../native/sends/addon.ts";
+import type {
+  EnqueueRequest,
+  OptionalText,
+  RetentionRecord,
+  SendKeyArg,
+  SendKind,
+  SendPriority,
+} from "../native/sends/addon.ts";
 import type { TraceArgument } from "../native/values/records.ts";
 import { readFormOfCompiled, type TaskHandle, taskHandleOf } from "../read/handle.ts";
+import { ClientDefect } from "../thrown-errors.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { DEFAULT_QUEUE_PRIORITY } from "../_catalog/send_bounds.ts";
 import { RESEND_COUNT, RESEND_FIRST_WAIT_MS, RESEND_LONGEST_WAIT_MS } from "./bounds.ts";
@@ -32,7 +45,7 @@ import {
   type TaskSendError,
   validationFailed,
 } from "./errors.ts";
-import { checkSendOptions, epochMicrosTowardPast, type TaskSendOptions } from "./options.ts";
+import { type CheckedSendKey, checkSendOptions, epochMicrosTowardPast, type TaskSendOptions } from "./options.ts";
 
 /** The queue that each send of a task carries. The priority of the queue comes from the core's accepted config. */
 export type QueueRoute = { readonly queueName: string };
@@ -55,6 +68,8 @@ export interface ContractLookup {
 export interface SendContext {
   readonly contracts: ContractLookup;
   readonly resendOnTransientError: boolean;
+  /** The app's key horizon (`idempotencyKeyHorizon`). */
+  readonly keyHorizon: KeyHorizonMicros;
   readonly core: CoreAccess;
   readonly observer: SendObserver;
   readonly suppression: SuppressionState;
@@ -218,11 +233,26 @@ async function preparedRequest(
     deadline: checked.value.deadline,
     delay: checked.value.delay,
     taskOptions: { kind: "text", text: prepared.taskOptions },
-    idempotencyKey: checked.value.idempotencyKey,
+    idempotencyKey: sendKeyArg(checked.value.idempotencyKey, compiled, context.keyHorizon),
     retention: prepared.retention,
   };
 
   return ok(Object.freeze(request));
+}
+
+/** The key of a send of `compiled`, with its horizon: the key's, else the task's, else the app's `app`. Pure. */
+function sendKeyArg(key: CheckedSendKey, compiled: CompiledContract, app: KeyHorizonMicros): SendKeyArg {
+  switch (key.kind) {
+    case "unkeyed":
+      return { kind: "unkeyed" };
+    case "keyed":
+      return { kind: "keyed", key: key.key, horizonMicros: resolveKeyHorizon(app, compiled.record.keyHorizon, key.horizon) };
+    default: {
+      const unexpected: never = key;
+
+      throw new TypeError(`send: a key outside its type: ${String(unexpected)}`);
+    }
+  }
 }
 
 /** The priority of a prepared send: the client's priority of the default queue, or the configured one. Pure. */
@@ -253,7 +283,7 @@ function requestOfPayload(taskId: string, payload: TaskSendPayload): EnqueueRequ
       payload.goodUntil === null ? { kind: "noDeadline" } : { kind: "until", epochMicros: epochMicrosTowardPast(payload.goodUntil) },
     delay: payload.enqueueDelaySeconds === null ? { kind: "noDelay" } : { kind: "seconds", seconds: payload.enqueueDelaySeconds },
     taskOptions: optionalText(payload.taskOptions),
-    idempotencyKey: optionalText(payload.idempotencyKey),
+    idempotencyKey: payloadKey(payload),
     retention: retentionOf(payload.retentionClassKey),
   };
 
@@ -265,6 +295,25 @@ const EMPTY_INPUT = "{}";
 
 function optionalText(text: string | null): OptionalText {
   return text === null ? { kind: "none" } : { kind: "text", text };
+}
+
+/**
+ * The key of a payload with the horizon that its send resolved. The core writes both fields of a keyed send and
+ * neither of an unkeyed one; a payload with one of them is a defect: `ClientDefect`. Pure.
+ */
+function payloadKey(payload: TaskSendPayload): SendKeyArg {
+  const key = payload.idempotencyKey;
+  const horizonMicros = payload.idempotencyKeyHorizonMicros;
+
+  if (key === null && horizonMicros === null) {
+    return { kind: "unkeyed" };
+  }
+
+  if (key !== null && horizonMicros !== null) {
+    return { kind: "keyed", key, horizonMicros };
+  }
+
+  throw new ClientDefect({ subject: "resend", rule: "a send payload holds the key and its horizon together" });
 }
 
 /** The retention of a payload: `null` is the core's "retain forever". */

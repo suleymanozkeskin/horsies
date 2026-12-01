@@ -210,8 +210,7 @@ async fn connect(
             SchemaInitializationMode::ObserveOnly
         }
     };
-    let window = manifest.send.idempotency_reservation_window.as_duration();
-    let broker = PostgresBroker::connect_with_policies(&config, mode, window, profile, family)
+    let broker = PostgresBroker::connect_with_policies(&config, mode, profile, family)
         .await?
         .with_install_coverage(install_coverage.clone());
     Ok(Arc::new(match HandleListener::of(manifest.schema) {
@@ -248,8 +247,7 @@ mod tests {
         },
         "schema": "OBSERVE_ONLY",
         "send": {
-            "retain_rerun_input_default": false,
-            "idempotency_reservation_window": 86400000000
+            "retain_rerun_input_default": false
         }
     }"#;
 

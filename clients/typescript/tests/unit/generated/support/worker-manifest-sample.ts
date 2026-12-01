@@ -48,7 +48,7 @@ export const MANIFEST: WorkerManifest = {
     tcp_keepalives: { kind: "OFF" },
     tcp_user_timeout: { kind: "SYSTEM_DEFAULT" },
   },
-  send: { retain_rerun_input_default: true, idempotency_reservation_window: 2_592_000_000_000 },
+  send: { retain_rerun_input_default: true },
   profiles: new Map([["default", PROFILE]]),
   profile: { kind: "NAMED", name: "default" },
   metrics_endpoint: { kind: "LISTEN_ADDRESS", host: "127.0.0.1", port: 9464 },
@@ -107,6 +107,7 @@ export const MANIFEST: WorkerManifest = {
     reject_bytes: { kind: "BYTES", bytes: PAYLOAD_BYTES_MAX },
   },
   outage_tolerance: { kind: "TOLERATE", duration_ms: 60_000, held_results_budget_bytes: 268_435_456 },
+  idempotency_key_horizon: 86_400_000_000,
   tasks: new Map([
     ["reports.nightly", { execution: "ISOLATED", error_codes: ["REPORT_EMPTY"] }],
     ["__proto__", { execution: "SHARED_ASYNC", error_codes: [] }],

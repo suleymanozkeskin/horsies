@@ -352,7 +352,7 @@ mod tests {
                 None,
                 Some(mint_task_id().expect("mint a task id")),
                 None,
-                None,
+                crate::SendKey::Unkeyed,
                 retention,
                 None,
                 SendKind::First,

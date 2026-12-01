@@ -30,6 +30,7 @@ const SCHEDULES: readonly TaskSchedule[] = [
 export const config: HorsiesConfig = {
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [buildReport, refreshStock],
   schedule: { enabled: true, schedules: SCHEDULES, checkIntervalSeconds: 1 },
 };

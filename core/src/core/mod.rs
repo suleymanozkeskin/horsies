@@ -33,7 +33,7 @@ pub use task::{
     DeclaredCodeRefusal, DeclaredCodesRefused, DeclaredErrorCode, DeclaredErrorCodes,
     EnqueueFailureCause, ErrorCodeLabel, ExceptionRecord, Execution, ExecutionClass,
     OperationalCode, OutcomeCode, RegisteredTask, ResultSlot, RetrievalCode, RetryPolicy,
-    RetryPolicyError, StoredErrorRefused, SubWorkflowFailure, TaskAttemptInfo, TaskError,
+    RetryPolicyError, SentKey, StoredErrorRefused, SubWorkflowFailure, TaskAttemptInfo, TaskError,
     TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskResult, TaskSendError,
     TaskSendErrorCode, TaskSendPayload, TaskSendResult, DEFAULT_CANCEL_GRACE_MS, UNDECLARED_LABEL,
 };

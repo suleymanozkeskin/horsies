@@ -19,6 +19,7 @@ from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.brokers.result_types import DatabaseErrorCode, DatabaseResult
 from tests.task_ids import mint_task_id
 from horsies.core.types.result import Err, Ok
+from horsies.core.models.key_horizon import SendKey
 from tests.broker_resources_support import current_resources
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -41,7 +42,10 @@ async def send(
         send_kind=SendKind.FIRST,
         input_json=KWARGS_JSON,
         sent_at=sent_at,
-        idempotency_key=idempotency_key,
+        idempotency_key=(
+            None if idempotency_key is None
+            else SendKey(key=idempotency_key, horizon_micros=86_400_000_000)
+        ),
     )
 
 

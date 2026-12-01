@@ -5,6 +5,7 @@ instead of the default 2-5 minutes.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 
@@ -41,6 +42,7 @@ which fit in the same margin."""
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name='default', priority=1, max_concurrency=5),

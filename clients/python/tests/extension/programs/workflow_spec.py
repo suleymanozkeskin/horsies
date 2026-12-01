@@ -9,7 +9,7 @@ connected and builds no handle of its own for the start.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, assert_never
 
 from pydantic import SecretStr
@@ -38,6 +38,7 @@ PARENT_NAME: Final = 'tests.extension.parent'
 APP: Final = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(
             database_url=SecretStr('postgresql://extension@127.0.0.1:1/never_connected'),

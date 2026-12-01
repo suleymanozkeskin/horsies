@@ -10,7 +10,10 @@ export type CheckPhaseName = "check" | "worker-startup" | "scheduler-startup";
 /** The refusals of the first phase of a check that refused, in the order the phase found them. */
 export type CheckReport = { readonly phase: CheckPhaseName; readonly refusals: NonEmpty<HorsiesError> };
 
-/** A passing check: the count of listed tasks, the user error codes of each task that declares some, and the crash rule of each task. */
+/**
+ * A passing check: the count of listed tasks, the user error codes of each task that declares some, the crash rule of
+ * each task, and the key horizon of the app and of each task.
+ */
 export type CheckPassed = {
   readonly taskCount: number;
   /** By task name, in name order. */
@@ -20,10 +23,25 @@ export type CheckPassed = {
    * core reads the rule from the stored options text of the task as the worker does; the client does not read the rule.
    */
   readonly crashRules: ReadonlyMap<string, string>;
+  /** The key horizons, in the core's words. */
+  readonly keyHorizons: KeyHorizonTexts;
+};
+
+/**
+ * The key horizon of the app and of each listed task, as the core writes them: the count in the largest whole unit,
+ * then the source that declares it (`1 d (app)`, `7 d (task)`).
+ */
+export type KeyHorizonTexts = {
+  readonly app: string;
+  /** By task name, in name order. */
+  readonly tasks: ReadonlyMap<string, string>;
 };
 
 /** The header of the crash rule section of the success text, as the Python and Rust clients print it. */
 const CRASH_RULE_HEADER = "  after a worker crash (WORKER_CRASHED):";
+
+/** The label of the key horizon section of the success text, as the Python and Rust clients print it. */
+const KEY_HORIZON_LABEL = "  idempotency key horizon:";
 
 /** How a check ended. */
 export type CheckOutcome =
@@ -52,7 +70,8 @@ export function reportText(report: CheckReport): string {
 
 /**
  * The success text of `check`: the task count, then the declared error codes of each task, or `none`, then, when a
- * task is listed, the crash rule of each task in task name order. Pure.
+ * task is listed, the crash rule of each task in task name order, then the app's key horizon and the key horizon of
+ * each task in task name order. Pure.
  */
 export function passedText(passed: CheckPassed): string {
   const head = ["ok: all validations passed", `  ${String(passed.taskCount)} task(s) registered`];
@@ -64,5 +83,10 @@ export function passedText(passed: CheckPassed): string {
       ? []
       : [CRASH_RULE_HEADER, ...Array.from(passed.crashRules, ([name, line]) => `    ${name}: ${line}`)];
 
-  return [...head, ...codes, ...crash].join("\n");
+  const horizons = [
+    `${KEY_HORIZON_LABEL} ${passed.keyHorizons.app}`,
+    ...Array.from(passed.keyHorizons.tasks, ([name, text]) => `    ${name}: ${text}`),
+  ];
+
+  return [...head, ...codes, ...crash, ...horizons].join("\n");
 }

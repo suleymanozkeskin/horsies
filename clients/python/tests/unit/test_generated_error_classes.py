@@ -280,6 +280,7 @@ def test_the_send_payload_is_the_generated_record_with_the_old_fields() -> None:
         ('enqueue_delay_seconds', True),
         ('task_options', True),
         ('idempotency_key', True),
+        ('idempotency_key_horizon_micros', True),
         ('retention_class_key', True),
     ]
     defaults = {
@@ -289,6 +290,7 @@ def test_the_send_payload_is_the_generated_record_with_the_old_fields() -> None:
     }
     assert defaults == {
         'idempotency_key': None,
+        'idempotency_key_horizon_micros': None,
         'retention_class_key': 'standard_30d',
     }
 

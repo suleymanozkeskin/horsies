@@ -42,6 +42,7 @@ STEP_TIMEOUT_S: Final = 30.0
 HANDLER_APP: Final = """
 from pathlib import Path
 
+from datetime import timedelta
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
@@ -54,6 +55,7 @@ OUT = Path({out!r})
 app = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url='postgresql://u:p@localhost/none'),
     ),

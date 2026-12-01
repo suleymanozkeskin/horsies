@@ -146,6 +146,7 @@ fn app_on(url: &str) -> Horsies {
     let mut app = Horsies::new(AppConfig::from_database_url(
         url,
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .expect("the app");
     let _echo = echo::register(&mut app).expect("register echo");
@@ -332,6 +333,7 @@ async fn a_send_and_a_node_of_a_task_that_the_app_does_not_register_write_nothin
     let app = Horsies::new(AppConfig::from_database_url(
         database.url(),
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .expect("the app");
 
