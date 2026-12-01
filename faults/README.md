@@ -15,7 +15,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L1-blackhole | Silent network blackhole (Toxiproxy `timeout=0`, verified worker/session backends remain open before restore) at `ISOLATED` finalize (30s = 20s child finalizing marker bound + 10s parent held-end window) | Python | Yes (`default-bounds`) |
 | L1-pause | Frozen PostgreSQL server (`docker pause postgres`, verified two closed-result protocol timeout probes) at `ISOLATED` finalize (30s = 20s child finalizing marker bound + 10s parent held-end window; finalize survival only) | Python | Yes (`default-bounds`) |
 | L1-modes | Active DB refusal (2s controls; 5s past old 3.5s span) at finalize across `SHARED_ASYNC`, `SHARED_THREAD`, and simultaneous 64-row `SHARED_ASYNC` batch end | Python | Yes (`default-bounds`) |
-| L1-lock | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` at `ISOLATED` finalize held past derived `EndWriteSpan` `min(RB, F)` (`25s` fast / `95s` default-bounds) — proves public `AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))` + `horsies_finalize_span_ended_total=+1`, zero worker exit/restarts, follow-up task completion, and `FAILED (WORKER_CRASHED)` recovery after unlock | Python | Yes (`default-bounds`) |
+| L1-lock | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` at `ISOLATED` finalize held past derived `EndWriteSpan` `min(RB, F)` + named `25s` margin (`50s` fast / `120s` default-bounds) — proves blocked end-write statement (`horsies_complete_tasks_fused`), public `AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))` inside lock window, `horsies_finalize_span_ended_total=+1`, bounded `held_ends 1->0`, head+tail `/livez` worker survival (`0` restarts, follow-up task completion), and `FAILED (WORKER_CRASHED)` with 1 attempt only (no second attempt; child-exit/overlap check not exercised) attributed via `horsies_recovery_tasks_total` after unlock | Python | Yes (`default-bounds`) |
 | L2 | Worker `SIGKILL` during finalize commit (verified live row pre-kill, exit `137`) | Python | No |
 | L3 | Downstream `reset_peer` during 20-task claim burst (`unstarted-is-not-a-crash/lost-claim-reply`) | Python | No |
 | L3-start | Downstream `reset_peer` (`toxicity=0.5`) hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/lost-start-reply`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Python | No |
@@ -107,14 +107,20 @@ Select with `FAULT_PROFILE`:
     flush in `1.15s`–`1.44s`).
   - **Calibrated `default-bounds` `L1-lock` (`GREEN`):**
     `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` at `ISOLATED` finalize held for
-    `105.266s` (past `10s` `mark_finalizing` + `95s` derived `EndWriteSpan` `min(RB, F)`):
-    `horsies_finalize_held_ends` peaked at `1` and dropped back to `0`,
+    `120.17s >= 120s` (`95s` derived `EndWriteSpan` `min(RB, F)` + `25s` named margin,
+    strictly below `150s` `fail_closed_window`): `horsies_complete_tasks_fused` blocked
+    at `+10.114s` (`horsies_mark_finalizing` also observed blocked), `horsies_finalize_held_ends`
+    peaked at `1` and returned to `0` in `95.007s` (`[93.5s, 109s]`, `447/447` scrapes ok),
     `horsies_finalize_span_ended_total` incremented by `+1`, public
-    `AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))` fired at
-    `record_duration_s=95.007s` (`fast`: `25.068s` vs `25s` span), worker stayed alive
-    (`0` exits, `0` restarts, `/livez` + `/readyz` 200, completed a follow-up `fault_echo`
-    task with `reaper` stopped), and peer recovery marked the abandoned attempt
-    `FAILED (WORKER_CRASHED)` (`1` attempt, `recorded_by=recovery`) after unlock.
+    `AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))` fired inside
+    the lock window at `record_duration_s=95.008s` (`fast`: `lock=50.206s >= 50s`,
+    `held 1->0` `25.158s`, event `25.04s`), worker stayed alive across head (`113/113`,
+    `pre=98`/`post=15`) and tail (`178/178`) `/livez` probes (`0` exits, `0` restarts,
+    `/livez` + `/readyz` 200, completed a follow-up `fault_echo` task with `reaper` stopped),
+    and recovery (`recorded_by=recovery`, attributed via `horsies_recovery_tasks_total{action="running_failed"}`
+    to `worker` `+1` / `reaper` `0`) marked the abandoned attempt `FAILED (WORKER_CRASHED)`
+    at `+180.217s` (`<= 375s`, exact PostgreSQL clock, `fast`: `+0.161s`) with `1` attempt only
+    (no second attempt; child-exit/overlap check not exercised).
   - **Calibrated `default-bounds` `L44-silent-peer` (`GREEN`):**
     `server_keepalive_off` holds the advisory lock past recovery and recovers
     at `300.12s` (within `[270s, 330s]`, `exit=79@91.75s`, `stop_to_a2=213.493s`);
