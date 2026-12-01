@@ -12,10 +12,12 @@ custom decoders of internal columns and no wait helpers.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Final
 
 import psycopg
@@ -25,6 +27,19 @@ POSTGRES_CONNECT_TIMEOUT_S: Final = 3
 POSTGRES_READY_POLL_S: Final = 0.3
 APP_CONNECTION_POLL_S: Final = 0.2
 LISTEN_GONE_POLL_S: Final = 0.02
+PG_QUERY_CANCELED_SQLSTATE: Final = '57014'
+DEFAULT_PROBE_CONNECT_TIMEOUT_S: Final = 1
+DEFAULT_PROBE_STATEMENT_TIMEOUT_MS: Final = 1_000
+DEFAULT_PROBE_WALL_TIMEOUT_S: Final = 2.0
+
+
+class PostgresProbeResult(str, Enum):
+    """Closed classification of a database-protocol ``SELECT 1`` liveness probe."""
+
+    ANSWERED = 'ANSWERED'
+    NO_ANSWER_WITHIN_TIMEOUT = 'NO_ANSWER_WITHIN_TIMEOUT'
+    CONNECTION_REFUSED = 'CONNECTION_REFUSED'
+    PROBE_ERROR = 'PROBE_ERROR'
 
 EXTERNAL_TABLES_DDL: Final = """
 CREATE TABLE IF NOT EXISTS fault_fenced_state (
@@ -89,25 +104,74 @@ def wait_postgres(db_url: str, *, timeout_s: float = 45.0) -> None:
     raise RuntimeError(f'PostgreSQL did not become ready within {timeout_s}s: {last_err}')
 
 
-def probe_postgres_unresponsive(db_url: str, *, connect_timeout_s: int = 1) -> bool:
-    """Prove at the database protocol layer that PostgreSQL cannot answer ``SELECT 1``.
+def classify_postgres_probe_error(exc: BaseException) -> PostgresProbeResult:
+    """Classify a PostgreSQL probe exception into a closed ``PostgresProbeResult``. Pure.
 
-    Returns ``True`` when opening a short-timeout connection or executing ``SELECT 1``
-    fails or times out (as expected while the container is paused or refusing connections),
-    and ``False`` if PostgreSQL responds normally.
+    Only hang / connect-timeout / ``statement_timeout`` errors map to
+    ``NO_ANSWER_WITHIN_TIMEOUT``. TCP connection refusal maps to
+    ``CONNECTION_REFUSED``. Wrong URL, authentication, DNS, or unexpected errors
+    map to ``PROBE_ERROR`` so they never masquerade as a paused server.
     """
+    if isinstance(exc, TimeoutError):
+        return PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    sqlstate = getattr(exc, 'sqlstate', None)
+    if not isinstance(sqlstate, str):
+        diag = getattr(exc, 'diag', None)
+        sqlstate = getattr(diag, 'sqlstate', None) if diag is not None else None
+    if isinstance(sqlstate, str) and sqlstate == PG_QUERY_CANCELED_SQLSTATE:
+        return PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    if isinstance(exc, psycopg.OperationalError):
+        msg = str(exc).lower()
+        if 'timeout expired' in msg or 'timed out' in msg:
+            return PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+        if 'connection refused' in msg:
+            return PostgresProbeResult.CONNECTION_REFUSED
+    return PostgresProbeResult.PROBE_ERROR
+
+
+async def probe_postgres_liveness(
+    db_url: str,
+    *,
+    connect_timeout_s: int = DEFAULT_PROBE_CONNECT_TIMEOUT_S,
+    statement_timeout_ms: int = DEFAULT_PROBE_STATEMENT_TIMEOUT_MS,
+    wall_timeout_s: float = DEFAULT_PROBE_WALL_TIMEOUT_S,
+) -> PostgresProbeResult:
+    """Prove at the database protocol layer whether PostgreSQL answers ``SELECT 1``.
+
+    Uses ``psycopg.AsyncConnection`` with libpq ``connect_timeout``, PostgreSQL
+    ``statement_timeout``, and an ``asyncio.wait_for`` wall bound so a frozen
+    container (TCP handshake accepted by the kernel, PostgreSQL process paused)
+    never leaks a blocked helper thread and returns
+    ``PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT``.
+    """
+    if connect_timeout_s < 1:
+        raise ValueError(f'connect_timeout_s must be >= 1, got {connect_timeout_s}')
+    if statement_timeout_ms < 1:
+        raise ValueError(f'statement_timeout_ms must be >= 1, got {statement_timeout_ms}')
+    if wall_timeout_s <= 0.0:
+        raise ValueError(f'wall_timeout_s must be > 0, got {wall_timeout_s}')
+
+    async def _run() -> PostgresProbeResult:
+        conn: psycopg.AsyncConnection[Any] | None = None
+        try:
+            conn = await psycopg.AsyncConnection.connect(
+                db_url,
+                connect_timeout=connect_timeout_s,
+                options=f'-c statement_timeout={statement_timeout_ms}',
+                autocommit=True,
+            )
+            async with conn.cursor() as cur:
+                await cur.execute('SELECT 1')
+                await cur.fetchone()
+            return PostgresProbeResult.ANSWERED
+        finally:
+            if conn is not None and not conn.closed:
+                await conn.close()
+
     try:
-        with psycopg.connect(
-            db_url,
-            connect_timeout=max(1, int(connect_timeout_s)),
-            autocommit=True,
-        ) as conn:
-            with conn.cursor() as cur:
-                cur.execute('SELECT 1')
-                cur.fetchone()
-                return False
-    except Exception:
-        return True
+        return await asyncio.wait_for(_run(), timeout=wall_timeout_s)
+    except Exception as exc:
+        return classify_postgres_probe_error(exc)
 
 
 def ensure_external_tables(db_url: str) -> None:
