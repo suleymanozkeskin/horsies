@@ -4550,7 +4550,12 @@ def test_classify_recovery_evidence_closed() -> None:
 def test_attempt_recorded_by_kind_helper() -> None:
     from types import SimpleNamespace
 
-    from faults.tier1.harness.verdicts import attempt_recorded_by_kind
+    from faults.tier1.harness.metrics import parse_task_run_duration_count
+    from faults.tier1.harness.verdicts import (
+        attempt_recorded_by_kind,
+        parse_docker_rfc3339_epoch,
+        parse_owner_gone_lock_free_epoch,
+    )
 
     captured_worker = SimpleNamespace(kind='captured', recorded_by=SimpleNamespace(kind='worker'))
     captured_recovery = SimpleNamespace(kind='captured', recorded_by=SimpleNamespace(kind='recovery'))
@@ -4564,6 +4569,38 @@ def test_attempt_recorded_by_kind_helper() -> None:
     assert attempt_recorded_by_kind(not_captured) is None
     assert attempt_recorded_by_kind(malformed) is None
     assert attempt_recorded_by_kind(None) is None
+
+    # parse_owner_gone_lock_free_epoch: ISO-8601 UTC parsed, naive/sentinel/invalid rejected.
+    ep_plus = parse_owner_gone_lock_free_epoch(
+        {'liveness_lock_free_since': '2026-12-01T10:00:00.250000+00:00'},
+    )
+    ep_z = parse_owner_gone_lock_free_epoch(
+        {'liveness_lock_free_since': '2026-12-01T10:00:00.250000Z'},
+    )
+    assert ep_plus is not None and ep_z is not None and ep_plus == ep_z
+    assert parse_owner_gone_lock_free_epoch({'liveness_lock_free_since': '2026-12-01T10:00:00'}) is None
+    assert parse_owner_gone_lock_free_epoch({'liveness_lock_free_since': '0001-01-01T00:00:00Z'}) is None
+    assert parse_owner_gone_lock_free_epoch({'liveness_lock_free_since': 'not-a-timestamp'}) is None
+    assert parse_owner_gone_lock_free_epoch({'liveness_lock_free_since': 12345}) is None
+    assert parse_owner_gone_lock_free_epoch({}) is None
+    assert parse_owner_gone_lock_free_epoch(None) is None
+
+    # parse_docker_rfc3339_epoch: handles 9-digit nanoseconds and rejects Docker zero sentinel.
+    ep_ns = parse_docker_rfc3339_epoch('2026-12-01T10:00:00.250000999Z')
+    assert ep_ns is not None and abs(ep_ns - ep_z) < 0.000002
+    assert parse_docker_rfc3339_epoch('0001-01-01T00:00:00Z') is None
+    assert parse_docker_rfc3339_epoch('') is None
+    assert parse_docker_rfc3339_epoch(None) is None
+
+    # parse_task_run_duration_count: sums matching task label only.
+    metrics_text = (
+        'horsies_task_run_duration_seconds_count{task="fault_l21_regain_finalize",queue="default",'
+        'execution="ISOLATED",outcome="COMPLETED"} 2\n'
+        'horsies_task_run_duration_seconds_count{task="other_task",queue="default",'
+        'execution="ISOLATED",outcome="COMPLETED"} 5\n'
+    )
+    assert parse_task_run_duration_count(metrics_text, task_name='fault_l21_regain_finalize') == 2
+    assert parse_task_run_duration_count(metrics_text, task_name='missing_task') == 0
 
 
 def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
@@ -4660,6 +4697,8 @@ def _sample_l20_base() -> Any:
         worker_running_before_sigterm=True,
         metrics_scraped_before_sigterm=True,
         held_ends_before_sigterm=4,
+        metrics_scraped_at_sigterm=True,
+        held_ends_at_sigterm=4,
         sigterm_offset_s=1.01,
         sigterm_offset_lower_bound_s=0.8,
         sigterm_offset_upper_bound_s=2.5,
@@ -4673,6 +4712,8 @@ def _sample_l20_base() -> Any:
         worker_entered_stopping_during_outage=True,
         metrics_scraped_after_sigterm=True,
         held_ends_after_sigterm_max=4,
+        metrics_scraped_before_restore=True,
+        held_ends_before_restore=4,
         worker_exited=True,
         worker_exit_code=0,
         worker_restart_count=0,
@@ -4699,6 +4740,7 @@ def _sample_l20_base() -> Any:
         ('green', {}, Verdict.GREEN),
         ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
         ('not_exercised', {'expected_tasks': 0}, Verdict.NOT_EXERCISED),
+        ('post_fault_error_inconclusive', {'post_fault_error': 'TimeoutError: marker'}, Verdict.INCONCLUSIVE),
         ('proxies_not_disabled_initial', {'refuse_proxies_disabled_initial': False}, Verdict.INCONCLUSIVE),
         ('proxies_not_disabled_before_restore', {'refuse_proxies_disabled_before_restore': False}, Verdict.INCONCLUSIVE),
         ('pre_outage_backends_missing', {'pre_outage_backends_connected': False}, Verdict.INCONCLUSIVE),
@@ -4710,6 +4752,8 @@ def _sample_l20_base() -> Any:
         ('worker_dead_before_sigterm', {'worker_running_before_sigterm': False}, Verdict.INCONCLUSIVE),
         ('metrics_not_scraped_before_sigterm', {'metrics_scraped_before_sigterm': False}, Verdict.INCONCLUSIVE),
         ('held_ends_short_before_sigterm', {'held_ends_before_sigterm': 3}, Verdict.INCONCLUSIVE),
+        ('metrics_not_scraped_at_sigterm', {'metrics_scraped_at_sigterm': False}, Verdict.INCONCLUSIVE),
+        ('held_ends_short_at_sigterm', {'held_ends_at_sigterm': 3}, Verdict.INCONCLUSIVE),
         ('sigterm_offset_none', {'sigterm_offset_s': None}, Verdict.INCONCLUSIVE),
         ('sigterm_offset_too_early', {'sigterm_offset_s': 0.5}, Verdict.INCONCLUSIVE),
         ('sigterm_offset_too_late', {'sigterm_offset_s': 2.8}, Verdict.INCONCLUSIVE),
@@ -4728,6 +4772,8 @@ def _sample_l20_base() -> Any:
         ('red_stopping_probe_not_entered', {'worker_entered_stopping_during_outage': False}, Verdict.RED),
         ('red_metrics_after_sigterm_missing', {'metrics_scraped_after_sigterm': False}, Verdict.RED),
         ('red_held_ends_dropped_after_sigterm', {'held_ends_after_sigterm_max': 2}, Verdict.RED),
+        ('red_metrics_before_restore_missing', {'metrics_scraped_before_restore': False}, Verdict.RED),
+        ('red_held_ends_dropped_before_restore', {'held_ends_before_restore': 2}, Verdict.RED),
         ('red_worker_hung_past_stop_bound', {'worker_exited': False, 'worker_exit_code': None, 'stop_duration_s': None}, Verdict.RED),
         ('red_nonzero_exit_79', {'worker_exit_code': 79}, Verdict.RED),
         ('red_nonzero_exit_1', {'worker_exit_code': 1}, Verdict.RED),
@@ -4765,20 +4811,23 @@ def _sample_l21_base() -> Any:
     return L21Observation(
         expected_tasks=2,
         regain_bound_s=25.0,
+        owner_gone_span_s=40.0,
         exit_lower_bound_s=19.0,
-        exit_upper_bound_s=27.25,
+        exit_upper_bound_s=27.75,
         outage_past_rb_min_extra_s=15.0,
         outage_duration_s=23.4,
         refuse_proxies_disabled_initial=True,
         refuse_proxies_disabled_at_exit_or_cutoff=True,
         pre_outage_backends_connected=True,
         refuse_backends_dropped_to_zero=True,
-        refuse_backends_zero_at_exit_or_cutoff=True,
+        refuse_backends_zero_while_alive=True,
         mode_proven=True,
         marker_ids_match_sent=True,
+        returning_markers_match_sent=True,
         started_before_fault_proven=True,
         metrics_scraped_before_exit=True,
         held_ends_before_exit=2,
+        ended_bodies_count_before_exit=2,
         live_tasks_at_fault=2,
         worker_exited_during_fault=True,
         worker_exit_code=79,
@@ -4787,6 +4836,7 @@ def _sample_l21_base() -> Any:
         pg_worker_exit_epoch=1023.4,
         peer_recovered_while_worker_alive=False,
         recovered_before_exit_count=0,
+        recovered_in_ambiguous_exit_slice_count=0,
         recovered_after_exit_count=2,
         terminal_epochs_proven=True,
         never_recovered_count=0,
@@ -4795,6 +4845,9 @@ def _sample_l21_base() -> Any:
         single_attempt_tasks_count=2,
         recovery_recorded_tasks_count=2,
         owner_gone_evidence_count=2,
+        owner_gone_lock_free_epochs_parsed_count=2,
+        owner_gone_not_eligible_before_exit_count=2,
+        owner_gone_terminal_after_span_count=2,
         beat_age_evidence_count=0,
         evidence_kinds=(RecoveryEvidenceKind.OWNER_GONE, RecoveryEvidenceKind.OWNER_GONE),
         reaper_running_after=True,
@@ -4808,16 +4861,19 @@ def _sample_l21_base() -> Any:
         ('green', {}, Verdict.GREEN),
         ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
         ('not_exercised', {'expected_tasks': 0}, Verdict.NOT_EXERCISED),
+        ('post_fault_error_inconclusive', {'post_fault_error': 'MonitoringReadError: read'}, Verdict.INCONCLUSIVE),
         ('proxies_not_disabled_initial', {'refuse_proxies_disabled_initial': False}, Verdict.INCONCLUSIVE),
         ('proxies_not_disabled_at_exit', {'refuse_proxies_disabled_at_exit_or_cutoff': False}, Verdict.INCONCLUSIVE),
         ('pre_outage_backends_missing', {'pre_outage_backends_connected': False}, Verdict.INCONCLUSIVE),
         ('refuse_backends_not_zero', {'refuse_backends_dropped_to_zero': False}, Verdict.INCONCLUSIVE),
-        ('refuse_backends_nonzero_at_exit', {'refuse_backends_zero_at_exit_or_cutoff': False}, Verdict.INCONCLUSIVE),
+        ('refuse_backends_nonzero_while_alive', {'refuse_backends_zero_while_alive': False}, Verdict.INCONCLUSIVE),
         ('mode_not_proven', {'mode_proven': False}, Verdict.INCONCLUSIVE),
         ('marker_ids_mismatch', {'marker_ids_match_sent': False}, Verdict.INCONCLUSIVE),
+        ('returning_markers_mismatch', {'returning_markers_match_sent': False}, Verdict.INCONCLUSIVE),
         ('started_before_fault_not_proven', {'started_before_fault_proven': False}, Verdict.INCONCLUSIVE),
         ('metrics_not_scraped', {'metrics_scraped_before_exit': False}, Verdict.INCONCLUSIVE),
         ('held_ends_mismatch', {'held_ends_before_exit': 1}, Verdict.INCONCLUSIVE),
+        ('ended_bodies_mismatch', {'ended_bodies_count_before_exit': 1}, Verdict.INCONCLUSIVE),
         ('extra_live_tasks_not_held_only', {'live_tasks_at_fault': 3}, Verdict.INCONCLUSIVE),
         ('external_sigkill_137', {'worker_exit_code': 137}, Verdict.INCONCLUSIVE),
         ('missing_exit_time', {'time_to_worker_exit_s': None}, Verdict.INCONCLUSIVE),
@@ -4827,6 +4883,10 @@ def _sample_l21_base() -> Any:
         ('reaper_restarted', {'reaper_restart_count': 1}, Verdict.INCONCLUSIVE),
         ('terminal_epochs_missing', {'terminal_epochs_proven': False}, Verdict.INCONCLUSIVE),
         ('inconclusive_beats_red', {'held_ends_before_exit': 1, 'owner_gone_evidence_count': 0}, Verdict.INCONCLUSIVE),
+        ('ambiguous_exit_slice_is_inconclusive', {'recovered_in_ambiguous_exit_slice_count': 1, 'recovered_after_exit_count': 1}, Verdict.INCONCLUSIVE),
+        ('owner_gone_lock_free_unparsed_inconclusive', {'owner_gone_lock_free_epochs_parsed_count': 1}, Verdict.INCONCLUSIVE),
+        ('owner_gone_eligible_before_exit_inconclusive', {'owner_gone_not_eligible_before_exit_count': 1}, Verdict.INCONCLUSIVE),
+        ('owner_gone_before_profile_span_inconclusive', {'owner_gone_terminal_after_span_count': 0}, Verdict.INCONCLUSIVE),
         ('red_no_exit_past_rb', {'worker_exited_during_fault': False, 'worker_exit_code': None, 'time_to_worker_exit_s': None, 'pg_worker_exit_epoch': None, 'outage_duration_s': 41.0}, Verdict.RED),
         ('red_wrong_exit_code_77', {'worker_exit_code': 77}, Verdict.RED),
         ('red_wrong_exit_code_0', {'worker_exit_code': 0}, Verdict.RED),
@@ -4834,12 +4894,13 @@ def _sample_l21_base() -> Any:
         ('red_exit_too_early', {'time_to_worker_exit_s': 5.0}, Verdict.RED),
         ('red_exit_too_late', {'time_to_worker_exit_s': 30.0}, Verdict.RED),
         ('red_peer_recovered_while_alive', {'peer_recovered_while_worker_alive': True}, Verdict.RED),
-        ('red_recovered_before_exit_default_interim', {'recovered_before_exit_count': 2, 'recovered_after_exit_count': 0}, Verdict.RED),
+        ('red_recovered_strictly_before_exit', {'recovered_before_exit_count': 2, 'recovered_after_exit_count': 0}, Verdict.RED),
+        ('red_before_exit_beats_ambiguous_slice', {'recovered_before_exit_count': 1, 'recovered_in_ambiguous_exit_slice_count': 1, 'recovered_after_exit_count': 0}, Verdict.RED),
         ('red_never_recovered', {'never_recovered_count': 1, 'recovered_count': 1, 'recovered_after_exit_count': 1}, Verdict.RED),
         ('red_not_worker_crashed', {'worker_crashed_count': 1}, Verdict.RED),
         ('red_multiple_attempts', {'single_attempt_tasks_count': 1}, Verdict.RED),
         ('red_not_recorded_by_recovery', {'recovery_recorded_tasks_count': 1}, Verdict.RED),
-        ('red_beat_age_instead_of_owner_gone_fast_interim', {'owner_gone_evidence_count': 0, 'beat_age_evidence_count': 2}, Verdict.RED),
+        ('red_beat_age_instead_of_owner_gone_fast_interim', {'owner_gone_evidence_count': 0, 'beat_age_evidence_count': 2, 'owner_gone_lock_free_epochs_parsed_count': 0, 'owner_gone_not_eligible_before_exit_count': 0, 'owner_gone_terminal_after_span_count': 0}, Verdict.RED),
     ],
     ids=lambda val: val if isinstance(val, str) else '',
 )

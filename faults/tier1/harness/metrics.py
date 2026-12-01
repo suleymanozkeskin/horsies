@@ -187,6 +187,19 @@ def parse_held_ends(text: str) -> int:
     return int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_held_ends')))
 
 
+def parse_task_run_duration_count(text: str, *, task_name: str) -> int:
+    """Parse ``horsies_task_run_duration_seconds_count`` for one ``task`` label from worker ``/metrics``. Pure."""
+    return int(
+        round(
+            parse_prometheus_counter_sum(
+                text,
+                'horsies_task_run_duration_seconds_count',
+                labels={'task': task_name},
+            ),
+        ),
+    )
+
+
 class WorkerMetricsClient:
     """Thin stdlib HTTP client for a worker's public ``/livez``, ``/readyz``, and ``/metrics``."""
 
