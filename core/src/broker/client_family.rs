@@ -14,12 +14,16 @@ use crate::broker::pools::PoolSettingsError;
 use crate::db::{ParameterType, StatementFailure, Transience, TypedStatement};
 
 /// The client library that installed a database.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
 pub enum ClientFamily {
+    /// The Python client.
     Python,
+    /// The Rust client.
     Rust,
     /// The TypeScript client. The schema admits its value from migration
     /// 1006 on; the Python and the Rust clients never write it.
+    #[code_catalog(value = "TYPESCRIPT")]
     TypeScript,
 }
 

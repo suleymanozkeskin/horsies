@@ -196,11 +196,11 @@ fn recorded_command(rows: &[Row]) -> Result<RecordedCommand, RowDecodeError> {
 /// `horsies_rerun_command_result($1)` (migration 1021): the recorded answer
 /// of the rerun command `$1`, with the lineage of its task. One row:
 /// `source`, `command_kind`, `answer`, `subject_task_id`, `answer_detail`,
-/// `rerun_of_task_id`, `rerun_root_task_id`.
+/// `source_task_id`, `rerun_of_task_id`, `rerun_root_task_id`.
 static RERUN_COMMAND_RESULT: TypedStatement = TypedStatement::new(
     "rerun_command_result",
-    "SELECT source, command_kind, answer, subject_task_id, answer_detail, rerun_of_task_id, \
-            rerun_root_task_id \
+    "SELECT source, command_kind, answer, subject_task_id, answer_detail, source_task_id, \
+            rerun_of_task_id, rerun_root_task_id \
      FROM horsies_rerun_command_result($1)",
     &[ParameterType::Uuid],
 );
@@ -227,6 +227,7 @@ fn recorded_rerun_command(rows: &[Row]) -> Result<RecordedRerunCommand, RowDecod
     let answer: Option<String> = column(row, statement, "answer")?;
     let subject_task_id: Option<Uuid> = column(row, statement, "subject_task_id")?;
     let answer_detail: Option<String> = column(row, statement, "answer_detail")?;
+    let source_task_id: Option<Uuid> = column(row, statement, "source_task_id")?;
     let rerun_of_task_id: Option<Uuid> = column(row, statement, "rerun_of_task_id")?;
     let rerun_root_task_id: Option<Uuid> = column(row, statement, "rerun_root_task_id")?;
     match (
@@ -241,10 +242,11 @@ fn recorded_rerun_command(rows: &[Row]) -> Result<RecordedRerunCommand, RowDecod
                 answer,
                 subject_task_id,
                 answer_detail,
+                source_task_id,
             })
         }
         ("TASK", None, None, (rerun_of_task_id, rerun_root_task_id))
-            if subject_task_id.is_none() && answer_detail.is_none() =>
+            if subject_task_id.is_none() && answer_detail.is_none() && source_task_id.is_none() =>
         {
             Ok(RecordedRerunCommand::Task {
                 rerun_of_task_id,
@@ -252,7 +254,7 @@ fn recorded_rerun_command(rows: &[Row]) -> Result<RecordedRerunCommand, RowDecod
             })
         }
         ("NOT_RECORDED", None, None, (None, None))
-            if subject_task_id.is_none() && answer_detail.is_none() =>
+            if subject_task_id.is_none() && answer_detail.is_none() && source_task_id.is_none() =>
         {
             Ok(RecordedRerunCommand::NotRecorded)
         }

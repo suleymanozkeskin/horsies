@@ -34,6 +34,7 @@ use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabaseNotDeclared};
 use crate::core::history::identity::keys::IdempotencyKeyError;
 use crate::core::history::identity::uuid7::Uuid7Error;
+use crate::broker::BrokerRefusalCause;
 use crate::core::history::reads::detail::TaskAbsenceReason;
 use crate::core::task::send_in::{
     statement_retry, CallerStatementFailure, CallerTransactionAfter, CommandId, CommandReadError,
@@ -66,85 +67,274 @@ pub enum RerunApplied {
     KeyReplayed { existing_task_id: Uuid },
 }
 
+/// The most bytes of the detail of a refusal ([`RefusalDetail`]): the
+/// bound of `horsies_command_answers.answer_detail` (the CHECK
+/// `horsies_command_answers_answer_shape`).
+pub const REFUSAL_DETAIL_MAX_BYTES: usize = 1024;
+
+/// The mark at the end of a detail that [`RefusalDetail::of`] shortened.
+const REFUSAL_DETAIL_TRUNCATION_MARK: &str = " [truncated]";
+
+/// The detail of a refusal of the source that does not decode
+/// ([`RerunRefused::SourceCorrupt`], [`RerunRefused::InputCorrupt`]): a text
+/// with no control character, at most [`REFUSAL_DETAIL_MAX_BYTES`] bytes.
+/// Only [`RefusalDetail::of`] and the read of a recorded answer build it.
+/// Frozen.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RefusalDetail(String);
+
+impl RefusalDetail {
+    /// The detail of `text`: each control character written as `\u{..}`
+    /// (a NUL can never reach the column), then cut at a character boundary
+    /// and marked with ` [truncated]` when it is longer than
+    /// [`REFUSAL_DETAIL_MAX_BYTES`]. Pure.
+    pub fn of(text: &str) -> Self {
+        let mut escaped = String::with_capacity(text.len());
+        for character in text.chars() {
+            match character.is_control() {
+                true => escaped.push_str(&format!("\\u{{{:04x}}}", u32::from(character))),
+                false => escaped.push(character),
+            }
+        }
+        if escaped.len() <= REFUSAL_DETAIL_MAX_BYTES {
+            return Self(escaped);
+        }
+        let mut end = REFUSAL_DETAIL_MAX_BYTES - REFUSAL_DETAIL_TRUNCATION_MARK.len();
+        while !escaped.is_char_boundary(end) {
+            end -= 1;
+        }
+        escaped.truncate(end);
+        escaped.push_str(REFUSAL_DETAIL_TRUNCATION_MARK);
+        Self(escaped)
+    }
+
+    /// The detail of a recorded answer, or `None` when the stored text
+    /// breaks the rule of [`RefusalDetail::of`] (a control character, or
+    /// more than [`REFUSAL_DETAIL_MAX_BYTES`] bytes). Pure.
+    fn of_recorded(text: &str) -> Option<Self> {
+        match text.len() <= REFUSAL_DETAIL_MAX_BYTES && !text.chars().any(char::is_control) {
+            true => Some(Self(text.to_owned())),
+            false => None,
+        }
+    }
+
+    /// The text of the detail.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RefusalDetail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// Why the source of a rerun stores no input envelope: the stored
+/// disposition of its history row (the CHECK
+/// `horsies_task_history_rerun_input_shape`), other than `INLINE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
+pub enum InputDisposition {
+    /// The input was over the bound of a retained input.
+    OverBound,
+    /// The retention policy of the send declined to keep the input.
+    DeclinedByPolicy,
+    /// The task can never be rerun, so its input was not kept.
+    NeverEligible,
+}
+
+impl InputDisposition {
+    /// The stored text of the disposition.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OverBound => "OVER_BOUND",
+            Self::DeclinedByPolicy => "DECLINED_BY_POLICY",
+            Self::NeverEligible => "NEVER_ELIGIBLE",
+        }
+    }
+
+    /// The disposition of its stored text, or `None` for any other text
+    /// (`INLINE` included). Pure.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "OVER_BOUND" => Some(Self::OverBound),
+            "DECLINED_BY_POLICY" => Some(Self::DeclinedByPolicy),
+            "NEVER_ELIGIBLE" => Some(Self::NeverEligible),
+            _ => None,
+        }
+    }
+}
+
 /// The refused answer of a rerun in the caller's transaction. The rerun
-/// created no task and claimed no key. Each refusal but
+/// created no task and claimed no key. Each refusal names the source task
+/// of the rerun (`source_task_id`). Each refusal but
 /// [`RerunRefused::RetentionClassNotRegistered`] is recorded as the answer
 /// of the command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RerunRefused {
     /// The source is live; its own lifecycle owns its retry.
-    SourceLive,
+    SourceLive { source_task_id: Uuid },
     /// No live or history record has the source; `reason` says whether
     /// retention can explain the absence.
-    SourceAbsent { reason: TaskAbsenceReason },
+    SourceAbsent {
+        source_task_id: Uuid,
+        reason: TaskAbsenceReason,
+    },
     /// The history row of the source does not decode; `detail` names why.
-    SourceCorrupt { detail: String },
+    SourceCorrupt {
+        source_task_id: Uuid,
+        detail: RefusalDetail,
+    },
     /// The source cannot be rerun.
-    NotEligible { reason: NotEligibleReason },
+    NotEligible {
+        source_task_id: Uuid,
+        reason: NotEligibleReason,
+    },
     /// The source stores no input envelope; `disposition` is its stored
-    /// reason (for example `DECLINED_BY_POLICY`).
-    InputUnavailable { disposition: String },
+    /// reason.
+    InputUnavailable {
+        source_task_id: Uuid,
+        disposition: InputDisposition,
+    },
     /// The stored envelope, its input or its options fail their checks.
-    InputCorrupt { detail: String },
+    InputCorrupt {
+        source_task_id: Uuid,
+        detail: RefusalDetail,
+    },
     /// The idempotency key holds the task `owner_task_id` with another
     /// command (the source's own included: its fingerprint differs from its
     /// rerun's by lineage).
-    KeyConflict { owner_task_id: Uuid },
+    KeyConflict {
+        source_task_id: Uuid,
+        owner_task_id: Uuid,
+    },
     /// The database has no retention class `class_key` in the snapshot of the
     /// statement. Nothing is recorded, so the command id reads
     /// [`CommandResult::NotRecorded`]; a new transaction can rerun once the
     /// class is registered.
-    RetentionClassNotRegistered { class_key: String },
+    RetentionClassNotRegistered {
+        source_task_id: Uuid,
+        class_key: String,
+    },
 }
 
 impl fmt::Display for RerunRefused {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SourceLive => write!(formatter, "the source task is live"),
-            Self::SourceAbsent { reason } => {
-                write!(formatter, "the source task is absent ({})", reason.as_str())
+            Self::SourceLive { source_task_id } => {
+                write!(formatter, "the source task {source_task_id} is live")
             }
-            Self::SourceCorrupt { detail } => {
-                write!(formatter, "the source task does not decode: {detail}")
-            }
-            Self::NotEligible { reason } => write!(
+            Self::SourceAbsent {
+                source_task_id,
+                reason,
+            } => write!(
                 formatter,
-                "the source task cannot be rerun ({})",
+                "the source task {source_task_id} is absent ({})",
                 reason.as_str()
             ),
-            Self::InputUnavailable { disposition } => {
-                write!(formatter, "the source task stores no input ({disposition})")
-            }
-            Self::InputCorrupt { detail } => {
-                write!(
-                    formatter,
-                    "the stored input of the source does not decode: {detail}"
-                )
-            }
-            Self::KeyConflict { owner_task_id } => write!(
+            Self::SourceCorrupt {
+                source_task_id,
+                detail,
+            } => write!(
                 formatter,
-                "the idempotency key holds task {owner_task_id} with another command"
+                "the source task {source_task_id} does not decode: {detail}"
             ),
-            Self::RetentionClassNotRegistered { class_key } => write!(
+            Self::NotEligible {
+                source_task_id,
+                reason,
+            } => write!(
                 formatter,
-                "the database has no retention class {class_key:?}: register the class first"
+                "the source task {source_task_id} cannot be rerun ({})",
+                reason.as_str()
+            ),
+            Self::InputUnavailable {
+                source_task_id,
+                disposition,
+            } => write!(
+                formatter,
+                "the source task {source_task_id} stores no input ({})",
+                disposition.as_str()
+            ),
+            Self::InputCorrupt {
+                source_task_id,
+                detail,
+            } => write!(
+                formatter,
+                "the stored input of the source task {source_task_id} does not decode: {detail}"
+            ),
+            Self::KeyConflict {
+                source_task_id,
+                owner_task_id,
+            } => write!(
+                formatter,
+                "the idempotency key of the rerun of {source_task_id} holds task {owner_task_id} \
+                 with another command"
+            ),
+            Self::RetentionClassNotRegistered {
+                source_task_id,
+                class_key,
+            } => write!(
+                formatter,
+                "the database has no retention class {class_key:?} for the rerun of \
+                 {source_task_id}: register the class first"
             ),
         }
     }
 }
 
 impl RerunRefused {
-    /// The refusal of the source of a rerun that the read decided. Pure.
-    fn of_source(refusal: RerunRefusal) -> Self {
+    /// The source task of the rerun that this refusal answers.
+    pub fn source_task_id(&self) -> Uuid {
+        match self {
+            Self::SourceLive { source_task_id }
+            | Self::SourceAbsent { source_task_id, .. }
+            | Self::SourceCorrupt { source_task_id, .. }
+            | Self::NotEligible { source_task_id, .. }
+            | Self::InputUnavailable { source_task_id, .. }
+            | Self::InputCorrupt { source_task_id, .. }
+            | Self::KeyConflict { source_task_id, .. }
+            | Self::RetentionClassNotRegistered { source_task_id, .. } => *source_task_id,
+        }
+    }
+
+    /// The refusal of the source `source_task_id` of a rerun that the read
+    /// decided. A stored disposition outside [`InputDisposition`] is a
+    /// corrupt source. Pure.
+    fn of_source(refusal: RerunRefusal, source_task_id: Uuid) -> Self {
         match refusal {
-            RerunRefusal::SourceLive { .. } => Self::SourceLive,
-            RerunRefusal::SourceAbsent { reason, .. } => Self::SourceAbsent { reason },
-            RerunRefusal::SourceCorrupt { detail, .. } => Self::SourceCorrupt { detail },
-            RerunRefusal::NotEligible { reason, .. } => Self::NotEligible { reason },
+            RerunRefusal::SourceLive { .. } => Self::SourceLive { source_task_id },
+            RerunRefusal::SourceAbsent { reason, .. } => Self::SourceAbsent {
+                source_task_id,
+                reason,
+            },
+            RerunRefusal::SourceCorrupt { detail, .. } => Self::SourceCorrupt {
+                source_task_id,
+                detail: RefusalDetail::of(&detail),
+            },
+            RerunRefusal::NotEligible { reason, .. } => Self::NotEligible {
+                source_task_id,
+                reason,
+            },
             RerunRefusal::InputUnavailable { disposition, .. } => {
-                Self::InputUnavailable { disposition }
+                match InputDisposition::parse(&disposition) {
+                    Some(disposition) => Self::InputUnavailable {
+                        source_task_id,
+                        disposition,
+                    },
+                    None => Self::SourceCorrupt {
+                        source_task_id,
+                        detail: RefusalDetail::of(&format!(
+                            "the stored input disposition {disposition:?} is not OVER_BOUND, \
+                             DECLINED_BY_POLICY or NEVER_ELIGIBLE"
+                        )),
+                    },
+                }
             }
-            RerunRefusal::InputCorrupt { detail, .. } => Self::InputCorrupt { detail },
+            RerunRefusal::InputCorrupt { detail, .. } => Self::InputCorrupt {
+                source_task_id,
+                detail: RefusalDetail::of(&detail),
+            },
         }
     }
 
@@ -158,14 +348,20 @@ impl RerunRefused {
     /// caller.
     fn recorded_answer(&self) -> (&'static str, Option<String>) {
         match self {
-            Self::SourceLive => ("SOURCE_LIVE", None),
-            Self::SourceAbsent { reason } => ("SOURCE_ABSENT", Some(reason.as_str().to_owned())),
-            Self::SourceCorrupt { detail } => ("SOURCE_CORRUPT", Some(detail.clone())),
-            Self::NotEligible { reason } => ("NOT_ELIGIBLE", Some(reason.as_str().to_owned())),
-            Self::InputUnavailable { disposition } => {
-                ("INPUT_UNAVAILABLE", Some(disposition.clone()))
+            Self::SourceLive { .. } => ("SOURCE_LIVE", None),
+            Self::SourceAbsent { reason, .. } => {
+                ("SOURCE_ABSENT", Some(reason.as_str().to_owned()))
             }
-            Self::InputCorrupt { detail } => ("INPUT_CORRUPT", Some(detail.clone())),
+            Self::SourceCorrupt { detail, .. } => {
+                ("SOURCE_CORRUPT", Some(detail.as_str().to_owned()))
+            }
+            Self::NotEligible { reason, .. } => ("NOT_ELIGIBLE", Some(reason.as_str().to_owned())),
+            Self::InputUnavailable { disposition, .. } => {
+                ("INPUT_UNAVAILABLE", Some(disposition.as_str().to_owned()))
+            }
+            Self::InputCorrupt { detail, .. } => {
+                ("INPUT_CORRUPT", Some(detail.as_str().to_owned()))
+            }
             Self::KeyConflict { .. } | Self::RetentionClassNotRegistered { .. } => panic!(
                 "the refusal {self:?} is not a refusal of the source: the refusal statement never \
                  records it"
@@ -177,10 +373,8 @@ impl RerunRefused {
     /// Pure.
     pub fn transaction_after(&self) -> CallerTransactionAfter {
         match self {
-            Self::RetentionClassNotRegistered { .. } => {
-                CallerTransactionAfter::UsableNothingWritten
-            }
-            Self::SourceLive
+            Self::RetentionClassNotRegistered { .. } => CallerTransactionAfter::UsableNothingWritten,
+            Self::SourceLive { .. }
             | Self::SourceAbsent { .. }
             | Self::SourceCorrupt { .. }
             | Self::NotEligible { .. }
@@ -190,11 +384,12 @@ impl RerunRefused {
         }
     }
 
-    /// Whether a rerun of the same source can succeed when it is tried again.
-    /// Pure.
+    /// Whether a rerun of the same source can succeed when it is tried again:
+    /// a new rerun call, a new command id. The recorded answer of this
+    /// command never changes. Pure.
     pub fn retry(&self) -> SendInRetry {
         match self {
-            Self::SourceLive => SendInRetry::WhenCauseClears,
+            Self::SourceLive { .. } => SendInRetry::WhenCauseClears,
             Self::RetentionClassNotRegistered { .. } => SendInRetry::InNewTransaction,
             Self::SourceAbsent { .. }
             | Self::SourceCorrupt { .. }
@@ -216,14 +411,16 @@ pub enum RerunInErrorCode {
     /// runtime.
     #[code_catalog(blocking_form_only)]
     AsyncContext,
+    /// A check before any statement refused the rerun: the command id
+    /// could not be minted. The text of the send's member of the same
+    /// failure.
+    ValidationFailed,
     /// The app declares no app database of the given name.
     AppDatabaseNotDeclared,
     /// The caller's connection cannot hold the statements.
     TransactionNotUsable,
     /// The app's own handle could not give what the rerun needs.
     HandleConnectFailed,
-    /// The command id of the rerun could not be minted.
-    IdMintRefused,
     /// The database admits a newer release line than this build's.
     ReleaseLineAdvanced,
     /// The database does not admit this build's release line yet.
@@ -283,10 +480,15 @@ pub enum RerunInError<E, I = CommandId> {
     /// installation id.
     #[error("the app's handle could not connect: {0}")]
     HandleConnectFailed(SendInHandleError),
-    /// The command id of the rerun could not be minted: the clock of the id
-    /// source is outside the UUIDv7 range.
-    #[error("the command id of the rerun could not be minted: {0}")]
-    IdMintRefused(Uuid7Error),
+    /// A check before any statement refused the rerun: the command id could
+    /// not be minted (the clock of the id source is outside the UUIDv7
+    /// range). The send in the caller's transaction gives the same variant
+    /// for the same failure.
+    #[error("the rerun was refused before any statement: {message}")]
+    ValidationFailed {
+        message: String,
+        cause: BrokerRefusalCause,
+    },
     /// The database admits a newer release line than this build's (`own`).
     #[error("the database admits {stored}; this build of release line {own} cannot write there")]
     ReleaseLineAdvanced {
@@ -392,7 +594,7 @@ impl<E, I> RerunInError<E, I> {
             Self::AppDatabaseNotDeclared(_) => RerunInErrorCode::AppDatabaseNotDeclared,
             Self::TransactionNotUsable { .. } => RerunInErrorCode::TransactionNotUsable,
             Self::HandleConnectFailed(_) => RerunInErrorCode::HandleConnectFailed,
-            Self::IdMintRefused(_) => RerunInErrorCode::IdMintRefused,
+            Self::ValidationFailed { .. } => RerunInErrorCode::ValidationFailed,
             Self::ReleaseLineAdvanced { .. } => RerunInErrorCode::ReleaseLineAdvanced,
             Self::ReleaseLineNotYetAdvanced { .. } => RerunInErrorCode::ReleaseLineNotYetAdvanced,
             Self::TransactionOnOtherDatabase { .. } => RerunInErrorCode::TransactionOnOtherDatabase,
@@ -420,7 +622,7 @@ impl<E, I> RerunInError<E, I> {
             | Self::AppDatabaseNotDeclared(_)
             | Self::TransactionNotUsable { .. }
             | Self::HandleConnectFailed(_)
-            | Self::IdMintRefused(_) => CallerTransactionAfter::Unchanged,
+            | Self::ValidationFailed { .. } => CallerTransactionAfter::Unchanged,
             Self::ReleaseLineAdvanced {
                 seen: LineAdvanceSeen::FenceAnswered,
                 ..
@@ -455,7 +657,7 @@ impl<E, I> RerunInError<E, I> {
             Self::StatementFailed { sql_state, .. } => statement_retry(*sql_state),
             Self::AppDatabaseNotDeclared(_)
             | Self::TransactionNotUsable { .. }
-            | Self::IdMintRefused(_)
+            | Self::ValidationFailed { .. }
             | Self::ReleaseLineAdvanced { .. }
             | Self::TransactionOnOtherDatabase { .. }
             | Self::ClientFamilyMismatch { .. }
@@ -486,7 +688,9 @@ impl<E, I> RerunInError<E, I> {
                 RerunInError::TransactionNotUsable { database, reason }
             }
             Self::HandleConnectFailed(cause) => RerunInError::HandleConnectFailed(cause),
-            Self::IdMintRefused(refused) => RerunInError::IdMintRefused(refused),
+            Self::ValidationFailed { message, cause } => {
+                RerunInError::ValidationFailed { message, cause }
+            }
             Self::ReleaseLineAdvanced { stored, own, seen } => {
                 RerunInError::ReleaseLineAdvanced { stored, own, seen }
             }
@@ -576,6 +780,18 @@ impl<E> From<CallerStatementFailure<E>> for RerunInError<E> {
                 sql_state,
                 driver_error,
             },
+        }
+    }
+}
+
+impl<E> RerunInError<E> {
+    /// The error of a command id that could not be minted, as a send names
+    /// it ([`crate::TaskSendInError::ValidationFailed`] with the rule's
+    /// text). Pure.
+    pub fn of_mint_refused(refused: Uuid7Error) -> Self {
+        Self::ValidationFailed {
+            message: format!("task identity mint failed: {refused}"),
+            cause: BrokerRefusalCause::Check,
         }
     }
 }
@@ -905,17 +1121,22 @@ impl RerunInRead {
                     statement,
                     command_id: self.command_id,
                     installation: self.installation,
+                    source_task_id: self.command.source_task_id(),
                     kind: RerunInWriteKind::Enqueue {
                         source_task_id: eligible.source_task_id(),
                         rerun_root_task_id: eligible.rerun_root_task_id(),
                     },
                 })
             }
-            SourceDecision::Refused(refusal) => {
-                Ok(self.refusal_write(RerunRefused::of_source(refusal)))
-            }
+            SourceDecision::Refused(refusal) => Ok(self.refusal_write(RerunRefused::of_source(
+                refusal,
+                self.command.source_task_id(),
+            ))),
             SourceDecision::ClassNotRegistered { class_key } => Err(RerunInStop::Refused(
-                RerunRefused::RetentionClassNotRegistered { class_key },
+                RerunRefused::RetentionClassNotRegistered {
+                    source_task_id: self.command.source_task_id(),
+                    class_key,
+                },
             )),
             SourceDecision::ClientFamilyMismatch { stored, own } => {
                 Err(RerunInStop::ClientFamilyMismatch { stored, own })
@@ -960,6 +1181,7 @@ impl RerunInRead {
             statement,
             command_id: self.command_id,
             installation: self.installation,
+            source_task_id: self.command.source_task_id(),
             kind: RerunInWriteKind::Refusal(refusal),
         }
     }
@@ -985,6 +1207,8 @@ pub struct RerunInWrite {
     statement: CallerStatement,
     command_id: CommandId,
     installation: InstallationId,
+    /// The source task of the rerun.
+    source_task_id: Uuid,
     kind: RerunInWriteKind,
 }
 
@@ -1051,6 +1275,7 @@ impl RerunInWrite {
                 StatementValue::Null(_),
                 true,
             ) => Err(RerunInStop::Refused(RerunRefused::KeyConflict {
+                source_task_id: self.source_task_id,
                 owner_task_id: *owner,
             })),
             (
@@ -1068,6 +1293,7 @@ impl RerunInWrite {
                 true,
             ) => Err(RerunInStop::Refused(
                 RerunRefused::RetentionClassNotRegistered {
+                    source_task_id: self.source_task_id,
                     class_key: class_key.clone(),
                 },
             )),
@@ -1211,6 +1437,7 @@ pub enum RecordedRerunCommand {
         answer: String,
         subject_task_id: Option<Uuid>,
         answer_detail: Option<String>,
+        source_task_id: Option<Uuid>,
     },
     /// No answer row, and a live or history task holds the id, with its
     /// lineage (both `None` for a task that is not a rerun).
@@ -1252,14 +1479,20 @@ pub fn rerun_command_result(
             answer,
             subject_task_id,
             answer_detail,
-        } => match (command_kind.as_str(), subject_task_id) {
-            ("TASK_RERUN", Some(subject)) => {
-                rerun_answer(&answer, subject, answer_detail.as_deref()).ok_or_else(|| {
-                    unreadable(format!(
-                        "answer {answer:?} of kind TASK_RERUN with the detail {answer_detail:?}"
-                    ))
-                })
-            }
+            source_task_id,
+        } => match (command_kind.as_str(), source_task_id) {
+            ("TASK_RERUN", Some(source)) => rerun_answer(
+                &answer,
+                source,
+                subject_task_id,
+                answer_detail.as_deref(),
+            )
+            .ok_or_else(|| {
+                unreadable(format!(
+                    "answer {answer:?} of kind TASK_RERUN with the subject {subject_task_id:?} \
+                     and the detail {answer_detail:?}"
+                ))
+            }),
             (kind, _) => Err(unreadable(format!(
                 "answer {answer:?} of kind {kind:?} with columns that no rerun answer has"
             ))),
@@ -1267,36 +1500,64 @@ pub fn rerun_command_result(
     }
 }
 
-/// The rerun answer of the recorded `answer` with its `subject` and
-/// `detail`, or `None` when the row is no rerun answer. Pure.
+/// The rerun answer of the recorded `answer` of the rerun of `source`, with
+/// its `subject` (the task of the key, for a key answer) and `detail`, or
+/// `None` when the row is no rerun answer. Pure.
 fn rerun_answer(
     answer: &str,
-    subject: Uuid,
+    source: Uuid,
+    subject: Option<Uuid>,
     detail: Option<&str>,
 ) -> Option<CommandResult<RerunApplied, RerunRefused>> {
     let refused = |refusal: RerunRefused| Some(CommandResult::Refused(refusal));
-    match (answer, detail) {
-        ("KEY_REPLAYED", None) => Some(CommandResult::Applied(RerunApplied::KeyReplayed {
-            existing_task_id: subject,
-        })),
-        ("KEY_CONFLICT", None) => refused(RerunRefused::KeyConflict {
-            owner_task_id: subject,
+    match (answer, subject, detail) {
+        ("KEY_REPLAYED", Some(existing_task_id), None) => {
+            Some(CommandResult::Applied(RerunApplied::KeyReplayed { existing_task_id }))
+        }
+        ("KEY_CONFLICT", Some(owner_task_id), None) => refused(RerunRefused::KeyConflict {
+            source_task_id: source,
+            owner_task_id,
         }),
-        ("SOURCE_LIVE", None) => refused(RerunRefused::SourceLive),
-        ("SOURCE_ABSENT", Some(reason)) => TaskAbsenceReason::parse(reason)
-            .ok()
-            .and_then(|reason| refused(RerunRefused::SourceAbsent { reason })),
-        ("NOT_ELIGIBLE", Some(reason)) => NotEligibleReason::parse(reason)
-            .and_then(|reason| refused(RerunRefused::NotEligible { reason })),
-        ("SOURCE_CORRUPT", Some(detail)) => refused(RerunRefused::SourceCorrupt {
-            detail: detail.to_owned(),
+        ("SOURCE_LIVE", None, None) => refused(RerunRefused::SourceLive {
+            source_task_id: source,
         }),
-        ("INPUT_UNAVAILABLE", Some(disposition)) => refused(RerunRefused::InputUnavailable {
-            disposition: disposition.to_owned(),
+        ("SOURCE_ABSENT", None, Some(reason)) => {
+            TaskAbsenceReason::parse(reason).ok().and_then(|reason| {
+                refused(RerunRefused::SourceAbsent {
+                    source_task_id: source,
+                    reason,
+                })
+            })
+        }
+        ("NOT_ELIGIBLE", None, Some(reason)) => NotEligibleReason::parse(reason).and_then(|reason| {
+            refused(RerunRefused::NotEligible {
+                source_task_id: source,
+                reason,
+            })
         }),
-        ("INPUT_CORRUPT", Some(detail)) => refused(RerunRefused::InputCorrupt {
-            detail: detail.to_owned(),
-        }),
+        ("SOURCE_CORRUPT", None, Some(detail)) => {
+            RefusalDetail::of_recorded(detail).and_then(|detail| {
+                refused(RerunRefused::SourceCorrupt {
+                    source_task_id: source,
+                    detail,
+                })
+            })
+        }
+        ("INPUT_UNAVAILABLE", None, Some(disposition)) => InputDisposition::parse(disposition)
+            .and_then(|disposition| {
+                refused(RerunRefused::InputUnavailable {
+                    source_task_id: source,
+                    disposition,
+                })
+            }),
+        ("INPUT_CORRUPT", None, Some(detail)) => {
+            RefusalDetail::of_recorded(detail).and_then(|detail| {
+                refused(RerunRefused::InputCorrupt {
+                    source_task_id: source,
+                    detail,
+                })
+            })
+        }
         _ => None,
     }
 }

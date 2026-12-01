@@ -753,14 +753,15 @@ fn decide_history_source(
         }
     }
     // The policy was checked at construction (`validate_reservation_window`):
-    // above zero, at most 30 days, a whole number of microseconds, so it is a
-    // key horizon.
+    // above zero, at most `IDEMPOTENCY_WINDOW_MAX_DAYS` (30 days; a key horizon
+    // admits up to 1825 days), a whole number of microseconds, so it is a key
+    // horizon.
     let window = policy
         .reservation_window()
         .num_microseconds()
         .and_then(|micros| u64::try_from(micros).ok())
         .and_then(|micros| KeyHorizon::from_micros(micros).ok())
-        .expect("a checked window of at most 30 days is a key horizon");
+        .expect("a checked reservation window is a key horizon");
     let key = match facts.idempotency_key_digest {
         Some(digest) => EnqueueKey::Keyed {
             digest,

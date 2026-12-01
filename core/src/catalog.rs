@@ -22,7 +22,7 @@ use crate::monitoring::{
     MonitoringQueryErrorCode, MonitoringQueryRefusalCode, TaskActionErrorCode,
 };
 use crate::{
-    CallerTransactionAfter, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
+    CallerTransactionAfter, ClientFamily, InputDisposition, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
     HorsiesErrorCode, OperationalCode, OutcomeCode, RerunErrorCode, RerunInErrorCode,
     RetrievalCode, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode,
     TaskSendInErrorCode, TaskStatus, TransactionNotUsableReason, WorkflowHandleErrorCode,
@@ -145,6 +145,8 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <TaskSendInErrorCode as CodeEnum>::CATALOG,
     <CommandReadErrorCode as CodeEnum>::CATALOG,
     <RerunInErrorCode as CodeEnum>::CATALOG,
+    <InputDisposition as CodeEnum>::CATALOG,
+    <ClientFamily as CodeEnum>::CATALOG,
     <HorsiesErrorCode as CodeEnum>::CATALOG,
 ];
 
@@ -354,10 +356,10 @@ mod tests {
             rerun_codes,
             [
                 "ASYNC_CONTEXT",
+                "VALIDATION_FAILED",
                 "APP_DATABASE_NOT_DECLARED",
                 "TRANSACTION_NOT_USABLE",
                 "HANDLE_CONNECT_FAILED",
-                "ID_MINT_REFUSED",
                 "RELEASE_LINE_ADVANCED",
                 "RELEASE_LINE_NOT_YET_ADVANCED",
                 "TRANSACTION_ON_OTHER_DATABASE",
@@ -380,7 +382,6 @@ mod tests {
                 true => {}
                 false => assert!(
                     [
-                        "ID_MINT_REFUSED",
                         "CLIENT_FAMILY_MISMATCH",
                         "UNKNOWN_STORED_FAMILY",
                         "IDEMPOTENCY_KEY_REFUSED",
@@ -399,9 +400,13 @@ mod tests {
             <TaskSendInErrorCode as CodeEnum>::CATALOG,
             <CommandReadErrorCode as CodeEnum>::CATALOG,
             <RerunInErrorCode as CodeEnum>::CATALOG,
+            <InputDisposition as CodeEnum>::CATALOG,
+            <ClientFamily as CodeEnum>::CATALOG,
         ] {
             assert_eq!(catalog.module, "send_in", "{}", catalog.type_name);
         }
+        assert_wire_values::<InputDisposition>(|disposition| disposition.as_str().to_owned());
+        assert_wire_values::<ClientFamily>(|family| family.as_str().to_owned());
     }
 
     /// The core catalog holds exactly `python`, the members of the Python
