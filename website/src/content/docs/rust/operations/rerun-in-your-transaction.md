@@ -1,8 +1,8 @@
 ---
 title: Rerun in Your Transaction
-summary: Re-execute a terminal task as a new task with horsies::rerun, in a transaction of the app or in a transaction that the caller owns, with its command, policy, outcomes and errors.
+summary: Re-execute a terminal task as a new task with horsies::rerun, in a transaction of the app or as a command in a transaction that the caller owns, with its command, policy, answers and errors.
 related: [../tasks/sending-tasks, ../monitoring/monitoring-queries, ../../monitoring/action-semantics, ../../configuration/retention-config]
-tags: [rust, rerun, rerun_task, rerun_task_in, RerunCommand, RerunEnqueuePolicy, RerunOutcome, sqlx, tokio-postgres]
+tags: [rust, rerun, rerun_task, rerun_task_in, RerunCommand, RerunEnqueuePolicy, RerunOutcome, RerunApplied, RerunRefused, RerunInError, RerunCommandId, sqlx, tokio-postgres]
 ---
 
 # Rerun in Your Transaction
@@ -12,9 +12,9 @@ A rerun reads a terminal source task and, for an eligible source with a retained
 | Call | Transaction |
 |------|-------------|
 | `app.rerun_task(command, policy)` | A transaction of the app's handle, which the call commits |
-| `horsies::rerun::rerun_task_in(transaction, &command, &policy, &codes, sent_at)` | A transaction that the caller owns. The rerun commits or rolls back with the caller's own writes |
+| `horsies::rerun::rerun_task_in(&app, &mut AppTransaction::new(&mut caller, &core), &command, &policy)` | A transaction that the caller owns. The rerun is a command: it commits or rolls back with the caller's own writes, and its answer is read after the commit |
 
-Both check the stored retry list of the source before the write. A built-in code passes. A custom code passes when the app registers the task and the task declares the code (its code type). The app's own rerun reads the codes of its registry; `rerun_task_in` takes them as `&app.registered_task_codes()`. Otherwise the rerun is refused and writes nothing:
+Both check the stored retry list of the source before the write, against the codes of the app's registry (`app.registered_task_codes()`). A built-in code passes. A custom code passes when the app registers the task and the task declares the code (its code type). Otherwise the rerun is refused and writes nothing:
 
 - `RetryCodeNotDeclared { task_name, retry_code }` (`RETRY_CODE_NOT_DECLARED`): the stored list names the custom code `retry_code`, and the task does not declare it. The new task would not retry on that code.
 - `TaskNotRegistered { task_name }` (`TASK_NOT_REGISTERED`): the stored list names a custom code, and the app does not register the task, so the code cannot be checked.
@@ -56,7 +56,7 @@ The handle checks the client family of the database before the transaction, and 
 
 ## Rerun in the Caller's Transaction
 
-`rerun_task_in` runs its statements on a transaction of the caller's driver, on the database of the app. The adapters are behind features of the crate:
+`rerun_task_in` is a command of the `_in` family, as [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/) is. It runs its statements on a transaction of the caller's driver, on an app database that the app declares (`AppConfig::app_databases`). In this build an app database is the horsies database itself. The adapters are behind features of the crate:
 
 | Feature | Adapter | Transaction |
 |---------|---------|-------------|
@@ -64,55 +64,127 @@ The handle checks the client family of the database before the transaction, and 
 | `tokio-postgres` | `TokioPostgresCaller::new(&mut transaction)` | `tokio_postgres::Transaction<'_>` |
 
 ```rust
-use chrono::Utc;
-use horsies::rerun::{rerun_task_in, RerunCommand, RerunEnqueuePolicy, RerunOutcome, SqlxCaller};
-use horsies::Horsies;
+use horsies::rerun::{
+    rerun_task_in, RerunApplied, RerunCommand, RerunCommandId, RerunEnqueuePolicy, RerunInError,
+    RerunRefused, SqlxCaller,
+};
+use horsies::{AppTransaction, CommandResult, DeclaredAppDatabase, Horsies};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 async fn rerun_with_audit(
     app: &Horsies,
+    core: &DeclaredAppDatabase,
     pool: &PgPool,
     source_task_id: Uuid,
-) -> Result<RerunOutcome, Box<dyn std::error::Error>> {
+) -> Result<RerunCommandId, Box<dyn std::error::Error>> {
     let mut transaction = pool.begin().await?;
     sqlx::query("INSERT INTO audit_log (action, task_id) VALUES ('rerun', $1)")
         .bind(source_task_id)
         .execute(&mut *transaction)
         .await?;
-    let outcome = rerun_task_in(
-        &mut SqlxCaller::new(&mut transaction),
+    let mut caller = SqlxCaller::new(&mut transaction);
+    let rerun = rerun_task_in(
+        app,
+        &mut AppTransaction::new(&mut caller, core),
         &RerunCommand::new(source_task_id, None, None),
         &RerunEnqueuePolicy::standard(true),
-        &app.registered_task_codes(),
-        Utc::now(),
     )
-    .await?;
+    .await;
+    let queued = match rerun {
+        Ok(queued) => queued,
+        // The source is live: the transaction holds only the answer.
+        Err(RerunInError::Refused {
+            command_id,
+            refusal: RerunRefused::SourceLive { .. },
+        }) => {
+            transaction.commit().await?;
+            return Ok(command_id);
+        }
+        Err(error) => return Err(error.into()),
+    };
     transaction.commit().await?;
-    Ok(outcome)
+    Ok(queued.command_id())
+}
+
+async fn rerun_answer(app: &Horsies, command_id: &RerunCommandId) -> Option<Uuid> {
+    match app.command_result(command_id).await {
+        Ok(CommandResult::Applied(RerunApplied::Enqueued { new_task_id, .. })) => Some(new_task_id),
+        Ok(CommandResult::Applied(RerunApplied::KeyReplayed { existing_task_id })) => {
+            Some(existing_task_id)
+        }
+        Ok(CommandResult::Refused(_) | CommandResult::Pending | CommandResult::NotRecorded)
+        | Err(_) => None,
+    }
 }
 ```
 
-- Statements, on the caller's transaction: the read of the source; then, for an eligible source with a retained input, one enqueue of the new task, which first claims the idempotency key of a keyed rerun.
-- The read keeps an `ACCESS SHARE` lock on the history leaf of the source until the transaction ends.
-- `rerun_task_in` commits nothing. The caller's commit keeps the new task and the key claim; its rollback drops them.
-- After an error, the transaction may hold the key claim or the new row: do not commit it.
-- `sent_at` is the sent instant of the new task.
-- Both adapters run each statement unnamed, so a PgBouncer transaction pool with `max_prepared_statements = 0` serves it. `TokioPostgresCaller` runs a statement in one round trip (`query_typed_one`: the PostgreSQL type of each parameter is sent with its value). `SqlxCaller` runs it in two: sqlx parses and describes an unnamed statement, then binds and executes it.
+- Resolve the app database once, at startup: `app.app_database("core")` gives the `DeclaredAppDatabase` for each `AppTransaction`.
+- In order: the app database on the app's handle, the mint of the command id, the connect of the handle with its schema install and its installation id (on the handle's own connections), then two statements on the caller's transaction.
+- The first statement checks the release line and the installation of the app's handle, then reads the source. It keeps an `ACCESS SHARE` lock on `horsies_release_line` and on the history leaf of the source until the transaction ends. The prune of that leaf waits for your transaction, and while the prune waits, the readers and writers of that leaf wait behind it, up to the prune's `lock_timeout`. Keep the transaction short.
+- The second statement writes the new task of an eligible source (it first claims the idempotency key of a keyed rerun), or records the refusal of the source. It checks the release line and the installation again before it writes: the check of the line repeats what the read already holds, so each statement is safe alone; the check of the installation catches a reset of the installation id that commits between the two statements.
+- The call returns `Queued` with a `RerunCommandId`: the id of the new task. It commits nothing, rolls back nothing and changes no setting. The caller's commit keeps the new task (or the answer) and the key claim; its rollback drops them.
+- A refusal that the statements know returns at the call as `RerunInError::Refused { command_id, refusal }`. Its answer is recorded, so after the commit `app.command_result(&command_id)` gives the same refusal. The transaction stays usable.
+- The new task is sent at the time of the decision between the two statements.
+- Two reruns of one source without a key write two tasks. To make a rerun repeatable, give it a key made from the source and your own action, for example `RerunCommand::new(source_task_id, None, Some(format!("rerun:{source_task_id}:{action_id}")))`. The same key and the same source replay the first task (`KeyReplayed`); the same key with another source is a `KeyConflict`.
+- `TokioPostgresCaller` runs each statement unnamed in one round trip (`query_typed_one`). `SqlxCaller` runs it unnamed in two: sqlx parses and describes an unnamed statement, then binds and executes it. A PgBouncer transaction pool with `max_prepared_statements = 0` serves both.
 
-`CallerRerunError<E>`, with `E` the error of the caller's driver:
+### The Answer of a Rerun
 
-| Variant | When |
-|---------|------|
-| `DriverFailed(E)` | A statement failed in the caller's driver. Its retry rule is the driver's |
-| `ClassNotRegistered { key }` | The retention class of the new task has no class row. Nothing is written |
-| `ClientFamilyMismatch { stored }` | Another client installed the database, or it records none. Nothing is written. Not retryable |
-| `UnknownStoredFamily(UnknownStoredFamily)` | The family row of the database holds a value that is not a client family (`stored`): corrupt stored data. Nothing is written. Not retryable |
-| `IdempotencyKeyRefused(IdempotencyKeyError)` | The idempotency key is not valid. Nothing is written |
-| `RetryCodeNotDeclared { task_name, retry_code }` | The stored retry list of the source names a custom code that the task does not declare. Nothing is written. Not retryable |
-| `TaskNotRegistered { task_name }` | The stored retry list of the source names a custom code, and the app does not register the task. Nothing is written. Not retryable |
-| `IdMintRefused(Uuid7Error)` | The id of the new task could not be minted. Nothing is written |
-| `Row(RerunRowError)` | A row did not fit its statement. Not retryable |
+`app.command_result(&command_id)` reads the answer of a rerun command, on the app's handle, in one statement. A `RerunCommandId` reads only a rerun's answer: the type `CommandId<RerunApplied, RerunRefused>` differs from the command id of a task send, so one cannot be passed for the other. `horsies::rerun::parse_rerun_command_id(text)` gives the typed id back from its text.
+
+| Answer | Meaning |
+|--------|---------|
+| `Applied(RerunApplied::Enqueued { new_task_id, source_task_id, rerun_root_task_id })` | The rerun wrote the new task; `new_task_id` is the command id |
+| `Applied(RerunApplied::KeyReplayed { existing_task_id })` | The idempotency key held a task of the same rerun command; no task was written |
+| `Refused(RerunRefused)` | The rerun was refused; it wrote only its answer. Each refusal names `source_task_id` |
+| `NotRecorded` | The caller's transaction has not committed, it rolled back, the rerun wrote nothing (a retention class that is not registered), or the answer is past its retention |
+
+A rerun whose statements ran in the horsies database is never `Pending`.
+
+`RerunRefused`:
+
+Every variant carries `source_task_id`, the source of the rerun.
+
+| Variant | Meaning | Retry | Recorded |
+|---------|---------|-------|----------|
+| `SourceLive { source_task_id }` | The source has not ended | `WhenCauseClears`: a new rerun (a new command id) after the source ends; under `REPEATABLE READ` or `SERIALIZABLE`, in a new transaction. The recorded answer of this command stays `SourceLive` | Yes |
+| `SourceAbsent { source_task_id, reason }` | No record has the source; `reason` is a `TaskAbsenceReason` | `Never` | Yes |
+| `SourceCorrupt { source_task_id, detail }` | The source history row does not decode | `Never` | Yes |
+| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` | `Never` | Yes |
+| `InputUnavailable { source_task_id, disposition }` | The source stores no input; `disposition` is an `InputDisposition`: `OverBound`, `DeclinedByPolicy` or `NeverEligible` | `Never` | Yes |
+| `InputCorrupt { source_task_id, detail }` | The stored input fails its integrity or shape check | `Never` | Yes |
+| `KeyConflict { source_task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task | `Never` | Yes |
+| `RetentionClassNotRegistered { source_task_id, class_key }` | The database has no retention class `class_key` | `InNewTransaction`: rerun again in a new transaction once the class is registered | No |
+
+`detail` is a `RefusalDetail`: the text of the decode error, with each control character written as `\u{..}`, at most 1024 bytes (`REFUSAL_DETAIL_MAX_BYTES`; a longer text ends with ` [truncated]`).
+
+Answer rows: one row per recorded refusal and per key replay, about 200 bytes plus its detail. A row lives for the retention period of the rerun's class; it does not expire for the class `forever`. Rows ≈ (recorded refusals + key replays per second) × the class period.
+
+### Errors
+
+`RerunInError<E, RerunCommandId>`, with `E` the error of the caller's driver. Each error names the caller's transaction after it (`transaction_after()`, a `CallerTransactionAfter`) and its retry rule (`retry()`, a `SendInRetry`), and has a code (`code()`, a `RerunInErrorCode`).
+
+| Variant | When | Transaction after |
+|---------|------|-------------------|
+| `AppDatabaseNotDeclared` | The app does not declare the app database of the transaction | Unchanged |
+| `HandleConnectFailed(SendInHandleError)` | The app's handle could not connect, install the schema, check the client family or read the installation id | Unchanged |
+| `ValidationFailed { message, cause }` | A check before any statement refused the rerun: the command id could not be minted. The send gives the same variant | Unchanged |
+| `ReleaseLineAdvanced { stored, own_line, seen }` | The database admits a newer release line than this build's | Usable, nothing written (`seen: FenceAnswered`); aborted (`seen: MissingFunction`) |
+| `ReleaseLineNotYetAdvanced { stored, own_line }` | The database does not admit this build's line yet. Retry after the line settles | Usable, nothing written |
+| `TransactionOnOtherDatabase { database, expected, found }` | The transaction runs on a horsies database of another installation | Usable, nothing written |
+| `Refused { command_id, refusal }` | The statements refused the rerun (`RerunRefused`) | Usable; the answer is written, except for `RetentionClassNotRegistered` |
+| `ClientFamilyMismatch { stored, own }` | The database records another client family, or none | Usable, nothing written |
+| `UnknownStoredFamily(UnknownStoredFamily)` | The family row holds a value that is not a client family | Usable, nothing written |
+| `IdempotencyKeyRefused(IdempotencyKeyError)` | The idempotency key is not valid | Usable, nothing written |
+| `RetryCodeNotDeclared { task_name, retry_code }` | The stored retry list names a custom code that the task does not declare | Usable, nothing written |
+| `TaskNotRegistered { task_name }` | The stored retry list names a custom code, and the app does not register the task | Usable, nothing written |
+| `HorsiesSchemaMissing { database, sql_state }` | The database of the transaction has no horsies schema (`42883`, `42P01`) | Aborted: roll back |
+| `ReleaseLineNotRead { database, sql_state, cause }` | A statement met a missing function or table, and the read of the stored line failed | Aborted: roll back |
+| `StatementFailed { database, sql_state, driver_error }` | The caller's driver failed a statement. Class `40`, class `08`, `57P01`-`57P03` and a lost connection: run the whole transaction again | Aborted: roll back |
+| `RowRefused { database, detail }` | A row does not fit its statement: a defect of the adapter or of the statement | May have written: roll back |
+
+`AsyncContext` and `TransactionNotUsable` do not occur in Rust: the adapter types prove an open transaction.
 
 ### Another Driver
 
@@ -122,7 +194,7 @@ Implement `CallerTransaction` for the transaction type of another driver:
 ```rust
 use std::future::Future;
 
-use horsies::rerun::{CallerRow, CallerStatement};
+use horsies::rerun::{CallerRow, CallerStatement, SqlStateOf};
 
 pub trait CallerTransaction: Send {
     type Error: std::error::Error + Send + Sync + 'static;
@@ -131,10 +203,12 @@ pub trait CallerTransaction: Send {
         &mut self,
         statement: &CallerStatement,
     ) -> impl Future<Output = Result<CallerRow, Self::Error>> + Send;
+
+    fn sql_state(error: &Self::Error) -> SqlStateOf;
 }
 ```
 
-`query_one` runs `statement.sql()` with `statement.parameters()` (each a `StatementValue`) in the transaction, and returns its one row as `CallerRow::new(values)`: one `StatementValue` per `statement.columns()` entry, decoded as the declared `CallerType`, SQL `NULL` as `StatementValue::Null`. It does not commit.
+`query_one` runs `statement.sql()` with `statement.parameters()` (each a `StatementValue`) in the transaction, and returns its one row as `CallerRow::new(values)`: one `StatementValue` per `statement.columns()` entry, decoded as the declared `CallerType`, SQL `NULL` as `StatementValue::Null`. It does not commit. `sql_state` classifies an error of the driver (`SqlStateOf`), as on [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/).
 
 ## Trace Carrier
 
@@ -169,16 +243,16 @@ The new task does not take the policy of its source.
 |---------|---------|
 | `Enqueued { new_task_id, source_task_id, rerun_root_task_id }` | The new task is written |
 | `KeyReplay { existing_task_id }` | The idempotency key already holds this rerun command; the existing task answers |
-| `KeyConflict { task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task |
-| `SourceLive { task_id }` | The source has not ended |
-| `SourceAbsent { task_id, reason }` | No record has the id; `reason` is a `TaskAbsenceReason` |
-| `SourceCorrupt { task_id, detail }` | The source history row does not decode |
-| `NotEligible { task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` |
-| `InputUnavailable { task_id, disposition }` | The source stores no input; `disposition` is the stored reason, for example `DECLINED_BY_POLICY` or `OVER_BOUND` |
-| `InputCorrupt { task_id, detail }` | The stored input fails its integrity or shape check |
+| `KeyConflict { source_task_id, owner_task_id }` | Another command holds the idempotency key; `owner_task_id` is its task |
+| `SourceLive { source_task_id }` | The source has not ended |
+| `SourceAbsent { source_task_id, reason }` | No record has the id; `reason` is a `TaskAbsenceReason` |
+| `SourceCorrupt { source_task_id, detail }` | The source history row does not decode |
+| `NotEligible { source_task_id, reason }` | `NotEligibleReason::CompletedSource` or `WorkflowTask` |
+| `InputUnavailable { source_task_id, disposition }` | The source stores no input; `disposition` is the stored reason, for example `DECLINED_BY_POLICY` or `OVER_BOUND` |
+| `InputCorrupt { source_task_id, detail }` | The stored input fails its integrity or shape check |
 
 ## Things to Avoid
 
-**Do not commit a transaction after an error of `rerun_task_in`.** It may hold the key claim or the new row of a rerun that did not complete.
+**Do not commit a transaction after an error whose `transaction_after()` is `Aborted` or `MayHaveWritten`.** Roll it back.
 
-**Do not run `rerun_task_in` on a transaction of another database.** The rerun reads and writes the tables of the app's database.
+**Do not run `rerun_task_in` on a transaction of another database.** The statements refuse another installation (`TransactionOnOtherDatabase`) and a database with no horsies schema (`HorsiesSchemaMissing`).

@@ -35,6 +35,14 @@ export async function sendAndRead(): Promise<void> {
         }
 
         break;
+      case "RELEASE_LINE_NOT_YET_ADVANCED":
+        // Nothing was written; `resend` takes it, and the resend succeeds after the advance of the line settles.
+        void (await app.resend(sent.error));
+        break;
+      case "RELEASE_LINE_ADVANCED":
+        // Not retryable for this build: `resend` does not take it. A build of the database's line sends.
+        console.warn(sent.error.stored, sent.error.ownLine);
+        break;
       case "SEAT_RELAY_FULL":
         // Only a send from a SHARED_THREAD body gives it; nothing was sent, so a new send is the retry.
         void (await app.send(validateOrder, { orderId: crypto.randomUUID(), lines: [{ sku: "a", quantity: 1 }] }));

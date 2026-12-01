@@ -416,6 +416,7 @@ async fn return_unregistered_rows<S: ClaimPassSteps>(
                 );
                 tracing::debug!(
                     task_id = %row.id,
+                    attempt = attempt_of(row.retry_count).get(),
                     trace_id = row.trace_id.log_field(),
                     "Task {} ({}) is not registered on this worker; another worker can run it, so \
                      it went back to queue {} with a wait before its next claim",

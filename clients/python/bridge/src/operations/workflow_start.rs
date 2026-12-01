@@ -237,19 +237,18 @@ pub async fn start_workflow_operation(
 
 /// The start `workflow_id` of `workflow_name` could not connect: nothing
 /// was sent. The message is the broker error's text, and the error is the
-/// cause. Pure.
+/// cause; a release line refusal of the handle is its own class
+/// ([`WorkflowStartError::handle_failed`]). Pure.
 fn connect_failed(
     workflow_name: &str,
     workflow_id: Uuid,
     error: BrokerError,
 ) -> WorkflowStartOutcome {
-    WorkflowStartOutcome::Refused(WorkflowStartError::EnqueueFailed {
-        message: error.to_string(),
-        retryable: error.is_retryable(),
-        workflow_name: workflow_name.to_owned(),
+    WorkflowStartOutcome::Refused(WorkflowStartError::handle_failed(
+        workflow_name,
         workflow_id,
-        cause: Box::new(WorkflowError::Broker(error)),
-    })
+        error,
+    ))
 }
 
 #[cfg(test)]

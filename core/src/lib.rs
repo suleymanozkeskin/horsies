@@ -88,7 +88,11 @@ pub use crate::broker::{
 pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
 // The release line of a build and of a database (`BrokerError::ReleaseLineAdvanced`,
 // `BrokerError::ReleaseLine`).
-pub use crate::broker::release_line::{LineStage, ReleaseLine, ReleaseLineRefusal, StoredLine};
+pub use crate::broker::release_line::{
+    upgrade_connect_failed_report, upgrade_report, AdvanceRequester, AdvanceState, LineStage,
+    LivenessLock, ReleaseLine, ReleaseLineRefusal, StoredLine, UpgradeCancel, UpgradeError,
+    UpgradeOutcome, UpgradeReport, WaitedRecord, WaitedWorker, WorkerListReach, RELEASE_LINE,
+};
 // The node read of a task by its id: the workflow facts of the span of an
 // attempt that the worker ended, read in the handler child.
 pub use crate::broker::{
@@ -215,7 +219,9 @@ pub use crate::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 // The exit codes of the worker process (the codes of a child are in
 // `frame_protocol`): `horsies-codegen` renders every exit code into the
 // Python `_catalog`.
-pub use crate::worker::liveness::{RideThrough, LIVENESS_LOCK_LOST_EXIT_CODE};
+pub use crate::worker::liveness::{
+    RideThrough, LIVENESS_LOCK_LOST_EXIT_CODE, RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+};
 pub use crate::worker::runner_beats::RUNNER_HEARTBEAT_LOST_EXIT_CODE;
 // The bounds of a task's `timeout_ms`: the check of a declared task
 // (`core::task::declared_options`) and a client's text of its refusal.
@@ -247,7 +253,8 @@ pub use crate::worker::connection_fit::{
 };
 pub use crate::worker::from_manifest::{MetricsEndpointPlan, WorkerPlan, WorkerPlanRefused};
 pub use crate::worker::run_end::{
-    run_end_of, RunPhase, WorkerBootCause, WorkerFailCause, WorkerRunEnd,
+    run_end_of, RunPhase, SupersededReason, WorkerBootCause, WorkerExit, WorkerFailCause,
+    WorkerRunCompleted, WorkerRunEnd,
 };
 pub use crate::worker::{
     cli::LogLevel,
@@ -304,12 +311,18 @@ pub use crate::core::history::rerun::{
     DeclaredCodes, NotEligibleReason, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy,
     RerunError, RerunErrorCode, RerunOutcome,
 };
+// The rerun of a terminal task in the caller's transaction, as a command.
+pub use crate::core::history::rerun::{
+    rerun_command_result, rerun_in_read, InputDisposition, RecordedRerunCommand, RefusalDetail,
+    RerunApplied, RerunInError, RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite,
+    RerunRefused, REFUSAL_DETAIL_MAX_BYTES,
+};
 pub use crate::core::task::send_in::{
-    classify_send_in_failure, statement_retry, CallerTransactionAfter, CommandId, CommandIdInvalid,
-    CommandReadError, CommandReadErrorCode, CommandReadHandleError, CommandResult,
-    FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInFailure, SendInHandleError,
-    SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError, TaskSendInErrorCode,
-    TaskSendRefused, TransactionNotUsableReason,
+    classify_send_in_failure, statement_retry, CallerStatementFailure, CallerTransactionAfter,
+    CommandId, CommandIdInvalid, CommandReadError, CommandReadErrorCode, CommandReadHandleError,
+    CommandResult, FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInFailure,
+    SendInHandleError, SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError,
+    TaskSendInErrorCode, TaskSendRefused, TransactionNotUsableReason,
 };
 // One core statement in a transaction that the caller owns: the Rust
 // client's adapters implement `CallerTransaction`.
@@ -318,14 +331,9 @@ pub use crate::core::history::rerun::{
     CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,
     SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
 };
-// The rerun as three pure steps for a transaction that the caller owns
-// (the Python bridge's `rerun_read`, `prepare_rerun_write`,
-// `decode_rerun_write`).
+// A row that does not fit a rerun statement (`RerunError::CallerRow`).
 pub use crate::core::history::identity::keys::IdempotencyKeyError;
-pub use crate::core::history::rerun::{
-    decode_rerun_write, prepare_rerun_write, rerun_read, RerunPreparation, RerunRefusal,
-    RerunRowError, RerunWrite, RerunWriteOutcome,
-};
+pub use crate::core::history::rerun::RerunRowError;
 // The child spec source of a client that keeps its workflow DSL in its own
 // language, and the spec data it sends.
 pub use crate::broker::workflow_phase2::{NodeFinishForm, NodeFinished, ParentAdvanceStopped};

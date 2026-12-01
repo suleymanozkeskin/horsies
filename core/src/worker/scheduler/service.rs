@@ -911,6 +911,20 @@ async fn fire_due_schedule(
             );
             Ok(())
         }
+        Err(
+            error @ (ScheduleFireError::ReleaseLineAdvanced { .. }
+            | ScheduleFireError::ReleaseLineNotYetAdvanced { .. }),
+        ) => {
+            // Nothing committed, and the schedule stays due: a refusal of the
+            // release line is never a reason to skip its slots.
+            tracing::warn!(
+                schedule = %schedule.name,
+                error = %error,
+                "Schedule '{}' fire refused by the release line; the schedule stays due: {error}",
+                schedule.name,
+            );
+            Ok(())
+        }
         Err(ScheduleFireError::Refused { cause, .. }) => {
             tracing::error!(
                 schedule = %schedule.name,

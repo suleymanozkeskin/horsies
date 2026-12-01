@@ -1,5 +1,5 @@
 // expect: TS2345 at 15
-// `resend` takes only `ENQUEUE_FAILED`; `IDEMPOTENCY_KEY_CONFLICT` is not retryable.
+// `resend` takes only `ENQUEUE_FAILED` and `RELEASE_LINE_NOT_YET_ADVANCED`; `IDEMPOTENCY_KEY_CONFLICT` is not retryable.
 
 import { defineTask, type Horsies } from "../../../horsies/src/index.ts";
 import { h } from "../../../horsies/src/wire/public.ts";

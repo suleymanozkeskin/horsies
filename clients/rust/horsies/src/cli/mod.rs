@@ -22,6 +22,10 @@
 //!   `horsies installation reset`; a new installation id for the app's
 //!   database when it stores `ID` (a database restored from a dump of
 //!   another one).
+//! - `<binary> upgrade [--log-level LEVEL]`: Python `horsies upgrade`;
+//!   advance the release line of the app's database to this build's line:
+//!   the drain of the workers of the older line, the migrations and the
+//!   settle. `SIGTERM` and `SIGINT` cancel it at its next safe point.
 //!
 //! The worker starts this binary again for each child; `run` sees the child
 //! mode argument first and serves the child. Every line of `main` before
@@ -32,15 +36,20 @@
 //! runner and in each child.
 //!
 //! Exit codes: 0 on an operator stop (`SIGTERM`, `SIGINT`), on a passing
-//! check and on a reset that wrote a new id; 1 on any other end; 2 for
-//! arguments that do not parse or a removed flag; a child exits with the code
-//! of `ChildHostExit`.
+//! check, on a reset that wrote a new id and on an upgrade that ends with
+//! the database at this build's line; 82 ("superseded, do not restart") when
+//! `worker` ends superseded by an advance of the release line or its start
+//! meets a database whose line moved past this build
+//! ([`WorkerRunError::exit`]); 1 on any other end; 2 for arguments that do
+//! not parse or a removed flag; a child exits with the code of
+//! `ChildHostExit`.
 
 // The shipped binary's commands (`crate::tools`) log through it too.
 mod installation;
 pub(crate) mod logging;
 mod metrics;
 mod removed_flags;
+mod upgrade;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -128,7 +137,7 @@ pub fn run_with_log_format(app: Horsies, format: LogFormat) -> ExitCode {
 #[derive(Debug, Parser)]
 #[command(
     about = "Run the horsies worker, the scheduler or the check of this app, serve its fleet \
-             metrics, or reset the installation id of its database"
+             metrics, reset the installation id of its database, or advance its release line"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -178,6 +187,14 @@ enum Command {
     Installation {
         #[command(subcommand)]
         command: InstallationCommand,
+    },
+    /// Advance the release line of the app's database to this build's line:
+    /// workers of the older line drain and exit with code 82, then the
+    /// migrations run and the line settles. Run it before the workers of
+    /// this build start.
+    Upgrade {
+        #[arg(long, value_enum, ignore_case = true, default_value = "INFO")]
+        log_level: LogLevel,
     },
 }
 
@@ -275,6 +292,30 @@ fn run_command(mut app: Horsies, command: Command, format: LogFormat) -> ExitCod
             block_on_process_runtime(metrics::serve(&app, &metrics_listen))
                 .map_or(ExitCode::FAILURE, metrics_exit)
         }
+        Command::Upgrade { log_level } => {
+            logging::install_logs(log_level.child_level(), format);
+            block_on_process_runtime(upgrade::upgrade(&app)).map_or(ExitCode::FAILURE, |ran| {
+                upgrade_exit(&upgrade::report_of(&ran))
+            })
+        }
+    }
+}
+
+/// The exit status of an upgrade: the report on stdout and 0 when the
+/// database is at this build's line, on stderr and 1 otherwise (Python
+/// `upgrade_command`). The outcome name is in the last log line too.
+fn upgrade_exit(report: &horsies_core::UpgradeReport) -> ExitCode {
+    match report {
+        horsies_core::UpgradeReport::Done { outcome, text } => {
+            tracing::info!(outcome, "horsies upgrade ended");
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        horsies_core::UpgradeReport::Refused { outcome, text } => {
+            tracing::error!(outcome, "horsies upgrade ended");
+            eprintln!("{text}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -297,16 +338,22 @@ fn block_on_process_runtime<F: std::future::Future>(future: F) -> Option<F::Outp
 
 /// The exit status of a worker run, with its log line (Python
 /// `_exit_code_of`): a report goes to stderr, a failure to the log.
-fn worker_exit(end: Result<crate::WorkerStopped, WorkerRunError>) -> ExitCode {
+fn worker_exit(end: Result<crate::WorkerEnded, WorkerRunError>) -> ExitCode {
+    let code = worker_exit_byte(&end);
     match end {
-        Ok(crate::WorkerStopped) => {
-            tracing::info!("worker stopped");
-            ExitCode::SUCCESS
+        Ok(ended @ crate::WorkerEnded::Stopped) => {
+            tracing::info!("{ended}");
+            ExitCode::from(code)
+        }
+        Ok(ended @ crate::WorkerEnded::Superseded { .. }) => {
+            // An orderly stop at a contract upgrade, not a failure.
+            tracing::warn!("{ended}");
+            ExitCode::from(code)
         }
         Err(WorkerRunError::CheckRefused(report)) => print_report(&report),
         Err(error @ WorkerRunError::ProfileRefused { .. }) => {
             eprintln!("{error}");
-            ExitCode::FAILURE
+            ExitCode::from(code)
         }
         Err(
             error @ (WorkerRunError::ManifestBound { .. }
@@ -317,9 +364,21 @@ fn worker_exit(end: Result<crate::WorkerStopped, WorkerRunError>) -> ExitCode {
             | WorkerRunError::Failed { .. }),
         ) => {
             tracing::error!("{error}");
-            ExitCode::FAILURE
+            ExitCode::from(code)
         }
     }
+}
+
+/// The exit status of a worker run that ended with `end`: 0 for a stop, 82
+/// for a superseded line (the orderly end, or a start that a newer or
+/// superseding line refused), else 1. Pure.
+fn worker_exit_byte(end: &Result<crate::WorkerEnded, WorkerRunError>) -> u8 {
+    let code = match end {
+        Ok(ended) => ended.exit().code(),
+        Err(error) => error.exit().code(),
+    };
+    u8::try_from(code)
+        .unwrap_or_else(|_| panic!("the worker exit code {code} is a code of one byte (0 to 255)"))
 }
 
 /// The exit status of a scheduler run, with its log line.
@@ -393,6 +452,63 @@ fn print_report(report: &ValidationReport) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    /// The exit status of each worker end without a report: 0 for a stop;
+    /// 82 for a superseded run and for a start that a newer or superseding
+    /// line refused; 1 for a start of a line not advanced yet and every
+    /// other failure.
+    #[test]
+    fn a_superseded_worker_exits_82() {
+        use crate::{SupersededReason, WorkerBootCause, WorkerEnded, WorkerFailCause};
+        let cases = [
+            (Ok(WorkerEnded::Stopped), 0),
+            (
+                Ok(WorkerEnded::Superseded {
+                    to_line: horsies_core::RELEASE_LINE,
+                    reason: SupersededReason::AdvanceRequested,
+                }),
+                82,
+            ),
+            (
+                Ok(WorkerEnded::Superseded {
+                    to_line: horsies_core::RELEASE_LINE,
+                    reason: SupersededReason::AdvancedWhileRunning,
+                }),
+                82,
+            ),
+            (
+                Err(WorkerRunError::BootFailed {
+                    cause: WorkerBootCause::ReleaseLineNewer,
+                    message: String::new(),
+                }),
+                82,
+            ),
+            (
+                Err(WorkerRunError::BootFailed {
+                    cause: WorkerBootCause::ReleaseLineSuperseded,
+                    message: String::new(),
+                }),
+                82,
+            ),
+            (
+                Err(WorkerRunError::BootFailed {
+                    cause: WorkerBootCause::ReleaseLineNotYetAdvanced,
+                    message: String::new(),
+                }),
+                1,
+            ),
+            (
+                Err(WorkerRunError::Failed {
+                    cause: WorkerFailCause::ClaimFailed,
+                    message: String::new(),
+                }),
+                1,
+            ),
+        ];
+        for (end, code) in cases {
+            assert_eq!(worker_exit_byte(&end), code, "{end:?}");
+        }
+    }
+
     use super::*;
 
     fn parse(arguments: &[&str]) -> Result<Cli, clap::Error> {
@@ -441,6 +557,26 @@ mod tests {
             let error = parse(arguments).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{arguments:?}: {error}");
         }
+    }
+
+    #[test]
+    fn upgrade_takes_a_level_and_no_other_argument() {
+        let cli = parse(&["app", "upgrade"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Upgrade {
+                log_level: LogLevel::Info
+            }
+        ));
+        let cli = parse(&["app", "upgrade", "--log-level", "debug"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Upgrade {
+                log_level: LogLevel::Debug
+            }
+        ));
+        let error = parse(&["app", "upgrade", "--line", "3"]).unwrap_err();
+        assert_eq!(error.exit_code(), 2);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 ---
 title: CLI Reference
-summary: cli.run(app) runs the worker, the scheduler, the check, the monitoring web UI or the fleet metrics server of a TypeScript app from the app's entry file and serves its worker children; the horsies bin of the package installs the skill files and fetches the docs.
+summary: cli.run(app) runs the worker, the scheduler, the check, the release line upgrade, the monitoring web UI or the fleet metrics server of a TypeScript app from the app's entry file and serves its worker children; the horsies bin of the package installs the skill files and fetches the docs.
 related: [quick-start/getting-started, workers/worker-setup, configuration/app-config, ../workers/worker-architecture, ../monitoring/web-ui-deployment, ../observability/fleet-collector]
-tags: [typescript, cli, cli.run, worker, scheduler, check, web, metrics, child mode, exit codes, log-level]
+tags: [typescript, cli, cli.run, worker, scheduler, check, upgrade, release line, web, metrics, child mode, exit codes, log-level]
 ---
 
 # CLI Reference
@@ -11,7 +11,7 @@ A TypeScript app has two command-line programs:
 
 | Program | Commands | Why |
 |---------|----------|-----|
-| The app's entry file, through `cli.run(app)` | `worker`, `check`, `scheduler`, `web`, `metrics`, and child mode | The implementations of the tasks are in the entry, and the worker starts the entry again for each child |
+| The app's entry file, through `cli.run(app)` | `worker`, `check`, `scheduler`, `web`, `metrics`, `upgrade`, and child mode | The implementations of the tasks are in the entry, and the worker starts the entry again for each child |
 | The `horsies` bin of the package | `skills install`, `get-docs` | These commands need no app |
 
 What a worker and a check do is on the shared pages: [Worker Architecture](/horsies/workers/worker-architecture/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
@@ -45,7 +45,7 @@ The contract of `cli.run(app: Horsies): Promise<number>`:
 1. `cli.run` runs on the main thread of a process. A call on a `worker_threads` thread is a defect (`ClientDefect`).
 2. Child mode first. The worker starts the entry file again for each child, with the arguments `--horsies-child <fd> <pid>` after the entry. `cli.run` reads them before any other argument and serves the child until the worker stops it. A child start with arguments that cannot be used ends with exit code 73.
 3. Every line of the entry file before `cli.run` runs in each child too. Build the app there, and start nothing else: each child would start it again.
-4. Any other process runs the command that the first argument after the entry names: `worker`, `check`, `scheduler`, `web` or `metrics`. No command, or an unknown command, writes the usage line and ends with exit code 2.
+4. Any other process runs the command that the first argument after the entry names: `worker`, `check`, `scheduler`, `web`, `metrics` or `upgrade`. No command, or an unknown command, writes the usage line and ends with exit code 2.
 5. `cli.run` ends the process itself, with the exit code of the command. An open handle of user code (a pool, a timer) does not keep a stopped command alive. Before the end, it waits at most 2,000 ms for the core log records that still wait to reach the log sink.
 6. A command that throws ends with exit code 1. The command name, the error name and its message are written to stderr.
 
@@ -58,6 +58,7 @@ The contract of `cli.run(app: Horsies): Promise<number>`:
 | `<entry> scheduler [--log-level LEVEL]` | Runs the scheduler of the schedules of the app | [`horsies scheduler`](/horsies/cli/#horsies-scheduler) |
 | `<entry> web [--host HOST] [--port PORT] [--authorization none\|trusted-header] [--trusted-header NAME] [--enable-actions] [--trace-link TEMPLATE] [--log-level LEVEL]` | Serves the monitoring web UI of the app | [`horsies web`](/horsies/cli/#horsies-web) |
 | `<entry> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` | [`horsies metrics`](/horsies/cli/#horsies-metrics) |
+| `<entry> upgrade [--log-level LEVEL]` | Advances the release line of the app's database to the line of this build | `horsies upgrade` |
 
 `<entry>` is the runtime and the entry file: `node main.ts` or `bun main.ts`. A flag takes its value as `--flag value` or `--flag=value`. An unknown flag, a flag with no value, a value given to a switch, and a positional argument are argument errors: exit code 2, with the usage line of the command.
 
@@ -79,6 +80,7 @@ node main.ts worker --profile default --metrics-listen 0.0.0.0:9464
 - A `--metrics-listen` value that the core refuses is an argument error: exit code 2. An address that does not bind does not stop the worker. See [When the Address Does Not Bind](/horsies/observability/metrics/#when-the-address-does-not-bind).
 - The check of the app runs before the worker starts. A refused check writes its report on stderr and exits with code 1. The other causes of exit code 1 are on [Worker Setup](/horsies/typescript/workers/worker-setup/#run-a-worker).
 - `SIGTERM` or `SIGINT` stops the worker. It drains within the drain timeout of the profile and exits with code 0. A later signal writes one line and changes nothing. See [Graceful Shutdown](/horsies/workers/worker-architecture/#graceful-shutdown).
+- A worker that an advance of the release line superseded drains and exits with code 82. A start that the release line refuses exits with code 82 (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`) or 1 (`RELEASE_LINE_NOT_YET_ADVANCED`). A running worker whose line the database no longer admits (the line moved back) fails with `RELEASE_LINE_NOT_YET_ADVANCED` and exits with code 1. See [Exit Code 82](#exit-code-82).
 
 ### `check`
 
@@ -142,6 +144,48 @@ node main.ts scheduler --log-level debug
 - `enabled: false` on the `schedule` section stops the command at its start.
 - Sends stay suppressed in this process until the scheduler starts to serve.
 - `SIGTERM` or `SIGINT` stops the scheduler and exits with code 0. A scheduler run that fails exits with code 1.
+
+### `upgrade`
+
+```bash
+node main.ts upgrade
+node main.ts upgrade --log-level debug
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--log-level LEVEL` | `INFO` | See [Logs](#logs) |
+
+- The command advances the release line of the app's database to the line of this build. Run it once per contract change, before the workers of the new build start, for example as a pre-upgrade job. The workers of the older line drain and exit with code 82. The run waits for them, runs the migrations and settles the line.
+- The core runs every step and bounds every wait. The command is the same core operation as Python's `horsies upgrade` and the Rust `<binary> upgrade`, and it prints the same report text.
+- The Python command finds the app by a module argument. The TypeScript command takes no argument: the entry file is the app.
+- The run uses a core handle of its own, with the schema mode `OBSERVE_ONLY`, and closes it at the end. The run does its own install, whatever the `schemaMode` of the app. The app's handle is not used. Sends stay suppressed in this command.
+- The command starts, stops and kills no other process.
+- The steps, the outcomes and the deploy order are on [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
+
+The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names what stays in the database. The outcome name is also in the last log record of the run (logger `horsies.cli`): `horsies upgrade ended: <OUTCOME>`.
+
+| Outcome | Exit code | Stream |
+|---------|-----------|--------|
+| `SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED` | 0 | stdout |
+| `RELEASE_LINE_NEWER`, `ADVANCE_IN_PROGRESS`, `ADVANCE_CONFLICT`, `SESSION_POOL_TOO_SMALL`, `POOL_SETTINGS_REFUSED`, `WORKERS_WITHOUT_RELEASE_LINE`, `OLDER_LINE_WORKERS_LIVE`, `LINE_TABLE_LOCK_WAIT_EXHAUSTED`, `LOCK_WAIT_EXHAUSTED`, `INSTALL_FAILED`, `LINE_CHANGED`, `INTERRUPTED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE`, `CONNECT_FAILED` | 1 | stderr |
+| `CORE_CALL_REFUSED`: the core of this process refused the run (it could not start, it stopped, or the process is a fork) | 1 | stderr |
+
+#### Interruption
+
+- The first `SIGTERM` or `SIGINT` cancels the run. The run ends at its next safe point: before a write, or during a wait. It ends with `INTERRUPTED`, and the report names what stays: nothing, the advance request, or `MIGRATING`.
+- An install that started runs to its end. A cancel never stops a migration transaction.
+- A later signal writes one line on stderr and changes nothing.
+- A process that ends in another way (`SIGKILL`, a crash) leaves the advance request or `MIGRATING` as it stands. The database session of the run ends with the process, and an open migration transaction rolls back.
+
+- `SESSION_POOL_TOO_SMALL`: the connection pool of the run admits fewer than 2 connections for this work, and the run writes nothing. The run holds the advance lock and the install at the same time. Raise `poolSize + maxOverflow`.
+- `POOL_SETTINGS_REFUSED`: the pools of the handle did not open, and the run writes nothing. Fix the pool settings.
+- `LINE_TABLE_LOCK_WAIT_EXHAUSTED`: the step that writes `MIGRATING` met its lock wait on the release line table 3 times. The advance request stays.
+
+Every report from the drain names two ways out:
+
+- Run `upgrade` again. A rerun continues from the stored state: it continues the drain of an advance request, or installs the rest of the chain after `MIGRATING`.
+- Start one worker of the older line. It withdraws the advance request.
 
 ### `web`
 
@@ -214,15 +258,16 @@ The fields of the core's records are on [Logs](/horsies/observability/logs/).
 
 ## Exit Codes
 
-The exit codes of `cli.run` in a process that runs a command:
+The exit codes of `cli.run` in a process that runs a command. For `worker`, the exit code of a run end is the `exitCode` of `WorkerRunEnded`, which the core gives; a refusal before the run exits 1.
 
 | Code | Meaning |
 |------|---------|
-| 0 | The worker, the scheduler, the web server or the metrics server stopped at `SIGTERM` or `SIGINT`, or the check passed |
-| 1 | Any other end: a refused check, a refused profile, a start that failed, a worker that failed, an address that does not bind, or a command that threw |
+| 0 | The worker, the scheduler, the web server or the metrics server stopped at `SIGTERM` or `SIGINT`, the check passed, or `upgrade` ended with the database at this build's release line |
+| 1 | Any other end of the core, and every refusal before the run: a refused check, a refused profile, a start that failed (other than the two start causes of 82), a worker that failed, an address that does not bind, an `upgrade` that did not settle this build's line, or a command that threw |
 | 2 | Arguments that do not parse, no command, or an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| 82 | `worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
 
 A worker child ends with one of these codes. The worker reads the code to name how the child ended.
 
@@ -239,6 +284,29 @@ A worker child ends with one of these codes. The worker reads the code to name h
 | 83 | The claim lease of the child ended while it held a run: the worker confirmed none of the claims of its runs within its fail-closed window (for example, the worker process was stopped). The child ended itself with every run it held |
 | 173 | A provider or a child start hook threw, rejected or ran past its bound |
 
+### Exit Code 82
+
+Exit code 82 means "superseded". `<entry> worker` exits with it in two cases:
+
+- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks and ended its liveness row. The run ends in order, not with an error: its result is `ok` with `{ kind: "superseded", toLine, reason, exitCode }` (`toLine`: the line that the advance moves to); `cli.run` waits at most 2,000 ms for the core log records, then ends the process with the `exitCode` of the run end, which is 82. The core gives that code: the command has no exit rule of its own. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and ends the run `superseded` with the reason `ADVANCED_WHILE_RUNNING` at once, with no drain, and the process exits 82; the fail-closed watchdog ends the process with 82 when the run does not end first. If the stop of the worker ends first, the exit is 82 too, also after a failed stop; the stop error is logged. An advance request together with a stop error ends the run with that error: the exit is 1.
+- A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from the line of this build runs (`RELEASE_LINE_SUPERSEDED`).
+
+Start the worker again with a wait, as after every other exit code. See [Supervisor](/horsies/workers/worker-architecture/#supervisor). A restart of the same build does no harm:
+
+- While `horsies upgrade` of the newer build runs, a restarted worker of the older line exits 82 again at once. It takes no lock and does not delay the advance.
+- After the advance settles, a restarted worker of the older build exits 82 (`RELEASE_LINE_NEWER`) until the rollout replaces its image. A worker of the newer build starts.
+
+A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
+
+When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
+
+- Run `upgrade` with the newer build again. It continues the drain.
+- Let a worker of the older line start. A worker of the older line that finds an advance request that no run holds withdraws it, and the fleet runs on at the older line. A supervisor that restarts after 82 does this by itself.
+
+## Supervisor
+
+Run the worker under a supervisor that starts it again after every exit that you did not ask for, with a wait between starts, and with a stop window of at least the worker stop bound. Do not exclude exit code 82. The unit files, the Docker flags and the Kubernetes settings are on [Supervisor](/horsies/workers/worker-architecture/#supervisor).
+
 ## The `horsies` Bin
 
 The package installs one bin, `horsies`. It runs with no app:
@@ -253,4 +321,4 @@ npx horsies get-docs
 | `horsies skills install --target DIR [--force]` | Copies the agent skill folder of this release, which ships in the package, to `DIR/horsies/` | [`horsies skills install`](/horsies/cli/#horsies-skills-install) |
 | `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of this release for AI agents into `DIR` (default `.horsies-docs`): the TypeScript pages, the shared pages and `llms.txt` | [`horsies get-docs`](/horsies/cli/#horsies-get-docs) |
 
-`horsies --version` (or `-V`) prints `horsies <version>`. The outcomes and the exit codes of each command are those of the Python command that the table links. The worker, the check, the web UI and the metrics server of an app run from the app's entry file, not from this bin: the implementations of the tasks are in the entry. The bin refuses `worker`, `check`, `web` and `metrics` with exit code 2 and names the entry file as the place to run them.
+`horsies --version` (or `-V`) prints `horsies <version>`. The outcomes and the exit codes of each command are those of the Python command that the table links. The worker, the check, the web UI and the metrics server of an app run from the app's entry file, not from this bin: the implementations of the tasks are in the entry. The bin refuses `worker`, `check`, `scheduler`, `web`, `metrics` and `upgrade` with exit code 2 and names the entry file as the place to run them.

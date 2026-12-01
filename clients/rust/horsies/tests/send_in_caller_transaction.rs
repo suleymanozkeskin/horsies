@@ -543,7 +543,7 @@ async fn a_failed_line_read_after_a_missing_function_is_release_line_not_read() 
     let empty_pool = pool_of(empty.url()).await;
     let (_app, function, core) = app_on(horsies_database.url());
     warm_up(&function, &pool, &core).await;
-    sqlx::query("ALTER FUNCTION horsies_release_line_state() RENAME TO moved_release_line_state")
+    sqlx::query("ALTER FUNCTION horsies_release_line_stage() RENAME TO moved_release_line_stage")
         .execute(&pool)
         .await
         .unwrap();

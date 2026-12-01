@@ -10,11 +10,20 @@ rerun rides the real reservation registry: replay returns the committed
 rerun, and a key still reserved by the source conflicts by contract.
 Policy resolution at enqueue is proven by flipping the effective class
 between source and rerun.
+
+Each rerun runs through ``Horsies.rerun_task_in_async`` in the caller's
+transaction, in a disposable schema that holds the installation id of the
+app's handle and the family row of the Python client. A refusal returns at
+the call; its recorded answer is read in the same transaction
+(``horsies_rerun_command_result``).
 """
 
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 from hashlib import sha256
 from typing import Any
 from uuid import UUID, uuid4
@@ -24,29 +33,53 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from horsies._core import CoreContractViolation
+from horsies import (
+    CallerTransactionAfter,
+    FamilyNotRecorded,
+    FamilyRecorded,
+    InputDisposition,
+    RerunInClientFamilyMismatch,
+    RerunInRefused,
+    RerunInRetryCodeNotDeclared,
+    RerunInTaskNotRegistered,
+    RerunInUnknownStoredFamily,
+    SendInRetry,
+)
+from horsies.core.app import Horsies
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.history.periods import period_class_key
 from horsies import TaskAbsenceReason
 from horsies.core.history.rerun.operations import (
     NotEligibleReason,
     RerunCommand,
-    RerunEnqueued,
     RerunEnqueuePolicy,
+)
+from horsies.core.models.tasks import RetryPolicy, TaskError
+from horsies.core.send_in.rerun_types import (
     RerunInputCorrupt,
     RerunInputUnavailable,
-    RerunKeyReplay,
     RerunNotEligible,
+    RerunRetentionClassNotRegistered,
     RerunSourceAbsent,
     RerunSourceCorrupt,
     RerunSourceLive,
-    rerun_task_in_async,
 )
+from horsies.core.types.result import Err, Ok, Result
 from horsies.core.types.status import TaskStatus
 
 from tests.broker_resources_support import current_resources
 from tests.integration.history_seeding import stored_history_status
 from tests.integration.monitoring_seeding import insert_rows
+from tests.integration.rerun_in_support import (
+    adopt_installation,
+    install_handle_schema,
+    queued_task_id,
+    record_python_family,
+    recorded_answer,
+    refusal_of,
+    rerun,
+    suite_app,
+)
 from tests.integration.task_history_harness import (
     HistorySchema,
     create_workflow,
@@ -80,18 +113,18 @@ terminalization_schema = terminalization_schema_fixture(
 
 
 @pytest_asyncio.fixture()
-async def python_family(terminalization_schema: HistorySchema) -> None:
-    """The family row that the install of a Python broker records. The
-    rerun runs on the core, which writes only into a database of its own
-    family; this module's schema comes from the baseline SQL, which records
-    no family."""
+async def app(terminalization_schema: HistorySchema) -> AsyncIterator[Horsies]:
+    """An app whose handle installs the suite database. The disposable schema
+    of the test holds the installation id that the handle reads and the family
+    row that the install of a Python broker records: the statements of a rerun
+    check both."""
+    horsies_app = suite_app()
+    installation_id = await install_handle_schema(horsies_app)
     async with terminalization_schema.engine.begin() as connection:
-        _ = await connection.execute(
-            text(
-                'INSERT INTO horsies_client_family (only_row, family, recorded_at) '
-                "VALUES (TRUE, 'PYTHON', now())"
-            )
-        )
+        await adopt_installation(connection, installation_id)
+        await record_python_family(connection)
+    yield horsies_app
+    _ = horsies_app.get_broker().close()
 
 
 def policy(
@@ -173,11 +206,17 @@ async def history_row_bytes(
     ).one()
 
 
-@pytest.mark.usefixtures('python_family')
+async def task_count(connection: AsyncConnection) -> int:
+    """The number of live task rows in the schema of ``connection``."""
+    return (
+        await connection.execute(text('SELECT count(*) FROM horsies_tasks'))
+    ).scalar_one()
+
+
 class TestRerunEndToEnd:
     @pytest.mark.asyncio
     async def test_failed_task_reruns_by_the_provenance_table(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         deadline = datetime.now(UTC) + timedelta(hours=2)
         async with terminalization_schema.engine.begin() as connection:
@@ -185,18 +224,16 @@ class TestRerunEndToEnd:
             source = await seed_failed_source(connection)
             before = await history_row_bytes(connection, source)
 
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=deadline),
                 policy(),
-                registered_task_codes={},
             )
-            assert isinstance(outcome, RerunEnqueued)
-            assert outcome.source_task_id == UUID(source)
-            assert outcome.rerun_root_task_id == UUID(source)
-            assert outcome.new_task_id != UUID(source)
+            new_task_id = queued_task_id(result)
+            assert new_task_id != UUID(source)
 
-            row = await live_row(connection, str(outcome.new_task_id))
+            row = await live_row(connection, str(new_task_id))
             # Replayed from the source row or its carried envelope.
             assert row.task_name == 'it.move'
             assert row.queue_name == 'default'
@@ -220,6 +257,13 @@ class TestRerunEndToEnd:
             assert row.retention_class_key == CLASS_KEY
             assert row.retain_rerun_input is True
 
+            # The answer of the command, read in the caller's transaction:
+            # the task row carries the lineage.
+            answer = await recorded_answer(connection, new_task_id)
+            assert answer.source == 'TASK'
+            assert str(answer.rerun_of_task_id) == source
+            assert str(answer.rerun_root_task_id) == source
+
             after = await history_row_bytes(connection, source)
             assert before == after
 
@@ -236,12 +280,10 @@ class TestRerunEndToEnd:
                     'attempt_claims = 1, first_claimed_at = NOW() '
                     'WHERE id = CAST(:task_id AS uuid)'
                 ),
-                {'task_id': str(outcome.new_task_id), 'worker': WORKER},
+                {'task_id': str(new_task_id), 'worker': WORKER},
             )
-            await fail_running(connection, str(outcome.new_task_id))
-            rerun_history = await history_row_bytes(
-                connection, str(outcome.new_task_id)
-            )
+            await fail_running(connection, str(new_task_id))
+            rerun_history = await history_row_bytes(connection, str(new_task_id))
             envelope = frame_rerun_envelope(SOURCE_INPUT, SOURCE_OPTIONS)
             assert bytes(before.rerun_input_inline) == envelope
             assert bytes(rerun_history.rerun_input_inline) == envelope
@@ -251,7 +293,7 @@ class TestRerunEndToEnd:
 
     @pytest.mark.asyncio
     async def test_a_rerun_keeps_the_execution_class_of_the_request(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
@@ -263,31 +305,31 @@ class TestRerunEndToEnd:
                 ),
             )
 
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
 
-            assert isinstance(outcome, RerunEnqueued)
-            row = await live_row(connection, str(outcome.new_task_id))
+            row = await live_row(connection, str(queued_task_id(result)))
             assert row.execution == 'SHARED_THREAD'
 
     @pytest.mark.asyncio
     async def test_rerun_of_a_rerun_keeps_the_root(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
             source = await seed_failed_source(connection)
-            first = await rerun_task_in_async(
-                connection,
-                RerunCommand(source_task_id=UUID(source), good_until=None),
-                policy(),
-                registered_task_codes={},
+            first = queued_task_id(
+                await rerun(
+                    app,
+                    connection,
+                    RerunCommand(source_task_id=UUID(source), good_until=None),
+                    policy(),
+                )
             )
-            assert isinstance(first, RerunEnqueued)
             # Fail the first rerun for real, then rerun it. The row runs
             # under WORKER with the claim and process facts of its start.
             await connection.execute(
@@ -300,98 +342,104 @@ class TestRerunEndToEnd:
                     'attempt_claims = 1, first_claimed_at = NOW() '
                     'WHERE id = CAST(:task_id AS uuid)'
                 ),
-                {'task_id': str(first.new_task_id), 'worker': WORKER},
+                {'task_id': str(first), 'worker': WORKER},
             )
             await fail_running(
                 connection,
-                str(first.new_task_id),
+                str(first),
                 result_json='{}',
                 error_code='X',
                 failed_reason='x',
             )
-            second = await rerun_task_in_async(
-                connection,
-                RerunCommand(
-                    source_task_id=first.new_task_id, good_until=None
-                ),
-                policy(),
-                registered_task_codes={},
+            second = queued_task_id(
+                await rerun(
+                    app,
+                    connection,
+                    RerunCommand(source_task_id=first, good_until=None),
+                    policy(),
+                )
             )
-            assert isinstance(second, RerunEnqueued)
-            assert second.source_task_id == first.new_task_id
-            assert second.rerun_root_task_id == UUID(source)
+            answer = await recorded_answer(connection, second)
+            assert answer.source == 'TASK'
+            assert str(answer.rerun_of_task_id) == str(first)
+            assert str(answer.rerun_root_task_id) == source
 
     @pytest.mark.asyncio
     async def test_policy_resolves_current_class_at_enqueue(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
             await prepare_move_storage(connection, SECOND_CLASS, duration_days=SECOND_DAYS)
             source = await seed_failed_source(connection)
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=None),
                 policy(days=SECOND_DAYS),
-                registered_task_codes={},
             )
-            assert isinstance(outcome, RerunEnqueued)
-            row = await live_row(connection, str(outcome.new_task_id))
+            row = await live_row(connection, str(queued_task_id(result)))
             assert row.retention_class_key == SECOND_CLASS
 
     @pytest.mark.asyncio
-    async def test_unregistered_class_raises_before_any_write(
-        self, terminalization_schema: HistorySchema
+    async def test_unregistered_class_is_refused_before_any_write(
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         """A typo'd class must cost a refused call, not a new task that
-        runs to completion and then has no history partition to land in."""
+        runs to completion and then has no history partition to land in. The
+        refusal writes nothing, so the command id reads as not recorded."""
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
             source = await seed_failed_source(connection)
-            before = (
-                await connection.execute(
-                    text('SELECT count(*) FROM horsies_tasks')
-                )
-            ).scalar_one()
-            with pytest.raises(ValueError, match='is not registered'):
-                await rerun_task_in_async(
-                    connection,
-                    RerunCommand(source_task_id=UUID(source), good_until=None),
-                    policy(days=NEVER_REGISTERED_DAYS),
-                    registered_task_codes={},
-                )
-            after = (
-                await connection.execute(
-                    text('SELECT count(*) FROM horsies_tasks')
-                )
-            ).scalar_one()
-            assert after == before, 'a refused rerun must write nothing'
+            before = await task_count(connection)
+            result = await rerun(
+                app,
+                connection,
+                RerunCommand(source_task_id=UUID(source), good_until=None),
+                policy(days=NEVER_REGISTERED_DAYS),
+            )
+            match result:
+                case Err(
+                    RerunInRefused(
+                        command_id=command_id,
+                        refusal=RerunRetentionClassNotRegistered(
+                            source_task_id=refused_source, class_key=class_key
+                        ),
+                        transaction_after=CallerTransactionAfter.USABLE_NOTHING_WRITTEN,
+                        retry=SendInRetry.IN_NEW_TRANSACTION,
+                    )
+                ):
+                    assert class_key == period_class_key(NEVER_REGISTERED_DAYS)
+                    assert refused_source == UUID(source)
+                case other:
+                    raise AssertionError(f'an unregistered class gave {other!r}')
+            assert await task_count(connection) == before, 'a refused rerun must write nothing'
+            answer = await recorded_answer(connection, command_id.value)
+            assert answer.source == 'NOT_RECORDED'
 
     @pytest.mark.asyncio
     async def test_current_policy_can_decline_retention(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
             source = await seed_failed_source(connection)
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=None),
                 policy(retain=False),
-                registered_task_codes={},
             )
-            assert isinstance(outcome, RerunEnqueued)
-            row = await live_row(connection, str(outcome.new_task_id))
+            row = await live_row(connection, str(queued_task_id(result)))
             assert row.retain_rerun_input is False
             # The input still carries.
             assert row.input == SOURCE_INPUT
 
 
-@pytest.mark.usefixtures('python_family')
 class TestTypedRefusals:
     @pytest.mark.asyncio
     async def test_an_invalid_stored_execution_is_input_corrupt(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
@@ -400,58 +448,59 @@ class TestTypedRefusals:
                 input_text='{}',
                 task_options='{"execution":"PARALLEL"}',
             )
-            count_tasks = text('SELECT count(*) FROM horsies_tasks')
-            before = (await connection.execute(count_tasks)).scalar_one()
+            before = await task_count(connection)
 
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
 
-            assert isinstance(outcome, RerunInputCorrupt)
-            assert outcome.task_id == UUID(source)
-            assert 'stored task options: execution is not one of' in outcome.detail
-            assert (await connection.execute(count_tasks)).scalar_one() == before
+            match refusal_of(result):
+                case RerunInputCorrupt(detail=detail):
+                    assert 'stored task options: execution is not one of' in detail
+                case other:
+                    raise AssertionError(f'{other!r}')
+            assert await task_count(connection) == before
 
     @pytest.mark.asyncio
     async def test_live_source_refuses(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
             live = await insert_live_task(
                 connection, class_key=CLASS_KEY, worker=WORKER
             )
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(live), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
-            assert outcome == RerunSourceLive(task_id=UUID(live))
+            assert refusal_of(result) == RerunSourceLive(source_task_id=UUID(live))
 
     @pytest.mark.asyncio
     async def test_absent_source_classifies(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
             ghost = str(uuid4())
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(ghost), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
-            assert isinstance(outcome, RerunSourceAbsent)
-            assert outcome.task_id == UUID(ghost)
-            assert outcome.reason is TaskAbsenceReason.NOT_CLASSIFIED
+            assert refusal_of(result) == RerunSourceAbsent(
+                source_task_id=UUID(ghost), reason=TaskAbsenceReason.NOT_CLASSIFIED
+            )
 
     @pytest.mark.asyncio
     async def test_completed_source_is_not_eligible(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
@@ -474,20 +523,19 @@ class TestTypedRefusals:
                 )
             ).one()
             assert done.outcome == 'APPLIED'
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(task_id), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
-            assert outcome == RerunNotEligible(
-                task_id=UUID(task_id),
-                reason=NotEligibleReason.COMPLETED_SOURCE,
+            assert refusal_of(result) == RerunNotEligible(
+                source_task_id=UUID(task_id), reason=NotEligibleReason.COMPLETED_SOURCE
             )
 
     @pytest.mark.asyncio
     async def test_workflow_backing_task_is_not_eligible(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
@@ -513,20 +561,19 @@ class TestTypedRefusals:
                 error_code='X',
                 failed_reason='x',
             )
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(task_id), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
-            assert outcome == RerunNotEligible(
-                task_id=UUID(task_id),
-                reason=NotEligibleReason.WORKFLOW_TASK,
+            assert refusal_of(result) == RerunNotEligible(
+                source_task_id=UUID(task_id), reason=NotEligibleReason.WORKFLOW_TASK
             )
 
     @pytest.mark.asyncio
     async def test_declined_input_is_unavailable_with_disposition(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
@@ -543,20 +590,19 @@ class TestTypedRefusals:
                 error_code='X',
                 failed_reason='x',
             )
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
-            assert outcome == RerunInputUnavailable(
-                task_id=UUID(source),
-                disposition='DECLINED_BY_POLICY',
+            assert refusal_of(result) == RerunInputUnavailable(
+                source_task_id=UUID(source), disposition=InputDisposition.DECLINED_BY_POLICY
             )
 
     @pytest.mark.asyncio
     async def test_corrupt_envelope_fails_closed(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
@@ -569,14 +615,17 @@ class TestTypedRefusals:
                 ),
                 {'bad': b'tampered', 'task_id': source},
             )
-            outcome = await rerun_task_in_async(
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
-            assert isinstance(outcome, RerunInputCorrupt)
-            assert 'digest' in outcome.detail
+            match refusal_of(result):
+                case RerunInputCorrupt(detail=detail):
+                    assert 'digest' in detail
+                case other:
+                    raise AssertionError(f'{other!r}')
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -590,6 +639,7 @@ class TestTypedRefusals:
     async def test_refused_value_in_a_stored_envelope_fails_closed(
         self,
         terminalization_schema: HistorySchema,
+        app: Horsies,
         input_text: str,
         detail: str,
     ) -> None:
@@ -598,53 +648,89 @@ class TestTypedRefusals:
             source = await seed_failed_source(
                 connection, input_text=input_text, task_options=None
             )
-            count_tasks = text('SELECT count(*) FROM horsies_tasks')
-            tasks_before = (await connection.execute(count_tasks)).scalar_one()
-            outcome = await rerun_task_in_async(
+            tasks_before = await task_count(connection)
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=None),
                 policy(),
-                registered_task_codes={},
             )
-            assert isinstance(outcome, RerunInputCorrupt)
-            assert detail in outcome.detail
-            tasks_after = (await connection.execute(count_tasks)).scalar_one()
-            assert tasks_after == tasks_before
+            match refusal_of(result):
+                case RerunInputCorrupt(detail=found):
+                    assert detail in found
+                case other:
+                    raise AssertionError(f'{other!r}')
+            assert await task_count(connection) == tasks_before
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_is_usable_and_recorded_at_the_call(
+        self, terminalization_schema: HistorySchema, app: Horsies
+    ) -> None:
+        """A refusal of the source leaves the transaction usable and writes
+        its answer under the returned command id."""
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
+            live = await insert_live_task(
+                connection, class_key=CLASS_KEY, worker=WORKER
+            )
+            result = await rerun(
+                app,
+                connection,
+                RerunCommand(source_task_id=UUID(live), good_until=None),
+                policy(),
+            )
+            match result:
+                case Err(
+                    RerunInRefused(
+                        command_id=command_id,
+                        refusal=RerunSourceLive(source_task_id=live_source),
+                        transaction_after=CallerTransactionAfter.USABLE_ANSWER_WRITTEN,
+                        retry=SendInRetry.WHEN_CAUSE_CLEARS,
+                    )
+                ):
+                    assert live_source == UUID(live)
+                case other:
+                    raise AssertionError(f'a live source gave {other!r}')
+            answer = await recorded_answer(connection, command_id.value)
+            assert (answer.source, answer.answer) == ('ANSWER', 'SOURCE_LIVE')
 
 
-@pytest.mark.usefixtures('python_family')
 class TestKeyedRerun:
     @pytest.mark.asyncio
     async def test_replay_returns_the_committed_rerun(
-        self, terminalization_schema: HistorySchema
+        self, terminalization_schema: HistorySchema, app: Horsies
     ) -> None:
         async with terminalization_schema.engine.begin() as connection:
             await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
             source = await seed_failed_source(connection)
-            first = await rerun_task_in_async(
-                connection,
-                RerunCommand(
-                    source_task_id=UUID(source),
-                    good_until=None,
-                    idempotency_key='retry-batch-7',
-                ),
-                policy(),
-                registered_task_codes={},
+            first = queued_task_id(
+                await rerun(
+                    app,
+                    connection,
+                    RerunCommand(
+                        source_task_id=UUID(source),
+                        good_until=None,
+                        idempotency_key='retry-batch-7',
+                    ),
+                    policy(),
+                )
             )
-            assert isinstance(first, RerunEnqueued)
-            replay = await rerun_task_in_async(
-                connection,
-                RerunCommand(
-                    source_task_id=UUID(source),
-                    good_until=None,
-                    idempotency_key='retry-batch-7',
-                ),
-                policy(),
-                registered_task_codes={},
+            replay = queued_task_id(
+                await rerun(
+                    app,
+                    connection,
+                    RerunCommand(
+                        source_task_id=UUID(source),
+                        good_until=None,
+                        idempotency_key='retry-batch-7',
+                    ),
+                    policy(),
+                )
             )
-            assert replay == RerunKeyReplay(
-                existing_task_id=first.new_task_id
-            )
+            assert replay != first
+            answer = await recorded_answer(connection, replay)
+            assert (answer.source, answer.answer) == ('ANSWER', 'KEY_REPLAYED')
+            assert str(answer.subject_task_id) == str(first)
             count = (
                 await connection.execute(
                     text(
@@ -658,7 +744,7 @@ class TestKeyedRerun:
 
 
 class TestStoredSourceDoesNotDecode:
-    """Stored data that does not parse is an outcome with its cause.
+    """Stored data that does not parse is a refusal with its cause.
 
     The history parent has no status CHECK, so this runs on the broker
     database, where an out-of-band write can store a status that is not a
@@ -672,66 +758,265 @@ class TestStoredSourceDoesNotDecode:
         source = make_task(status=TaskStatus.FAILED)
         await insert_rows(session, source)
         count_tasks = text('SELECT count(*) FROM horsies_tasks')
+        app = suite_app()
+        _ = await install_handle_schema(app)
 
         # The status column holds 9 characters; the value is not a member.
-        async with stored_history_status(session, source.id, 'UNKNOWN'):
-            async with current_resources(broker).engine.begin() as connection:
-                tasks_before = (await connection.execute(count_tasks)).scalar_one()
-                outcome = await rerun_task_in_async(
-                    connection,
-                    RerunCommand(source_task_id=UUID(source.id), good_until=None),
-                    RerunEnqueuePolicy(
-                        retention=timedelta(days=30),
-                        retain_rerun_input=True,
-                        reservation_window=timedelta(hours=24),
-                    ),
-                    registered_task_codes={},
-                )
-                tasks_after = (await connection.execute(count_tasks)).scalar_one()
+        try:
+            async with stored_history_status(session, source.id, 'UNKNOWN'):
+                async with current_resources(broker).engine.begin() as connection:
+                    tasks_before = (await connection.execute(count_tasks)).scalar_one()
+                    result = await rerun(
+                        app,
+                        connection,
+                        RerunCommand(source_task_id=UUID(source.id), good_until=None),
+                        RerunEnqueuePolicy(
+                            retention=timedelta(days=30),
+                            retain_rerun_input=True,
+                            reservation_window=timedelta(hours=24),
+                        ),
+                    )
+                    tasks_after = (await connection.execute(count_tasks)).scalar_one()
+        finally:
+            _ = app.get_broker().close()
 
-        assert isinstance(outcome, RerunSourceCorrupt)
-        assert outcome.task_id == UUID(source.id)
-        assert "'UNKNOWN'" in outcome.detail
+        match refusal_of(result):
+            case RerunSourceCorrupt(detail=detail):
+                assert "'UNKNOWN'" in detail
+            case other:
+                raise AssertionError(f'{other!r}')
         assert tasks_after == tasks_before
 
 
-@pytest.mark.asyncio
-async def test_a_family_row_that_holds_no_client_family_raises_a_contract_violation(
-    terminalization_schema: HistorySchema,
-) -> None:
-    """A family value outside PYTHON, RUST and TYPESCRIPT is corrupt stored data.
-
-    The test writes it past the CHECK ``horsies_client_family_family_known``,
-    which it drops first. The core answers ``RerunUnknownStoredFamily`` with
-    the stored value, and ``rerun_task_in_async`` raises its
-    ``CoreContractViolation`` (subject ``rerun_task_in``) before any write.
-    """
-    async with terminalization_schema.engine.begin() as connection:
-        await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
-        source = await seed_failed_source(connection)
-        _ = await connection.execute(
-            text(
-                'ALTER TABLE horsies_client_family '
-                'DROP CONSTRAINT horsies_client_family_family_known'
+class TestDatabaseFamily:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('stored', ['RUST', 'TYPESCRIPT'])
+    async def test_a_database_of_another_family_is_refused_before_any_write(
+        self, terminalization_schema: HistorySchema, app: Horsies, stored: str
+    ) -> None:
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
+            source = await seed_failed_source(connection)
+            _ = await connection.execute(
+                text('UPDATE horsies_client_family SET family = :family'),
+                {'family': stored},
             )
-        )
-        _ = await connection.execute(
-            text(
-                'INSERT INTO horsies_client_family (only_row, family, recorded_at) '
-                "VALUES (TRUE, 'GO', now())"
-            )
-        )
-        count_tasks = text('SELECT count(*) FROM horsies_tasks')
-        before = (await connection.execute(count_tasks)).scalar_one()
-
-        with pytest.raises(CoreContractViolation) as raised:
-            _ = await rerun_task_in_async(
+            before = await task_count(connection)
+            result = await rerun(
+                app,
                 connection,
                 RerunCommand(source_task_id=UUID(source), good_until=None),
                 policy(),
-                registered_task_codes={},
+            )
+            match result:
+                case Err(
+                    RerunInClientFamilyMismatch(
+                        stored=FamilyRecorded(family=family),
+                        transaction_after=CallerTransactionAfter.USABLE_NOTHING_WRITTEN,
+                        message=message,
+                    )
+                ):
+                    assert family.value == stored
+                    assert 'PYTHON' in message
+                case other:
+                    raise AssertionError(f'another family gave {other!r}')
+            assert await task_count(connection) == before
+
+    @pytest.mark.asyncio
+    async def test_a_database_with_no_family_row_is_refused(
+        self, terminalization_schema: HistorySchema, app: Horsies
+    ) -> None:
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
+            source = await seed_failed_source(connection)
+            _ = await connection.execute(text('DELETE FROM horsies_client_family'))
+            result = await rerun(
+                app,
+                connection,
+                RerunCommand(source_task_id=UUID(source), good_until=None),
+                policy(),
+            )
+            match result:
+                case Err(RerunInClientFamilyMismatch(stored=FamilyNotRecorded())):
+                    pass
+                case other:
+                    raise AssertionError(f'no family row gave {other!r}')
+
+    @pytest.mark.asyncio
+    async def test_a_family_row_that_holds_no_client_family_is_refused(
+        self, terminalization_schema: HistorySchema, app: Horsies
+    ) -> None:
+        """A family value outside PYTHON, RUST and TYPESCRIPT is corrupt stored data.
+
+        The test writes it past the CHECK ``horsies_client_family_family_known``,
+        which it drops first. The first statement answers with the stored
+        value, and the rerun returns ``RerunInUnknownStoredFamily`` before any
+        write.
+        """
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
+            source = await seed_failed_source(connection)
+            _ = await connection.execute(
+                text(
+                    'ALTER TABLE horsies_client_family '
+                    'DROP CONSTRAINT horsies_client_family_family_known'
+                )
+            )
+            _ = await connection.execute(
+                text("UPDATE horsies_client_family SET family = 'GO'")
+            )
+            before = await task_count(connection)
+
+            result = await rerun(
+                app,
+                connection,
+                RerunCommand(source_task_id=UUID(source), good_until=None),
+                policy(),
             )
 
-        assert raised.value.subject == 'rerun_task_in'
-        assert 'horsies_client_family.family holds "GO"' in raised.value.message
-        assert (await connection.execute(count_tasks)).scalar_one() == before
+            match result:
+                case Err(RerunInUnknownStoredFamily(stored='GO', message=message)):
+                    assert 'horsies_client_family.family holds "GO"' in message
+                case other:
+                    raise AssertionError(f'an unknown family gave {other!r}')
+            assert await task_count(connection) == before
+
+
+MOVE_TASK_NAME = 'it.move'
+"""The task name of the rows that ``insert_live_task`` writes."""
+
+
+class _ChargeCode(str, Enum):
+    TRANSIENT = 'TRANSIENT'
+
+
+def retry_options(retry_for: list[str]) -> str:
+    """The stored task options of a source whose retry list is ``retry_for``."""
+    return json.dumps(
+        {
+            'retry_policy': {
+                'max_retries': 1,
+                'intervals_seconds': [1],
+                'backoff_strategy': 'fixed',
+                'jitter': True,
+                'retry_for': retry_for,
+            },
+        },
+        separators=(',', ':'),
+    )
+
+
+def register_move_task(app: Horsies, *, declares_transient: bool) -> None:
+    """Register ``MOVE_TASK_NAME`` on ``app``, with or without ``TRANSIENT``
+    among its declared codes."""
+    if declares_transient:
+
+        @app.task(
+            MOVE_TASK_NAME,
+            error_codes=_ChargeCode,
+            retry_policy=RetryPolicy.fixed([1], retry_for=[_ChargeCode.TRANSIENT]),
+        )
+        def declaring() -> Result[str, TaskError]:
+            return Ok('moved')
+
+        _ = declaring
+    else:
+
+        @app.task(MOVE_TASK_NAME)
+        def not_declaring() -> Result[str, TaskError]:
+            return Ok('moved')
+
+        _ = not_declaring
+
+
+class TestStoredRetryCodes:
+    """The stored retry list of the source is checked against
+    ``Horsies.registered_task_codes()``: a built-in code passes, a custom code
+    passes when the app registers the task and the task declares it."""
+
+    @pytest.mark.asyncio
+    async def test_a_custom_code_that_the_task_declares_is_queued(
+        self, terminalization_schema: HistorySchema, app: Horsies
+    ) -> None:
+        register_move_task(app, declares_transient=True)
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
+            source = await seed_failed_source(
+                connection, task_options=retry_options(['TRANSIENT'])
+            )
+            result = await rerun(
+                app,
+                connection,
+                RerunCommand(source_task_id=UUID(source), good_until=None),
+                policy(),
+            )
+            assert queued_task_id(result) != UUID(source)
+
+    @pytest.mark.asyncio
+    async def test_a_custom_code_that_the_task_does_not_declare_is_refused(
+        self, terminalization_schema: HistorySchema, app: Horsies
+    ) -> None:
+        register_move_task(app, declares_transient=False)
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
+            source = await seed_failed_source(
+                connection, task_options=retry_options(['WORKER_CRASHED', 'TRANSIENT'])
+            )
+            before = await task_count(connection)
+            result = await rerun(
+                app,
+                connection,
+                RerunCommand(source_task_id=UUID(source), good_until=None),
+                policy(),
+            )
+            match result:
+                case Err(
+                    RerunInRetryCodeNotDeclared(
+                        task_name='it.move',
+                        retry_code='TRANSIENT',
+                        transaction_after=CallerTransactionAfter.USABLE_NOTHING_WRITTEN,
+                        retry=SendInRetry.NEVER,
+                    )
+                ):
+                    pass
+                case other:
+                    raise AssertionError(f'an undeclared code gave {other!r}')
+            assert await task_count(connection) == before
+
+    @pytest.mark.asyncio
+    async def test_a_custom_code_of_an_unregistered_task_is_refused(
+        self, terminalization_schema: HistorySchema, app: Horsies
+    ) -> None:
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
+            source = await seed_failed_source(
+                connection, task_options=retry_options(['TRANSIENT'])
+            )
+            result = await rerun(
+                app,
+                connection,
+                RerunCommand(source_task_id=UUID(source), good_until=None),
+                policy(),
+            )
+            match result:
+                case Err(RerunInTaskNotRegistered(task_name='it.move')):
+                    pass
+                case other:
+                    raise AssertionError(f'an unregistered task gave {other!r}')
+
+    @pytest.mark.asyncio
+    async def test_built_in_codes_need_no_registered_task(
+        self, terminalization_schema: HistorySchema, app: Horsies
+    ) -> None:
+        async with terminalization_schema.engine.begin() as connection:
+            await prepare_move_storage(connection, CLASS_KEY, duration_days=CLASS_DAYS)
+            source = await seed_failed_source(
+                connection, task_options=retry_options(['WORKER_CRASHED', 'TASK_TIMEOUT'])
+            )
+            result = await rerun(
+                app,
+                connection,
+                RerunCommand(source_task_id=UUID(source), good_until=None),
+                policy(),
+            )
+            assert queued_task_id(result) != UUID(source)

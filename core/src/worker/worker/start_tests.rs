@@ -730,7 +730,7 @@ async fn a_worker_start_during_a_live_advance_of_its_line_is_refused_at_once() {
         matches!(
             error,
             WorkerError::Broker(BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
-                own,
+                own_line: own,
                 to: target,
             })) if own == RELEASE_LINE && target == to
         ),
@@ -747,4 +747,55 @@ async fn a_worker_start_during_a_live_advance_of_its_line_is_refused_at_once() {
             Some(to.as_sql())
         )
     );
+}
+
+/// A worker that starts on a database of an older release line is refused
+/// at once, with no retry wait, although the refusal is retryable for a
+/// producer: the worker start never retries a refusal of the release line.
+#[tokio::test]
+async fn a_worker_start_on_a_database_of_an_older_line_is_refused_at_once() {
+    use crate::broker::release_line::{ReleaseLineRefusal, RELEASE_LINE};
+    use crate::broker::BrokerError;
+    use crate::worker::WorkerError;
+
+    let pool = crate::test_support::migrated_pool().await;
+    let older = RELEASE_LINE.as_sql() - 1;
+    assert!(older >= 1, "this build's line is 1; no older line exists");
+    sql::query("UPDATE horsies_release_line SET settled_line = $1")
+        .bind(older)
+        .execute(&pool)
+        .await
+        .expect("settle the database at the older line");
+    let worker = worker_on(
+        Arc::new(PostgresBroker::from_test_url(
+            pool.url(),
+            crate::ClientFamily::Rust,
+        )),
+        resilience(60_000, 0),
+    );
+
+    // The start must end within WAIT: a retry would wait at least 45 s (60 s
+    // less the jitter), and a retry budget of 0 sets no end to the retries.
+    let error = match tokio::time::timeout(WAIT, worker.start_database_with_resilience()).await {
+        Err(_elapsed) => panic!(
+            "the worker start did not end within {WAIT:?}: it waits to retry a refusal of the \
+             release line"
+        ),
+        Ok(Ok(outcome)) => {
+            panic!("a worker of a line not admitted yet cannot start: {outcome:?}")
+        }
+        Ok(Err(error)) => error,
+    };
+
+    assert!(
+        matches!(
+            error,
+            WorkerError::Broker(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                own_line: own,
+                ..
+            })) if own == RELEASE_LINE
+        ),
+        "{error}"
+    );
+    assert!(error.is_retryable(), "{error}");
 }

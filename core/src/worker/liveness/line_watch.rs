@@ -5,7 +5,8 @@
 //! - An advance requested from the worker's line: the worker stops claiming
 //!   at once (the watch asks for the stop of the worker), runs its normal
 //!   stop, deletes its own liveness row while it still holds the lock,
-//!   releases the lock, and exits with [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
+//!   releases the lock, and its run completes superseded: the client exits
+//!   with [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`] after its log flush.
 //!   A withdraw of the request during the drain does not undo the stop.
 //! - The database moved past the worker's line while it ran (an advance
 //!   from its line migrating, a settled line above it, or an advance from a
@@ -31,9 +32,12 @@ use tokio_util::sync::CancellationToken;
 use crate::broker::release_line::{LineStage, ReleaseLine};
 
 /// Exit code of a worker process whose release line an advance superseded:
-/// "superseded, do not restart". A build of the newer line replaces it. No
-/// child uses it.
-pub(crate) const RELEASE_LINE_SUPERSEDED_EXIT_CODE: i32 = 82;
+/// "superseded, do not restart". A build of the newer line replaces it. The
+/// CLI of each client exits with it for a `Superseded` run end and for the
+/// boot causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`; the
+/// watchdog of the liveness lock ends the process with it when the database
+/// moved past the worker's line while it ran. No child uses it.
+pub const RELEASE_LINE_SUPERSEDED_EXIT_CODE: i32 = 82;
 
 /// What one read of the stored line means for a worker of line `own`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

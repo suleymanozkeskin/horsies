@@ -68,12 +68,12 @@ describe("app.rerunTask", () => {
   test("gives each outcome of the addon as it is", async () => {
     const outcomes: RerunOutcomeRecord[] = [
       { kind: "enqueued", newTaskId: NEW_TASK_ID, sourceTaskId: SOURCE_TASK_ID, rerunRootTaskId: SOURCE_TASK_ID },
-      { kind: "sourceLive", taskId: SOURCE_TASK_ID },
-      { kind: "sourceAbsent", taskId: SOURCE_TASK_ID, reason: "WITHIN_RETAINED_HISTORY" },
-      { kind: "sourceCorrupt", taskId: SOURCE_TASK_ID, detail: "digest" },
-      { kind: "notEligible", taskId: SOURCE_TASK_ID, reason: "WORKFLOW_TASK" },
-      { kind: "inputUnavailable", taskId: SOURCE_TASK_ID, disposition: "DECLINED_BY_POLICY" },
-      { kind: "inputCorrupt", taskId: SOURCE_TASK_ID, detail: "envelope" },
+      { kind: "sourceLive", sourceTaskId: SOURCE_TASK_ID },
+      { kind: "sourceAbsent", sourceTaskId: SOURCE_TASK_ID, reason: "WITHIN_RETAINED_HISTORY" },
+      { kind: "sourceCorrupt", sourceTaskId: SOURCE_TASK_ID, detail: "digest" },
+      { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "WORKFLOW_TASK" },
+      { kind: "inputUnavailable", sourceTaskId: SOURCE_TASK_ID, disposition: "DECLINED_BY_POLICY" },
+      { kind: "inputCorrupt", sourceTaskId: SOURCE_TASK_ID, detail: "envelope" },
       { kind: "keyReplay", existingTaskId: NEW_TASK_ID },
     ];
 
@@ -83,11 +83,11 @@ describe("app.rerunTask", () => {
   });
 
   test("keyConflict names the task that holds the idempotency key in ownerTaskId", async () => {
-    const outcome: RerunOutcomeRecord = { kind: "keyConflict", taskId: SOURCE_TASK_ID, ownerTaskId: NEW_TASK_ID };
+    const outcome: RerunOutcomeRecord = { kind: "keyConflict", sourceTaskId: SOURCE_TASK_ID, ownerTaskId: NEW_TASK_ID };
 
     assert.deepEqual(await rerunAnswering({ kind: "done", outcome }), {
       ok: true,
-      value: { kind: "keyConflict", taskId: SOURCE_TASK_ID, ownerTaskId: NEW_TASK_ID },
+      value: { kind: "keyConflict", sourceTaskId: SOURCE_TASK_ID, ownerTaskId: NEW_TASK_ID },
     });
   });
 });

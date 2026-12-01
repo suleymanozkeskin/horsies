@@ -22,6 +22,7 @@ export const LAYER_FILES: readonly LayerFile[] = [
   { name: "stored-timeout-refusal", boundSeconds: 600 },
   { name: "retention", boundSeconds: 600 },
   { name: "check-live-command", boundSeconds: 600 },
+  { name: "upgrade-command", boundSeconds: 900 },
   { name: "layer8-health", boundSeconds: 900 },
   { name: "cancel-running", boundSeconds: 900 },
   { name: "event-handlers", boundSeconds: 300 },

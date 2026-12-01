@@ -172,7 +172,7 @@ describe("an SDK that gives upper-case hex ids, with a database", () => {
     );
 
     caller.end();
-    assert.deepEqual(answer, { ok: true, value: { kind: "sourceAbsent", taskId: sourceTaskId, reason: "WITHIN_RETAINED_HISTORY" } });
+    assert.deepEqual(answer, { ok: true, value: { kind: "sourceAbsent", sourceTaskId: sourceTaskId, reason: "WITHIN_RETAINED_HISTORY" } });
   });
 });
 

@@ -34,6 +34,8 @@ from horsies import (
     DatabaseOperationError,
     DatabaseOperationFailed,
     DatabasePayloadMismatch,
+    DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNotYetAdvanced,
     DatabaseSyncCallError,
     Err,
     NoCause,
@@ -170,6 +172,10 @@ def every_enqueue_variant_is_matched(
             return 'input refused'
         case DatabaseAsyncContext():
             return 'async context'
+        case DatabaseReleaseLineAdvanced():
+            return 'the database moved past this build'
+        case DatabaseReleaseLineNotYetAdvanced():
+            return 'the database does not admit this build yet'
         case _ as unreachable:
             assert_never(unreachable)
 

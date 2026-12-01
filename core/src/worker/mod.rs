@@ -24,6 +24,7 @@ pub(crate) mod metrics_endpoint;
 pub(crate) mod probes;
 pub mod profile_fit;
 pub mod queue_cap_hold;
+pub(crate) mod reconnect_flush;
 pub mod recovery;
 pub mod retry;
 pub mod run_end;

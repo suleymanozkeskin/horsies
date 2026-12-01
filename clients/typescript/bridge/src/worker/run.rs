@@ -36,8 +36,8 @@ use horsies_core::worker_manifest::{parse_worker_manifest, WorkerManifest, Worke
 use horsies_core::{
     node_failure_result, run_end_of, subworkflow_load_failed_error, AppConfig, ChildSpecFuture,
     ChildSpecRequest, ChildSpecSource, ChildSpecUnavailable, ClientChildSpec, ClientFamily,
-    ExitDrain, HorsiesError, ProcessExit, RunPhase, Worker, WorkerBootCause, WorkerFailCause,
-    WorkerPlan, WorkerPlanRefused, WorkerRunEnd, WorkerStop, EXIT_DRAIN_BOUND,
+    ExitDrain, HorsiesError, ProcessExit, RunPhase, SupersededReason, Worker, WorkerBootCause,
+    WorkerFailCause, WorkerPlan, WorkerPlanRefused, WorkerRunEnd, WorkerStop, EXIT_DRAIN_BOUND,
 };
 use napi::bindgen_prelude::{BigInt, Object, ToNapiValue};
 use napi::Env;
@@ -375,6 +375,9 @@ pub enum WorkerBootCauseName {
     SpawnerStartFailed,
     ConfigRefused,
     ListenerRefused,
+    ReleaseLineNewer,
+    ReleaseLineSuperseded,
+    ReleaseLineNotYetAdvanced,
 }
 
 impl WorkerBootCauseName {
@@ -396,6 +399,9 @@ impl WorkerBootCauseName {
             WorkerBootCause::SpawnerStartFailed => Self::SpawnerStartFailed,
             WorkerBootCause::ConfigRefused => Self::ConfigRefused,
             WorkerBootCause::ListenerRefused => Self::ListenerRefused,
+            WorkerBootCause::ReleaseLineNewer => Self::ReleaseLineNewer,
+            WorkerBootCause::ReleaseLineSuperseded => Self::ReleaseLineSuperseded,
+            WorkerBootCause::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
         }
     }
 }
@@ -410,6 +416,25 @@ pub enum WorkerFailCauseName {
     PoolFailed,
     BaselineOverLimit,
     ClaimFailed,
+    ReleaseLineNotYetAdvanced,
+}
+
+/// Why a running worker was superseded, as the core names it.
+#[napi(string_enum = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupersededReasonName {
+    AdvanceRequested,
+    AdvancedWhileRunning,
+}
+
+impl SupersededReasonName {
+    /// The name of the core's reason. Pure.
+    fn of(reason: SupersededReason) -> Self {
+        match reason {
+            SupersededReason::AdvanceRequested => Self::AdvanceRequested,
+            SupersededReason::AdvancedWhileRunning => Self::AdvancedWhileRunning,
+        }
+    }
 }
 
 impl WorkerFailCauseName {
@@ -421,6 +446,7 @@ impl WorkerFailCauseName {
             WorkerFailCause::PoolFailed => Self::PoolFailed,
             WorkerFailCause::BaselineOverLimit => Self::BaselineOverLimit,
             WorkerFailCause::ClaimFailed => Self::ClaimFailed,
+            WorkerFailCause::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
         }
     }
 }
@@ -433,33 +459,52 @@ impl WorkerFailCauseName {
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkerRunEnded {
-    /// The run ended at a stop request, after the drain.
-    Stopped,
+    /// The run ended at a stop request, after the drain. `exit_code` is the
+    /// core's exit code of the end.
+    Stopped { exit_code: i32 },
     /// The start failed; the worker claimed nothing. `message` names the
     /// subject and the cause.
     BootFailed {
         cause: WorkerBootCauseName,
         message: String,
+        exit_code: i32,
     },
     /// The worker was ready, then failed; its running tasks drained first.
     Failed {
         cause: WorkerFailCauseName,
         message: String,
+        exit_code: i32,
+    },
+    /// An advance to the release line `to_line` superseded the worker's
+    /// line; it stopped. `exit_code` is the core's exit code of the end.
+    Superseded {
+        to_line: u32,
+        reason: SupersededReasonName,
+        exit_code: i32,
     },
 }
 
 impl WorkerRunEnded {
-    /// The record of the core's run end. Pure.
+    /// The record of the core's run end, with the core's exit code of the
+    /// end (`WorkerRunEnd::exit().code()`). Pure.
     fn of(end: WorkerRunEnd) -> Self {
+        let exit_code = end.exit().code();
         match end {
-            WorkerRunEnd::Stopped => Self::Stopped,
+            WorkerRunEnd::Stopped => Self::Stopped { exit_code },
             WorkerRunEnd::BootFailed { cause, message } => Self::BootFailed {
                 cause: WorkerBootCauseName::of(cause),
                 message,
+                exit_code,
             },
             WorkerRunEnd::Failed { cause, message } => Self::Failed {
                 cause: WorkerFailCauseName::of(cause),
                 message,
+                exit_code,
+            },
+            WorkerRunEnd::Superseded { to_line, reason } => Self::Superseded {
+                to_line: u32::from(to_line.get()),
+                reason: SupersededReasonName::of(reason),
+                exit_code,
             },
         }
     }
@@ -628,6 +673,7 @@ fn not_listed(request: &ChildSpecRequest) -> Result<ClientChildSpec, ChildSpecUn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horsies_core::RELEASE_LINE;
 
     const CONFIG: &str = r#"{"database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 86400000000, "database": {"database_url": "postgresql://127.0.0.1:55432/horsies"}, "worker_profiles": {"io": {"isolated": {"kind": "isolated_children", "count": 1}}}}"#;
 
@@ -814,29 +860,55 @@ mod tests {
     }
 
     #[test]
-    fn each_run_end_maps_to_its_record() {
+    fn each_run_end_maps_to_its_record_and_the_exit_code_of_the_core() {
+        let stopped = WorkerRunEnd::Stopped;
+        let stopped_code = stopped.exit().code();
         assert_eq!(
-            WorkerRunEnded::of(WorkerRunEnd::Stopped),
-            WorkerRunEnded::Stopped
+            WorkerRunEnded::of(stopped),
+            WorkerRunEnded::Stopped {
+                exit_code: stopped_code
+            }
         );
+        let boot = WorkerRunEnd::BootFailed {
+            cause: WorkerBootCause::ChildHookFailed,
+            message: "hook".to_owned(),
+        };
+        let boot_code = boot.exit().code();
         assert_eq!(
-            WorkerRunEnded::of(WorkerRunEnd::BootFailed {
-                cause: WorkerBootCause::ChildHookFailed,
-                message: "hook".to_owned(),
-            }),
+            WorkerRunEnded::of(boot),
             WorkerRunEnded::BootFailed {
                 cause: WorkerBootCauseName::ChildHookFailed,
                 message: "hook".to_owned(),
+                exit_code: boot_code,
             }
         );
+        let failed = WorkerRunEnd::Failed {
+            cause: WorkerFailCause::RunnerHeartbeatLost,
+            message: "beats".to_owned(),
+        };
+        let failed_code = failed.exit().code();
         assert_eq!(
-            WorkerRunEnded::of(WorkerRunEnd::Failed {
-                cause: WorkerFailCause::RunnerHeartbeatLost,
-                message: "beats".to_owned(),
-            }),
+            WorkerRunEnded::of(failed),
             WorkerRunEnded::Failed {
                 cause: WorkerFailCauseName::RunnerHeartbeatLost,
                 message: "beats".to_owned(),
+                exit_code: failed_code,
+            }
+        );
+    }
+
+    #[test]
+    fn a_superseded_end_carries_the_exit_code_82_of_the_core() {
+        let superseded = WorkerRunEnd::Superseded {
+            to_line: RELEASE_LINE,
+            reason: SupersededReason::AdvanceRequested,
+        };
+        assert_eq!(
+            WorkerRunEnded::of(superseded),
+            WorkerRunEnded::Superseded {
+                to_line: u32::from(RELEASE_LINE.get()),
+                reason: SupersededReasonName::AdvanceRequested,
+                exit_code: 82,
             }
         );
     }

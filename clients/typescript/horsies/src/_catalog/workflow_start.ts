@@ -7,6 +7,8 @@ export const WorkflowStartErrorCode = {
   WORKFLOW_COMMAND_CONFLICT: "WORKFLOW_COMMAND_CONFLICT",
   ENQUEUE_FAILED: "ENQUEUE_FAILED",
   ASYNC_CONTEXT: "ASYNC_CONTEXT",
+  RELEASE_LINE_ADVANCED: "RELEASE_LINE_ADVANCED",
+  RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
 } as const;
 
 export type WorkflowStartErrorCode = (typeof WorkflowStartErrorCode)[keyof typeof WorkflowStartErrorCode];

@@ -69,6 +69,8 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1018: 'start refusal',
     1019: 'send in',
     1020: 'worker capabilities',
+    1021: 'rerun in',
+    1022: 'rerun in validate',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""
@@ -420,7 +422,7 @@ async def test_migrations_off_runs_no_statement(database_url: str) -> None:
     match await _initialize(database_url, schema_mode=SchemaMode.OBSERVE_ONLY):
         case Err(message):
             assert 'is not yet admitted' in message
-            assert 'no release line' in message
+            assert 'no horsies schema' in message
         case Ok():
             pytest.fail('a database with no release line admitted an OBSERVE_ONLY broker')
     connection = await _connect(database_url)

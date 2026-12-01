@@ -285,7 +285,9 @@ pub async fn read_and_route<R: ClaimStatesReader>(
 
 /// Act on one step of the router. Returns what each route of the step did,
 /// and whether the router goes on. The beat pass of a step of misses is
-/// confirmed when the read answered for every miss.
+/// confirmed when the read answered for every miss; otherwise it is
+/// recorded as a pass whose misses were not read
+/// ([`crate::worker::runner_beats::PassCoverage::read_failed`]).
 pub async fn on_step<R: ClaimStatesReader>(
     step: RouterStep,
     live: &LiveDispatches,
@@ -325,11 +327,14 @@ pub async fn on_step<R: ClaimStatesReader>(
             let read = read_and_route(live, reader, &runs).await;
             match read.coverage {
                 ReadCoverage::EveryRunRead => pass.confirm(),
-                ReadCoverage::PartsFailed { failed } => tracing::warn!(
-                    failed_parts = failed,
-                    misses = runs.len(),
-                    "the beat pass whose misses were not all read does not count as covered",
-                ),
+                ReadCoverage::PartsFailed { failed } => {
+                    tracing::warn!(
+                        failed_parts = failed,
+                        misses = runs.len(),
+                        "the beat pass whose misses were not all read does not count as covered",
+                    );
+                    pass.read_failed();
+                }
             }
             (StepEnd::Continue, read.routed)
         }

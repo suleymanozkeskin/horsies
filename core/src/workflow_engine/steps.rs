@@ -602,10 +602,11 @@ pub(crate) enum CancelOutcome {
 /// ([`run_producer_write_alone`]).
 ///
 /// Errors: [`WorkflowError::Broker`] when the statement failed (nothing of it
-/// committed, or its outcome is unknown: `OutcomeUnknown`; `HR001` when the
-/// database admits a newer release line, `55H02` when an older one or the
-/// advance migrations run; `ReleaseLineAdvanced` when an advance dropped the
-/// function that this build calls); [`WorkflowError::StepContract`] for a
+/// committed, or its outcome is unknown: `OutcomeUnknown`;
+/// `ReleaseLineAdvanced` when the database admits a newer release line or an
+/// advance dropped the function that this build calls;
+/// `ReleaseLineNotYetAdvanced` when it admits an older one or the advance
+/// migrations run; `HR001` or `55H02` when the line read failed); [`WorkflowError::StepContract`] for a
 /// row outside the function's contract. Does not check the client family;
 /// the caller does.
 pub(crate) async fn pause(
@@ -851,13 +852,16 @@ pub(crate) async fn run_alone(
 }
 
 /// Runs one producer write alone, in autocommit, as [`run_alone`] with
-/// [`CheckoutClass::Batch`]. A statement that the server refused because it
-/// names a missing function or table reads the stored release line once,
-/// before the same deadline as the write ([`classify_producer_failure`]):
-/// [`BrokerError::ReleaseLineAdvanced`] when an advance moved the database
-/// past this build's line.
+/// [`CheckoutClass::Batch`]. A statement that the write fence refused
+/// (`HR001`, `55H02`), or that the server refused because it names a missing
+/// function or table, reads the stored release line once, before the same
+/// deadline as the write ([`classify_producer_failure`]):
+/// [`BrokerError::ReleaseLineAdvanced`] when the database moved past this
+/// build's line, [`BrokerError::ReleaseLineNotYetAdvanced`] when it does not
+/// admit this build's line yet.
 ///
-/// Errors: as [`run_alone`], and [`BrokerError::ReleaseLineAdvanced`].
+/// Errors: as [`run_alone`], [`BrokerError::ReleaseLineAdvanced`] and
+/// [`BrokerError::ReleaseLineNotYetAdvanced`].
 pub(crate) async fn run_producer_write_alone(
     broker: &PostgresBroker,
     statement: &BoundStatement<'_>,
@@ -937,15 +941,15 @@ pub(crate) async fn run_in_transaction<D: StepDisposition>(
 }
 
 /// Runs one producer write in a transaction, as [`run_in_transaction`] with
-/// [`CheckoutClass::Batch`]. A failed statement of the unit that the server
-/// refused because it names a missing function or table reads the stored
-/// release line once, before the same deadline as the unit, after the
-/// transaction was discarded ([`classify_producer_failure`]):
-/// [`BrokerError::ReleaseLineAdvanced`] when an advance moved the database
-/// past this build's line.
+/// [`CheckoutClass::Batch`]. A failed statement of the unit that the write
+/// fence refused (`HR001`, `55H02`), or that the server refused because it
+/// names a missing function or table, reads the stored release line once,
+/// before the same deadline as the unit, after the transaction was discarded
+/// ([`classify_producer_failure`]): [`BrokerError::ReleaseLineAdvanced`] or
+/// [`BrokerError::ReleaseLineNotYetAdvanced`].
 ///
-/// Errors: as [`run_in_transaction`], and
-/// [`BrokerError::ReleaseLineAdvanced`].
+/// Errors: as [`run_in_transaction`], [`BrokerError::ReleaseLineAdvanced`]
+/// and [`BrokerError::ReleaseLineNotYetAdvanced`].
 pub(crate) async fn run_producer_write_in_transaction<D: StepDisposition>(
     broker: &PostgresBroker,
     statement: &BoundStatement<'_>,

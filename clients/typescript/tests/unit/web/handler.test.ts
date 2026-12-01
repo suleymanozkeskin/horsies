@@ -338,6 +338,19 @@ describe("the response", () => {
     assert.equal(response.headers.get("content-length"), null);
     assert.equal(await response.text(), "{}");
   });
+
+  test("keeps the 503 of an action that the release line refuses, with the core's code in the body", async () => {
+    const body = JSON.stringify({ code: "RELEASE_LINE_INCOMPATIBLE", detail: "the database is at release line 3" });
+
+    const response = responseOf({
+      status: 503,
+      headers: [{ name: "content-type", value: "application/json" }],
+      body: new TextEncoder().encode(body),
+    });
+
+    assert.equal(response.status, 503);
+    assert.equal(await response.text(), body);
+  });
 });
 
 describe("the settings of the core handler", () => {

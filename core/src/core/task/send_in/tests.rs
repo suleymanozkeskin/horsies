@@ -411,7 +411,7 @@ fn each_refusal_becomes_its_send_error() {
     assert!(matches!(
         error,
         TaskSendInError::ReleaseLineAdvanced {
-            own,
+            own_line: own,
             seen: LineAdvanceSeen::FenceAnswered,
             ..
         } if own == RELEASE_LINE
@@ -651,7 +651,7 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
         (
             TaskSendInError::ReleaseLineAdvanced {
                 stored: stage,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::FenceAnswered,
             },
             UsableNothingWritten,
@@ -660,7 +660,7 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
         (
             TaskSendInError::ReleaseLineAdvanced {
                 stored: stage,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::MissingFunction {
                     sql_state: SqlStateCode::parse("42883").unwrap(),
                 },
@@ -671,7 +671,7 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
         (
             TaskSendInError::ReleaseLineNotYetAdvanced {
                 stored: LineStage::NotSettled,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
             },
             UsableNothingWritten,
             SendInRetry::AfterLineSettles,

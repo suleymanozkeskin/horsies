@@ -27,20 +27,20 @@ fn stored(stage: LineStage, holder: AdvanceHolder) -> LineReading {
 fn not_yet(stored: StoredLine) -> LineVerdict {
     LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
         stored,
-        own: line(OWN),
+        own_line: line(OWN),
     })
 }
 
 fn newer(stored: LineStage) -> LineVerdict {
     LineVerdict::Refuse(ReleaseLineRefusal::Newer {
         stored,
-        own: line(OWN),
+        own_line: line(OWN),
     })
 }
 
 fn superseded(to: i32) -> LineVerdict {
     LineVerdict::Refuse(ReleaseLineRefusal::Superseded {
-        own: line(OWN),
+        own_line: line(OWN),
         to: line(to),
     })
 }
@@ -155,13 +155,40 @@ fn the_decision_of_an_installing_process_follows_every_row_of_the_table() {
         );
     }
     for role in [LineRole::Worker, LineRole::Other] {
-        for reading in [LineReading::NoLineTable, LineReading::NotSettled] {
+        for reading in [LineReading::NoSchema, LineReading::NotSettled] {
             assert_eq!(
                 line_verdict(reading, own, role, mode),
                 LineVerdict::Current,
                 "{role:?}, {reading:?}"
             );
         }
+    }
+}
+
+/// A horsies schema with no release line table (a chain before the release
+/// line) refuses every process, in both modes: only `horsies upgrade`
+/// installs into it. An empty database admits an install only.
+#[test]
+fn a_schema_before_the_release_line_refuses_every_process_and_an_empty_database_an_observer() {
+    let own = line(OWN);
+    for role in [LineRole::Worker, LineRole::Other] {
+        for mode in [LineCheckMode::Install, LineCheckMode::NoInstall] {
+            assert_eq!(
+                line_verdict(LineReading::SchemaBeforeLine, own, role, mode),
+                not_yet(StoredLine::SchemaBeforeLine),
+                "{role:?}, {mode:?}"
+            );
+        }
+        assert_eq!(
+            line_verdict(LineReading::NoSchema, own, role, LineCheckMode::Install),
+            LineVerdict::Current,
+            "{role:?}"
+        );
+        assert_eq!(
+            line_verdict(LineReading::NoSchema, own, role, LineCheckMode::NoInstall),
+            not_yet(StoredLine::NoSchema),
+            "{role:?}"
+        );
     }
 }
 
@@ -186,11 +213,16 @@ fn the_decision_of_a_process_that_does_not_install_refuses_where_no_line_settled
         );
     }
     for role in [LineRole::Worker, LineRole::Other] {
-        assert_eq!(
-            line_verdict(LineReading::NoLineTable, own, role, mode),
-            not_yet(StoredLine::NoLineTable),
-            "{role:?}"
-        );
+        for (reading, stored) in [
+            (LineReading::NoSchema, StoredLine::NoSchema),
+            (LineReading::SchemaBeforeLine, StoredLine::SchemaBeforeLine),
+        ] {
+            assert_eq!(
+                line_verdict(reading, own, role, mode),
+                not_yet(stored),
+                "{role:?}, {reading:?}"
+            );
+        }
         assert_eq!(
             line_verdict(LineReading::NotSettled, own, role, mode),
             not_yet(StoredLine::Stage(LineStage::NotSettled)),
@@ -237,7 +269,7 @@ fn each_holder_text_is_its_holder_and_no_row_is_no_settled_line() {
 fn a_refusal_names_the_build_line_and_the_stored_line() {
     let newer = ReleaseLineRefusal::Newer {
         stored: LineStage::Settled { line: line(3) },
-        own: line(2),
+        own_line: line(2),
     }
     .to_string();
     assert!(
@@ -245,16 +277,18 @@ fn a_refusal_names_the_build_line_and_the_stored_line() {
         "{newer}"
     );
     let not_yet = ReleaseLineRefusal::NotYetAdvanced {
-        stored: StoredLine::NoLineTable,
-        own: line(2),
+        stored: StoredLine::SchemaBeforeLine,
+        own_line: line(2),
     }
     .to_string();
     assert!(
-        not_yet.contains("release line 2") && not_yet.contains("no release line"),
+        not_yet.contains("release line 2")
+            && not_yet.contains("a horsies schema before the release line")
+            && not_yet.contains("run horsies upgrade with this build"),
         "{not_yet}"
     );
     let superseded = ReleaseLineRefusal::Superseded {
-        own: line(2),
+        own_line: line(2),
         to: line(3),
     }
     .to_string();
@@ -377,7 +411,7 @@ async fn a_withdraw_that_meets_a_live_advance_supersedes_the_worker() {
         assert_eq!(
             refusal_of(checked),
             ReleaseLineRefusal::Superseded {
-                own: line(OWN),
+                own_line: line(OWN),
                 to: line(3),
             },
             "{answer:?}"
@@ -408,8 +442,15 @@ fn the_read_under_the_install_lock_continues_refuses_or_names_a_change() {
         LockedLineVerdict::Continue
     );
     assert_eq!(
-        line_verdict_under_install_lock(LineReading::NoLineTable, own, LineRole::Worker),
+        line_verdict_under_install_lock(LineReading::NoSchema, own, LineRole::Worker),
         LockedLineVerdict::Continue
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(LineReading::SchemaBeforeLine, own, LineRole::Worker),
+        LockedLineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::SchemaBeforeLine,
+            own_line: own,
+        })
     );
     let settled_older = LineStage::Settled { line: line(1) };
     assert_eq!(
@@ -420,7 +461,7 @@ fn the_read_under_the_install_lock_continues_refuses_or_names_a_change() {
         ),
         LockedLineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
             stored: StoredLine::Stage(settled_older),
-            own,
+            own_line: own,
         })
     );
     assert_eq!(
@@ -545,7 +586,7 @@ async fn a_worker_is_superseded_while_the_advance_holder_lives_and_writes_nothin
     assert_eq!(
         refusal,
         ReleaseLineRefusal::Superseded {
-            own: RELEASE_LINE,
+            own_line: RELEASE_LINE,
             to,
         }
     );
@@ -571,7 +612,7 @@ async fn every_process_of_the_line_is_superseded_while_the_advance_migrates() {
             assert_eq!(
                 refusal_of(check(&pool, RELEASE_LINE, role, mode).await),
                 ReleaseLineRefusal::Superseded {
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                     to,
                 },
                 "{role:?} {mode:?}"
@@ -593,7 +634,7 @@ async fn a_build_of_another_line_is_refused_at_once_in_both_directions() {
         refusal_of(check(&pool, next, LineRole::Worker, LineCheckMode::Install).await),
         ReleaseLineRefusal::NotYetAdvanced {
             stored: StoredLine::Stage(settled),
-            own: next,
+            own_line: next,
         }
     );
     // The database moves to the next line; this build is then older.
@@ -614,7 +655,7 @@ async fn a_build_of_another_line_is_refused_at_once_in_both_directions() {
         ),
         ReleaseLineRefusal::Newer {
             stored: LineStage::Settled { line: next },
-            own: RELEASE_LINE,
+            own_line: RELEASE_LINE,
         }
     );
     assert_eq!(
@@ -623,9 +664,10 @@ async fn a_build_of_another_line_is_refused_at_once_in_both_directions() {
     );
 }
 
-/// A database with no schema has no line table: an install continues (it
-/// creates the table and settles this build's line), and a process that
-/// does not install is refused as not yet advanced.
+/// An empty database has no line table and no migration bookkeeping table
+/// (`LineReading::NoSchema`): an install continues (it creates the table and
+/// settles this build's line), and a process that does not install is
+/// refused as not yet advanced.
 #[tokio::test]
 async fn a_database_with_no_line_table_admits_an_install_only() {
     let database = TestDatabase::create_empty().await;
@@ -653,11 +695,65 @@ async fn a_database_with_no_line_table_admits_an_install_only() {
     assert_eq!(
         refusal_of(observed),
         ReleaseLineRefusal::NotYetAdvanced {
-            stored: StoredLine::NoLineTable,
-            own: RELEASE_LINE,
+            stored: StoredLine::NoSchema,
+            own_line: RELEASE_LINE,
         }
     );
     installing.expect("an install continues on a database with no line table");
+}
+
+/// A database with the migration bookkeeping table and no release line
+/// table (a chain that ends before the release line;
+/// `LineReading::SchemaBeforeLine`) refuses an installing worker and an
+/// observer as not yet advanced, and writes nothing.
+#[tokio::test]
+async fn a_schema_before_the_release_line_refuses_an_install_on_a_database() {
+    let database = TestDatabase::create_empty().await;
+    let client = database.connect().await;
+    client
+        .batch_execute(
+            "CREATE TABLE horsies_migrations (version bigint PRIMARY KEY);
+             INSERT INTO horsies_migrations VALUES (1000);",
+        )
+        .await
+        .expect("a bookkeeping table of a chain before the release line");
+    let core = core_pool_for_test_url(database.url());
+    let deadline = core.caller_work_deadline();
+    let mut refusals = Vec::new();
+    for mode in [LineCheckMode::Install, LineCheckMode::NoInstall] {
+        refusals.push(refusal_of(
+            check_line_at_first_operation(&core, RELEASE_LINE, LineRole::Worker, mode, deadline)
+                .await,
+        ));
+    }
+    core.close();
+    let rows: i64 = client
+        .query_one("SELECT count(*) FROM horsies_migrations", &[])
+        .await
+        .expect("read the bookkeeping rows")
+        .get(0);
+    drop(client);
+    database.drop().await;
+
+    for refusal in refusals {
+        assert_eq!(
+            refusal,
+            ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::SchemaBeforeLine,
+                own_line: RELEASE_LINE,
+            }
+        );
+    }
+    assert_eq!(rows, 1);
+}
+
+/// The ledger read decides the reading of a database with no line table.
+#[test]
+fn the_reading_without_a_line_table_needs_its_one_row() {
+    assert!(matches!(
+        reading_without_line_table(&[]),
+        Err(RowDecodeError::Shape { .. })
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -692,7 +788,7 @@ async fn an_observing_broker_reads_the_line_once_at_its_first_operation() {
     assert!(
         matches!(
             refused,
-            BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own, .. }) if own == RELEASE_LINE
+            BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own_line: own, .. }) if own == RELEASE_LINE
         ),
         "{refused:?}"
     );

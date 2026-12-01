@@ -53,12 +53,19 @@ export type { WorkflowHandleError, WorkflowReadError } from "./handle-error.ts";
 
 export type { StartOptions } from "./start.ts";
 
-export type { StartEnqueueFailed, WorkflowStartError } from "./start-error.ts";
+export type {
+  RetryableStartError,
+  StartEnqueueFailed,
+  StartReleaseLineNotYetAdvanced,
+  WorkflowStartError,
+} from "./start-error.ts";
 
 export type {
   WorkflowStartCommandConflict,
   WorkflowStartEnqueueFailed,
   WorkflowStartIdConflict,
+  WorkflowStartReleaseLineAdvanced,
+  WorkflowStartReleaseLineNotYetAdvanced,
   WorkflowStartValidationFailed,
 } from "../_catalog/workflow_start_errors.ts";
 

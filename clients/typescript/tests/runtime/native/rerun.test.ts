@@ -74,7 +74,7 @@ describe("app.rerunTask with a database", () => {
 
     assert.deepEqual(await area.rerunTask(commandFor(taskId), POLICY), {
       ok: true,
-      value: { kind: "sourceAbsent", taskId, reason: "WITHIN_RETAINED_HISTORY" },
+      value: { kind: "sourceAbsent", sourceTaskId: taskId, reason: "WITHIN_RETAINED_HISTORY" },
     });
   });
 
@@ -83,7 +83,7 @@ describe("app.rerunTask with a database", () => {
 
     assert.deepEqual(await area.rerunTask(commandFor(taskId), POLICY), {
       ok: true,
-      value: { kind: "sourceAbsent", taskId, reason: "NOT_CLASSIFIED" },
+      value: { kind: "sourceAbsent", sourceTaskId: taskId, reason: "NOT_CLASSIFIED" },
     });
   });
 

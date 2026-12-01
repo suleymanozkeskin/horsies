@@ -67,6 +67,7 @@ SHAPES: Final[tuple[ClassShape, ...]] = (
     ClassShape(result_types.DatabaseAsyncContext, broker_errors.DatabaseAsyncContext, (('message', False),), 'ASYNC_CONTEXT', never_retryable=True),
     ClassShape(result_types.DatabaseListenerDisabled, broker_errors.DatabaseListenerDisabled, (('message', False),), 'LISTENER_DISABLED', never_retryable=True),
     ClassShape(result_types.DatabaseWaitInsideTask, broker_errors.DatabaseWaitInsideTask, (('message', False),), 'WAIT_INSIDE_TASK', never_retryable=True),
+    ClassShape(result_types.DatabaseReleaseLineAdvanced, broker_errors.DatabaseReleaseLineAdvanced, (('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_ADVANCED', never_retryable=True),
     ClassShape(handle_types.WorkflowHandleNotFound, workflow_handle_errors.WorkflowHandleNotFound, (('message', False), ('workflow_id', True),), 'WORKFLOW_NOT_FOUND', never_retryable=True),
     ClassShape(handle_types.WorkflowHandleDatabaseOperationFailed, workflow_handle_errors.WorkflowHandleDatabaseOperationFailed, (('message', False), ('retryable', True), ('workflow_id', True), ('cause', False),), 'DATABASE_OPERATION_FAILED', never_retryable=False),
     ClassShape(handle_types.WorkflowHandleStoredDataInvalid, workflow_handle_errors.WorkflowHandleStoredDataInvalid, (('message', False), ('workflow_id', True), ('cause', False),), 'STORED_DATA_INVALID', never_retryable=True),
@@ -85,7 +86,31 @@ SHAPES: Final[tuple[ClassShape, ...]] = (
     ClassShape(start_types.WorkflowStartCommandConflict, workflow_start_errors.WorkflowStartCommandConflict, (('message', False), ('workflow_name', True), ('workflow_id', True),), 'WORKFLOW_COMMAND_CONFLICT', never_retryable=True),
     ClassShape(start_types.WorkflowStartEnqueueFailed, workflow_start_errors.WorkflowStartEnqueueFailed, (('message', False), ('retryable', True), ('workflow_name', True), ('workflow_id', True), ('cause', False),), 'ENQUEUE_FAILED', never_retryable=False),
     ClassShape(start_types.WorkflowStartAsyncContext, workflow_start_errors.WorkflowStartAsyncContext, (('message', False), ('workflow_name', True), ('workflow_id', True),), 'ASYNC_CONTEXT', never_retryable=True),
+    ClassShape(start_types.WorkflowStartReleaseLineAdvanced, workflow_start_errors.WorkflowStartReleaseLineAdvanced, (('message', False), ('workflow_name', True), ('workflow_id', True), ('stored', True), ('own_line', True),), 'RELEASE_LINE_ADVANCED', never_retryable=True),
+    ClassShape(task_send_types.TaskSendReleaseLineAdvanced, task_send_errors.TaskSendReleaseLineAdvanced, (('task_id', True), ('payload', False), ('message', False), ('stored', True), ('own_line', True),), 'RELEASE_LINE_ADVANCED', never_retryable=True),
 )
+
+
+# The release line classes that the same call can complete after the advance
+# settles: `retryable` is a class value, True.
+ALWAYS_RETRYABLE: Final[tuple[tuple[type, type, str], ...]] = (
+    (result_types.DatabaseReleaseLineNotYetAdvanced, broker_errors.DatabaseReleaseLineNotYetAdvanced, 'RELEASE_LINE_NOT_YET_ADVANCED'),
+    (task_send_types.TaskSendReleaseLineNotYetAdvanced, task_send_errors.TaskSendReleaseLineNotYetAdvanced, 'RELEASE_LINE_NOT_YET_ADVANCED'),
+    (start_types.WorkflowStartReleaseLineNotYetAdvanced, workflow_start_errors.WorkflowStartReleaseLineNotYetAdvanced, 'RELEASE_LINE_NOT_YET_ADVANCED'),
+)
+
+
+@pytest.mark.parametrize(('public', 'generated', 'member'), ALWAYS_RETRYABLE, ids=lambda value: getattr(value, '__name__', str(value)))
+def test_a_release_line_not_yet_advanced_class_is_always_retryable(
+    public: type,
+    generated: type,
+    member: str,
+) -> None:
+    assert public is generated
+    assert getattr(generated, 'retryable') is True
+    assert getattr(generated, 'code').name == member
+    names = [item.name for item in dataclasses.fields(generated)]
+    assert names[-2:] == ['stored', 'own_line']
 
 
 @pytest.mark.parametrize('shape', SHAPES, ids=lambda shape: shape.generated.__name__)

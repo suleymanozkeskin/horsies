@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1020).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1022).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -33,6 +33,8 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1018 | `core/migrations/1018_start_refusal.sql` | The charge of a start refused for good: `horsies_finish_failed_attempt` gains the claimed-row rule `CHARGE` (a `CLAIMED` row of the caller's claim is charged as a `RUNNING` row is), and the new `horsies_charge_refused_start` records the identity of the worker that holds the claim on a `CLAIMED` row, then writes the attempt with the retry or the terminal failure. `horsies_release_unstarted_attempt` takes a fourth argument, the reclaim wait (the worker sends 1 s to 1.25 s): the released row gets `next_retry_at` = now + the wait and is not claimed before it; `enqueued_at` and the retry count are kept |
 | 1019 | `core/migrations/1019_send_in.sql` | The send of a task in the caller's transaction: `horsies_send_in` (the release-line fence, then the installation id of the caller's handle, then the refusal of a command id that a task or an answer holds already with `23505`, then the retention class, then the send, each answer a returned row), the table `horsies_command_answers` (the answer of a key replay or a key conflict; it expires after the retention period of the send's class), `horsies_command_result` (the answer of a command: its answer row, else its task, else `NOT_RECORDED`) and `horsies_command_answer_cleanup`; `horsies_key_reservation_claim` reads a found reservation `FOR KEY SHARE` (it read it `FOR UPDATE`), so the end of the key's task does not wait for a transaction that replayed the key or was refused by it |
 | 1020 | `core/migrations/1020_worker_capabilities.sql` | The capability of each live worker: the table `horsies_worker_capabilities` (one row per distinct set of registered task names, claimed queues and served execution classes, keyed by its SHA-256), and three columns on `horsies_worker_liveness` (`capability_hash`, `draining`, `lock_free_seen_at`). `horsies_take_worker_liveness` takes the capability and writes it with the generation. `horsies_mark_worker_draining` sets the drain flag. `horsies_release_unregistered_claims` returns claims of task names that the claiming worker does not register to the queue, with a reclaim delay, while a live worker that is not draining can run them, and answers `NO_CAPABLE_WORKER` otherwise. `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_skip_task_names`, the task names whose rows the pass neither plans nor takes. `horsies_forget_ended_worker_liveness` marks an ended worker at its first sweep, deletes its row after its regain bound, and deletes capabilities that no worker names |
+| 1021 | `core/migrations/1021_rerun_in.sql` | The rerun of a terminal task in the caller's transaction, as a command whose id is the id of the new task: `horsies_rerun_in_read` (the release-line fence, then the installation id of the caller's handle, then the source read of `horsies_rerun_source_read`; it writes nothing), `horsies_rerun_in` (the new task with the lineage `RERUN` for an eligible source), `horsies_rerun_in_refusal` (the recorded refusal of a source) and `horsies_rerun_command_result` (the recorded answer of one rerun command, with the lineage of its task); each answer is a returned row. `horsies_command_answers` gets the nullable columns `answer_detail` and `source_task_id`, and its CHECK `horsies_command_answers_answer_shape` admits the answers of the kind `TASK_RERUN` (dropped and added again `NOT VALID`) |
+| 1022 | `core/migrations/1022_rerun_in_validate.sql` | Validates the CHECK `horsies_command_answers_answer_shape` of 1021, in its own transaction |
 
 The files of migration 1000:
 
@@ -575,14 +577,17 @@ replicates, so a promoted standby keeps the id; a database restored from a dump 
 ## horsies_command_answers
 
 The answer of a command that a statement answered with something other than its own new row. One row per command.
-Migration 1019 adds it.
+Migration 1019 adds it; migration 1021 adds the answers of a rerun (`TASK_RERUN`) and the columns `answer_detail` and
+`source_task_id`.
 
 | Column | Type | Description |
 | ------ | ---- | ----------- |
 | `command_id` | `uuid` PK | The id of the command; for a task send, the id of the task that the send would create |
-| `command_kind` | `varchar(16)` | `TASK_SEND` |
-| `answer` | `varchar(32)` | `KEY_REPLAYED` (the key holds the task `subject_task_id` with the same command), `KEY_CONFLICT` (with another command) |
-| `subject_task_id` | `uuid` | The task that holds the key |
+| `command_kind` | `varchar(16)` | `TASK_SEND` or `TASK_RERUN` |
+| `answer` | `varchar(32)` | `KEY_REPLAYED` (the key holds the task `subject_task_id` with the same command), `KEY_CONFLICT` (with another command); for `TASK_RERUN` also a refusal of the source: `SOURCE_LIVE`, `SOURCE_ABSENT`, `NOT_ELIGIBLE`, `INPUT_UNAVAILABLE`, `SOURCE_CORRUPT`, `INPUT_CORRUPT` |
+| `subject_task_id` | `uuid` | The task that holds the key; `NULL` for a refusal of the source |
+| `answer_detail` | `text` | The detail of a refusal of the source (at most 1024 bytes): the absence reason, the reason it is not eligible, the stored input disposition, or why it is corrupt; `NULL` for the key answers and for `SOURCE_LIVE` |
+| `source_task_id` | `uuid` | The source task of a `TASK_RERUN` answer; `NULL` for `TASK_SEND` |
 | `recorded_at` | `timestamptz` | The time of the answering statement |
 | `expires_at` | `timestamptz` | `recorded_at` plus the retention period of the send's class; `NULL` for `forever` |
 
@@ -591,7 +596,9 @@ row: its task is the answer. A send whose retention class is not registered writ
 unused, and a new transaction can send it once the class is registered. `horsies_command_result(p_command_id)`
 answers `ANSWER` (an unexpired row), else `TASK` (a live or history task holds the id), else `NOT_RECORDED`. An answer
 past `expires_at` reads as not recorded; the reaper's key reservation cleanup deletes it
-(`horsies_command_answer_cleanup`).
+(`horsies_command_answer_cleanup`). `horsies_rerun_in` and `horsies_rerun_in_refusal` write the rows of a rerun in the
+same way; `horsies_rerun_command_result(p_command_id)` reads them, and for a task it also returns the task's rerun
+lineage.
 
 ## horsies_schedule_state
 

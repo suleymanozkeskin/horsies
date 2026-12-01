@@ -25,6 +25,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::listener::notify_task_queue;
 use crate::broker::pools::OpenPools;
 use crate::broker::PostgresBroker;
+use crate::worker::executor::slots::dispatch::AttemptLog;
 use crate::worker::retry::{JITTER_FRACTION, RECLAIM_FLOOR};
 
 /// The longest wait before the next claim of a released unstarted row:
@@ -81,17 +82,20 @@ pub(crate) struct ReclaimWakes {
 }
 
 impl ReclaimWakes {
-    /// Wake `queue_name` when the row of `task_id`, released now with the
-    /// wait `delay`, is due: the first release of a queue with no pending
-    /// wake starts a chain of wakes, one `pg_notify` per wake in autocommit
-    /// on the main core pool of `broker`, as open now, from a spawned task;
-    /// a later release joins the chain. A failed wake is logged: the row is
-    /// PENDING and the poll of the worker finds it.
+    /// Wake `queue_name` when the row of `task_id`, whose attempt `log`
+    /// was released now with the wait `delay`, is due: the first release of
+    /// a queue with no pending wake starts a chain of wakes, one `pg_notify`
+    /// per wake in autocommit on the main core pool of `broker`, as open
+    /// now, from a spawned task; a later release joins the chain. A failed
+    /// wake is logged with the task and the attempt of the release that
+    /// began the chain: the row is PENDING and the poll of the worker finds
+    /// it.
     pub(crate) fn wake_when_due(
         &self,
         broker: &PostgresBroker,
         queue_name: &str,
         task_id: Uuid,
+        log: AttemptLog,
         delay: Duration,
     ) {
         let now = Instant::now();
@@ -105,6 +109,8 @@ impl ReclaimWakes {
                 self.forget(queue_name);
                 tracing::warn!(
                     task_id = %task_id,
+                    attempt = log.attempt.get(),
+                    trace_id = log.trace_id.log_field(),
                     queue = %queue_name,
                     error = %error,
                     "the wake of queue {queue_name} after the release of an unstarted attempt is \
@@ -119,6 +125,7 @@ impl ReclaimWakes {
             statement_log: broker.statement_log(),
             queue_name: queue_name.to_owned(),
             task_id,
+            log,
         };
         let _chain = tokio::spawn(chain.run(at));
     }
@@ -173,6 +180,9 @@ struct WakeChain {
     queue_name: String,
     /// The task whose release began the chain: the payload of each wake.
     task_id: Uuid,
+    /// The attempt of `task_id` that the release returned to the queue,
+    /// for the log record of a failed wake.
+    log: AttemptLog,
 }
 
 impl WakeChain {
@@ -211,6 +221,8 @@ impl WakeChain {
         {
             tracing::warn!(
                 task_id = %self.task_id,
+                attempt = self.log.attempt.get(),
+                trace_id = self.log.trace_id.log_field(),
                 queue = %self.queue_name,
                 error = %error,
                 "the wake of queue {} after the release of an unstarted attempt failed: {error}; \

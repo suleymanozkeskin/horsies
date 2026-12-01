@@ -98,7 +98,7 @@ The rules are on [Concurrency](/horsies/workers/concurrency/#process-recycling).
 | `drainTimeoutMs` | 1 to 86,400,000 (24 hours). At the deadline the worker kills the children that still run a task |
 | `parentCpu: "ownCore"` | The worker process runs on one physical core and the children on the other CPUs. Linux only: the start fails on another platform or with fewer than 2 physical cores |
 
-Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
+Set the stop window of the supervisor to at least the worker stop bound. The bound includes the drain timeout, and the worker logs it at start. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor) and [Supervisor](/horsies/workers/worker-architecture/#supervisor).
 
 ### Held Results Budget
 
@@ -280,8 +280,12 @@ Nothing starts before step 4. The command exits with code 1 and writes the cause
 | The profile set is refused, or `--profile` names no profile of the app; the report lists the profile names | Yes |
 | The connection settings fail the database config check | Yes |
 | The core of this process refused the call | Yes |
-| The start failed, for example with `CHILD_HOOK_FAILED`; the worker claimed nothing | The worker claimed nothing |
+| The start failed, for example with `CHILD_HOOK_FAILED` or `RELEASE_LINE_NOT_YET_ADVANCED`; the worker claimed nothing | The worker claimed nothing |
 | The worker was ready, then failed; its running tasks drained first | No |
+
+A run that an advance of the release line superseded is an orderly end like a stop: the run result is `ok` with `{ kind: "superseded", toLine, reason, exitCode }`, not an error.
+
+The command exits with code 82 ("superseded") when an advance of the release line superseded the running worker, after its drain, and when the start failed with `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`. See [Exit Code 82](/horsies/typescript/cli/#exit-code-82).
 
 ## Things to Avoid
 

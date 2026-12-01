@@ -175,6 +175,27 @@ pub enum NotEligibleReason {
     WorkflowTask,
 }
 
+impl NotEligibleReason {
+    /// The wire text, as the clients and the answer of a rerun command name
+    /// the reason.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CompletedSource => "COMPLETED_SOURCE",
+            Self::WorkflowTask => "WORKFLOW_TASK",
+        }
+    }
+
+    /// The reason of its wire text, or `None` for a text that names no
+    /// reason. Pure.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "COMPLETED_SOURCE" => Some(Self::CompletedSource),
+            "WORKFLOW_TASK" => Some(Self::WorkflowTask),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RerunOutcome {
     Enqueued {
@@ -183,10 +204,10 @@ pub enum RerunOutcome {
         rerun_root_task_id: Uuid,
     },
     SourceLive {
-        task_id: Uuid,
+        source_task_id: Uuid,
     },
     SourceAbsent {
-        task_id: Uuid,
+        source_task_id: Uuid,
         reason: TaskAbsenceReason,
     },
     /// The source history row does not decode: a stored status that is not a
@@ -194,23 +215,23 @@ pub enum RerunOutcome {
     /// the staged read does not define. Nothing is written; a repeat gives the
     /// same outcome until the stored row or the server changes.
     SourceCorrupt {
-        task_id: Uuid,
+        source_task_id: Uuid,
         detail: String,
     },
     NotEligible {
-        task_id: Uuid,
+        source_task_id: Uuid,
         reason: NotEligibleReason,
     },
     InputUnavailable {
-        task_id: Uuid,
+        source_task_id: Uuid,
         disposition: String,
     },
     InputCorrupt {
-        task_id: Uuid,
+        source_task_id: Uuid,
         detail: String,
     },
     KeyConflict {
-        task_id: Uuid,
+        source_task_id: Uuid,
         owner_task_id: Uuid,
     },
     KeyReplay {
@@ -229,17 +250,17 @@ pub enum RerunError {
     Statement(#[from] StatementFailure),
     /// A statement of the rerun met a missing function or table (SQLSTATE
     /// `42883` or `42P01`), and the stored release line moved past this
-    /// build's line (`own`): an advance dropped a function that this build
+    /// build's line (`own_line`): an advance dropped a function that this build
     /// calls. `stored` is the line that the database settled, or migrates
     /// to. Nothing committed. Not retryable: this build cannot write into the
     /// database until a build of the line replaces it.
     #[error(
-        "the database advanced to release line {stored}; this build of release line {own} cannot \
+        "the database advanced to release line {stored}; this build of release line {own_line} cannot \
          rerun here ({cause})"
     )]
     ReleaseLineAdvanced {
         stored: crate::broker::release_line::ReleaseLine,
-        own: crate::broker::release_line::ReleaseLine,
+        own_line: crate::broker::release_line::ReleaseLine,
         cause: StatementFailure,
     },
     /// A row of the source read or the key claim does not have the shape its

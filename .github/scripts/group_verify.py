@@ -42,9 +42,9 @@ from typing import IO, Any, Generic, TypeVar
 
 import tomllib
 
-# The bounds of the revert-check file. The matrix of the workflow has at most
-# 256 jobs; MAX_CHECKS keeps one run within what 8 parallel runners finish.
-MAX_CHECKS = 64
+# The bounds of the revert-check file. GitHub runs at most 256 jobs from one
+# matrix, so one run holds every revert check of a group up to that bound.
+MAX_CHECKS = 256
 MAX_CHECK_FILE_BYTES = 1024 * 1024
 MAX_MUTATED_FILE_BYTES = 8 * 1024 * 1024
 MAX_COMMAND_CHARS = 4000

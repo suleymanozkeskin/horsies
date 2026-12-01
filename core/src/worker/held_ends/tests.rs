@@ -22,6 +22,7 @@ fn registry(count: usize, bytes: u64) -> HeldEnds {
     HeldEnds::new(
         capacity(count),
         ResolvedHeldResults::Budget(budget(bytes)),
+        crate::worker::reconnect_flush::LockRegains::new(),
         WorkerTelemetry::Off,
     )
 }
@@ -108,6 +109,7 @@ fn a_worker_with_no_budget_holds_no_end() {
     let ends = HeldEnds::new(
         capacity(4),
         ResolvedHeldResults::NotHeld,
+        crate::worker::reconnect_flush::LockRegains::new(),
         WorkerTelemetry::Off,
     );
     assert!(matches!(ends.reserve(bytes(1)), Reservation::NoBudget));
@@ -217,6 +219,7 @@ fn the_held_bytes_gauge_follows_the_reservations() {
     let ends = HeldEnds::new(
         capacity(4),
         ResolvedHeldResults::Budget(budget(1_000)),
+        crate::worker::reconnect_flush::LockRegains::new(),
         watched.telemetry.clone(),
     );
     assert_eq!(gauge(), 0.0);
@@ -383,6 +386,7 @@ fn the_held_ends_gauge_follows_the_reservations() {
     let ends = HeldEnds::new(
         capacity(4),
         ResolvedHeldResults::Budget(budget(1_000)),
+        crate::worker::reconnect_flush::LockRegains::new(),
         watched.telemetry.clone(),
     );
     assert_eq!(gauge(), 0.0);

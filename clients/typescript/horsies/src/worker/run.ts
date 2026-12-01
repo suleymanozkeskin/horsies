@@ -10,7 +10,8 @@
 //    child spec source that the app registers there builds the sub-workflow children), and the stop on `SIGTERM`
 //    and `SIGINT`. The stop handlers stay until the process ends: `cli.run` ends it after the log wait.
 //
-// Each failure is one `WorkerRunError` variant; nothing starts before step 5. A defect of the package follows the
+// Each failure is one `WorkerRunError` variant; nothing starts before step 5. A run that a stop request ended and a run
+// that an advance of the release line superseded are orderly ends: each is a `WorkerEnded` variant on the ok side. A defect of the package follows the
 // defect rule (`raiseDefect`): in a worker process it aborts. The JavaScript thread stays free during the run: the
 // core runs on its own threads, and the run's Promise keeps the event loop alive.
 
@@ -22,6 +23,7 @@ import { staticCheck } from "../check/static-check.ts";
 import type {
   NativePreparedWorker,
   SeatIsolateMemory,
+  SupersededReasonName,
   WorkerBootCauseName,
   WorkerFailCauseName,
   WorkerPreparation,
@@ -61,10 +63,28 @@ export type WorkerStart = {
   readonly metricsEndpoint: MetricsEndpoint;
 };
 
-/** The worker ran until a stop request and drained. */
-export type WorkerStopped = { readonly kind: "stopped" };
+/**
+ * How a worker run ended in order. `exitCode` is the exit code that the core gives to the end, and the `worker` command
+ * exits with it.
+ */
+export type WorkerEnded =
+  /** The worker ran until a stop request and drained. */
+  | { readonly kind: "stopped"; readonly exitCode: number }
+  /**
+   * An advance to the release line `toLine` superseded the line of this build: the worker stopped claiming and
+   * drained. A build of the newer line replaces it; a supervisor must not restart this build.
+   */
+  | {
+      readonly kind: "superseded";
+      readonly toLine: number;
+      readonly reason: SupersededReasonName;
+      readonly exitCode: number;
+    };
 
-/** Why a worker run ended without a stop request. The `worker` command exits 1 for each. */
+/**
+ * Why a worker run did not end in order. `bootFailed` and `failed` are run ends of the core: each carries `exitCode`, the exit code that the core gives to the end, and the `worker` command exits with it. Every
+ * other error is a refusal before the run; the command exits 1 for it (`workerExitCode`).
+ */
 export type WorkerRunError =
   /** The static check refused the app (the `worker-startup` report). Nothing started. */
   | { readonly kind: "checkRefused"; readonly report: CheckReport }
@@ -87,9 +107,19 @@ export type WorkerRunError =
   /** The core of this process refused the call: it could not start, it stopped, or this process is a fork. */
   | { readonly kind: "coreRefused"; readonly error: CoreError }
   /** The start failed; the worker claimed nothing. */
-  | { readonly kind: "bootFailed"; readonly cause: WorkerBootCauseName; readonly message: string }
+  | {
+      readonly kind: "bootFailed";
+      readonly cause: WorkerBootCauseName;
+      readonly message: string;
+      readonly exitCode: number;
+    }
   /** The worker was ready, then failed; its running tasks drained first. */
-  | { readonly kind: "failed"; readonly cause: WorkerFailCauseName; readonly message: string };
+  | {
+      readonly kind: "failed";
+      readonly cause: WorkerFailCauseName;
+      readonly message: string;
+      readonly exitCode: number;
+    };
 
 /** What the worker run does that has effects. The process gives the addon's; a test gives fakes. */
 export interface WorkerRunDeps {
@@ -113,7 +143,7 @@ export async function runWorkerOf(
   context: AppContext,
   start: WorkerStart,
   deps: WorkerRunDeps,
-): Promise<Result<WorkerStopped, WorkerRunError>> {
+): Promise<Result<WorkerEnded, WorkerRunError>> {
   deps.setWorkerPanicRule();
   deps.setLogLevel(start.logLevel);
 
@@ -194,7 +224,7 @@ function preparationResult(prepare: () => WorkerPreparation): Result<NativePrepa
  * Step 5: the run, with the stop handlers installed first. The handlers stay after the run: a later signal during
  * the log wait of `cli.run` writes its line only, and the default action of the signal does not end the process.
  */
-async function runPrepared(worker: NativePreparedWorker, deps: WorkerRunDeps): Promise<Result<WorkerStopped, WorkerRunError>> {
+async function runPrepared(worker: NativePreparedWorker, deps: WorkerRunDeps): Promise<Result<WorkerEnded, WorkerRunError>> {
   deps.stopOnSignals(() => deps.requestStop(worker));
 
   const ended = await withCoreRefusalAsync(async () => deps.run(worker));
@@ -203,14 +233,16 @@ async function runPrepared(worker: NativePreparedWorker, deps: WorkerRunDeps): P
 }
 
 /** The outcome of a run end. Pure. */
-export function outcomeOf(ended: WorkerRunEnded): Result<WorkerStopped, WorkerRunError> {
+export function outcomeOf(ended: WorkerRunEnded): Result<WorkerEnded, WorkerRunError> {
   switch (ended.kind) {
     case "stopped":
-      return ok({ kind: "stopped" });
+      return ok({ kind: "stopped", exitCode: ended.exitCode });
     case "bootFailed":
-      return err({ kind: "bootFailed", cause: ended.cause, message: ended.message });
+      return err({ kind: "bootFailed", cause: ended.cause, message: ended.message, exitCode: ended.exitCode });
     case "failed":
-      return err({ kind: "failed", cause: ended.cause, message: ended.message });
+      return err({ kind: "failed", cause: ended.cause, message: ended.message, exitCode: ended.exitCode });
+    case "superseded":
+      return ok({ kind: "superseded", toLine: ended.toLine, reason: ended.reason, exitCode: ended.exitCode });
     default:
       return unreachable(ended);
   }
@@ -265,6 +297,11 @@ export function workerRunErrorText(error: WorkerRunError): string {
     default:
       return unreachable(error);
   }
+}
+
+/** The line that the `worker` command writes to stderr for a superseded run end. Pure. */
+export function workerSupersededText(ended: Extract<WorkerEnded, { readonly kind: "superseded" }>): string {
+  return `worker superseded (${ended.reason}): an advance to release line ${String(ended.toLine)} superseded this build; do not restart this build`;
 }
 
 /** The worker functions of the addon that the worker run calls. A test gives fakes. */

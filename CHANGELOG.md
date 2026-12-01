@@ -8,6 +8,308 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Breaking (TypeScript): a superseded worker run is an orderly end, not
+  an error.** The run of `<entry> worker` returns `ok` with
+  `{ kind: "superseded", toLine, reason, exitCode }` next to
+  `{ kind: "stopped", exitCode }` (the type `WorkerEnded`, which replaces
+  `WorkerStopped`), and the `superseded` variant is removed from
+  `WorkerRunError`. The command still writes its line, waits for the core
+  log records, and exits with the `exitCode` of the run end (82).
+
+- **Core: the finalize batcher bounds the bytes of a batch and its queue,
+  and the held ends flush with a jitter after a reconnect.** One batched
+  plain-success statement carries at most 64 rows and at most 8 MiB of
+  result envelopes; a row above 8 MiB is written alone, never refused and
+  never split. The queue of the batcher is bounded by
+  `max(2 x claim budget, seats + claim budget + 1)`, strictly above the held
+  ends plus the tasks in flight; the earlier bound, `2 x claim budget`, was
+  full with 16 held ends and 16 tasks in flight on a worker of 16 seats with
+  no prefetch buffer and a claimed limit at most the seats, and the next
+  submit stopped the worker. A submit on a full queue no longer stops the
+  worker: the row is not queued and not sent, a held end sends it again
+  within its span, an end that is not held ends its span, and the new
+  counter `horsies.finalize.queue_full` (Prometheus
+  `horsies_finalize_queue_full_total`) counts it. A row joins a batch when
+  at least `runner_heartbeat_interval_ms` less 250 ms of its span is left,
+  so a batch statement's deadline is cut by at most 250 ms; before, the one
+  send of an end that is not held (every end under
+  `OutageTolerance.none()`) always had less than that left at the take and
+  was written in a statement of its own. When the liveness lock is
+  confirmed again after a loss, each held end that waits between two sends
+  waits a random time from 0 to `min(5 s, half of the time left in its
+  span)` before its send, and for 5 s the batcher runs its steady flushers
+  only: no surge flusher starts, and a running surge flusher takes no new
+  batch.
+
+- **Release line: run end, exit code 82, send and start errors, web
+  code (Python, Rust).** A worker whose release line an advance superseded
+  no longer ends the process in the core: its run returns
+  `WorkerRunEnd::Superseded { to_line, reason }`, where `to_line` is the
+  line that superseded it (Python `WorkerSuperseded`; Rust
+  `WorkerEnded::Superseded`, an orderly end in the `Ok` of `run_worker`;
+  `SupersededReason` is `ADVANCE_REQUESTED` or `ADVANCED_WHILE_RUNNING`),
+  and `horsies worker` writes its logs, then exits 82 ("superseded, do not
+  restart"). A worker that finds the database
+  moved past its line while it runs exits 82 at once from its liveness
+  watchdog, with no drain; when its stop ends first, the run ends
+  `Superseded` with `ADVANCED_WHILE_RUNNING`, also after a stop error. New
+  start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED` (exit 82)
+  and `RELEASE_LINE_NOT_YET_ADVANCED` (exit 1) replace `DATABASE_REFUSED`
+  for a start that the release line refuses; a line that moved back while
+  the worker ran ends it with the new fail cause
+  `RELEASE_LINE_NOT_YET_ADVANCED` (exit 1). The core gives the exit code
+  of each run end (`WorkerRunEnd::exit`, `WorkerExit`; Python
+  `exit_code` on each run end record), and each CLI exits with it;
+  `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the exit-code catalog. A
+  send or a workflow start that the release line refuses is
+  `RELEASE_LINE_ADVANCED` (the database moved past this build; never
+  retryable; the resend methods refuse it) or
+  `RELEASE_LINE_NOT_YET_ADVANCED` (retryable; `resend` and `resend_start`
+  accept it), each with `stored` (the stored line that the refusal read:
+  `StoredLine` in Rust, its text in Python) and `own_line`:
+  `TaskSendError::ReleaseLineAdvanced` / `ReleaseLineNotYetAdvanced`,
+  `WorkflowStartError::ReleaseLineAdvanced` / `ReleaseLineNotYetAdvanced`,
+  Python `TaskSendReleaseLineAdvanced`, `TaskSendReleaseLineNotYetAdvanced`,
+  `WorkflowStartReleaseLineAdvanced`,
+  `WorkflowStartReleaseLineNotYetAdvanced`, `DatabaseReleaseLineAdvanced`
+  and `DatabaseReleaseLineNotYetAdvanced`. A producer write or a schedule
+  fire that the write fence refuses (`HR001`, `55H02`) reads the stored
+  stage once within the deadline of the write (`horsies_release_line_stage()`,
+  no `pg_locks` read) and is `BrokerError::ReleaseLineAdvanced` or the new
+  `BrokerError::ReleaseLineNotYetAdvanced`; a failed read keeps the
+  statement refusal. A refused schedule fire keeps the schedule due; it no
+  longer moves the schedule past its slot. A line that the database does
+  not admit yet is retryable wherever it is found; a worker start still
+  refuses it at once. The monitoring app refuses an action with HTTP 503
+  and code `RELEASE_LINE_INCOMPATIBLE` when the stored release line does not
+  admit this build, and `/api/meta` shows the actions disabled with that
+  reason; the schema version and the line are read in one probe read
+  (kept for 60 s, a failed read for 5 s). Breaking: new variants in
+  `WorkerRunEnd`, `WorkerBootCause`, `WorkerFailCause`, `TaskSendError`,
+  `TaskSendErrorCode`, `WorkflowStartError`, `WorkflowStartErrorCode`,
+  `DatabaseOperationError`, `DatabaseErrorCode`, `ScheduleFireError` and
+  `BrokerError`; `BrokerError::ReleaseLineAdvanced`
+  carries `stored: StoredLine` and `own_line`; `Worker::run` returns
+  `WorkerRunCompleted`; Rust `Horsies::run_worker` returns
+  `Result<WorkerEnded, WorkerRunError>` (`WorkerEnded::Stopped` or
+  `WorkerEnded::Superseded`), and `WorkerStopped` is removed; the documented exit contract of `horsies worker`
+  was 0 or 1. Start the worker again after exit code 82, with a wait. An
+  abandoned advance request (the upgrade run died during the drain) has no
+  holder: a restarted older worker withdraws it, or an operator runs the
+  upgrade again.
+
+- **`horsies upgrade`: the operator command that advances the release line
+  (Python, Rust). Breaking: an install into a schema before the release line
+  is refused.** `horsies upgrade` (Python) and `<binary> upgrade` (Rust)
+  advance the release line of the app's database to the line of the build
+  (the core operation `PostgresBroker::upgrade`). The run needs two
+  connections of the session pool at once (`pool_size + max_overflow` below
+  2 ends with `SESSION_POOL_TOO_SMALL` before any write). It holds the
+  advance holder lock on a session of its own (a second run ends with
+  `ADVANCE_IN_PROGRESS`), reads the stored line and:
+  - no release line (an empty database, a schema before migration 1012, or
+    the line table with no row) and no live worker: installs the chain and
+    settles the build's line (`FIRST_LINE_SETTLED`); with a live worker of an
+    earlier build, read before the install and again under the install lock:
+    `WORKERS_WITHOUT_RELEASE_LINE`, nothing installed;
+  - at the build's line: applies the pending migrations of the line
+    (`ALREADY_SETTLED`);
+  - at an older line: writes the advance request, waits while the workers of
+    the older line drain (one read every 5 s; a worker whose lock is free is
+    waited its owner-gone span, also after its row is gone), writes
+    `MIGRATING`, runs the pending migrations under the install lock and
+    settles in the transaction of the last one, or alone when the advance has
+    no migration (`SETTLED`). The wait ends at the largest, over the waited
+    workers, of the sum of 5 s, the recorded lock release bound and the
+    owner-gone span, plus 10 s and `pool_timeout_seconds`
+    (`OLDER_LINE_WORKERS_LIVE`, the request stays). At default bounds with
+    one host that sum is 747.5 s. A live worker of a build before the release
+    line ends the drain with `WORKERS_WITHOUT_RELEASE_LINE`; `MIGRATING` that
+    meets its lock wait on the line table 3 times ends it with
+    `LINE_TABLE_LOCK_WAIT_EXHAUSTED`. Each end in the drain names both ways
+    out: run `horsies upgrade` again, or start one worker of the older line,
+    which withdraws the request;
+  - an abandoned request of the build's line continues the drain; an
+    abandoned request to another line is withdrawn and replaced;
+    `MIGRATING` to the build's line continues at the install;
+  - a database ahead of the build: `RELEASE_LINE_NEWER`; `MIGRATING` to
+    another line: `ADVANCE_CONFLICT`. Neither writes.
+
+  The other ends are `LOCK_WAIT_EXHAUSTED`, `INSTALL_FAILED`, `LINE_CHANGED`,
+  `DATABASE_UNAVAILABLE`, `POOL_SETTINGS_REFUSED`, `ROW_DECODE` and
+  `INTERRUPTED`. `SIGTERM` and
+  `SIGINT` cancel a run at its next safe point (an install that started runs
+  to its end); `INTERRUPTED` names what stays: nothing written, the request
+  (a rerun continues the drain, an older worker that starts withdraws it), or
+  `MIGRATING` (a rerun installs and settles). Exit status 0 with the report
+  on stdout for `SETTLED`, `FIRST_LINE_SETTLED` and `ALREADY_SETTLED`, 1 with
+  the report on stderr otherwise. The process install at the first
+  operation of a worker or a producer now refuses a database that holds the
+  migration bookkeeping table and no release line table (a schema before
+  migration 1012) with `ReleaseLineRefusal::NotYetAdvanced`, in every schema
+  mode; an empty database still installs and settles the build's line. This
+  also refuses a fresh install that stopped before migration 1012 (for
+  example a lost connection during the first install): `horsies upgrade`
+  completes it. `StoredLine::NoLineTable` is replaced by `NoSchema` and
+  `SchemaBeforeLine`, and the refusal text names `horsies upgrade`.
+
+- **TypeScript: `<entry> upgrade`.** `cli.run(app)` runs `horsies upgrade` as
+  the command `upgrade [--log-level LEVEL]` (default `INFO`): the core
+  operation on a core handle of its own (schema mode `OBSERVE_ONLY`; the run
+  does its own install), closed at the end. The command prints the core's
+  report: on stdout with exit code 0 for `SETTLED`, `FIRST_LINE_SETTLED` and
+  `ALREADY_SETTLED`, on stderr with exit code 1 for every other outcome, and
+  `CORE_CALL_REFUSED` with exit code 1 when the core of the process refuses
+  the run. The core writes the outcome name in the last record of the run
+  (logger `horsies.cli`). The first `SIGTERM` or `SIGINT` cancels the run at
+  its next safe point; a later signal writes one line and changes nothing. The
+  `horsies` bin refuses `upgrade` and names the entry.
+
+- **TypeScript: release line run end, exit code 82, send and start
+  errors.** The worker run of `<entry> worker` ends `superseded` (with the
+  target line and the reason `ADVANCE_REQUESTED` or `ADVANCED_WHILE_RUNNING`) when
+  an advance of the release line superseded it, and a start can fail with
+  `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` or
+  `RELEASE_LINE_NOT_YET_ADVANCED`. Each run end carries `exitCode`, the
+  exit code that the core gives to the end, and `<entry> worker` exits with
+  it after the bounded wait of `cli.run` for the core log records: 0 for a
+  stop, 82 ("superseded") for a superseded run and for the
+  start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`, 1 for
+  each other end. `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the
+  generated exit-code catalog. `TaskSendError` gains
+  `TaskSendReleaseLineAdvanced` and `TaskSendReleaseLineNotYetAdvanced`,
+  and `WorkflowStartError` gains `WorkflowStartReleaseLineAdvanced` and
+  `WorkflowStartReleaseLineNotYetAdvanced`, each with `stored` (the stored
+  line as text) and `ownLine` (a `number`, 1 to 65535; a core value outside
+  that range is a defect of the bridge and throws). `app.resend` takes
+  `RELEASE_LINE_NOT_YET_ADVANCED` (`RetryableSendError`), and
+  `app.resendStart` takes it as `RetryableStartError<R>`; the automatic
+  resend of `resendOnTransientError` does not send it again. The web
+  handler gives the core's 503 `RELEASE_LINE_INCOMPATIBLE` unchanged.
+  Breaking: new members in `TaskSendError`, `SendFailure`,
+  `RetryableSendError`, `WorkflowStartError` and `DatabaseErrorCode`; the
+  parameter of `app.resendStart` is `RetryableStartError<R>`; the
+  documented exit codes of `<entry> worker` were 0, 1 and 2; the field `own`
+  of the `app.sendIn` errors `releaseLineAdvanced` and
+  `releaseLineNotYetAdvanced` is now `ownLine`.
+
+- **Rerun in the caller's transaction is a command (Python, Rust).** A rerun
+  in a transaction that the caller owns now has the shape of a send in it,
+  and its answer is read after the commit. Rust:
+  `horsies::rerun::rerun_task_in(&app, &mut AppTransaction::new(&mut caller,
+  &core), &command, &policy)`; Python: `app.rerun_task_in(AppTransaction(
+  connection, database="core"), command, policy)` and
+  `rerun_task_in_async(...)` (the transaction is positional-only). The call
+  returns `Queued` with the command id, the id of the new task (Rust
+  `RerunCommandId`, a `CommandId<RerunApplied, RerunRefused>`; Python
+  `CommandId[RerunApplied, RerunRefused]`), which is not the command id of a
+  task send. It never commits, rolls back or changes a setting. Two
+  statements run on the caller's transaction: `horsies_rerun_in_read` (the
+  write fence, the installation check, then the source read) and, decided
+  from its row, `horsies_rerun_in` (the new task, lineage `RERUN`) or
+  `horsies_rerun_in_refusal` (the refusal of the source, recorded). Each
+  checks the release line and the installation before it reads or writes,
+  and each answer is a row, so a refusal leaves the transaction usable. A
+  refusal that the statements know returns at the call
+  (`RerunInError::Refused` / `RerunInRefused`, with the command id) and is
+  recorded as a `horsies_command_answers` row of kind `TASK_RERUN`:
+  `SourceLive`, `SourceAbsent`, `SourceCorrupt`, `NotEligible`,
+  `InputUnavailable`, `InputCorrupt`, `KeyConflict`. Every refusal carries
+  the source task id; the detail of a corrupt source or input is a
+  `RefusalDetail` (control characters escaped, at most 1024 bytes,
+  `REFUSAL_DETAIL_MAX_BYTES`), and the disposition of an unavailable input
+  is the generated catalog `InputDisposition` (`OVER_BOUND`,
+  `DECLINED_BY_POLICY`, `NEVER_ELIGIBLE`). A retention class that is not
+  registered (`RetentionClassNotRegistered`) writes nothing and reads as not
+  recorded. `command_result` reads a rerun's answer: `RerunApplied`
+  (`Enqueued` with the source and the root of the new task, also after the
+  task moved to history, or `KeyReplayed`), `RerunRefused`, or not recorded;
+  a recorded answer lives for the retention period of the rerun's class.
+  Rust `horsies::rerun::parse_rerun_command_id` and Python
+  `app.parse_rerun_command_id` read a stored id back. Every `RerunInError`
+  states the caller's transaction after it and its retry rule, and has a
+  code of the new generated catalog `RerunInErrorCode` (module `send_in`); a
+  command id that cannot be minted is `ValidationFailed`, as for a send. The
+  client family is the generated catalog `ClientFamily` (module `send_in`;
+  Python `StrEnum`; members `PYTHON`, `RUST` and `TYPESCRIPT`). Rust
+  `TaskSendInFailure` and `RerunInFailure` are both public. Breaking:
+  - A rerun in the caller's transaction needs the app database of the
+    transaction declared in `app_databases`; without it the call is
+    `AppDatabaseNotDeclared`.
+  - It connects the app's handle: the schema install by the schema mode,
+    the client family check and the read of the installation id run on the
+    handle's own connections before the statements (`HandleConnectFailed`).
+    Before, the Python rerun ran only on the caller's connection.
+  - A transaction on a horsies database of another installation (for
+    example a restored copy) is refused (`TransactionOnOtherDatabase`).
+  - Rust: `rerun_task_in(transaction, &command, &policy, &codes, sent_at)`
+    and `CallerRerunError` are removed; the codes of the stored retry list
+    come from the app's registry and the send time from the clock.
+  - Python: the module functions `horsies.rerun_task_in_async(connection,
+    ...)`, `rerun_with_trace` and `rerun_with_trace_async` are removed;
+    `app.rerun_task_in` / `rerun_task_in_async` take an `AppTransaction` and
+    return a `Result`; `RerunOutcome`, `RerunKeyReplay` and
+    `TransactionNotUsable` are removed; the refusal classes
+    (`RerunSourceLive`, `RerunSourceAbsent`, ..., `RerunKeyConflict`) carry
+    `source_task_id` in place of `task_id`, `RerunEnqueued` loses `task_id`,
+    and the hand-written `ClientFamily` is replaced by the generated one.
+  - The Rust `app.rerun_task` (the app's own transaction) keeps its
+    immediate outcome.
+  Schema: migration 1021 adds the columns `answer_detail` (at most 1024
+  bytes) and `source_task_id` to `horsies_command_answers`, admits the
+  answers of kind `TASK_RERUN` in its CHECK (added `NOT VALID`), and adds
+  `horsies_rerun_in_read`, `horsies_rerun_in`, `horsies_rerun_in_refusal`
+  and `horsies_rerun_command_result`; migration 1022 validates the CHECK.
+  Both are online. The core's `PostgresBroker::caller_statement_failure`
+  classifies a driver error of a statement of either command.
+
+- **TypeScript: rerun in the caller's transaction is a command.**
+  `app.rerunTaskIn({ transaction, database }, command, policy)` takes an
+  `AppTransaction`, as `app.sendIn` does, and returns `Queued` with the
+  command id, the id of the new task (`RerunCommandId`, a
+  `CommandId<RerunApplied, RerunRefused>`, which is not the command id of a
+  task send). It runs `horsies_rerun_in_read` and, decided from its row,
+  `horsies_rerun_in` or `horsies_rerun_in_refusal` in the caller's
+  transaction, and never commits, rolls back or changes a setting. A refusal
+  that the statements know returns at the call (`refused` with the command
+  id and a `RerunRefused`: `sourceLive`, `sourceAbsent`, `sourceCorrupt`,
+  `notEligible`, `inputUnavailable`, `inputCorrupt`, `keyConflict`,
+  `retentionClassNotRegistered`, each with its `sourceTaskId`; the
+  disposition of `inputUnavailable` is the generated `InputDisposition`); the
+  transaction stays usable. A command id that cannot be minted is
+  `validationFailed`, as for a send. Every `RerunInError` (told apart by
+  `kind`; `invalidCommand`, `invalidPolicy`, `validationFailed` and
+  `seatRelayFull` come before any statement) has a code of the generated
+  catalog `RerunInErrorCode`, the caller's transaction after it
+  (`transactionAfter`) and its retry rule (`retry`). `app.commandResult`
+  reads the answer of a rerun id: `commandApplied` with `RerunApplied`
+  (`enqueued` or `keyReplay`), `commandRefused` with `RerunRefused`, or
+  `commandNotRecorded`; `app.parseRerunCommandId(text)` gives the typed id of
+  a stored text. In a `SHARED_THREAD` body the rerun goes through the seat
+  relay; the caller's transaction stays in the isolate. Breaking: the old
+  `app.rerunTaskIn(transaction, command, policy)` with its
+  `Result<RerunOutcome, CallerRerunError>` is replaced; `CallerRerunError`,
+  `RerunDriverFailed`, `RerunNoOpenTransaction` and `RerunResultNotText` are
+  removed; an app that reruns in a caller's transaction declares
+  `appDatabases`. `app.rerunTask` (the app's own transaction) keeps its
+  outcome.
+
+- **Rerun: the source task is `source_task_id` in every refusal of a rerun
+  in the app's transaction (Rust, TypeScript). Breaking.** The refusals of
+  Rust `app.rerun_task` (`RerunOutcome::SourceLive`, `SourceAbsent`,
+  `SourceCorrupt`, `NotEligible`, `InputUnavailable`, `InputCorrupt` and
+  `KeyConflict`) carry `source_task_id` in place of `task_id`, and the same
+  kinds of TypeScript `app.rerunTask` carry `sourceTaskId` in place of
+  `taskId`, as the refusals of a rerun in the caller's transaction do.
+
+- **Core: the three rerun steps for a caller's transaction are no longer
+  public. Breaking.** `rerun_read`, `prepare_rerun_write`,
+  `decode_rerun_write`, `RerunPreparation`, `RerunRefusal`, `RerunWrite`
+  and `RerunWriteOutcome` leave the public API of `horsies-core`: no client
+  runs them, and a rerun in the caller's transaction is the command of
+  `rerun_in_read` (`RerunInRead`). The core's own rerun in the app's
+  transaction still runs the same steps. `RerunRowError` stays public.
+
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
   send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's
@@ -361,9 +663,9 @@ and there is no migration contract between pre-1.0 versions.
   - An install reads the line before it waits for the install lock, and again
     under the lock before its first migration: an install that waited while
     another installer settled another line is refused and applies nothing. An
-    install into a database with no line table (no schema, or a schema before
-    migration 1012) or with no settled line still runs and settles the
-    build's line.
+    install into an empty database or a database with no settled line runs and
+    settles the build's line; a schema before migration 1012 is refused (only
+    `horsies upgrade` installs into it).
   - The liveness probe of a running worker reads the stored line (one
     statement every 5 s, in place of `SELECT 1`; the new function
     `horsies_release_line_stage()` of migration 1012 reads no `pg_locks`). A
@@ -374,7 +676,7 @@ and there is no migration contract between pre-1.0 versions.
     written, no claimed row left, the runner heartbeats not failed closed;
     `horsies_end_worker_liveness` now answers `OWNS_ROWS` and keeps the row of
     a worker that owns a CLAIMED or RUNNING row), releases the lock and exits
-    with code 82 ("superseded, do not restart"); a stop that ends with an
+    with code 82 ("superseded"); a stop that ends with an
     error exits with that error. A database at no settled line or at a line
     below the worker's (the line moved back, for example a restore) stops the
     worker the same way: it stops claiming, drains, keeps its liveness row and
@@ -479,6 +781,34 @@ and there is no migration contract between pre-1.0 versions.
   `finalize_batch::stop::drain_then_close` and `OutcomeWritesStopped` are no
   longer public; `worker::claim_pass::claim_for_dispatch` takes the stop
   token and returns `ClaimPassEnd` (`Ran` or `CutAtStop`).
+
+- **Worker: host suspend detection on Linux.** With `fail_stale_running` on,
+  the runner beat watchdog of a worker on Linux reads `CLOCK_BOOTTIME` next
+  to the monotonic clock at each watch (every 250 ms). When the boot clock
+  moved more than the monotonic clock by at least one watch interval, the
+  worker's kernel went through a suspend (suspend to RAM, suspend to idle,
+  hibernate): the beat writer runs one pass at once, so the runs whose
+  claims were recovered during the suspend are found and stopped without
+  waiting for the next beat interval. Every suspend arms a check in two
+  stages. A pass that started after the suspend must get an answer from the
+  beat statement by the end of the fail-closed window counted on the boot
+  clock (half of `running_stale_threshold_ms`), and never sooner than two
+  beat attempts plus the first retry wait (2 x (interval + 10 s) + 250 ms:
+  22.25 s at a 1 s interval, 80.25 s at 30 s). The claim-state read of its
+  misses must then end within two reads (2 x (2 s + 5 s + 10 s) = 34 s) of
+  that answer; a pass with no misses ends the check at its answer. When
+  that read fails, the watchdog asks the writer for one more pass at once,
+  one time per suspend, and the read of that pass is the second read.
+  Otherwise the worker fails closed with exit code 77, as when its beats
+  stop; the log line names the cause (`reason` = `beats_overdue`,
+  `resume_unanswered` or `resume_unconfirmed`). The windows and the child
+  claim leases still count on the monotonic clock: a suspend alone stops no
+  run whose claim holds. A hypervisor pause, a live-migration stop or a
+  stop of the VM process does not go through the kernel's suspend path:
+  both clocks stop or move together, and no suspend is seen. On other
+  platforms, and when the boot clock cannot be read (logged at startup),
+  the watchdog reads the monotonic clock only and sees no suspend; after a
+  resume, the next regular beat pass finds the lost runs.
 
 - **Worker: the claim lease of a child.** With `fail_stale_running` on, each
   child that holds a run has a claim lease: the run frame carries the first

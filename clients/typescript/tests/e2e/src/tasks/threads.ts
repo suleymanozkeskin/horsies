@@ -13,7 +13,7 @@ import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
 
 import pg from "pg";
 
-import { defineTask, h, type Horsies, pgTransaction } from "#horsies";
+import { defineTask, h, type Horsies, pgTransaction, TaskId } from "#horsies";
 import { connectionFromEnv } from "../connection.ts";
 import { addonLoads } from "../addon-loads.ts";
 import { entryThread } from "../entry-thread.ts";
@@ -219,6 +219,20 @@ export const threadSendsIn = defineTask({
 });
 
 /**
+ * Opens its own `pg` connection and reruns the task `sourceTaskId` in a transaction of it (`app.rerunTaskIn`, both
+ * statements and their rows through the seat relay), then commits. Gives the command id of a queued rerun, or of a rerun
+ * that the statements refused.
+ */
+export const threadRerunsIn = defineTask({
+  name: "e2e_thread_reruns_in",
+  input: { sourceTaskId: h.string() },
+  output: h.object({ place, outcome: h.enum(["queued", "refused"]), commandId: h.string() }),
+  errorCodes: THREAD_CODES,
+  execution: "SHARED_THREAD",
+  timeoutMs: THREAD_TIMEOUT_MS,
+});
+
+/**
  * The first run of `token` writes its process id to `<token>-blocked`, asks the main thread of its child to block
  * (`MAIN_BLOCK_CHANNEL`), and holds its isolate; a retry returns its process id. The policy retries the crash path.
  */
@@ -260,6 +274,7 @@ export const THREAD_CONTRACTS = [
   threadCpuWork,
   threadSendsFromSeat,
   threadSendsIn,
+  threadRerunsIn,
   threadBlocksMain,
   threadHoldsMemory,
 ] as const;
@@ -413,6 +428,7 @@ function ownDatabaseUrl(): string | undefined {
 
 function implementSeatCalls(app: Horsies): void {
   implementSendIn(app);
+  implementRerunIn(app);
 
   app.implement(threadSendsFromSeat, async ({ x }, { ok, err }) => {
     const sent = await app.send(simple, { x });
@@ -496,6 +512,47 @@ function implementSendIn(app: Horsies): void {
       return sent.error.kind === "refused"
         ? ok({ place: placeHere(), outcome: "refused", commandId: sent.error.commandId.text })
         : err({ code: "SEND_FAILED", message: `${sent.error.kind}: ${sent.error.message}` });
+    } finally {
+      await client.end();
+    }
+  });
+}
+
+function implementRerunIn(app: Horsies): void {
+  app.implement(threadRerunsIn, async ({ sourceTaskId }, { ok, err }) => {
+    const url = ownDatabaseUrl();
+    const source = TaskId.parse(sourceTaskId);
+
+    if (url === undefined || !source.ok) {
+      return err({ code: "CONNECT_FAILED", message: "the worker entry has no database URL, or the source is no task id" });
+    }
+
+    const client = new pg.Client({ connectionString: url });
+
+    try {
+      await client.connect();
+    } catch (cause) {
+      return err({ code: "CONNECT_FAILED", message: String(cause) });
+    }
+
+    try {
+      await client.query("BEGIN");
+
+      const rerun = await app.rerunTaskIn(
+        { transaction: pgTransaction(client), database: "core" },
+        { sourceTaskId: source.value, goodUntil: { kind: "none" } },
+        { retention: { kind: "forever" }, retainRerunInput: "keep", reservationWindow: Temporal.Duration.from({ days: 1 }) },
+      );
+
+      await client.query(rerun.ok || rerun.error.kind === "refused" ? "COMMIT" : "ROLLBACK");
+
+      if (rerun.ok) {
+        return ok({ place: placeHere(), outcome: "queued", commandId: rerun.value.commandId.text });
+      }
+
+      return rerun.error.kind === "refused"
+        ? ok({ place: placeHere(), outcome: "refused", commandId: rerun.error.commandId.text })
+        : err({ code: "SEND_FAILED", message: `${rerun.error.kind}: ${rerun.error.message}` });
     } finally {
       await client.end();
     }
