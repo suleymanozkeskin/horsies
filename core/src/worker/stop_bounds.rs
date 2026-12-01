@@ -6,8 +6,9 @@
 //! 1. The claim loop ends. A claim pass that runs when the stop is asked
 //!    ends after the step it is in ([`ClaimPassBound`]); its claimed rows
 //!    are not dispatched.
-//! 2. The pools stop within the `drain_timeout` of the profile. Every end
-//!    is read by then.
+//! 2. The pools stop: the running tasks get the `drain_timeout` of the
+//!    profile, then a slot still running gets two kill waits
+//!    ([`POOL_STOP_AFTER_DRAIN_DEADLINE`]). Every end is read by then.
 //! 3. The outcome write drain ([`OutcomeWriteDrain`]) waits for the end
 //!    writes. Each end write stops by itself: a held end at the end of its
 //!    span, an end that is not held after its one send within `I`, and the
@@ -18,8 +19,14 @@
 //! 4. The finalize batcher closes within
 //!    [`FINALIZE_BATCH_CLOSE_TIMEOUT`] (`E`).
 //! 5. The rows still CLAIMED by the worker go back to their queue
-//!    ([`OwnClaimsRelease`]): the rows of a cut claim pass, a claim whose
-//!    commit was unknown, and any claim whose release failed.
+//!    ([`OwnClaimsRelease`]): the rows of a cut claim pass, of a claim
+//!    whose commit was unknown and that committed by then, and of a release
+//!    that failed. A claim statement whose cancel did not reach the server
+//!    can commit after this release (core statements carry no server
+//!    `statement_timeout`): its rows wait for their claim lease
+//!    (`claim_lease_ms` after the claim, 60 s by default), after which any
+//!    claim pass takes them again; owner-gone recovery and the claimer-beat
+//!    requeue are the backups.
 //! 6. The steps up to the release of the liveness lock
 //!    ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]).
 //! 7. The spawner thread reaps every child ([`SPAWNER_STOP_WAIT`]).
@@ -41,6 +48,7 @@ use crate::core::config::ResolvedHeldResults;
 use crate::db::{SESSION_LOCK_STATEMENT_BOUND, WORST_END_AFTER_DEADLINE};
 use crate::worker::end_write_span::{HeldSpan, SingleSendSpan};
 use crate::worker::executor::handler_child::HandlerChildBounds;
+use crate::worker::executor::slots::pool::POOL_STOP_AFTER_DRAIN_DEADLINE;
 use crate::worker::executor::supervisor::CHILD_KILL_WAIT;
 use crate::worker::finalize_batch::FINALIZE_BATCH_CLOSE_TIMEOUT;
 use crate::worker::liveness::WATCH_INTERVAL as LIVENESS_WATCH_INTERVAL;
@@ -50,26 +58,22 @@ use crate::worker::worker::SPAWNER_STOP_WAIT;
 #[cfg(test)]
 mod tests;
 
-/// The session statements of the stop after the batcher close and before
-/// the liveness lock is free: the delete of the own liveness row at an
-/// advance, then the release.
-const STOP_SESSION_STATEMENTS: u32 = 2;
-
 /// `K`: the steps of the stop after the batcher close until the liveness
 /// lock is free, each at its own bound:
 /// - the stop of the handler child: its stop flush, its stop exit and two
 ///   kill waits ([`HandlerChildBounds::stop_bound`]), 72 s;
 /// - the join of the runner heartbeat watchdog, one watch interval;
 /// - the join of the liveness watchdog, one watch interval;
-/// - the session statements of [`STOP_SESSION_STATEMENTS`], each within
-///   [`SESSION_LOCK_STATEMENT_BOUND`].
+/// - the stop of the liveness lock holder: the stop cancels it and waits at
+///   most [`SESSION_LOCK_STATEMENT_BOUND`] for it to end, a probe in flight
+///   included (`LivenessLock::stop`).
 ///
-/// 72 s + 0.25 s + 0.25 s + 2 × 5 s = 82.5 s.
+/// 72 s + 0.25 s + 0.25 s + 5 s = 77.5 s.
 pub(crate) const STOP_STEPS_AFTER_BATCHER_CLOSE: Duration = HandlerChildBounds::WORKER
     .stop_bound(CHILD_KILL_WAIT)
     .saturating_add(BEAT_WATCH_INTERVAL)
     .saturating_add(LIVENESS_WATCH_INTERVAL)
-    .saturating_add(SESSION_LOCK_STATEMENT_BOUND.saturating_mul(STOP_SESSION_STATEMENTS));
+    .saturating_add(SESSION_LOCK_STATEMENT_BOUND);
 
 /// The longest time a claim pass that runs when the stop is asked takes to
 /// end. The pass reads the stop after each step and runs no later step
@@ -246,7 +250,8 @@ impl StopClaims {
 /// The lock release bound of a worker whose claim work is `claims`, whose
 /// pools drain for `drain_timeout` and whose outcome writes drain for
 /// `drain`: the longest time from its stop until its liveness lock is free.
-/// The rest of a claim pass, the drain of the running tasks, the outcome
+/// The rest of a claim pass, the drain of the running tasks and the wait
+/// for a slot past it ([`POOL_STOP_AFTER_DRAIN_DEADLINE`]), the outcome
 /// write drain, the batcher close ([`FINALIZE_BATCH_CLOSE_TIMEOUT`]), the
 /// release of the rows still claimed and the steps after it
 /// ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]), in the order of the stop. Pure.
@@ -259,6 +264,7 @@ pub(crate) const fn lock_release_bound(
         .claim_pass
         .get()
         .saturating_add(drain_timeout)
+        .saturating_add(POOL_STOP_AFTER_DRAIN_DEADLINE)
         .saturating_add(drain.get())
         .saturating_add(FINALIZE_BATCH_CLOSE_TIMEOUT)
         .saturating_add(claims.own_claims.bound())
@@ -324,13 +330,14 @@ impl StopBounds {
     pub(crate) fn boot_line(&self) -> String {
         format!(
             "the worker stop ends within {:.2}s (claim pass {:.0}s, drain_timeout {:.0}s, \
-             outcome write drain {:.0}s, finalize batcher close {:.0}s, release of claimed rows \
+             slots past the drain timeout {:.0}s, outcome write drain {:.0}s, finalize batcher close {:.0}s, release of claimed rows \
              {:.0}s, liveness lock release by {:.2}s, children reaped within {:.0}s more): give \
              the process supervisor a stop grace of at least {:.0}s, or a stop kills the worker \
              with its held ends, which stale recovery then ends",
             self.worker_stop.as_secs_f64(),
             self.claims.claim_pass.get().as_secs_f64(),
             self.drain_timeout.as_secs_f64(),
+            POOL_STOP_AFTER_DRAIN_DEADLINE.as_secs_f64(),
             self.outcome_write_drain.get().as_secs_f64(),
             FINALIZE_BATCH_CLOSE_TIMEOUT.as_secs_f64(),
             self.claims.own_claims.bound().as_secs_f64(),

@@ -153,21 +153,22 @@ fn assert_row(profile: &Profile, held_span_ms: u64, drain_ms: u64, release_ms: u
 
 /// `K` is the bound of each step after the batcher close until the lock
 /// release: the handler child stop with its two kill waits (72 s), the
-/// joins of the two watchdogs and two session statements.
+/// joins of the two watchdogs and the stop of the lock holder (one session
+/// statement bound).
 #[test]
 fn the_steps_after_the_batcher_close_are_bounded_by_each_step() {
     assert_eq!(
         HandlerChildBounds::WORKER.stop_bound(CHILD_KILL_WAIT),
         seconds(72)
     );
-    assert_eq!(STOP_STEPS_AFTER_BATCHER_CLOSE, millis(82_500));
-    assert!(
-        STOP_STEPS_AFTER_BATCHER_CLOSE
-            >= HandlerChildBounds::WORKER
-                .stop_bound(CHILD_KILL_WAIT)
-                .saturating_add(BEAT_WATCH_INTERVAL)
-                .saturating_add(LIVENESS_WATCH_INTERVAL)
-                .saturating_add(SESSION_LOCK_STATEMENT_BOUND.saturating_mul(2))
+    assert_eq!(STOP_STEPS_AFTER_BATCHER_CLOSE, millis(77_500));
+    assert_eq!(
+        STOP_STEPS_AFTER_BATCHER_CLOSE,
+        HandlerChildBounds::WORKER
+            .stop_bound(CHILD_KILL_WAIT)
+            .saturating_add(BEAT_WATCH_INTERVAL)
+            .saturating_add(LIVENESS_WATCH_INTERVAL)
+            .saturating_add(SESSION_LOCK_STATEMENT_BOUND)
     );
 }
 
@@ -223,15 +224,15 @@ fn the_fast_profile() {
         &with_outage(FAST, tolerate(8)),
         25_000,
         35_000,
-        159_500,
-        189_500,
+        214_500,
+        244_500,
     );
 }
 
 /// With no outage tolerance no end is held: the drain is `I` + `E`.
 #[test]
 fn the_fast_profile_with_no_outage_tolerance() {
-    assert_row(&FAST, 17_000, 11_000, 135_500, 165_500);
+    assert_row(&FAST, 17_000, 11_000, 190_500, 220_500);
 }
 
 /// Default bounds, one host (`T` = 60 s): span 95 s, drain 105 s; the claim
@@ -242,8 +243,8 @@ fn default_bounds_with_one_host() {
         &with_outage(DEFAULT_ONE_HOST, tolerate(60)),
         95_000,
         105_000,
-        577_500,
-        607_500,
+        632_500,
+        662_500,
     );
 }
 
@@ -255,23 +256,23 @@ fn default_bounds_with_two_hosts() {
         connect_bound_s: 20,
         ..with_outage(DEFAULT_ONE_HOST, tolerate(60))
     };
-    assert_row(&profile, 115_000, 125_000, 597_500, 627_500);
+    assert_row(&profile, 115_000, 125_000, 652_500, 682_500);
 }
 
 /// Default bounds with no outage tolerance: the drain is `I` + `E` = 40 s.
 #[test]
 fn default_bounds_with_no_outage_tolerance() {
-    assert_row(&DEFAULT_ONE_HOST, 35_000, 40_000, 512_500, 542_500);
+    assert_row(&DEFAULT_ONE_HOST, 35_000, 40_000, 567_500, 597_500);
 }
 
 /// While stale RUNNING recovery is on, a worker takes no tolerance whose
 /// held span exceeds half of the running stale threshold (150 s at default
-/// bounds). So with default bounds the worker stop bound is at most 662.5 s,
+/// bounds). So with default bounds the worker stop bound is at most 717.5 s,
 /// whatever the tolerance and the host count. The largest span is 140 s
 /// with one host (the beat window caps the tolerance at 105 s) and 150 s
 /// with two.
 #[test]
-fn the_worker_stop_bound_at_default_bounds_is_at_most_662_5_s_for_any_tolerance() {
+fn the_worker_stop_bound_at_default_bounds_is_at_most_717_5_s_for_any_tolerance() {
     let mut largest_spans = Vec::new();
     for connect_bound_s in [10, 20, 30] {
         let mut largest = Duration::ZERO;
@@ -285,7 +286,7 @@ fn the_worker_stop_bound_at_default_bounds_is_at_most_662_5_s_for_any_tolerance(
             };
             let span = end_writes(&profile).held_span.get();
             assert!(span <= seconds(150), "{connect_bound_s} s, {outage_s} s");
-            assert!(stop_bounds(&profile).worker_stop() <= millis(662_500));
+            assert!(stop_bounds(&profile).worker_stop() <= millis(717_500));
             largest = largest.max(span);
         }
         largest_spans.push(largest);
@@ -321,9 +322,10 @@ fn the_drain_is_the_longest_end_write_bound_plus_the_cancel_end() {
     assert_eq!(WORST_END_AFTER_DEADLINE, seconds(10));
 }
 
-/// The lock release bound adds the claim pass, the pool drain, the outcome
-/// write drain, the batcher close, the release of the claimed rows and `K`;
-/// the worker stop bound adds the spawner stop.
+/// The lock release bound adds the claim pass, the pool drain and the wait
+/// for a slot past it, the outcome write drain, the batcher close, the
+/// release of the claimed rows and `K`; the worker stop bound adds the
+/// spawner stop.
 #[test]
 fn the_stop_bounds_add_the_steps_of_the_stop_in_order() {
     let drain = OutcomeWriteDrain::of_length(seconds(40));
@@ -339,6 +341,7 @@ fn the_stop_bounds_add_the_steps_of_the_stop_in_order() {
         release,
         seconds(7)
             + seconds(10)
+            + POOL_STOP_AFTER_DRAIN_DEADLINE
             + seconds(40)
             + FINALIZE_BATCH_CLOSE_TIMEOUT
             + seconds(12)
@@ -351,8 +354,9 @@ fn the_stop_bounds_add_the_steps_of_the_stop_in_order() {
 #[test]
 fn the_boot_line_names_the_stop_grace() {
     let line = stop_bounds(&with_outage(DEFAULT_ONE_HOST, tolerate(60))).boot_line();
-    assert!(line.contains("ends within 607.50s"), "{line}");
-    assert!(line.contains("stop grace of at least 608s"), "{line}");
+    assert!(line.contains("ends within 662.50s"), "{line}");
+    assert!(line.contains("stop grace of at least 663s"), "{line}");
+    assert!(line.contains("slots past the drain timeout 60s"), "{line}");
     assert!(line.contains("claim pass 40s"), "{line}");
     assert!(line.contains("release of claimed rows 40s"), "{line}");
     assert!(line.contains("outcome write drain 105s"), "{line}");

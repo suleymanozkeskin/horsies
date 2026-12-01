@@ -144,8 +144,8 @@ fn rule(recovery: LivenessRecovery) -> LivenessRule {
 /// regain bound of [`rule`], no outage tolerance, and the lock release bound
 /// of the default recovery config with no held end: a claim pass and a
 /// release of the claimed rows of one statement of `I` = 30 s plus the
-/// cancel end each, a 300 s drain, and the outcome write drain `I` plus the
-/// cancel end.
+/// cancel end each, a 300 s drain with the wait for a slot past it, and the
+/// outcome write drain `I` plus the cancel end.
 fn test_record() -> LivenessRecord {
     use crate::worker::stop_bounds::{lock_release_bound, OutcomeWriteDrain, StopClaims};
     LivenessRecord {
@@ -1159,10 +1159,10 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
             crate::broker::release_line::RELEASE_LINE.as_sql(),
             60_000,
             25_000,
-            // 40 s claim pass + 300 s drain + 40 s outcome write drain +
-            // 10 s batcher close + 40 s release of the claimed rows + 82.5 s
-            // of the steps after it.
-            512_500,
+            // 40 s claim pass + 300 s drain + 60 s for a slot past it + 40 s
+            // outcome write drain + 10 s batcher close + 40 s release of the
+            // claimed rows + 77.5 s of the steps after it.
+            567_500,
         )
     );
     started.running.stop().await;

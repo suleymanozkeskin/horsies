@@ -29,21 +29,27 @@ and there is no migration contract between pre-1.0 versions.
   statement it is in: the workflow filter, the class return and the start
   count do not run, and no row of the pass is dispatched. After the outcome
   write drain, the stop returns every row still claimed by the worker to
-  its queue (the rows of a cut claim pass, of a claim statement whose commit
-  was unknown, and of a release that failed), so these rows no longer wait
-  for their claim lease. The lock release bound that each worker records in
-  its liveness row is the claim statement in flight
+  its queue, with a `ClaimReleased` event (`PoolStopping`) per row and one
+  wake per queue: the rows of a cut claim pass, of a claim statement whose
+  commit was unknown and that committed by then, and of a release that
+  failed. These rows no longer wait for their claim lease. A claim
+  statement whose cancel did not reach the server can still commit after
+  this release (core statements carry no server `statement_timeout`); its
+  rows wait for their claim lease (`claim_lease_ms`, 60 s by default), after
+  which any claim pass takes them again. The lock release bound that each
+  worker records in its liveness row is the claim statement in flight
   (`runner_heartbeat_interval_ms` + 10 s for a claim budget up to 1,000
-  tasks) + `drain_timeout` + the outcome write drain + 10 s + the release of
-  the claimed rows (`runner_heartbeat_interval_ms` + 10 s for a claim budget
-  below 10,000 tasks) + 82.5 s (the handler child stop with its two kill
-  waits, the stop of the two watchdogs and two lock statements); the worker
-  stop bound adds 30 s for the reap of the children. The worker logs both
-  at start. Set the stop grace of the process supervisor (for example
-  Kubernetes `terminationGracePeriodSeconds`) to at least the worker stop
-  bound. With the default `drain_timeout` and recovery config it is 542.5 s
-  with no outage tolerance, 607.5 s with a 60 s tolerance on one host, and
-  at most 662.5 s for any tolerance. Breaking (Rust):
+  tasks) + `drain_timeout` + 60 s (a slot still running after the drain
+  timeout gets two kill waits of 30 s) + the outcome write drain + 10 s +
+  the release of the claimed rows (`runner_heartbeat_interval_ms` + 10 s for
+  a claim budget below 10,000 tasks) + 77.5 s (the handler child stop with
+  its two kill waits, the stop of the two watchdogs and the stop of the lock
+  holder); the worker stop bound adds 30 s for the reap of the children. The
+  worker logs both at start. Set the stop grace of the process supervisor
+  (for example Kubernetes `terminationGracePeriodSeconds`) to at least the
+  worker stop bound. With the default `drain_timeout` and recovery config it
+  is 597.5 s with no outage tolerance, 662.5 s with a 60 s tolerance on one
+  host, and at most 717.5 s for any tolerance. Breaking (Rust):
   `worker::worker::OUTCOME_WRITE_DRAIN` is removed;
   `finalize_batch::stop::drain_then_close` and `OutcomeWritesStopped` are no
   longer public; `worker::claim_pass::claim_for_dispatch` takes the stop

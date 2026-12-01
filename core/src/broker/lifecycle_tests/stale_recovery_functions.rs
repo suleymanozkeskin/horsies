@@ -1027,7 +1027,12 @@ mod requeue {
 mod own_claims_at_stop {
     use super::*;
 
-    /// A seeded row of `worker_id` with `status`, claimed at `generation()`.
+    /// The queue of the rows of these tests: no other test sends to it, so
+    /// its wakes are theirs.
+    const STOP_QUEUE: &str = "stop_requeue_test";
+
+    /// A seeded row of `worker_id` with `status` on [`STOP_QUEUE`], claimed
+    /// at `generation()`.
     async fn row_of(pool: &TestPool, worker_id: &str, status: LiveStatus) -> Uuid {
         seed_task(
             pool,
@@ -1037,6 +1042,7 @@ mod own_claims_at_stop {
                     worker_id: worker_id.to_owned(),
                     claimed_at: generation(),
                 },
+                queue_name: STOP_QUEUE,
                 ..TaskSeed::running()
             },
         )
@@ -1047,11 +1053,19 @@ mod own_claims_at_stop {
     /// and a claim of this moment (the rows of a claim pass that the stop
     /// cut, or of a claim whose commit was unknown) go back to PENDING with
     /// their claim fields cleared. Its RUNNING row and the claim of another
-    /// worker stay. A batch above the rows comes back short.
+    /// worker stay. A batch above the rows comes back short. The queue of
+    /// the requeued rows gets one `new` wake.
     #[tokio::test]
     async fn a_stopping_worker_requeues_every_row_it_still_claims() {
         let pool = pool().await;
         let core = core_pool_for_test_url(pool.url());
+        let mut listener = sql::TestListener::connect_with(&pool)
+            .await
+            .expect("connect the listener");
+        listener
+            .listen(&format!("task_queue_{STOP_QUEUE}"))
+            .await
+            .expect("listen to the queue of the test rows");
         let worker_id = format!("stopping-worker-{}", Uuid::new_v4().simple());
         let old_claim = row_of(&pool, &worker_id, LiveStatus::Claimed).await;
         let cut_pass_claim = row_of(&pool, &worker_id, LiveStatus::Claimed).await;
@@ -1088,6 +1102,17 @@ mod own_claims_at_stop {
         for cleared in ["claimed_at", "claimed_by_worker_id", "claim_expires_at"] {
             assert!(row[cleared].is_null(), "the requeue clears {cleared}");
         }
+        let wake = tokio::time::timeout(std::time::Duration::from_secs(5), listener.recv())
+            .await
+            .expect("the queue wake arrives")
+            .expect("the listener session is open");
+        assert_eq!(
+            (wake.channel(), wake.payload()),
+            (format!("task_queue_{STOP_QUEUE}").as_str(), "new"),
+        );
+        let no_second =
+            tokio::time::timeout(std::time::Duration::from_millis(300), listener.recv()).await;
+        assert!(no_second.is_err(), "one wake per queue: {no_second:?}");
         core.close();
         cleanup_tasks(&pool, &[old_claim, cut_pass_claim, running, other_worker]).await;
     }

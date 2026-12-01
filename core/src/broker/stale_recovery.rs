@@ -230,12 +230,23 @@ static REQUEUE_STALE_CLAIMS: TypedStatement = TypedStatement::new(
 /// `horsies_requeue_stale_claims` with the evidence `OWNER_GONE` for the
 /// claims of a stopping worker: the owner is the worker itself, and the
 /// claim bound is the time of this statement on the database clock, so
-/// every claim that committed before it is in. Parameters in order: owner,
-/// batch size.
+/// every claim that committed before it is in. In the same statement, one
+/// wake (`'new'`, the payload of a new PENDING row) per queue of the
+/// requeued rows; the uncorrelated subquery runs the wakes once, when the
+/// first requeued row is read, and not at all when no row was requeued.
+/// Parameters in order: owner, batch size.
 static REQUEUE_OWN_CLAIMS_AT_STOP: TypedStatement = TypedStatement::new(
     "requeue_own_claims_at_stop",
-    "SELECT task_id, task_name, queue_name \
-     FROM horsies_requeue_stale_claims('OWNER_GONE', NULL, $1, statement_timestamp(), $2)",
+    "WITH requeued AS MATERIALIZED ( \
+         SELECT task_id, task_name, queue_name \
+         FROM horsies_requeue_stale_claims('OWNER_GONE', NULL, $1, statement_timestamp(), $2) \
+     ), woken AS MATERIALIZED ( \
+         SELECT pg_notify('task_queue_' || q.queue_name, 'new') \
+         FROM (SELECT DISTINCT queue_name FROM requeued) AS q \
+     ) \
+     SELECT r.task_id, r.task_name, r.queue_name \
+     FROM requeued AS r \
+     WHERE (SELECT count(*) FROM woken) >= 0",
     &[ParameterType::Text, ParameterType::Int4],
 );
 
@@ -775,7 +786,8 @@ pub(crate) async fn requeue_gone_owner_claims(
 /// it once no part of the worker starts a claimed row any more: the claim
 /// loop ended, the pools stopped and the held rows went back. A workflow
 /// task whose node is not runnable stays (the orphan audit cancels it); a
-/// row that another transaction holds is skipped. Sends no queue wake.
+/// row that another transaction holds is skipped. Wakes the queue of the
+/// requeued rows (`'new'`, once per queue) at its commit.
 ///
 /// One statement on `pool`, checked out as reserved work, within the
 /// deadline of a unit of parent work; it commits alone. Returns each row

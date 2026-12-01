@@ -993,16 +993,26 @@ enum OwnClaimsReleased {
 /// itself). Runs after the claim loop ended, the pools stopped, the held
 /// rows went back and the outcome writes drained: no part of the worker
 /// starts a claimed row any more. So the rows are those of a claim pass
-/// that the stop cut, of a claim statement whose commit was unknown (it
-/// ended on the server before the client gave it up, so its rows are in),
-/// and of a release that failed. At most [`OwnClaimsRelease::statements`]
-/// statements of [`OwnClaimsRelease::batch`] rows, each within the deadline
-/// of a unit of parent work. A workflow task whose node is not runnable
-/// stays for the orphan audit; a row another transaction holds is skipped.
+/// that the stop cut, of a claim statement whose commit was unknown and
+/// that committed by then, and of a release that failed. At most
+/// [`OwnClaimsRelease::statements`] statements of
+/// [`OwnClaimsRelease::batch`] rows, each within the deadline of a unit of
+/// parent work; each statement wakes the queue of the rows it returned.
+/// `telemetry` gets one `ClaimReleased` (`PoolStopping`) per returned row.
+/// A workflow task whose node is not runnable stays for the orphan audit; a
+/// row another transaction holds is skipped.
+///
+/// What it does not cover: a claim statement whose cancel did not reach the
+/// server (core statements carry no server `statement_timeout`) can still
+/// commit after this release. Its rows wait for their claim lease
+/// (`claim_lease_ms` after the claim, 60 s by default); then any claim pass
+/// takes them again, and owner-gone recovery and the claimer-beat requeue
+/// are the backups.
 async fn release_own_claims(
     broker: &PostgresBroker,
     worker_id: &str,
     release: OwnClaimsRelease,
+    telemetry: &WorkerTelemetry,
 ) -> OwnClaimsReleased {
     let batch = usize::try_from(release.batch().get()).unwrap_or(usize::MAX);
     let mut requeued: usize = 0;
@@ -1022,6 +1032,14 @@ async fn release_own_claims(
         match sent {
             Ok(rows) => {
                 requeued = requeued.saturating_add(rows.len());
+                for row in &rows {
+                    telemetry.released(
+                        row.task_id,
+                        &row.task_name,
+                        &row.queue_name,
+                        ReleaseReason::PoolStopping,
+                    );
+                }
                 if rows.len() < batch {
                     return OwnClaimsReleased::Drained { requeued };
                 }
@@ -2377,8 +2395,13 @@ impl Worker {
         // No part of the worker starts a claimed row any more: the rows still
         // claimed (a cut claim pass, a claim of unknown commit, a failed
         // release) go back to their queue before the liveness lock is free.
-        let own_claims =
-            release_own_claims(&self.broker, &self.worker_id, stop_bounds.own_claims()).await;
+        let own_claims = release_own_claims(
+            &self.broker,
+            &self.worker_id,
+            stop_bounds.own_claims(),
+            &self.telemetry,
+        )
+        .await;
         log_own_claims_released(&own_claims);
         // The events of the drain are in the queue: the handler child gets
         // them within its stop flush, then its stop frame.
@@ -4297,8 +4320,7 @@ mod tests {
         let held = at("return_held_rows(&mut hold, &writer, &mut writes, &self.telemetry);");
         let writes = at("drain_then_close(\n            &mut writes,\n            \
              stop_bounds.outcome_write_drain(),\n            &held_ends,\n            &batcher,\n");
-        let own_claims =
-            at("release_own_claims(&self.broker, &self.worker_id, stop_bounds.own_claims())");
+        let own_claims = at("let own_claims = release_own_claims(");
         let handler = at("handler.stop().await");
         let beats = at("services.stop_runner_beats().await");
         let release = at("liveness.stop().await;\n        RunningChildren::stop_spawner(spawner)");

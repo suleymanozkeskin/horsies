@@ -490,13 +490,13 @@ WorkingDirectory=/app
 ExecStart=/usr/bin/horsies worker myapp.instance:app --profile default
 Restart=always
 KillMode=mixed
-TimeoutStopSec=665
+TimeoutStopSec=720
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`KillMode=mixed` sends SIGTERM to the worker only, so subprocesses of running tasks are not stopped by the signal. `TimeoutStopSec` must be at least the worker stop bound, which the worker logs at start: at most 662.5 seconds with the default `drain_timeout` and recovery config. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
+`KillMode=mixed` sends SIGTERM to the worker only, so subprocesses of running tasks are not stopped by the signal. `TimeoutStopSec` must be at least the worker stop bound, which the worker logs at start: at most 717.5 seconds with the default `drain_timeout` and recovery config. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
 
 ### Docker
 

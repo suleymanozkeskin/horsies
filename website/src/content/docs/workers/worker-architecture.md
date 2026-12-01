@@ -387,9 +387,9 @@ On SIGTERM/SIGINT the worker:
 1. Stops new claims. A claim pass that runs at the signal ends after the statement it is in, and dispatches none of its rows
 2. Returns tasks that wait for a child or a seat to `PENDING`, because they have not started
 3. Waits up to the `drain_timeout` of the profile for running tasks (default 300 seconds). A shared child takes no new task in this time
-4. Kills the children that still run a task. Each of these tasks takes the [child crash](/horsies/workers/heartbeats-recovery/#child-process-crash) path; for a shared child, every task in it
+4. Kills the children that still run a task. Each of these tasks takes the [child crash](/horsies/workers/heartbeats-recovery/#child-process-crash) path; for a shared child, every task in it. The pool waits 30 seconds for its slots after the kills, then aborts them and waits 30 seconds more
 5. Waits for the end writes. Each end write stops by itself: a held end at the end of its end-write span, and an end that is not held after its one send, which must start and end within `runner_heartbeat_interval_ms` of the end of the task. The wait is the longer of the end-write span and `runner_heartbeat_interval_ms`, plus 10 seconds, so a database outage during the stop does not cut an end write short
-6. Returns every task still claimed by the worker to `PENDING`: the tasks of a cut claim pass, of a claim whose result was unknown, and of a release that failed
+6. Returns every task still claimed by the worker to `PENDING` and wakes their queues: the tasks of a cut claim pass, of a claim whose result was unknown and that committed by then, and of a release that failed. A claim whose cancel did not reach the database can commit after this step: its tasks wait for their claim lease (`claim_lease_ms`, 60 seconds by default), and then any worker claims them again
 7. Releases its liveness lock and closes database connections
 
 At the deadline, the worker records each killed task at once. A task whose child does not exit within 30 seconds of the kill is left to stale-task recovery, or, with stale RUNNING recovery off, written when the worker sees the exit before it stops.
@@ -400,35 +400,35 @@ Give the supervisor a stop window of at least the worker stop bound:
 
 ```text
 worker stop bound = claim statement
-                  + drain_timeout
+                  + drain_timeout + 60 s
                   + max(end-write span, runner_heartbeat_interval_ms) + 10 s
                   + 10 s
                   + release of claimed tasks
-                  + 82.5 s + 30 s
+                  + 77.5 s + 30 s
 ```
 
 | Term | Step of the stop |
 | ---- | ---------------- |
 | claim statement | The statement of the claim pass that runs at the signal: `runner_heartbeat_interval_ms` + 10 s for a claim budget up to 1,000 tasks (the seats plus `prefetch_buffer`, or `claimed_per_worker` when larger), one more per 1,000 tasks above |
-| `drain_timeout` | The running tasks |
+| `drain_timeout` + 60 s | The running tasks. A slot that still runs after the kills at the drain timeout gets 30 s, then 30 s more after its abort |
 | `max(end-write span, runner_heartbeat_interval_ms)` + 10 s | The end writes. The end-write span of a held end is the smaller of the regain bound and `finalizing_stale_threshold_ms`. With no outage tolerance no end is held, and the term is `runner_heartbeat_interval_ms` + 10 s. The one send of an end that is not held starts and ends within `runner_heartbeat_interval_ms` of the end of the task: a successful result that cannot be sent in that time is answered as not sent, and stale recovery ends its row. 10 s is the cancel of the last statement |
 | 10 s | The close of the finalize batcher |
 | release of claimed tasks | The return of the tasks still claimed to `PENDING`: `runner_heartbeat_interval_ms` + 10 s for a claim budget below 10,000 tasks, one more per 10,000 tasks above |
-| 82.5 s | The stop of the handler child (72 s with its kill waits), the stop of the two watchdogs, and the release of the liveness lock |
+| 77.5 s | The stop of the handler child (72 s with its kill waits), the stop of the two watchdogs, and the release of the liveness lock (5 s) |
 | 30 s | The children are reaped |
 
-The time up to the release of the liveness lock, without the last 30 s, is the lock release bound. The worker records it in its liveness row. The worker logs both bounds at start, for example `the worker stop ends within 607.50s (...): give the process supervisor a stop grace of at least 608s`.
+The time up to the release of the liveness lock, without the last 30 s, is the lock release bound. The worker records it in its liveness row. The worker logs both bounds at start, for example `the worker stop ends within 662.50s (...): give the process supervisor a stop grace of at least 663s`.
 
 With the default recovery config (`runner_heartbeat_interval_ms` 30 s, `running_stale_threshold_ms` 300 s, `finalizing_stale_threshold_ms` 300 s) and a session URL with one host:
 
 | `drain_timeout` | Outage tolerance | End-write span | Worker stop bound |
 | --------------- | ---------------- | -------------- | ----------------- |
-| 300 s (default) | None | No held end | 542.5 s |
-| 300 s (default) | 60 s | 95 s | 607.5 s |
-| 300 s (default) | 105 s, the largest that the worker takes | 140 s | 652.5 s |
-| 120 s | 60 s | 95 s | 427.5 s |
+| 300 s (default) | None | No held end | 597.5 s |
+| 300 s (default) | 60 s | 95 s | 662.5 s |
+| 300 s (default) | 105 s, the largest that the worker takes | 140 s | 707.5 s |
+| 120 s | 60 s | 95 s | 482.5 s |
 
-While stale RUNNING recovery is on, the end-write span is at most half of `running_stale_threshold_ms` (150 s by default, reached with more hosts in the session URL), so 662.5 s covers every outage tolerance and host count with the default `drain_timeout` and recovery config.
+While stale RUNNING recovery is on, the end-write span is at most half of `running_stale_threshold_ms` (150 s by default, reached with more hosts in the session URL), so 717.5 s covers every outage tolerance and host count with the default `drain_timeout` and recovery config.
 
 If the supervisor kills the worker before its stop ends, its running tasks wait for the reaper, and its held ends wait for stale recovery, which ends each of these tasks `WORKER_CRASHED` (or retries it by policy). The default stop windows below are shorter than the worker stop bound:
 
