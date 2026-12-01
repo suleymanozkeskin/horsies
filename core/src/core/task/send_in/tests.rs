@@ -86,7 +86,7 @@ fn answer(row: &CallerRow) -> Result<(), SendInRefusal> {
     send_in_answer(&statement(), row, INSTALLATION)
 }
 
-fn row_refused(result: Result<(), SendInRefusal>) -> bool {
+fn row_refused(result: &Result<(), SendInRefusal>) -> bool {
     matches!(result, Err(SendInRefusal::RowRefused { .. }))
 }
 
@@ -397,7 +397,7 @@ fn a_row_outside_the_contract_is_refused() {
         ]),
     ];
     for (index, case) in cases.iter().enumerate() {
-        assert!(row_refused(answer(case)), "case {index}: {case:?}");
+        assert!(row_refused(&answer(case)), "case {index}: {case:?}");
     }
 }
 

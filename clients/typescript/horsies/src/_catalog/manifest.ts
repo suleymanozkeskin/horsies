@@ -106,8 +106,7 @@ export interface AppDatabaseManifestSameAsHorsiesDatabase {
   readonly kind: "SAME_AS_HORSIES_DATABASE";
 }
 
-export type AppDatabaseManifest =
-  | AppDatabaseManifestSameAsHorsiesDatabase;
+export type AppDatabaseManifest = AppDatabaseManifestSameAsHorsiesDatabase;
 
 export interface ProducerManifest {
   readonly manifest_version: number;
@@ -220,7 +219,7 @@ export function appDatabaseManifestToWire(value: AppDatabaseManifest): ReadonlyM
     case "SAME_AS_HORSIES_DATABASE":
       return new Map<string, WireJson>([["kind", "SAME_AS_HORSIES_DATABASE"]]);
     default: {
-      const unreachable: never = value;
+      const unreachable: never = value.kind;
 
       return unreachable;
     }
