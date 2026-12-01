@@ -408,7 +408,25 @@ mod tests {
             statement.classes,
             vec!["ISOLATED".to_owned(), "SHARED_ASYNC".to_owned()]
         );
-        assert_eq!(statement.parameters().len(), 8);
+        let parameters = statement.parameters();
+        let bound: [*const (); 8] = [
+            std::ptr::from_ref(&statement.worker_id).cast(),
+            std::ptr::from_ref(&statement.release_line).cast(),
+            std::ptr::from_ref(&statement.regain_bound_ms).cast(),
+            std::ptr::from_ref(&statement.outage_tolerance_ms).cast(),
+            std::ptr::from_ref(&statement.lock_release_bound_ms).cast(),
+            std::ptr::from_ref(&statement.task_names).cast(),
+            std::ptr::from_ref(&statement.queues).cast(),
+            std::ptr::from_ref(&statement.classes).cast(),
+        ];
+        assert_eq!(parameters.len(), bound.len());
+        for (position, (parameter, field)) in parameters.iter().zip(bound).enumerate() {
+            assert!(
+                std::ptr::addr_eq(std::ptr::from_ref(*parameter), field),
+                "parameter ${} is not its field of the statement",
+                position + 1
+            );
+        }
     }
 
     /// A capability past the bound of the take is refused before the take:
