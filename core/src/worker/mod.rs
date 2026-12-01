@@ -14,6 +14,7 @@ pub mod executor;
 pub mod finalize_batch;
 pub mod from_manifest;
 pub mod heartbeat;
+pub(crate) mod held_ends;
 pub mod liveness;
 pub mod memory_fit;
 pub(crate) mod metrics_endpoint;

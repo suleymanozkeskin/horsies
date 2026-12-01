@@ -101,6 +101,7 @@ At the stop, the endpoint serves until the drain of the worker ends, so the last
 | `horsies.task.record.duration`, `horsies.task.retries` | When the write of the end returns |
 | `horsies.task.claims.released`, `horsies.task.starts.refused` | When the worker releases a claim, or a child stops before it sets the task `RUNNING` |
 | `horsies.finalize.retries` | When an outcome write is sent again |
+| `horsies.finalize.held_bytes` | When the worker starts or stops holding a finished result while its end write waits; 0 at the worker start |
 | `horsies.recovery.tasks`, `horsies.recovery.pass.failures` | At each pass of the reaper |
 | `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.child.boot.duration` | When a child sends its ready frame, or a slot replaces its child |
 | `horsies.worker.claim.passes` | At each pass of the claim loop |
@@ -110,6 +111,7 @@ At the stop, the endpoint serves until the drain of the worker ends, so the last
 - A duration above one day counts only in the `+Inf` bucket of its histogram. The longest task timeout is about 49.7 days.
 - `horsies.worker.seats.in_use` counts, for the worker, the `RUNNING` rows and the `CLAIMED` rows with a live lease, at most the seats of the budget. It has no series after a count of the held rows that failed.
 - `horsies.worker.memory.rss{process="children"}` is the sum of the last RSS reading of each task child (its ready frame, then each result frame), the value of the `children_memory_mb` column of the same snapshot. A child whose last reading is unreadable is not in the sum: the `children_rss` member of the `telemetry` column names it. A snapshot in which no child read its size leaves the last value. A replaced child's reading leaves the sum.
+- `horsies.finalize.held_bytes` is at most the worker's `held_results_budget`, and 0 under `OutageTolerance.none()`. While the free part of the budget is below one seat's share (`held_results_budget` divided by the seats of the profile), or while the worker holds one end per seat, the claim loop claims nothing.
 - `horsies.worker.info` is always 1. Its labels hold the version, the profile and the worker id.
 
 ## Label Rules
