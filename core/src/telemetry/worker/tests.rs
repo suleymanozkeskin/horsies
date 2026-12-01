@@ -1012,6 +1012,33 @@ fn each_finalize_retry_counts_under_its_stage() {
     );
 }
 
+/// Each release of an unstarted attempt counts once under the state it
+/// released the row from.
+#[test]
+fn each_unstarted_release_counts_under_its_answer() {
+    use crate::broker::claims::UnstartedReleased;
+    let watched = declaring_telemetry();
+
+    watched
+        .telemetry
+        .unstarted_released(UnstartedReleased::FromStarted);
+    watched
+        .telemetry
+        .unstarted_released(UnstartedReleased::FromStarted);
+    watched
+        .telemetry
+        .unstarted_released(UnstartedReleased::FromClaimed);
+    WorkerTelemetry::Off.unstarted_released(UnstartedReleased::FromClaimed);
+
+    assert_eq!(
+        watched.series(MetricId::FinalizeUnstartedReleased),
+        vec![
+            (vec!["released_claimed".to_owned()], SampleValue::Counter(1)),
+            (vec!["released_started".to_owned()], SampleValue::Counter(2)),
+        ]
+    );
+}
+
 #[test]
 fn each_recovered_row_gives_one_task_recovered_with_its_action_and_one_count() {
     use crate::broker::stale_recovery::RecoveredTask;

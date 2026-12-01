@@ -2,8 +2,10 @@
 //! RUNNING, and for a reported result that is not a result envelope, on a
 //! migrated database.
 //!
-//! An `OWNERSHIP_UNCONFIRMED` stop releases the claim of its dispatch
-//! generation at once; a later claim of the row is not touched.
+//! An `OWNERSHIP_UNCONFIRMED` stop releases the unstarted attempt of its
+//! dispatch generation at once, from CLAIMED or, after a start that
+//! committed with its reply lost, from RUNNING with no finalizing marker; a
+//! later claim of the row and a row whose body ran are not touched.
 
 use std::sync::Arc;
 
@@ -138,23 +140,55 @@ async fn remove(pool: &TestPool, task_id: Uuid) {
         .expect("remove the row");
 }
 
+/// The RUNNING write of the attempt of `task_id` at `generation`, as a
+/// child of `WORKER` sends it; panics unless it starts the attempt.
+async fn start(pool: &TestPool, task_id: Uuid, generation: DateTime<Utc>) {
+    let outcome: String = sql::query_scalar(
+        "SELECT outcome FROM horsies_start_attempt($1, $2, $3, 4242, 'outcome-host', 'outcome-proc')",
+    )
+    .bind(task_id)
+    .bind(WORKER)
+    .bind(generation)
+    .fetch_one(pool)
+    .await
+    .expect("start the attempt");
+    assert_eq!(outcome, "STARTED");
+}
+
+/// The count of `horsies.finalize.unstarted_released` in `watched`, by
+/// answer.
+fn unstarted_released(
+    watched: &crate::test_support::telemetry::WatchedTelemetry,
+) -> Vec<(Vec<String>, crate::telemetry::registry::SampleValue)> {
+    watched.series(crate::telemetry::catalog::MetricId::FinalizeUnstartedReleased)
+}
+
 /// An unconfirmed start returns the row of its dispatch generation to the
 /// queue at once, with its class and every claim and run field cleared, and
-/// writes no attempt.
+/// writes no attempt; the release counts under `released_claimed`.
 #[tokio::test]
 async fn an_unconfirmed_start_releases_the_claim_at_once() {
     let pool = migrated_pool().await;
     let task_id = Uuid::new_v4();
     let generation = seed_claimed(&pool, task_id).await;
+    let watched = crate::test_support::telemetry::WatchedTelemetry::new();
 
     let settled = writer(&pool)
+        .with_telemetry(watched.telemetry.clone())
         .settle(
             &dispatched(task_id, generation),
             stopped(StopReason::OwnershipUnconfirmed),
         )
         .await;
 
-    assert!(matches!(settled, Settlement::Written(_)), "{:?}", settled);
+    assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
+    assert_eq!(
+        unstarted_released(&watched),
+        vec![(
+            vec!["released_claimed".to_owned()],
+            crate::telemetry::registry::SampleValue::Counter(1)
+        )]
+    );
     let row = snapshot(&pool, task_id).await;
     assert_eq!(row["status"], "PENDING");
     assert_eq!(row["execution"], "SHARED_THREAD");
@@ -172,6 +206,83 @@ async fn an_unconfirmed_start_releases_the_claim_at_once() {
         assert!(row[cleared].is_null(), "{cleared} is not cleared: {row}");
     }
     assert_eq!(attempts(&pool, task_id).await, 0);
+    remove(&pool, task_id).await;
+}
+
+/// A lost start reply is not a crash: the start committed (the row is
+/// RUNNING at this claim) and the child ran no task code, so the unstarted
+/// attempt goes back to the queue with no attempt row and the retry count
+/// unchanged; the release counts under `released_started`.
+#[tokio::test]
+async fn a_lost_start_reply_releases_the_started_row_not_a_crash() {
+    let pool = migrated_pool().await;
+    let task_id = Uuid::new_v4();
+    let generation = seed_claimed(&pool, task_id).await;
+    start(&pool, task_id, generation).await;
+    assert_eq!(snapshot(&pool, task_id).await["status"], "RUNNING");
+    let watched = crate::test_support::telemetry::WatchedTelemetry::new();
+
+    let settled = writer(&pool)
+        .with_telemetry(watched.telemetry.clone())
+        .settle(
+            &dispatched(task_id, generation),
+            stopped(StopReason::OwnershipUnconfirmed),
+        )
+        .await;
+
+    assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
+    assert_eq!(
+        unstarted_released(&watched),
+        vec![(
+            vec!["released_started".to_owned()],
+            crate::telemetry::registry::SampleValue::Counter(1)
+        )]
+    );
+    let row = snapshot(&pool, task_id).await;
+    assert_eq!(row["status"], "PENDING");
+    assert_eq!(row["retry_count"], 0);
+    for cleared in [
+        "claimed_at",
+        "claimed_by_worker_id",
+        "started_at",
+        "worker_pid",
+        "worker_hostname",
+        "worker_process_name",
+    ] {
+        assert!(row[cleared].is_null(), "{cleared} is not cleared: {row}");
+    }
+    assert_eq!(attempts(&pool, task_id).await, 0);
+    remove(&pool, task_id).await;
+}
+
+/// A RUNNING row of this claim with the finalizing marker ran its body: an
+/// unconfirmed start for it is not held, and the row is not touched.
+#[tokio::test]
+async fn an_unconfirmed_start_does_not_release_a_row_whose_body_ran() {
+    let pool = migrated_pool().await;
+    let task_id = Uuid::new_v4();
+    let generation = seed_claimed(&pool, task_id).await;
+    start(&pool, task_id, generation).await;
+    let marked: String =
+        sql::query_scalar("SELECT outcome FROM horsies_mark_finalizing($1, $2, $3)")
+            .bind(task_id)
+            .bind(WORKER)
+            .bind(generation)
+            .fetch_one(&pool)
+            .await
+            .expect("mark the row finalizing");
+    assert_eq!(marked, "MARKED");
+    let before = snapshot(&pool, task_id).await;
+
+    let settled = writer(&pool)
+        .settle(
+            &dispatched(task_id, generation),
+            stopped(StopReason::OwnershipUnconfirmed),
+        )
+        .await;
+
+    assert_eq!(settled, Settlement::NotHeld);
+    assert_eq!(snapshot(&pool, task_id).await, before);
     remove(&pool, task_id).await;
 }
 

@@ -13,6 +13,27 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a lost start reply goes back to the queue (migration 1016).** When
+  a child cannot confirm the start of its attempt (the reply of the start is
+  lost or late), it runs no task code and the worker releases the attempt with
+  the new function `horsies_release_unstarted_attempt`. The function returns
+  the row to `PENDING` in its class, fenced on the worker and the claim
+  generation, from `CLAIMED` (`RELEASED_CLAIMED`: the start did not commit) or
+  from `RUNNING` with no finalizing marker (`RELEASED_STARTED`: the start
+  committed and its reply was lost). It writes no attempt row and keeps the
+  retry count; a workflow node stays `RUNNING` with its first start time. Any
+  other row is `NOT_HELD` and is not touched. Before, a start that committed
+  left the row `RUNNING`, and stale recovery ended it `WORKER_CRASHED` with no
+  body run (`FAILED` without `WORKER_CRASHED` in `retry_for`). The release is
+  an end of the attempt: it is held and sent again within the end-write span,
+  and a span that ends settles as `EndWriteSpanEnded`. The release of a claim
+  that no child took keeps `horsies_release_claims` and its three sends. New
+  counter `horsies.finalize.unstarted_released` with the label `answer`
+  (`released_claimed`, `released_started`; Prometheus
+  `horsies_finalize_unstarted_released_total`). An added function is not a
+  contract change: the contract snapshot gains one line and the release line
+  stays 2. The migration declares `Online`.
+
 - **Core: migration locking.** Each migration declares how it locks the
   tables that a live worker uses: `Online` (catalog changes, new functions
   and tables) or `Exclusive` (a table rewrite, or a full read of an existing

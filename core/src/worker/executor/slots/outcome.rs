@@ -8,7 +8,7 @@
 //! | `Result`, a value | a plain task: its row in the next batch of the finalize batcher; a workflow task: the workflow success |
 //! | `Result`, a task error | the failed attempt, with the retry the policy admits for its code |
 //! | `Result` that does not read as the envelope | the failed attempt, `WORKER_SERIALIZATION_ERROR`, no retry |
-//! | `StoppedBeforeRunning` | none; an expired workflow task replays phase 2; an unconfirmed start releases the claim (`horsies_release_claims` with placement `SAME_CLASS`); the child's stop before start already wrote every other stop, the orphan cancel included |
+//! | `StoppedBeforeRunning` | none; an expired workflow task replays phase 2; an unconfirmed start releases its unstarted attempt (`horsies_release_unstarted_attempt`), a held end; the child's stop before start already wrote every other stop, the orphan cancel included |
 //! | `WorkerFailure` | the failed attempt, `DATABASE_ERROR`, no retry |
 //! | `TimedOut`, `KilledForLoop`, `Crashed` | the failed attempt with `TASK_TIMEOUT`, the loop code or `WORKER_CRASHED`, the retry the policy admits, at the placement of the end, under the claimed-row rule `RELEASE`: a row that is still CLAIMED goes back to the queue in the same statement |
 //! | `EndUnknown` | none: stale recovery or the lease decides the row |
@@ -52,7 +52,8 @@ use crate::broker::attempt_writes::{
     AttemptFailure, AttemptFailureKind, FinishFailedAttempt, RetryPlacement, RetryRequest,
 };
 use crate::broker::claims::{
-    release_claims, ReleaseBatch, ReleaseClaims, ReleaseOutcome, ReleasePlacement,
+    release_claims, release_unstarted_attempt, ReleaseBatch, ReleaseClaims, ReleaseOutcome,
+    ReleasePlacement, UnstartedRelease,
 };
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
@@ -103,6 +104,9 @@ pub const TIMEOUT_WRITE_SENDS: NonZeroU32 = match NonZeroU32::new(4) {
 pub const CRASH_RECOVERY_RETRY_PREFIX: &str = "Retry after future-stage finalize error: ";
 /// Sends of the release of a claim that no child took, the first included.
 pub const RELEASE_SENDS: u32 = 3;
+/// The bytes that the held ends charge for the release of an unstarted
+/// attempt: the release stores no payload.
+const UNSTARTED_RELEASE_STORED_BYTES: ByteSize = ByteSize::from_bytes(0);
 
 /// The stage of an outcome write, for the log lines and the `stage` label of
 /// `horsies.finalize.retries`.
@@ -300,6 +304,13 @@ pub enum ReadEnd {
         start: AttemptStart,
     },
     StoppedBeforeRunning(StopReason),
+    /// The child stopped before RUNNING with `OwnershipUnconfirmed`: it ran
+    /// no task code, and its start may have committed. The release of the
+    /// unstarted attempt is an end of the attempt, held from the read.
+    /// [`ReadEnd::view`] shows it as the stop it is.
+    StartNotConfirmed {
+        hold: WriteHold,
+    },
     WorkerFailure {
         detail: FailureDetail,
         start: AttemptStart,
@@ -371,6 +382,9 @@ impl ReadEnd {
                 start: *start,
             },
             Self::StoppedBeforeRunning(reason) => EndView::StoppedBeforeRunning(*reason),
+            Self::StartNotConfirmed { .. } => {
+                EndView::StoppedBeforeRunning(StopReason::OwnershipUnconfirmed)
+            }
             Self::WorkerFailure { start, .. } => EndView::WorkerFailure { start: *start },
             Self::TimedOut { seen, .. } => EndView::TimedOut { seen: *seen },
             Self::KilledForLoop { code, .. } => EndView::KilledForLoop(*code),
@@ -827,6 +841,17 @@ fn release_failed(task: &ClaimedTask, reason: &str, error: &BrokerError) -> Sett
     }
 }
 
+/// The phase-1 error of one send of the release of an unstarted attempt of
+/// `task_id` that failed with `error`. Pure.
+fn unstarted_release_error(task_id: Uuid, error: &BrokerError) -> FinalizeError {
+    FinalizeError {
+        stage: FinalizeStage::Phase1Persist,
+        task_id,
+        message: format!("the release of the unstarted attempt failed: {error}"),
+        failure: WriteFailure::of_broker_error(error),
+    }
+}
+
 /// What the read of an end holds the end with: the holding of the worker
 /// and the telemetry that counts an end that is not held.
 pub(crate) struct ReadHolding<'a> {
@@ -855,6 +880,11 @@ pub(crate) fn read_attempt_end(
 ) -> ReadEnd {
     match end {
         AttemptEnd::NotDispatched(cause) => ReadEnd::NotDispatched(cause),
+        AttemptEnd::StoppedBeforeRunning(StopReason::OwnershipUnconfirmed) => {
+            ReadEnd::StartNotConfirmed {
+                hold: holding.hold(UNSTARTED_RELEASE_STORED_BYTES),
+            }
+        }
         AttemptEnd::StoppedBeforeRunning(reason) => ReadEnd::StoppedBeforeRunning(reason),
         AttemptEnd::Result { envelope, start } => ReadEnd::Result {
             result: Box::new(read_result(task, envelope, payload_policy, holding)),
@@ -1094,6 +1124,7 @@ impl OutcomeWriter {
                 Settlement::NotHeld
             }
             ReadEnd::StoppedBeforeRunning(reason) => self.after_stop(task, reason).await,
+            ReadEnd::StartNotConfirmed { hold } => self.release_unstarted(task, hold.0).await,
             ReadEnd::Result { result, .. } => {
                 let ReadResult { write, hold, .. } = *result;
                 let write = write.into_phase_one(task, &self.worker_id, placement);
@@ -1620,15 +1651,169 @@ impl OutcomeWriter {
         }
     }
 
+    /// Release the row of an attempt whose child ran no task code because
+    /// its start was not confirmed: `horsies_release_unstarted_attempt`,
+    /// fenced to this worker and this claim generation, sent within the span
+    /// of `hold` ([`send_within_span`]). The row goes back to the queue in
+    /// its class from CLAIMED (the start did not commit) or from RUNNING
+    /// with no finalizing marker (the start committed and its reply was
+    /// lost), with no attempt charged; a row in any other state is left
+    /// alone.
+    ///
+    /// A RUNNING row has no claim lease to return it, so this release is an
+    /// end of the attempt under the end-write span, not under
+    /// [`RELEASE_SENDS`]. Settlements: a release is
+    /// [`WrittenEnd::ClaimReleased`], counted in
+    /// `horsies.finalize.unstarted_released` with its answer; `NOT_HELD` is
+    /// [`Settlement::NotHeld`] (after an unknown outcome of an earlier send,
+    /// a released row answers so); an error that no send can clear is
+    /// [`Settlement::WriteFailed`]; a span that ends is
+    /// [`Settlement::EndWriteSpanEnded`], and stale recovery decides the row.
+    async fn release_unstarted(&self, task: &ClaimedTask, hold: EndHold) -> Settlement {
+        let claim = fence(task, &self.worker_id);
+        let send = |send: EndSend| Box::pin(self.release_unstarted_once(task, &claim, send));
+        let send_again = |again: SendAgain<'_>| {
+            let error = again.error;
+            let sends = again.sends;
+            let wait = again.wait.as_secs_f64();
+            tracing::warn!(
+                task_id = %task.task_id,
+                attempt = task.retry.attempt().get(),
+                trace_id = task.trace_id.log_field(),
+                sends,
+                error = %error,
+                "the release of the unstarted attempt of task {} failed ({sends}): {error}; \
+                 sending it again in {wait:.1}s",
+                task.task_id,
+            );
+        };
+        let outcome = send_within_span(
+            &hold,
+            StageStart::First,
+            StageSends::WithinSpan,
+            self.holding.ends(),
+            send,
+            send_again,
+        )
+        .await;
+        let settled = self.settle_unstarted_release(task, &hold, outcome);
+        // The release ended with an answer, a refusal or the span end: the
+        // held ends no longer count it.
+        drop(hold);
+        settled
+    }
+
+    /// One send of the release of an unstarted attempt of `task` at `claim`,
+    /// with the end-write deadline of `send`.
+    ///
+    /// Errors: a phase-1 [`FinalizeError`], with what the send left
+    /// ([`WriteFailure::of_broker_error`]).
+    async fn release_unstarted_once(
+        &self,
+        task: &ClaimedTask,
+        claim: &OwnedClaim,
+        send: EndSend,
+    ) -> Result<UnstartedRelease, FinalizeError> {
+        let deadline = end_write_deadline(&self.broker, task.task_id, send.span_left)?;
+        let (open, _write) = self
+            .broker
+            .core_pools_for_write()
+            .map_err(|error| unstarted_release_error(task.task_id, &error))?;
+        release_unstarted_attempt(
+            open.main(),
+            self.broker.statement_log(),
+            task.task_id,
+            claim,
+            deadline,
+        )
+        .await
+        .map_err(|error| unstarted_release_error(task.task_id, &error))
+    }
+
+    /// The settlement of the sends of the release of an unstarted attempt,
+    /// with its log line and its count. `hold` is the hold of the release,
+    /// for the log line of a span that ended.
+    fn settle_unstarted_release(
+        &self,
+        task: &ClaimedTask,
+        hold: &EndHold,
+        outcome: StageOutcome<UnstartedRelease>,
+    ) -> Settlement {
+        match outcome {
+            StageOutcome::Applied(UnstartedRelease::Released(released)) => {
+                tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    answer = released.answer(),
+                    "the start of task {} was not confirmed and its child ran no task code; the \
+                     unstarted attempt went back to the queue ({})",
+                    task.task_id,
+                    released.answer(),
+                );
+                self.telemetry.unstarted_released(released);
+                Settlement::Written(WrittenEnd::ClaimReleased)
+            }
+            StageOutcome::Applied(UnstartedRelease::NotHeld) => {
+                tracing::warn!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    answer = "NOT_HELD",
+                    "the start of task {} was not confirmed; the row is not held by this claim \
+                     (NOT_HELD), so the release left it alone",
+                    task.task_id,
+                );
+                Settlement::NotHeld
+            }
+            StageOutcome::Refused { error } => {
+                tracing::error!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    error = %error,
+                    "the release of the unstarted attempt of task {} will not be sent again: \
+                     {error}",
+                    task.task_id,
+                );
+                Settlement::WriteFailed
+            }
+            StageOutcome::SpanEnded(FailedSends {
+                sends,
+                left: last_send,
+                error,
+            }) => {
+                tracing::error!(
+                    task_id = %task.task_id,
+                    attempt = task.retry.attempt().get(),
+                    trace_id = task.trace_id.log_field(),
+                    span = ?hold.span(),
+                    hold = %hold,
+                    sends,
+                    last_send = ?last_send,
+                    error = %error,
+                    "the end-write span of the release of the unstarted attempt of task {} ended \
+                     after {sends} sends, the last one {last_send:?}: {error}; stale recovery \
+                     decides the row",
+                    task.task_id,
+                );
+                self.telemetry.end_write_span_ended();
+                Settlement::EndWriteSpanEnded(last_send)
+            }
+            StageOutcome::StageSendsSpent(spent) => unreachable!(
+                "the release of an unstarted attempt sends within its span and has no send \
+                 bound (task {}): {}",
+                task.task_id, spent.error,
+            ),
+        }
+    }
+
     /// The child stopped before RUNNING; no task code ran.
     ///
     /// - An expired workflow task replays phase 2.
-    /// - An unconfirmed start releases the claim at once with the fenced
-    ///   release (Python `ReleaseUnconfirmedClaim`): the row goes back to the
-    ///   queue with its class only while it is CLAIMED by this worker at this
-    ///   claim generation. A row outside the fence, such as a start that
-    ///   committed before its reply was lost, is left to recovery. A release
-    ///   that fails is logged, and the claim lease returns the row.
+    /// - An unconfirmed start is never here: the read gives it its own end
+    ///   ([`ReadEnd::StartNotConfirmed`], written by
+    ///   [`OutcomeWriter::release_unstarted`]).
     /// - A task whose node is not linked was not cancelled by the child's
     ///   stop before start, because the app turns the self-heal off: the row
     ///   stays CLAIMED for inspection.
@@ -1640,10 +1825,11 @@ impl OutcomeWriter {
                 self.phase_two(task, false, PhaseTwoForm::NotKnown).await;
                 Settlement::NothingOwed
             }
-            (StopReason::OwnershipUnconfirmed, _) => {
-                self.release(task, "the start of the attempt was not confirmed")
-                    .await
-            }
+            (StopReason::OwnershipUnconfirmed, _) => unreachable!(
+                "the read of task {} gives an unconfirmed start the end StartNotConfirmed, never \
+                 StoppedBeforeRunning",
+                task.task_id,
+            ),
             (StopReason::NodeNotLinked, _) => {
                 tracing::debug!(
                     task_id = %task.task_id,

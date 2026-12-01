@@ -10,6 +10,9 @@
 //!   links it ([`RunWorkflow`]).
 //! - [`release_claims`]: `horsies_release_claims`, the return of claimed rows
 //!   that no child started.
+//! - [`release_unstarted_attempt`], with `horsies_release_unstarted_attempt`
+//!   of migration 1016: the return of the row of an attempt whose child ran
+//!   no task code, CLAIMED or RUNNING with no finalizing marker.
 //!
 //! And one read with no 0004 function:
 //! - [`count_queue_starts`]: the start check of soft-cap mode, the count of
@@ -98,6 +101,18 @@ static RELEASE_CLAIMS: TypedStatement = TypedStatement::new(
         ParameterType::UuidArray,
         ParameterType::TimestamptzArray,
         ParameterType::Text,
+        ParameterType::Text,
+    ],
+);
+
+/// `horsies_release_unstarted_attempt`. Parameters in order: task id, claim
+/// generation, worker id.
+static RELEASE_UNSTARTED_ATTEMPT: TypedStatement = TypedStatement::new(
+    "release_unstarted_attempt",
+    "SELECT * FROM horsies_release_unstarted_attempt($1, $2, $3)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Timestamptz,
         ParameterType::Text,
     ],
 );
@@ -1239,6 +1254,96 @@ fn decode_release(
             None => Err(format!("ordinality {} has no answer", position + 1)),
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Release of an unstarted attempt
+// ---------------------------------------------------------------------------
+
+/// The state from which the release of an unstarted attempt returned its
+/// row to the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnstartedReleased {
+    /// `RELEASED_CLAIMED`: the row was CLAIMED; the start did not commit.
+    FromClaimed,
+    /// `RELEASED_STARTED`: the row was RUNNING with no finalizing marker; the
+    /// start committed and its reply was lost.
+    FromStarted,
+}
+
+impl UnstartedReleased {
+    /// The answer of `horsies_release_unstarted_attempt` for this state.
+    pub(crate) fn answer(self) -> &'static str {
+        match self {
+            UnstartedReleased::FromClaimed => "RELEASED_CLAIMED",
+            UnstartedReleased::FromStarted => "RELEASED_STARTED",
+        }
+    }
+}
+
+/// What the release of an unstarted attempt did with its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnstartedRelease {
+    /// The row is PENDING again in its class with every claim and run field
+    /// cleared; no attempt row was written.
+    Released(UnstartedReleased),
+    /// `NOT_HELD`: the row is absent, or is not CLAIMED or RUNNING with no
+    /// marker at this owner and claim generation. It was not touched.
+    NotHeld,
+}
+
+/// Release the row of an attempt whose child ran no task code:
+/// `horsies_release_unstarted_attempt` for `claim` of `task_id` on `pool`,
+/// as a per-task write within `deadline`. Writes no attempt row.
+///
+/// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
+/// [`BrokerError::ClaimContract`] when the call does not answer with one
+/// row of a known outcome. After `OutcomeUnknown` the row may be released;
+/// the same release sent again answers [`UnstartedRelease::NotHeld`].
+pub(crate) async fn release_unstarted_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    task_id: Uuid,
+    claim: &OwnedClaim,
+    deadline: WorkDeadline,
+) -> Result<UnstartedRelease, BrokerError> {
+    let statement = &RELEASE_UNSTARTED_ATTEMPT;
+    let bound = statement
+        .bind()
+        .value(&task_id)
+        .value(&claim.claimed_at)
+        .value(&claim.worker_id)
+        .finish();
+    log.log(statement);
+    let rows = pool
+        .query(CheckoutClass::Reserved, &bound, deadline)
+        .await?;
+    let answers = rows
+        .iter()
+        .map(|row| -> Result<String, BrokerError> {
+            Ok(column::<String>(row, statement, "outcome")?)
+        })
+        .collect::<Result<Vec<String>, BrokerError>>()?;
+    decode_unstarted_release(task_id, &answers).map_err(BrokerError::ClaimContract)
+}
+
+/// The one answer of the release of an unstarted attempt of `task_id`.
+/// Pure.
+fn decode_unstarted_release(task_id: Uuid, answers: &[String]) -> Result<UnstartedRelease, String> {
+    let [answer] = answers else {
+        return Err(format!(
+            "the release of the unstarted attempt of task {task_id} answered {} rows, not 1",
+            answers.len()
+        ));
+    };
+    match answer.as_str() {
+        "RELEASED_CLAIMED" => Ok(UnstartedRelease::Released(UnstartedReleased::FromClaimed)),
+        "RELEASED_STARTED" => Ok(UnstartedRelease::Released(UnstartedReleased::FromStarted)),
+        "NOT_HELD" => Ok(UnstartedRelease::NotHeld),
+        other => Err(format!(
+            "unknown outcome {other:?} of the release of the unstarted attempt of task {task_id}"
+        )),
+    }
 }
 
 #[cfg(test)]

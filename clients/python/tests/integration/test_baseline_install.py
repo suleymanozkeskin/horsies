@@ -62,6 +62,7 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1011: 'run claim states',
     1012: 'release line',
     1013: 'installation',
+    1016: 'release unstarted attempt',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use crate::broker::claims::UnstartedReleased;
 use crate::telemetry::labels::{
     ClaimPassResult, DeclaredSource, EventDropCause, FleetQuery, FleetWorkerState, LabelName,
     LabelValue, LabelValues, LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, ProcessFact,
@@ -210,6 +211,7 @@ pub enum MetricId {
     FinalizeHeldEnds,
     FinalizeUnheldEnds,
     FinalizeSpanEnded,
+    FinalizeUnstartedReleased,
     RecoveryTasks,
     RecoveryPassFailures,
     ChildrenStarted,
@@ -246,7 +248,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -261,6 +263,7 @@ impl MetricId {
         Self::FinalizeHeldEnds,
         Self::FinalizeUnheldEnds,
         Self::FinalizeSpanEnded,
+        Self::FinalizeUnstartedReleased,
         Self::RecoveryTasks,
         Self::RecoveryPassFailures,
         Self::ChildrenStarted,
@@ -312,6 +315,7 @@ impl MetricId {
             Self::FinalizeHeldEnds => &FINALIZE_HELD_ENDS,
             Self::FinalizeUnheldEnds => &FINALIZE_UNHELD_ENDS,
             Self::FinalizeSpanEnded => &FINALIZE_SPAN_ENDED,
+            Self::FinalizeUnstartedReleased => &FINALIZE_UNSTARTED_RELEASED,
             Self::RecoveryTasks => &RECOVERY_TASKS,
             Self::RecoveryPassFailures => &RECOVERY_PASS_FAILURES,
             Self::ChildrenStarted => &CHILDREN_STARTED,
@@ -522,6 +526,18 @@ static FINALIZE_SPAN_ENDED: MetricSpec = MetricSpec {
     recorder: Recorder::Worker,
     help: "Attempt ends whose end-write span ended before a send applied; stale recovery decides each row.",
     labels: &[],
+};
+
+static FINALIZE_UNSTARTED_RELEASED: MetricSpec = MetricSpec {
+    name: "horsies.finalize.unstarted_released",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Attempts whose child ran no task code because its start was not confirmed, returned to the queue with no attempt charged, by the state they were released from.",
+    labels: &[LabelSpec {
+        name: LabelName::Answer,
+        values: <UnstartedReleased as LabelValue>::VALUES,
+    }],
 };
 
 static RECOVERY_TASKS: MetricSpec = MetricSpec {
