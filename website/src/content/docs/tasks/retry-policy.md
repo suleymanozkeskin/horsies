@@ -95,7 +95,7 @@ The task row holds the retry counters:
 |-------|-------------|
 | `retry_count` | The number of retries so far |
 | `max_retries` | The number of retries the policy allows |
-| `next_retry_at` | When the task can be claimed again |
+| `next_retry_at` | When the task can be claimed again. Also set, with `retry_count` unchanged, when a start that was not confirmed returns the row to the queue with no attempt charged: the row then waits 1 s to 1.25 s |
 
 Each retry runs the body with a greater [fencing token](/horsies/concepts/fencing-token/): the token of an attempt is the task id and a value that rises with each attempt.
 

@@ -14,8 +14,17 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 6 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
-//! version 5, and adds the claim lease of the child ([`ClaimLease`]):
+//! Version 7 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 6, and adds the stop reason `START_REFUSED`
+//! ([`StopReason::StartRefused`]): the start statement of the run failed
+//! with a cause that no resend clears, and no task code ran. The worker
+//! charges the attempt `START_REFUSED` under the retry policy of the task. A
+//! shared child ends only that run and serves on; an isolated child sends
+//! its result frame with `child: ends_itself` and then ends itself with
+//! exit code 1.
+//!
+//! Version 6 kept the framing and the content of version 5, and added the
+//! claim lease of the child ([`ClaimLease`]):
 //!
 //! - The run frames (`run`, `shared_run`) carry `claim_lease`: `until` with
 //!   `remaining_ms` (0 to [`MAX_CLAIM_LEASE_MS`]), or `not_enforced`.
@@ -165,4 +174,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;

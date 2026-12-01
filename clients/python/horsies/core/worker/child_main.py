@@ -626,9 +626,9 @@ def bounded_end(task_name: str, end: RunEnd) -> RunEnd:
             assert_never(unreachable)
 
 
-def end_child_after_frame(end: SeatEnd, task_id: uuid.UUID) -> None:
-    """Call after the frame that reports ``end`` is written. An end that met
-    the stopped core of the child ends the child
+def end_shared_child_after_frame(end: SeatEnd, task_id: uuid.UUID) -> None:
+    """Call after the frame that reports ``end`` of a shared child is
+    written. An end that met the stopped core of the child ends the child
     (``end_child_after_core_refusal``):
 
     - ``CoreStoppedBeforeStart`` went out as ``OWNERSHIP_UNCONFIRMED``, so
@@ -636,13 +636,43 @@ def end_child_after_frame(end: SeatEnd, task_id: uuid.UUID) -> None:
     - ``CoreStoppedAfterBody`` went out with the result of the body, so the
       worker writes it as for any run.
 
-    Every other end returns."""
+    Every other end returns, ``START_REFUSED`` included: the seat is free and
+    the child keeps serving."""
     match end:
         case CoreStoppedBeforeStart(stopped=stopped):
             end_child_after_core_refusal(stopped, f'At the start of task {task_id}')
         case CoreStoppedAfterBody(stopped=stopped):
             end_child_after_core_refusal(stopped, f'After the body of task {task_id}')
         case ResultEnvelope() | StoppedBeforeRunning() | SeatTimedOut() | SeatCancelled():
+            return
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def end_isolated_child_after_frame(end: RunEnd, task_id: uuid.UUID) -> None:
+    """Call after the frame that reports ``end`` of an isolated child is
+    written. The child ends in two cases (``isolated_child_after_frame``):
+
+    - ``CoreStoppedBeforeStart`` and ``CoreStoppedAfterBody``: as for a
+      shared child (``end_shared_child_after_frame``).
+    - ``START_REFUSED``: the child flushes its output and ends with
+      ``os._exit(CHILD_DEFECT_EXIT_CODE)``. The worker has charged the
+      attempt from the frame; it replaces the child.
+
+    Every other end returns."""
+    match end:
+        case CoreStoppedBeforeStart() | CoreStoppedAfterBody():
+            end_shared_child_after_frame(end, task_id)
+        case StoppedBeforeRunning(reason='START_REFUSED'):
+            logger.error(
+                'The start of task %s was refused; the child ends itself with '
+                'exit code %s',
+                task_id,
+                CHILD_DEFECT_EXIT_CODE,
+            )
+            flush_output()
+            os._exit(CHILD_DEFECT_EXIT_CODE)
+        case StoppedBeforeRunning() | ResultEnvelope():
             return
         case _ as unreachable:
             assert_never(unreachable)
@@ -768,7 +798,9 @@ def _report_run(
     is written: a start that the core refused (``CoreStoppedBeforeStart``),
     or a marker that met the stopped core after the body finished
     (``MarkerMetStoppedCore``): the frame reports the result of the body,
-    and the worker writes it (``end_child_after_frame``).
+    and the worker writes it (``end_isolated_child_after_frame``). A start
+    that was refused for good (``START_REFUSED``) ends the child too, after
+    its frame.
 
     A run that an operator cancelled (``RunCancelled``) reports
     ``RunCancelledFrame`` with no marker: the cancel statement moved the row
@@ -800,7 +832,7 @@ def _report_run(
                     task_loop=nothing_left,
                 ),
             )
-            end_child_after_frame(reported, frame.task_id)
+            end_isolated_child_after_frame(reported, frame.task_id)
             return _AfterRun.SERVES
         case (
             LoopHoldsTasks() as left,
@@ -839,7 +871,9 @@ def _report_run(
                 sock,
                 LeftWorkEndedFrame(task_id=frame.task_id, end=left_end, rss=_read_rss()),
             )
-            end_child_after_frame(end_after_marker(body_result, marker), frame.task_id)
+            end_isolated_child_after_frame(
+                end_after_marker(body_result, marker), frame.task_id,
+            )
         case LeftWorkStuck(still=still):
             _send_child_frame(
                 sock,

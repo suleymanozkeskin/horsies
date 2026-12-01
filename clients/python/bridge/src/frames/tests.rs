@@ -30,7 +30,15 @@ const REFUSED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f
 
 const SHARED_RUN_META: &str = r#"{"kind":"shared_run","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.fetch","queue_name":"emails","attempt":2,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"task","timeout_ms":5000,"cancel_grace_ms":250},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#;
 
-const INIT_META: &str = r#"{"kind":"init","protocol":6,"program":{"kind":"python","app_locator":"app.main:app","imports":["app.tasks"],"sys_path_roots":["/srv/app"],"parent_sys_path":["/srv/app"],"parent_argv":["horsies","worker"]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-child-1","child_kind":{"kind":"shared_async","seats":4,"pool":{"min_size":0,"max_size":2,"check":false},"executor_threads":3,"task_send_pool":1}}"#;
+/// The fields of the init frame of a shared async child, after `kind` and
+/// `protocol`.
+const INIT_FIELDS: &str = r#""program":{"kind":"python","app_locator":"app.main:app","imports":["app.tasks"],"sys_path_roots":["/srv/app"],"parent_sys_path":["/srv/app"],"parent_argv":["horsies","worker"]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-child-1","child_kind":{"kind":"shared_async","seats":4,"pool":{"min_size":0,"max_size":2,"check":false},"executor_threads":3,"task_send_pool":1}"#;
+
+/// The init frame metadata at the current protocol version with the fields
+/// `fields`.
+fn current_init_meta(fields: &str) -> String {
+    format!(r#"{{"kind":"init","protocol":{PROTOCOL_VERSION},{fields}}}"#)
+}
 
 const VERSION_ONE_INIT_META: &str = r#"{"kind":"init","app_locator":"app.main:app"}"#;
 
@@ -42,7 +50,9 @@ const ISOLATED_CANCEL_META: &str = r#"{"kind":"cancel_run","target":{"kind":"iso
 
 const SHARED_CANCEL_META: &str = r#"{"kind":"cancel_run","target":{"kind":"shared","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001"},"cause":"claim_lost"}"#;
 
-const HANDLER_INIT_META: &str = r#"{"kind":"init","protocol":6,"program":{"kind":"python","app_locator":"app.main:app","imports":[],"sys_path_roots":[],"parent_sys_path":[],"parent_argv":[]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-handlers","child_kind":{"kind":"handler","task_send_pool":2}}"#;
+/// The fields of the init frame of a handler child, after `kind` and
+/// `protocol`.
+const HANDLER_INIT_FIELDS: &str = r#""program":{"kind":"python","app_locator":"app.main:app","imports":[],"sys_path_roots":[],"parent_sys_path":[],"parent_argv":[]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-handlers","child_kind":{"kind":"handler","task_send_pool":2}"#;
 
 /// Two event wire forms of `core/tests/fixtures/event_wire/vectors.json`.
 const CLAIM_RELEASED: &str = r#"["ClaimReleased",1700000000123456789,"0192f6a1-7b3c-7d4e-8f00-0123456789ab","send_email","default","QUEUE_FULL"]"#;
@@ -162,7 +172,7 @@ assert frame.work.reason == 'timeout_ms is -1'
 #[test]
 fn an_init_frame_gives_the_program_and_the_child_kind_but_not_the_url() {
     Python::initialize();
-    let init = framed(INIT_META, b"");
+    let init = framed(&current_init_meta(INIT_FIELDS), b"");
     let (meta, body) = split_meta(&init);
     Python::attach(|py| {
         run_python(
@@ -227,7 +237,7 @@ fn an_init_frame_of_version_three_is_a_named_mismatch() {
 assert isinstance(refused, core.ParentProtocolMismatch), refused
 assert refused.received == 3
 assert refused.expected == core.protocol_numbers().protocol_version
-assert refused.expected == 6
+assert refused.expected == 7
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -926,7 +936,7 @@ assert frame.trace.carrier == {
 #[test]
 fn an_init_frame_gives_the_handler_kind() {
     Python::initialize();
-    let init = framed(HANDLER_INIT_META, b"");
+    let init = framed(&current_init_meta(HANDLER_INIT_FIELDS), b"");
     let (meta, body) = split_meta(&init);
     Python::attach(|py| {
         run_python(

@@ -102,11 +102,18 @@ export interface SendManifest {
   readonly retain_rerun_input_default: boolean;
 }
 
+export interface AppDatabaseManifestSameAsHorsiesDatabase {
+  readonly kind: "SAME_AS_HORSIES_DATABASE";
+}
+
+export type AppDatabaseManifest = AppDatabaseManifestSameAsHorsiesDatabase;
+
 export interface ProducerManifest {
   readonly manifest_version: number;
   readonly database: DatabaseManifest;
   readonly schema: SchemaMode;
   readonly send: SendManifest;
+  readonly app_databases: ReadonlyMap<string, AppDatabaseManifest>;
 }
 
 function integerToWire(value: number, subject: string): bigint {
@@ -207,11 +214,24 @@ export function sendManifestToWire(value: SendManifest): ReadonlyMap<string, Wir
   return new Map<string, WireJson>([["retain_rerun_input_default", value.retain_rerun_input_default]]);
 }
 
+export function appDatabaseManifestToWire(value: AppDatabaseManifest): ReadonlyMap<string, WireJson> {
+  switch (value.kind) {
+    case "SAME_AS_HORSIES_DATABASE":
+      return new Map<string, WireJson>([["kind", "SAME_AS_HORSIES_DATABASE"]]);
+    default: {
+      const unreachable: never = value.kind;
+
+      return unreachable;
+    }
+  }
+}
+
 export function producerManifestToWire(value: ProducerManifest): ReadonlyMap<string, WireJson> {
   return new Map<string, WireJson>([
     ["manifest_version", integerToWire(value.manifest_version, "ProducerManifest.manifest_version")],
     ["database", databaseManifestToWire(value.database)],
     ["schema", value.schema],
     ["send", sendManifestToWire(value.send)],
+    ["app_databases", new Map(Array.from(value.app_databases, ([key, item]) => [key, appDatabaseManifestToWire(item)] as const))],
   ]);
 }

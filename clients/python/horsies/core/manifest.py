@@ -65,6 +65,9 @@ def to_producer_manifest(
         send=SendManifest(
             retain_rerun_input_default=config.retain_rerun_input_default,
         ),
+        # The Python client has no send in the caller's transaction yet, so
+        # its handle declares no app database.
+        app_databases={},
     )
 
 

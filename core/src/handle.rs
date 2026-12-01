@@ -21,6 +21,7 @@ use tokio::sync::OnceCell;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::partition_maintenance::default_install_coverage;
 use crate::broker::{BrokerError, PoolProfile, PostgresBroker, SchemaInitializationMode};
+use crate::core::config::app_databases::{AppDatabaseNotDeclared, DeclaredAppDatabase};
 use crate::core::history::maintenance::coverage::CoverageRequest;
 use crate::manifest::{ProducerManifest, SchemaMode};
 
@@ -110,6 +111,15 @@ impl CoreConnection {
     /// The manifest the handle was built from.
     pub fn manifest(&self) -> &ProducerManifest {
         &self.manifest
+    }
+
+    /// The app database `name` that the manifest declares: the database
+    /// whose transaction a send in the caller's transaction joins. Pure.
+    ///
+    /// Errors: [`AppDatabaseNotDeclared`] when the manifest declares no app
+    /// database of that name.
+    pub fn app_database(&self, name: &str) -> Result<DeclaredAppDatabase, AppDatabaseNotDeclared> {
+        self.manifest.app_databases.app_databases().declared(name)
     }
 
     /// The pool profile of the handle's process.
@@ -248,7 +258,8 @@ mod tests {
         "schema": "OBSERVE_ONLY",
         "send": {
             "retain_rerun_input_default": false
-        }
+        },
+        "app_databases": {}
     }"#;
 
     fn handle(family: ClientFamily) -> CoreConnection {
@@ -269,6 +280,26 @@ mod tests {
             HandleConnection::NeverConnected
         ));
         assert_eq!(handle(ClientFamily::Python).family(), ClientFamily::Python);
+    }
+
+    /// A handle resolves only the app databases that its manifest declares.
+    #[test]
+    fn a_handle_resolves_only_its_declared_app_databases() {
+        let none = handle(ClientFamily::Rust);
+        assert!(matches!(
+            none.app_database("core"),
+            Err(AppDatabaseNotDeclared { declared, .. }) if declared.is_empty()
+        ));
+        let declared = MANIFEST.replacen(
+            "\"app_databases\": {}",
+            "\"app_databases\": {\"core\": {\"kind\": \"SAME_AS_HORSIES_DATABASE\"}}",
+            1,
+        );
+        let manifest = parse_producer_manifest(&declared).expect("the manifest is complete");
+        let core = CoreConnection::new(manifest, PoolProfile::Producer, ClientFamily::Rust);
+        let resolved = core.app_database("core").expect("declared");
+        assert_eq!(resolved.name().as_str(), "core");
+        assert!(core.app_database("billing").is_err());
     }
 
     /// A new handle's install covers the classes of the default retention

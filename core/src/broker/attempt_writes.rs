@@ -1,7 +1,9 @@
-//! The two one-statement writers of a RUNNING task's attempt.
+//! The one-statement writers of a held task's attempt.
 //!
 //! - `horsies_finish_failed_attempt`: the attempt row with the retry or the
 //!   terminal failure.
+//! - `horsies_charge_refused_start`: the same for a start refused for good,
+//!   from CLAIMED or from RUNNING (the claimed-row rule `CHARGE`).
 //! - `horsies_finish_workflow_success`: the attempt row, the history row and
 //!   the phase-2 record of a workflow task's success.
 //!
@@ -66,6 +68,38 @@ static FINISH_FAILED_ATTEMPT: TypedStatement = TypedStatement::new(
         ParameterType::Text,
         ParameterType::Text,
         ParameterType::Int8,
+    ],
+);
+
+/// `horsies_charge_refused_start`. Parameters in order: task id, worker id,
+/// claim generation, retry kind, expected retry count, retry delay in
+/// seconds, retry placement, result, error code, failed reason, attempt
+/// message, attempt reason, attempt placement kind, slot wait in
+/// microseconds, worker hostname, worker pid, worker process name. The
+/// function writes the attempt outcome `FAILED` under the claimed-row rule
+/// `CHARGE`, with the wake.
+static CHARGE_REFUSED_START: TypedStatement = TypedStatement::new(
+    "charge_refused_start",
+    "SELECT * FROM horsies_charge_refused_start(\
+     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Text,
+        ParameterType::Timestamptz,
+        ParameterType::Text,
+        ParameterType::Int4,
+        ParameterType::Float8,
+        ParameterType::Text,
+        ParameterType::Text,
+        ParameterType::Text,
+        ParameterType::Text,
+        ParameterType::Text,
+        ParameterType::Text,
+        ParameterType::Text,
+        ParameterType::Int8,
+        ParameterType::Text,
+        ParameterType::Int4,
+        ParameterType::Text,
     ],
 );
 
@@ -184,6 +218,28 @@ impl ClaimedRowRule {
     }
 }
 
+/// The worker process that holds a claim: the identity that the attempt row
+/// of a start refused for good records when the row is still CLAIMED. No
+/// start wrote the identity of a child into such a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaimHolder {
+    pub(crate) hostname: String,
+    pub(crate) pid: i32,
+    pub(crate) process_name: String,
+}
+
+impl ClaimHolder {
+    /// The holder of process `pid` on `hostname`, with the process name that
+    /// a start writes (`worker-<pid>`). Pure.
+    pub(crate) fn of_process(hostname: String, pid: i32) -> Self {
+        Self {
+            hostname,
+            pid,
+            process_name: format!("worker-{pid}"),
+        }
+    }
+}
+
 /// The success of a RUNNING workflow task, for one statement. `placement`
 /// is the placement of the attempt that the phase record of the attempt row
 /// keeps. The result envelope is shared: a send again clones the pointer,
@@ -259,6 +315,108 @@ pub(crate) async fn finish_unreported_attempt(
     Ok(outcome)
 }
 
+/// Write the failed attempt of a start that the database refused for good
+/// (`horsies_charge_refused_start`, claimed-row rule `CHARGE`): the row is
+/// charged from CLAIMED (with `holder` as the identity of its attempt row)
+/// or from RUNNING, under the fence of `command`. No task code ran.
+///
+/// One statement on `pool`, checked out as reserved work. Writes the attempt
+/// row and the retry, or the terminal failure with its capacity wake (plain
+/// task), in that statement; writes nothing on a refusal.
+///
+/// Errors: as [`finish_failed_attempt`]; a `RELEASED` answer breaks the wire
+/// contract: the rule `CHARGE` never releases.
+pub(crate) async fn charge_refused_start(
+    pool: &CorePool,
+    log: StatementLog,
+    command: &FinishFailedAttempt,
+    holder: &ClaimHolder,
+    deadline: WorkDeadline,
+) -> Result<FailedAttemptOutcome, BrokerError> {
+    let request = RetryColumns::of(command.retry);
+    let error_code = command.error_code.as_deref();
+    let failed_reason = command.failed_reason.as_deref();
+    let attempt_message = command.attempt.error_message.as_deref();
+    let attempt_reason = command.attempt.failed_reason.as_deref();
+    let placement_kind = command.placement.kind_sql();
+    let slot_wait_us = command.placement.slot_wait_us();
+    let statement = &CHARGE_REFUSED_START;
+    let bound = statement
+        .bind()
+        .value(&command.task_id)
+        .value(&command.fence.worker_id)
+        .value(&command.fence.claimed_at)
+        .value(&request.kind)
+        .value(&request.expected_retry_count)
+        .value(&request.delay_seconds)
+        .value(&request.placement)
+        .value(&command.result_json)
+        .value(&error_code)
+        .value(&failed_reason)
+        .value(&attempt_message)
+        .value(&attempt_reason)
+        .value(&placement_kind)
+        .value(&slot_wait_us)
+        .value(&holder.hostname)
+        .value(&holder.pid)
+        .value(&holder.process_name)
+        .finish();
+    log.log(statement);
+    let rows = pool
+        .query(CheckoutClass::Reserved, &bound, deadline)
+        .await?;
+    let row = exactly_one(rows, statement, command.task_id)?;
+    let outcome = decode_failed_attempt_row(&row).map_err(|error| {
+        BrokerError::TerminalizationContract(format!("{}: {error}", statement.name()))
+    })?;
+    match outcome {
+        UnreportedAttemptOutcome::Failed(outcome) => {
+            log_failed_attempt(command, &outcome);
+            Ok(outcome)
+        }
+        UnreportedAttemptOutcome::Released(released) => {
+            Err(BrokerError::TerminalizationContract(format!(
+                "{}: task {} returned RELEASED under the claimed-row rule CHARGE: {released:?}",
+                statement.name(),
+                command.task_id,
+            )))
+        }
+    }
+}
+
+/// The retry columns of a failed attempt: the kind, then the retry count,
+/// the delay and the placement of a retry (each NULL for no retry).
+struct RetryColumns {
+    kind: &'static str,
+    expected_retry_count: Option<i32>,
+    delay_seconds: Option<f64>,
+    placement: Option<&'static str>,
+}
+
+impl RetryColumns {
+    /// The columns of `retry`. Pure.
+    fn of(retry: RetryRequest) -> Self {
+        match retry {
+            RetryRequest::NoRetry => Self {
+                kind: "NONE",
+                expected_retry_count: None,
+                delay_seconds: None,
+                placement: None,
+            },
+            RetryRequest::RetryAfter {
+                expected_retry_count,
+                delay_seconds,
+                placement,
+            } => Self {
+                kind: "RETRY",
+                expected_retry_count: Some(expected_retry_count),
+                delay_seconds: Some(delay_seconds),
+                placement: Some(placement.as_sql()),
+            },
+        }
+    }
+}
+
 /// Run `horsies_finish_failed_attempt` under `rule` within `deadline` and
 /// decode its one row.
 async fn run_failed_attempt(
@@ -268,19 +426,12 @@ async fn run_failed_attempt(
     rule: ClaimedRowRule,
     deadline: WorkDeadline,
 ) -> Result<UnreportedAttemptOutcome, BrokerError> {
-    let (retry_kind, expected_retry_count, delay_seconds, placement) = match command.retry {
-        RetryRequest::NoRetry => ("NONE", None, None, None),
-        RetryRequest::RetryAfter {
-            expected_retry_count,
-            delay_seconds,
-            placement,
-        } => (
-            "RETRY",
-            Some(expected_retry_count),
-            Some(delay_seconds),
-            Some(placement.as_sql()),
-        ),
-    };
+    let RetryColumns {
+        kind: retry_kind,
+        expected_retry_count,
+        delay_seconds,
+        placement,
+    } = RetryColumns::of(command.retry);
     let error_code = command.error_code.as_deref();
     let failed_reason = command.failed_reason.as_deref();
     let attempt_outcome = command.attempt.kind.as_sql();

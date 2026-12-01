@@ -45,6 +45,7 @@ use crate::process_state::refuse_in_a_fork;
 use crate::{
     AppConfig, AppRole, Horsies, HorsiesError, HorsiesErrorCode, SchemaMode, ValidationReport,
 };
+use horsies_core::core::config::app_databases::AppDatabases;
 use horsies_core::manifest::producer_manifest;
 
 /// The check passed.
@@ -279,8 +280,12 @@ impl Horsies {
 /// built, so a refusal here is a setting that the manifest bounds refuse
 /// and the config validation does not.
 pub(crate) fn live_check_handle(config: &AppConfig) -> Result<CoreConnection, ValidationReport> {
-    let manifest = producer_manifest(&config.database, SchemaMode::ObserveOnly)
-        .map_err(|refusals| ValidationReport::of(CHECK, broker_refusal_errors(&refusals)))?;
+    let manifest = producer_manifest(
+        &config.database,
+        SchemaMode::ObserveOnly,
+        &AppDatabases::none(),
+    )
+    .map_err(|refusals| ValidationReport::of(CHECK, broker_refusal_errors(&refusals)))?;
     Ok(CoreConnection::new(
         manifest,
         PoolProfile::Producer,

@@ -59,6 +59,12 @@ class OperationalCode(StrEnum):
     WORKFLOW_START_INCOMPLETE = 'WORKFLOW_START_INCOMPLETE'
     """A RUNNING workflow has no node rows: its start did not finish. Recovery fails it with this code."""
 
+    START_REFUSED = 'START_REFUSED'
+    """The database refused the start of the attempt with a cause that no resend clears, or its answer did
+    not decode. No task code ran. The worker charges the attempt under the retry policy of the task: a
+    retry runs only when `retry_for` names this code, after the backoff of the policy.
+    """
+
 
 class ContractCode(StrEnum):
     """A code/typing/usage contract was violated.

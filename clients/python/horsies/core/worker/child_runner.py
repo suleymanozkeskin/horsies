@@ -680,6 +680,7 @@ type StartMissReason = Literal[
     'LEASE_EXPIRED',
     'WORKFLOW_PAUSED',
     'WORKFLOW_CANCELLED',
+    'WORKFLOW_EXPIRED',
     'NODE_NOT_LINKED',
 ]
 """Why ``horsies_start_attempt`` did not start the row: the first guard that
@@ -689,7 +690,8 @@ failed, in the function's order (``AttemptMissed.reason``).
   ``good_until`` passed: the expiry applies.
 - ``NOT_HELD``: absent, or the status, owner or claim generation differs.
 - ``LEASE_EXPIRED``: the claim lease passed.
-- ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``: the workflow of the task.
+- ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``, ``WORKFLOW_EXPIRED``: the
+  workflow of the task.
 - ``NODE_NOT_LINKED``: a workflow task whose node is absent or not in a
   runnable status.
 """
@@ -740,45 +742,54 @@ def _start_unconfirmed(task_id: str, cause: object) -> StoppedBeforeRunning:
     return StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
 
 
-class StartDefect(Exception):
-    """The start statement failed with an error that no resend clears: an
-    answer that does not decode, a row outside the function's contract, or
-    a refusal that the same statement meets again. The start may have
-    committed, so the row may be RUNNING.
+def _start_refused(task_id: str, cause: str) -> StoppedBeforeRunning:
+    """The stop of a start that was refused for good: START_REFUSED. Logs an
+    error with ``cause``. The worker charges the attempt START_REFUSED under
+    the retry policy of the task, so the refusal has a bound. The child
+    keeps running."""
+    logger.error(
+        'The start of task %s was refused for good: %s. No task code ran. The '
+        'worker charges the attempt START_REFUSED under the retry policy of the '
+        'task.',
+        task_id,
+        cause,
+    )
+    return StoppedBeforeRunning('START_REFUSED')
 
-    A defect: it escapes the task runner, and the child ends with
-    ``CHILD_DEFECT_EXIT_CODE`` and sends no frame for the run. The worker
-    reads the lost child as a crash and records the attempt
-    ``WORKER_CRASHED`` under the retry policy of the task. A release with
-    no attempt charged would take the row again at once, with no bound.
+
+def _start_failed_by_kind(
+    task_id: str,
+    kind: Literal['UNCONFIRMED', 'REFUSED'],
+    message: str,
+) -> StoppedBeforeRunning:
+    """The stop of a start that failed, by the kind that the core gave the
+    failure (``StartFailed.kind``, ``StopBeforeStartFailed.kind``):
+
+    - ``UNCONFIRMED``: no server refused this start for good (nothing
+      reached the server, a lost reply, a cause that may clear, a server in
+      read-only state). OWNERSHIP_UNCONFIRMED (``_start_unconfirmed``); the
+      worker releases the unstarted attempt with no charge.
+    - ``REFUSED``: the server ran the statement and refused it with a
+      permanent SQLSTATE, or its answer does not decode or breaks the
+      contract of the function. START_REFUSED (``_start_refused``).
     """
-
-    def __init__(self, task_id: str, message: str) -> None:
-        super().__init__(
-            f'the start of task {task_id} failed with an error that no resend '
-            f'clears: {message}'
-        )
-        self.task_id = task_id
-        self.message = message
+    match kind:
+        case 'UNCONFIRMED':
+            return _start_unconfirmed(task_id, message)
+        case 'REFUSED':
+            return _start_refused(task_id, message)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def start_failed_of(task_id: str, failed: core.StartFailed) -> StoppedBeforeRunning:
     """The end of a start statement that failed (``core.StartFailed``), by
-    whether a resend can clear its cause (``retryable``):
+    the kind of its failure (``_start_failed_by_kind``). A refused start may
+    have committed: the worker charges it from CLAIMED or from RUNNING.
 
-    - It can (a lost reply, a cancel at the bound, a failed checkout):
-      OWNERSHIP_UNCONFIRMED (``_start_unconfirmed``); the worker releases
-      the unstarted attempt.
-    - It cannot: raises ``StartDefect``.
-
-    Raises:
-        StartDefect: the cause is not retryable.
+    Never raises.
     """
-    match failed.retryable:
-        case True:
-            return _start_unconfirmed(task_id, failed.message)
-        case False:
-            raise StartDefect(task_id, failed.message)
+    return _start_failed_by_kind(task_id, failed.kind, failed.message)
 
 
 def start_ended_by(
@@ -841,7 +852,10 @@ def stopped_before_start_of(
       the row stays CLAIMED.
     - ``NOT_HELD``: CLAIM_LOST.
     - ``ResumedBeforeStart``: a resume came first; the start runs again.
-    - ``StopBeforeStartFailed``: OWNERSHIP_UNCONFIRMED.
+    - ``StopBeforeStartFailed``: by the kind of its failure
+      (``_start_failed_by_kind``): OWNERSHIP_UNCONFIRMED, or START_REFUSED
+      for a stop refused for good, which the worker charges from CLAIMED so
+      that the next claim does not meet the refusal again with no bound.
 
     Logs the end. Pure but the log.
     """
@@ -854,8 +868,8 @@ def stopped_before_start_of(
                 f'claim is still startable'
             )
             return _WorkflowResumedBeforeStart()
-        case core.StopBeforeStartFailed(message=message):
-            return _start_unconfirmed(task_id, message)
+        case core.StopBeforeStartFailed(kind=kind, message=message):
+            return _start_failed_by_kind(task_id, kind, message)
         case _ as unreachable:
             assert_never(unreachable)
     match outcome:
@@ -965,8 +979,10 @@ def _confirm_ownership_and_set_running(
     gives OWNERSHIP_UNCONFIRMED, except the two refusals that no later call
     clears (``start_ended_by``): ``CoreStopped`` gives
     ``CoreStoppedBeforeStart``, and ``ForkedAfterCoreStart`` ends this
-    process at once. A failed start statement whose cause no resend clears
-    raises ``StartDefect`` (``start_failed_of``). The start and its miss path are one start
+    process at once. A failed start statement, or a failed stop of a
+    workflow task whose start missed, that the core gives the kind
+    ``REFUSED`` gives START_REFUSED (``start_failed_of``,
+    ``stopped_before_start_of``). The start and its miss path are one start
     attempt with the bound of the core (``START_ATTEMPT_BOUND``, 40 s): the
     wait for a connection is at most 30 s, and a statement gets a cancel
     request after 10 s or at the end of the attempt. A start that waits on a
@@ -1030,13 +1046,14 @@ def _after_missed_start(
     which ends by the end of the start attempt that began at
     ``attempt_began`` (``attempt_elapsed_ms``).
 
-    - ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``, ``NODE_NOT_LINKED``: the
-      miss of a workflow task. One ``horsies_workflow_task_stop_before_start``
+    - ``WORKFLOW_PAUSED``, ``WORKFLOW_CANCELLED``, ``WORKFLOW_EXPIRED``,
+      ``NODE_NOT_LINKED``: the miss of a workflow task. One
+      ``horsies_workflow_task_stop_before_start``
       (``CoreChildHandle.stop_workflow_task_before_start``), fenced to the
       claim generation, which judges the task again under its own locks:
       the expiry, the abandon of a PAUSED workflow, the cancel of a
-      CANCELLED one, a resume that came first, and with ``orphan_self_heal``
-      the cancel of a task that no node links live
+      CANCELLED or EXPIRED one, a resume that came first, and with
+      ``orphan_self_heal`` the cancel of a task that no node links live
       (``stopped_before_start_of``).
     - ``DEADLINE_PASSED``: the expiry of the claim
       (``horsies_expire_owned_claim``); a refused expiry means the claim is
@@ -1053,7 +1070,7 @@ def _after_missed_start(
         ``start_ended_by``.
     """
     match reason:
-        case 'WORKFLOW_PAUSED' | 'WORKFLOW_CANCELLED' | 'NODE_NOT_LINKED':
+        case 'WORKFLOW_PAUSED' | 'WORKFLOW_CANCELLED' | 'WORKFLOW_EXPIRED' | 'NODE_NOT_LINKED':
             logger.info(
                 f'Blocking task {task_id} execution before start - the start '
                 f'missed with {reason}'

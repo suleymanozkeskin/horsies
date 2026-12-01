@@ -217,7 +217,7 @@ async fn workflow_task_still_transitions_node_to_running() {
             }
         ),
         Started::Stopped(reason) => panic!("a linked workflow task starts, not {reason:?}"),
-        Started::Defect(defect) => panic!("a linked workflow task starts: {}", defect.error),
+        Started::Refused(refusal) => panic!("a linked workflow task starts: {}", refusal.error),
     }
     let (node_status, node_started_at): (String, Option<DateTime<Utc>>) = sql::query_as(
         "SELECT status, started_at FROM horsies_workflow_tasks WHERE workflow_id = $1",
@@ -344,7 +344,7 @@ async fn handoff_preserves_link_states_and_observes_terminal_nodes() {
             Started::Running { .. } => "running",
             Started::Stopped(StopReason::OrphanCancelled) => "aborted",
             Started::Stopped(other) => panic!("unexpected stop of the start: {other:?}"),
-            Started::Defect(defect) => panic!("unexpected start defect: {}", defect.error),
+            Started::Refused(refusal) => panic!("unexpected start refusal: {}", refusal.error),
         };
 
         let persisted: Option<String> =
@@ -501,13 +501,13 @@ async fn an_unlinked_task_stays_claimed_when_the_self_heal_is_off() {
 }
 
 /// A node update that the server refuses with a cause that no resend clears
-/// (`P0001`, raised by a trigger of the test on the node of this task) makes
-/// the start a defect ([`Started::Defect`]), not an unconfirmed start: the
-/// caller ends the child. The start statement rolled back, so the row stays
+/// (`P0001`, raised by a trigger of the test on the node of this task)
+/// refuses the start for good ([`Started::Refused`]), not an unconfirmed
+/// start: the run ends `START_REFUSED`, and the worker charges the attempt. The start statement rolled back, so the row stays
 /// CLAIMED at its claim, the node keeps its state, and no attempt row is
 /// written.
 #[tokio::test]
-async fn a_node_update_refused_for_good_is_a_start_defect() {
+async fn a_node_update_refused_for_good_refuses_the_start() {
     let pool = crate::test_support::migrated_pool().await;
     let workflow_id = Uuid::new_v4();
     let task_id = Uuid::new_v4();
@@ -534,16 +534,16 @@ async fn a_node_update_refused_for_good_is_a_start_defect() {
 
     let started = start_attempt(&context, &facts(task_id, claimed_at)).await;
 
-    let Started::Defect(defect) = started else {
-        panic!("a start refused for good is a defect");
+    let Started::Refused(refusal) = started else {
+        panic!("a start refused for good ends as refused");
     };
-    assert_eq!(defect.task_id, task_id);
+    assert_eq!(refusal.task_id, task_id);
     assert!(
-        matches!(defect.error, crate::broker::BrokerError::Statement(_)),
+        matches!(refusal.error, crate::broker::BrokerError::Statement(_)),
         "{}",
-        defect.error,
+        refusal.error,
     );
-    assert!(!defect.error.is_retryable(), "{}", defect.error);
+    assert!(!refusal.error.is_retryable(), "{}", refusal.error);
     let claim: (String, Option<String>, Option<DateTime<Utc>>) = sql::query_as(
         "SELECT status::text, claimed_by_worker_id, claimed_at FROM horsies_tasks WHERE id = $1",
     )

@@ -981,6 +981,23 @@ _SCHEDULE_STATE: Final = TableRules(
     identity=('schedule_name',),
 )
 
+_COMMAND_ANSWERS: Final = TableRules(
+    name='horsies_command_answers',
+    columns=_columns(
+        ('command_id', TASK_ID),
+        ('command_kind', EXACT),
+        ('answer', EXACT),
+        ('subject_task_id', TASK_ID),
+        ('recorded_at', RUN_CLOCK),
+        ('expires_at', ORDER),
+    ),
+    order_by=('command_id',),
+    identity=('command_id',),
+)
+"""``command_id`` is the id of the task that a task send creates, so it is a
+task id; ``expires_at`` is ``recorded_at`` plus the retention period of the
+send's class, which can be past the run window."""
+
 BASELINE_CATALOG: Final = SnapshotCatalog(
     tables=(
         _MIGRATIONS,
@@ -1005,11 +1022,12 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _RECOVERY_FAILURES,
         _SCAN_CURSORS,
         _KEY_RESERVATIONS,
+        _COMMAND_ANSWERS,
         _CLOCK_EXCEPTIONS,
         _SCHEDULE_STATE,
     ),
 )
-"""The rules of the 23 tables of the migration chain, in labelling order."""
+"""The rules of the 25 tables of the migration chain, in labelling order."""
 
 
 # ---- Notifications ----

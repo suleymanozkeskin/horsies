@@ -702,10 +702,21 @@ fn tagged_converter(
             variant_map(module, tag_field, variant)
         ));
     }
-    text.push_str(
-        "    default: {\n      const unreachable: never = value;\n\n      return unreachable;\n    }\n  }\n}",
-    );
+    text.push_str(&unreachable_default(variants.len(), tag_field));
     text
+}
+
+/// The `default` clause of a tagged converter. A union narrows `value` to
+/// `never` once every variant has a `case`; a type with one variant is not a
+/// union, so TypeScript narrows only the tag member. Pure.
+fn unreachable_default(variant_count: usize, tag_field: &str) -> String {
+    let checked = match variant_count {
+        1 => member_access("value", tag_field),
+        _ => "value".to_owned(),
+    };
+    format!(
+        "    default: {{\n      const unreachable: never = {checked};\n\n      return unreachable;\n    }}\n  }}\n}}"
+    )
 }
 
 /// The wire `Map` of one variant: the tag, then the variant's own fields,
@@ -975,6 +986,12 @@ mod tests {
              ]);\n\
              }"
         );
+    }
+
+    #[test]
+    fn a_one_variant_default_checks_the_tag_member_and_a_union_default_checks_the_value() {
+        assert!(unreachable_default(1, "kind").contains("const unreachable: never = value.kind;"));
+        assert!(unreachable_default(2, "kind").contains("const unreachable: never = value;"));
     }
 
     #[test]

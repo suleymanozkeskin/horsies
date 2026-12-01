@@ -2117,7 +2117,7 @@ const RECORD_CLASSES: &[StubClass] = &[
             property(
                 "reason",
                 "Literal['DEADLINE_PASSED', 'NOT_HELD', 'LEASE_EXPIRED', 'WORKFLOW_PAUSED', \
-                 'WORKFLOW_CANCELLED', 'NODE_NOT_LINKED']",
+                 'WORKFLOW_CANCELLED', 'WORKFLOW_EXPIRED', 'NODE_NOT_LINKED']",
             ),
         ],
         methods: &[],
@@ -2131,12 +2131,12 @@ const RECORD_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "StartFailed",
-        doc: "The start failed. It wrote nothing, or it committed and its reply was lost: the row may\nbe RUNNING.",
+        doc: "The start failed. It wrote nothing, or it committed and its reply was lost: the row may\nbe RUNNING. kind UNCONFIRMED: no server refused this start for good; REFUSED: the server\nrefused it with a permanent SQLSTATE, or its answer broke the contract.",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("task_id", "uuid.UUID"),
             property("message", "str"),
-            property("retryable", "bool"),
+            property("kind", "Literal['UNCONFIRMED', 'REFUSED']"),
         ],
         methods: &[],
     },
@@ -2193,12 +2193,12 @@ const RECORD_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "StopBeforeStartFailed",
-        doc: "The stop failed. It wrote nothing, or it committed and its reply was lost: the same stop\nsent again reports a committed move as ALREADY_APPLIED, or the row as not held.",
+        doc: "The stop failed. It wrote nothing, or it committed and its reply was lost: the same stop\nsent again reports a committed move as ALREADY_APPLIED, or the row as not held. kind as\nfor StartFailed.",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("task_id", "uuid.UUID"),
             property("message", "str"),
-            property("retryable", "bool"),
+            property("kind", "Literal['UNCONFIRMED', 'REFUSED']"),
         ],
         methods: &[],
     },
@@ -3223,7 +3223,7 @@ const WORKFLOW_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "RecoveryPassRecord",
-        doc: "What one pass did: the candidates recovered over every case, the failures that no case\ncounted, the workflows over the failure limit, and the counts of each case. The audit\npage of cases 2/3 and 4 scanned case_2_3.rows_selected workflows and returned\ncase_2_3.candidates_returned completion candidates.",
+        doc: "What one pass did: the candidates recovered over every case, the failures that no case\ncounted, the workflows over the failure limit, and the counts of each case. The audit\npage of cases 2/3 and 4 scanned case_2_3.rows_selected workflows and returned\ncase_2_3.candidates_returned completion candidates. case_5 counts the RUNNING nodes of\nCANCELLED or EXPIRED workflows that the pass settled (recovered includes them), refused,\nor failed on (case_5.errors).",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("recovered", "int"),
@@ -3235,6 +3235,7 @@ const WORKFLOW_CLASSES: &[StubClass] = &[
             property("case_1_6", "RecoveryCaseRecord"),
             property("case_2_3", "RecoveryCaseRecord"),
             property("case_4", "RecoveryCaseRecord"),
+            property("case_5", "RecoveryCaseRecord"),
         ],
         methods: &[],
     },
@@ -3755,7 +3756,7 @@ const FRAME_CLASSES: &[StubClass] = &[
     StubClass {
         name: "StoppedBeforeRunning",
         doc: "The child stopped before it set the row RUNNING; no task code ran.",
-        constructor: Constructor::Parameters(&[keyword("reason", "Literal['CLAIM_LOST', 'OWNERSHIP_UNCONFIRMED', 'WORKFLOW_STOPPED', 'TASK_EXPIRED', 'NODE_NOT_LINKED', 'ORPHAN_CANCELLED']")]),
+        constructor: Constructor::Parameters(&[keyword("reason", "Literal['CLAIM_LOST', 'OWNERSHIP_UNCONFIRMED', 'START_REFUSED', 'WORKFLOW_STOPPED', 'TASK_EXPIRED', 'NODE_NOT_LINKED', 'ORPHAN_CANCELLED']")]),
         properties: &[],
         methods: &[],
     },

@@ -12,7 +12,7 @@
 use chrono::{DateTime, Utc};
 use horsies_core::core::lifecycle::OwnedClaim;
 use horsies_core::db::WorkDeadline;
-use horsies_core::{BrokerError, OrphanSelfHeal, StopBeforeStart};
+use horsies_core::{BrokerError, OrphanSelfHeal, StartFailureKind, StopBeforeStart};
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use uuid::Uuid;
@@ -45,14 +45,17 @@ pub struct ResumedBeforeStart {
 /// (nothing sent), a failed statement (it wrote nothing, or it committed and
 /// its reply was lost: the same stop sent again reports a committed move as
 /// `ALREADY_APPLIED`, or the row as not held), or a row outside the
-/// function's contract (not retryable).
+/// function's contract. `kind` is the core's kind of the failure
+/// (`StartFailureKind::of`), as for a failed start: `UNCONFIRMED`, or
+/// `REFUSED` for a stop refused for good.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct StopBeforeStartFailed {
     pub task_id: Uuid,
     /// The cause, with its subject.
     pub message: String,
-    pub retryable: bool,
+    /// `UNCONFIRMED` or `REFUSED` ([`StartFailureKind::as_str`]).
+    pub kind: String,
 }
 
 /// The outcome of one stop.
@@ -93,7 +96,7 @@ fn failed(task_id: Uuid, error: &BrokerError) -> StopRecord {
     StopRecord::Failed(StopBeforeStartFailed {
         task_id,
         message: error.to_string(),
-        retryable: error.is_retryable(),
+        kind: StartFailureKind::of(error).as_str().to_owned(),
     })
 }
 
@@ -171,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_stop_keeps_its_cause_and_retry_rule() {
+    fn a_failed_stop_keeps_its_cause_and_its_kind() {
         let StopRecord::Failed(failed) = stop_record(
             task(),
             Err(BrokerError::TerminalizationContract(
@@ -182,7 +185,7 @@ mod tests {
         };
         assert_eq!(failed.task_id, task());
         assert!(failed.message.contains("0 rows"), "{}", failed.message);
-        assert!(!failed.retryable);
+        assert_eq!(failed.kind, "REFUSED");
     }
 
     #[test]

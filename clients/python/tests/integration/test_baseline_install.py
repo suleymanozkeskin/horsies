@@ -65,6 +65,9 @@ _MIGRATION_DESCRIPTIONS: Final[dict[int, str]] = {
     1014: 'key horizon',
     1015: 'key horizon validate',
     1016: 'release unstarted attempt',
+    1017: 'workflow settle ended node',
+    1018: 'start refusal',
+    1019: 'send in',
 }
 """The description that the bookkeeping row of each migration of the chain
 stores (``MIGRATION_SOURCES``, ``core/src/broker/migrations.rs``)."""

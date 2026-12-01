@@ -83,6 +83,7 @@ def _version_one_reason(reason: StopReason) -> str:
             | 'WORKFLOW_STOPPED'
             | 'TASK_EXPIRED'
             | 'ORPHAN_CANCELLED'
+            | 'START_REFUSED'
         ):
             return reason
         case _ as unreachable:

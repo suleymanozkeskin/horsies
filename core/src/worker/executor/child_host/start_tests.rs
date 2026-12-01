@@ -379,7 +379,7 @@ async fn a_start_reports_the_started_at_that_it_wrote() {
             assert_eq!(workflow, RunWorkflow::NotInWorkflow);
         }
         Started::Stopped(reason) => panic!("a held claim starts, not {reason:?}"),
-        Started::Defect(defect) => panic!("a held claim starts: {}", defect.error),
+        Started::Refused(refusal) => panic!("a held claim starts: {}", refusal.error),
     }
     remove_task(&pool, task_id).await;
 }
@@ -482,14 +482,14 @@ async fn claim_of(
 }
 
 /// A start that committed and whose answer does not decode cannot be
-/// cleared by a resend: it is a defect ([`Started::Defect`]), not an
-/// unconfirmed start. The caller ends the child, so the worker records the
-/// attempt `WORKER_CRASHED` under the retry policy; an unconfirmed start
-/// would release the RUNNING row with no attempt charged, and the next
-/// claim would meet the same answer again, with no bound. The child sends
-/// no write after the failed start: the row stays RUNNING at its claim.
+/// cleared by a resend: it is refused for good ([`Started::Refused`]), not
+/// an unconfirmed start. The run ends `START_REFUSED`, and the worker charges
+/// the attempt under the retry policy; an unconfirmed start would release
+/// the RUNNING row with no attempt charged, and the next claim would meet
+/// the same answer again, with no bound. The child sends no write after the
+/// failed start: the row stays RUNNING at its claim.
 #[tokio::test]
-async fn a_start_whose_answer_does_not_decode_is_a_defect_not_a_release() {
+async fn a_start_whose_answer_does_not_decode_is_refused_not_released() {
     let pool = migrated_pool().await;
     let (task_id, generation) = seed_claimed(&pool, false).await;
     start_stand_ins::replace_the_start(&pool, start_stand_ins::UNDECODABLE_START).await;
@@ -500,14 +500,14 @@ async fn a_start_whose_answer_does_not_decode_is_a_defect_not_a_release() {
         .await
         .expect("the start ends within its bound");
 
-    let Started::Defect(defect) = started else {
-        panic!("a start whose answer does not decode is a defect");
+    let Started::Refused(refusal) = started else {
+        panic!("a start whose answer does not decode is refused for good");
     };
-    assert_eq!(defect.task_id, task_id);
+    assert_eq!(refusal.task_id, task_id);
     assert!(
-        matches!(defect.error, crate::broker::BrokerError::ClaimContract(_)),
+        matches!(refusal.error, crate::broker::BrokerError::ClaimContract(_)),
         "{}",
-        defect.error,
+        refusal.error,
     );
     assert_eq!(
         claim_of(&pool, task_id).await,
@@ -549,6 +549,143 @@ async fn a_start_whose_error_may_clear_leaves_the_claim_to_the_worker() {
         ),
     );
     remove_task(&pool, task_id).await;
+}
+
+/// A start that a server in read-only state refuses
+/// (`read_only_sql_transaction`, 25006, the answer of a standby or a
+/// demoted primary during a failover) is unconfirmed, although the class
+/// is permanent: the run ends `OWNERSHIP_UNCONFIRMED`, not `START_REFUSED`,
+/// and the row stays CLAIMED at its claim for the worker's release.
+#[tokio::test]
+async fn a_start_refused_by_a_read_only_server_is_unconfirmed() {
+    let pool = migrated_pool().await;
+    let (task_id, generation) = seed_claimed(&pool, false).await;
+    start_stand_ins::replace_the_start(&pool, start_stand_ins::READ_ONLY_START).await;
+    let (context, _peer) = context(&pool);
+    let run = facts(task_id, generation);
+
+    let started = tokio::time::timeout(START_ATTEMPT_END, start_attempt(&context, &run))
+        .await
+        .expect("the start ends within its bound");
+
+    assert!(matches!(
+        started,
+        Started::Stopped(StopReason::OwnershipUnconfirmed)
+    ));
+    assert_eq!(
+        claim_of(&pool, task_id).await,
+        (
+            "CLAIMED".to_owned(),
+            Some(WORKER_ID.to_owned()),
+            Some(generation),
+        ),
+    );
+    remove_task(&pool, task_id).await;
+}
+
+/// `url` with the database `database` in place of its own.
+fn with_database(url: &str, database: &str) -> String {
+    let (base, query) = match url.split_once('?') {
+        Some((base, query)) => (base, Some(query)),
+        None => (url, None),
+    };
+    let (server, _own) = base
+        .rsplit_once('/')
+        .expect("the test URL names a database");
+    match query {
+        Some(query) => format!("{server}/{database}?{query}"),
+        None => format!("{server}/{database}"),
+    }
+}
+
+/// A start whose child cannot log in (the server refuses the login of a new
+/// connection with `invalid_catalog_name`, 3D000, a permanent class, as it
+/// refuses a rotated password with 28P01) sent no statement: the start is
+/// unconfirmed, not refused. The task is not charged for a fault of the
+/// child's environment.
+#[tokio::test]
+async fn a_start_whose_login_is_refused_is_unconfirmed() {
+    let pool = migrated_pool().await;
+    let (task_id, generation) = seed_claimed(&pool, false).await;
+    let url = with_database(pool.url(), "horsies_test_no_such_database");
+    let (context, _peer) = context_on(PostgresBroker::from_test_url(
+        &url,
+        crate::ClientFamily::Rust,
+    ));
+    let run = facts(task_id, generation);
+
+    let started = tokio::time::timeout(START_ATTEMPT_END, start_attempt(&context, &run))
+        .await
+        .expect("the start ends within its bound");
+
+    assert!(matches!(
+        started,
+        Started::Stopped(StopReason::OwnershipUnconfirmed)
+    ));
+    assert_eq!(
+        claim_of(&pool, task_id).await,
+        (
+            "CLAIMED".to_owned(),
+            Some(WORKER_ID.to_owned()),
+            Some(generation),
+        ),
+    );
+    remove_task(&pool, task_id).await;
+}
+
+/// The stop of a workflow task whose start missed (its workflow is
+/// PAUSED), refused by the server with `refusal`: a refusal for good ends
+/// the run as a start refused for good, so the worker charges the attempt
+/// and the next claim does not meet it again with no bound; a refusal that
+/// may clear ends the run `OWNERSHIP_UNCONFIRMED`. Either way the child
+/// writes nothing: the row stays CLAIMED at its claim.
+async fn a_refused_stop_before_start_ends_by_its_kind(refusal: start_stand_ins::StopRefusal) {
+    let pool = migrated_pool().await;
+    let (task_id, generation) = seed_claimed(&pool, false).await;
+    make_workflow_task(&pool, task_id).await;
+    let workflow_id = link_to_workflow(&pool, task_id, "PAUSED").await;
+    start_stand_ins::refuse_the_stop_before_start(&pool, refusal).await;
+    let (context, _peer) = context(&pool);
+    let run = workflow_facts(task_id, generation);
+
+    let started = tokio::time::timeout(START_ATTEMPT_END, start_attempt(&context, &run))
+        .await
+        .expect("the start ends within its bound");
+
+    match (refusal, started) {
+        (start_stand_ins::StopRefusal::ForGood, Started::Refused(refused)) => {
+            assert_eq!(refused.task_id, task_id);
+        }
+        (
+            start_stand_ins::StopRefusal::MayClear,
+            Started::Stopped(StopReason::OwnershipUnconfirmed),
+        ) => {}
+        (refusal, Started::Refused(refused)) => {
+            panic!("{refusal:?}: refused for good: {}", refused.error)
+        }
+        (refusal, Started::Stopped(reason)) => panic!("{refusal:?}: stopped with {reason:?}"),
+        (refusal, Started::Running { .. }) => panic!("{refusal:?}: the task started"),
+    }
+    assert_eq!(
+        claim_of(&pool, task_id).await,
+        (
+            "CLAIMED".to_owned(),
+            Some(WORKER_ID.to_owned()),
+            Some(generation),
+        ),
+    );
+    remove_task(&pool, task_id).await;
+    remove_workflow(&pool, workflow_id).await;
+}
+
+#[tokio::test]
+async fn a_stop_before_start_refused_for_good_refuses_the_start() {
+    a_refused_stop_before_start_ends_by_its_kind(start_stand_ins::StopRefusal::ForGood).await;
+}
+
+#[tokio::test]
+async fn a_stop_before_start_refused_with_a_cause_that_may_clear_is_unconfirmed() {
+    a_refused_stop_before_start_ends_by_its_kind(start_stand_ins::StopRefusal::MayClear).await;
 }
 
 /// Python `TestMissedStart::test_a_claim_that_is_not_held_or_expired_is_lost_with_no_write`,

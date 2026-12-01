@@ -22,6 +22,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::broker::attempt_writes::ClaimHolder;
 use crate::broker::claims::{ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow};
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
@@ -2291,6 +2292,11 @@ impl Worker {
             end_writes.held_span,
             end_writes.single_send_span,
         );
+        // The worker process holds the claims: the attempt row of a start
+        // refused while its row is CLAIMED records it.
+        let worker_pid = crate::worker::executor::protocol::ProcessId::new(std::process::id())
+            .expect("the OS gives a process a pid from 1 to the largest pid_t")
+            .as_pid_t();
         let writer = Arc::new(
             OutcomeWriter::new(
                 Arc::clone(&self.broker),
@@ -2299,6 +2305,7 @@ impl Worker {
                 self.app_config.payload.clone(),
                 batcher.clone(),
                 holding,
+                ClaimHolder::of_process(self.hostname.clone(), worker_pid),
             )
             .with_telemetry(self.telemetry.clone()),
         );
@@ -4851,6 +4858,7 @@ mod tests {
             crate::core::config::payload::PayloadPolicy::default(),
             crate::worker::executor::slots::test_successes(broker, "worker-1"),
             crate::worker::executor::slots::outcome::test_holding(),
+            crate::worker::executor::slots::outcome::test_claim_holder(),
         );
         // The in-process run reports no start; the writer does not read it.
         let reported = AttemptEnd::reported(end.clone(), crate::events::AttemptStart::NotReported);

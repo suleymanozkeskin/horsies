@@ -101,7 +101,8 @@ pub(crate) fn test_producer_manifest() -> ProducerManifest {
             "schema": "MIGRATE_AND_VALIDATE",
             "send": {
                 "retain_rerun_input_default": true
-            }
+            },
+            "app_databases": {}
         }"#,
     )
     .expect("the test manifest is complete")

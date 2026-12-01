@@ -8,7 +8,10 @@
 //! - cases 2/3 and 4 of the global pass: the audit page (`horsies_workflow_recovery_audit_page`), then
 //!   `horsies_workflow_recover_completion` or `horsies_workflow_fail_orphaned` per candidate, each one statement
 //!   in autocommit that renews the page claim with its work;
-//! - cases 2/3 and 4 of the tree pass: the completion check under the workflow row lock, and the orphan write.
+//! - cases 2/3 and 4 of the tree pass: the completion check under the workflow row lock, and the orphan write;
+//! - case 5, global pass only: `horsies_workflow_settle_ended_node` per RUNNING node of a CANCELLED or EXPIRED
+//!   workflow whose task or child workflow has ended, one statement in autocommit. A cancelled tree is never
+//!   resumed, so the tree pass has no case 5.
 //!
 //! A candidate commits or rolls back as one transaction. The parent advance of a child workflow that a
 //! candidate ended is its own step after the commit ([`advance_parents`]); a failure there is logged, the child
@@ -54,6 +57,10 @@ pub struct RecoveryReport {
     pub case2_3_workflow_completed: u32,
     /// Case 4: Orphaned RUNNING workflows with zero workflow_tasks.
     pub case4_orphaned_failed: u32,
+    /// Case 5: RUNNING nodes of CANCELLED or EXPIRED workflows settled: written SKIPPED (the task ended with a
+    /// workflow cancel or its record is past retention, or the child workflow was CANCELLED or EXPIRED), or given
+    /// the result of their COMPLETED or FAILED child workflow.
+    pub case5_ended_workflow_node_settled: u32,
     /// Non-fatal errors encountered.
     pub errors: u32,
     /// Query and processing metrics for each recovery case.
@@ -79,6 +86,7 @@ pub struct RecoveryMetrics {
     pub case1_6: RecoveryCaseMetrics,
     pub case2_3: RecoveryCaseMetrics,
     pub case4: RecoveryCaseMetrics,
+    pub case5: RecoveryCaseMetrics,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -118,6 +126,7 @@ impl RecoveryReport {
             + self.case1_6_subworkflow_completed
             + self.case2_3_workflow_completed
             + self.case4_orphaned_failed
+            + self.case5_ended_workflow_node_settled
     }
 }
 
@@ -280,6 +289,29 @@ WHERE w.status = 'RUNNING'
   )
 LIMIT CAST($2 AS bigint)";
 
+/// Case 5: RUNNING nodes of a CANCELLED or EXPIRED workflow whose work has ended: a task node whose task has no
+/// live row and no phase-2 record, or a sub-workflow node whose child workflow is terminal. `$1`: the row cap,
+/// always given. The scan reads the partial index of live nodes, as cases 0 to 1.6.
+const GLOBAL_CASE5_ENDED_WORKFLOW_NODE_SQL: &str = "\
+SELECT wt.workflow_id, wt.task_index
+FROM horsies_workflow_tasks wt
+JOIN horsies_workflows w ON w.id = wt.workflow_id
+WHERE wt.status = 'RUNNING'
+  AND w.status IN ('CANCELLED', 'EXPIRED')
+  AND (
+    (wt.is_subworkflow = FALSE
+     AND wt.task_id IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM horsies_tasks t WHERE t.id = wt.task_id)
+     AND NOT EXISTS (SELECT 1 FROM horsies_workflow_phase2_pending p WHERE p.task_id = wt.task_id))
+    OR (wt.is_subworkflow = TRUE
+     AND EXISTS (
+       SELECT 1 FROM horsies_workflows cw
+       WHERE cw.id = wt.sub_workflow_id
+         AND cw.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED')
+     ))
+  )
+LIMIT $1";
+
 /// One page of the audit of RUNNING workflows (cases 2/3 and 4 of the global pass):
 /// `horsies_workflow_recovery_audit_page(max_rows, claim_token, claim_ttl_ms)`. `$1` (1 to 1000) and `$3` (1 to
 /// 3,600,000) are cast to the function's integers.
@@ -326,6 +358,11 @@ static CASE1_6_TREE: TypedStatement = TypedStatement::new(
     "recovery_case1_6_tree",
     TREE_CASE1_6_STALE_SUBWORKFLOW_SQL,
     &[ParameterType::UuidArray, ParameterType::Int8],
+);
+static CASE5_GLOBAL: TypedStatement = TypedStatement::new(
+    "recovery_case5_global",
+    GLOBAL_CASE5_ENDED_WORKFLOW_NODE_SQL,
+    &[ParameterType::Int8],
 );
 static CASE2_3_TREE: TypedStatement = TypedStatement::new(
     "recovery_case2_3_tree",
@@ -414,6 +451,13 @@ static FAIL_ORPHANED: TypedStatement = TypedStatement::new(
         ParameterType::Int8,
         ParameterType::Text,
     ],
+);
+
+/// `horsies_workflow_settle_ended_node(workflow_id, task_index)`: case 5 of one node, one statement in autocommit.
+static SETTLE_ENDED_NODE: TypedStatement = TypedStatement::new(
+    "horsies_workflow_settle_ended_node",
+    "SELECT outcome FROM horsies_workflow_settle_ended_node($1, $2)",
+    &[ParameterType::Uuid, ParameterType::Int4],
 );
 
 /// The tree pass's lock of one completion candidate, before its completion check: the workflow row
@@ -567,6 +611,43 @@ impl StepDisposition for EnqueueReadyDisposition {
             _ => None,
         }
     }
+}
+
+/// A case 5 candidate: a RUNNING node of a CANCELLED or EXPIRED workflow.
+#[derive(Debug)]
+struct EndedWorkflowNodeRow {
+    workflow_id: Uuid,
+    task_index: i32,
+}
+
+/// The answer of `horsies_workflow_settle_ended_node`, one closed set. An unknown text is a
+/// [`StepContractError::UnknownOutcome`], not a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndedNodeSettle {
+    /// The task ended with a workflow-cancel kind: the node is SKIPPED at the task's terminal time.
+    SkippedTaskCancelled,
+    /// The task has no live row, no phase-2 record and no history row (past its retention): the node is SKIPPED
+    /// at the statement time.
+    SkippedTaskRecordAbsent,
+    /// The child workflow of the sub-workflow node was CANCELLED or EXPIRED: the node is SKIPPED at the child's
+    /// completion time.
+    SkippedChildEnded,
+    /// The child workflow of the sub-workflow node was COMPLETED or FAILED: the node has the status, result and
+    /// summary that the parent advance writes (`horsies_workflow_child_node_result`), at the child's completion
+    /// time, with no failure policy and no promotion.
+    ChildResultApplied,
+    /// The task is live: the node drains; nothing written.
+    TaskLive,
+    /// The child workflow of the sub-workflow node is not terminal; nothing written.
+    ChildLive,
+    /// A phase-2 record of the task exists: phase 2 or phase-2 recovery writes the node; nothing written.
+    PhaseTwoOwed,
+    /// The node is no longer RUNNING, or has no task and no linked child; nothing written.
+    Stale,
+    /// The workflow is not CANCELLED or EXPIRED; nothing written.
+    NotEnded,
+    /// The workflow or the node is absent; nothing written.
+    NotFound,
 }
 
 /// What the tree pass's completion check did.
@@ -752,6 +833,17 @@ async fn recover_stuck_workflows_in_scope(
         }
         RecoveryFailurePolicy::LogOnly => {}
     }
+    // Case 5 runs after the count: it never writes a RUNNING workflow, so its failure leaves the count of the
+    // workflows over the limit in the report.
+    match scope {
+        RecoveryScope::Global { max_rows } => {
+            if let Err(error) = Box::pin(recover_case5(&pass, max_rows, &mut report)).await {
+                return Err(RecoveryPassFailure { report, error });
+            }
+        }
+        // A cancelled or expired tree is never resumed: the tree pass has no case 5.
+        RecoveryScope::WorkflowTree(_) => {}
+    }
 
     if report.total() > 0 {
         tracing::info!(
@@ -761,6 +853,7 @@ async fn recover_stuck_workflows_in_scope(
             case1_6 = report.case1_6_subworkflow_completed,
             case2_3 = report.case2_3_workflow_completed,
             case4 = report.case4_orphaned_failed,
+            case5 = report.case5_ended_workflow_node_settled,
             errors = report.errors,
             "workflow recovery complete",
         );
@@ -1176,6 +1269,152 @@ async fn recover_case1_6(
     metrics.duration_ms = elapsed_millis(started);
     report.metrics.case1_6 = metrics;
     Ok(())
+}
+
+/// Case 5 of the global pass: each RUNNING node of a CANCELLED or EXPIRED workflow whose task or child workflow
+/// has ended, at most `max_rows` per pass, as one statement in autocommit:
+/// `horsies_workflow_settle_ended_node`. A failed candidate (a failed statement, or the raise of a task ended with a
+/// kind that never leaves such a node) is logged with its subject and cause and counted in the case's errors; it is
+/// never counted toward the recovery limit, which writes only RUNNING workflows. The node stays RUNNING and the
+/// next pass selects it again.
+///
+/// Errors: the discovery statement failed, or a row of it does not decode.
+async fn recover_case5(
+    pass: &PassContext<'_>,
+    max_rows: i64,
+    report: &mut RecoveryReport,
+) -> Result<(), WorkflowError> {
+    let started = Instant::now();
+    let rows = match run_alone(
+        pass.broker,
+        CheckoutClass::Reserved,
+        &CASE5_GLOBAL.bind().value(&max_rows).finish(),
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            record_discovery_error(&mut report.metrics.case5, started);
+            report.errors += 1;
+            return Err(error.into());
+        }
+    };
+    let candidates = match decode_rows(&rows, &CASE5_GLOBAL, |row, statement| {
+        Ok(EndedWorkflowNodeRow {
+            workflow_id: column(row, statement, "workflow_id")?,
+            task_index: column(row, statement, "task_index")?,
+        })
+    }) {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            record_discovery_error(&mut report.metrics.case5, started);
+            report.errors += 1;
+            return Err(error);
+        }
+    };
+    let mut metrics = RecoveryCaseMetrics {
+        rows_selected: saturated_row_count(candidates.len()),
+        candidates_returned: saturated_row_count(candidates.len()),
+        ..RecoveryCaseMetrics::default()
+    };
+
+    for row in candidates {
+        let outcome = run_recovery_candidate(
+            pass.broker,
+            RecoveryFailurePolicy::LogOnly,
+            row.workflow_id,
+            RecoveryCase::EndedWorkflowRunningNode {
+                task_index: row.task_index,
+            },
+            Box::pin(settle_ended_node(
+                pass.broker,
+                row.workflow_id,
+                row.task_index,
+            )),
+        )
+        .await;
+        match outcome {
+            CandidateOutcome::Finished(
+                settled @ (EndedNodeSettle::SkippedTaskCancelled
+                | EndedNodeSettle::SkippedTaskRecordAbsent
+                | EndedNodeSettle::SkippedChildEnded
+                | EndedNodeSettle::ChildResultApplied),
+            ) => {
+                report.case5_ended_workflow_node_settled += 1;
+                tracing::debug!(
+                    workflow_id = %row.workflow_id,
+                    task_index = row.task_index,
+                    answer = ?settled,
+                    "recovery case 5: settled a RUNNING node of an ended workflow",
+                );
+            }
+            CandidateOutcome::Finished(
+                EndedNodeSettle::TaskLive
+                | EndedNodeSettle::ChildLive
+                | EndedNodeSettle::PhaseTwoOwed
+                | EndedNodeSettle::Stale
+                | EndedNodeSettle::NotEnded
+                | EndedNodeSettle::NotFound,
+            ) => metrics.refusals += 1,
+            CandidateOutcome::Failed(record) => {
+                report.errors += 1;
+                metrics.note_failure(record);
+            }
+        }
+    }
+    metrics.duration_ms = elapsed_millis(started);
+    report.metrics.case5 = metrics;
+    Ok(())
+}
+
+/// Case 5 of one node: `horsies_workflow_settle_ended_node`, one statement in autocommit on the reserve.
+///
+/// Errors: [`WorkflowError::Broker`] for a failed statement (nothing written, or `OutcomeUnknown`: the same call
+/// sent again answers `Stale` for a node that the first call settled), a raise of the function included;
+/// [`WorkflowError::StepContract`] for a row outside its contract.
+pub(crate) async fn settle_ended_node(
+    broker: &PostgresBroker,
+    workflow_id: Uuid,
+    task_index: i32,
+) -> Result<EndedNodeSettle, WorkflowError> {
+    let rows = run_alone(
+        broker,
+        CheckoutClass::Reserved,
+        &SETTLE_ENDED_NODE
+            .bind()
+            .value(&workflow_id)
+            .value(&task_index)
+            .finish(),
+    )
+    .await?;
+    Ok(ended_node_settle(rows)?)
+}
+
+/// Decodes the one row of `horsies_workflow_settle_ended_node`. Pure.
+fn ended_node_settle(rows: Vec<Row>) -> Result<EndedNodeSettle, StepContractError> {
+    let row = one_row(rows, &SETTLE_ENDED_NODE)?;
+    let outcome: String = column(&row, &SETTLE_ENDED_NODE, "outcome")?;
+    ended_node_settle_of(outcome)
+}
+
+/// The answer named by `outcome`. Pure.
+fn ended_node_settle_of(outcome: String) -> Result<EndedNodeSettle, StepContractError> {
+    match outcome.as_str() {
+        "SKIPPED_TASK_CANCELLED" => Ok(EndedNodeSettle::SkippedTaskCancelled),
+        "SKIPPED_TASK_RECORD_ABSENT" => Ok(EndedNodeSettle::SkippedTaskRecordAbsent),
+        "SKIPPED_CHILD_ENDED" => Ok(EndedNodeSettle::SkippedChildEnded),
+        "CHILD_RESULT_APPLIED" => Ok(EndedNodeSettle::ChildResultApplied),
+        "TASK_LIVE" => Ok(EndedNodeSettle::TaskLive),
+        "CHILD_LIVE" => Ok(EndedNodeSettle::ChildLive),
+        "PHASE2_OWED" => Ok(EndedNodeSettle::PhaseTwoOwed),
+        "STALE" => Ok(EndedNodeSettle::Stale),
+        "NOT_ENDED" => Ok(EndedNodeSettle::NotEnded),
+        "NOT_FOUND" => Ok(EndedNodeSettle::NotFound),
+        _ => Err(StepContractError::UnknownOutcome {
+            function: SETTLE_ENDED_NODE.name(),
+            outcome,
+        }),
+    }
 }
 
 /// Decodes every row of a discovery statement with `read`. A row that does not decode is a
@@ -1787,6 +2026,70 @@ fn orphaned_workflow_error(workflow_id: Uuid, name: &str) -> Result<String, serd
         )),
         kind: crate::core::TaskErrorKind::Plain,
     })
+}
+
+/// Case 5 of a global pass with the row cap `max_rows`, alone, for the tests of the workflow engine. Returns the
+/// report of the case.
+///
+/// Errors: as [`recover_case5`].
+#[cfg(test)]
+pub(crate) async fn settle_ended_nodes_with_cap(
+    broker: &PostgresBroker,
+    max_rows: i64,
+) -> Result<RecoveryReport, WorkflowError> {
+    let child_specs = crate::test_support::child_specs::TestChildSpecs::empty();
+    let pass = PassContext {
+        broker,
+        build: &child_specs,
+        scope: RecoveryScope::Global { max_rows },
+        failure_policy: RecoveryFailurePolicy::LogOnly,
+    };
+    let mut report = RecoveryReport::default();
+    recover_case5(&pass, max_rows, &mut report).await?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod ended_node_settle_tests {
+    use super::{ended_node_settle_of, EndedNodeSettle};
+    use crate::workflow_engine::steps::StepContractError;
+
+    /// Each answer text of `horsies_workflow_settle_ended_node` reads as its variant.
+    #[test]
+    fn each_answer_text_reads_as_its_variant() {
+        for (text, answer) in [
+            (
+                "SKIPPED_TASK_CANCELLED",
+                EndedNodeSettle::SkippedTaskCancelled,
+            ),
+            (
+                "SKIPPED_TASK_RECORD_ABSENT",
+                EndedNodeSettle::SkippedTaskRecordAbsent,
+            ),
+            ("SKIPPED_CHILD_ENDED", EndedNodeSettle::SkippedChildEnded),
+            ("CHILD_RESULT_APPLIED", EndedNodeSettle::ChildResultApplied),
+            ("TASK_LIVE", EndedNodeSettle::TaskLive),
+            ("CHILD_LIVE", EndedNodeSettle::ChildLive),
+            ("PHASE2_OWED", EndedNodeSettle::PhaseTwoOwed),
+            ("STALE", EndedNodeSettle::Stale),
+            ("NOT_ENDED", EndedNodeSettle::NotEnded),
+            ("NOT_FOUND", EndedNodeSettle::NotFound),
+        ] {
+            assert_eq!(ended_node_settle_of(text.to_owned()).ok(), Some(answer));
+        }
+    }
+
+    /// A text outside the set is a contract error that names the function and the text.
+    #[test]
+    fn an_unknown_answer_is_a_contract_error() {
+        match ended_node_settle_of("SETTLED".to_owned()) {
+            Err(StepContractError::UnknownOutcome { function, outcome }) => {
+                assert_eq!(function, "horsies_workflow_settle_ended_node");
+                assert_eq!(outcome, "SETTLED");
+            }
+            other => panic!("an unknown answer is UnknownOutcome, got {other:?}"),
+        }
+    }
 }
 
 /// Cases 2/3 and 4 of a global pass with `max_rows` per audit page, for the tests of this module,

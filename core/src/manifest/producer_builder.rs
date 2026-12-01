@@ -4,6 +4,7 @@
 //! The Rust client and the TypeScript addon resolve their app config through
 //! this module. Python builds the same manifest from its own config types.
 
+use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::socket::input::SocketValueRefused;
 use crate::core::error::HorsiesErrorCode;
 use crate::core::{PostgresConfig, SessionDatabase as ConfigSessionDatabase};
@@ -67,7 +68,7 @@ impl DatabaseSettingRefused {
 }
 
 /// The producer manifest of the broker settings `config` with the schema
-/// mode `schema`, or every refusal, in field order: `pool_size`,
+/// mode `schema` and the declared `app_databases`, or every refusal, in field order: `pool_size`,
 /// `max_overflow`, the keepalives, the user timeout.
 ///
 /// Pure: no I/O. It does not run `PostgresConfig::validate`; the refusals
@@ -76,12 +77,14 @@ impl DatabaseSettingRefused {
 pub fn producer_manifest(
     config: &PostgresConfig,
     schema: SchemaMode,
+    app_databases: &AppDatabases,
 ) -> Result<ProducerManifest, Vec<DatabaseSettingRefused>> {
     Ok(ProducerManifest {
         manifest_version: ManifestVersion::CURRENT,
         database: database_manifest(config)?,
         schema,
         send: send_manifest(config),
+        app_databases: app_databases.manifest(),
     })
 }
 
@@ -178,9 +181,12 @@ mod tests {
             SchemaMode::ObserveOnly,
             SchemaMode::AssumeInitialized,
         ] {
-            let manifest =
-                producer_manifest(&broker("postgresql://app@db.example/horsies"), schema)
-                    .expect("the settings are inside the bounds");
+            let manifest = producer_manifest(
+                &broker("postgresql://app@db.example/horsies"),
+                schema,
+                &AppDatabases::none(),
+            )
+            .expect("the settings are inside the bounds");
             let text = serde_json::to_string(&manifest).expect("a manifest writes as JSON");
             assert_eq!(parse_producer_manifest(&text), Ok(manifest.clone()));
             assert_eq!(manifest.schema, schema);
@@ -203,8 +209,12 @@ mod tests {
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
             ..broker("postgres://app@pool.example/horsies")
         };
-        let manifest = producer_manifest(&config, SchemaMode::MigrateAndValidate)
-            .expect("the settings are inside the bounds");
+        let manifest = producer_manifest(
+            &config,
+            SchemaMode::MigrateAndValidate,
+            &AppDatabases::none(),
+        )
+        .expect("the settings are inside the bounds");
         let database = &manifest.database;
         assert_eq!(
             database.database_url.expose(),
@@ -254,8 +264,12 @@ mod tests {
                 "max_overflow",
             ),
         ] {
-            let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
-                .expect_err("the value is outside the bounds");
+            let refused = producer_manifest(
+                &config,
+                SchemaMode::MigrateAndValidate,
+                &AppDatabases::none(),
+            )
+            .expect_err("the value is outside the bounds");
             assert_eq!(refused.len(), 1);
             assert_eq!(refused[0].field(), field);
             assert_eq!(
@@ -274,8 +288,12 @@ mod tests {
             tcp_user_timeout: TcpUserTimeoutConfig::After { milliseconds: 0 },
             ..broker("postgresql://db/horsies")
         };
-        let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
-            .expect_err("zero milliseconds are outside the bound");
+        let refused = producer_manifest(
+            &config,
+            SchemaMode::MigrateAndValidate,
+            &AppDatabases::none(),
+        )
+        .expect_err("zero milliseconds are outside the bound");
         assert_eq!(refused.len(), 1);
         assert_eq!(refused[0].field(), "tcp_user_timeout.milliseconds");
         assert_eq!(refused[0].code(), HorsiesErrorCode::ConfigInvalidKeepalive);
@@ -289,8 +307,12 @@ mod tests {
             tcp_user_timeout: TcpUserTimeoutConfig::After { milliseconds: 0 },
             ..broker("postgresql://db/horsies")
         };
-        let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
-            .expect_err("three values are outside their bounds");
+        let refused = producer_manifest(
+            &config,
+            SchemaMode::MigrateAndValidate,
+            &AppDatabases::none(),
+        )
+        .expect_err("three values are outside their bounds");
         let fields: Vec<&str> = refused.iter().map(DatabaseSettingRefused::field).collect();
         assert_eq!(
             fields,
@@ -304,8 +326,12 @@ mod tests {
             pool_size: 123_456,
             ..broker("postgresql://db/horsies")
         };
-        let refused = producer_manifest(&config, SchemaMode::MigrateAndValidate)
-            .expect_err("the value is outside the bounds");
+        let refused = producer_manifest(
+            &config,
+            SchemaMode::MigrateAndValidate,
+            &AppDatabases::none(),
+        )
+        .expect_err("the value is outside the bounds");
         assert!(!refused[0].cause().contains("123456"));
     }
 }

@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1016).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1019).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -29,6 +29,9 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1014 | `core/migrations/1014_key_horizon.sql` | The key horizon: `horsies_key_reservation_claim` and the CHECK `horsies_key_reservations_window_range` admit a reservation window up to 1825 days (the CHECK added `NOT VALID`) |
 | 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
 | 1016 | `core/migrations/1016_release_unstarted_attempt.sql` | The release of an attempt whose child ran no task code: `horsies_release_unstarted_attempt` returns the row to `PENDING` in its class from `CLAIMED` (`RELEASED_CLAIMED`) or from `RUNNING` with no finalizing marker (`RELEASED_STARTED`) at the caller's owner and claim generation, with no attempt row and the retry count kept; any other row is `NOT_HELD` |
+| 1017 | `core/migrations/1017_workflow_settle_ended_node.sql` | The settle of a `RUNNING` node of a `CANCELLED` or `EXPIRED` workflow: `horsies_workflow_settle_ended_node` writes the node `SKIPPED` when its task ended with a workflow-cancel kind (`SKIPPED_TASK_CANCELLED`, at the task's terminal time), its task's record is past retention (`SKIPPED_TASK_RECORD_ABSENT`), or its child workflow was `CANCELLED` or `EXPIRED` (`SKIPPED_CHILD_ENDED`); a `COMPLETED` or `FAILED` child gives the node the row of the parent advance (`CHILD_RESULT_APPLIED`); a live task, a live child or a phase-2 record leaves it unchanged. Replaced in place, same arguments and results: `horsies_workflow_phase2_record_raise` fails the node of a record at the attempt bound when its workflow has ended (limit outcome `WORKFLOW_ENDED`); `horsies_start_attempt` misses a task of an `EXPIRED` workflow with `WORKFLOW_EXPIRED`; `horsies_workflow_claimed_tasks_settle` and `horsies_workflow_task_stop_before_start` cancel a task of an `EXPIRED` workflow as one of a `CANCELLED` workflow |
+| 1018 | `core/migrations/1018_start_refusal.sql` | The charge of a start refused for good: `horsies_finish_failed_attempt` gains the claimed-row rule `CHARGE` (a `CLAIMED` row of the caller's claim is charged as a `RUNNING` row is), and the new `horsies_charge_refused_start` records the identity of the worker that holds the claim on a `CLAIMED` row, then writes the attempt with the retry or the terminal failure. `horsies_release_unstarted_attempt` takes a fourth argument, the reclaim wait (the worker sends 1 s to 1.25 s): the released row gets `next_retry_at` = now + the wait and is not claimed before it; `enqueued_at` and the retry count are kept |
+| 1019 | `core/migrations/1019_send_in.sql` | The send of a task in the caller's transaction: `horsies_send_in` (the release-line fence, then the installation id of the caller's handle, then the refusal of a command id that a task or an answer holds already with `23505`, then the retention class, then the send, each answer a returned row), the table `horsies_command_answers` (the answer of a key replay or a key conflict; it expires after the retention period of the send's class), `horsies_command_result` (the answer of a command: its answer row, else its task, else `NOT_RECORDED`) and `horsies_command_answer_cleanup`; `horsies_key_reservation_claim` reads a found reservation `FOR KEY SHARE` (it read it `FOR UPDATE`), so the end of the key's task does not wait for a transaction that replayed the key or was refused by it |
 
 The files of migration 1000:
 
@@ -245,7 +248,7 @@ Live task storage.
 | `claimed_at`, `claimed_by_worker_id`, `claim_expires_at` | | Claim lease |
 | `started_at`, `finalizing_at`, `finalizing_by_worker_id` | | Start and finalization markers |
 | `worker_pid`, `worker_hostname`, `worker_process_name` | | Executing process identity |
-| `retry_count`, `max_retries`, `next_retry_at` | | Automatic retry state; `max_retries` 0-20 |
+| `retry_count`, `max_retries`, `next_retry_at` | | Automatic retry state; `max_retries` 0-20. `next_retry_at` is the time before which no claim takes the row: a scheduled retry (`retry_count` + 1), or the reclaim wait after the release of an unstarted attempt (`retry_count` unchanged). A claim does not clear it |
 | `good_until` | `timestamptz` | Expiry deadline |
 | `is_workflow_task` | `boolean` | Whether a workflow node owns the row |
 | `updated_at` | `timestamptz` | Last write |
@@ -441,7 +444,11 @@ version-1 record with `enqueued_at` and `claimed_at` set, both claim columns set
 a step of the database clock can break the order, and a write is never refused for it.
 
 Primary key: `(task_id, attempt)`. Pre-execution aborts (`CLAIM_LOST`, `OWNERSHIP_UNCONFIRMED`,
-`WORKFLOW_CHECK_FAILED`, `WORKFLOW_STOPPED`) do not create attempt rows.
+`WORKFLOW_CHECK_FAILED`, `WORKFLOW_STOPPED`) do not create attempt rows. A start refused for good
+(`START_REFUSED`) creates one: the attempt is charged with the code `START_REFUSED`, and a row that was
+still `CLAIMED` records the worker that held the claim as its host and process. Such a row has
+`started_at` = `finished_at` (the database time of the charge, a run of zero length); the history row
+of a terminal failure has `terminalization_kind` `FAIL_RUNNING` and `started_at` NULL.
 
 ## horsies_heartbeats
 
@@ -538,6 +545,27 @@ A handle reads the id once and keeps it; `check --live` prints it. `horsies_rese
 new id only when the stored id is `p_current` (`RESET`); it answers `CURRENT_DIFFERS` with the stored id, or
 `NOT_RECORDED` for a table with no row, and writes nothing. The command `installation reset` calls it. The row
 replicates, so a promoted standby keeps the id; a database restored from a dump keeps it too, until it is reset.
+
+## horsies_command_answers
+
+The answer of a command that a statement answered with something other than its own new row. One row per command.
+Migration 1019 adds it.
+
+| Column | Type | Description |
+| ------ | ---- | ----------- |
+| `command_id` | `uuid` PK | The id of the command; for a task send, the id of the task that the send would create |
+| `command_kind` | `varchar(16)` | `TASK_SEND` |
+| `answer` | `varchar(32)` | `KEY_REPLAYED` (the key holds the task `subject_task_id` with the same command), `KEY_CONFLICT` (with another command) |
+| `subject_task_id` | `uuid` | The task that holds the key |
+| `recorded_at` | `timestamptz` | The time of the answering statement |
+| `expires_at` | `timestamptz` | `recorded_at` plus the retention period of the send's class; `NULL` for `forever` |
+
+`horsies_send_in` writes a row in the caller's transaction, so a rollback removes it. A send that enqueued writes no
+row: its task is the answer. A send whose retention class is not registered writes no row: the command id stays
+unused, and a new transaction can send it once the class is registered. `horsies_command_result(p_command_id)`
+answers `ANSWER` (an unexpired row), else `TASK` (a live or history task holds the id), else `NOT_RECORDED`. An answer
+past `expires_at` reads as not recorded; the reaper's key reservation cleanup deletes it
+(`horsies_command_answer_cleanup`).
 
 ## horsies_schedule_state
 

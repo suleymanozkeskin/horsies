@@ -47,7 +47,9 @@ impl RecoveryCaseRecord {
 /// failures that no case counted, the workflows over the failure limit, and
 /// the counts of each case. The audit page of cases 2/3 and 4 scanned
 /// `case_2_3.rows_selected` workflows and returned
-/// `case_2_3.candidates_returned` completion candidates.
+/// `case_2_3.candidates_returned` completion candidates. `case_5` counts the
+/// RUNNING nodes of CANCELLED or EXPIRED workflows that the pass settled
+/// (`recovered` includes them), refused, or failed on (`case_5.errors`).
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct RecoveryPassRecord {
@@ -60,6 +62,7 @@ pub struct RecoveryPassRecord {
     pub case_1_6: RecoveryCaseRecord,
     pub case_2_3: RecoveryCaseRecord,
     pub case_4: RecoveryCaseRecord,
+    pub case_5: RecoveryCaseRecord,
 }
 
 impl RecoveryPassRecord {
@@ -74,6 +77,7 @@ impl RecoveryPassRecord {
             case_1_6: RecoveryCaseRecord::of(&report.metrics.case1_6),
             case_2_3: RecoveryCaseRecord::of(&report.metrics.case2_3),
             case_4: RecoveryCaseRecord::of(&report.metrics.case4),
+            case_5: RecoveryCaseRecord::of(&report.metrics.case5),
         }
     }
 }
@@ -176,12 +180,23 @@ mod tests {
         };
         report.metrics.case2_3.rows_selected = 10;
         report.metrics.case2_3.candidates_returned = 2;
+        report.metrics.case5.rows_selected = 4;
+        report.metrics.case5.refusals = 1;
+        report.metrics.case5.errors = 2;
         match pass_outcome(Ok(report), None) {
             RecoveryPassOutcome::Recovered(record) => {
                 assert_eq!(record.recovered, 3);
                 assert_eq!(record.over_failure_limit, 3);
                 assert_eq!(record.case_2_3.rows_selected, 10);
                 assert_eq!(record.case_2_3.candidates_returned, 2);
+                assert_eq!(
+                    (
+                        record.case_5.rows_selected,
+                        record.case_5.refusals,
+                        record.case_5.errors
+                    ),
+                    (4, 1, 2)
+                );
                 assert_eq!(record.pass_errors, 0);
             }
             _ => panic!("a pass is RecoveryPassRecord"),

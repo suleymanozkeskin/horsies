@@ -6,6 +6,7 @@ instead of the default 2-5 minutes.
 
 from __future__ import annotations
 from datetime import timedelta
+from typing import Any
 
 import os
 
@@ -16,9 +17,9 @@ from horsies.core.models.app import AppConfig
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.queues import QueueMode, CustomQueueConfig
 from horsies.core.models.recovery import RecoveryConfig
-from horsies.core.models.tasks import TaskError
+from horsies.core.models.tasks import OperationalCode, RetryPolicy, TaskError
 from horsies.core.types.result import Ok, Result
-from horsies.core.models.workflow import TaskNode
+from horsies.core.models.workflow import TaskNode, WorkflowSpec
 
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
@@ -75,7 +76,7 @@ app._broker = broker
 broker.app = app
 
 
-def _workflow(*, name: str, tasks: list[TaskNode], **kwargs: object) -> object:
+def _workflow(*, name: str, tasks: list[TaskNode], **kwargs: Any) -> WorkflowSpec[Any]:
     return app.workflow(
         name=name,
         nodes=tasks,
@@ -105,6 +106,25 @@ def recovery_wf_step(*, step: str, delay_ms: int) -> Result[str, TaskError]:
 
     time.sleep(delay_ms / 1000)
     return Ok(f'step_{step}_done')
+
+
+DRAINING_TASK_MS = 60_000
+"""How long the task of a draining node runs: longer than the test that
+kills its worker."""
+
+
+@app.task(
+    name='e2e_recovery_drain_retried',
+    queue='default',
+    retry_policy=RetryPolicy.fixed([1], retry_for=[OperationalCode.WORKER_CRASHED]),
+)
+def drain_retried(*, delay_ms: int) -> Result[str, TaskError]:
+    """Long-running task whose crash is retried (``WORKER_CRASHED`` in
+    ``retry_for``), for the draining-node tests."""
+    import time
+
+    time.sleep(delay_ms / 1000)
+    return Ok(f'drained_{delay_ms}')
 
 
 # ---------------------------------------------------------------------------
@@ -145,4 +165,29 @@ app.discover_tasks(['tests.e2e.tasks.instance_recovery'])
 spec_recovery_crash = _workflow(
     name='e2e_recovery_crash',
     tasks=[_node_a, _node_b, _node_c, _node_d, _node_e, _node_f],
+)
+
+# ---------------------------------------------------------------------------
+# Workflow specs: one draining node each
+#
+# The workflow is cancelled while its one node runs, then the worker is
+# killed. With the crash retried, the claim of the retry cancels it and the
+# reaper's workflow recovery writes the node SKIPPED. With the default crash
+# rule, the crash ends the task FAILED and phase-2 recovery writes the node
+# FAILED.
+# ---------------------------------------------------------------------------
+
+spec_drain_retried = _workflow(
+    name='e2e_recovery_drain_retried',
+    tasks=[TaskNode(function=drain_retried, kwargs={'delay_ms': DRAINING_TASK_MS})],
+)
+
+spec_drain_default = _workflow(
+    name='e2e_recovery_drain_default',
+    tasks=[
+        TaskNode(
+            function=recovery_wf_step,
+            kwargs={'step': 'drain', 'delay_ms': DRAINING_TASK_MS},
+        ),
+    ],
 )

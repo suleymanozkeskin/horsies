@@ -5,16 +5,27 @@
 use uuid::Uuid;
 
 use super::support::{
-    args_from_inner, child_specs_of, code, error_of, finish_phase1, node, node_status,
-    node_task_input, ok, required, seed_node, seed_node_task, seed_workflow, spec, start,
-    start_claimed_task, task_node, workflow, workflow_error_code, workflow_status,
-    IsolatedDatabase, LiveStatus, NodeSeed, ParentLink, WorkflowSeed,
+    advance_parent_of, args_from_inner, broker, child_of, child_specs_of, claim_once, claim_pass,
+    code, error_of, finish_phase1, handle, node, node_status, node_task_input, ok, required,
+    run_node_task, seed_node, seed_node_task, seed_workflow, spec, start, start_claimed_task,
+    sub_workflow_node, task_node, workflow, workflow_error_code, workflow_status, IsolatedDatabase,
+    LiveStatus, NodeSeed, ParentLink, WorkflowSeed, WORKER,
 };
+use crate::broker::attempt_writes::{
+    AttemptFailure, AttemptFailureKind, FinishFailedAttempt, RetryPlacement, RetryRequest,
+};
+use crate::broker::{OrphanSelfHeal, StopBeforeStart, StopMove};
+use crate::core::lifecycle::OwnedClaim;
 use crate::core::{OperationalCode, TaskError, TaskResult, WorkflowSpec};
 use crate::test_support::child_specs::TestChildSpecs;
 use crate::test_support::sql::{self, TestPool};
+use crate::worker::execution::{persist_failed_attempt, FinalizeOutcome};
+use crate::worker::executor::slots::AttemptLog;
 use crate::workflow_engine::phase2_recovery::drive_phase2_recovery_with;
-use crate::workflow_engine::recovery::{recover_stuck_workflows_observed_with, RecoveryReport};
+use crate::workflow_engine::recovery::{
+    recover_stuck_workflows_observed_with, settle_ended_node, settle_ended_nodes_with_cap,
+    EndedNodeSettle, RecoveryReport,
+};
 
 /// `workflow_recovery_failure_limit` of each pass.
 const LIMIT: u32 = 3;
@@ -608,5 +619,896 @@ async fn a_crashed_task_fails_its_node_and_skips_the_dependent() {
     assert_eq!(applied, 1);
     assert_eq!(node_status(&db.pool, workflow_id, 0).await, "FAILED");
     assert_eq!(node_status(&db.pool, workflow_id, 1).await, "SKIPPED");
+    db.drop().await;
+}
+
+// ---------------------------------------------------------------------------
+// Case 5: a RUNNING node of an ended workflow
+// ---------------------------------------------------------------------------
+
+/// The terminal time and the kind of a task's history row.
+async fn history_end(pool: &TestPool, task_id: Uuid) -> (chrono::DateTime<chrono::Utc>, String) {
+    sql::query_as(
+        "SELECT terminal_at, terminalization_kind FROM horsies_task_history WHERE task_id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+    .unwrap_or_else(|error| panic!("read the history row of task {task_id}: {error}"))
+}
+
+/// The status of a task's live row, `None` when it has none.
+async fn live_status(pool: &TestPool, task_id: Uuid) -> Option<String> {
+    sql::query_scalar("SELECT status FROM horsies_tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_optional(pool)
+        .await
+        .expect("read the live row")
+}
+
+/// Case 5 of one node through the core step.
+async fn settle(
+    pool: &TestPool,
+    workflow_id: Uuid,
+    task_index: i32,
+) -> Result<EndedNodeSettle, crate::workflow_engine::error::WorkflowError> {
+    settle_ended_node(
+        &crate::broker::PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust),
+        workflow_id,
+        task_index,
+    )
+    .await
+}
+
+/// How the workflow of a draining node ended.
+#[derive(Debug, Clone, Copy)]
+enum DrainEnd {
+    /// `cancel()` through the handle: CANCELLED.
+    Cancel,
+    /// `pause()` through the handle (a RUNNING task is not abandoned), then
+    /// the expiry of the paused workflow with age 0: EXPIRED.
+    PauseThenExpiry,
+}
+
+/// Ends `workflow_id`, whose node 0 runs, as `end` says; the node stays
+/// RUNNING and its task live.
+async fn end_while_draining(pool: &TestPool, workflow_id: Uuid, end: DrainEnd) {
+    let status = match end {
+        DrainEnd::Cancel => {
+            assert!(handle(pool, workflow_id).cancel().await.expect("cancel()"));
+            "CANCELLED"
+        }
+        DrainEnd::PauseThenExpiry => {
+            assert!(handle(pool, workflow_id).pause().await.expect("pause()"));
+            assert_eq!(workflow_status(pool, workflow_id).await, "PAUSED");
+            // The core builds this error (`OutcomeCode::WorkflowExpired`); the SQL error helper's
+            // closed set holds only the codes the engine builds in SQL.
+            let expiry_error = serde_json::to_string(&TaskError {
+                exception: None,
+                error_code: crate::core::OutcomeCode::WorkflowExpired.into(),
+                data: None,
+                message: Some("expired by the test".to_owned()),
+                kind: crate::core::TaskErrorKind::Plain,
+            })
+            .expect("encode the expiry error");
+            let expired: String =
+                sql::query_scalar("SELECT outcome FROM horsies_workflow_expire_paused($1, 0, $2)")
+                    .bind(workflow_id)
+                    .bind(expiry_error)
+                    .fetch_one(pool)
+                    .await
+                    .expect("expire the paused workflow");
+            assert_eq!(expired, "EXPIRED");
+            "EXPIRED"
+        }
+    };
+    assert_eq!(workflow_status(pool, workflow_id).await, status);
+    assert_eq!(node_status(pool, workflow_id, 0).await, "RUNNING");
+}
+
+/// A draining node whose task is retried and then claimed again: a
+/// one-node workflow starts; its attempt starts (node RUNNING); the workflow
+/// is cancelled (the node stays RUNNING, its task live); the attempt fails
+/// and the retry policy retries it (task PENDING); a worker claims the
+/// retry. Returns the workflow, the task and the claim generation of the
+/// second claim.
+async fn claimed_retry_of_a_draining_node(
+    pool: &TestPool,
+    name: &str,
+) -> (Uuid, Uuid, chrono::DateTime<chrono::Utc>) {
+    claimed_retry_of_a_draining_node_ended_by(pool, name, DrainEnd::Cancel).await
+}
+
+/// [`claimed_retry_of_a_draining_node`] with the workflow ended as `end`
+/// says.
+async fn claimed_retry_of_a_draining_node_ended_by(
+    pool: &TestPool,
+    name: &str,
+    end: DrainEnd,
+) -> (Uuid, Uuid, chrono::DateTime<chrono::Utc>) {
+    let workflow_id = start(
+        pool,
+        &spec(name, vec![task_node(0, &format!("{name}_a"))]),
+        &TestChildSpecs::empty(),
+    )
+    .await;
+    let running = run_node_task(pool, workflow_id, 0).await;
+    end_while_draining(pool, workflow_id, end).await;
+
+    let broker = broker(pool);
+    let retried = persist_failed_attempt(
+        &broker,
+        &FinishFailedAttempt {
+            task_id: running.task_id,
+            fence: OwnedClaim {
+                worker_id: WORKER.to_owned(),
+                claimed_at: running.claimed_at,
+            },
+            retry: RetryRequest::RetryAfter {
+                expected_retry_count: 0,
+                delay_seconds: 0.0,
+                placement: RetryPlacement::SameClass,
+            },
+            result_json: err_text("BOOM"),
+            error_code: Some("BOOM".to_owned()),
+            failed_reason: None,
+            attempt: AttemptFailure {
+                kind: AttemptFailureKind::Failed,
+                error_message: Some("boom".to_owned()),
+                failed_reason: None,
+            },
+            placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
+        },
+        AttemptLog::FIRST_UNTRACED,
+        true,
+        crate::worker::execution::test_end_write_deadline(&broker),
+    )
+    .await
+    .expect("the failed attempt is written");
+    assert!(
+        matches!(retried, FinalizeOutcome::Retried { .. }),
+        "the failed attempt of task {} is not retried",
+        running.task_id
+    );
+    assert_eq!(
+        live_status(pool, running.task_id).await.as_deref(),
+        Some("PENDING")
+    );
+    assert_eq!(node_status(pool, workflow_id, 0).await, "RUNNING");
+
+    let claimed = claim_once(pool, &claim_pass(&running.queue_name, 1)).await;
+    let [claim] = claimed.as_slice() else {
+        panic!("one claim of the retry, got {claimed:?}");
+    };
+    assert_eq!(claim.id, running.task_id);
+    (workflow_id, running.task_id, claim.claimed_at)
+}
+
+/// The node of `workflow_id` at index 0 is SKIPPED with the terminal time of
+/// its cancelled task as `completed_at`, after one global pass that counts
+/// it in case 5.
+async fn assert_one_pass_skips_the_draining_node(
+    pool: &TestPool,
+    workflow_id: Uuid,
+    task_id: Uuid,
+    kind: &str,
+) {
+    let (terminal_at, stored_kind) = history_end(pool, task_id).await;
+    assert_eq!(stored_kind, kind);
+    assert_eq!(node_status(pool, workflow_id, 0).await, "RUNNING");
+
+    let report = pass(pool, &TestChildSpecs::empty()).await;
+
+    assert_eq!(report.case5_ended_workflow_node_settled, 1, "{report:?}");
+    assert_eq!(report.metrics.case5.rows_selected, 1, "{report:?}");
+    assert_eq!(report.errors, 0, "{report:?}");
+    let row = node(pool, workflow_id, 0).await;
+    assert_eq!(row.status, "SKIPPED");
+    assert_eq!(row.completed_at, Some(terminal_at));
+}
+
+/// The draining hole, claim-time path: the claim-time check cancels the
+/// retry of a draining node (`WORKFLOW_CANCEL_CLAIM_BATCH`) and skips only a
+/// PENDING, READY or ENQUEUED node, so the RUNNING node stays RUNNING. One
+/// global pass writes it SKIPPED at the task's terminal time.
+#[tokio::test]
+async fn a_draining_node_whose_retry_the_claim_check_cancels_is_skipped_by_one_pass() {
+    let db = IsolatedDatabase::create().await;
+    let (workflow_id, task_id, claimed_at) =
+        claimed_retry_of_a_draining_node(&db.pool, "drain_claim_check").await;
+
+    let blocked = broker(&db.pool)
+        .filter_non_runnable_workflow_tasks(&[(task_id, claimed_at)], WORKER)
+        .await
+        .expect("the claim-time check");
+
+    assert_eq!(blocked, vec![task_id]);
+    assert_eq!(live_status(&db.pool, task_id).await, None);
+    assert_one_pass_skips_the_draining_node(
+        &db.pool,
+        workflow_id,
+        task_id,
+        "WORKFLOW_CANCEL_CLAIM_BATCH",
+    )
+    .await;
+    db.drop().await;
+}
+
+/// The draining hole, stop-before-start path: the stop of the claimed retry
+/// before its start cancels it (`WORKFLOW_CANCEL_CLAIM`) and skips only an
+/// ENQUEUED or READY node. One global pass writes the RUNNING node SKIPPED at
+/// the task's terminal time.
+#[tokio::test]
+async fn a_draining_node_whose_retry_the_stop_before_start_cancels_is_skipped_by_one_pass() {
+    let db = IsolatedDatabase::create().await;
+    let (workflow_id, task_id, claimed_at) =
+        claimed_retry_of_a_draining_node(&db.pool, "drain_stop_before_start").await;
+
+    let stopped = broker(&db.pool)
+        .stop_workflow_task_before_start(
+            task_id,
+            &OwnedClaim {
+                worker_id: WORKER.to_owned(),
+                claimed_at,
+            },
+            OrphanSelfHeal::On,
+            crate::db::WorkDeadline::start_attempt(),
+        )
+        .await
+        .expect("the stop before start");
+
+    assert_eq!(stopped, StopBeforeStart::Cancelled(StopMove::Applied));
+    assert_eq!(live_status(&db.pool, task_id).await, None);
+    assert_one_pass_skips_the_draining_node(
+        &db.pool,
+        workflow_id,
+        task_id,
+        "WORKFLOW_CANCEL_CLAIM",
+    )
+    .await;
+    db.drop().await;
+}
+
+/// A second call on a settled node answers `Stale` and writes nothing.
+#[tokio::test]
+async fn a_second_settle_of_a_settled_node_is_stale() {
+    let db = IsolatedDatabase::create().await;
+    let (workflow_id, task_id, claimed_at) =
+        claimed_retry_of_a_draining_node(&db.pool, "drain_settle_twice").await;
+    let _blocked = broker(&db.pool)
+        .filter_non_runnable_workflow_tasks(&[(task_id, claimed_at)], WORKER)
+        .await
+        .expect("the claim-time check");
+
+    let first = settle(&db.pool, workflow_id, 0).await.expect("the settle");
+    let settled = node(&db.pool, workflow_id, 0).await;
+    let second = settle(&db.pool, workflow_id, 0)
+        .await
+        .expect("the second settle");
+
+    assert_eq!(first, EndedNodeSettle::SkippedTaskCancelled);
+    assert_eq!(second, EndedNodeSettle::Stale);
+    let after = node(&db.pool, workflow_id, 0).await;
+    assert_eq!(after.status, "SKIPPED");
+    assert_eq!(after.completed_at, settled.completed_at);
+    db.drop().await;
+}
+
+/// A RUNNING node of an EXPIRED workflow whose task has no live row, no
+/// phase-2 record and no history row (past its retention) is SKIPPED at the
+/// statement time.
+#[tokio::test]
+async fn a_node_whose_task_record_is_gone_is_skipped_at_the_statement_time() {
+    let db = IsolatedDatabase::create().await;
+    let workflow_id = seed_workflow(&db.pool, &WorkflowSeed::running().status("EXPIRED")).await;
+    seed_node(
+        &db.pool,
+        &NodeSeed::task(workflow_id, 0, "RUNNING").task_id(Uuid::new_v4()),
+    )
+    .await;
+    let before: chrono::DateTime<chrono::Utc> = sql::query_scalar("SELECT now()")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read the database clock");
+
+    let answer = settle(&db.pool, workflow_id, 0).await.expect("the settle");
+
+    assert_eq!(answer, EndedNodeSettle::SkippedTaskRecordAbsent);
+    let row = node(&db.pool, workflow_id, 0).await;
+    assert_eq!(row.status, "SKIPPED");
+    let completed_at = row.completed_at.expect("the settle sets completed_at");
+    assert!(completed_at >= before, "{completed_at} < {before}");
+    db.drop().await;
+}
+
+/// A draining node whose task is live is not written: the answer is
+/// `TaskLive`, and the pass does not select it.
+#[tokio::test]
+async fn a_draining_node_with_a_live_task_is_not_written() {
+    let db = IsolatedDatabase::create().await;
+    let workflow_id = start(
+        &db.pool,
+        &spec("drain_live", vec![task_node(0, "drain_live_a")]),
+        &TestChildSpecs::empty(),
+    )
+    .await;
+    let _running = run_node_task(&db.pool, workflow_id, 0).await;
+    assert!(handle(&db.pool, workflow_id)
+        .cancel()
+        .await
+        .expect("cancel()"));
+
+    let answer = settle(&db.pool, workflow_id, 0).await.expect("the settle");
+    let report = pass(&db.pool, &TestChildSpecs::empty()).await;
+
+    assert_eq!(answer, EndedNodeSettle::TaskLive);
+    assert_eq!(report.metrics.case5.rows_selected, 0, "{report:?}");
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
+    db.drop().await;
+}
+
+/// A draining node whose task ended with a phase-2 record is not written:
+/// the answer is `PhaseTwoOwed`, the pass does not select it, and phase-2
+/// recovery writes the node FAILED.
+#[tokio::test]
+async fn a_draining_node_with_a_phase_two_record_is_left_to_phase_two() {
+    let db = IsolatedDatabase::create().await;
+    let workflow_id = start(
+        &db.pool,
+        &spec("drain_phase2", vec![task_node(0, "drain_phase2_a")]),
+        &TestChildSpecs::empty(),
+    )
+    .await;
+    let _running = run_node_task(&db.pool, workflow_id, 0).await;
+    assert!(handle(&db.pool, workflow_id)
+        .cancel()
+        .await
+        .expect("cancel()"));
+    crash_the_task_of_node_0(&db.pool, workflow_id).await;
+
+    let answer = settle(&db.pool, workflow_id, 0).await.expect("the settle");
+    let report = pass(&db.pool, &TestChildSpecs::empty()).await;
+    assert_eq!(answer, EndedNodeSettle::PhaseTwoOwed);
+    assert_eq!(report.metrics.case5.rows_selected, 0, "{report:?}");
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
+
+    // The workflow has ended, so phase-2 recovery counts the write as superseded, not applied.
+    let _applied = phase2_pass(&db.pool).await;
+
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "FAILED");
+    db.drop().await;
+}
+
+/// A node of a workflow that is not CANCELLED or EXPIRED is not written.
+#[tokio::test]
+async fn a_node_of_a_running_workflow_is_not_written() {
+    let db = IsolatedDatabase::create().await;
+    let workflow_id = seed_workflow(&db.pool, &WorkflowSeed::running()).await;
+    seed_node(
+        &db.pool,
+        &NodeSeed::task(workflow_id, 0, "RUNNING").task_id(Uuid::new_v4()),
+    )
+    .await;
+
+    let answer = settle(&db.pool, workflow_id, 0).await.expect("the settle");
+
+    assert_eq!(answer, EndedNodeSettle::NotEnded);
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
+    db.drop().await;
+}
+
+/// An absent workflow, and an absent node of an ended workflow, answer
+/// `NotFound`.
+#[tokio::test]
+async fn an_absent_workflow_or_node_is_not_found() {
+    let db = IsolatedDatabase::create().await;
+    let workflow_id = seed_workflow(&db.pool, &WorkflowSeed::running().status("CANCELLED")).await;
+
+    let no_workflow = settle(&db.pool, Uuid::new_v4(), 0)
+        .await
+        .expect("the settle");
+    let no_node = settle(&db.pool, workflow_id, 0).await.expect("the settle");
+
+    assert_eq!(no_workflow, EndedNodeSettle::NotFound);
+    assert_eq!(no_node, EndedNodeSettle::NotFound);
+    db.drop().await;
+}
+
+/// A NULL argument is refused with `invalid_parameter_value` (22023).
+#[tokio::test]
+async fn a_null_argument_is_refused() {
+    let db = IsolatedDatabase::create().await;
+
+    let refused = sql::query("SELECT * FROM horsies_workflow_settle_ended_node(NULL, 0)")
+        .execute(&db.pool)
+        .await
+        .expect_err("a NULL workflow id is refused");
+
+    assert_eq!(refused.sqlstate(), Some("22023"), "{refused}");
+    db.drop().await;
+}
+
+/// A RUNNING node of a CANCELLED workflow whose task ended with a kind that
+/// writes the node (here `COMPLETE_LOCKED`), with no phase-2 record, is an
+/// impossible state: the step raises `data_corrupted` naming the workflow,
+/// the node, the task and the kind, and writes nothing. The pass logs the
+/// candidate, counts it in the errors of the case, does not count it toward
+/// the recovery limit, and goes on.
+#[tokio::test]
+async fn a_node_whose_task_ended_with_a_non_cancel_kind_raises_and_the_pass_goes_on() {
+    let db = IsolatedDatabase::create().await;
+    let workflow_id = start(
+        &db.pool,
+        &spec("drain_impossible", vec![task_node(0, "drain_impossible_a")]),
+        &TestChildSpecs::empty(),
+    )
+    .await;
+    let running = run_node_task(&db.pool, workflow_id, 0).await;
+    assert!(handle(&db.pool, workflow_id)
+        .cancel()
+        .await
+        .expect("cancel()"));
+    let _stored = finish_phase1(&db.pool, running.task_id, &ok(serde_json::json!(1))).await;
+    sql::query("DELETE FROM horsies_workflow_phase2_pending WHERE task_id = $1")
+        .bind(running.task_id)
+        .execute(&db.pool)
+        .await
+        .expect("remove the phase-2 record");
+    let other = seed_workflow(&db.pool, &WorkflowSeed::running().status("CANCELLED")).await;
+    seed_node(
+        &db.pool,
+        &NodeSeed::task(other, 0, "RUNNING").task_id(Uuid::new_v4()),
+    )
+    .await;
+
+    let raised = settle(&db.pool, workflow_id, 0).await;
+    let report = pass(&db.pool, &TestChildSpecs::empty()).await;
+
+    match raised {
+        Err(crate::workflow_engine::error::WorkflowError::Broker(
+            crate::broker::BrokerError::Statement(crate::db::StatementFailure::StatementRefused {
+                cause,
+                ..
+            }),
+        )) => {
+            let error = cause.server_error();
+            assert_eq!(error.code().code(), "XX001", "{error}");
+            for fragment in [
+                workflow_id.to_string(),
+                running.task_id.to_string(),
+                "COMPLETE_LOCKED".to_owned(),
+            ] {
+                assert!(error.message().contains(&fragment), "{error}");
+            }
+        }
+        other => panic!("the settle raises data_corrupted, got {other:?}"),
+    }
+    assert_eq!(report.metrics.case5.rows_selected, 2, "{report:?}");
+    assert_eq!(report.metrics.case5.errors, 1, "{report:?}");
+    assert_eq!(report.metrics.case5.failures_counted, 0, "{report:?}");
+    assert_eq!(report.case5_ended_workflow_node_settled, 1, "{report:?}");
+    assert_eq!(report.errors, 1, "{report:?}");
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
+    assert_eq!(node_status(&db.pool, other, 0).await, "SKIPPED");
+    let counted: i64 = sql::query_scalar("SELECT count(*) FROM horsies_workflow_recovery_failures")
+        .fetch_one(&db.pool)
+        .await
+        .expect("count the recovery failures");
+    assert_eq!(counted, 0);
+    db.drop().await;
+}
+
+/// With more candidates than the row cap, one pass settles at most the cap;
+/// the next pass settles the rest.
+#[tokio::test]
+async fn one_pass_settles_at_most_the_row_cap() {
+    const CAP: i64 = 2;
+    let db = IsolatedDatabase::create().await;
+    let workflow_id = seed_workflow(&db.pool, &WorkflowSeed::running().status("CANCELLED")).await;
+    for task_index in 0..=2 {
+        seed_node(
+            &db.pool,
+            &NodeSeed::task(workflow_id, task_index, "RUNNING").task_id(Uuid::new_v4()),
+        )
+        .await;
+    }
+    let broker =
+        crate::broker::PostgresBroker::from_test_url(db.pool.url(), crate::ClientFamily::Rust);
+
+    let first = settle_ended_nodes_with_cap(&broker, CAP)
+        .await
+        .expect("the first capped pass");
+    let second = settle_ended_nodes_with_cap(&broker, CAP)
+        .await
+        .expect("the second capped pass");
+
+    assert_eq!(first.case5_ended_workflow_node_settled, 2, "{first:?}");
+    assert_eq!(first.metrics.case5.rows_selected, 2, "{first:?}");
+    assert_eq!(second.case5_ended_workflow_node_settled, 1, "{second:?}");
+    for task_index in 0..=2 {
+        assert_eq!(
+            node_status(&db.pool, workflow_id, task_index).await,
+            "SKIPPED"
+        );
+    }
+    db.drop().await;
+}
+
+/// The sub-workflow hole: a cancel ends the child workflow of a RUNNING
+/// sub-workflow node (CANCELLED) and leaves the parent node RUNNING, and the
+/// parent advance of case 1.6 selects RUNNING parents only, so a pass with no
+/// case 5 leaves it RUNNING. Case 5 writes it SKIPPED at the child's
+/// completion time.
+#[tokio::test]
+async fn a_running_sub_workflow_node_of_a_cancelled_parent_is_skipped_by_one_pass() {
+    let db = IsolatedDatabase::create().await;
+    let child = recovery_child();
+    let child_specs = child_specs_of(std::slice::from_ref(&child));
+    let mut parent = spec("drain_sub", vec![sub_workflow_node(0, &child)]);
+    parent.output_index = Some(0);
+    let workflow_id = start(&db.pool, &parent, &child_specs).await;
+    let child_id = child_of(&db.pool, workflow_id, 0).await;
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
+
+    assert!(handle(&db.pool, workflow_id)
+        .cancel()
+        .await
+        .expect("cancel()"));
+    assert_eq!(workflow_status(&db.pool, child_id).await, "CANCELLED");
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
+    let child_completed_at = workflow(&db.pool, child_id).await.completed_at;
+
+    let report = pass(&db.pool, &child_specs).await;
+
+    assert_eq!(report.case5_ended_workflow_node_settled, 1, "{report:?}");
+    assert_eq!(report.case1_6_subworkflow_completed, 0, "{report:?}");
+    let row = node(&db.pool, workflow_id, 0).await;
+    assert_eq!(row.status, "SKIPPED");
+    assert_eq!(row.completed_at, child_completed_at);
+    assert_eq!(
+        settle(&db.pool, workflow_id, 0).await.expect("the settle"),
+        EndedNodeSettle::Stale
+    );
+    db.drop().await;
+}
+
+/// A RUNNING sub-workflow node of an EXPIRED parent whose child is not
+/// terminal (PAUSED: the expiry of a paused parent does not end its child) is
+/// not written.
+#[tokio::test]
+async fn a_sub_workflow_node_whose_child_is_live_is_not_written() {
+    let db = IsolatedDatabase::create().await;
+    let parent = seed_workflow(&db.pool, &WorkflowSeed::running().status("EXPIRED")).await;
+    let child = seed_workflow(
+        &db.pool,
+        &WorkflowSeed::child(ParentLink::of_root(parent, 0)).status("PAUSED"),
+    )
+    .await;
+    seed_node(
+        &db.pool,
+        &NodeSeed::sub_workflow(
+            parent,
+            0,
+            "RUNNING",
+            "tests.port.recovery_child.v1",
+            Some(child),
+        ),
+    )
+    .await;
+
+    let answer = settle(&db.pool, parent, 0).await.expect("the settle");
+    let report = pass(&db.pool, &TestChildSpecs::empty()).await;
+
+    assert_eq!(answer, EndedNodeSettle::ChildLive);
+    assert_eq!(report.metrics.case5.rows_selected, 0, "{report:?}");
+    assert_eq!(node_status(&db.pool, parent, 0).await, "RUNNING");
+    db.drop().await;
+}
+
+// ---------------------------------------------------------------------------
+// Case 5: a sub-workflow node whose child COMPLETED or FAILED
+// ---------------------------------------------------------------------------
+
+/// How the child of a result case ended.
+#[derive(Debug, Clone, Copy)]
+enum EndedChild {
+    /// COMPLETED with a value result: the node goes COMPLETED.
+    Completed,
+    /// FAILED with a stored error: the node goes FAILED with
+    /// `SUB_WORKFLOW_FAILED`.
+    Failed,
+}
+
+impl EndedChild {
+    const ALL: [EndedChild; 2] = [EndedChild::Completed, EndedChild::Failed];
+
+    /// The child seed, linked at index 0 of `parent`.
+    fn seed(self, parent: Uuid) -> WorkflowSeed {
+        let child = WorkflowSeed::child(ParentLink::of_root(parent, 0));
+        match self {
+            EndedChild::Completed => child
+                .status("COMPLETED")
+                .result(ok_text(serde_json::json!({"value": 7}))),
+            EndedChild::Failed => child.status("FAILED").error(
+                serde_json::to_string(
+                    &TaskError::custom("CHILD_BROKE", "the child failed")
+                        .expect("a custom error code"),
+                )
+                .expect("encode the child error"),
+            ),
+        }
+    }
+
+    /// The status of the parent node after the child's result is applied.
+    fn node_status(self) -> &'static str {
+        match self {
+            EndedChild::Completed => "COMPLETED",
+            EndedChild::Failed => "FAILED",
+        }
+    }
+}
+
+/// A RUNNING parent with one RUNNING sub-workflow node linked to a child
+/// that ended as `ended` says, with no parent advance; then `cancel()` of
+/// the parent, which leaves the node RUNNING (draining) and the terminal
+/// child as it is. Returns the parent and the child.
+async fn cancelled_parent_of_an_ended_child(pool: &TestPool, ended: EndedChild) -> (Uuid, Uuid) {
+    let parent = seed_workflow(pool, &WorkflowSeed::running()).await;
+    let child = ended.seed(parent);
+    let child_status = child.status;
+    let child_id = seed_workflow(pool, &child).await;
+    seed_node(
+        pool,
+        &NodeSeed::sub_workflow(
+            parent,
+            0,
+            "RUNNING",
+            "tests.port.recovery_child.v1",
+            Some(child_id),
+        ),
+    )
+    .await;
+    assert!(handle(pool, parent).cancel().await.expect("cancel()"));
+    assert_eq!(workflow_status(pool, parent).await, "CANCELLED");
+    assert_eq!(workflow_status(pool, child_id).await, child_status);
+    assert_eq!(node_status(pool, parent, 0).await, "RUNNING");
+    (parent, child_id)
+}
+
+/// What `horsies_workflow_child_node_result` gives for `child_id`: the node
+/// status, result and summary that the parent advance writes.
+async fn child_node_answer(
+    pool: &TestPool,
+    child_id: Uuid,
+) -> (String, Option<String>, Option<String>) {
+    sql::query_as(
+        "SELECT node_status, node_result, summary FROM horsies_workflow_child_node_result($1)",
+    )
+    .bind(child_id)
+    .fetch_one(pool)
+    .await
+    .expect("read the child node answer")
+}
+
+/// The status, result and summary of node 0 of `workflow_id`.
+async fn node_answer(
+    pool: &TestPool,
+    workflow_id: Uuid,
+) -> (String, Option<String>, Option<String>) {
+    let row = node(pool, workflow_id, 0).await;
+    (row.status, row.result, row.sub_workflow_summary)
+}
+
+/// A child that COMPLETED or FAILED before the cancel of its parent, whose
+/// parent advance did not run: one pass gives the RUNNING node the row that
+/// the parent advance writes (COMPLETED with the child's result, or FAILED
+/// with `SUB_WORKFLOW_FAILED`), at the child's completion time. The parent
+/// stays CANCELLED with its completion time: no failure policy, no
+/// promotion.
+#[tokio::test]
+async fn a_sub_workflow_node_whose_child_ended_before_the_cancel_gets_the_child_result() {
+    let db = IsolatedDatabase::create().await;
+    for ended in EndedChild::ALL {
+        let (parent, child_id) = cancelled_parent_of_an_ended_child(&db.pool, ended).await;
+        let parent_before = workflow(&db.pool, parent).await;
+        let child_completed_at = workflow(&db.pool, child_id).await.completed_at;
+
+        let report = pass(&db.pool, &TestChildSpecs::empty()).await;
+
+        assert_eq!(
+            report.case5_ended_workflow_node_settled, 1,
+            "{ended:?}: {report:?}"
+        );
+        assert_eq!(report.errors, 0, "{ended:?}: {report:?}");
+        let (status, result, summary) = node_answer(&db.pool, parent).await;
+        assert_eq!(status, ended.node_status(), "{ended:?}");
+        assert_eq!(
+            (status, result, summary),
+            child_node_answer(&db.pool, child_id).await,
+            "{ended:?}"
+        );
+        assert_eq!(
+            node(&db.pool, parent, 0).await.completed_at,
+            child_completed_at,
+            "{ended:?}"
+        );
+        let parent_after = workflow(&db.pool, parent).await;
+        assert_eq!(
+            (
+                parent_after.status,
+                parent_after.error,
+                parent_after.completed_at
+            ),
+            (
+                parent_before.status,
+                parent_before.error,
+                parent_before.completed_at
+            ),
+            "{ended:?}"
+        );
+        assert_eq!(
+            settle(&db.pool, parent, 0).await.expect("the settle"),
+            EndedNodeSettle::Stale
+        );
+    }
+    db.drop().await;
+}
+
+/// The two writers of a RUNNING sub-workflow node of a cancelled parent
+/// whose child COMPLETED or FAILED give one row: the parent advance that
+/// runs after the cancel (`horsies_workflow_child_finish`) and the settle of
+/// case 5 (`CHILD_RESULT_APPLIED`) both write the status, result and summary
+/// of `horsies_workflow_child_node_result`.
+#[tokio::test]
+async fn the_parent_advance_and_the_settle_give_one_row_for_a_cancelled_parent() {
+    let db = IsolatedDatabase::create().await;
+    for ended in EndedChild::ALL {
+        let (advanced_parent, advanced_child) =
+            cancelled_parent_of_an_ended_child(&db.pool, ended).await;
+        let (settled_parent, settled_child) =
+            cancelled_parent_of_an_ended_child(&db.pool, ended).await;
+
+        advance_parent_of(&db.pool, advanced_child, &TestChildSpecs::empty()).await;
+        let answer = settle(&db.pool, settled_parent, 0)
+            .await
+            .expect("the settle");
+
+        assert_eq!(answer, EndedNodeSettle::ChildResultApplied, "{ended:?}");
+        assert_eq!(
+            node_answer(&db.pool, advanced_parent).await,
+            child_node_answer(&db.pool, advanced_child).await,
+            "{ended:?}: the parent advance"
+        );
+        assert_eq!(
+            node_answer(&db.pool, settled_parent).await,
+            child_node_answer(&db.pool, settled_child).await,
+            "{ended:?}: the settle"
+        );
+        assert_eq!(
+            workflow_status(&db.pool, advanced_parent).await,
+            "CANCELLED"
+        );
+        assert_eq!(workflow_status(&db.pool, settled_parent).await, "CANCELLED");
+    }
+    db.drop().await;
+}
+
+// ---------------------------------------------------------------------------
+// A retry of a draining node of an EXPIRED workflow
+// ---------------------------------------------------------------------------
+
+/// The claim-time check blocks the claimed retry of a draining node of an
+/// EXPIRED workflow: the task is cancelled (`WORKFLOW_CANCEL_CLAIM_BATCH`)
+/// and is not dispatched, and one pass writes the RUNNING node SKIPPED at the
+/// task's terminal time.
+#[tokio::test]
+async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_blocked_at_the_claim() {
+    let db = IsolatedDatabase::create().await;
+    let (workflow_id, task_id, claimed_at) = claimed_retry_of_a_draining_node_ended_by(
+        &db.pool,
+        "drain_expired_claim_check",
+        DrainEnd::PauseThenExpiry,
+    )
+    .await;
+
+    let blocked = broker(&db.pool)
+        .filter_non_runnable_workflow_tasks(&[(task_id, claimed_at)], WORKER)
+        .await
+        .expect("the claim-time check");
+
+    assert_eq!(blocked, vec![task_id]);
+    assert_eq!(live_status(&db.pool, task_id).await, None);
+    assert_one_pass_skips_the_draining_node(
+        &db.pool,
+        workflow_id,
+        task_id,
+        "WORKFLOW_CANCEL_CLAIM_BATCH",
+    )
+    .await;
+    db.drop().await;
+}
+
+/// The stop before start cancels the claimed retry of a draining node of an
+/// EXPIRED workflow (`WORKFLOW_CANCEL_CLAIM`), and one pass writes the
+/// RUNNING node SKIPPED at the task's terminal time.
+#[tokio::test]
+async fn a_retry_of_a_draining_node_of_an_expired_workflow_is_cancelled_before_its_start() {
+    let db = IsolatedDatabase::create().await;
+    let (workflow_id, task_id, claimed_at) = claimed_retry_of_a_draining_node_ended_by(
+        &db.pool,
+        "drain_expired_stop_before_start",
+        DrainEnd::PauseThenExpiry,
+    )
+    .await;
+
+    let stopped = broker(&db.pool)
+        .stop_workflow_task_before_start(
+            task_id,
+            &OwnedClaim {
+                worker_id: WORKER.to_owned(),
+                claimed_at,
+            },
+            OrphanSelfHeal::On,
+            crate::db::WorkDeadline::start_attempt(),
+        )
+        .await
+        .expect("the stop before start");
+
+    assert_eq!(stopped, StopBeforeStart::Cancelled(StopMove::Applied));
+    assert_eq!(live_status(&db.pool, task_id).await, None);
+    assert_one_pass_skips_the_draining_node(
+        &db.pool,
+        workflow_id,
+        task_id,
+        "WORKFLOW_CANCEL_CLAIM",
+    )
+    .await;
+    db.drop().await;
+}
+
+/// The start of a claimed task of an EXPIRED workflow misses with
+/// `WORKFLOW_EXPIRED` and writes nothing: the task stays CLAIMED and the
+/// node RUNNING.
+#[tokio::test]
+async fn the_start_of_a_task_of_an_expired_workflow_misses() {
+    let db = IsolatedDatabase::create().await;
+    let (workflow_id, task_id, claimed_at) = claimed_retry_of_a_draining_node_ended_by(
+        &db.pool,
+        "drain_expired_start",
+        DrainEnd::PauseThenExpiry,
+    )
+    .await;
+    let core = crate::broker::pools::core_pool_for_test_url(db.pool.url());
+
+    let started = crate::broker::claims::start_attempt(
+        &core,
+        crate::broker::core_rows::StatementLog::Off,
+        &crate::broker::claims::StartAttempt {
+            task_id,
+            fence: OwnedClaim {
+                worker_id: WORKER.to_owned(),
+                claimed_at,
+            },
+            worker_pid: 4242,
+            worker_hostname: "expired-host".to_owned(),
+            worker_process_name: "expired-process".to_owned(),
+        },
+        crate::db::WorkDeadline::start_attempt(),
+    )
+    .await
+    .expect("the start");
+    core.close();
+
+    assert_eq!(
+        started,
+        crate::broker::claims::StartOutcome::Missed(
+            crate::broker::claims::StartMiss::WorkflowExpired
+        )
+    );
+    assert_eq!(
+        live_status(&db.pool, task_id).await.as_deref(),
+        Some("CLAIMED")
+    );
+    assert_eq!(node_status(&db.pool, workflow_id, 0).await, "RUNNING");
     db.drop().await;
 }

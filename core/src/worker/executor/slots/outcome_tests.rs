@@ -98,6 +98,7 @@ fn writer_with_payload(pool: &TestPool, payload: PayloadPolicy) -> OutcomeWriter
         payload,
         successes,
         crate::worker::executor::slots::outcome::test_holding(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     )
 }
 
@@ -258,11 +259,10 @@ async fn a_lost_start_reply_releases_the_started_row_not_a_crash() {
 
 /// A start whose answer does not decode ends charged, not looping. The
 /// start statement commits (the row is RUNNING) and fails with an error
-/// that no resend clears, so the child ends as a defect and sends no frame;
-/// the worker reads the lost child as a crash and records the attempt
-/// `WORKER_CRASHED` under the retry policy (none here, so the task ends
-/// `FAILED`). The row does not go back to PENDING with no attempt charged,
-/// so no later claim meets the same answer again.
+/// that no resend clears, so the child reports `START_REFUSED`; the worker
+/// charges the attempt `START_REFUSED` under the retry policy (none here,
+/// so the task ends `FAILED`). The row does not go back to PENDING with no
+/// attempt charged, so no later claim meets the same answer again.
 #[tokio::test]
 async fn a_start_whose_answer_does_not_decode_ends_charged_not_released() {
     use crate::broker::claims::{start_attempt, StartAttempt};
@@ -304,15 +304,14 @@ async fn a_start_whose_answer_does_not_decode_ends_charged_not_released() {
         .with_telemetry(watched.telemetry.clone())
         .settle(
             &dispatched(task_id, generation),
-            AttemptEnd::Crashed {
-                reason: crate::worker::executor::protocol::FailureDetail::cut(
-                    "Worker child lost: child died: exited with code 1",
-                ),
-            },
+            stopped(StopReason::StartRefused),
         )
         .await;
 
-    assert!(matches!(settled, Settlement::Written(_)), "{settled:?}");
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed))
+    );
     let ended: (String, Option<String>) =
         sql::query_as("SELECT status, error_code FROM horsies_task_history WHERE task_id = $1")
             .bind(task_id)
@@ -321,7 +320,7 @@ async fn a_start_whose_answer_does_not_decode_ends_charged_not_released() {
             .expect("read the history row");
     assert_eq!(
         ended,
-        ("FAILED".to_owned(), Some("WORKER_CRASHED".to_owned()))
+        ("FAILED".to_owned(), Some("START_REFUSED".to_owned()))
     );
     let live: i64 = sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE id = $1")
         .bind(task_id)
@@ -431,6 +430,7 @@ async fn an_unstarted_release_sent_again_after_a_lost_reply_is_not_held() {
             broker.statement_log(),
             task_id,
             &claim,
+            crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_DELAY,
             crate::test_support::test_deadline(),
         )
         .await
@@ -457,7 +457,14 @@ async fn an_unstarted_release_sent_again_after_a_lost_reply_is_not_held() {
         })
     };
 
-    let settled = writer.release_unstarted_with(&task, hold, send).await;
+    let settled = writer
+        .release_unstarted_with(
+            &task,
+            hold,
+            crate::worker::unstarted_reclaim::UNSTARTED_RECLAIM_DELAY,
+            send,
+        )
+        .await;
 
     assert_eq!(settled, Settlement::NotHeld);
     assert_eq!(snapshot(&pool, task_id).await["status"], "PENDING");
@@ -702,4 +709,298 @@ async fn an_oversized_result_is_logged_once_and_written() {
         .expect("the task moved to history");
     assert_eq!(status, "COMPLETED");
     remove_history(&pool, task_id).await;
+}
+
+/// The stored options of a task whose policy retries `START_REFUSED` twice,
+/// 5 s apart.
+const RETRY_ON_START_REFUSED: &str = r#"{"retry_policy": {
+    "max_retries": 2, "intervals_seconds": [5, 5], "backoff_strategy": "fixed", "jitter": false,
+    "max_delay_seconds": null, "retry_for": ["START_REFUSED"]}}"#;
+
+/// Puts the row of `task_id` back in the CLAIMED state of a new claim of
+/// `WORKER`, as a claim pass leaves it (no worker identity, one claim of
+/// the attempt), whatever its `next_retry_at`. Returns the claim
+/// generation.
+async fn claim_again(pool: &TestPool, task_id: Uuid) -> DateTime<Utc> {
+    sql::query_scalar(
+        "UPDATE horsies_tasks
+         SET status = 'CLAIMED', claimed_at = clock_timestamp(), claimed_by_worker_id = $2,
+             claim_expires_at = clock_timestamp() + interval '1 minute',
+             attempt_claims = 1, first_claimed_at = clock_timestamp()
+         WHERE id = $1
+         RETURNING claimed_at",
+    )
+    .bind(task_id)
+    .bind(WORKER)
+    .fetch_one(pool)
+    .await
+    .expect("claim the row again")
+}
+
+/// The claimed task of the dispatch at `generation` of a row with the stored
+/// options `options`, `retry_count` and a retry budget of 2.
+fn dispatched_with_policy(
+    task_id: Uuid,
+    generation: DateTime<Utc>,
+    options: &str,
+    retry_count: i32,
+) -> ClaimedTask {
+    ClaimedTask {
+        retry: RetryFacts {
+            retry_count,
+            max_retries: 2,
+        },
+        options: read_stored_options(Some(options)),
+        ..dispatched(task_id, generation)
+    }
+}
+
+/// A start refused for good is charged `START_REFUSED` under the retry
+/// policy of the task, from CLAIMED, and the loop is bounded: with
+/// `max_retries` 2 and the code in `retry_for`, two refusals schedule a
+/// retry each, not before the policy's backoff (5 s), and the third fails
+/// the task. Each attempt row records the code, and the first one the
+/// identity of the worker that holds the claim.
+#[tokio::test]
+async fn a_refused_start_is_charged_and_bounded_by_the_retry_budget() {
+    let pool = migrated_pool().await;
+    let task_id = Uuid::new_v4();
+    let _seeded = seed_claimed(&pool, task_id).await;
+    let _policy =
+        sql::query("UPDATE horsies_tasks SET task_options = $2, max_retries = 2 WHERE id = $1")
+            .bind(task_id)
+            .bind(RETRY_ON_START_REFUSED)
+            .execute(&pool)
+            .await
+            .expect("give the row its retry policy");
+    let writer = writer(&pool);
+
+    for retry_count in 0..2 {
+        let generation = claim_again(&pool, task_id).await;
+        let task = dispatched_with_policy(task_id, generation, RETRY_ON_START_REFUSED, retry_count);
+
+        let settled = writer
+            .settle(&task, stopped(StopReason::StartRefused))
+            .await;
+
+        let Settlement::Written(WrittenEnd::RetryScheduled {
+            retry_count: scheduled,
+            next_retry_at,
+        }) = settled
+        else {
+            panic!("refusal {retry_count} schedules a retry: {settled:?}");
+        };
+        assert_eq!(scheduled, retry_count + 1);
+        assert!(
+            next_retry_at >= generation + ChronoDuration::milliseconds(4_900),
+            "the retry waits for the backoff: {next_retry_at} after {generation}"
+        );
+        let row = snapshot(&pool, task_id).await;
+        assert_eq!(row["status"], "PENDING");
+        assert_eq!(row["retry_count"], retry_count + 1);
+    }
+    let first: (Option<String>, String, i32, String) = sql::query_as(
+        "SELECT error_code, worker_hostname, worker_pid, worker_process_name
+         FROM horsies_task_attempts WHERE task_id = $1 AND attempt = 1",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the first attempt row");
+    assert_eq!(
+        first,
+        (
+            Some("START_REFUSED".to_owned()),
+            "test-host".to_owned(),
+            4242,
+            "worker-4242".to_owned(),
+        )
+    );
+
+    let generation = claim_again(&pool, task_id).await;
+    let task = dispatched_with_policy(task_id, generation, RETRY_ON_START_REFUSED, 2);
+    let settled = writer
+        .settle(&task, stopped(StopReason::StartRefused))
+        .await;
+
+    assert_eq!(
+        settled,
+        Settlement::Written(WrittenEnd::Terminal(TerminalState::Failed))
+    );
+    let ended: (String, Option<String>) =
+        sql::query_as("SELECT status, error_code FROM horsies_task_history WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the history row");
+    assert_eq!(
+        ended,
+        ("FAILED".to_owned(), Some("START_REFUSED".to_owned()))
+    );
+}
+
+/// A start refused for good whose charge the database refuses for good too
+/// (a trigger on the attempt rows raises `P0001`) settles `WriteFailed` and
+/// releases nothing: the row stays CLAIMED at its claim, with its lease, so
+/// it waits for the claim lease and is never taken again at once.
+#[tokio::test]
+async fn a_refused_start_whose_charge_is_refused_waits_for_the_claim_lease() {
+    let pool = migrated_pool().await;
+    let task_id = Uuid::new_v4();
+    let generation = seed_claimed(&pool, task_id).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let function = format!("outcome_refuse_charge_{suffix}");
+    for statement in [
+        format!(
+            "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $body$
+             BEGIN
+                 RAISE EXCEPTION 'a charge refused for good in the test';
+             END
+             $body$"
+        ),
+        format!(
+            "CREATE TRIGGER {function} BEFORE INSERT ON horsies_task_attempts
+             FOR EACH ROW WHEN (NEW.task_id = '{task_id}'::uuid)
+             EXECUTE FUNCTION {function}()"
+        ),
+    ] {
+        let _created = sql::raw_sql(&statement)
+            .execute(&pool)
+            .await
+            .expect("create the refusal of the charge");
+    }
+    let before = snapshot(&pool, task_id).await;
+
+    let settled = writer(&pool)
+        .settle(
+            &dispatched(task_id, generation),
+            stopped(StopReason::StartRefused),
+        )
+        .await;
+
+    assert_eq!(settled, Settlement::WriteFailed);
+    let row = snapshot(&pool, task_id).await;
+    assert_eq!(row, before, "the row is not released");
+    assert_eq!(row["status"], "CLAIMED");
+    assert!(!row["claim_expires_at"].is_null(), "the claim lease holds");
+    assert_eq!(attempts(&pool, task_id).await, 0);
+    let _dropped = sql::raw_sql(&format!(
+        "DROP TRIGGER {function} ON horsies_task_attempts; DROP FUNCTION {function}()"
+    ))
+    .execute(&pool)
+    .await
+    .expect("drop the refusal of the charge");
+    remove(&pool, task_id).await;
+}
+
+/// An unconfirmed start (a fault that may clear) is not charged, and its
+/// row is not claimed again before the reclaim wait: `next_retry_at` is
+/// from the base wait to the reclaim window after the release, the retry
+/// count stays 0, and no attempt row is written.
+#[tokio::test]
+async fn an_unconfirmed_start_is_not_charged_and_waits_before_the_next_claim() {
+    use crate::worker::unstarted_reclaim::{UNSTARTED_RECLAIM_DELAY, UNSTARTED_RECLAIM_WINDOW};
+    let pool = migrated_pool().await;
+    let task_id = Uuid::new_v4();
+    let generation = seed_claimed(&pool, task_id).await;
+
+    let settled = writer(&pool)
+        .settle(
+            &dispatched(task_id, generation),
+            stopped(StopReason::OwnershipUnconfirmed),
+        )
+        .await;
+
+    assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
+    let (retry_count, wait_s): (i32, f64) = sql::query_as(
+        "SELECT retry_count, EXTRACT(EPOCH FROM next_retry_at - updated_at)::float8
+         FROM horsies_tasks WHERE id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the released row");
+    assert_eq!(retry_count, 0);
+    assert!(
+        wait_s >= UNSTARTED_RECLAIM_DELAY.as_secs_f64() - 0.05
+            && wait_s <= UNSTARTED_RECLAIM_WINDOW.as_secs_f64() + 0.05,
+        "the next claim waits {wait_s} s"
+    );
+    assert_eq!(attempts(&pool, task_id).await, 0);
+    remove(&pool, task_id).await;
+}
+
+/// The most wakes that the wake test reads.
+const MAX_WAKES_READ: usize = 4;
+
+/// The queue of released unstarted rows is woken once their reclaim wait
+/// passed, and the releases of one queue share the wakes of one chain, at
+/// most one wake per reclaim window: the first wake comes no sooner than
+/// the base wait after the releases, with the payload of the first
+/// release; a second wake (a row of the second release due after the
+/// first wake) comes at least one window later; then the channel stays
+/// quiet for two windows.
+#[tokio::test]
+async fn the_releases_of_one_queue_share_one_wake_per_reclaim_window() {
+    use crate::test_support::sql::TestListener;
+    use crate::worker::unstarted_reclaim::{UNSTARTED_RECLAIM_DELAY, UNSTARTED_RECLAIM_WINDOW};
+    // Timer and delivery slack of one wake.
+    const SLACK: std::time::Duration = std::time::Duration::from_millis(50);
+    let pool = migrated_pool().await;
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let first_generation = seed_claimed(&pool, first).await;
+    let second_generation = seed_claimed(&pool, second).await;
+    let mut listener = TestListener::connect_with(&pool)
+        .await
+        .expect("open a listener");
+    listener
+        .listen("task_queue_default")
+        .await
+        .expect("listen on the queue channel");
+    let writer = writer(&pool);
+    let released_at = std::time::Instant::now();
+
+    for (task_id, generation) in [(first, first_generation), (second, second_generation)] {
+        let settled = writer
+            .settle(
+                &dispatched(task_id, generation),
+                stopped(StopReason::OwnershipUnconfirmed),
+            )
+            .await;
+        assert_eq!(settled, Settlement::Written(WrittenEnd::ClaimReleased));
+    }
+    let mut wakes: Vec<(std::time::Duration, String)> = Vec::new();
+    for _ in 0..MAX_WAKES_READ {
+        match tokio::time::timeout(UNSTARTED_RECLAIM_WINDOW * 2, listener.recv()).await {
+            Ok(received) => {
+                let wake = received.expect("receive a wake");
+                wakes.push((released_at.elapsed(), wake.payload().to_owned()));
+            }
+            Err(_quiet) => break,
+        }
+    }
+
+    let [(first_after, first_payload), rest @ ..] = wakes.as_slice() else {
+        panic!("the queue is woken within two reclaim windows");
+    };
+    assert_eq!(*first_payload, first.to_string());
+    assert!(
+        *first_after >= UNSTARTED_RECLAIM_DELAY,
+        "the queue was woken {first_after:?} after the releases"
+    );
+    match rest {
+        [] => {}
+        [(second_after, second_payload)] => {
+            assert_eq!(*second_payload, first.to_string());
+            assert!(
+                *second_after + SLACK >= *first_after + UNSTARTED_RECLAIM_WINDOW,
+                "two wakes {first_after:?} and {second_after:?} after the releases, less than \
+                 one window apart"
+            );
+        }
+        more => panic!("two releases gave {} wakes: {wakes:?}", more.len() + 1),
+    }
+    remove(&pool, first).await;
+    remove(&pool, second).await;
 }

@@ -140,6 +140,7 @@ pub use crate::broker::stale_recovery::{
     StaleClaimsRequeueFailed, StaleClaimsRequeuePass, StaleRunningPass, StaleRunningThresholds,
     ThresholdMs, ThresholdOutOfRange, STALE_CLAIMED_REQUEUE_MAX_BATCHES_PER_PASS,
 };
+pub use crate::broker::start_failure::StartFailureKind;
 pub use crate::broker::{
     CancelAnswer, CancelTaskError, EnqueueRefusal, EnqueueRefusalCause, OrphanSelfHeal, SendKind,
     StopBeforeStart, StopMove, WorkflowRetentionFailed, WorkflowRetentionPass,
@@ -289,11 +290,24 @@ pub use crate::broker::installation::{
     ResetAfterFailure,
 };
 pub use crate::broker::migrations::SchemaRefusal;
+// The send of a task in a transaction that the caller owns, and the answers
+// of commands.
+pub use crate::broker::SendInStatement;
+pub use crate::core::config::app_databases::{
+    AppDatabaseLocation, AppDatabaseName, AppDatabaseNameRefused, AppDatabaseNotDeclared,
+    AppDatabases, AppDatabasesRefused, DeclaredAppDatabase,
+};
 pub use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};
 pub use crate::core::history::reads::detail::TaskAbsenceReason;
 pub use crate::core::history::rerun::{
     DeclaredCodes, NotEligibleReason, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy,
     RerunError, RerunErrorCode, RerunOutcome,
+};
+pub use crate::core::task::send_in::{
+    classify_send_in_failure, statement_retry, CallerTransactionAfter, CommandId, CommandIdInvalid,
+    CommandReadError, CommandResult, FoundInstallation, LineAdvanceSeen, LineReadFailure,
+    SendInFailure, SendInHandleError, SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError,
+    TaskSendRefused, TransactionNotUsableReason,
 };
 // One core statement in a transaction that the caller owns: the Rust
 // client's adapters implement `CallerTransaction`.

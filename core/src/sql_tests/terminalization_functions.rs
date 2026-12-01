@@ -33,6 +33,7 @@ use crate::test_support::TestDatabase;
 mod already_applied;
 mod applied_transitions;
 mod cancel_task;
+mod charge_refused_start;
 mod fail_locked;
 mod fail_stale;
 mod refusals;

@@ -31,6 +31,7 @@ pub mod scheduler;
 pub(crate) mod stop_bounds;
 mod supervision;
 mod thread_dispatch;
+pub(crate) mod unstarted_reclaim;
 #[expect(
     clippy::module_inception,
     reason = "the worker loop is the `worker` of the worker module; a rename moves the file, \

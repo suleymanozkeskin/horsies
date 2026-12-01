@@ -476,7 +476,8 @@ fn unreachable_handle(pgbouncer_transaction_mode: bool) -> CoreConnection {
         "schema": "OBSERVE_ONLY",
         "send": {
             "retain_rerun_input_default": false
-        }
+        },
+        "app_databases": {}
     });
     let manifest =
         parse_producer_manifest(&manifest.to_string()).expect("the manifest is complete");

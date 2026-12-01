@@ -24,6 +24,7 @@ const SEPARATE_SESSION: ProducerManifest = {
   },
   schema: "MIGRATE_AND_VALIDATE",
   send: { retain_rerun_input_default: true },
+  app_databases: new Map(),
 };
 
 const SEPARATE_SESSION_TEXT = [
@@ -40,7 +41,8 @@ const SEPARATE_SESSION_TEXT = [
   String.raw`"tcp_keepalives":{"kind":"ON","idle_seconds":60,"interval_seconds":10,"probes":5},`,
   String.raw`"tcp_user_timeout":{"kind":"AFTER","milliseconds":30000}},`,
   String.raw`"schema":"MIGRATE_AND_VALIDATE",`,
-  String.raw`"send":{"retain_rerun_input_default":true}}`,
+  String.raw`"send":{"retain_rerun_input_default":true},`,
+  String.raw`"app_databases":{}}`,
 ].join("");
 
 const SAME_URL_SESSION: ProducerManifest = {
@@ -60,6 +62,7 @@ const SAME_URL_SESSION: ProducerManifest = {
   },
   schema: "OBSERVE_ONLY",
   send: { retain_rerun_input_default: false },
+  app_databases: new Map(),
 };
 
 const SAME_URL_SESSION_TEXT = [
@@ -76,7 +79,8 @@ const SAME_URL_SESSION_TEXT = [
   String.raw`"tcp_keepalives":{"kind":"OFF"},`,
   String.raw`"tcp_user_timeout":{"kind":"SYSTEM_DEFAULT"}},`,
   String.raw`"schema":"OBSERVE_ONLY",`,
-  String.raw`"send":{"retain_rerun_input_default":false}}`,
+  String.raw`"send":{"retain_rerun_input_default":false},`,
+  String.raw`"app_databases":{}}`,
 ].join("");
 
 describe("producerManifestToWire", () => {

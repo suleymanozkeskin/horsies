@@ -185,6 +185,7 @@ def test_a_config_resolves_field_by_field() -> None:
         send=SendManifest(
             retain_rerun_input_default=True,
         ),
+        app_databases={},
     )
 
 
@@ -218,6 +219,7 @@ def test_the_dump_is_the_json_document_the_core_parses() -> None:
         'send': {
             'retain_rerun_input_default': False,
         },
+        'app_databases': {},
     }
     assert manifest.database.session_database == SessionDatabaseSameAsDatabaseUrl()
 

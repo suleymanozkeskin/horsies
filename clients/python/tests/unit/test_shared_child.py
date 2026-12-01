@@ -15,13 +15,15 @@ import concurrent.futures
 import contextlib
 import contextvars
 import gc
+import json
 import logging
 import socket
+import struct
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from typing import Any, NoReturn
+from typing import Any, Final, NoReturn
 
 import pytest
 
@@ -35,6 +37,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Ok, Result
 from horsies.core.worker import child_main, run_mark, shared_child
+from horsies.core.worker.child_main import end_shared_child_after_frame
 from horsies.core.worker.child_inbox import ParentFrameInbox
 from horsies.core.worker.child_frames import (
     BootFailedFrame,
@@ -53,6 +56,7 @@ from horsies.core.worker.child_frames import (
     SharedResultFrame,
     StartNotReported,
     StartReported,
+    encode_child_frame,
 )
 from horsies import CancelCause, CancelNotRequested, CancelRequested, RunCancelState
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
@@ -148,7 +152,8 @@ class _RecordingWriter:
 class _ScriptedSeats:
     """Each run awaits the behavior registered for its task name, and sets
     its row RUNNING, but a task named in ``not_running``, which stops with
-    ``CLAIM_LOST``. A run whose behavior returned records the order that
+    ``CLAIM_LOST``, and a task named in ``refused``, whose start is refused
+    for good: it stops with ``START_REFUSED``. A run whose behavior returned records the order that
     ``body_end`` gives then, as the attempt span reads it when the steps
     return. Each marker is recorded with its run, then awaits ``marker``
     when one is set, and ends with ``marker_end``."""
@@ -157,6 +162,7 @@ class _ScriptedSeats:
         self._behaviors = behaviors
         self.started: list[int] = []
         self.not_running: set[str] = set()
+        self.refused: set[str] = set()
         self.orders: dict[int, BodyEndOrder] = {}
         self.markers: list[int] = []
         self.marker: Callable[[], Any] | None = None
@@ -177,6 +183,8 @@ class _ScriptedSeats:
         self.started.append(frame.dispatch)
         if frame.task_name in self.starts:
             await self.starts[frame.task_name]()
+        if frame.task_name in self.refused:
+            return StoppedBeforeRunning('START_REFUSED')
         if frame.task_name in self.not_running:
             _ = await self._behaviors[frame.task_name]()
             return StoppedBeforeRunning('CLAIM_LOST')
@@ -263,6 +271,21 @@ async def _until(condition: Callable[[], bool]) -> None:
 
 def _results(writer: _RecordingWriter) -> list[SharedResultFrame]:
     return [frame for frame in writer.frames if isinstance(frame, SharedResultFrame)]
+
+
+_HEADER: Final = struct.Struct('>IQ')
+"""The frame header: the metadata bytes, then the body bytes."""
+
+
+def _wire_meta(frame: SharedResultFrame) -> dict[str, object]:
+    """The metadata of ``frame`` as the core encodes it for the worker."""
+    encoded = encode_child_frame(frame)
+    assert isinstance(encoded, bytes), encoded
+    meta_bytes, _body_bytes = _HEADER.unpack_from(encoded)
+    meta: dict[str, object] = json.loads(
+        encoded[_HEADER.size : _HEADER.size + meta_bytes],
+    )
+    return meta
 
 
 class TestSeats:
@@ -368,6 +391,55 @@ class TestSeats:
 
         asyncio.run(scenario())
         assert started.started == [1, 2, 3]
+
+    def test_a_seat_whose_start_is_refused_ends_with_start_refused_and_the_child_serves_on(
+        self,
+        exits: list[tuple[str, int]],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The refused seat reports ``START_REFUSED`` with no start, and the
+        frame says that the child serves on. A run on another seat of the same
+        child keeps running and reports its own result. The child does not
+        exit."""
+        release = asyncio.Event()
+
+        async def hold() -> int:
+            await release.wait()
+            return 1
+
+        async def never_runs() -> int:
+            return 0
+
+        seat_loop, writer, started = _seat_loop(2, {'hold': hold, 'refused': never_runs})
+        started.refused = {'refused'}
+        inbox = ParentFrameInbox()
+
+        async def scenario() -> None:
+            serving = asyncio.ensure_future(seat_loop.serve(inbox))
+            inbox.put(_frame(1, 'hold'))
+            inbox.put(_frame(2, 'refused'))
+            await _until(lambda: len(_results(writer)) == 1)
+            assert _results(writer)[0].dispatch == 2
+            assert _results(writer)[0].end == StoppedBeforeRunning('START_REFUSED')
+            assert _results(writer)[0].started == StartNotReported()
+            release.set()
+            await _until(lambda: len(_results(writer)) == 2)
+            inbox.put(stop_frame())
+            await asyncio.wait_for(serving, RUN_TIMEOUT_S)
+
+        asyncio.run(scenario())
+        assert _results(writer)[1].dispatch == 1
+        assert _results(writer)[1].end == ResultEnvelope('1')
+        assert exits == []
+
+        refused_frame = _results(writer)[0]
+        assert _wire_meta(refused_frame)['child'] == 'serves_on'
+
+        def no_exit(code: int) -> NoReturn:
+            raise AssertionError(f'the child exited with {code}')
+
+        monkeypatch.setattr(child_main.os, '_exit', no_exit)
+        end_shared_child_after_frame(refused_frame.end, refused_frame.task_id)
 
 
 class TestDeadline:

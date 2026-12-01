@@ -49,6 +49,7 @@ from horsies.core.worker.run_return import (
     CoreStoppedAfterBody,
     CoreStoppedBeforeStart,
     ResultEnvelope,
+    StopReason,
     StoppedBeforeRunning,
 )
 from horsies.core.worker.stored_timeout import (
@@ -280,8 +281,9 @@ start that the stopped core of the child refused (``CoreStoppedBeforeStart``)
 goes out as ``OWNERSHIP_UNCONFIRMED``; a body that finished before the
 finalizing marker met the stopped core (``CoreStoppedAfterBody``) goes out
 with its result. In both cases the child ends itself once its frame is
-written, and the frame says so (``child_after_frame``), so the worker sends
-it no other run."""
+written, and the frame says so (``isolated_child_after_frame``), so the worker
+sends it no other run. An isolated child ends itself after a start that was
+refused for good (``START_REFUSED``) too."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -677,12 +679,54 @@ def _run_end(end: RunEnd) -> core.TaskResult | core.StoppedBeforeRunning:
             assert_never(unreachable)
 
 
-def child_after_frame(end: SeatEnd) -> Literal['SERVES_ON', 'ENDS_ITSELF']:
-    """What the child does once the result frame that reports ``end`` is
-    written. A run that met the stopped core of the child
+def isolated_child_after_frame(end: RunEnd) -> Literal['SERVES_ON', 'ENDS_ITSELF']:
+    """What an isolated child does once the result frame that reports
+    ``end`` is written. It ends itself
+    (``child_main.end_isolated_child_after_frame``) after:
+
+    - a run that met the stopped core of the child
+      (``CoreStoppedBeforeStart``, ``CoreStoppedAfterBody``);
+    - a start that was refused for good (``StoppedBeforeRunning`` with
+      ``START_REFUSED``).
+
+    The worker then sends it no other run and waits for its exit. Every
+    other end serves on. Pure."""
+    match end:
+        case CoreStoppedBeforeStart() | CoreStoppedAfterBody():
+            return 'ENDS_ITSELF'
+        case StoppedBeforeRunning(reason=reason):
+            return _isolated_after_stop(reason)
+        case ResultEnvelope():
+            return 'SERVES_ON'
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _isolated_after_stop(reason: StopReason) -> Literal['SERVES_ON', 'ENDS_ITSELF']:
+    match reason:
+        case 'START_REFUSED':
+            return 'ENDS_ITSELF'
+        case (
+            'CLAIM_LOST'
+            | 'OWNERSHIP_UNCONFIRMED'
+            | 'WORKFLOW_STOPPED'
+            | 'TASK_EXPIRED'
+            | 'NODE_NOT_LINKED'
+            | 'ORPHAN_CANCELLED'
+        ):
+            return 'SERVES_ON'
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def shared_child_after_frame(end: SeatEnd) -> Literal['SERVES_ON', 'ENDS_ITSELF']:
+    """What a shared child does once the result frame that reports ``end``
+    is written. A run that met the stopped core of the child
     (``CoreStoppedBeforeStart``, ``CoreStoppedAfterBody``) ends the child
-    (``child_main.end_child_after_frame``); the worker then sends it no
-    other run and waits for its exit. Every other end serves on. Pure."""
+    (``child_main.end_shared_child_after_frame``); the worker then sends it
+    no other run and waits for its exit. Every other end serves on,
+    ``START_REFUSED`` included: the seat is free and the other seats keep
+    running. Pure."""
     match end:
         case CoreStoppedBeforeStart() | CoreStoppedAfterBody():
             return 'ENDS_ITSELF'
@@ -767,7 +811,7 @@ def core_child_frame(frame: ChildFrame) -> CoreChildFrame:
                 started_at=_started_at(started),
                 rss_mb=_rss(rss),
                 task_loop=_task_loop(task_loop),
-                child=child_after_frame(end),
+                child=isolated_child_after_frame(end),
             )
         case BodyReturnedFrame(
             task_id=task_id, returned=returned, started_at=started_at, left=left,
@@ -791,7 +835,7 @@ def core_child_frame(frame: ChildFrame) -> CoreChildFrame:
                 end=_seat_end(end),
                 started_at=_started_at(started),
                 rss_mb=_rss(rss),
-                child=child_after_frame(end),
+                child=shared_child_after_frame(end),
             )
         case DeadlineFiredFrame(dispatch=dispatch, task_id=task_id):
             return core.DeadlineFiredFrame(dispatch=dispatch, task_id=task_id)

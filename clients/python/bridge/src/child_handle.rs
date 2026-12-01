@@ -64,8 +64,8 @@ impl CoreChildHandle {
     /// Python `min_size`) and whether it pings each connection at checkout
     /// (`check_at_checkout`). Starts nothing. A refused manifest raises
     /// `ManifestRefused`. A `kept_open` above the pool size is refused at
-    /// the first call, when the pool is built: `StartFailed`, not
-    /// retryable.
+    /// the first call, when the pool is built: `StartFailed` of the kind
+    /// `UNCONFIRMED` (no statement ran).
     #[new]
     #[pyo3(signature = (manifest_json, *, kept_open, check_at_checkout))]
     fn new(manifest_json: &str, kept_open: u32, check_at_checkout: bool) -> PyResult<Self> {
@@ -235,7 +235,7 @@ impl CoreChildHandle {
     /// live. `attempt_elapsed_ms` is the time since the start attempt began,
     /// as the caller measured it: the stop ends by the end of that attempt,
     /// and an attempt with no time left sends nothing
-    /// (`StopBeforeStartFailed`, retryable). Blocking, for the isolated child
+    /// (`StopBeforeStartFailed`, `UNCONFIRMED`). Blocking, for the isolated child
     /// and the seats of a shared thread child. A naive `claimed_at` raises
     /// `TypeError`.
     #[pyo3(signature = (task_id, *, worker_id, claimed_at, orphan_self_heal, attempt_elapsed_ms))]

@@ -13,6 +13,167 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: a draining node of a cancelled or expired workflow ends (migration
+  1017).** A workflow cancel leaves a `RUNNING` node running until its task
+  ends. When the retry policy retried that task (for example a crash with
+  `WORKER_CRASHED` in `retry_for`), the claim of the retry, or the stop before
+  its start, cancelled it and left the node `RUNNING` with no task: no
+  recovery case read nodes of a workflow that is not `RUNNING`. A `RUNNING`
+  sub-workflow node of a cancelled parent stayed `RUNNING` the same way. The
+  reaper's global workflow pass has a new case, after the count of workflows
+  over the recovery failure limit: for each such node of a `CANCELLED` or
+  `EXPIRED` workflow, at most 200 per pass, the new function
+  `horsies_workflow_settle_ended_node` writes the node. A task node, and a
+  sub-workflow node whose child is `CANCELLED` or `EXPIRED`, goes `SKIPPED`,
+  with the end time of its cancelled task, or of its child workflow, as
+  `completed_at` (the statement time when the task's record is past its
+  retention). A sub-workflow node whose child is `COMPLETED` or `FAILED` gets
+  the status, result and summary that the parent advance writes, at the
+  child's completion time, with no failure policy and no promotion. It never
+  writes a node whose task is live, whose child workflow is not terminal, or
+  whose phase-2 record exists. A task that ended with a kind that leaves no
+  such node raises `data_corrupted` (XX001), which the pass logs and counts
+  in the errors of the case, never toward the workflow recovery failure
+  limit. The `workflow_recovery` health snapshot of a worker has the new
+  counter `case5_ended_workflow_node_settled` and the per-case metrics
+  `case5`; the Python `RecoveryPassRecord` has the new field `case_5`.
+
+  The same migration replaces four functions in place, with the same
+  arguments and results. Phase-2 recovery at its attempt bound on a workflow
+  that has ended (`COMPLETED`, `FAILED`, `CANCELLED` or `EXPIRED`) wrote
+  nothing and read the record again on every pass; it now writes the node
+  `FAILED` with `WORKFLOW_RECOVERY_LIMIT_REACHED`, adds the attempt and
+  quarantines the evidence (`horsies_workflow_phase2_record_raise`, limit
+  outcome `WORKFLOW_ENDED`), and leaves the workflow row as it is. A
+  `PENDING` or `PAUSED` workflow still answers `NOT_RECORDED`. A retried task
+  of an `EXPIRED` workflow ran: the claim-time check
+  (`horsies_workflow_claimed_tasks_settle`) and the stop before start
+  (`horsies_workflow_task_stop_before_start`) now cancel it as a task of a
+  `CANCELLED` workflow, and the start (`horsies_start_attempt`) misses with
+  the new reason `WORKFLOW_EXPIRED` (Rust `StartMiss::WorkflowExpired`,
+  Python `AttemptMissed.reason`), which the worker handles as
+  `WORKFLOW_CANCELLED`.
+
+- **Core: a start refused for good charges an attempt (migration 1018).** A
+  start is refused for good when the server ran the start statement (or the
+  stop of a workflow task whose start missed) and refused it with a permanent
+  SQLSTATE, or when its answer does not decode or breaks the function's
+  contract. One core function decides this for the Rust, TypeScript and
+  Python children. Such a start ends the run with the new stop reason
+  `START_REFUSED`, and the worker charges the attempt with the new error code
+  `START_REFUSED` under the retry policy of the task. No task code ran. What
+  changes against 0.8.2:
+  - A task with no retry policy, or whose `retry_for` does not name
+    `START_REFUSED` (`retry_for=[WORKER_CRASHED]` included), ends `FAILED`
+    at the first refused start: history status `FAILED` with
+    `terminalization_kind` `FAIL_RUNNING`; the result is a `TaskError` with
+    the code `START_REFUSED` and `data` `{task_id, worker_id}`; one `FAILED`
+    attempt row, with the worker process that holds the claim as its host
+    and pid; a workflow node fails, and its workflow follows its failure
+    rules. In 0.8.2 the row went back to the queue with no attempt charged,
+    and the next claim took it again at once, with no bound.
+  - A task whose `retry_for` names `START_REFUSED` retries after the
+    policy's backoff (at least 1 s), and the attempts count against
+    `max_retries`.
+  - A start that committed and whose answer does not decode: in 0.8.2 stale
+    RUNNING recovery charged it `WORKER_CRASHED` after the stale threshold,
+    so `retry_for=[WORKER_CRASHED]` retried it. It is now charged
+    `START_REFUSED` at once, and that policy does not retry it.
+  - A failure that never reached the server (no connection; a refused login
+    such as 28P01, 28000 or 3D000; a refused TLS certificate; a closed pool;
+    a statement-pooled URL; refused pool settings), a lost reply, a cause
+    that may clear (SQLSTATE classes 08, 40, 53, 55, 57) and
+    `read_only_sql_transaction` (25006, the answer of a standby or a demoted
+    primary during a failover) are not refusals: the start is unconfirmed,
+    and the row goes back to the queue with no attempt charged, as in 0.8.2.
+    The row is now not claimed again for 1 s to 1.25 s (1 s and a jitter of
+    up to 25 %): `horsies_release_unstarted_attempt` takes a fourth argument,
+    the reclaim wait, and sets `next_retry_at`; `enqueued_at` and
+    `retry_count` are kept. The worker wakes the queue when the wait ends, at
+    most once per queue per 1.25 s.
+
+  The charge is one statement, the new function
+  `horsies_charge_refused_start`, fenced on the worker, the claim generation
+  and, for a retry, the retry count: it charges the row from `CLAIMED` (it
+  records the hostname and process id of the worker that holds the claim,
+  since no start wrote a child's) or from `RUNNING`, through
+  `horsies_finish_failed_attempt` with the new claimed-row rule `CHARGE`. The
+  charge is an end of the attempt, held and sent again within the end-write
+  span. A charge that the database refuses for good too releases nothing: a
+  `CLAIMED` row waits until its claim lease ends (the claimer heartbeat
+  renews the lease until `claimed_at` + `max_claim_renew_age_ms`, then the
+  lease runs out: about 4 minutes with the defaults of 180 s and 60 s), a
+  `RUNNING` row for stale RUNNING recovery. In a `SHARED_ASYNC` or
+  `SHARED_THREAD` child only the refused run ends; the other runs of the
+  child go on. An isolated child sends the end, then ends itself with exit
+  code 1; the worker replaces it as a child that died. The stop reason is
+  the new value `START_REFUSED` of the event `AttemptNotStarted` (event
+  contract version 12), followed by the attempt record, and the new value
+  `start_refused` of the label `reason` of `horsies.task.starts.refused`. The
+  charged attempt counts in `horsies.task.attempts` with the outcome `FAILED`
+  and the code `START_REFUSED`, and a retry it schedules in
+  `horsies.task.retries` under that code. Protocol version 7: a version-6
+  child and a version-7 worker refuse each other by the protocol check. The
+  migration declares `Online`. Breaking: exhaustive matches on the stop
+  reason and on the operational error codes see one more value.
+
+- **Core: the send of a task in the caller's transaction (migration 1019).**
+  The new function `horsies_send_in` sends one task inside a transaction that
+  the caller owns, on the caller's connection: the task commits or rolls back
+  with the caller's own writes, and the call never commits, rolls back or
+  changes a setting. The statement calls the release-line fence first, then
+  checks that the database holds the installation id of the caller's handle,
+  then that the command id is new, then that the retention class is
+  registered, and only then sends the task as `horsies_enqueue_task` does,
+  with the command id as the task id. Every answer is a returned row, never
+  an SQL error, so a refusal leaves the caller's transaction usable:
+  `ENQUEUED`, `KEY_REPLAYED`, `REFUSED_KEY_CONFLICT`,
+  `REFUSED_RETENTION_CLASS_NOT_REGISTERED`, `RELEASE_LINE_ADVANCED`,
+  `RELEASE_LINE_NOT_YET_ADVANCED` (both with the stored line), and
+  `OTHER_INSTALLATION` (with the stored id). A key replay and a key conflict
+  write one row of the new table `horsies_command_answers`; a send that
+  enqueued has its task row as its answer; a class that is not registered
+  writes nothing, so a new transaction can send the same command once the
+  class is registered. An answer row expires after the retention period of
+  the send's class (never for `forever`); the reaper's key reservation
+  cleanup also deletes expired answers (`horsies_command_answer_cleanup`,
+  same batch bounds), and the worker health of the pruning pass reports it
+  under `command_answers`. `horsies_command_result` reads the answer of a
+  command after the caller's commit: an unexpired answer row, else a live or
+  history task with the command id, else `NOT_RECORDED` (not committed,
+  rolled back, nothing written, or past its retention). A command id that a
+  live task, a history task or an answer row (expired or not) holds already
+  is refused with `23505` before any write; two transactions that use one
+  command id at once are refused the same way when both write a task row or
+  both write an answer row. `horsies_key_reservation_claim` now reads a
+  found reservation `FOR KEY SHARE` (it read it `FOR UPDATE`): a send that
+  replays a key or is refused by it, in a caller's transaction or in a plain
+  send, no longer makes the end of the key's task or another send of the key
+  wait; a send that claims a key still holds its new reservation until its
+  transaction ends. The core builds the statement from a checked send
+  (`CheckedSend::send_in_statement`), maps its row
+  (`SendInStatement::answer`), classifies a driver error by its SQLSTATE
+  (`42883`/`42P01` read the stored line on the app's handle:
+  `ReleaseLineAdvanced`, `HorsiesSchemaMissing`, or `ReleaseLineNotRead`
+  when that read fails; class `40` and `08` retry the whole transaction),
+  installs the schema on the app's handle by its schema mode before the
+  first send (`PostgresBroker::send_in_installation`, as a plain send does),
+  and reads answers (`PostgresBroker::task_send_command_result`). The
+  catalogs of the send are defined once in the core: `TaskSendInError` (each
+  variant states the caller's transaction after it and its retry rule),
+  `CommandResult`, `TaskSendApplied`, `TaskSendRefused`, `CommandReadError`,
+  `LineReadFailure`, `TransactionNotUsableReason`, `CommandId` (a UUIDv7 in
+  canonical text). The producer manifest gains the required field
+  `app_databases`, a map from an app database name (1 to 63 bytes of
+  `[a-z][a-z0-9_]*`, at most 64 entries) to its location
+  (`SAME_AS_HORSIES_DATABASE`); every client sends an empty map until its
+  send in the caller's transaction exists. Breaking: a hand-written producer
+  manifest without `app_databases` is refused, and
+  `horsies_core::manifest::producer_manifest` takes the declared app
+  databases as a third argument. The migration adds one table and three
+  functions, replaces `horsies_key_reservation_claim` in place and changes no
+  table: `Online`.
+
 - **Python: repr and equality of a workflow node stay linear in the chain
   length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
   `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and
@@ -122,12 +283,9 @@ there is no migration contract between pre-1.0 versions.
   itself after a failed start: the worker's release is the only write, as for
   a Python child. A start that fails with an error that no resend clears (an
   answer that does not decode, a row outside the function's contract, a
-  refusal that the same statement meets again) is a defect, not an
-  unconfirmed start: the child ends with exit code 1 and sends no frame, and
-  the worker records the attempt `WORKER_CRASHED` under the retry policy of
-  the task, so such a start cannot return the row to the queue with no bound.
-  A shared child that ends this way takes its other runs with it, on the
-  crashed-child path. New counter `horsies.finalize.unstarted_released` with
+  refusal that the same statement meets again) is not an unconfirmed start:
+  the worker charges its attempt (see the entry of migration 1018). New
+  counter `horsies.finalize.unstarted_released` with
   the label `from` (`claimed`, `running`; Prometheus
   `horsies_finalize_unstarted_released_total`). An added function is not a
   contract change: the contract snapshot gains one line and the release line
@@ -7638,7 +7796,6 @@ dormant until invoked and adds no cost to deployments before cutover.
 
 - `syce` is not compatible with this release; compatibility returns in
   a post-0.5.0 release.
-
 
 ## 0.4.7 — 2026-08-05
 
