@@ -54,7 +54,10 @@ fn a_class_that_is_not_registered_writes_nothing_and_retries_in_a_new_transactio
 #[test]
 fn another_installation_names_the_found_id_or_none() {
     for (found, expected_found) in [
-        (FoundInstallation::Recorded(InstallationId::from_uuid(FOUND)), Some(FOUND)),
+        (
+            FoundInstallation::Recorded(InstallationId::from_uuid(FOUND)),
+            Some(FOUND),
+        ),
         (FoundInstallation::NotRecorded, None),
     ] {
         match error_record(TaskSendInError::TransactionOnOtherDatabase {

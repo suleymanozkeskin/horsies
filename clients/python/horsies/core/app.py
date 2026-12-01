@@ -146,6 +146,13 @@ from horsies.core.models.workflow.nodes import stored_kwargs
 from horsies.core.codec.validation_errors import ValueValidationError, exception_text
 from horsies.core.types.core_failure import call_refusal_or_raise
 from horsies.core.types.result import Err, Ok, Result, is_err
+from horsies.core.send_in.flow import command_result_of
+from horsies.core.send_in.types import (
+    CommandId,
+    CommandReadAsyncContext,
+    CommandReadError,
+    CommandResult,
+)
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.schema_mode import AppRole, SchemaMode
 from horsies._catalog.manifest import dump_producer_manifest
@@ -2193,6 +2200,40 @@ class Horsies:
             registered_task_codes=self.registered_task_codes(),
         )
 
+    def command_result[A, R](
+        self, command_id: CommandId[A, R],
+    ) -> Result[CommandResult[A, R], CommandReadError]:
+        """The answer of the command `command_id` (from `send_in`, or from a
+        task function's `parse_command_id`), read on the app's handle: one
+        statement, on the calling thread. Reads only.
+
+        - `Ok(CommandApplied(TaskEnqueued(handle)))`: the send created its
+          task; `Ok(CommandApplied(TaskKeyReplayed(handle)))`: the key held a
+          task with the same command.
+        - `Ok(CommandRefused(TaskKeyConflict(holder_task_id)))`.
+        - `Ok(CommandNotRecorded())`: the caller's transaction has not
+          committed, rolled back, or the answer is past its retention.
+        - `Err(CommandReadError)`; `CommandReadAsyncContext` on a thread that
+          runs an event loop (use `command_result_async`).
+
+        Raises `ForkedAfterCoreStart` and `CoreStopped`."""
+        if in_running_event_loop():
+            return Err(CommandReadAsyncContext(
+                message=async_context_message(
+                    'Horsies.command_result()', 'app.command_result_async(...)',
+                ),
+            ))
+        return command_result_of(
+            command_id, self.get_broker().task_send_command_result(command_id.value),
+        )
+
+    async def command_result_async[A, R](
+        self, command_id: CommandId[A, R],
+    ) -> Result[CommandResult[A, R], CommandReadError]:
+        """The awaitable form of `command_result`."""
+        answer = await self.get_broker().task_send_command_result_async(command_id.value)
+        return command_result_of(command_id, answer)
+
     def get_broker(self) -> 'PostgresBroker':
         """Get the configured PostgreSQL broker for this app.
 
@@ -2221,6 +2262,7 @@ class Horsies:
                             broker_config,
                             schema_mode=self.schema_mode,
                             retention=self.config.retention,
+                            app_databases=self.config.app_databases,
                         )
                         broker.app = self  # app ref for subworkflow support
                         self._broker = broker

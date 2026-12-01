@@ -31,6 +31,7 @@ app = Horsies(config)
 | `database` | `PostgresConfig` | required | Database connection settings |
 | `database_outage_tolerance` | `NoOutageTolerance \| ToleratedOutage` | required | What the workers do while the database is away: `OutageTolerance.none()` or `OutageTolerance.tolerate(duration=..., held_results_budget=...)`; see [Database Outage Tolerance](#database-outage-tolerance) |
 | `idempotency_key_horizon` | `timedelta` | required | How long an idempotency key holds its task after the task ends, for every keyed send of the app: 1 microsecond to 1825 days. A task or a key can replace it; see [The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon) |
+| `app_databases` | `dict[str, SameAsHorsiesDatabase]` | `{}` | The databases whose transactions a send joins (`send_in`), by the name that `AppTransaction(connection, database=...)` gives: 1 to 63 bytes of `[a-z][a-z0-9_]*`, at most 64 entries (`HRS-235`). See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/) |
 | `cluster_wide_cap` | `ClusterCap \| NoClusterCap` | `NoClusterCap()` | Max in-flight tasks cluster-wide: `ClusterCap(tasks=N)`, or no cap |
 | `prefetch_buffer` | `int` | `0` | 0 = hard cap mode, >0 = soft cap with prefetch |
 | `claim_lease_ms` | `int` | `None` | Claim lease duration (required if prefetch_buffer > 0; optional override in hard cap mode) |

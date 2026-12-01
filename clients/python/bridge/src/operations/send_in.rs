@@ -214,10 +214,9 @@ pub async fn prepare_send_in_operation(
     let broker = match connection.broker().await {
         Ok(broker) => broker,
         Err(error) => {
-            return SendInPrepareOutcome::HandleFailed(SendInHandleFailed {
-                message: format!("the app's handle could not connect: {error}"),
-                retryable: error.is_retryable(),
-            })
+            return SendInPrepareOutcome::HandleFailed(handle_failed(&SendInHandleError::Connect(
+                error,
+            )))
         }
     };
     let installation = match broker.send_in_installation().await {
@@ -593,11 +592,7 @@ pub async fn send_in_failure_operation(
     match connection.broker().await {
         Ok(broker) => error_record(
             broker
-                .send_in_failure(
-                    database.name().clone(),
-                    SqlStateOf::Database(missing),
-                    (),
-                )
+                .send_in_failure(database.name().clone(), SqlStateOf::Database(missing), ())
                 .await,
         ),
         Err(error) => line_not_read_on_connect(&database, missing, &error),
@@ -750,7 +745,7 @@ pub fn command_result_record(
         Err(CommandReadError::AnswerUnreadable { detail, .. }) => {
             CommandResultRecord::AnswerUnreadable(CommandAnswerUnreadableRecord { detail })
         }
-        Err(error @ CommandReadError::HandleConnectFailed(_)) => {
+        Err(error @ (CommandReadError::Connect(_) | CommandReadError::HandleConnectFailed(_))) => {
             CommandResultRecord::HandleFailed(CommandReadHandleFailedRecord {
                 message: error.to_string(),
                 retryable: retryable(error.transience()),
@@ -774,12 +769,7 @@ pub async fn task_send_command_result_operation(
 ) -> CommandResultRecord {
     let broker = match connection.broker().await {
         Ok(broker) => broker,
-        Err(error) => {
-            return CommandResultRecord::HandleFailed(CommandReadHandleFailedRecord {
-                message: format!("the app's handle could not connect: {error}"),
-                retryable: error.is_retryable(),
-            })
-        }
+        Err(error) => return command_result_record(Err(CommandReadError::Connect(error))),
     };
     command_result_record(broker.task_send_command_result(command_id).await)
 }
