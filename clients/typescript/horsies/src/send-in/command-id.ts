@@ -1,10 +1,15 @@
-// The command id of a task send: the canonical text of a UUIDv7 (the core's `CommandId`), with the read form of the
-// task's contract, so `app.commandResult` gives a typed handle of the task. Only `taskSendCommandId` (a send) and
-// `parseTaskSendCommandId` (`app.parseCommandId`) make one.
+// The command id of a command of the `_in` family: the canonical text of a UUIDv7 (the core's `CommandId`), with the
+// kind of its command, so `app.commandResult` reads the answer of that kind:
+// - a task send, with the read form of the task's contract, so the answer gives a typed handle of the task. Only
+//   `taskSendCommandId` (a send) and `parseTaskSendCommandId` (`app.parseCommandId`) make one;
+// - a rerun. Only `rerunCommandId` (a rerun) and `parseRerunCommandId` (`app.parseRerunCommandId`) make one.
+// The two kinds are distinct types (`CommandId<TaskSendApplied, TaskSendRefused>`, `RerunCommandId`), so a typed
+// caller cannot pass one where the other is due; a value that this module did not make is a defect: `TypeError`.
 
 import { isUuidText } from "../codec/values.ts";
 import type { ReadForm } from "../read/handle.ts";
 import { err, ok, type Result } from "../wire/result.ts";
+import type { RerunApplied, RerunRefused } from "../rerun/types.ts";
 import type { CommandId, TaskSendApplied, TaskSendRefused } from "./types.ts";
 
 /** Why a text is not a command id. Names the rule, never the text (the core's `CommandIdInvalid`). */
@@ -31,17 +36,20 @@ const COMMAND_ID_VERSION = 7;
 /** The radix of the version digit. */
 const HEX_RADIX = 16;
 
-/**
- * The command id of a task send, with the read form of its task. The type-only brand of `CommandId` is not a member at
- * run time, so the class gives the rest of the interface, and `commandIdOf` types it.
- */
-class TaskSendCommandId {
-  readonly text: string;
-  readonly #readForm: ReadForm;
+/** The kind of the command of an id: a task send with the read form of its task, or a rerun. */
+export type CommandKind = { readonly kind: "taskSend"; readonly readForm: ReadForm } | { readonly kind: "rerun" };
 
-  constructor(text: string, readForm: ReadForm) {
+/**
+ * The command id of a command of `kind`. The type-only brand of `CommandId` is not a member at run time, so the class
+ * gives the rest of the interface, and `commandIdOf` types it.
+ */
+class MadeCommandId {
+  readonly text: string;
+  readonly #kind: CommandKind;
+
+  constructor(text: string, kind: CommandKind) {
     this.text = text;
-    this.#readForm = readForm;
+    this.#kind = kind;
     Object.freeze(this);
   }
 
@@ -49,17 +57,17 @@ class TaskSendCommandId {
     return this.text;
   }
 
-  /** The read form of the task of `id`, or none for a value that this module did not make. */
-  static readFormOf(id: object): ReadForm | undefined {
-    return #readForm in id ? id.#readForm : undefined;
+  /** The kind of the command of `id`, or none for a value that this module did not make. */
+  static kindOf(id: object): CommandKind | undefined {
+    return #kind in id ? id.#kind : undefined;
   }
 }
 
-/** The typed command id of `text`, a command of a task of `readForm`. Pure. */
-function commandIdOf<A, R>(text: string, readForm: ReadForm): CommandId<A, R> {
+/** The typed command id of `text`, a command of `kind`. Pure. */
+function commandIdOf<A, R>(text: string, kind: CommandKind): CommandId<A, R> {
   // SAFETY: `commandTypes` is a type-only key, and this module is the one maker of command ids; the class gives `text`
   // and `toString`, and the answer types are the type parameters of the caller, which names the command's kind.
-  return new TaskSendCommandId(text, readForm) as unknown as CommandId<A, R>;
+  return new MadeCommandId(text, kind) as unknown as CommandId<A, R>;
 }
 
 /** The command id of a send whose task id the core minted as a UUIDv7. Pure. */
@@ -67,12 +75,36 @@ export function taskSendCommandId<O, E extends string>(
   text: string,
   readForm: ReadForm,
 ): CommandId<TaskSendApplied<O, E>, TaskSendRefused> {
-  return commandIdOf(text, readForm);
+  return commandIdOf(text, Object.freeze({ kind: "taskSend", readForm }));
 }
 
 /** The command id of a refused send of a task of `readForm`: it is never applied. Pure. */
 export function refusedCommandId(text: string, readForm: ReadForm): CommandId<never, TaskSendRefused> {
-  return commandIdOf(text, readForm);
+  return commandIdOf(text, Object.freeze({ kind: "taskSend", readForm }));
+}
+
+/** The kind of every rerun command id. */
+const RERUN_KIND: CommandKind = Object.freeze({ kind: "rerun" });
+
+/** The command id of a rerun, the id of its new task, which the core minted as a UUIDv7. Pure. */
+export function rerunCommandId(text: string): CommandId<RerunApplied, RerunRefused> {
+  return commandIdOf(text, RERUN_KIND);
+}
+
+/** The command id of a refused rerun: it is never applied. Pure. */
+export function refusedRerunCommandId(text: string): CommandId<never, RerunRefused> {
+  return commandIdOf(text, RERUN_KIND);
+}
+
+/** `text` when it is the canonical text of a UUIDv7, or why it is not a command id. Pure. */
+function commandIdText(text: string): Result<string, CommandIdInvalid> {
+  if (!isUuidText(text)) {
+    return err(Object.freeze({ kind: OTHER_UUID_FORM.test(text) ? "notCanonical" : "notAUuid" }));
+  }
+
+  const version = Number.parseInt(text.charAt(VERSION_DIGIT_POSITION), HEX_RADIX);
+
+  return version === COMMAND_ID_VERSION ? ok(text) : err(Object.freeze({ kind: "notVersion7", version }));
 }
 
 /** The typed command id of a stored `text` for a task of `readForm`, or why the text is not one. Pure. */
@@ -80,27 +112,30 @@ export function parseTaskSendCommandId<O, E extends string>(
   text: string,
   readForm: ReadForm,
 ): Result<CommandId<TaskSendApplied<O, E>, TaskSendRefused>, CommandIdInvalid> {
-  if (!isUuidText(text)) {
-    return err(Object.freeze({ kind: OTHER_UUID_FORM.test(text) ? "notCanonical" : "notAUuid" }));
-  }
+  const checked = commandIdText(text);
 
-  const version = Number.parseInt(text.charAt(VERSION_DIGIT_POSITION), HEX_RADIX);
+  return checked.ok ? ok(taskSendCommandId<O, E>(checked.value, readForm)) : checked;
+}
 
-  return version === COMMAND_ID_VERSION
-    ? ok(taskSendCommandId<O, E>(text, readForm))
-    : err(Object.freeze({ kind: "notVersion7", version }));
+/** The typed command id of a stored `text` of a rerun, or why the text is not one. Pure. */
+export function parseRerunCommandId(text: string): Result<CommandId<RerunApplied, RerunRefused>, CommandIdInvalid> {
+  const checked = commandIdText(text);
+
+  return checked.ok ? ok(rerunCommandId(checked.value)) : checked;
 }
 
 /**
- * The read form of the task of a task-send command id. A value that no send and no `parseCommandId` made is a defect
- * of the caller's code (the type takes only such values): `TypeError`.
+ * The kind of the command of `id`. A value that no call and no parse of this package made is a defect of the caller's
+ * code (the type takes only such values): `TypeError`.
  */
-export function readFormOfCommand(id: object): ReadForm {
-  const readForm = TaskSendCommandId.readFormOf(id);
+export function commandKindOf(id: object): CommandKind {
+  const kind = MadeCommandId.kindOf(id);
 
-  if (readForm === undefined) {
-    throw new TypeError("commandResult: the command id is not made by app.sendIn or app.parseCommandId");
+  if (kind === undefined) {
+    throw new TypeError(
+      "commandResult: the command id is not made by app.sendIn, app.rerunTaskIn, app.parseCommandId or app.parseRerunCommandId",
+    );
   }
 
-  return readForm;
+  return kind;
 }

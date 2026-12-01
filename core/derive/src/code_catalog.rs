@@ -4,8 +4,10 @@
 //! The enum is the one source: its unit variants are the members, their
 //! `///` comments are the member docs, and the enum's `///` comment is the
 //! class doc. The member name of a variant is its name in
-//! SCREAMING_SNAKE_CASE (serde's `rename_all = "SCREAMING_SNAKE_CASE"` rule).
-//! Its wire value is the same text, unless the variant sets
+//! SCREAMING_SNAKE_CASE (serde's `rename_all = "SCREAMING_SNAKE_CASE"` rule),
+//! unless the variant sets `#[code_catalog(name = "...")]` (for a variant
+//! whose word split is not the member name: `TypeScript` is `TYPESCRIPT`, not
+//! `TYPE_SCRIPT`). Its wire value is the member name, unless the variant sets
 //! `#[code_catalog(value = "...")]`.
 //!
 //! Container attribute: `#[code_catalog(module = "...", values = "...")]`,
@@ -66,8 +68,17 @@ enum MemberForms {
     BlockingFormOnly,
 }
 
+/// The member name of a variant.
+enum MemberName {
+    /// The variant name in SCREAMING_SNAKE_CASE.
+    FromVariant,
+    /// `name = "..."`.
+    Explicit(String),
+}
+
 /// The settings of one variant.
 struct VariantSettings {
+    name: MemberName,
     value: Option<String>,
     role: MemberRole,
     forms: MemberForms,
@@ -167,7 +178,10 @@ fn read_members(data: &DataEnum) -> syn::Result<Members<'_>> {
             ));
         }
         let variant_settings = variant_settings(&variant.attrs)?;
-        let name = screaming_snake_case(&variant.ident.to_string());
+        let name = match variant_settings.name {
+            MemberName::FromVariant => screaming_snake_case(&variant.ident.to_string()),
+            MemberName::Explicit(name) => name,
+        };
         let value = match variant_settings.value {
             Some(value) => value,
             None => name.clone(),
@@ -252,7 +266,7 @@ fn container_settings(attrs: &[Attribute], ident: &syn::Ident) -> syn::Result<Co
                         }
                     });
                 }
-                "value" | "terminal" | "blocking_form_only" => {
+                "name" | "value" | "terminal" | "blocking_form_only" => {
                     return Err(meta.error(format!(
                         "{key} is a code_catalog key of a variant, not of the enum"
                     )))
@@ -285,9 +299,11 @@ fn text_value(meta: &ParseNestedMeta<'_>) -> syn::Result<LitStr> {
     meta.value()?.parse()
 }
 
-/// The settings of a variant's `#[code_catalog(...)]`: `value = "..."`, when
-/// set, the `terminal` flag and the `blocking_form_only` flag.
+/// The settings of a variant's `#[code_catalog(...)]`: `name = "..."` and
+/// `value = "..."`, when set, the `terminal` flag and the
+/// `blocking_form_only` flag.
 fn variant_settings(attrs: &[Attribute]) -> syn::Result<VariantSettings> {
+    let mut name = MemberName::FromVariant;
     let mut value: Option<String> = None;
     let mut role = MemberRole::NotTerminal;
     let mut forms = MemberForms::AnyForm;
@@ -302,6 +318,10 @@ fn variant_settings(attrs: &[Attribute]) -> syn::Result<VariantSettings> {
                 .map(ToString::to_string)
                 .unwrap_or_default();
             match key.as_str() {
+                "name" => {
+                    name = MemberName::Explicit(text_value(&meta)?.value());
+                    Ok(())
+                }
                 "value" => {
                     value = Some(text_value(&meta)?.value());
                     Ok(())
@@ -315,12 +335,18 @@ fn variant_settings(attrs: &[Attribute]) -> syn::Result<VariantSettings> {
                     Ok(())
                 }
                 _ => Err(meta.error(
-                    "the code_catalog keys of a variant are value, terminal and blocking_form_only",
+                    "the code_catalog keys of a variant are name, value, terminal and \
+                     blocking_form_only",
                 )),
             }
         })?;
     }
-    Ok(VariantSettings { value, role, forms })
+    Ok(VariantSettings {
+        name,
+        value,
+        role,
+        forms,
+    })
 }
 
 /// The `///` lines of an item, one leading space removed, joined by newlines.
@@ -459,9 +485,31 @@ mod tests {
         })
         .expect_err("the derive refuses the enum");
         assert!(
-            error.contains("value, terminal and blocking_form_only"),
+            error.contains("name, value, terminal and blocking_form_only"),
             "{error}"
         );
+    }
+
+    /// A `name` key sets the member name; the value follows the name unless
+    /// a `value` key sets it.
+    #[test]
+    fn a_name_key_sets_the_member_name_and_the_value_follows_it() {
+        let text = derive_text(syn::parse_quote! {
+            #[code_catalog(module = "send_in", values = "equal_text")]
+            enum ClientFamily {
+                #[code_catalog(name = "TYPESCRIPT")]
+                TypeScript,
+                #[code_catalog(name = "PYTHON_CLIENT", value = "PYTHON")]
+                Python,
+            }
+        })
+        .expect("the derive accepts the enum");
+        assert!(text.contains(
+            "::horsies_core::catalog::CatalogMember{name:\"TYPESCRIPT\",value:\"TYPESCRIPT\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,}"
+        ));
+        assert!(text.contains(
+            "::horsies_core::catalog::CatalogMember{name:\"PYTHON_CLIENT\",value:\"PYTHON\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,}"
+        ));
     }
 
     #[test]

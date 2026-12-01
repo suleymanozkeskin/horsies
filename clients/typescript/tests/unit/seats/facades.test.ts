@@ -70,7 +70,7 @@ function mainFacades(handle: NativeCoreHandle, called: string[]): FacadeAddons {
         assert.deepEqual(codes, { tasks: [{ taskName: "charge", codes: ["CARD_DECLINED"] }] });
         called.push("rerunTask");
 
-        return valueEnvelope({ kind: "done" as const, outcome: { kind: "sourceLive" as const, taskId: TASK_ID } });
+        return valueEnvelope({ kind: "done" as const, outcome: { kind: "sourceLive" as const, sourceTaskId: TASK_ID } });
       },
     }),
   };
@@ -158,7 +158,7 @@ describe("each facade call kind of a seat body goes through the relay", () => {
     const relay = loopbackRelay(mainThreadAccess(handle), mainFacades(handle, called));
     const rerun = rerunAreaOfCore({ kind: "seatRelay", relay }, () => ({ kind: "noCarrier" }), () => CHARGE_CODES);
 
-    assert.deepEqual(await rerun.rerunTask(COMMAND, POLICY), { ok: true, value: { kind: "sourceLive", taskId: TASK_ID } });
+    assert.deepEqual(await rerun.rerunTask(COMMAND, POLICY), { ok: true, value: { kind: "sourceLive", sourceTaskId: TASK_ID } });
     assert.deepEqual(called, ["rerunTask"]);
   });
 });

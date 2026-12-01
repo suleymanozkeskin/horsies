@@ -615,6 +615,12 @@ fn a_slow_beat_counts_from_its_landing() {
     let landed_at = started_at + Duration::from_millis(900);
     let coverage = Coverage {
         covered_at: window_start(threshold, started_at, landed_at),
+        newest_pass_start: started_at,
+        newest_answer: PassAnswer {
+            started_at,
+            answered_at: started_at,
+        },
+        newest_unread_pass_start: started_at,
         consecutive_failures: 0,
         last_failure: LastFailure::NoFailure,
     };
@@ -927,6 +933,12 @@ async fn with_recovery_off_a_late_beat_names_the_last_failed_write() {
     let started_at = Instant::now();
     let coverage = Coverage {
         covered_at: started_at,
+        newest_pass_start: started_at,
+        newest_answer: PassAnswer {
+            started_at,
+            answered_at: started_at,
+        },
+        newest_unread_pass_start: started_at,
         consecutive_failures: 0,
         last_failure: LastFailure::NoFailure,
     };

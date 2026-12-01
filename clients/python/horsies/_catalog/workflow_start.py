@@ -32,3 +32,13 @@ class WorkflowStartErrorCode(StrEnum):
     """A sync or blocking start was called on a thread that runs an event loop or a tokio
     runtime; its wait would stall that loop, so nothing was written. `resend_start` accepts it.
     """
+
+    RELEASE_LINE_ADVANCED = 'RELEASE_LINE_ADVANCED'
+    """The database admits a newer release line than this build's; nothing was written.
+    Not retryable for this build: a build of the database's line starts it.
+    """
+
+    RELEASE_LINE_NOT_YET_ADVANCED = 'RELEASE_LINE_NOT_YET_ADVANCED'
+    """The database does not admit this build's release line yet; nothing was written.
+    Retryable: `resend_start` succeeds after the advance settles.
+    """

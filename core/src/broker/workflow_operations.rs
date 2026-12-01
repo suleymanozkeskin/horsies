@@ -81,10 +81,11 @@ impl PostgresBroker {
     /// - `DATABASE_OPERATION_FAILED`: the client family check refused the handle, or
     ///   the statement failed; retryable by the core's rule. A lost reply may
     ///   have committed. The release line refuses the write before any other
-    ///   check: `HR001` when the database admits a newer line, `55H02` when
-    ///   it admits an older line or the advance migrations run (both as the
-    ///   statement's cause), or `ReleaseLineAdvanced` (an advance dropped the
-    ///   function this build calls); nothing was written.
+    ///   check: `ReleaseLineAdvanced` when the database admits a newer line
+    ///   (`HR001`) or an advance dropped the function this build calls,
+    ///   `ReleaseLineNotYetAdvanced` when it admits an older line or the
+    ///   advance migrations run (`55H02`); a fence refusal whose line read
+    ///   failed stays the statement's cause; nothing was written.
     ///
     /// Panics: a row outside the function's contract (a defect).
     pub async fn pause_workflow(&self, workflow_id: Uuid) -> HandleResult<bool> {
@@ -123,8 +124,9 @@ impl PostgresBroker {
     /// - `DATABASE_OPERATION_FAILED`: the client family check, a statement, or a
     ///   child build that `source` did not run; nothing committed, or the
     ///   `COMMIT` reply was lost. The release line refusal of
-    ///   [`PostgresBroker::pause_workflow`] (`HR001`, `55H02`,
-    ///   `ReleaseLineAdvanced`) is a statement failure: nothing committed.
+    ///   [`PostgresBroker::pause_workflow`] (`ReleaseLineAdvanced`,
+    ///   `ReleaseLineNotYetAdvanced`, or `HR001`/`55H02` when the line read
+    ///   failed): nothing committed.
     /// - `STORED_DATA_INVALID`: an owed child met a value that does not
     ///   encode; nothing committed.
     /// - `RESUME_RECOVERY_FAILED`: the resume committed, and the parent

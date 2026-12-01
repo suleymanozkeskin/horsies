@@ -269,14 +269,26 @@ node app.ts check [--live] [--log-level LEVEL]
 node app.ts scheduler [--log-level LEVEL]
 node app.ts web [--host HOST] [--port PORT] [--authorization none|trusted-header] [--trusted-header NAME] [--enable-actions] [--trace-link TEMPLATE] [--log-level LEVEL]
 node app.ts metrics --metrics-listen HOST:PORT [--log-level LEVEL]
+node app.ts upgrade [--log-level LEVEL]
 npx horsies get-docs [--output DIR] [--ref main]
 npx horsies skills install --target DIR [--force]
 ```
 
 - `app.ts` is the app's own entry script. `bun app.ts ...` runs the same
   commands on Bun.
-- Exit codes of the entry: 0 after an operator stop or a passing check, 1
-  for a failure, 2 for arguments that do not parse.
+- Exit codes of the entry: 0 after an operator stop, a passing check or an
+  `upgrade` that ends with the database at this build's release line, 1 for
+  a failure, 2 for arguments that do not parse, 82 for a `worker` that an
+  advance of the release line superseded ("superseded"; start the worker again with a wait).
+  The core gives the exit code of a worker run end (`WorkerRunEnded.exitCode`).
+  A superseded worker run is an orderly end (`ok` with `kind: "superseded"`, `toLine`, `reason`), not an error.
+- `upgrade` advances the release line of the app's database to this build's
+  line: run it once per contract change, before the workers of the new build
+  start. `SIGTERM` or `SIGINT` cancels it at its next safe point. A refused
+  report from the drain names two ways out: run it again to finish the job,
+  or start one worker of the older line, which withdraws the request. A
+  session pool below 2 connections (`poolSize + maxOverflow`) is refused with
+  `SESSION_POOL_TOO_SMALL`. See `configs.md`.
 - `--profile` has no default. Worker settings are in named profiles in
   `workerProfiles`, not in flags. See `configs.md`.
 - The `horsies` bin of the package copies this skill folder to

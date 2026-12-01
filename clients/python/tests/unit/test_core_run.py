@@ -30,8 +30,10 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.worker_profile import IsolatedChildren, WorkerProfile
 from horsies.core.worker.core_run import (
     EXIT_FAILED,
+    EXIT_STOPPED,
     CoreWorkerHost,
     WorkerLaunch,
+    exit_code_of,
     run_core_worker,
     worker_manifest_json,
 )
@@ -185,3 +187,51 @@ def test_the_start_hook_freezes_the_objects_of_the_start(
         CoreWorkerHost(MagicMock(), LOGGER).on_started()
     freeze.assert_called_once_with()
     assert 'Worker started' in caplog.messages
+
+
+def _run_end(cls: type[Any], **attributes: object) -> Any:
+    """A record of the core's run end class `cls` with `attributes`: the
+    classes of the extension have no constructor, and a spec mock passes
+    their class patterns."""
+    end = MagicMock(spec=cls)
+    for name, value in attributes.items():
+        setattr(end, name, value)
+    return end
+
+
+@pytest.mark.parametrize('reason', ['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING'])
+def test_a_superseded_worker_exits_with_the_core_code_and_logs_its_target(
+    reason: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    end = _run_end(_core.WorkerSuperseded, to_line=3, reason=reason, exit_code=82)
+    with caplog.at_level(logging.WARNING, logger=LOGGER.name):
+        assert exit_code_of(end, LOGGER) == 82
+    assert reason in caplog.text
+    assert 'release line 3' in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('cls', 'attributes'),
+    [
+        (_core.WorkerStopped, {}),
+        (_core.WorkerBootFailed, {'cause': 'RELEASE_LINE_NEWER', 'message': 'line'}),
+        (_core.WorkerBootFailed, {'cause': 'RELEASE_LINE_NOT_YET_ADVANCED', 'message': 'line'}),
+        (_core.WorkerFailed, {'cause': 'RELEASE_LINE_NOT_YET_ADVANCED', 'message': 'moved back'}),
+    ],
+)
+@pytest.mark.parametrize('code', [0, 1, 82])
+def test_the_exit_code_is_the_core_code_of_the_end(
+    cls: type[Any],
+    attributes: dict[str, object],
+    code: int,
+) -> None:
+    """The CLI copies no exit rule: it exits with the code that the core gave
+    the end (the bridge test checks each value)."""
+    end = _run_end(cls, exit_code=code, **attributes)
+    assert exit_code_of(end, LOGGER) == code
+
+
+def test_the_cli_codes_of_its_own_steps() -> None:
+    assert EXIT_STOPPED == 0
+    assert EXIT_FAILED == 1

@@ -368,3 +368,86 @@ async fn a_slot_after_the_database_time_is_a_caller_defect() {
 
     let _answer = fire_schedule(&core, StatementLog::Off, &fire).await;
 }
+
+/// A fire of this build while the advance migrates away from its line: the
+/// write fence refuses it (`HR001`), the read after the refusal names the
+/// stored stage, and the fire is `ReleaseLineAdvanced`, not `Refused` (which
+/// would move the schedule past its slot) and not `OutcomeUnknown`. Nothing
+/// committed: no task, and the row stays due.
+#[tokio::test]
+async fn a_fire_while_the_advance_migrates_is_release_line_advanced_and_writes_nothing() {
+    use crate::broker::release_line::{LineStage, ReleaseLine};
+
+    let pool = crate::test_support::migrated_pool().await;
+    let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+    let name = format!("qw_fire_line_{}", uuid::Uuid::new_v4().simple());
+    let command = command_of(&pool, &name);
+    let slot: DateTime<Utc> = sql::query_scalar(
+        "SELECT date_trunc('second', statement_timestamp()) - interval '1 second'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("a due slot");
+    let slots = [slot];
+    let fire = ScheduleFire {
+        schedule_name: &name,
+        expected_next_run_at: slot,
+        next_run_at: slot + chrono::Duration::seconds(60),
+        slot_ats: &slots,
+        command: &command,
+    };
+    seed_state(&pool, &name, slot).await;
+    crate::test_support::begin_advance_past_this_build(&pool).await;
+
+    let refused = fire_schedule(&core, StatementLog::Off, &fire).await;
+
+    let migrating = StoredLine::Stage(LineStage::Migrating {
+        from: RELEASE_LINE,
+        to: ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line"),
+    });
+    assert!(
+        matches!(
+            &refused,
+            Err(ScheduleFireError::ReleaseLineAdvanced { stored, own_line, .. })
+                if *stored == migrating && *own_line == RELEASE_LINE
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(count_tasks(&pool, &name).await, 0);
+}
+
+/// Each refusal of the release line of a fire is its own variant: never
+/// `Refused` (which moves the schedule past its slot) and never
+/// `OutcomeUnknown` (nothing committed).
+#[test]
+fn a_release_line_refusal_of_a_fire_is_its_own_variant() {
+    use crate::broker::release_line::LineStage;
+
+    let cause = || StatementFailure::NotSent {
+        statement: "fire_schedule",
+        cause: crate::db::NotSentCause::TransactionAborted {
+            failed_statement: "earlier",
+        },
+    };
+    let stored = StoredLine::Stage(LineStage::Settled { line: RELEASE_LINE });
+    assert!(matches!(
+        ScheduleFireError::of_write_failure(
+            "nightly",
+            WriteFailure::LineAdvanced {
+                stored,
+                cause: cause(),
+            },
+        ),
+        ScheduleFireError::ReleaseLineAdvanced { own_line, .. } if own_line == RELEASE_LINE
+    ));
+    assert!(matches!(
+        ScheduleFireError::of_write_failure(
+            "nightly",
+            WriteFailure::LineNotYetAdvanced {
+                stored,
+                cause: cause(),
+            },
+        ),
+        ScheduleFireError::ReleaseLineNotYetAdvanced { own_line, .. } if own_line == RELEASE_LINE
+    ));
+}

@@ -503,6 +503,8 @@ REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
     (1020, 'horsies_worker_liveness', 'capability_hash'),
     (1020, 'horsies_worker_liveness', 'draining'),
     (1020, 'horsies_worker_liveness', 'lock_free_seen_at'),
+    (1021, 'horsies_command_answers', 'answer_detail'),
+    (1021, 'horsies_command_answers', 'source_task_id'),
 )
 REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1016, 'horsies_release_unstarted_attempt'),
@@ -517,6 +519,10 @@ REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1020, 'horsies_claim_candidates'),
     (1020, 'horsies_claim'),
     (1020, 'horsies_release_unregistered_claims'),
+    (1021, 'horsies_rerun_in_read'),
+    (1021, 'horsies_rerun_in'),
+    (1021, 'horsies_rerun_in_refusal'),
+    (1021, 'horsies_rerun_command_result'),
 )
 # Pre-1014 function overloads dropped without IF EXISTS by migrations >= 1014.
 # Re-created as minimal no-op stubs during full object rewind (only while no workers are running)

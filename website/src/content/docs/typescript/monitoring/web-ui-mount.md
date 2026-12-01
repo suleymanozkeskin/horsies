@@ -52,6 +52,7 @@ The handler serves every path of the mount: the page and its assets, `/api/...`,
 
 - `createMonitoringHandler` does no I/O. The first request connects the app's handle. A request whose handle cannot be built is answered with the cause as `{"detail": ...}`: 503 when the cause may clear, 500 when it stays (for example a connection setting that the core refuses). The next request tries again.
 - The handler runs no schema step. The schema gate of the core answers 409 `SCHEMA_INCOMPATIBLE`: see [Schema Handling](/horsies/monitoring/web-ui-deployment/#schema-handling).
+- When the release line of the database does not admit the line of this build, the core answers each action with 503 `RELEASE_LINE_INCOMPATIBLE`, and `/api/meta` shows the actions disabled with that reason. The handler gives the status and the body of the core unchanged.
 - A workflow resume builds the sub-workflow children that it owes from the workflows of the app: the `workflows` list of `Horsies.create`. Create the handler from the app that lists every workflow whose runs the UI resumes.
 - A request body is read up to the core's bound (1 MiB) plus one byte; a longer body is answered 413.
 - Every expected outcome is a response. The handler throws only the process-state errors of the package (`CoreError`) and defects (`CoreDefect`): see [Task Errors](/horsies/typescript/tasks/errors/).

@@ -22,11 +22,11 @@ use crate::monitoring::{
     MonitoringQueryErrorCode, MonitoringQueryRefusalCode, TaskActionErrorCode,
 };
 use crate::{
-    CallerTransactionAfter, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
-    HorsiesErrorCode, OperationalCode, OutcomeCode, RerunErrorCode, RetrievalCode, SendInRetry,
-    TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode, TaskSendInErrorCode, TaskStatus,
-    TransactionNotUsableReason, WorkflowHandleErrorCode, WorkflowNodeStatus,
-    WorkflowStartErrorCode, WorkflowStatus,
+    CallerTransactionAfter, ClientFamily, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
+    HorsiesErrorCode, InputDisposition, OperationalCode, OutcomeCode, RerunErrorCode,
+    RerunInErrorCode, RetrievalCode, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome,
+    TaskSendErrorCode, TaskSendInErrorCode, TaskStatus, TransactionNotUsableReason,
+    WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStartErrorCode, WorkflowStatus,
 };
 
 /// What the value of a member of a catalog is.
@@ -144,6 +144,9 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <SendInRetry as CodeEnum>::CATALOG,
     <TaskSendInErrorCode as CodeEnum>::CATALOG,
     <CommandReadErrorCode as CodeEnum>::CATALOG,
+    <RerunInErrorCode as CodeEnum>::CATALOG,
+    <InputDisposition as CodeEnum>::CATALOG,
+    <ClientFamily as CodeEnum>::CATALOG,
     <HorsiesErrorCode as CodeEnum>::CATALOG,
 ];
 
@@ -344,15 +347,66 @@ mod tests {
                 "ANSWER_UNREADABLE",
             ]
         );
+        let rerun_codes: Vec<&str> = <RerunInErrorCode as CodeEnum>::CATALOG
+            .members
+            .iter()
+            .map(|member| member.value)
+            .collect();
+        assert_eq!(
+            rerun_codes,
+            [
+                "ASYNC_CONTEXT",
+                "VALIDATION_FAILED",
+                "APP_DATABASE_NOT_DECLARED",
+                "TRANSACTION_NOT_USABLE",
+                "HANDLE_CONNECT_FAILED",
+                "RELEASE_LINE_ADVANCED",
+                "RELEASE_LINE_NOT_YET_ADVANCED",
+                "TRANSACTION_ON_OTHER_DATABASE",
+                "REFUSED",
+                "CLIENT_FAMILY_MISMATCH",
+                "UNKNOWN_STORED_FAMILY",
+                "IDEMPOTENCY_KEY_REFUSED",
+                "RETRY_CODE_NOT_DECLARED",
+                "TASK_NOT_REGISTERED",
+                "HORSIES_SCHEMA_MISSING",
+                "RELEASE_LINE_NOT_READ",
+                "STATEMENT_FAILED",
+                "ROW_REFUSED",
+            ]
+        );
+        // The failures that a send in the caller's transaction shares have
+        // its code text.
+        for shared in &rerun_codes {
+            match send_codes.contains(shared) {
+                true => {}
+                false => assert!(
+                    [
+                        "CLIENT_FAMILY_MISMATCH",
+                        "UNKNOWN_STORED_FAMILY",
+                        "IDEMPOTENCY_KEY_REFUSED",
+                        "RETRY_CODE_NOT_DECLARED",
+                        "TASK_NOT_REGISTERED",
+                    ]
+                    .contains(shared),
+                    "{shared}"
+                ),
+            }
+        }
         for catalog in [
             <TransactionNotUsableReason as CodeEnum>::CATALOG,
             <CallerTransactionAfter as CodeEnum>::CATALOG,
             <SendInRetry as CodeEnum>::CATALOG,
             <TaskSendInErrorCode as CodeEnum>::CATALOG,
             <CommandReadErrorCode as CodeEnum>::CATALOG,
+            <RerunInErrorCode as CodeEnum>::CATALOG,
+            <InputDisposition as CodeEnum>::CATALOG,
+            <ClientFamily as CodeEnum>::CATALOG,
         ] {
             assert_eq!(catalog.module, "send_in", "{}", catalog.type_name);
         }
+        assert_wire_values::<InputDisposition>(|disposition| disposition.as_str().to_owned());
+        assert_wire_values::<ClientFamily>(|family| family.as_str().to_owned());
     }
 
     /// The core catalog holds exactly `python`, the members of the Python
@@ -390,6 +444,8 @@ mod tests {
             "INVALID_INPUT",
             "LISTENER_DISABLED",
             "WAIT_INSIDE_TASK",
+            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NOT_YET_ADVANCED",
         ]);
         // clients/python/horsies/core/models/task_send_types.py
         assert_python_members::<TaskSendErrorCode>(&[
@@ -400,6 +456,8 @@ mod tests {
             "PAYLOAD_MISMATCH",
             "IDEMPOTENCY_KEY_CONFLICT",
             "PAYLOAD_TOO_LARGE",
+            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NOT_YET_ADVANCED",
         ]);
         // clients/python/horsies/core/workflows/start_types.py
         assert_python_members::<WorkflowStartErrorCode>(&[
@@ -409,6 +467,8 @@ mod tests {
             "WORKFLOW_COMMAND_CONFLICT",
             "ENQUEUE_FAILED",
             "ASYNC_CONTEXT",
+            "RELEASE_LINE_ADVANCED",
+            "RELEASE_LINE_NOT_YET_ADVANCED",
         ]);
         // clients/python/horsies/monitoring/errors.py
         assert_python_members::<MonitoringQueryErrorCode>(&[
@@ -701,6 +761,9 @@ mod tests {
                 "WorkflowStartErrorCode",
                 "WorkflowHandleErrorCode",
                 "RetrievalCode",
+                "TaskSendInErrorCode",
+                "CommandReadErrorCode",
+                "RerunInErrorCode",
             ],
         );
     }

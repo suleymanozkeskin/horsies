@@ -14,6 +14,7 @@ import { CHECK_FLAGS, CHECK_USAGE } from "../../horsies/src/cli/check-command.ts
 import { METRICS_FLAG_OPTIONS, METRICS_USAGE } from "../../horsies/src/cli/metrics-command.ts";
 import { COMMAND_NAMES, type CommandName } from "../../horsies/src/cli/run.ts";
 import { SCHEDULER_FLAGS, SCHEDULER_USAGE } from "../../horsies/src/cli/scheduler-command.ts";
+import { UPGRADE_FLAGS, UPGRADE_USAGE } from "../../horsies/src/cli/upgrade-command.ts";
 import { WEB_FLAG_OPTIONS, WEB_USAGE } from "../../horsies/src/cli/web-command.ts";
 import { WORKER_FLAGS, WORKER_USAGE } from "../../horsies/src/cli/worker-command.ts";
 import { compareReport } from "./report.ts";
@@ -38,6 +39,7 @@ const COMMAND_FACTS: { readonly [Name in CommandName]: CommandFacts } = {
   scheduler: { usage: SCHEDULER_USAGE, flags: SCHEDULER_FLAGS },
   web: { usage: WEB_USAGE, flags: WEB_FLAG_OPTIONS },
   metrics: { usage: METRICS_USAGE, flags: METRICS_FLAG_OPTIONS },
+  upgrade: { usage: UPGRADE_USAGE, flags: UPGRADE_FLAGS },
 };
 
 /** The text of the report: one block per command, the flags in name order. Pure. */

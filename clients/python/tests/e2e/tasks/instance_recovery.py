@@ -85,6 +85,12 @@ def _workflow(*, name: str, tasks: list[TaskNode], **kwargs: Any) -> WorkflowSpe
     )
 
 
+# A helper that each test calls with its own nodes, not a builder that the
+# worker's check can run: without the opt-out, the check refuses the module
+# (HRS-030) and the worker exits before it is ready.
+setattr(_workflow, '__horsies_no_check__', True)
+
+
 @app.task(name='e2e_recovery_healthcheck', queue='default')
 def healthcheck() -> Result[str, TaskError]:
     return Ok('ready')

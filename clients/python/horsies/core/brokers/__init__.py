@@ -17,6 +17,8 @@ from horsies.core.brokers.result_types import (
     DatabaseInvalidInput,
     DatabaseAsyncContext,
     DatabaseListenerDisabled,
+    DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNotYetAdvanced,
     DatabaseWaitInsideTask,
 )
 
@@ -39,5 +41,7 @@ __all__ = [
     'DatabaseInvalidInput',
     'DatabaseAsyncContext',
     'DatabaseListenerDisabled',
+    'DatabaseReleaseLineAdvanced',
+    'DatabaseReleaseLineNotYetAdvanced',
     'DatabaseWaitInsideTask',
 ]

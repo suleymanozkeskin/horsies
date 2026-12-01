@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::broker::core_rows::{column, one_row};
+use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::{expected_schema_version, BrokerError, PostgresBroker, MIGRATIONS_TABLE};
 use crate::db::{ParameterType, TypedStatement};
+use crate::web::line::{web_line_verdict, WebLineVerdict};
 
 /// Whether the migration ledger (`$1`) and the 0.x Python bookkeeping table
 /// exist.
@@ -34,6 +36,13 @@ static STORED_VERSION: LazyLock<TypedStatement> = LazyLock::new(|| {
 });
 
 pub const SCHEMA_TTL: Duration = Duration::from_secs(60);
+
+/// How long the probe keeps a read that failed (the whole read, or its
+/// release line read) before it reads again. Requests within it answer from
+/// the kept verdict at once, so a request waits for at most one probe read,
+/// whose statements share one caller deadline: within `P` + `E` while the
+/// database does not answer.
+pub const PROBE_FAILURE_HOLD: Duration = Duration::from_secs(5);
 pub const SCHEMA_INCOMPATIBLE: &str = "SCHEMA_INCOMPATIBLE";
 pub const SCHEMA_UNKNOWN: &str = "SCHEMA_UNKNOWN";
 
@@ -107,9 +116,49 @@ impl SchemaIncompatible {
     }
 }
 
+/// One probe read: the schema verdict and, for a schema that matches, the
+/// release line verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProbeReading {
+    pub status: SchemaStatus,
+    /// [`WebLineVerdict::Unread`] when the schema does not match (the schema
+    /// gate refuses first) or the line read failed.
+    pub line: WebLineVerdict,
+}
+
+impl ProbeReading {
+    /// The reading of a probe that has not read: the schema is unknown.
+    fn unknown(expected_version: i64) -> Self {
+        Self {
+            status: SchemaStatus {
+                state: SchemaState::Unknown,
+                version: None,
+                expected_version,
+            },
+            line: WebLineVerdict::Unread,
+        }
+    }
+
+    /// Whether the reading is complete: a schema that does not match needs
+    /// no line, and a matching schema has a line verdict.
+    fn complete(&self) -> bool {
+        match (self.status.state, self.line) {
+            (SchemaState::Match, WebLineVerdict::Unread) => false,
+            (SchemaState::Match, WebLineVerdict::Admitted | WebLineVerdict::Incompatible(_))
+            | (
+                SchemaState::Mismatch
+                | SchemaState::Absent
+                | SchemaState::ZeroX
+                | SchemaState::Unknown,
+                _,
+            ) => true,
+        }
+    }
+}
+
 #[async_trait]
 pub(crate) trait SchemaReader: Send + Sync {
-    async fn read(&self, expected_version: i64) -> Result<SchemaStatus, BrokerError>;
+    async fn read(&self, expected_version: i64) -> Result<ProbeReading, BrokerError>;
 }
 
 struct BrokerSchemaReader {
@@ -118,10 +167,41 @@ struct BrokerSchemaReader {
 
 #[async_trait]
 impl SchemaReader for BrokerSchemaReader {
-    async fn read(&self, expected_version: i64) -> Result<SchemaStatus, BrokerError> {
+    /// The schema and, for a matching schema, the release line, under one
+    /// caller deadline. A failed line read leaves the line unread (logged).
+    async fn read(&self, expected_version: i64) -> Result<ProbeReading, BrokerError> {
+        let deadline = self.broker.main_caller_deadline()?;
+        let status = self.read_status(expected_version, deadline).await?;
+        let line = match status.state {
+            SchemaState::Match => match self.broker.read_release_line_within(deadline).await {
+                Ok(reading) => web_line_verdict(reading, RELEASE_LINE),
+                Err(error) => {
+                    tracing::warn!(error = %error, "Release line probe failed: {error}");
+                    WebLineVerdict::Unread
+                }
+            },
+            SchemaState::Mismatch
+            | SchemaState::Absent
+            | SchemaState::ZeroX
+            | SchemaState::Unknown => WebLineVerdict::Unread,
+        };
+        Ok(ProbeReading { status, line })
+    }
+}
+
+impl BrokerSchemaReader {
+    /// The schema verdict, before `deadline`.
+    async fn read_status(
+        &self,
+        expected_version: i64,
+        deadline: crate::db::WorkDeadline,
+    ) -> Result<SchemaStatus, BrokerError> {
         let rows = self
             .broker
-            .query_main(&SCHEMA_TABLES.bind().value(&MIGRATIONS_TABLE).finish())
+            .query_main_within(
+                &SCHEMA_TABLES.bind().value(&MIGRATIONS_TABLE).finish(),
+                deadline,
+            )
             .await?;
         let row = one_row(rows, &SCHEMA_TABLES)?;
         let migrations_table: bool = column(&row, &SCHEMA_TABLES, "migrations_table")?;
@@ -134,7 +214,10 @@ impl SchemaReader for BrokerSchemaReader {
         }
 
         let statement: &TypedStatement = &STORED_VERSION;
-        let rows = self.broker.query_main(&statement.bind().finish()).await?;
+        let rows = self
+            .broker
+            .query_main_within(&statement.bind().finish(), deadline)
+            .await?;
         let row = one_row(rows, statement)?;
         let stored: i64 = column(&row, statement, "version")?;
         Ok(classify_stored_version(stored, expected_version))
@@ -183,8 +266,8 @@ fn classify_stored_version(stored: i64, expected_version: i64) -> SchemaStatus {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct CachedStatus {
-    status: SchemaStatus,
+struct CachedReading {
+    reading: ProbeReading,
     expires_at: Instant,
 }
 
@@ -192,7 +275,8 @@ pub struct SchemaProbe {
     reader: Arc<dyn SchemaReader>,
     expected_version: i64,
     ttl: Duration,
-    cached: RwLock<Option<CachedStatus>>,
+    failure_hold: Duration,
+    cached: RwLock<Option<CachedReading>>,
     refresh: Mutex<()>,
 }
 
@@ -202,6 +286,7 @@ impl SchemaProbe {
             Arc::new(BrokerSchemaReader { broker }),
             expected_schema_version(),
             SCHEMA_TTL,
+            PROBE_FAILURE_HOLD,
         )
     }
 
@@ -209,53 +294,71 @@ impl SchemaProbe {
         reader: Arc<dyn SchemaReader>,
         expected_version: i64,
         ttl: Duration,
+        failure_hold: Duration,
     ) -> Self {
         Self {
             reader,
             expected_version,
             ttl,
+            failure_hold,
             cached: RwLock::new(None),
             refresh: Mutex::new(()),
         }
     }
 
+    /// The schema verdict ([`Self::reading`]).
     pub async fn status(&self) -> SchemaStatus {
-        let now = Instant::now();
-        if let Some(cached) = *self.cached.read().await {
-            if now < cached.expires_at {
-                return cached.status;
-            }
-        }
+        self.reading().await.status
+    }
 
+    /// The schema and release line verdict: the kept reading while it is
+    /// fresh, else one probe read. A complete reading is kept for the TTL;
+    /// a failed read, or a reading whose line read failed, for
+    /// [`PROBE_FAILURE_HOLD`]. A failed read keeps the last reading, or the
+    /// unknown reading when none succeeded.
+    pub(crate) async fn reading(&self) -> ProbeReading {
+        if let Some(fresh) = self.fresh(Instant::now()).await {
+            return fresh;
+        }
         let _refresh = self.refresh.lock().await;
         let now = Instant::now();
-        if let Some(cached) = *self.cached.read().await {
-            if now < cached.expires_at {
-                return cached.status;
-            }
+        if let Some(fresh) = self.fresh(now).await {
+            return fresh;
         }
-
-        match self.reader.read(self.expected_version).await {
-            Ok(status) => {
-                *self.cached.write().await = Some(CachedStatus {
-                    status,
-                    expires_at: now + self.ttl,
-                });
-                status
+        let (reading, keep_for) = match self.reader.read(self.expected_version).await {
+            Ok(reading) => {
+                let keep_for = match reading.complete() {
+                    true => self.ttl,
+                    false => self.failure_hold,
+                };
+                (reading, keep_for)
             }
             Err(error) => {
                 tracing::warn!(error = %error, "Schema version probe failed: {error}");
-                self.cached
+                let kept = self
+                    .cached
                     .read()
                     .await
-                    .map(|cached| cached.status)
-                    .unwrap_or(SchemaStatus {
-                        state: SchemaState::Unknown,
-                        version: None,
-                        expected_version: self.expected_version,
-                    })
+                    .map_or(ProbeReading::unknown(self.expected_version), |cached| {
+                        cached.reading
+                    });
+                (kept, self.failure_hold)
             }
-        }
+        };
+        *self.cached.write().await = Some(CachedReading {
+            reading,
+            expires_at: now + keep_for,
+        });
+        reading
+    }
+
+    /// The kept reading when it is fresh at `now`.
+    async fn fresh(&self, now: Instant) -> Option<ProbeReading> {
+        self.cached
+            .read()
+            .await
+            .filter(|cached| now < cached.expires_at)
+            .map(|cached| cached.reading)
     }
 }
 

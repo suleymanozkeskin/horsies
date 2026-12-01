@@ -39,6 +39,7 @@ mod process_core;
 mod scheduler;
 mod seats;
 mod sends;
+mod upgrade;
 mod values;
 mod worker;
 mod workflows;

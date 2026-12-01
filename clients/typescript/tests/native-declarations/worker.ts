@@ -9,6 +9,7 @@ import type {
   LogBacklog,
   NativePreparedWorker,
   SeatIsolateMemory,
+  SupersededReasonName,
   WorkerAddon,
   WorkerBootCauseName,
   WorkerFailCauseName,
@@ -43,6 +44,7 @@ export const preparationMatches: Mutual<Generated.WorkerPreparation, WorkerPrepa
 export const seatIsolateMemoryMatches: Mutual<Generated.SeatIsolateMemory, SeatIsolateMemory> = true;
 export const bootCauseMatches: Mutual<Generated.WorkerBootCauseName, WorkerBootCauseName> = true;
 export const failCauseMatches: Mutual<Generated.WorkerFailCauseName, WorkerFailCauseName> = true;
+export const supersededReasonMatches: Mutual<Generated.SupersededReasonName, SupersededReasonName> = true;
 export const runEndedMatches: Mutual<Generated.WorkerRunEnded, WorkerRunEnded> = true;
 export const stepMatches: Mutual<Generated.ConnectivityStep, ConnectivityStep> = true;
 export const liveCheckMatches: Mutual<Generated.LiveCheckOutcome, LiveCheckOutcome> = true;

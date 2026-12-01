@@ -429,6 +429,23 @@ export function rawKeyConflict(taskName: string): RawCatalogError {
   };
 }
 
+/** The class of a send that the release line refused. */
+export type ReleaseLineSendClass = "TaskSendReleaseLineAdvanced" | "TaskSendReleaseLineNotYetAdvanced";
+
+/** A raw send error of `className`: the stored line `Settled(3)`, the line of this build 2. */
+export function rawReleaseLineRefused(taskName: string, className: ReleaseLineSendClass): RawCatalogError {
+  return {
+    class: className,
+    slots: [
+      { name: "task_id", value: { kind: "uuid", text: TASK_ID } },
+      { name: "payload", value: { kind: "sendPayload", fields: payloadFields(taskName) } },
+      { name: "message", value: { kind: "text", text: "the release line refused the write" } },
+      { name: "stored", value: { kind: "text", text: "Settled(3)" } },
+      { name: "own_line", value: { kind: "integer", value: 2n } },
+    ],
+  };
+}
+
 /** A raw `TaskSendPayloadTooLarge`. */
 export function rawPayloadTooLarge(): RawCatalogError {
   return {

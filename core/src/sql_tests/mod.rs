@@ -22,6 +22,7 @@ mod installation_sql;
 mod lifecycle_record_sql;
 mod monitoring_timing_sql;
 mod release_line_sql;
+mod rerun_in_sql;
 mod retry_count_rule;
 mod send_in_sql;
 mod terminalization_functions;

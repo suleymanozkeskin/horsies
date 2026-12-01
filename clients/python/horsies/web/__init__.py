@@ -42,6 +42,7 @@ from horsies.web.app import (  # noqa: E402 - must follow the extra guard
     create_monitoring_app,
 )
 from horsies.web.schema import (  # noqa: E402 - must follow the extra guard
+    RELEASE_LINE_INCOMPATIBLE,
     SCHEMA_INCOMPATIBLE,
     SCHEMA_UNKNOWN,
     SchemaIncompatible,
@@ -62,6 +63,7 @@ from horsies.web.authorization import (  # noqa: E402 - must follow the extra gu
 __all__ = [
     'INTENT_HEADER',
     'INTENT_VALUE',
+    'RELEASE_LINE_INCOMPATIBLE',
     'SCHEMA_INCOMPATIBLE',
     'SCHEMA_UNKNOWN',
     'SchemaIncompatible',

@@ -6,10 +6,11 @@
 // - The prepare of a plain send does no I/O: the main thread computes it at once. It goes at once and takes no place of
 //   the in-flight bound, but the prepares that wait for their answer have their own bound of the same value
 //   (`opsWaiting`).
-// - A send in the caller's transaction is admitted work: before its prepare goes, it takes a place of its own bound of
-//   the same value (`opsWaiting`), and it keeps that place until the send ends. The answer of its row and the
-//   classification of its driver failure come after the statement ran in the caller's transaction: they go at once,
-//   past every bound, on the place of their send. So a full relay never answers after the statement.
+// - A send or a rerun in the caller's transaction is admitted work: before its prepare goes, it takes a place of its own
+//   bound of the same value (`opsWaiting`), and it keeps that place until the command ends. The answer of a row, the
+//   decision on the row of a rerun's first statement, and the classification of a driver failure come after a
+//   statement ran in the caller's transaction: they go at once, past every bound, on the place of their command. So a
+//   full relay never answers after a statement.
 // - A bound that is hit is an expected failure, and a full relay is one state: the operation is not sent, and no
 //   statement ran in the caller's transaction, so nothing is read or written, and it may run again. Every operation
 //   past a bound gets the one answer `SEAT_RELAY_FULL`, retryable, whose text names the bound and its value
@@ -50,9 +51,14 @@ function sendInLane(kind: Extract<SeatRequest, { readonly area: "sendIn" }>["ope
   switch (kind) {
     case "prepare":
     case "commandResult":
+    case "rerunPrepare":
+    case "rerunCommandResult":
       return "waitsForIo";
     case "answer":
     case "failure":
+    case "rerunDecide":
+    case "rerunAnswer":
+    case "rerunFailure":
       return "followsAdmission";
     default:
       return unreachable(kind, "sendInLane");

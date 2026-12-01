@@ -136,7 +136,8 @@ bun test
 # (`node:test`) and start the bin on Node and on Bun. The seat isolates of SHARED_THREAD
 # children run on Node, so their tests run there too, and so do the tests of a send in the
 # caller's transaction (its seat relay path) and of the caller adapters, which a seat body
-# calls. The import that selects the open step of the platform package resolves by runtime,
+# calls. A rerun in the caller's transaction shares the send-in folder and its seat relay path.
+# The import that selects the open step of the platform package resolves by runtime,
 # so its test runs on Node too.
 print_step_title "Run the codec, wire type, zod adapter, child, seat, send-in, caller adapter, workflow, telemetry, schedule, tool, platform open and stored-form tests on Node"
 node --test 'tests/runtime/native-platform-open.test.ts' 'tests/unit/codec/**/*.test.ts' 'tests/unit/wire/**/*.test.ts' 'tests/unit/zod/**/*.test.ts' 'tests/unit/child/**/*.test.ts' 'tests/unit/seats/**/*.test.ts' 'tests/unit/send-in/**/*.test.ts' 'tests/unit/caller/**/*.test.ts' 'tests/unit/workflow/**/*.test.ts' 'tests/unit/telemetry/**/*.test.ts' 'tests/unit/schedules/**/*.test.ts' 'tests/unit/tools/**/*.test.ts' 'tests/stored-forms/**/*.test.ts'

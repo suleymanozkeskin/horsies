@@ -7,9 +7,9 @@ import { processCliDeps, runCli } from "./run.ts";
 export interface Cli {
   /**
    * Run the command that the argument after the entry script names for `app` (`worker`, `check`, `scheduler`, `web`,
-   * `metrics`), then end the process with the command's exit code: 0 after an operator stop or a passing check, 1 for
-   * a failure, 2 for arguments that do not parse. Every process of the app runs the same entry: the worker starts each
-   * child with it.
+   * `metrics`, `upgrade`), then end the process with the command's exit code: 0 after an operator stop, a passing
+   * check or an upgrade that ends with the database at this build's release line, 1 for a failure, 2 for arguments
+   * that do not parse. Every process of the app runs the same entry: the worker starts each child with it.
    */
   run(app: Horsies): Promise<number>;
 }

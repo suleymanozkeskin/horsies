@@ -26,7 +26,9 @@
 //!
 //! - `#[error_slot(slot_type = "Type")]`, with `hidden` for a field that the
 //!   text form of the class leaves out: an instance field. `Type` is a
-//!   variant of `horsies_core::error_catalog::SlotType`.
+//!   variant of `horsies_core::error_catalog::SlotType`. With `slot_type =
+//!   "Str"`, the key `display` takes the text of a typed field from its
+//!   `Display` (`SlotData::Text`) in place of a `str` field.
 //! - `#[error_slot(cause)]`: the typed cause that the `cause` slot is
 //!   built from (`horsies_core::error_catalog::ExceptionCause`). A variant
 //!   has at most one, and only with `cause = "..."`.
@@ -302,7 +304,9 @@ fn field_slots(fields: &[VariantField]) -> Vec<TokenStream> {
         .iter()
         .filter_map(|field| match &field.slot {
             FieldSlot::Skip | FieldSlot::Cause => None,
-            FieldSlot::Slot { slot_type, repr } => {
+            FieldSlot::Slot {
+                slot_type, repr, ..
+            } => {
                 let name_text = field.ident.to_string();
                 let slot_type = Ident::new(slot_type, Span::call_site());
                 let repr = match repr {
@@ -360,26 +364,48 @@ fn values_arm(variant: &Variant) -> syn::Result<TokenStream> {
         )),
     }
     for field in &fields {
-        let FieldSlot::Slot { slot_type, .. } = &field.slot else {
+        let FieldSlot::Slot {
+            slot_type, form, ..
+        } = &field.slot
+        else {
             continue;
         };
         let name = &field.ident;
         bound.push(name);
-        let data = match slot_type.as_str() {
-            "Str" => quote!(::horsies_core::error_catalog::SlotData::Str(
+        let data = match (slot_type.as_str(), *form) {
+            ("Str", ValueForm::Display) => quote!(::horsies_core::error_catalog::SlotData::Text(
+                ::std::string::ToString::to_string(#name)
+            )),
+            (_, ValueForm::Display) => {
+                return Err(syn::Error::new_spanned(
+                    name,
+                    "error_slot takes display only with slot_type = \"Str\"",
+                ))
+            }
+            ("Str", ValueForm::Field) => quote!(::horsies_core::error_catalog::SlotData::Str(
                 ::core::convert::AsRef::<str>::as_ref(#name)
             )),
-            "Bool" => quote!(::horsies_core::error_catalog::SlotData::Bool(*#name)),
-            "Int" => quote!(::horsies_core::error_catalog::SlotData::Int(
+            ("Bool", ValueForm::Field) => {
+                quote!(::horsies_core::error_catalog::SlotData::Bool(*#name))
+            }
+            ("Int", ValueForm::Field) => quote!(::horsies_core::error_catalog::SlotData::Int(
                 ::core::convert::Into::<i128>::into(*#name)
             )),
-            "TaskSendPayload" => quote!(::horsies_core::error_catalog::SlotData::TaskSendPayload(
-                ::core::borrow::Borrow::<::horsies_core::TaskSendPayload>::borrow(#name)
-            )),
-            "Uuid" => quote!(::horsies_core::error_catalog::SlotData::Uuid(*#name)),
-            "UuidText" => quote!(::horsies_core::error_catalog::SlotData::UuidText(*#name)),
-            "TaskStatus" => quote!(::horsies_core::error_catalog::SlotData::member(#name)),
-            other => {
+            ("TaskSendPayload", ValueForm::Field) => {
+                quote!(::horsies_core::error_catalog::SlotData::TaskSendPayload(
+                    ::core::borrow::Borrow::<::horsies_core::TaskSendPayload>::borrow(#name)
+                ))
+            }
+            ("Uuid", ValueForm::Field) => {
+                quote!(::horsies_core::error_catalog::SlotData::Uuid(*#name))
+            }
+            ("UuidText", ValueForm::Field) => {
+                quote!(::horsies_core::error_catalog::SlotData::UuidText(*#name))
+            }
+            ("TaskStatus", ValueForm::Field) => {
+                quote!(::horsies_core::error_catalog::SlotData::member(#name))
+            }
+            (other, ValueForm::Field) => {
                 return Err(syn::Error::new_spanned(
                     name,
                     format!("ErrorClassValues has no value form for the slot type {other}"),
@@ -433,12 +459,23 @@ enum FieldSlot {
     Slot {
         slot_type: String,
         repr: Repr,
+        form: ValueForm,
     },
+}
+
+/// How `ErrorClassValues` reads the value of a slot field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueForm {
+    /// The field holds the value in the form of its slot type.
+    Field,
+    /// A `Str` slot: the text of the field's `Display`.
+    Display,
 }
 
 fn slot_of_field(attrs: &[Attribute], name: &Ident) -> syn::Result<FieldSlot> {
     let mut slot_type: Option<String> = None;
     let mut repr = Repr::Shown;
+    let mut form = ValueForm::Field;
     let mut skip = false;
     let mut cause = false;
     let mut seen = false;
@@ -467,12 +504,13 @@ fn slot_of_field(attrs: &[Attribute], name: &Ident) -> syn::Result<FieldSlot> {
                     }
                 }
                 "hidden" => repr = Repr::Hidden,
+                "display" => form = ValueForm::Display,
                 "skip" => skip = true,
                 "cause" => cause = true,
                 _ => {
-                    return Err(
-                        meta.error("the error_slot keys are slot_type, hidden, skip and cause")
-                    )
+                    return Err(meta.error(
+                        "the error_slot keys are slot_type, hidden, display, skip and cause",
+                    ))
                 }
             }
             Ok(())
@@ -485,7 +523,17 @@ fn slot_of_field(attrs: &[Attribute], name: &Ident) -> syn::Result<FieldSlot> {
         )),
         (true, true, false, None) => Ok(FieldSlot::Skip),
         (true, false, true, None) => Ok(FieldSlot::Cause),
-        (true, false, false, Some(slot_type)) => Ok(FieldSlot::Slot { slot_type, repr }),
+        (true, false, false, Some(slot_type)) => match (form, slot_type.as_str()) {
+            (ValueForm::Display, "Str") | (ValueForm::Field, _) => Ok(FieldSlot::Slot {
+                slot_type,
+                repr,
+                form,
+            }),
+            (ValueForm::Display, _) => Err(syn::Error::new_spanned(
+                name,
+                "error_slot takes display only with slot_type = \"Str\"",
+            )),
+        },
         (true, false, false, None) => Err(syn::Error::new_spanned(
             name,
             "error_slot needs slot_type = \"...\", cause or skip",

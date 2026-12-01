@@ -103,6 +103,8 @@ app.implement(startReport, async ({ region }, { ok, err }) => {
     case "WORKFLOW_ID_CONFLICT":
     case "WORKFLOW_COMMAND_CONFLICT":
     case "ENQUEUE_FAILED":
+    case "RELEASE_LINE_ADVANCED":
+    case "RELEASE_LINE_NOT_YET_ADVANCED":
     case "SEAT_RELAY_FULL":
       return err({ code: "START_FAILED", message: sendErrorText(started.error) });
     default: {

@@ -192,6 +192,7 @@ fn test_held_ends() -> HeldEnds {
             )
             .expect("a budget in its bound"),
         ),
+        crate::worker::reconnect_flush::LockRegains::new(),
         WorkerTelemetry::Off,
     )
 }
@@ -1314,7 +1315,7 @@ async fn a_start_on_a_database_of_another_line_tries_no_lock() {
     assert!(
         matches!(
             refused,
-            LivenessStartError::ReleaseLine(LivenessLineRefusal::Superseded { own: line, stored })
+            LivenessStartError::ReleaseLine(LivenessLineRefusal::Superseded { own_line: line, stored })
                 if line.as_sql() == own
                     && stored == crate::broker::release_line::LineStage::AdvanceRequested {
                         from: line,
@@ -1371,7 +1372,7 @@ async fn request_advance_away_from_this_line(pool: &TestPool) -> LivenessLineRef
     .expect("request an advance away from this build's line");
     assert_eq!(requested, "REQUESTED");
     LivenessLineRefusal::Superseded {
-        own,
+        own_line: own,
         stored: crate::broker::release_line::LineStage::AdvanceRequested {
             from: own,
             to: crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
@@ -2078,4 +2079,64 @@ async fn a_probe_that_reads_a_line_below_the_worker_stops_it_and_keeps_its_row()
     assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
     wait_for_release(&pool, &worker_id).await;
     drop(started.holder);
+}
+
+/// The end of a stopped lock for each state of its line watch: at its own
+/// line, released (exit 0); an advance requested from its line, superseded
+/// to the target; a database past its line, advanced while running to the
+/// settled line or the target (exit 82: before this rule the stop gave
+/// `Released`, exit 0); a line that does not admit it, not admitted.
+#[test]
+fn the_end_of_a_stopped_lock_follows_what_its_line_watch_saw() {
+    use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
+
+    let next = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line");
+    let after = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 2).expect("the line after");
+    assert_eq!(liveness_end_of(LineSeen::AtOwnLine), LivenessEnd::Released);
+    assert_eq!(
+        liveness_end_of(LineSeen::Draining { to: next }),
+        LivenessEnd::Superseded { to: next }
+    );
+    let settled_past = LineStage::Settled { line: next };
+    assert_eq!(
+        liveness_end_of(LineSeen::AdvancedWhileRunning {
+            stored: settled_past
+        }),
+        LivenessEnd::AdvancedWhileRunning {
+            stored: settled_past,
+            to_line: next,
+        }
+    );
+    let migrating = LineStage::Migrating {
+        from: RELEASE_LINE,
+        to: next,
+    };
+    assert_eq!(
+        liveness_end_of(LineSeen::AdvancedWhileRunning { stored: migrating }),
+        LivenessEnd::AdvancedWhileRunning {
+            stored: migrating,
+            to_line: next,
+        }
+    );
+    let requested_above = LineStage::AdvanceRequested {
+        from: next,
+        to: after,
+    };
+    assert_eq!(
+        liveness_end_of(LineSeen::AdvancedWhileRunning {
+            stored: requested_above
+        }),
+        LivenessEnd::AdvancedWhileRunning {
+            stored: requested_above,
+            to_line: after,
+        }
+    );
+    assert_eq!(
+        liveness_end_of(LineSeen::NotAdmitted {
+            stored: LineStage::NotSettled
+        }),
+        LivenessEnd::LineNotAdmitted {
+            stored: LineStage::NotSettled
+        }
+    );
 }

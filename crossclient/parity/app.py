@@ -28,12 +28,14 @@ from datetime import timedelta
 import asyncio
 import os
 import time
+from typing import Final
 
 from pydantic import SecretStr
 
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
+from horsies.core.models.app_database import SameAsHorsiesDatabase
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.queues import QueueMode
@@ -85,6 +87,10 @@ def _database_url() -> str:
     return value
 
 
+APP_DATABASE: Final = 'core'
+"""The app database of the rerun in the caller's transaction: the parity
+database itself."""
+
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
     idempotency_key_horizon=timedelta(days=1),
@@ -110,6 +116,7 @@ config = AppConfig(
         check_interval_seconds=SCHEDULE_CHECK_INTERVAL_S,
     ),
     worker_profiles=WORKER_PROFILES,
+    app_databases={APP_DATABASE: SameAsHorsiesDatabase()},
 )
 
 app = Horsies(config)

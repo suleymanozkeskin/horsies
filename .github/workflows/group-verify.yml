@@ -1037,8 +1037,8 @@ jobs:
   # tree must pass, the command on the mutated tree must fail
   # (.github/scripts/group_verify.py run). The job has every toolchain of the
   # suites and a PostgreSQL 16 server; the command builds what it needs.
-  # max-parallel 8 leaves room under the 20 concurrent jobs of the free plan
-  # for the suite jobs of the same run. An entry runs its command twice, each
+  # max-parallel 16: jobs above the concurrent-job limit of the plan wait in
+  # the queue, so the suite jobs of the same run still start. An entry runs its command twice, each
   # run bounded by its timeout_minutes (at most 60), inside the job timeout.
   revert:
     name: revert (${{ matrix.id }})
@@ -1050,7 +1050,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 16
       matrix:
         id: ${{ fromJSON(needs.revert-plan.outputs.ids) }}
     env:

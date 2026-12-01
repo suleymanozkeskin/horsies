@@ -145,6 +145,8 @@ from horsies.core.brokers.result_types import (
     DatabaseInvalidTaskOptions,
     DatabaseNotAttached,
     DatabasePayloadMismatch,
+    DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNotYetAdvanced,
     DatabaseResult,
     DatabaseSyncCallError,
 )
@@ -155,6 +157,8 @@ from horsies.core.models.task_send_types import (
     TaskSendPayload,
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
+    TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineNotYetAdvanced,
     TaskSendResendable,
     TaskSendResult,
     TaskSendSuppressed,
@@ -304,6 +308,8 @@ type _BrokerSendError = (
     | TaskSendPayloadMismatch
     | TaskSendIdempotencyKeyConflict
     | TaskSendAsyncContext
+    | TaskSendReleaseLineAdvanced
+    | TaskSendReleaseLineNotYetAdvanced
 )
 
 
@@ -1253,6 +1259,30 @@ def _map_broker_err(
                 message=message,
                 retryable=retryable,
                 cause=exception,
+            )
+        case DatabaseReleaseLineAdvanced(
+            message=message,
+            stored=stored,
+            own_line=own_line,
+        ):
+            return TaskSendReleaseLineAdvanced(
+                task_id=task_id,
+                payload=payload,
+                message=message,
+                stored=stored,
+                own_line=own_line,
+            )
+        case DatabaseReleaseLineNotYetAdvanced(
+            message=message,
+            stored=stored,
+            own_line=own_line,
+        ):
+            return TaskSendReleaseLineNotYetAdvanced(
+                task_id=task_id,
+                payload=payload,
+                message=message,
+                stored=stored,
+                own_line=own_line,
             )
         case _ as unreachable:
             assert_never(unreachable)
@@ -3073,14 +3103,19 @@ def create_task_wrapper(
     ) -> Result[tuple[UUID, TaskSendPayload], TaskSendValidationFailed]:
         """Check that a resendable error's payload belongs to this task.
 
-        The parameter type admits ``TaskSendEnqueueFailed`` and
-        ``TaskSendAsyncContext``; each carries its task id and payload. Another variant, passed by a caller
+        The parameter type admits ``TaskSendEnqueueFailed``,
+        ``TaskSendAsyncContext`` and ``TaskSendReleaseLineNotYetAdvanced``;
+        each carries its task id and payload. Another variant, passed by a caller
         without a type checker, fails an assertion that names it. Refused: a
         payload of another task. A payload with a delay is sent again with
         its delay. Returns ``Ok((task_id, payload))``.
         """
         match error:
-            case TaskSendEnqueueFailed() | TaskSendAsyncContext():
+            case (
+                TaskSendEnqueueFailed()
+                | TaskSendAsyncContext()
+                | TaskSendReleaseLineNotYetAdvanced()
+            ):
                 pass
             case _ as refused:
                 assert_never(refused)

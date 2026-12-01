@@ -21,6 +21,8 @@ export const DatabaseErrorCode = {
   INVALID_INPUT: "INVALID_INPUT",
   LISTENER_DISABLED: "LISTENER_DISABLED",
   WAIT_INSIDE_TASK: "WAIT_INSIDE_TASK",
+  RELEASE_LINE_ADVANCED: "RELEASE_LINE_ADVANCED",
+  RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
 } as const;
 
 export type DatabaseErrorCode = (typeof DatabaseErrorCode)[keyof typeof DatabaseErrorCode];

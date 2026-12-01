@@ -1855,8 +1855,9 @@ class WorkflowSpec(Generic[OutT]):
     ) -> 'Result[str, WorkflowStartValidationFailed]':
         """Check that a retryable start error belongs to this workflow.
 
-        The parameter type admits ``WorkflowStartEnqueueFailed`` and
-        ``WorkflowStartAsyncContext``; each carries the id of its start. Another variant, passed by a caller
+        The parameter type admits ``WorkflowStartEnqueueFailed``,
+        ``WorkflowStartAsyncContext`` and
+        ``WorkflowStartReleaseLineNotYetAdvanced``; each carries the id of its start. Another variant, passed by a caller
         without a type checker, fails an assertion that names it. Refused: an
         error of another workflow. Returns ``Ok(workflow_id)``.
         """
@@ -1864,12 +1865,17 @@ class WorkflowSpec(Generic[OutT]):
         from horsies.core.workflows.start_types import (
             WorkflowStartAsyncContext,
             WorkflowStartEnqueueFailed,
+            WorkflowStartReleaseLineNotYetAdvanced,
             WorkflowStartValidationFailed,
         )
         from horsies.core.types.result import Ok as _Ok, Err as _Err
 
         match error:
-            case WorkflowStartEnqueueFailed() | WorkflowStartAsyncContext():
+            case (
+                WorkflowStartEnqueueFailed()
+                | WorkflowStartAsyncContext()
+                | WorkflowStartReleaseLineNotYetAdvanced()
+            ):
                 pass
             case _ as refused:
                 assert_never(refused)
@@ -1897,7 +1903,8 @@ class WorkflowSpec(Generic[OutT]):
         from the clock) is another start command and returns
         ``WorkflowStartCommandConflict``.
 
-        Accepts ``ENQUEUE_FAILED`` and ``ASYNC_CONTEXT`` errors
+        Accepts ``ENQUEUE_FAILED``, ``ASYNC_CONTEXT`` and
+        ``RELEASE_LINE_NOT_YET_ADVANCED`` errors
         (``WorkflowStartResendable``). The start runs as in ``start()``.
 
         Args:

@@ -49,8 +49,8 @@ use horsies_core::{
     DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS, DEFAULT_SCHEDULE_ENABLED, DEFAULT_SCHEDULE_TIMEZONE,
     IDEMPOTENCY_KEY_MAX_BYTES, IDEMPOTENCY_WINDOW_MAX_DAYS, LIVENESS_LOCK_LOST_EXIT_CODE,
     MAX_CHECK_SUBWORKFLOW_BUILDS, MAX_SUBWORKFLOW_DEPTH, MAX_WAIT_LIMIT_MS,
-    RUNNER_HEARTBEAT_LOST_EXIT_CODE, TASK_LIST_BOUND, WORKER_HISTORY_ROW_BOUND,
-    WORKER_PING_WAIT_BOUND,
+    RELEASE_LINE_SUPERSEDED_EXIT_CODE, RUNNER_HEARTBEAT_LOST_EXIT_CODE, TASK_LIST_BOUND,
+    WORKER_HISTORY_ROW_BOUND, WORKER_PING_WAIT_BOUND,
 };
 
 use crate::output::{catalog_file, GeneratedFile};
@@ -153,7 +153,7 @@ const MONITORING_CONSTANTS: [PublishedConstant; 10] = [
 /// The stem of the module of the monitoring bounds.
 const MONITORING_BOUNDS_MODULE: &str = "monitoring_bounds";
 
-const EXIT_CODE_CONSTANTS: [PublishedConstant; 13] = [
+const EXIT_CODE_CONSTANTS: [PublishedConstant; 14] = [
     PublishedConstant::Integer {
         name: "PARENT_GONE_EXIT_CODE",
         value: PARENT_GONE_EXIT_CODE as i128,
@@ -197,6 +197,10 @@ const EXIT_CODE_CONSTANTS: [PublishedConstant; 13] = [
     PublishedConstant::Integer {
         name: "MEMORY_LIMIT_EXIT_CODE",
         value: MEMORY_LIMIT_EXIT_CODE as i128,
+    },
+    PublishedConstant::Integer {
+        name: "RELEASE_LINE_SUPERSEDED_EXIT_CODE",
+        value: RELEASE_LINE_SUPERSEDED_EXIT_CODE as i128,
     },
     PublishedConstant::Integer {
         name: "CLAIM_LEASE_ENDED_EXIT_CODE",
@@ -745,6 +749,10 @@ mod tests {
             ("LIVENESS_LOCK_LOST_EXIT_CODE", LIVENESS_LOCK_LOST_EXIT_CODE),
             ("CORE_STOPPED_EXIT_CODE", CORE_STOPPED_EXIT_CODE),
             ("MEMORY_LIMIT_EXIT_CODE", MEMORY_LIMIT_EXIT_CODE),
+            (
+                "RELEASE_LINE_SUPERSEDED_EXIT_CODE",
+                RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+            ),
             ("CLAIM_LEASE_ENDED_EXIT_CODE", CLAIM_LEASE_ENDED_EXIT_CODE),
             ("CHILD_HOOK_FAILED_EXIT_CODE", CHILD_HOOK_FAILED_EXIT_CODE),
         ] {
@@ -753,11 +761,11 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(text.matches("export const ").count(), 13);
+        assert_eq!(text.matches("export const ").count(), 14);
     }
 
     /// The exit code module names every code of a child of the protocol,
-    /// once, and the two codes of the worker process.
+    /// once, and the three codes of the worker process.
     #[test]
     fn the_exit_codes_are_every_code_of_the_core_and_distinct() {
         let values: BTreeSet<i128> = EXIT_CODE_CONSTANTS
@@ -779,6 +787,7 @@ mod tests {
             .collect();
         expected.insert(i128::from(RUNNER_HEARTBEAT_LOST_EXIT_CODE));
         expected.insert(i128::from(LIVENESS_LOCK_LOST_EXIT_CODE));
+        expected.insert(i128::from(RELEASE_LINE_SUPERSEDED_EXIT_CODE));
         assert_eq!(values, expected);
     }
 

@@ -16,6 +16,7 @@ from horsies._catalog.exit_codes import (
     BOOT_FAILED_EXIT_CODE,
     LIVENESS_LOCK_LOST_EXIT_CODE,
     PROTOCOL_MISMATCH_EXIT_CODE,
+    RELEASE_LINE_SUPERSEDED_EXIT_CODE,
     REPARENT_FAILED_EXIT_CODE,
     RUNNER_HEARTBEAT_LOST_EXIT_CODE,
     STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
@@ -130,3 +131,19 @@ def test_each_cli_page_lists_the_liveness_lock_exit(page: Path) -> None:
 
     assert LIVENESS_LOCK_LOST_EXIT_CODE in rows
     assert 'liveness lock' in rows[LIVENESS_LOCK_LOST_EXIT_CODE][1]
+
+
+@pytest.mark.parametrize(
+    'page',
+    CLI_PAGES,
+    ids=lambda page: str(page.relative_to(REPO)),
+)
+def test_each_cli_page_lists_the_superseded_exit(page: Path) -> None:
+    text = page.read_text()
+    rows = _table_rows(_section(text, '## Exit Codes'))
+
+    assert RELEASE_LINE_SUPERSEDED_EXIT_CODE == 82
+    assert RELEASE_LINE_SUPERSEDED_EXIT_CODE in rows
+    assert 'superseded, do not restart' in rows[RELEASE_LINE_SUPERSEDED_EXIT_CODE][1]
+    assert 'RestartPreventExitStatus=82' in text
+    assert 'abandoned advance request' in text.lower()

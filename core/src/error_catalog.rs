@@ -184,6 +184,9 @@ pub struct SlotValue<'a> {
 pub enum SlotData<'a> {
     /// Text.
     Str(&'a str),
+    /// Text that the core writes from a typed field (its `Display`): the
+    /// slot type is [`SlotType::Str`], as for [`SlotData::Str`].
+    Text(String),
     /// A truth value.
     Bool(bool),
     /// A whole number: any integer field of 64 bits or less, widened.
@@ -696,6 +699,8 @@ pub const ERROR_UNIONS: &[ErrorUnion] = &[ErrorUnion {
         "DatabaseIdempotencyKeyConflict",
         "DatabaseInvalidTaskOptions",
         "DatabaseInvalidInput",
+        "DatabaseReleaseLineAdvanced",
+        "DatabaseReleaseLineNotYetAdvanced",
     ],
 }];
 
@@ -975,6 +980,8 @@ mod tests {
                 "TaskSendPayloadMismatch",
                 "TaskSendPayloadTooLarge",
                 "TaskSendIdempotencyKeyConflict",
+                "TaskSendReleaseLineAdvanced",
+                "TaskSendReleaseLineNotYetAdvanced",
             ]
         );
     }
@@ -1692,6 +1699,19 @@ mod tests {
         assert!(!failed.retryable());
     }
 
+    /// A stored line above this build's line: the database admits a newer
+    /// line.
+    fn newer_stored_line() -> crate::broker::release_line::StoredLine {
+        crate::broker::release_line::StoredLine::Stage(
+            crate::broker::release_line::LineStage::Settled {
+                line: crate::broker::release_line::ReleaseLine::from_stored(
+                    crate::RELEASE_LINE.as_sql() + 1,
+                )
+                .expect("the next line is a release line"),
+            },
+        )
+    }
+
     /// One value of each variant of the broker catalog, each built by the
     /// constructor of its code where it has one.
     fn every_broker_error() -> Vec<DatabaseOperationError> {
@@ -1729,6 +1749,16 @@ mod tests {
             },
             DatabaseOperationError::WaitInsideTask {
                 message: "wait inside a task".to_owned(),
+            },
+            DatabaseOperationError::ReleaseLineAdvanced {
+                message: "the database admits a newer line".to_owned(),
+                stored: newer_stored_line(),
+                own_line: crate::RELEASE_LINE,
+            },
+            DatabaseOperationError::ReleaseLineNotYetAdvanced {
+                message: "the database does not admit this line yet".to_owned(),
+                stored: crate::broker::release_line::StoredLine::NoSchema,
+                own_line: crate::RELEASE_LINE,
             },
         ]
     }
@@ -2260,6 +2290,20 @@ mod tests {
                 message: "the key is held".to_owned(),
                 owner_task_id: TASK,
             },
+            TaskSendError::ReleaseLineAdvanced {
+                task_id: TASK,
+                payload: payload(),
+                message: "the database admits a newer line".to_owned(),
+                stored: newer_stored_line(),
+                own_line: crate::RELEASE_LINE,
+            },
+            TaskSendError::ReleaseLineNotYetAdvanced {
+                task_id: TASK,
+                payload: payload(),
+                message: "the database does not admit this line yet".to_owned(),
+                stored: crate::broker::release_line::StoredLine::NoSchema,
+                own_line: crate::RELEASE_LINE,
+            },
         ]
     }
 
@@ -2290,6 +2334,20 @@ mod tests {
                 message: "sync call inside a loop".to_owned(),
                 workflow_name: name(),
                 workflow_id: WORKFLOW,
+            },
+            WorkflowStartError::ReleaseLineAdvanced {
+                message: "the database admits a newer line".to_owned(),
+                workflow_name: name(),
+                workflow_id: WORKFLOW,
+                stored: newer_stored_line(),
+                own_line: crate::RELEASE_LINE,
+            },
+            WorkflowStartError::ReleaseLineNotYetAdvanced {
+                message: "the database does not admit this line yet".to_owned(),
+                workflow_name: name(),
+                workflow_id: WORKFLOW,
+                stored: crate::broker::release_line::StoredLine::NoSchema,
+                own_line: crate::RELEASE_LINE,
             },
         ]
     }
@@ -2359,6 +2417,6 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 23);
+        assert_eq!(checked, 29);
     }
 }

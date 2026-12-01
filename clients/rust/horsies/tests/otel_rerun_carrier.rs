@@ -14,12 +14,11 @@
 #![cfg(all(feature = "otel", feature = "tokio-postgres"))]
 #![allow(clippy::unwrap_used)]
 
-use chrono::Utc;
 use horsies::rerun::{
-    rerun_task_in, EnqueueRetention, RegisteredTaskCodes, RerunCommand, RerunEnqueuePolicy,
-    RerunOutcome, TokioPostgresCaller,
+    rerun_task_in, EnqueueRetention, RerunCommand, RerunEnqueuePolicy, RerunOutcome,
+    TokioPostgresCaller,
 };
-use horsies::{AppConfig, Horsies};
+use horsies::{AppConfig, AppDatabase, AppDatabases, AppTransaction, Horsies};
 use horsies_core::{OperationalCode, TaskError, TaskResult};
 use opentelemetry::global;
 use opentelemetry::trace::{
@@ -147,6 +146,21 @@ fn enqueued(outcome: &RerunOutcome, source: Uuid) -> Uuid {
     }
 }
 
+/// An app on `database` that declares the app database `core`, the
+/// horsies database itself.
+fn app_of(database: &TestDatabase) -> Horsies {
+    Horsies::new(AppConfig {
+        app_databases: AppDatabases::new([("core", AppDatabase::same_as_horsies_database())])
+            .unwrap(),
+        ..AppConfig::from_database_url(
+            database.url(),
+            horsies::OutageTolerance::none(),
+            horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
+        )
+    })
+    .unwrap()
+}
+
 /// The stored carrier and trace id of the live task `task_id`.
 async fn stored_trace(database: &TestDatabase, task_id: Uuid) -> (Option<String>, Option<Vec<u8>>) {
     let row = database
@@ -169,21 +183,23 @@ async fn a_rerun_in_the_caller_transaction_stores_the_carrier_of_the_current_spa
     let database = TestDatabase::create().await;
     let source = seed_failed_source(&database).await;
     let command = RerunCommand::new(source, None, None);
+    let app = app_of(&database);
+    let core = app.app_database("core").unwrap();
     let mut client = database.connect().await;
 
     let mut transaction = client.transaction().await.unwrap();
+    let mut caller = TokioPostgresCaller::new(&mut transaction);
     let traced = rerun_task_in(
-        &mut TokioPostgresCaller::new(&mut transaction),
+        &app,
+        &mut AppTransaction::new(&mut caller, &core),
         &command,
         &policy(),
-        &RegisteredTaskCodes::NONE,
-        Utc::now(),
     )
     .with_context(caller_context())
     .await
     .unwrap();
     transaction.commit().await.unwrap();
-    let traced_id = enqueued(&traced, source);
+    let traced_id = traced.command_id().as_uuid();
     assert_eq!(
         stored_trace(&database, traced_id).await,
         (
@@ -193,17 +209,17 @@ async fn a_rerun_in_the_caller_transaction_stores_the_carrier_of_the_current_spa
     );
 
     let mut transaction = client.transaction().await.unwrap();
+    let mut caller = TokioPostgresCaller::new(&mut transaction);
     let untraced = rerun_task_in(
-        &mut TokioPostgresCaller::new(&mut transaction),
+        &app,
+        &mut AppTransaction::new(&mut caller, &core),
         &command,
         &policy(),
-        &RegisteredTaskCodes::NONE,
-        Utc::now(),
     )
     .await
     .unwrap();
     transaction.commit().await.unwrap();
-    let untraced_id = enqueued(&untraced, source);
+    let untraced_id = untraced.command_id().as_uuid();
     assert_eq!(stored_trace(&database, untraced_id).await, (None, None));
 
     drop(client);

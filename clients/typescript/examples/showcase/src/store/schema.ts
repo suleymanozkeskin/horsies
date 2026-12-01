@@ -75,7 +75,7 @@ export const SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS acme_reruns (
     rerun_id       text PRIMARY KEY,
     source_task_id text NOT NULL,
-    new_task_id    text NOT NULL,
+    command_id     text NOT NULL,
     reason         text NOT NULL,
     created_at     timestamptz NOT NULL DEFAULT now()
   )`,
