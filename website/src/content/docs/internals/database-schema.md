@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1016).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1017).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -29,6 +29,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1014 | `core/migrations/1014_key_horizon.sql` | The key horizon: `horsies_key_reservation_claim` and the CHECK `horsies_key_reservations_window_range` admit a reservation window up to 1825 days (the CHECK added `NOT VALID`) |
 | 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
 | 1016 | `core/migrations/1016_release_unstarted_attempt.sql` | The release of an attempt whose child ran no task code: `horsies_release_unstarted_attempt` returns the row to `PENDING` in its class from `CLAIMED` (`RELEASED_CLAIMED`) or from `RUNNING` with no finalizing marker (`RELEASED_STARTED`) at the caller's owner and claim generation, with no attempt row and the retry count kept; any other row is `NOT_HELD` |
+| 1017 | `core/migrations/1017_workflow_settle_ended_node.sql` | The settle of a `RUNNING` node of a `CANCELLED` or `EXPIRED` workflow: `horsies_workflow_settle_ended_node` writes the node `SKIPPED` when its task ended with a workflow-cancel kind (`SKIPPED_TASK_CANCELLED`, at the task's terminal time), its task's record is past retention (`SKIPPED_TASK_RECORD_ABSENT`), or its child workflow was `CANCELLED` or `EXPIRED` (`SKIPPED_CHILD_ENDED`); a `COMPLETED` or `FAILED` child gives the node the row of the parent advance (`CHILD_RESULT_APPLIED`); a live task, a live child or a phase-2 record leaves it unchanged. Replaced in place, same arguments and results: `horsies_workflow_phase2_record_raise` fails the node of a record at the attempt bound when its workflow has ended (limit outcome `WORKFLOW_ENDED`); `horsies_start_attempt` misses a task of an `EXPIRED` workflow with `WORKFLOW_EXPIRED`; `horsies_workflow_claimed_tasks_settle` and `horsies_workflow_task_stop_before_start` cancel a task of an `EXPIRED` workflow as one of a `CANCELLED` workflow |
 
 The files of migration 1000:
 

@@ -665,6 +665,9 @@ pub enum StartMiss {
     WorkflowPaused,
     /// The workflow of the task is CANCELLED.
     WorkflowCancelled,
+    /// The workflow of the task is EXPIRED (a paused workflow that passed its
+    /// age policy).
+    WorkflowExpired,
     /// No live node links the workflow task.
     NodeNotLinked,
 }
@@ -678,6 +681,7 @@ impl StartMiss {
             StartMiss::LeaseExpired => "LEASE_EXPIRED",
             StartMiss::WorkflowPaused => "WORKFLOW_PAUSED",
             StartMiss::WorkflowCancelled => "WORKFLOW_CANCELLED",
+            StartMiss::WorkflowExpired => "WORKFLOW_EXPIRED",
             StartMiss::NodeNotLinked => "NODE_NOT_LINKED",
         }
     }
@@ -689,6 +693,7 @@ impl StartMiss {
             "LEASE_EXPIRED" => Some(StartMiss::LeaseExpired),
             "WORKFLOW_PAUSED" => Some(StartMiss::WorkflowPaused),
             "WORKFLOW_CANCELLED" => Some(StartMiss::WorkflowCancelled),
+            "WORKFLOW_EXPIRED" => Some(StartMiss::WorkflowExpired),
             "NODE_NOT_LINKED" => Some(StartMiss::NodeNotLinked),
             _ => None,
         }

@@ -5,9 +5,9 @@
 //! the main core pool with the reserve ([`CheckoutClass::Reserved`]):
 //! `horsies_workflow_phase2_recover` with the child starts it owes. A record
 //! whose recovery raises persistently is counted by
-//! `horsies_workflow_phase2_record_raise`; at the bound its workflow fails
-//! closed with `WORKFLOW_RECOVERY_LIMIT_REACHED` and its evidence is
-//! quarantined.
+//! `horsies_workflow_phase2_record_raise`; at the bound its node fails
+//! closed with `WORKFLOW_RECOVERY_LIMIT_REACHED` (and its RUNNING workflow
+//! with it) and its evidence is quarantined.
 
 use uuid::Uuid;
 
@@ -113,16 +113,18 @@ pub(crate) enum RaiseRecord {
     PendingAbsent,
     /// The attempt was added; the record is under the bound.
     Counted { attempt_count: i32 },
-    /// The attempt reached the bound with a RUNNING workflow: the recovery
-    /// limit was written, the attempt added, and the evidence quarantined
-    /// (`quarantine_verdict`: the verdict text, `VERDICT[: detail]`).
+    /// The attempt reached the bound with a RUNNING workflow (the recovery
+    /// limit was written) or an ended one (the node was failed): the attempt
+    /// was added and the evidence quarantined (`quarantine_verdict`: the
+    /// verdict text, `VERDICT[: detail]`).
     LimitReached {
         attempt_count: i32,
         limit: Phase2Limit,
         quarantine_verdict: String,
     },
-    /// The attempt would reach the bound and the workflow is not RUNNING;
-    /// nothing written. A later pass after a resume raises again.
+    /// The attempt would reach the bound and the workflow is PENDING or
+    /// PAUSED; nothing written. A later pass after a resume, or after the
+    /// expiry of the paused workflow, raises again.
     NotRecorded { attempt_count: i32 },
 }
 
@@ -135,6 +137,10 @@ pub(crate) enum Phase2Limit {
     /// A live node remains: the workflow stays RUNNING with its error, and
     /// the last node ends it (`LIMIT_REACHED_LIVE_NODES`).
     LiveNodesFinish,
+    /// The workflow had ended (COMPLETED, FAILED, CANCELLED or EXPIRED): the
+    /// node of the record is FAILED with the limit node result where it was
+    /// not terminal, and the workflow row is unchanged (`WORKFLOW_ENDED`).
+    WorkflowEnded,
 }
 
 /// What a quarantine verdict means for the record.
@@ -484,12 +490,13 @@ pub(crate) fn raise_record(rows: Vec<Row>) -> Result<RaiseRecord, StepContractEr
             let limit = match limit_text.as_str() {
                 "LIMIT_REACHED_FAILED" => Phase2Limit::WorkflowFailed,
                 "LIMIT_REACHED_LIVE_NODES" => Phase2Limit::LiveNodesFinish,
+                "WORKFLOW_ENDED" => Phase2Limit::WorkflowEnded,
                 _ => {
                     return Err(RowDecodeError::Shape {
                         statement: RECORD_RAISE.name(),
                         reason: format!(
                             "LIMIT_REACHED with the limit outcome {limit_text:?}; the contract \
-                             is LIMIT_REACHED_FAILED or LIMIT_REACHED_LIVE_NODES"
+                             is LIMIT_REACHED_FAILED, LIMIT_REACHED_LIVE_NODES or WORKFLOW_ENDED"
                         ),
                     }
                     .into())
@@ -535,14 +542,14 @@ fn count_raise(
                 task_id = %task_id,
                 attempt_count,
                 limit = ?limit,
-                "phase-2 recovery limit reached; the workflow fails closed",
+                "phase-2 recovery limit reached; the node of the record fails closed",
             );
             count_quarantine(summary, task_id, &quarantine_verdict);
         }
         Ok(RaiseRecord::NotRecorded { attempt_count }) => tracing::warn!(
             task_id = %task_id,
             attempt_count,
-            "phase-2 recovery raise at the bound not recorded: the workflow is not RUNNING",
+            "phase-2 recovery raise at the bound not recorded: the workflow is PENDING or PAUSED",
         ),
         Ok(RaiseRecord::PendingAbsent) => {}
         Err(error) => tracing::error!(
@@ -1497,40 +1504,291 @@ mod tests {
         cleanup_case(&pool, workflow_id, task_id).await;
     }
 
-    /// A raise that would reach the bound while the workflow is PAUSED is not
-    /// recorded: nothing is written, and a pass after a resume raises again.
+    /// A raise that would reach the bound while the workflow is PENDING or
+    /// PAUSED is not recorded: nothing is written, and a pass after a resume
+    /// raises again.
     #[tokio::test]
-    async fn a_raise_at_the_bound_of_a_paused_workflow_is_not_recorded() {
+    async fn a_raise_at_the_bound_of_a_pending_or_paused_workflow_is_not_recorded() {
+        let pool = crate::test_support::migrated_pool().await;
+        let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+        let failure = CandidateFailure::Error(WorkflowError::Validation("raised".to_owned()));
+        for status in ["PENDING", "PAUSED"] {
+            let workflow_id = Uuid::new_v4();
+            let task_id = Uuid::new_v4();
+            lone_record(&pool, workflow_id, task_id, 2).await;
+            sql::query("UPDATE horsies_workflows SET status = $2 WHERE id = $1")
+                .bind(workflow_id)
+                .bind(status)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let source_before = recovery_source(&pool, task_id).await;
+
+            let record = record_raise(&broker, task_id, 3, &failure)
+                .await
+                .expect("record the raise");
+
+            assert_eq!(
+                record,
+                RaiseRecord::NotRecorded { attempt_count: 2 },
+                "{status}"
+            );
+            assert_eq!(
+                record_attempts(&pool, task_id).await,
+                (2, Some("RAISED".to_owned())),
+                "{status}"
+            );
+            assert_eq!(
+                recovery_source(&pool, task_id).await,
+                source_before,
+                "{status}"
+            );
+            assert_eq!(
+                record_node(&pool, workflow_id).await,
+                ("RUNNING".to_owned(), None),
+                "{status}"
+            );
+            assert_eq!(ended_workflow(&pool, workflow_id).await.0, status);
+            cleanup_case(&pool, workflow_id, task_id).await;
+        }
+    }
+
+    /// Ends the workflow of a record with `status`, with a stored error and
+    /// a completion time an hour ago.
+    async fn end_workflow(pool: &TestPool, workflow_id: Uuid, status: &str) {
+        sql::query(
+            "UPDATE horsies_workflows
+             SET status = $2, error = '{\"error_code\":\"ENDED_BEFORE\"}',
+                 completed_at = NOW() - INTERVAL '1 hour', updated_at = NOW()
+             WHERE id = $1",
+        )
+        .bind(workflow_id)
+        .bind(status)
+        .execute(pool)
+        .await
+        .expect("end the workflow of the record");
+    }
+
+    /// The status, error and completion time of a workflow row.
+    async fn ended_workflow(
+        pool: &TestPool,
+        workflow_id: Uuid,
+    ) -> (
+        String,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        sql::query_as("SELECT status, error, completed_at FROM horsies_workflows WHERE id = $1")
+            .bind(workflow_id)
+            .fetch_one(pool)
+            .await
+            .expect("read the workflow")
+    }
+
+    /// The status and result of the node at index 0 of a record's workflow.
+    async fn record_node(pool: &TestPool, workflow_id: Uuid) -> (String, Option<String>) {
+        sql::query_as(
+            "SELECT status, result FROM horsies_workflow_tasks
+             WHERE workflow_id = $1 AND task_index = 0",
+        )
+        .bind(workflow_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the node of the record")
+    }
+
+    /// The completion time of the node at index 0 of a record's workflow.
+    async fn record_node_completed_at(
+        pool: &TestPool,
+        workflow_id: Uuid,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        sql::query_scalar(
+            "SELECT completed_at FROM horsies_workflow_tasks
+             WHERE workflow_id = $1 AND task_index = 0",
+        )
+        .bind(workflow_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the completion time of the node")
+    }
+
+    /// The error code of a node result that holds the recovery limit error.
+    fn limit_code_of(node_result: Option<String>) -> String {
+        let stored: crate::core::TaskResult<serde_json::Value> =
+            serde_json::from_str(&node_result.expect("the failed node stores the limit result"))
+                .expect("the node result is an envelope");
+        match stored {
+            crate::core::TaskResult::Err(error) => error.error_code.to_string(),
+            crate::core::TaskResult::Ok(value) => panic!("the node stores ok {value}"),
+        }
+    }
+
+    /// A raise at the bound with an ended workflow (COMPLETED, FAILED,
+    /// CANCELLED, EXPIRED) fails the record's node with the limit node
+    /// result, adds the attempt and quarantines the evidence. The workflow
+    /// row keeps its status, error and completion time.
+    #[tokio::test]
+    async fn a_raise_at_the_bound_of_an_ended_workflow_fails_its_node_and_quarantines() {
+        let pool = crate::test_support::migrated_pool().await;
+        let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+        let failure = CandidateFailure::Error(WorkflowError::Validation("raised".to_owned()));
+        for status in ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"] {
+            let workflow_id = Uuid::new_v4();
+            let task_id = Uuid::new_v4();
+            lone_record(&pool, workflow_id, task_id, 2).await;
+            end_workflow(&pool, workflow_id, status).await;
+            let workflow_before = ended_workflow(&pool, workflow_id).await;
+
+            let record = record_raise(&broker, task_id, 3, &failure)
+                .await
+                .expect("record the raise");
+
+            let RaiseRecord::LimitReached {
+                attempt_count,
+                limit,
+                quarantine_verdict,
+            } = record
+            else {
+                panic!("{status}: a raise at the bound is LimitReached, got {record:?}");
+            };
+            assert_eq!(
+                (attempt_count, limit),
+                (3, Phase2Limit::WorkflowEnded),
+                "{status}"
+            );
+            assert_eq!(
+                quarantine_result(&quarantine_verdict),
+                QuarantineResult::Quarantined,
+                "{status}: {quarantine_verdict}"
+            );
+            let (node_status, node_result) = record_node(&pool, workflow_id).await;
+            assert_eq!(node_status, "FAILED", "{status}");
+            assert_eq!(
+                limit_code_of(node_result),
+                "WORKFLOW_RECOVERY_LIMIT_REACHED",
+                "{status}"
+            );
+            assert_eq!(record_attempts(&pool, task_id).await.0, 3, "{status}");
+            assert_eq!(
+                recovery_source(&pool, task_id).await,
+                "QUARANTINE",
+                "{status}"
+            );
+            assert_eq!(
+                ended_workflow(&pool, workflow_id).await,
+                workflow_before,
+                "{status}"
+            );
+            cleanup_case(&pool, workflow_id, task_id).await;
+        }
+    }
+
+    /// A raise at the bound with an ended workflow whose node is terminal
+    /// already does not write the node again; the attempt is added and the
+    /// evidence quarantined.
+    #[tokio::test]
+    async fn a_raise_at_the_bound_of_an_ended_workflow_keeps_a_terminal_node() {
         let pool = crate::test_support::migrated_pool().await;
         let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
         let workflow_id = Uuid::new_v4();
         let task_id = Uuid::new_v4();
         lone_record(&pool, workflow_id, task_id, 2).await;
-        sql::query("UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = $1")
-            .bind(workflow_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let source_before = recovery_source(&pool, task_id).await;
+        end_workflow(&pool, workflow_id, "CANCELLED").await;
+        sql::query(
+            "UPDATE horsies_workflow_tasks
+             SET status = 'SKIPPED', completed_at = NOW() - INTERVAL '2 hours'
+             WHERE workflow_id = $1 AND task_index = 0",
+        )
+        .bind(workflow_id)
+        .execute(&pool)
+        .await
+        .expect("end the node of the record");
+        let completed_before = record_node_completed_at(&pool, workflow_id).await;
         let failure = CandidateFailure::Error(WorkflowError::Validation("raised".to_owned()));
 
         let record = record_raise(&broker, task_id, 3, &failure)
             .await
             .expect("record the raise");
 
-        assert_eq!(record, RaiseRecord::NotRecorded { attempt_count: 2 });
-        assert_eq!(
-            record_attempts(&pool, task_id).await,
-            (2, Some("RAISED".to_owned()))
+        assert!(
+            matches!(
+                record,
+                RaiseRecord::LimitReached {
+                    attempt_count: 3,
+                    limit: Phase2Limit::WorkflowEnded,
+                    ..
+                }
+            ),
+            "{record:?}"
         );
-        assert_eq!(recovery_source(&pool, task_id).await, source_before);
-        let workflow_status: String =
-            sql::query_scalar("SELECT status FROM horsies_workflows WHERE id = $1")
-                .bind(workflow_id)
-                .fetch_one(&pool)
-                .await
-                .expect("read the workflow");
-        assert_eq!(workflow_status, "PAUSED");
+        assert_eq!(
+            record_node(&pool, workflow_id).await,
+            ("SKIPPED".to_owned(), None)
+        );
+        assert_eq!(
+            record_node_completed_at(&pool, workflow_id).await,
+            completed_before
+        );
+        assert_eq!(recovery_source(&pool, task_id).await, "QUARANTINE");
+        cleanup_case(&pool, workflow_id, task_id).await;
+    }
+
+    /// The recovery of a record of a CANCELLED workflow raises on every pass
+    /// (a trigger refuses the node's COMPLETED write): each pass counts one
+    /// attempt, and the pass at the bound fails the node closed and
+    /// quarantines the evidence. The node is terminal, the quarantined
+    /// record stays (as for a RUNNING workflow at the limit), and the next
+    /// pass no longer selects it.
+    #[tokio::test]
+    async fn phase_two_recovery_fails_the_node_of_a_cancelled_workflow_at_the_bound() {
+        const BOUND: u32 = 3;
+        let pool = crate::test_support::migrated_pool().await;
+        let workflow_id = Uuid::new_v4();
+        let task_id = Uuid::new_v4();
+        lone_record(&pool, workflow_id, task_id, 0).await;
+        end_workflow(&pool, workflow_id, "CANCELLED").await;
+        fail_completion_of(&pool, "phase2_ended_limit_raise", workflow_id, "P0001").await;
+
+        let mut passes = Vec::new();
+        for _ in 0..=BOUND {
+            passes.push(recovery_pass(&pool, 0, 10, BOUND).await);
+        }
+        drop_trigger(&pool, "phase2_ended_limit_raise").await;
+        let passes: Vec<Phase2RecoverySummary> = passes
+            .into_iter()
+            .map(|pass| pass.expect("recovery pass"))
+            .collect();
+
+        let counts: Vec<(u64, u64, u64, u64)> = passes
+            .iter()
+            .map(|pass| {
+                (
+                    pass.considered,
+                    pass.failed,
+                    pass.raised_counted,
+                    pass.quarantined,
+                )
+            })
+            .collect();
+        assert_eq!(
+            counts,
+            vec![(1, 1, 1, 0), (1, 1, 1, 0), (1, 1, 1, 1), (0, 0, 0, 0)],
+            "{passes:?}"
+        );
+        let (node_status, node_result) = record_node(&pool, workflow_id).await;
+        assert_eq!(node_status, "FAILED");
+        assert_eq!(
+            limit_code_of(node_result),
+            "WORKFLOW_RECOVERY_LIMIT_REACHED"
+        );
+        assert_eq!(ended_workflow(&pool, workflow_id).await.0, "CANCELLED");
+        assert_eq!(
+            (
+                recovery_source(&pool, task_id).await,
+                record_attempts(&pool, task_id).await.0
+            ),
+            ("QUARANTINE".to_owned(), 3)
+        );
         cleanup_case(&pool, workflow_id, task_id).await;
     }
 
@@ -1796,6 +2054,21 @@ mod tests {
                 RaiseRecord::LimitReached {
                     attempt_count: 3,
                     limit: Phase2Limit::LiveNodesFinish,
+                    quarantine_verdict: "REPOINTED".to_owned(),
+                },
+            ),
+            (
+                raise_row(
+                    &broker,
+                    "LIMIT_REACHED",
+                    Some(3),
+                    Some("WORKFLOW_ENDED"),
+                    Some("REPOINTED"),
+                )
+                .await,
+                RaiseRecord::LimitReached {
+                    attempt_count: 3,
+                    limit: Phase2Limit::WorkflowEnded,
                     quarantine_verdict: "REPOINTED".to_owned(),
                 },
             ),

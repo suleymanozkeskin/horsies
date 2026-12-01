@@ -731,7 +731,10 @@ class TestStopBeforeStart:
         assert result == StoppedBeforeRunning('ORPHAN_CANCELLED')
         assert handle.calls[1][2]['orphan_self_heal'] is True
 
-    @pytest.mark.parametrize('reason', ['WORKFLOW_PAUSED', 'WORKFLOW_CANCELLED', 'NODE_NOT_LINKED'])
+    @pytest.mark.parametrize(
+        'reason',
+        ['WORKFLOW_PAUSED', 'WORKFLOW_CANCELLED', 'WORKFLOW_EXPIRED', 'NODE_NOT_LINKED'],
+    )
     def test_each_stop_carries_the_claim_generation_fence(self, reason: str) -> None:
         """The stop fences on (worker_id, claimed_at). Without the pair, a row
         requeued and re-claimed since this child was handed its dispatch is

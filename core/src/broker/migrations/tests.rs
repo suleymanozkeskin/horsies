@@ -3854,26 +3854,78 @@ fn release_unstarted_attempt_position() -> usize {
         .expect("migration 1016 is a link of the chain")
 }
 
-/// Migration 1016 is the newest link of the chain: it publishes no reader,
+/// Migration 1016 is the seventeenth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text creates one
+/// function (`horsies_release_unstarted_attempt`). Migration 1017 follows
+/// it.
+#[test]
+fn the_release_of_an_unstarted_attempt_is_the_seventeenth_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = LATER_MIGRATION_FILES[15];
+    let position = release_unstarted_attempt_position();
+    let migration = &chain[position];
+    assert_eq!(position, 16);
+    assert_eq!(workflow_settle_ended_node_position(), position + 1);
+    assert_eq!(version, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1016);
+    assert_eq!(migration.description, "release unstarted attempt");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        text.matches("\nCREATE FUNCTION horsies_release_unstarted_attempt(")
+            .count(),
+        1
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 15],
+        (version, name, text)
+    );
+}
+
+/// The position of migration 1017 in the embedded chain: the number of
+/// migrations that a database before it holds.
+fn workflow_settle_ended_node_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION)
+        .expect("migration 1017 is a link of the chain")
+}
+
+/// Migration 1017 is the newest link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
-/// schema, holds no transaction control, drops nothing, alters nothing,
-/// replaces nothing and writes no row: it creates one function
-/// (`horsies_release_unstarted_attempt`). The file list of the harnesses
-/// ends with this file.
+/// schema, holds no transaction control, and no top-level statement drops,
+/// alters, creates a table or an index, or writes a row: it creates one
+/// function (`horsies_workflow_settle_ended_node`) and replaces four in
+/// place with their arguments and results
+/// (`horsies_workflow_phase2_record_raise`, `horsies_start_attempt`,
+/// `horsies_workflow_claimed_tasks_settle`,
+/// `horsies_workflow_task_stop_before_start`). A top-level statement starts
+/// at the first column; the statements of a function body are indented. The
+/// file list of the harnesses ends with this file.
 #[test]
-fn the_release_of_an_unstarted_attempt_is_the_newest_migration() {
+fn the_settle_of_an_ended_workflow_node_is_the_newest_migration() {
     let chain = embedded_migrations();
     let (version, name, text) = *LATER_MIGRATION_FILES
         .last()
         .expect("the chain has migrations after the baseline");
     let migration = chain.last().expect("the chain is not empty");
-    let position = release_unstarted_attempt_position();
+    let position = workflow_settle_ended_node_position();
     assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
     assert_eq!(position, chain.len() - 1);
-    assert_eq!(version, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION);
-    assert_eq!(migration.version, 1016);
-    assert_eq!(migration.description, "release unstarted attempt");
+    assert_eq!(version, WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1017);
+    assert_eq!(migration.description, "workflow settle ended node");
     assert_eq!(migration.locking, MigrationLocking::Online);
     assert!(migration.admitted_families.is_empty());
     for own in [
@@ -3893,7 +3945,7 @@ fn the_release_of_an_unstarted_attempt_is_the_newest_migration() {
     );
     assert_eq!(
         expected_schema_version(),
-        RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION
+        WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -3908,32 +3960,70 @@ fn the_release_of_an_unstarted_attempt_is_the_newest_migration() {
             !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
             "the migration holds transaction control: {statement}"
         );
+    }
+    for statement in text
+        .lines()
+        .filter(|line| !line.starts_with("--") && !line.starts_with(' '))
+        .map(str::to_uppercase)
+    {
         for refused in [
             "ALTER ",
             "DROP ",
-            "CREATE OR REPLACE ",
             "CREATE TABLE ",
             "CREATE INDEX ",
             "INSERT ",
+            "UPDATE ",
+            "DELETE ",
         ] {
             assert!(
                 !statement.starts_with(refused),
-                "the migration does more than add its function: {statement}"
+                "the migration does more than create and replace functions: {statement}"
             );
         }
     }
     assert_eq!(text.matches("\nCREATE FUNCTION ").count(), 1);
     assert_eq!(
-        text.matches("\nCREATE FUNCTION horsies_release_unstarted_attempt(")
+        text.matches("\nCREATE FUNCTION horsies_workflow_settle_ended_node(")
             .count(),
         1
     );
+    assert_eq!(text.matches("\nCREATE OR REPLACE FUNCTION ").count(), 4);
+    for replaced in [
+        "horsies_workflow_phase2_record_raise",
+        "horsies_start_attempt",
+        "horsies_workflow_claimed_tasks_settle",
+        "horsies_workflow_task_stop_before_start",
+    ] {
+        assert_eq!(
+            text.matches(&format!("\nCREATE OR REPLACE FUNCTION {replaced}("))
+                .count(),
+            1,
+            "{replaced}"
+        );
+    }
     let files = migration_sql_file_texts();
     assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
+}
+
+/// A build whose chain ends before migration 1017 meets a database that
+/// applied migration 1017: the classification refuses it as newer.
+#[test]
+fn a_chain_without_the_settle_of_an_ended_workflow_node_refuses_a_database_that_has_it() {
+    let chain = embedded_migrations();
+    let position = workflow_settle_ended_node_position();
+    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
+
+    assert_eq!(
+        classify(ledger(applied, RUST), &chain[..position]),
+        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+            stored: WORKFLOW_SETTLE_ENDED_NODE_MIGRATION_VERSION,
+            own: chain[position - 1].version,
+        })),
+    );
 }
 
 /// A build whose chain ends before migration 1016 meets a database that
@@ -5957,6 +6047,7 @@ fn each_migration_declares_how_it_locks() {
             (1014, online),
             (1015, online),
             (1016, online),
+            (1017, online),
         ]
     );
     assert_eq!(

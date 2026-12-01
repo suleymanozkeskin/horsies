@@ -6,6 +6,7 @@ Tests verify:
 - Success policy evaluation
 - Recovery preserves results
 - Workflow task retries
+- A draining node of a cancelled workflow ends after a worker crash
 
 All tests poll the database for the state they wait for.
 """
@@ -13,8 +14,10 @@ All tests poll the database for the state they wait for.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
+from uuid import UUID
 
 import pytest
 
@@ -972,3 +975,180 @@ async def test_workflow_recovers_after_worker_crash(
         assert queue_rows[1][1] == 'recovery', (
             f"F should be on 'recovery' queue, got {queue_rows[1][1]}"
         )
+
+
+# =============================================================================
+# workflow-cancel/crash-while-draining: a draining node ends after a crash
+# =============================================================================
+
+DRAIN_SETTLE_WAIT_S = 10.0
+"""Time from the cancel of a draining node's retry to the node's ``SKIPPED``:
+one reaper pass (``CHECK_INTERVAL_MS`` of the recovery instance, 1 s), plus the
+polling margin."""
+
+_WORKFLOW_CANCEL_KINDS = frozenset(
+    {'WORKFLOW_CANCEL_CLAIM', 'WORKFLOW_CANCEL_CLAIM_BATCH', 'WORKFLOW_CANCEL_WORKFLOW'},
+)
+_TERMINAL_NODE_STATUSES = frozenset({'COMPLETED', 'FAILED', 'SKIPPED'})
+
+
+async def _node_task_id(broker: PostgresBroker, workflow_id: str) -> UUID:
+    """The task of node 0 of ``workflow_id``, once the node has one."""
+    from sqlalchemy import text as sa_text
+
+    found: list[UUID] = []
+
+    async def _has_task() -> bool:
+        async with current_resources(broker).session_factory() as session:
+            result = await session.execute(
+                sa_text("""
+                    SELECT task_id FROM horsies_workflow_tasks
+                    WHERE workflow_id = :wf_id AND task_index = 0 AND task_id IS NOT NULL
+                """),
+                {'wf_id': workflow_id},
+            )
+            row = result.fetchone()
+        if row is None:
+            return False
+        found.append(uuid_of_column(row[0], column='horsies_workflow_tasks.task_id'))
+        return True
+
+    assert await _wait_until(_has_task, timeout_s=15.0), f'node 0 of {workflow_id} has no task'
+    return found[0]
+
+
+async def _history_end(broker: PostgresBroker, task_id: UUID) -> tuple[str, datetime] | None:
+    """The terminalization kind and terminal time of the task's history row."""
+    from sqlalchemy import text as sa_text
+
+    async with current_resources(broker).session_factory() as session:
+        result = await session.execute(
+            sa_text("""
+                SELECT terminalization_kind, terminal_at FROM horsies_task_history
+                WHERE task_id = CAST(:id AS uuid)
+            """),
+            {'id': str(task_id)},
+        )
+        row = result.fetchone()
+    match row:
+        case None:
+            return None
+        case _:
+            return (str(row[0]), row[1])
+
+
+async def _node_0(broker: PostgresBroker, workflow_id: str) -> dict[str, Any]:
+    tasks = await get_workflow_tasks(current_resources(broker).session_factory, workflow_id)
+    return tasks[0]
+
+
+async def _assert_workflow_settled(broker: PostgresBroker, workflow_id: str) -> None:
+    """Shared invariant 4 for one workflow: the workflow is terminal, every
+    node is terminal, and no phase-2 record or recovery failure row
+    remains."""
+    from sqlalchemy import text as sa_text
+
+    status = await get_workflow_status(current_resources(broker).session_factory, workflow_id)
+    assert status == 'CANCELLED', f'{workflow_id}: {status}'
+    nodes = await get_workflow_tasks(current_resources(broker).session_factory, workflow_id)
+    assert nodes, f'{workflow_id} has no node'
+    for workflow_node in nodes:
+        assert workflow_node['status'] in _TERMINAL_NODE_STATUSES, f'{workflow_id}: {workflow_node}'
+    async with current_resources(broker).session_factory() as session:
+        result = await session.execute(
+            sa_text("""
+                SELECT
+                    (SELECT count(*) FROM horsies_workflow_phase2_pending WHERE workflow_id = :wf_id),
+                    (SELECT count(*) FROM horsies_workflow_recovery_failures WHERE workflow_id = :wf_id)
+            """),
+            {'wf_id': workflow_id},
+        )
+        row = result.fetchone()
+    assert row is not None
+    assert (row[0], row[1]) == (0, 0), f'{workflow_id}: phase-2 records and recovery failures {row}'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio(loop_scope='function')
+async def test_draining_node_of_a_cancelled_workflow_ends_after_a_worker_crash(
+    recovery_broker: PostgresBroker,
+) -> None:
+    """workflow-cancel/crash-while-draining: the worker is killed while the
+    one node of a cancelled workflow runs.
+
+    - Crash retried (``WORKER_CRASHED`` in ``retry_for``): stale recovery
+      retries the task, the claim of the retry cancels it with a
+      workflow-cancel kind, and the reaper's workflow recovery writes the node
+      ``SKIPPED`` at the task's terminal time within one pass.
+    - Default crash rule: the crash ends the task ``FAILED``, and phase-2
+      recovery writes the node ``FAILED``.
+
+    Both workflows end with every node terminal (shared invariant 4).
+    """
+    import os
+    import signal
+
+    from tests.e2e.tasks import instance_recovery
+
+    with run_worker(
+        RECOVERY_INSTANCE,
+        profile='isolated-2',
+        ready_check=_make_recovery_ready_check(),
+    ) as worker_proc:
+        retried = await start_ok_in_thread(instance_recovery.spec_drain_retried)
+        default = await start_ok_in_thread(instance_recovery.spec_drain_default)
+        retried_id = str(retried.workflow_id)
+        default_id = str(default.workflow_id)
+        retried_task = await _node_task_id(recovery_broker, retried_id)
+        default_task = await _node_task_id(recovery_broker, default_id)
+        for task_id in (retried_task, default_task):
+            await wait_for_status(
+                current_resources(recovery_broker).session_factory, task_id, 'RUNNING', timeout_s=15.0,
+            )
+        for handle in (retried, default):
+            cancel_r = await asyncio.to_thread(handle.cancel)
+            assert is_ok(cancel_r), f'cancel should succeed: {cancel_r}'
+        for workflow_id in (retried_id, default_id):
+            status = await get_workflow_status(current_resources(recovery_broker).session_factory, workflow_id)
+            assert status == 'CANCELLED', f'{workflow_id}: {status}'
+            draining = await _node_0(recovery_broker, workflow_id)
+            assert draining['status'] == 'RUNNING', f'{workflow_id}: {draining}'
+
+        os.killpg(worker_proc.pid, signal.SIGKILL)
+        worker_proc.wait(timeout=5.0)
+
+    with run_worker(
+        RECOVERY_INSTANCE,
+        profile='isolated-2',
+        ready_check=_make_recovery_ready_check(),
+    ):
+        async def _retry_cancelled() -> bool:
+            end = await _history_end(recovery_broker, retried_task)
+            return end is not None and end[0] in _WORKFLOW_CANCEL_KINDS
+
+        assert await _wait_until(
+            _retry_cancelled, timeout_s=instance_recovery.CRASH_RECOVERY_WAIT_S,
+        ), 'the retry of the draining node was not cancelled'
+
+        async def _retried_node_skipped() -> bool:
+            return (await _node_0(recovery_broker, retried_id))['status'] == 'SKIPPED'
+
+        assert await _wait_until(
+            _retried_node_skipped, timeout_s=DRAIN_SETTLE_WAIT_S,
+        ), 'the draining node was not SKIPPED within one reaper pass of the cancel of its retry'
+
+        async def _default_node_failed() -> bool:
+            return (await _node_0(recovery_broker, default_id))['status'] == 'FAILED'
+
+        assert await _wait_until(
+            _default_node_failed, timeout_s=instance_recovery.CRASH_RECOVERY_WAIT_S,
+        ), 'the draining node with the default crash rule did not end FAILED'
+
+    retried_end = await _history_end(recovery_broker, retried_task)
+    assert retried_end is not None
+    retried_node = await _node_0(recovery_broker, retried_id)
+    assert retried_node['completed_at'] == retried_end[1], (retried_node, retried_end)
+    default_end = await _history_end(recovery_broker, default_task)
+    assert default_end is not None and default_end[0] == 'FAIL_STALE', default_end
+    for workflow_id in (retried_id, default_id):
+        await _assert_workflow_settled(recovery_broker, workflow_id)

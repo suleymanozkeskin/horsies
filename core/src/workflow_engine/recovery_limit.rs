@@ -86,11 +86,16 @@ pub(crate) enum RecoveryCase {
     /// `horsies_workflow_recovery_failures`, whose CHECK names the five other values. Python:
     /// `RecoveryCase.PHASE2_PROGRESSION`.
     Phase2Progression { task_index: i32 },
+    /// The settle of a RUNNING node of a CANCELLED or EXPIRED workflow. Only the log of a failed candidate names
+    /// it: the case runs under [`RecoveryFailurePolicy::LogOnly`], because the bound writes only RUNNING
+    /// workflows, so it is never stored in `horsies_workflow_recovery_failures`.
+    EndedWorkflowRunningNode { task_index: i32 },
 }
 
 impl RecoveryCase {
     /// The value stored in `last_case` (the baseline CHECK `horsies_workflow_recovery_failures_case_known` names
-    /// the five workflow recovery cases), and the case that a limit error names.
+    /// the five workflow recovery cases), and the case that a limit error or a failure log names. The two cases
+    /// that are never counted there appear only in failure logs, and `phase2_progression` also in its limit error.
     pub(crate) fn stored_name(self) -> &'static str {
         match self {
             Self::PendingTerminalDeps { .. } => "pending_terminal_deps",
@@ -99,6 +104,7 @@ impl RecoveryCase {
             Self::CompletedChildParentNotUpdated { .. } => "completed_child_parent_not_updated",
             Self::TerminalWorkflowRunning => "terminal_workflow_running",
             Self::Phase2Progression { .. } => "phase2_progression",
+            Self::EndedWorkflowRunningNode { .. } => "ended_workflow_running_node",
         }
     }
 
@@ -108,7 +114,8 @@ impl RecoveryCase {
             Self::PendingTerminalDeps { task_index }
             | Self::ReadyNotEnqueued { task_index }
             | Self::ReadySubworkflowNotStarted { task_index }
-            | Self::Phase2Progression { task_index } => Some(task_index),
+            | Self::Phase2Progression { task_index }
+            | Self::EndedWorkflowRunningNode { task_index } => Some(task_index),
             Self::CompletedChildParentNotUpdated { parent_task_index } => Some(parent_task_index),
             Self::TerminalWorkflowRunning => None,
         }
@@ -753,6 +760,11 @@ mod tests {
                 RecoveryCase::Phase2Progression { task_index: 5 },
                 "phase2_progression",
                 Some(5),
+            ),
+            (
+                RecoveryCase::EndedWorkflowRunningNode { task_index: 6 },
+                "ended_workflow_running_node",
+                Some(6),
             ),
         ];
         for (case, name, task_index) in cases {
