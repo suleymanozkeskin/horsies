@@ -1238,7 +1238,7 @@ async fn finish_drain_mark(write: DrainMarkWrite) -> DrainMarkEnd {
 fn log_drain_mark(worker_id: &str, marked: Result<DrainMark, crate::broker::BrokerError>) {
     match marked {
         Ok(DrainMark::Draining) => {
-            tracing::debug!(worker_id, "the liveness row is marked draining")
+            tracing::debug!(worker_id, "the liveness row is marked draining");
         }
         Ok(DrainMark::NoLivenessRow) => tracing::info!(
             worker_id,
