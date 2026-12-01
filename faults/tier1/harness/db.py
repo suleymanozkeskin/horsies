@@ -356,6 +356,7 @@ def truncate_all(db_url: str) -> None:
                     horsies_heartbeats,
                     horsies_worker_states,
                     horsies_worker_liveness,
+                    horsies_worker_capabilities,
                     horsies_key_reservations,
                     fault_fenced_state,
                     fault_fenced_committed,
@@ -486,6 +487,12 @@ def fetch_migration_max_version(db_url: str) -> int:
 
 REWIND_DROP_TABLES: Final[tuple[tuple[int, str], ...]] = (
     (1019, 'horsies_command_answers'),
+    (1020, 'horsies_worker_capabilities'),
+)
+REWIND_DROP_COLUMNS: Final[tuple[tuple[int, str, str], ...]] = (
+    (1020, 'horsies_worker_liveness', 'capability_hash'),
+    (1020, 'horsies_worker_liveness', 'draining'),
+    (1020, 'horsies_worker_liveness', 'lock_free_seen_at'),
 )
 REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1016, 'horsies_release_unstarted_attempt'),
@@ -494,6 +501,34 @@ REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1019, 'horsies_send_in'),
     (1019, 'horsies_command_result'),
     (1019, 'horsies_command_answer_cleanup'),
+    (1020, 'horsies_take_worker_liveness'),
+    (1020, 'horsies_mark_worker_draining'),
+    (1020, 'horsies_claim_plan'),
+    (1020, 'horsies_claim_candidates'),
+    (1020, 'horsies_claim'),
+    (1020, 'horsies_release_unregistered_claims'),
+)
+# Pre-1014 function overloads dropped without IF EXISTS by migrations >= 1014.
+# Re-created as minimal no-op stubs during full object rewind (only while no workers are running)
+# so re-applying the embedded chain drops and replaces them cleanly; verify_l23_restored_objects_present
+# confirms none of these stub overloads remain after restoration.
+REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS: Final[tuple[tuple[int, str, str], ...]] = (
+    (1020, 'horsies_take_worker_liveness', 'text, integer, bigint, bigint, bigint'),
+    (
+        1020,
+        'horsies_claim',
+        'text, jsonb, jsonb, jsonb, boolean, jsonb, jsonb, integer, integer, integer, integer, bigint, jsonb',
+    ),
+    (
+        1020,
+        'horsies_claim_candidates',
+        'integer, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, integer, text, bigint',
+    ),
+    (
+        1020,
+        'horsies_claim_plan',
+        'integer, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, integer',
+    ),
 )
 # Indexes introduced at version >= 1014 (verified back in PostgreSQL catalogs after restore).
 RESTORE_VERIFY_INDEXES: Final[tuple[tuple[int, str], ...]] = (
@@ -502,7 +537,7 @@ RESTORE_VERIFY_INDEXES: Final[tuple[tuple[int, str], ...]] = (
 
 
 def verify_l23_restored_objects_present(db_url: str, *, min_version: int) -> list[str]:
-    """Read PostgreSQL catalogs to confirm every rewound table, index, and function was restored."""
+    """Read PostgreSQL catalogs to confirm every rewound table, column, index, and function was restored."""
     missing: list[str] = []
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
@@ -522,6 +557,22 @@ def verify_l23_restored_objects_present(db_url: str, *, min_version: int) -> lis
                 )
                 if cur.fetchone() is None:
                     missing.append(f'table:{table_name}')
+
+            for ver, table_name, col_name in REWIND_DROP_COLUMNS:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM pg_attribute a
+                    WHERE a.attrelid = to_regclass(%s)
+                      AND a.attname = %s
+                      AND NOT a.attisdropped
+                    """,
+                    (table_name, col_name),
+                )
+                if cur.fetchone() is None:
+                    missing.append(f'column:{table_name}.{col_name}')
 
             for ver, index_name in RESTORE_VERIFY_INDEXES:
                 if ver < min_version:
@@ -555,39 +606,72 @@ def verify_l23_restored_objects_present(db_url: str, *, min_version: int) -> lis
                 )
                 if cur.fetchone() is None:
                     missing.append(f'function:{func_name}')
+
+            for ver, func_name, args_sql in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS:
+                if ver < min_version:
+                    continue
+                sig = f'{func_name}({args_sql})'
+                cur.execute('SELECT to_regprocedure(%s) IS NOT NULL', (sig,))
+                row = cur.fetchone()
+                if row is not None and bool(row[0]):
+                    missing.append(f'stale_stub:{sig}')
     return missing
 
 
-def rewind_migrations_from(db_url: str, *, min_version: int) -> list[int]:
+def rewind_migrations_from(
+    db_url: str,
+    *,
+    min_version: int,
+    drop_objects: bool = True,
+) -> list[int]:
     """Rewind ``horsies_migrations`` rows with ``version >= min_version`` for L23 setup.
 
-    Migrations 1016+ use non-idempotent ``CREATE FUNCTION`` / ``CREATE TABLE`` statements, so
-    every object introduced at ``version >= min_version`` is dropped in the same transaction
-    (resolving all function overloads via ``pg_proc``) so re-applying the embedded chain via
-    ``ensure_schema_initialized()`` succeeds cleanly. A unit test pins ``REWIND_DROP_TABLES``
-    and ``REWIND_DROP_FUNCTIONS`` against ``core/migrations/*.sql``.
+    When ``drop_objects=True`` (used only while no live workers are connected, e.g. L23 retry
+    and cleanup), drops every non-idempotent table, column, and function introduced at
+    ``version >= min_version`` and installs minimal stubs for pre-``min_version`` overloads that
+    later migrations drop without ``IF EXISTS``, so re-applying the embedded chain via
+    ``ensure_schema_initialized()`` runs cleanly end-to-end.
+
+    When ``drop_objects=False`` (used while live workers remain running and migration 1014 is
+    blocked behind an ``AccessShareLock`` reader so later migrations never execute), deletes only
+    the ``horsies_migrations`` bookkeeping rows so live workers keep calling current functions
+    without interruption. A unit test pins all rewind lists against ``core/migrations/*.sql``.
     """
     with psycopg.connect(db_url, autocommit=False) as conn:
         with conn.cursor() as cur:
-            for ver, func_name in REWIND_DROP_FUNCTIONS:
-                if ver < min_version:
-                    continue
-                cur.execute(
-                    """
-                    SELECT pg_get_function_identity_arguments(p.oid)
-                    FROM pg_proc p
-                    JOIN pg_namespace n ON n.oid = p.pronamespace
-                    WHERE n.nspname = current_schema()
-                      AND p.proname = %s
-                    """,
-                    (func_name,),
-                )
-                for (identity_args,) in cur.fetchall():
-                    cur.execute(f'DROP FUNCTION IF EXISTS {func_name}({identity_args})')
-            for ver, table_name in REWIND_DROP_TABLES:
-                if ver < min_version:
-                    continue
-                cur.execute(f'DROP TABLE IF EXISTS {table_name} CASCADE')
+            if drop_objects:
+                for ver, func_name in REWIND_DROP_FUNCTIONS:
+                    if ver < min_version:
+                        continue
+                    cur.execute(
+                        """
+                        SELECT pg_get_function_identity_arguments(p.oid)
+                        FROM pg_proc p
+                        JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = current_schema()
+                          AND p.proname = %s
+                        """,
+                        (func_name,),
+                    )
+                    for (identity_args,) in cur.fetchall():
+                        cur.execute(f'DROP FUNCTION IF EXISTS {func_name}({identity_args})')
+                for ver, table_name, col_name in REWIND_DROP_COLUMNS:
+                    if ver < min_version:
+                        continue
+                    cur.execute(
+                        f'ALTER TABLE {table_name} DROP COLUMN IF EXISTS {col_name}',
+                    )
+                for ver, table_name in REWIND_DROP_TABLES:
+                    if ver < min_version:
+                        continue
+                    cur.execute(f'DROP TABLE IF EXISTS {table_name} CASCADE')
+                for ver, func_name, args_sql in REWIND_RESTORE_PREDECESSOR_FUNCTION_STUBS:
+                    if ver < min_version:
+                        continue
+                    cur.execute(
+                        f'CREATE OR REPLACE FUNCTION {func_name}({args_sql}) '
+                        'RETURNS void LANGUAGE plpgsql AS $$ BEGIN RETURN; END; $$',
+                    )
             cur.execute(
                 """
                 DELETE FROM horsies_migrations

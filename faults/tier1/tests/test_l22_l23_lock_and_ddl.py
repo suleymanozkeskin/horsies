@@ -398,8 +398,26 @@ async def _verify_row_cleanup(
 
     if expected_migration_version is not None:
         try:
+            # Ensure no stopped worker/reaper/zero-tol backend remains connected before dropping
+            # and re-applying migrations 1014..=latest.
+            drained_pre, _ = await _wait_app_backends_zero(
+                fault_env.direct_db_url,
+                app_names=ROW_CLEANUP_APP_NAMES,
+                timeout_s=BACKEND_DRAIN_WAIT_S,
+            )
+            if not drained_pre:
+                terminate_app_backends_and_wait(
+                    fault_env.direct_db_url,
+                    application_names=ROW_CLEANUP_APP_NAMES,
+                    timeout_s=BACKEND_DRAIN_WAIT_S,
+                )
             cur_ver = fetch_migration_max_version(fault_env.direct_db_url)
             if cur_ver < expected_migration_version:
+                rewind_migrations_from(
+                    fault_env.direct_db_url,
+                    min_version=MIGRATION_ONLINE_LOCK_VERSION,
+                    drop_objects=True,
+                )
                 restore_app = _build_l23_installer_app(
                     fault_env,
                     pool_timeout_seconds=L23_RESTORE_INSTALLER_TIMEOUT_S,
@@ -1253,7 +1271,13 @@ async def _run_l23_exhausted_subcase(
         raise _PreFaultSetupError('no initial runner beat before L23 injection')
 
     live_tolerances = tuple(fetch_live_worker_outage_tolerances_ms(fault_env.direct_db_url))
-    rewind_migrations_from(fault_env.direct_db_url, min_version=MIGRATION_ONLINE_LOCK_VERSION)
+    # Keep migration 1020+ schema objects intact while live worker/reaper run (1014 blocks behind
+    # the reader on all 5 runs so 1015..=latest never execute in this sub-case).
+    rewind_migrations_from(
+        fault_env.direct_db_url,
+        min_version=MIGRATION_ONLINE_LOCK_VERSION,
+        drop_objects=False,
+    )
 
     installer_app = _build_l23_installer_app(
         fault_env,
@@ -1524,11 +1548,31 @@ async def _run_l23_retry_subcase(
     expected_final_version: int,
 ) -> tuple[dict[str, Any], L23RetrySubcaseObservation]:
     fault_env.clear_fault_injected()
-    if not fault_env.docker.inspect('worker').running:
-        await fault_env.start_worker_ready()
-    worker_restart_base = fault_env.docker.inspect('worker').restart_count
+    # Stop workers cleanly before dropping and re-applying migrations 1014..=latest (migration
+    # 1020 replaces live worker functions/columns); with NoLiveWorker, Online migration 1014 uses
+    # caller_work_bound = L23_RETRY_INSTALLER_TIMEOUT_S (3s).
+    for svc in ('reaper', 'worker'):
+        fault_env.stop_service_recorded(
+            svc,
+            running_expectation=ExitExpectation.CLEAN_STOP,
+            spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+        )
+    await _wait_app_backends_zero(
+        fault_env.direct_db_url,
+        app_names=(
+            'fault_worker',
+            'fault_worker_session',
+            'fault_reaper',
+            'fault_reaper_session',
+        ),
+        timeout_s=BACKEND_DRAIN_WAIT_S,
+    )
 
-    rewind_migrations_from(fault_env.direct_db_url, min_version=MIGRATION_ONLINE_LOCK_VERSION)
+    rewind_migrations_from(
+        fault_env.direct_db_url,
+        min_version=MIGRATION_ONLINE_LOCK_VERSION,
+        drop_objects=True,
+    )
 
     installer_app = _build_l23_installer_app(
         fault_env,
@@ -1596,8 +1640,6 @@ async def _run_l23_retry_subcase(
         await installer_app.get_broker().close_async()
 
     migrations_max_after = fetch_migration_max_version(fault_env.direct_db_url)
-    worker_after = fault_env.docker.inspect('worker')
-    worker_restart_delta = worker_after.restart_count - worker_restart_base
 
     obs = L23RetrySubcaseObservation(
         rewound_to_version=rewound_ver,
@@ -1610,16 +1652,13 @@ async def _run_l23_retry_subcase(
     )
     metrics: dict[str, Any] = {
         'case_id': 'retry_succeeds_after_reader_ends',
+        'lock_wait_selector': 'no_live_worker_caller_work_bound',
         'rewound_to_version': rewound_ver,
         'reader_lock_granted': reader_lock_granted,
         'first_wait_episode_completed_before_release': first_wait_completed_before_release,
         'install_succeeded': install_succeeded,
         'migrations_max_version_after': migrations_max_after,
         'expected_final_version': expected_final_version,
-        'control_not_exercised': {
-            'worker_running_after': worker_after.running,
-            'worker_restart_count': worker_restart_delta,
-        },
     }
     return metrics, obs
 
@@ -1700,9 +1739,14 @@ async def _run_l23_zero_tolerance_subcase(
                 'T=0 worker did not record outage_tolerance_ms=0 with a held liveness lock',
             )
 
-        # Rewind AFTER the T=0 worker finishes startup schema init so its own boot does not
-        # re-apply migration 1014 before the reader lock is acquired.
-        rewind_migrations_from(fault_env.direct_db_url, min_version=MIGRATION_ONLINE_LOCK_VERSION)
+        # Rewind bookkeeping rows AFTER the T=0 worker finishes startup schema init so its own
+        # boot does not re-apply migration 1014 before the reader lock is acquired, while keeping
+        # migration 1020+ schema objects intact for the live T=0 worker.
+        rewind_migrations_from(
+            fault_env.direct_db_url,
+            min_version=MIGRATION_ONLINE_LOCK_VERSION,
+            drop_objects=False,
+        )
 
         try:
             reader_conn, _reader_pid, reader_lock_granted = open_online_ddl_access_share_lock(
@@ -1812,7 +1856,7 @@ async def test_l23_ddl_behind_reader(fault_env: FaultEnv) -> None:
         f'Linux Docker Compose stack (T=0 worker runs inside pinned runner container '
         f'horsies-fault-tier1:local); profile={timing.name} ({wait_selector_note}, '
         f'INSTALL_MAX_ATTEMPTS={MIGRATION_INSTALL_MAX_ATTEMPTS}, '
-        f'online_migration={MIGRATION_ONLINE_LOCK_VERSION}; NotRecorded/NoLiveWorker and '
+        f'online_migration={MIGRATION_ONLINE_LOCK_VERSION}; NotRecorded and '
         f'Exclusive migrations not covered)'
     )
 

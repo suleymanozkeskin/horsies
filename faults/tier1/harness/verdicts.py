@@ -2014,7 +2014,7 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
     if within the separate operational slack band, ``RED`` outside it), and
     ON < OFF ordering when the profile allows liveness-gone recovery to beat
     ``running_stale_threshold_ms``. When the profile cannot exercise ON < OFF
-    ordering (e.g. ``fast`` where compiled ``OWNER_GONE_SPAN = 75 s > 50 s``),
+    ordering (e.g. ``fast`` where ``owner_gone_span_s + server_lock_release_bound_s = 61 s > 50 s``),
     real recovery/window failures still return ``RED`` while otherwise passing
     runs return ``INCONCLUSIVE`` (never claiming ``GREEN`` for an unexercised
     clause).
@@ -2071,7 +2071,7 @@ def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
     keepalive_on = on_cases[0]
     if not obs.expect_keepalive_on_faster_recovery:
         # Profile cannot exercise the ON-faster-than-OFF recovery clause because
-        # compiled OWNER_GONE_SPAN exceeds running_stale_s -> INCONCLUSIVE.
+        # owner_gone_span_s + server_lock_release_bound_s exceeds running_stale_s -> INCONCLUSIVE.
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
 
     assert keepalive_on.time_to_recovery_s is not None

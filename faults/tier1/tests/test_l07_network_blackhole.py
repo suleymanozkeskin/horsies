@@ -28,7 +28,6 @@ import pytest
 from horsies import is_ok
 
 from faults.tier1.app import instance
-from faults.tier1.app.config import REAPER_OWNER_GONE_SPAN_S
 from faults.tier1.app.instance import fault_l7_blackhole
 from faults.tier1.harness.db import fetch_external_write_summary, wait_postgres
 from faults.tier1.harness.invariants import ExitExpectation
@@ -124,9 +123,7 @@ async def _run_l7_subcase(
     )
     recovery_wait_s = max(
         RECOVERY_WAIT_MIN_S,
-        env.timing.running_stale_s
-        + max(owner_gone_span_s, REAPER_OWNER_GONE_SPAN_S)
-        + recovery_margin_s,
+        env.timing.running_stale_s + owner_gone_span_s + recovery_margin_s,
     )
 
     t_fault_wall = time.time()
@@ -351,7 +348,7 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     precondition_label = (
         f'fail_stale_running=True; derived worker regain_bound={regain_bound_s:g}s / '
         f'owner_gone_span={owner_gone_span_s:g}s '
-        f'(reaper compiled OWNER_GONE_SPAN={REAPER_OWNER_GONE_SPAN_S:g}s)'
+        '(reaper reads owner recorded regain_bound + OWNER_GONE_MARGIN)'
     )
 
     try:
@@ -412,7 +409,6 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
             'liveness_path_reachable': liveness_path_reachable,
             'liveness_regain_bound_s': regain_bound_s,
             'owner_gone_span_s': owner_gone_span_s,
-            'reaper_owner_gone_span_s': REAPER_OWNER_GONE_SPAN_S,
             'fail_closed_window_s': fault_env.timing.fail_closed_window_s,
             'runner_heartbeat_s': fault_env.timing.runner_heartbeat_s,
             'cases': cases,
