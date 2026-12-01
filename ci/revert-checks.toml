@@ -1836,8 +1836,8 @@ timeout_minutes = 45
 [[check]]
 id = "recovery-b-pool-setup-miss-slot-down"
 file = "core/src/worker/executor/supervisor/boot.rs"
-find = '                true => CauseKind::CanClear,'
-replace = '                true => CauseKind::Repeats,'
+find = '                (true, true) => CauseKind::CanClear,'
+replace = '                (true, true) => CauseKind::Repeats,'
 command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_puts_only_the_slot_down_while_another_child_serves worker::executor::slots::boot_tests::a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down'
 expect = "fail"
 timeout_minutes = 45
@@ -1884,15 +1884,6 @@ file = "core/src/worker/scheduler/service/start.rs"
 find = "            AfterFailedAttempt::RetryAfter(Duration::from_secs_f64(backoff.next_delay_seconds()))"
 replace = "            AfterFailedAttempt::EndTheStart"
 command = "cargo test -p horsies-core --lib -- worker::scheduler::service::start::tests::a_failed_connect_is_retried_and_a_stop_during_the_wait_ends_the_start worker::scheduler::service::start::tests::an_error_that_can_clear_is_retried_while_the_budget_lasts"
-expect = "fail"
-timeout_minutes = 45
-
-[[check]]
-id = "recovery-b-scheduler-release-line-retried"
-file = "core/src/worker/scheduler/service/start.rs"
-find = "        SchedulerStartError::Connect(BrokerError::ReleaseLine(_))"
-replace = "        SchedulerStartError::Connect(BrokerError::ListenerClosed)"
-command = "cargo test -p horsies-core --lib -- worker::scheduler::service::start::tests::a_refusal_of_the_release_line_ends_the_start_also_when_it_can_clear"
 expect = "fail"
 timeout_minutes = 45
 
@@ -1976,3 +1967,55 @@ replace = "                pass"
 command = "cd clients/python && uv run pytest tests/unit/test_cli.py::TestRunSchedulerCoroutine::test_a_stop_signal_during_the_run_asks_the_scheduler_to_stop -q"
 expect = "fail"
 timeout_minutes = 20
+
+[[check]]
+id = "recovery-b-scheduler-not-yet-advanced-ends-the-start"
+file = "core/src/worker/scheduler/service/start.rs"
+find = "    match (error.is_retryable(), backoff.can_retry()) {"
+replace = "    match (error.is_retryable() && !matches!(error, SchedulerStartError::Connect(crate::broker::BrokerError::ReleaseLine(_))), backoff.can_retry()) {"
+command = "cargo test -p horsies-core --lib -- worker::scheduler::service::start::tests::a_line_not_yet_admitted_is_retried_and_a_newer_or_superseded_line_ends_the_start worker::scheduler::service::start::tests::a_start_on_a_line_not_yet_admitted_waits_and_starts_once_the_line_settles"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-pool-setup-miss-alone-counts"
+file = "core/src/worker/executor/supervisor/boot.rs"
+find = '                (true, false) => CauseKind::Repeats,'
+replace = '                (true, false) => CauseKind::CanClear,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_counts_to_the_bound_when_no_other_child_serves worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_counts_when_only_a_child_of_another_class_serves'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-pool-setup-miss-first-start-counts"
+file = "core/src/worker/executor/supervisor/boot.rs"
+find = '                (false, _) => CauseKind::Repeats,'
+replace = '                (false, _) => CauseKind::CanClear,'
+command = 'cargo test -p horsies-core --lib -- worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_counts_at_the_first_start worker::executor::supervisor::tests::a_pool_setup_or_ready_miss_counts_to_the_bound_when_no_other_child_serves'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-pool-at-failure-any-class"
+file = "core/src/worker/executor/slots/board.rs"
+find = '                .filter(|slot| slot.class == class)'
+replace = '                .filter(|slot| slot.class != class)'
+command = 'cargo test -p horsies-core --lib -- worker::executor::slots::shared_pool_tests::the_restart_rules_see_the_class_of_the_serving_child'
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-b-dropped-schema-change-not-cancelled"
+file = "core/src/db/pool.rs"
+find = '''        let mut cancel = CancelOnDrop {
+            arm: CancelArm::Armed {
+                statement: name,
+                target: self.cancel_target(),
+            },
+        };'''
+replace = '''        let mut cancel = CancelOnDrop {
+            arm: CancelArm::Disarmed,
+        };'''
+command = 'cargo test -p horsies-core --lib -- db::pool::tests::a_run_with_no_deadline_dropped_before_its_reply_is_cancelled'
+expect = "fail"
+timeout_minutes = 45

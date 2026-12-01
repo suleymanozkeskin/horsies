@@ -1199,10 +1199,13 @@ impl PooledConnection {
     /// parameters) with no deadline: with
     /// [`PooledConnection::run_schema_change_in_transaction`], the only run of
     /// the core that has none. An index build (`CREATE INDEX CONCURRENTLY`,
-    /// which no transaction block may hold) runs as long as the table needs.
-    /// The lock proof means that the install lock is held, so no other
-    /// installer waits on it unbounded. Only the connection's own bounds (TCP
-    /// user timeout and keepalives) end a lost connection.
+    /// which no transaction block may hold) runs as long as the table needs,
+    /// and first waits, with no bound, for every older transaction of other
+    /// sessions. The lock proof means that the install lock is held, so no
+    /// other installer waits on it unbounded. Only the connection's own bounds
+    /// (TCP user timeout and keepalives) end a lost connection. A caller that
+    /// drops the run before its reply (a stop request) sends a cancel request
+    /// ([`CancelOnDrop`]).
     ///
     /// The session `statement_timeout` applies: the installer sets it to 0
     /// around the run and restores it after, so that a role or database
@@ -1239,7 +1242,11 @@ impl PooledConnection {
         self.run_unbounded(script.name(), &sql).await
     }
 
-    /// Runs `sql` with no deadline.
+    /// Runs `sql` with no deadline. A drop of the run before its reply sends
+    /// a cancel request, within [`CANCEL_REQUEST_BOUND`]: a dropped
+    /// connection sends none, and the server does not see a closed socket
+    /// while a statement runs, so without it the statement would run to its
+    /// end and keep its locks (the session install lock among them).
     async fn run_unbounded(
         &mut self,
         name: &'static str,
@@ -1247,8 +1254,26 @@ impl PooledConnection {
     ) -> Result<(), StatementFailure> {
         self.ensure_usable(name)?;
         self.start_run();
+        let mut cancel = CancelOnDrop {
+            arm: CancelArm::Armed {
+                statement: name,
+                target: self.cancel_target(),
+            },
+        };
         let outcome = run_bounded(run_command(&self.object.client, sql), Bounding::Unbounded).await;
+        cancel.disarm();
         self.settle(name, outcome)
+    }
+
+    /// Where a cancel request of a statement on this connection goes: a new
+    /// connection with the TLS of the plan, within the connect attempt bound
+    /// of the URL or [`CANCEL_REQUEST_BOUND`], whichever is shorter.
+    fn cancel_target(&self) -> CancelTarget {
+        CancelTarget {
+            token: self.object.client.cancel_token(),
+            tls: self.connect.tls().clone(),
+            bound: self.connect.attempt_bound().min(CANCEL_REQUEST_BOUND),
+        }
     }
 
     /// Runs one partition DDL statement (simple query protocol, no
@@ -1295,11 +1320,7 @@ impl PooledConnection {
         Ok(Bounding::CancelAfter {
             left,
             bound: deadline.statement_bound(),
-            target: Box::new(CancelTarget {
-                token: self.object.client.cancel_token(),
-                tls: self.connect.tls().clone(),
-                bound: self.connect.attempt_bound().min(CANCEL_REQUEST_BOUND),
-            }),
+            target: Box::new(self.cancel_target()),
         })
     }
 
@@ -1469,9 +1490,79 @@ impl CancelTarget {
     }
 }
 
+/// The cancel request of a run with no deadline, sent when the run is
+/// dropped before its reply: a stop request cut the caller. The request runs
+/// in its own task on the current runtime, within the bound of its target
+/// ([`CANCEL_REQUEST_BOUND`] at most), and its outcome is logged. Outside a
+/// runtime no task can run: the drop logs that no cancel was sent.
+struct CancelOnDrop {
+    arm: CancelArm,
+}
+
+/// Whether a drop of a [`CancelOnDrop`] sends its cancel request.
+enum CancelArm {
+    /// The run of `statement` has no reply yet: a drop sends the cancel
+    /// request to `target`.
+    Armed {
+        statement: &'static str,
+        target: CancelTarget,
+    },
+    /// The run has its reply: a drop sends nothing.
+    Disarmed,
+}
+
+impl CancelOnDrop {
+    /// The run has its reply: nothing is sent at the drop.
+    fn disarm(&mut self) {
+        self.arm = CancelArm::Disarmed;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let (statement, target) = match std::mem::replace(&mut self.arm, CancelArm::Disarmed) {
+            CancelArm::Armed { statement, target } => (statement, target),
+            CancelArm::Disarmed => return,
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                let _detached = runtime.spawn(async move {
+                    let outcome = target.send().await;
+                    log_cancel_on_drop(statement, &outcome);
+                });
+            }
+            Err(_no_runtime) => tracing::warn!(
+                statement,
+                "the run of {statement} was dropped before its reply outside a runtime; no \
+                 cancel request was sent, and the server runs the statement to its end",
+            ),
+        }
+    }
+}
+
+/// The log line of the cancel request of a dropped run: info when the server
+/// took it, a warning when it was not sent.
+fn log_cancel_on_drop(statement: &'static str, outcome: &CancelRequestOutcome) {
+    match outcome {
+        CancelRequestOutcome::Sent => tracing::info!(
+            statement,
+            "the run of {statement} was dropped before its reply; a cancel request was sent",
+        ),
+        CancelRequestOutcome::Failed(_) | CancelRequestOutcome::TimedOut { .. } => {
+            tracing::warn!(
+                statement,
+                %outcome,
+                "the run of {statement} was dropped before its reply; the cancel request was \
+                 not sent ({outcome}), and the server runs the statement to its end",
+            );
+        }
+    }
+}
+
 /// The bound of one run, with what a cancel needs.
 enum Bounding {
-    /// No deadline: [`PooledConnection::run_schema_change`] only.
+    /// No deadline: [`PooledConnection::run_schema_change`] only. Its caller
+    /// holds a [`CancelOnDrop`] for the time of the run.
     Unbounded,
     /// After `left` the core sends a cancel request, then waits
     /// [`CANCEL_GRACE`]. `bound` is the declared bound of the deadline, for
@@ -1814,5 +1905,62 @@ mod tests {
     async fn an_unbounded_run_is_completed() {
         let outcome = run_bounded(async { Ok::<u64, AttemptError>(7) }, Bounding::Unbounded).await;
         assert!(matches!(outcome, BoundedOutcome::Completed(Ok(7))));
+    }
+
+    /// A run with no deadline (a schema change) that its caller drops before
+    /// its reply, as a stop request does, sends a cancel request: the server
+    /// ends the statement within the cancel bound, so its backend does not
+    /// run on to the end of the statement with its locks. Without the
+    /// request, the `pg_sleep(60)` of this test runs for 60 s.
+    #[tokio::test]
+    async fn a_run_with_no_deadline_dropped_before_its_reply_is_cancelled() {
+        const APPLICATION: &str = "horsies_cancel_on_drop_probe";
+        let database = crate::test_support::TestDatabase::create_empty().await;
+        let separator = if database.url().contains('?') {
+            '&'
+        } else {
+            '?'
+        };
+        let url = format!(
+            "{}{separator}application_name={APPLICATION}",
+            database.url()
+        );
+        let pool = crate::broker::pools::core_pool_for_test_url(&url);
+        let mut connection = pool
+            .checkout(CheckoutClass::Batch)
+            .await
+            .expect("check out a connection of the probe");
+
+        let cut = tokio::time::timeout(
+            Duration::from_millis(500),
+            connection.run_unbounded("cancel_on_drop_probe", "SELECT pg_sleep(60)"),
+        )
+        .await;
+        assert!(cut.is_err(), "the sleep runs past the cut: {cut:?}");
+        drop(connection);
+
+        let bound = Instant::now() + CANCEL_REQUEST_BOUND + CANCEL_GRACE;
+        loop {
+            let active: i64 = database
+                .client()
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE application_name = $1 AND state = 'active'",
+                    &[&APPLICATION],
+                )
+                .await
+                .expect("read the sessions of the probe")
+                .get(0);
+            if active == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < bound,
+                "the cut statement still runs after the cancel bound"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        pool.close();
+        database.drop().await;
     }
 }

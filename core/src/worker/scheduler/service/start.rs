@@ -1,18 +1,21 @@
 //! The start of a scheduler with retries ([`SchedulerService::start_with_retries`]):
 //! one start rule for the scheduler command of every client.
 //!
-//! The rule is the rule of the worker start: an error that can clear is
-//! retried after the backoff of the manifest's resilience section; an error
-//! that does not clear, and every refusal of the release line, ends the
+//! One rule for every step of the start, with the backoff of the worker
+//! start: an error that can clear is retried after the backoff of the
+//! manifest's resilience section; an error that does not clear ends the
 //! start at once; after the retry budget the last error ends the start; a
-//! stop request ends a wait at once.
+//! stop request ends a wait at once. A release line that the database does
+//! not admit yet can clear (the advance to this build's line settles), so
+//! the scheduler waits for it as a producer does; a newer line, or an
+//! advance away from this build's line, does not clear and ends the start.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use crate::broker::{BrokerError, PostgresBroker};
+use crate::broker::PostgresBroker;
 use crate::handle::CoreConnection;
 use crate::scheduler_manifest::SchedulerManifest;
 use crate::worker::backoff::RetryBackoff;
@@ -28,7 +31,8 @@ pub enum SchedulerStartEnd {
     Started(SchedulerStarted),
     /// A stop was asked for before the start completed: before or during
     /// the connect and the schema install, or during a wait before the next
-    /// attempt. No schedule state was written.
+    /// attempt. The stop writes no schedule state; a state write of an
+    /// earlier attempt whose outcome is unknown may have committed.
     StopRequested,
 }
 
@@ -54,20 +58,22 @@ impl SchedulerService {
     ///    ([`CoreConnection::initialized_broker`]), the client family check,
     ///    then the state start (one read with the database time, one write
     ///    of the new and changed rows).
-    /// 3. After a failed attempt: an error that does not clear, and every
-    ///    refusal of the release line, ends the start; an error that can
-    ///    clear is logged with one error line and tried again after the
-    ///    backoff of `manifest.resilience`, while its attempt budget lasts
-    ///    (no limit by default). After the budget, the last error ends the
-    ///    start.
+    /// 3. After a failed attempt, one rule for every step: an error that
+    ///    does not clear ends the start; an error that can clear (a release
+    ///    line that the database does not admit yet among them) is logged
+    ///    with one error line and tried again after the backoff of
+    ///    `manifest.resilience`, while its attempt budget lasts (no limit by
+    ///    default). After the budget, the last error ends the start.
     ///
     /// A stop request before or during the connect and the schema install
     /// drops them and ends the start with [`SchedulerStartEnd::StopRequested`];
     /// so does a stop request during a wait. The client family check and the
     /// state start of an attempt run to their end.
     ///
-    /// Failure exits: [`SchedulerStartError`]. A failed attempt writes no
-    /// schedule state.
+    /// Failure exits: [`SchedulerStartError`]. A failed attempt wrote no
+    /// schedule state, except a state write whose outcome is unknown: it may
+    /// have committed, and the next attempt reads the rows again (the write
+    /// is an upsert of the same rows).
     pub async fn start_with_retries(
         connection: &CoreConnection,
         manifest: SchedulerManifest,
@@ -125,7 +131,9 @@ impl SchedulerService {
 /// Errors: [`SchedulerStartError::ClientFamily`];
 /// [`SchedulerStartError::ScheduleSync`] when the pools cannot open, or the
 /// read or the write of the state rows failed;
-/// [`SchedulerStartError::NoNextSlot`]. Nothing is written before an error.
+/// [`SchedulerStartError::NoNextSlot`]. Nothing is written before an
+/// error, except by a state write whose outcome is unknown: it may have
+/// committed.
 pub(super) async fn start_on(
     broker: &PostgresBroker,
     plan: &ActivePlan,
@@ -165,24 +173,18 @@ pub(super) fn active_scheduler(
     }
 }
 
-/// The step after a failed attempt that met `error`, with the rule of the
-/// worker start: an error that does not clear ends the start; a refusal of
-/// the release line ends it too, also the one that can clear (a supervisor
-/// starts the scheduler again after the advance settles); an error that can
-/// clear waits for the next delay of `backoff` while its budget lasts.
-/// Takes one delay from `backoff` when it retries.
+/// The step after a failed attempt that met `error`, one rule for every
+/// step: an error that does not clear ends the start; an error that can
+/// clear waits for the next delay of `backoff` while its budget lasts. A
+/// release line that the database does not admit yet can clear
+/// ([`crate::broker::BrokerError::is_retryable`]): the scheduler waits for the advance to
+/// settle, as a producer does. Takes one delay from `backoff` when it
+/// retries.
 fn after_failed_attempt(
     error: &SchedulerStartError,
     backoff: &mut RetryBackoff,
 ) -> AfterFailedAttempt {
-    let release_line_refusal = matches!(
-        error,
-        SchedulerStartError::Connect(BrokerError::ReleaseLine(_))
-    );
-    match (
-        error.is_retryable() && !release_line_refusal,
-        backoff.can_retry(),
-    ) {
+    match (error.is_retryable(), backoff.can_retry()) {
         (true, true) => {
             AfterFailedAttempt::RetryAfter(Duration::from_secs_f64(backoff.next_delay_seconds()))
         }

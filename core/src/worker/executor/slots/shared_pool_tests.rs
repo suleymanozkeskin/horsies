@@ -83,6 +83,26 @@ fn the_restart_rules_see_every_kind_of_slot() {
     assert_eq!(board.down_slots()[0].0, 1);
 }
 
+/// The restart rules of a slot tell a serving child of its own execution
+/// class from one of another class: an isolated slot whose only serving
+/// neighbour is a shared child sees another child serve, but none of its
+/// class; a second isolated child that serves is one of its class.
+#[test]
+fn the_restart_rules_see_the_class_of_the_serving_child() {
+    let board = PoolBoard::new(layout(2, 1, 0));
+    let pid = ProcessId::new(10).unwrap();
+    board.set(2, SlotPhase::Serving { pid });
+    let only_shared_serves = board.pool_at_failure(0);
+    assert!(only_shared_serves.another_child_serves);
+    assert!(!only_shared_serves.another_child_of_its_class_serves);
+
+    board.set(1, SlotPhase::Serving { pid });
+    let an_isolated_child_serves = board.pool_at_failure(0);
+    assert!(an_isolated_child_serves.another_child_serves);
+    assert!(an_isolated_child_serves.another_child_of_its_class_serves);
+    assert!(!board.pool_at_failure(2).another_child_of_its_class_serves);
+}
+
 #[test]
 fn the_first_failure_fails_every_pool_and_wins() {
     let board = PoolBoard::new(layout(1, 1, 1));

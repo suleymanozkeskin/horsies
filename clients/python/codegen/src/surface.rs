@@ -2380,7 +2380,7 @@ const RECORD_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SchedulerStartFailed",
-        doc: "The start failed: the connect, the schema install, the client family check or the state\nstart met an error that does not clear, or an error that can clear after the retry budget\nof the resilience section. No schedule state was written.",
+        doc: "The start failed: the connect, the schema install, the client family check or the state\nstart met an error that does not clear, or an error that can clear after the retry budget\nof the resilience section. A state write whose outcome is unknown may have committed; the\nnext start reads the rows again.",
         constructor: Constructor::NoConstructor,
         properties: &[property("message", "str"), property("retryable", "bool")],
         methods: &[],

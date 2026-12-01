@@ -17,7 +17,7 @@
 //!   attempt that fails with a database error that can clear is tried again
 //!   after the backoff of the manifest's resilience section. A stop request
 //!   before or during the connect and the install, or during a wait, ends
-//!   the run `stopped`, with no schedule state written. Then one tick at
+//!   the run `stopped`; the stop writes no schedule state. Then one tick at
 //!   once and one per check interval until a stop request. A start with
 //!   nothing to fire (the master switch off, or no schedule) connects to
 //!   nothing and waits for the stop request. A failed tick is logged and the
@@ -150,7 +150,8 @@ pub enum SchedulerRunEnded {
     /// The connect, the schema install, the client family check or the
     /// state start failed with an error that does not clear, or with an
     /// error that can clear after the retry budget of the manifest's
-    /// resilience section. No schedule state was written. `retryable` tells
+    /// resilience section. A state write whose outcome is unknown may have
+    /// committed; the next start reads the rows again. `retryable` tells
     /// whether a later start may pass.
     StartFailed { message: String, retryable: bool },
 }

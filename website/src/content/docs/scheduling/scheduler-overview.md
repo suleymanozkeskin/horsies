@@ -56,9 +56,10 @@ The scheduler command of each client starts the scheduler in the same steps:
 1. It checks the schedules, with no database call: the timezone of each enabled schedule and the send of its task. A refused schedule stops the start before the connect.
 2. It connects, installs the schema, checks the client family of the database, and writes the state rows of new and changed schedules.
 3. When a step of 2 fails with a database error that can clear (the database is down or restarts), the scheduler tries the steps again after a wait. The wait and the number of tries come from the `resilience` section of the app config, the same rule as the worker start: the first wait is `database_retry_initial_ms`, each wait doubles up to `database_retry_max_ms`, and `database_retry_max_attempts` limits the tries (0, the default, tries with no limit). Each failed try writes one error line.
-4. An error that does not clear, a refusal of the release line, or the last error after the tries ends the start, and the command exits with code 1.
+4. An error that does not clear, or the last error after the tries, ends the start, and the command exits with code 1. A database at a newer release line, or one that advances away from this build's line, is an error that does not clear. A database that does not admit this build's release line yet can clear: the scheduler waits until the advance to its line settles (`horsies upgrade`), as a producer does.
+5. A state write that fails with its outcome unknown (a lost reply) may have committed. The next try reads the rows again, and the write of the same rows changes nothing.
 
-A stop signal during the start ends the start and the command exits with code 0. No state row is written then. A schedule section with no schedule connects to nothing.
+A stop signal during the start ends the start and the command exits with code 0. The stop writes no state row. A schedule section with no schedule connects to nothing.
 
 ## Key Concepts
 

@@ -470,8 +470,8 @@ mod tests {
     }
 
     /// A pool setup that failed and a ready frame that did not come in time
-    /// keep a slot down while another child serves: the stored kinds read
-    /// back as their causes.
+    /// keep a slot down after the first start while another child of its
+    /// execution class serves: the stored kinds read back as their causes.
     #[test]
     fn a_pool_setup_or_ready_miss_reads_back_as_a_down_cause() {
         for (kind, cause) in [

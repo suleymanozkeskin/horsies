@@ -185,8 +185,9 @@ pub struct SchedulerStartRefused {
 
 /// The start failed: the connect, the schema install, the client family
 /// check or the state start met an error that does not clear, or an error
-/// that can clear after the retry budget of the resilience section. No
-/// schedule state was written.
+/// that can clear after the retry budget of the resilience section. A
+/// state write whose outcome is unknown may have committed; the next start
+/// reads the rows again.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug)]
 pub struct SchedulerStartFailed {

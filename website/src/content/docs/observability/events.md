@@ -76,7 +76,7 @@ The `end` of `Cancelled` tells how the run ended after the cancel:
 
 The error code of `KILLED_AFTER_CANCEL` and `LOST_AFTER_CANCEL` is `TASK_CANCELLED`, the code of the attempt row. The `run_duration` of a cancelled attempt runs from the placement to the end that the worker saw, so it tells when the task code stopped; the `finished_at` of the attempt row is the time of the cancel.
 
-`ClaimReleased.reason`, `AttemptNotStarted.reason`, `TaskRecovered.action` and `ChildReplaced.reason` take the values of the `reason` label of `horsies.task.claims.released`, the `reason` label of `horsies.task.starts.refused`, the `action` label of `horsies.recovery.tasks` and the `reason` label of `horsies.worker.children.replaced` on the [Metric Reference](/horsies/observability/metric-reference/), in upper case. `SlotDown.cause` is `ResourceShortage` with its errno (`EMFILE`, `ENFILE`, `ENOMEM` or `EAGAIN`), `ThreadStartRefused`, `ChildPoolSetupFailed` or `NotReadyInTime`. The last two take a slot down only while another child of the worker serves.
+`ClaimReleased.reason`, `AttemptNotStarted.reason`, `TaskRecovered.action` and `ChildReplaced.reason` take the values of the `reason` label of `horsies.task.claims.released`, the `reason` label of `horsies.task.starts.refused`, the `action` label of `horsies.recovery.tasks` and the `reason` label of `horsies.worker.children.replaced` on the [Metric Reference](/horsies/observability/metric-reference/), in upper case. `SlotDown.cause` is `ResourceShortage` with its errno (`EMFILE`, `ENFILE`, `ENOMEM` or `EAGAIN`), `ThreadStartRefused`, `ChildPoolSetupFailed` or `NotReadyInTime`. The last two take a slot down only after the first start, while another child of the same execution class serves.
 
 ## The Handler Child
 

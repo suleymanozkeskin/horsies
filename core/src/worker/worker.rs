@@ -1957,9 +1957,11 @@ impl Worker {
     ///   (`pool_timeout_seconds`), and each other statement ends by the
     ///   deadline of its unit. The text of a migration and its index builds
     ///   run with no deadline (`run_schema_change`): an index build takes as
-    ///   long as its table needs, and the TCP user timeout ends a lost
-    ///   connection. The install ends with the coverage pass of its request,
-    ///   bounded as below.
+    ///   long as its table needs, and a concurrent index build (`CREATE
+    ///   INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`) first waits, with no
+    ///   bound, for every older transaction of other sessions. The TCP user
+    ///   timeout ends a lost connection. The install ends with the coverage
+    ///   pass of its request, bounded as below.
     /// - Each check that runs no DDL: `check_bound` ([`START_CHECK_TIMEOUT`]
     ///   in a start). These are the client family read, and the release line
     ///   read of a handle that installs no schema.
@@ -1970,8 +1972,11 @@ impl Worker {
     ///   (2 s), then one unit of work); at most `LEAF_REPAIR_ROUNDS` (2)
     ///   rounds.
     ///
-    /// The waits of an attempt are bounded by these constants; the work of a
-    /// migration is bounded only by the progress of the server.
+    /// These constants bound the waits of an attempt, except the wait of a
+    /// concurrent index build for older transactions, which has no bound;
+    /// the work of a migration is bounded only by the progress of the
+    /// server. A stop request ends an attempt at any time
+    /// ([`Worker::start_database_with_resilience`]).
     ///
     /// Outcomes: `Ready` when a heartbeat leaf covers the present instant;
     /// `CoverageGateBusy` when the startup coverage found the coverage gate
@@ -2038,10 +2043,14 @@ impl Worker {
     /// the retry budget, a retryable error is returned, a busy gate is
     /// [`WorkerError::CoverageGateBusy`], and a busy heartbeat leaf is
     /// [`WorkerError::HeartbeatLeafBusy`]. A stop request during an attempt
-    /// or during a backoff wait ends the start without an error: an attempt
-    /// cut by the stop closes its connections, so the server rolls back the
-    /// migration that it ran, and the next install replaces an index build
-    /// that it left invalid.
+    /// or during a backoff wait ends the start without an error. A stop that
+    /// cuts a running schema change sends a cancel request within
+    /// `CANCEL_REQUEST_BOUND` (`PooledConnection::run_schema_change`): the
+    /// server ends the statement, rolls back the open migration and releases
+    /// its locks, the install lock among them; the next install replaces an
+    /// index build that the stop left invalid. A stop that cuts any other
+    /// statement drops its connection and sends no cancel: the server runs
+    /// that statement to its end, then rolls back its open transaction.
     async fn start_database_with_resilience(&self) -> Result<StartOutcome, WorkerError> {
         let mut backoff = RetryBackoff::from_config(&self.app_config.resilience);
         let first_attempt = std::time::Instant::now();

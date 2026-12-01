@@ -591,9 +591,11 @@ Failures stay with one task:
   report, not ready in 120 s) uses one of 3 attempts, then the worker exits
   non-zero. A failed `on_child_start` hook stops the worker at once.
 - A child pool that cannot be set up and a child that is not ready in 120 s
-  can clear while another child of the worker serves: that child started the
-  same code with the same settings. Then they take only that slot down, as
-  the causes below do, and use no attempt.
+  can clear after the first start, while another child of the same execution
+  class serves: that child started the same code with the same settings.
+  Then they take only that slot down, as the causes below do, and use no
+  attempt. At the first start, or when only children of another class serve,
+  they use an attempt.
 - A cause that can clear (`OSError` EMFILE / ENFILE / ENOMEM / EAGAIN in any
   start step, the spawn and the event loop among them, or a refused thread)
   takes only that slot down: it takes no task, the claim budget leaves it out, and it

@@ -33,7 +33,8 @@ fn slot_index(index: usize) -> Option<SlotIndex> {
 
 /// The cause of a slot that is down. Only a cause that can clear puts a
 /// slot down (a pool setup that failed and a ready frame that did not come
-/// in time can clear while another child serves); a cause that repeats
+/// in time can clear after the first start while another child of its
+/// execution class serves); a cause that repeats
 /// counts toward the boot attempts and gives no `SlotDown`.
 fn down_cause(cause: BootFailureCause) -> Option<SlotDownCause> {
     match cause {

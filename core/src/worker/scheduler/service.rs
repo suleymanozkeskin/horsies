@@ -100,8 +100,9 @@ struct EnabledSchedule {
     max_catch_up_runs: u32,
 }
 
-/// Why the scheduler did not start. Nothing is written before a refusal or a
-/// failure.
+/// Why the scheduler did not start. A refusal writes nothing. A failure
+/// writes nothing, except a state write whose outcome is unknown
+/// ([`SchedulerStartError::ScheduleSync`]): it may have committed.
 #[derive(Debug, thiserror::Error)]
 pub enum SchedulerStartError {
     /// An enabled schedule's pattern has no slot after the start time, so its
@@ -142,9 +143,11 @@ pub enum SchedulerStartError {
     #[error("the client family check before the first schedule write failed: {0}")]
     ClientFamily(#[source] BrokerError),
     /// The state start failed: the core pools could not open, or the read
-    /// or the write of the state rows failed. No schedule state was
-    /// written. [`BrokerError::is_retryable`] tells whether a later start
-    /// may pass.
+    /// or the write of the state rows failed. A failed read wrote nothing.
+    /// A failed write wrote nothing, or its outcome is unknown: it may have
+    /// committed, and the next start reads the rows again (the write is an
+    /// upsert of the same rows). [`BrokerError::is_retryable`] tells whether
+    /// a later start may pass.
     #[error("the schedule state start failed: {0}")]
     ScheduleSync(#[source] BrokerError),
 }
@@ -331,7 +334,9 @@ impl SchedulerService {
     ///    and changed rows.
     ///
     /// Failure exits: [`SchedulerStartError`] (not `Connect`: the broker is
-    /// connected). A refusal or a failure writes no schedule state.
+    /// connected). A refusal writes no schedule state; so does a failure,
+    /// except a state write whose outcome is unknown, which may have
+    /// committed.
     pub async fn start(self) -> Result<SchedulerStarted, SchedulerStartError> {
         let Self {
             broker,
@@ -519,7 +524,9 @@ fn manifest_command(send: &ScheduleSendManifest) -> Result<SendCommand, BrokerEr
 ///
 /// Errors: [`SchedulerStartError::NoNextSlot`];
 /// [`SchedulerStartError::ScheduleSync`] when the read or the write failed.
-/// After a failed read nothing is written; a failed write writes no row.
+/// After a failed read nothing is written. A failed write wrote no row, or
+/// its outcome is unknown: it may have committed, and the next start reads
+/// the rows again (the write is an upsert of the same rows).
 async fn initialize_schedules(
     pool: &CorePool,
     log: StatementLog,

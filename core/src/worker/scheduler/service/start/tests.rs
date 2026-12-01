@@ -5,7 +5,10 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::broker::client_family::ClientFamily;
-use crate::broker::release_line::{ReleaseLineRefusal, StoredLine, RELEASE_LINE};
+use crate::broker::release_line::{
+    LineStage, ReleaseLine, ReleaseLineRefusal, StoredLine, RELEASE_LINE,
+};
+use crate::broker::BrokerError;
 use crate::broker::PoolProfile;
 use crate::core::config::resilience::WorkerResilienceConfig;
 use crate::handle::HandleConnection;
@@ -333,23 +336,93 @@ fn an_error_that_can_clear_is_retried_while_the_budget_lasts() {
     );
 }
 
-/// A refusal of the release line ends the start, also the one that can
-/// clear (the database does not admit this build's line yet), as at the
-/// worker start: a supervisor starts the scheduler again after the advance
-/// settles.
+/// One rule for every step: a release line that the database does not
+/// admit yet can clear (the advance to this build's line settles), so the
+/// start waits for it as a producer does; a newer line, and an advance away
+/// from this build's line, do not clear and end the start at once.
 #[test]
-fn a_refusal_of_the_release_line_ends_the_start_also_when_it_can_clear() {
-    let refusal = SchedulerStartError::Connect(BrokerError::ReleaseLine(
+fn a_line_not_yet_admitted_is_retried_and_a_newer_or_superseded_line_ends_the_start() {
+    let not_yet = SchedulerStartError::Connect(BrokerError::ReleaseLine(
         ReleaseLineRefusal::NotYetAdvanced {
             stored: StoredLine::NoSchema,
             own_line: RELEASE_LINE,
         },
     ));
-    assert!(refusal.is_retryable());
+    assert!(not_yet.is_retryable());
+    assert!(matches!(
+        after_failed_attempt(&not_yet, &mut backoff_of(0)),
+        AfterFailedAttempt::RetryAfter(_)
+    ));
+    let above = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
+        .expect("the line above this build's line is a release line");
+    let newer = SchedulerStartError::Connect(BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
+        stored: LineStage::Settled { line: above },
+        own_line: RELEASE_LINE,
+    }));
+    assert!(!newer.is_retryable());
     assert_eq!(
-        after_failed_attempt(&refusal, &mut backoff_of(0)),
+        after_failed_attempt(&newer, &mut backoff_of(0)),
         AfterFailedAttempt::EndTheStart
     );
+}
+
+/// A scheduler that starts on a database settled at an older release line
+/// waits: each attempt meets the line that is not admitted yet, and the
+/// start tries again after the backoff. When the advance to this build's
+/// line settles, the next attempt starts the scheduler.
+#[tokio::test]
+async fn a_start_on_a_line_not_yet_admitted_waits_and_starts_once_the_line_settles() {
+    let capture = LogCapture::new();
+    let _default = capture.set_default();
+    let pool = crate::test_support::migrated_pool().await;
+    let older = RELEASE_LINE.as_sql() - 1;
+    assert!(older >= 1, "this build's line is 1; no older line exists");
+    crate::test_support::sql::query("UPDATE horsies_release_line SET settled_line = $1")
+        .bind(older)
+        .execute(&pool)
+        .await
+        .expect("settle the database at the older line");
+    let manifest = manifest_of(&json!([enabled_schedule("waits", "UTC")]), &no_limit());
+    let url = pool.url().to_owned();
+    let stop = SchedulerStop::new();
+    let start_stop = stop.clone();
+    let start = tokio::spawn(async move {
+        let connection = connection_on(&url);
+        let ended = SchedulerService::start_with_retries(&connection, manifest, &start_stop).await;
+        let _closed = connection.close().await;
+        ended
+    });
+
+    tokio::time::timeout(START_WAIT, async {
+        while retry_lines(&capture) < 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the start is tried again on a line not admitted yet");
+    assert!(
+        !start.is_finished(),
+        "a line not admitted yet does not end the start"
+    );
+    crate::test_support::sql::query("UPDATE horsies_release_line SET settled_line = $1")
+        .bind(RELEASE_LINE.as_sql())
+        .execute(&pool)
+        .await
+        .expect("settle the database at this build's line");
+
+    let ended = tokio::time::timeout(START_WAIT, start)
+        .await
+        .expect("the start ends once the line settles")
+        .expect("the start joins");
+    match ended {
+        Ok(SchedulerStartEnd::Started(SchedulerStarted::Active(_active))) => {}
+        Ok(SchedulerStartEnd::Started(SchedulerStarted::Idle)) => {
+            panic!("an enabled schedule starts an active scheduler")
+        }
+        Ok(SchedulerStartEnd::StopRequested) => panic!("no stop was requested"),
+        Err(error) => panic!("the start on a settled line failed: {error}"),
+    }
+    stop.request_stop();
 }
 
 /// A refused schedule never clears; a database error keeps the flag of its

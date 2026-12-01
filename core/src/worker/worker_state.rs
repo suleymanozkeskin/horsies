@@ -55,9 +55,9 @@ INSERT INTO horsies_worker_states (
 
 /// The JSON of the cause of a down slot (Python `boot_cause_json`). A slot
 /// goes down only for a cause that can clear: a resource shortage, a thread
-/// that the OS refused, and, while another child serves, a pool setup that
-/// failed or a ready frame that did not come in time. Any other cause is a
-/// defect of the board.
+/// that the OS refused, and, after the first start while another child of
+/// its execution class serves, a pool setup that failed or a ready frame
+/// that did not come in time. Any other cause is a defect of the board.
 fn down_cause_json(slot: usize, cause: &BootFailureCause) -> serde_json::Value {
     match cause {
         BootFailureCause::ResourceShortage(errno) => {

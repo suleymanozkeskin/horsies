@@ -51,7 +51,8 @@ pub enum BootFailureCause {
     /// Repeats: the app or a task module could not be imported.
     AppLoadFailed,
     /// Repeats: the child could not set up its connection pool. Can clear
-    /// while another child serves (`kind_at_failure`).
+    /// after the first start while another child of its execution class
+    /// serves (`kind_at_failure`).
     ChildPoolSetupFailed,
     /// Repeats: the child could not create the event loop for async tasks.
     TaskLoopCreateFailed,
@@ -62,8 +63,9 @@ pub enum BootFailureCause {
     /// failure frame.
     LostBeforeReady { loss: LossCause, exit: ChildExit },
     /// Repeats: no frame within the ready bound of the child
-    /// ([`CHILD_READY_TIMEOUT`] for a slot's child). Can clear while another
-    /// child serves (`kind_at_failure`).
+    /// ([`CHILD_READY_TIMEOUT`] for a slot's child). Can clear after the
+    /// first start while another child of its execution class serves
+    /// (`kind_at_failure`).
     NotReadyInTime,
     /// Repeats: the child speaks another protocol version. A package upgrade
     /// under a running worker gives this; the process supervisor restarts the
@@ -278,6 +280,9 @@ pub struct PoolAtFailure {
     pub first_generation_in: bool,
     /// Another slot holds a ready child (idle, busy, open or closing).
     pub another_child_serves: bool,
+    /// Another slot of the same execution class holds a ready child: a
+    /// child with the same settings (the same pool of its kind).
+    pub another_child_of_its_class_serves: bool,
     /// Every other slot is down.
     pub every_other_slot_down: bool,
 }
@@ -387,18 +392,26 @@ impl BootCounts {
 /// pool is `pool`. Pure.
 ///
 /// A pool setup that failed and a ready frame that did not come in time can
-/// clear while another child serves: that child booted the same code with
-/// the same settings, so the cause is the moment (a connection limit of the
-/// database, a CPU spike), not the code. The slot goes down and boots again
-/// after the slot-down wait; the worker and its other slots go on. With no
-/// other child serving, they repeat. Every other cause has its own kind
+/// clear after the first start while another child of the same execution
+/// class serves: that child booted the same code with the same settings
+/// (the pool of its kind), so the cause is the moment (a connection limit of
+/// the database, a CPU spike), not the code. The slot goes down and boots
+/// again after the slot-down wait; the worker and its other slots go on.
+/// They repeat when only a child of another class serves (its settings
+/// differ, so a broken class must fail where the supervisor sees it), and
+/// at the first start (a deploy that breaks a class reports no start), as
+/// an outside kill does. Every other cause has its own kind
 /// ([`BootFailureCause::kind`]).
 fn kind_at_failure(cause: BootFailureCause, pool: PoolAtFailure) -> CauseKind {
     match cause {
         BootFailureCause::ChildPoolSetupFailed | BootFailureCause::NotReadyInTime => {
-            match pool.another_child_serves {
-                true => CauseKind::CanClear,
-                false => CauseKind::Repeats,
+            match (
+                pool.first_generation_in,
+                pool.another_child_of_its_class_serves,
+            ) {
+                (true, true) => CauseKind::CanClear,
+                (true, false) => CauseKind::Repeats,
+                (false, _) => CauseKind::Repeats,
             }
         }
         BootFailureCause::AppLoadFailed

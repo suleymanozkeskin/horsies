@@ -63,8 +63,9 @@ pub enum SchedulerRunError {
     /// The connect, the schema install, the client family check or the
     /// schedule state start failed with an error that does not clear, or
     /// with an error that can clear after the retry budget of the config's
-    /// `resilience` section. No schedule state was written. `retryable`
-    /// tells whether a later start may pass.
+    /// `resilience` section. A state write whose outcome is unknown may have
+    /// committed; the next start reads the rows again. `retryable` tells
+    /// whether a later start may pass.
     #[error("the scheduler start failed: {message}")]
     StartFailed { message: String, retryable: bool },
     /// The OS refused the threads of the core's process runtime, which
@@ -111,7 +112,7 @@ impl PreparedScheduler {
     /// logged and the next one runs; a schedule section with no schedule
     /// connects to nothing and waits for the stop request. A stop request
     /// before or during the connect and the install, or during a wait,
-    /// returns `Ok(SchedulerStopped)` and writes no schedule state.
+    /// returns `Ok(SchedulerStopped)`; the stop writes no schedule state.
     ///
     /// Errors: `StartRefused`, `StartFailed`.
     ///
