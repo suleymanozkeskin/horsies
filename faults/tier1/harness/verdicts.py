@@ -2706,7 +2706,13 @@ def analyze_cancelled_beat_waiters(
     *,
     beat_interval_s: float,
 ) -> CancelledBeatStats:
-    """Compute statement lifetimes and cancel-to-reply durations from ``pg_locks`` waiter samples. Pure."""
+    """Compute statement lifetimes and cancel-to-reply durations from ``pg_locks`` waiter samples. Pure.
+
+    ``cancel_to_reply`` is defined as ``max(0, (gone_epoch - query_start_epoch) - I)``, where
+    ``gone_epoch`` is the first ``pg_locks`` poll without the waiter (50 ms poll step); it
+    therefore includes up to one poll interval of detection lag and assumes the beat statement
+    deadline equals ``I``.
+    """
     if not waiters:
         return CancelledBeatStats(
             count=0,
@@ -2737,9 +2743,12 @@ class L22LockSubcaseObservation:
     lock_target_s: float
     actual_lock_s: float
     outage_tolerance_s: float
+    no_tolerance_regain_bound_s: float
+    regain_bound_s: float
     lock_duration_tolerance_s: float
     lock_overflow_max_s: float
     declared_tolerance_margin_s: float
+    regain_bound_margin_s: float
     lock_granted_proven: bool
     worker_blocked_on_lock: bool
     mode_proven: bool
@@ -2775,9 +2784,12 @@ class L22PauseSubcaseObservation:
     pause_target_s: float
     actual_pause_s: float
     outage_tolerance_s: float
+    no_tolerance_regain_bound_s: float
+    regain_bound_s: float
     pause_duration_tolerance_s: float
     pause_overflow_max_s: float
     declared_tolerance_margin_s: float
+    regain_bound_margin_s: float
     paused_initial: bool
     paused_before_unpause: bool
     probe_initial: PostgresProbeResult
@@ -2812,7 +2824,13 @@ class L22Observation:
 
 
 def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> tuple[Verdict, str | None]:
-    """Evaluate L22 ``db.lock`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then GREEN/RED. Pure."""
+    """Evaluate L22 ``db.lock`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then RED or separation-gated GREEN. Pure.
+
+    A passing run requires ``O < actual_lock_s < T (< RB)`` to separate tolerance ride-through
+    from the no-tolerance regain overhead ``O``; when a profile has ``T <= O`` (such as ``fast``),
+    real fail-closed / cancel / resume defects still return ``RED``, while otherwise passing runs
+    return ``INCONCLUSIVE`` rather than claiming ``GREEN``.
+    """
     if obs.setup_failed:
         return Verdict.SETUP_FAILED, None
 
@@ -2825,6 +2843,7 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> tuple[Verdict, 
         or obs.actual_lock_s < (obs.lock_target_s - obs.lock_duration_tolerance_s)
         or obs.actual_lock_s > (obs.lock_target_s + obs.lock_overflow_max_s)
         or (obs.actual_lock_s + obs.declared_tolerance_margin_s) > obs.outage_tolerance_s
+        or (obs.actual_lock_s + obs.regain_bound_margin_s) > obs.regain_bound_s
         or (not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE)
         or not obs.reaper_running_after
         or obs.reaper_restart_count != 0
@@ -2832,7 +2851,8 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> tuple[Verdict, 
         return Verdict.INCONCLUSIVE, None
 
     frag = (
-        f'db_lock({obs.actual_lock_s}s<{obs.outage_tolerance_s:g}s,'
+        f'db_lock({obs.actual_lock_s}s,O={obs.no_tolerance_regain_bound_s:g}s,'
+        f'T={obs.outage_tolerance_s:g}s,RB={obs.regain_bound_s:g}s,'
         f'pre_beats={obs.pre_fault_beats_count},during_beats={obs.beats_during_lock_count},'
         f'cancelled={obs.cancelled_beats_count},'
         f'lifetime=[{obs.min_cancelled_lifetime_s},{obs.max_cancelled_lifetime_s}]s,'
@@ -2864,11 +2884,15 @@ def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> tuple[Verdict, 
         and obs.task_result_matched
         and obs.task_attempts == 1
     )
-    return (Verdict.GREEN if ok else Verdict.RED), frag
+    if not ok:
+        return Verdict.RED, frag
+    if obs.actual_lock_s <= obs.no_tolerance_regain_bound_s:
+        return Verdict.INCONCLUSIVE, None
+    return Verdict.GREEN, frag
 
 
 def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> tuple[Verdict, str | None]:
-    """Evaluate L22 ``db.pause`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then GREEN/RED. Pure."""
+    """Evaluate L22 ``db.pause`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then RED or separation-gated GREEN. Pure."""
     if obs.setup_failed:
         return Verdict.SETUP_FAILED, None
 
@@ -2883,6 +2907,7 @@ def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> tuple[Verdict
         or obs.actual_pause_s < (obs.pause_target_s - obs.pause_duration_tolerance_s)
         or obs.actual_pause_s > (obs.pause_target_s + obs.pause_overflow_max_s)
         or (obs.actual_pause_s + obs.declared_tolerance_margin_s) > obs.outage_tolerance_s
+        or (obs.actual_pause_s + obs.regain_bound_margin_s) > obs.regain_bound_s
         or (not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE)
         or not obs.reaper_running_after
         or obs.reaper_restart_count != 0
@@ -2890,7 +2915,8 @@ def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> tuple[Verdict
         return Verdict.INCONCLUSIVE, None
 
     frag = (
-        f'db_pause({obs.actual_pause_s}s<{obs.outage_tolerance_s:g}s,'
+        f'db_pause({obs.actual_pause_s}s,O={obs.no_tolerance_regain_bound_s:g}s,'
+        f'T={obs.outage_tolerance_s:g}s,RB={obs.regain_bound_s:g}s,'
         f'probes={obs.probe_initial.value}+{obs.probe_before_unpause.value},'
         f'pre_beats={obs.pre_fault_beats_count},during_beats={obs.beats_during_pause_count},'
         f'resume={obs.first_beat_after_unpause_s}s<={obs.beat_resume_upper_bound_s:g}s,'
@@ -2912,7 +2938,11 @@ def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> tuple[Verdict
         and obs.task_result_matched
         and obs.task_attempts == 1
     )
-    return (Verdict.GREEN if ok else Verdict.RED), frag
+    if not ok:
+        return Verdict.RED, frag
+    if obs.actual_pause_s <= obs.no_tolerance_regain_bound_s:
+        return Verdict.INCONCLUSIVE, None
+    return Verdict.GREEN, frag
 
 
 def decide_l22_verdict(obs: L22Observation) -> VerdictDecision:
@@ -3005,8 +3035,36 @@ def extract_schema_init_failure(err: object) -> SchemaInitFailureSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class DdlWaitEpisode:
+    """One ``AccessExclusiveLock`` wait episode of an Online migration observed on PostgreSQL's clock."""
+
+    pid: int
+    xact_start_epoch: float
+    query_start_epoch: float | None
+    first_seen_epoch: float
+    last_seen_epoch: float
+    gone_epoch: float
+
+    @property
+    def duration_s(self) -> float:
+        """Elapsed wait from ``query_start`` (or ``first_seen``) to first-seen-gone on PG clock."""
+        start = self.query_start_epoch if self.query_start_epoch is not None else self.first_seen_epoch
+        return round(max(0.0, self.gone_epoch - start), 3)
+
+    @property
+    def observed_span_s(self) -> float:
+        """Elapsed span from first to last ``pg_locks`` observation on PG clock."""
+        return round(max(0.0, self.last_seen_epoch - self.first_seen_epoch), 3)
+
+
+@dataclass(frozen=True, slots=True)
 class L23ExhaustedSubcaseObservation:
-    """Observed facts for L23 sub-case 1: persistent reader exhausts 5 runs of Online migration 1014."""
+    """Observed facts for L23 sub-case 1: persistent reader exhausts 5 runs of Online migration 1014.
+
+    Runner beats and worker fail-closed are not exercised by this fault (migration 1014 locks its
+    own table rather than ``horsies_tasks`` / ``horsies_heartbeats``) and are excluded from proven
+    verdict assertions.
+    """
 
     expected_lock_wait_s: float
     install_max_attempts: int
@@ -3019,6 +3077,9 @@ class L23ExhaustedSubcaseObservation:
     live_worker_tolerances_ms: tuple[int | None, ...]
     expected_live_worker_tolerance_ms: int
     ddl_wait_episodes_observed: int
+    ddl_episode_durations_s: tuple[float, ...]
+    episode_duration_lower_bound_s: float
+    episode_duration_upper_bound_s: float
     queued_keyed_send_blocked_proven: bool
     queued_keyed_send_succeeded: bool
     queued_keyed_send_elapsed_s: float | None
@@ -3030,16 +3091,8 @@ class L23ExhaustedSubcaseObservation:
     migrations_max_version_after: int
     worker_running_throughout: bool
     worker_exit_code: int | None
-    worker_restart_count: int
     reaper_running_after: bool
     reaper_restart_count: int
-    runner_task_status: str
-    runner_task_result_matched: bool
-    runner_task_attempts: int
-    runner_beats_count: int
-    min_runner_beats: int
-    runner_max_beat_gap_s: float | None
-    fail_closed_window_s: float
     setup_failed: bool = False
 
 
@@ -3054,8 +3107,6 @@ class L23RetrySubcaseObservation:
     install_succeeded: bool
     migrations_max_version_after: int
     expected_final_version: int
-    worker_running_after: bool
-    worker_restart_count: int
     setup_failed: bool = False
 
 
@@ -3072,6 +3123,7 @@ class L23ZeroToleranceSubcaseObservation:
     install_failure_retryable: bool
     install_failure_sqlstate: str | None
     elapsed_s: float
+    floor_elapsed_lower_bound_s: float
     floor_elapsed_upper_bound_s: float
     migrations_max_version_after: int
     zero_tol_worker_exit_code: int | None
@@ -3113,41 +3165,39 @@ def evaluate_l23_exhausted_subcase(
         return Verdict.INCONCLUSIVE, None
 
     frag = (
-        f'exhausted(wait={obs.expected_lock_wait_s:g}s,episodes={obs.ddl_wait_episodes_observed},'
+        f'exhausted(wait={obs.expected_lock_wait_s:g}s,'
+        f'episodes={obs.ddl_wait_episodes_observed}/{obs.install_max_attempts},'
+        f'ep_dur={list(obs.ddl_episode_durations_s)}s'
+        f'in[{obs.episode_duration_lower_bound_s:g},{obs.episode_duration_upper_bound_s:g}],'
         f'elapsed={obs.elapsed_s}sin[{obs.elapsed_lower_bound_s:g},{obs.elapsed_upper_bound_s:g}],'
         f'sqlstate={obs.install_failure_sqlstate},retryable={obs.install_failure_retryable},'
         f'queued_send_ok={obs.queued_keyed_send_succeeded}@{obs.queued_keyed_send_elapsed_s}s,'
-        f'max_ver={obs.migrations_max_version_after},'
-        f'worker_alive={obs.worker_running_throughout},restarts={obs.worker_restart_count},'
-        f'beats={obs.runner_beats_count},max_gap={obs.runner_max_beat_gap_s}s)'
+        f'max_ver={obs.migrations_max_version_after})'
     )
 
     elapsed_ok = obs.elapsed_lower_bound_s <= obs.elapsed_s <= obs.elapsed_upper_bound_s
+    episodes_durations_ok = (
+        len(obs.ddl_episode_durations_s) == obs.install_max_attempts
+        and all(
+            obs.episode_duration_lower_bound_s <= dur <= obs.episode_duration_upper_bound_s
+            for dur in obs.ddl_episode_durations_s
+        )
+    )
     send_ok = (
         obs.queued_keyed_send_succeeded
         and obs.queued_keyed_send_elapsed_s is not None
         and obs.queued_keyed_send_elapsed_s <= obs.queued_keyed_send_upper_bound_s
-    )
-    beats_ok = (
-        obs.runner_beats_count >= obs.min_runner_beats
-        and obs.runner_max_beat_gap_s is not None
-        and obs.runner_max_beat_gap_s < obs.fail_closed_window_s
     )
     ok = (
         obs.install_returned_err
         and obs.install_failure_is_schema_init
         and obs.install_failure_retryable
         and obs.install_failure_sqlstate == PG_LOCK_NOT_AVAILABLE_SQLSTATE
-        and obs.ddl_wait_episodes_observed >= obs.install_max_attempts
+        and obs.ddl_wait_episodes_observed == obs.install_max_attempts
+        and episodes_durations_ok
         and elapsed_ok
         and obs.migrations_max_version_after == obs.expected_rewound_version
         and send_ok
-        and obs.worker_running_throughout
-        and obs.worker_restart_count == 0
-        and obs.runner_task_status == 'COMPLETED'
-        and obs.runner_task_result_matched
-        and obs.runner_task_attempts == 1
-        and beats_ok
     )
     return (Verdict.GREEN if ok else Verdict.RED), frag
 
@@ -3167,14 +3217,11 @@ def evaluate_l23_retry_subcase(obs: L23RetrySubcaseObservation) -> tuple[Verdict
     frag = (
         f'retry_ok(first_55P03_wait_done={obs.first_wait_episode_completed_before_release},'
         f'installed={obs.install_succeeded},'
-        f'max_ver={obs.migrations_max_version_after}/{obs.expected_final_version},'
-        f'worker_alive={obs.worker_running_after},restarts={obs.worker_restart_count})'
+        f'max_ver={obs.migrations_max_version_after}/{obs.expected_final_version})'
     )
     ok = (
         obs.install_succeeded
         and obs.migrations_max_version_after == obs.expected_final_version
-        and obs.worker_running_after
-        and obs.worker_restart_count == 0
     )
     return (Verdict.GREEN if ok else Verdict.RED), frag
 
@@ -3196,7 +3243,8 @@ def evaluate_l23_zero_tolerance_subcase(
     frag = (
         f't0_1ms_floor(sqlstate={obs.install_failure_sqlstate},'
         f'retryable={obs.install_failure_retryable},'
-        f'elapsed={obs.elapsed_s}s<={obs.floor_elapsed_upper_bound_s:g}s,'
+        f'elapsed={obs.elapsed_s}sin[{obs.floor_elapsed_lower_bound_s:g},'
+        f'{obs.floor_elapsed_upper_bound_s:g}],'
         f'max_ver={obs.migrations_max_version_after},'
         f'zero_worker_exit={obs.zero_tol_worker_exit_code})'
     )
@@ -3205,7 +3253,7 @@ def evaluate_l23_zero_tolerance_subcase(
         and obs.install_failure_is_schema_init
         and obs.install_failure_retryable
         and obs.install_failure_sqlstate == PG_LOCK_NOT_AVAILABLE_SQLSTATE
-        and obs.elapsed_s <= obs.floor_elapsed_upper_bound_s
+        and obs.floor_elapsed_lower_bound_s <= obs.elapsed_s <= obs.floor_elapsed_upper_bound_s
         and obs.migrations_max_version_after == obs.expected_rewound_version
         and obs.zero_tol_worker_exit_code == 0
     )

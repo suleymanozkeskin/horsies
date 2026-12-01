@@ -270,6 +270,7 @@ def ensure_external_tables(db_url: str) -> None:
 
 
 ONLINE_DDL_LOCK_TARGET_TABLE: Final = 'horsies_key_reservations'
+ONLINE_DDL_READER_LOCK_TIMEOUT_MS: Final = 10_000
 
 
 def _with_application_name(db_url: str, application_name: str) -> str:
@@ -287,19 +288,24 @@ def open_online_ddl_access_share_lock(
     db_url: str,
     *,
     application_name: str,
+    lock_timeout_ms: int = ONLINE_DDL_READER_LOCK_TIMEOUT_MS,
 ) -> tuple[psycopg.Connection[Any], int, bool]:
     """Open a reader transaction holding ``AccessShareLock`` on migration 1014's target table.
 
-    Uses ``LOCK TABLE ... IN ACCESS SHARE MODE`` (zero row reads) so L23 blocks migration 1014's
-    ``ALTER TABLE ... DROP CONSTRAINT`` (``AccessExclusiveLock``) while remaining strictly
-    black-box with respect to table rows and columns.
+    Uses bounded ``SET LOCAL lock_timeout`` and ``LOCK TABLE ... IN ACCESS SHARE MODE`` (zero row
+    reads) so L23 blocks migration 1014's ``ALTER TABLE ... DROP CONSTRAINT``
+    (``AccessExclusiveLock``) while remaining strictly black-box with respect to table rows and
+    columns and never hanging unboundedly if another session holds a conflicting lock.
     """
+    if lock_timeout_ms < 1:
+        raise ValueError(f'lock_timeout_ms must be >= 1, got {lock_timeout_ms}')
     conn = psycopg.connect(_with_application_name(db_url, application_name), autocommit=False)
     try:
         with conn.cursor() as cur:
             cur.execute('SELECT pg_backend_pid()')
             pid_row = cur.fetchone()
             pid = int(pid_row[0]) if pid_row is not None else 0
+            cur.execute(f'SET LOCAL lock_timeout = {int(lock_timeout_ms)}')
             cur.execute(f'LOCK TABLE {ONLINE_DDL_LOCK_TARGET_TABLE} IN ACCESS SHARE MODE')
         granted = has_granted_table_lock(
             db_url,
@@ -489,6 +495,67 @@ REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
     (1019, 'horsies_command_result'),
     (1019, 'horsies_command_answer_cleanup'),
 )
+# Indexes introduced at version >= 1014 (verified back in PostgreSQL catalogs after restore).
+RESTORE_VERIFY_INDEXES: Final[tuple[tuple[int, str], ...]] = (
+    (1019, 'horsies_command_answers_expiry_idx'),
+)
+
+
+def verify_l23_restored_objects_present(db_url: str, *, min_version: int) -> list[str]:
+    """Read PostgreSQL catalogs to confirm every rewound table, index, and function was restored."""
+    missing: list[str] = []
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            for ver, table_name in REWIND_DROP_TABLES:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND c.relname = %s
+                      AND c.relkind IN ('r', 'p')
+                    """,
+                    (table_name,),
+                )
+                if cur.fetchone() is None:
+                    missing.append(f'table:{table_name}')
+
+            for ver, index_name in RESTORE_VERIFY_INDEXES:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND c.relname = %s
+                      AND c.relkind IN ('i', 'I')
+                    """,
+                    (index_name,),
+                )
+                if cur.fetchone() is None:
+                    missing.append(f'index:{index_name}')
+
+            for ver, func_name in REWIND_DROP_FUNCTIONS:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = current_schema()
+                      AND p.proname = %s
+                    """,
+                    (func_name,),
+                )
+                if cur.fetchone() is None:
+                    missing.append(f'function:{func_name}')
+    return missing
 
 
 def rewind_migrations_from(db_url: str, *, min_version: int) -> list[int]:
