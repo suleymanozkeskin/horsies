@@ -1798,3 +1798,131 @@ async fn a_rerun_rolls_back_with_the_callers_transaction() {
     core.close();
     cleanup(&pool, &[source], &[]).await;
 }
+
+/// The core's own transaction: a missing function is 42883, a missing table
+/// 42P01, and a row that does not decode is no server reply.
+#[tokio::test]
+async fn own_transaction_driver_errors_are_classified_by_sqlstate() {
+    use super::caller::{CallerTransaction, OwnTransaction};
+    use super::{CallerColumn, CallerStatement, CallerType, SqlStateCode, SqlStateOf};
+    use crate::db::TypedStatement;
+
+    static COLUMNS: [CallerColumn; 1] = [CallerColumn {
+        name: "value",
+        value_type: CallerType::Int4,
+    }];
+    static MISSING_FUNCTION: TypedStatement = TypedStatement::new(
+        "missing_function",
+        "SELECT horsies_no_such_function() AS value",
+        &[],
+    );
+    static MISSING_TABLE: TypedStatement = TypedStatement::new(
+        "missing_table",
+        "SELECT count(*)::int4 AS value FROM horsies_no_such_table",
+        &[],
+    );
+    static WRONG_COLUMN_TYPE: TypedStatement =
+        TypedStatement::new("wrong_column_type", "SELECT 'text'::text AS value", &[]);
+    let database = |text: &str| SqlStateOf::Database(SqlStateCode::parse(text).unwrap());
+
+    let pool = crate::test_support::migrated_pool().await;
+    let core = core_pool_for_test_url(pool.url());
+    let cases = [
+        (&MISSING_FUNCTION, database("42883")),
+        (&MISSING_TABLE, database("42P01")),
+        (&WRONG_COLUMN_TYPE, SqlStateOf::NotADatabaseError),
+    ];
+    for (statement, expected) in cases {
+        let mut connection = core.checkout(CheckoutClass::Batch).await.unwrap();
+        let mut transaction = connection
+            .begin(
+                IsolationLevel::ServerDefault,
+                crate::test_support::test_deadline(),
+            )
+            .await
+            .unwrap();
+        let caller_statement = CallerStatement::new(statement, Vec::new(), &COLUMNS).unwrap();
+        let error = OwnTransaction::new(&mut transaction, crate::test_support::test_deadline())
+            .query_one(&caller_statement)
+            .await
+            .expect_err("the statement must fail");
+        assert_eq!(
+            <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+            expected,
+            "{}",
+            statement.name()
+        );
+        drop(transaction);
+        drop(connection);
+    }
+    core.close();
+}
+
+/// A rerun in the handle's own transaction whose write meets the send
+/// function that an advance dropped is `ReleaseLineAdvanced`: the
+/// transaction is discarded and one read of the line, within the deadline of
+/// the rerun, finds the database past this build's line. Nothing committed.
+#[tokio::test]
+async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line_advanced() {
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    crate::test_support::begin_advance_past_this_build(&pool).await;
+    sql::raw_sql("ALTER FUNCTION horsies_enqueue_task RENAME TO horsies_enqueue_task_of_next_line")
+        .execute(&pool)
+        .await
+        .expect("drop this build's signature, as an advance migration would");
+
+    let refused = broker
+        .rerun_task(
+            RerunCommand::new(source, None, None),
+            policy(SOURCE_CLASS, true),
+            &RegisteredTaskCodes::NONE,
+        )
+        .await
+        .expect_err("the send function is gone");
+
+    let RerunError::ReleaseLineAdvanced { stored, own, cause } = &refused else {
+        panic!("expected ReleaseLineAdvanced, got {refused:?}");
+    };
+    assert_eq!(*own, crate::broker::release_line::RELEASE_LINE);
+    assert_eq!(stored.as_sql(), own.as_sql() + 1);
+    assert!(
+        crate::broker::release_line::names_a_missing_object(cause),
+        "{cause}"
+    );
+    let reruns: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE rerun_of_task_id = $1")
+            .bind(source)
+            .fetch_one(&pool)
+            .await
+            .expect("count the reruns of the source");
+    assert_eq!(reruns, 0);
+}
+
+/// A rerun whose write meets a missing send function while the database is
+/// settled at this build's line keeps the server's refusal.
+#[tokio::test]
+async fn a_rerun_that_meets_a_dropped_function_with_no_advance_keeps_the_refusal() {
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = PostgresBroker::from_test_url(pool.url(), ClientFamily::Rust);
+    let (source, _) = seed_source(&pool, TerminalSource::Failed, false, None).await;
+    sql::raw_sql("ALTER FUNCTION horsies_enqueue_task RENAME TO horsies_enqueue_task_elsewhere")
+        .execute(&pool)
+        .await
+        .expect("drop the send function");
+
+    let refused = broker
+        .rerun_task(
+            RerunCommand::new(source, None, None),
+            policy(SOURCE_CLASS, true),
+            &RegisteredTaskCodes::NONE,
+        )
+        .await
+        .expect_err("the send function is gone");
+
+    let RerunError::Statement(StatementFailure::StatementRefused { cause, .. }) = &refused else {
+        panic!("expected a refused statement, got {refused:?}");
+    };
+    assert_eq!(cause.server_error().code().code(), "42883");
+}

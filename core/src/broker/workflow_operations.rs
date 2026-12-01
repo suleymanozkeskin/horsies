@@ -80,7 +80,11 @@ impl PostgresBroker {
     /// - `WORKFLOW_NOT_FOUND`: no workflow has this id; nothing was written.
     /// - `DATABASE_OPERATION_FAILED`: the client family check refused the handle, or
     ///   the statement failed; retryable by the core's rule. A lost reply may
-    ///   have committed.
+    ///   have committed. The release line refuses the write before any other
+    ///   check: `HR001` when the database admits a newer line, `55H02` when
+    ///   it admits an older line or the advance migrations run (both as the
+    ///   statement's cause), or `ReleaseLineAdvanced` (an advance dropped the
+    ///   function this build calls); nothing was written.
     ///
     /// Panics: a row outside the function's contract (a defect).
     pub async fn pause_workflow(&self, workflow_id: Uuid) -> HandleResult<bool> {
@@ -98,7 +102,7 @@ impl PostgresBroker {
     /// - `Ok(false)`: the workflow is COMPLETED, FAILED, CANCELLED or EXPIRED;
     ///   nothing was written.
     /// - `WORKFLOW_NOT_FOUND`, `DATABASE_OPERATION_FAILED`: as
-    ///   [`PostgresBroker::pause_workflow`].
+    ///   [`PostgresBroker::pause_workflow`], the release line refusal included.
     ///
     /// Panics: a row outside the function's contract (a defect).
     pub async fn cancel_workflow(&self, workflow_id: Uuid) -> HandleResult<bool> {
@@ -118,7 +122,9 @@ impl PostgresBroker {
     /// - `WORKFLOW_NOT_FOUND`: no workflow has this id; nothing was written.
     /// - `DATABASE_OPERATION_FAILED`: the client family check, a statement, or a
     ///   child build that `source` did not run; nothing committed, or the
-    ///   `COMMIT` reply was lost.
+    ///   `COMMIT` reply was lost. The release line refusal of
+    ///   [`PostgresBroker::pause_workflow`] (`HR001`, `55H02`,
+    ///   `ReleaseLineAdvanced`) is a statement failure: nothing committed.
     /// - `STORED_DATA_INVALID`: an owed child met a value that does not
     ///   encode; nothing committed.
     /// - `RESUME_RECOVERY_FAILED`: the resume committed, and the parent

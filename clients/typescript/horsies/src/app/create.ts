@@ -22,6 +22,7 @@ import type { NativeTaskOptions } from "../native/sends/addon.ts";
 import {
   checkAppConfig,
   checkTaskOptions,
+  crashRuleLines,
   enqueue,
   getResult,
   parseDeclaredErrorCodes,
@@ -110,7 +111,7 @@ export function processEnvironment(): CreateEnvironment {
     mainThread: isMainThread,
     environment: (name) => process.env[name],
     processStart: processStart(),
-    coreChecks: () => ({ checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions }),
+    coreChecks: () => ({ checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines }),
     addonCore: addonCoreOf,
     otelApi: requireOtelApi,
     scheduleCalls: () => NATIVE_SCHEDULE_CALLS,

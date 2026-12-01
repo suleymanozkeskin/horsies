@@ -213,6 +213,26 @@ def fetch_external_write_summary(db_url: str, task_id: str) -> dict[str, Any]:
     }
 
 
+def list_app_backend_pids(
+    db_url: str,
+    *,
+    application_name: str,
+) -> set[int]:
+    """Return all active PostgreSQL backend PIDs currently connected as ``application_name``."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT pid
+                FROM pg_stat_activity
+                WHERE application_name = %s
+                  AND pid <> pg_backend_pid()
+                """,
+                (application_name,),
+            )
+            return {int(r[0]) for r in cur.fetchall()}
+
+
 def wait_for_app_connection(
     db_url: str,
     *,

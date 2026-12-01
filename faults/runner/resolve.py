@@ -30,7 +30,7 @@ CARGO_LIST_TIMEOUT_S: Final = 600
 
 _LAYER_NAME_RE: Final = re.compile(r'\bname\s*:\s*(?:"([^"\\]+)"|\'([^\'\\]+)\')')
 _E2E_TEST_TITLE_RE: Final = re.compile(
-    r'(?:^|[;\n])\s*(?:await\s+)?e2eTest\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',
+    r'(?:^|[;\n])\s*(?:await\s+)?(?:e2e|seat)Test\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',
 )
 _TS_UNIT_TITLE_RE: Final = re.compile(
     r'(?:^|[;\n])\s*(?:await\s+)?(?:test|it)\s*\(\s*(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')',

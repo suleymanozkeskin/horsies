@@ -5,7 +5,8 @@ use super::*;
 use crate::broker::enqueue_history_tests::migrated_pool;
 use crate::broker::{CancelTaskError, PostgresBroker, SendKind};
 use crate::core::config::retention::EnqueueRetention;
-use crate::test_support::sql::{self, TestPool};
+use crate::test_support::begin_advance_past_this_build;
+use crate::test_support::sql;
 
 fn line(value: i32) -> ReleaseLine {
     ReleaseLine::from_stored(value).unwrap()
@@ -152,39 +153,6 @@ async fn send(broker: &PostgresBroker) -> Result<Uuid, BrokerError> {
             SendKind::First,
         )
         .await
-}
-
-/// Runs `statement` and returns its one text.
-async fn text_of(pool: &TestPool, statement: &str) -> String {
-    sql::query_scalar(statement)
-        .fetch_one(pool)
-        .await
-        .unwrap_or_else(|error| panic!("{statement}: {error}"))
-}
-
-/// Moves the database of `pool` from this build's line to the next line,
-/// through `MIGRATING`.
-async fn begin_advance_past_this_build(pool: &TestPool) {
-    let own = RELEASE_LINE.as_sql();
-    let next = own + 1;
-    assert_eq!(
-        text_of(
-            pool,
-            &format!(
-                "SELECT outcome FROM horsies_request_line_advance({own}, {next}, 'release line test')"
-            ),
-        )
-        .await,
-        "REQUESTED"
-    );
-    assert_eq!(
-        text_of(
-            pool,
-            &format!("SELECT horsies_begin_line_migration({next})")
-        )
-        .await,
-        "MIGRATING"
-    );
 }
 
 /// The SQLSTATE of a refused statement, or `None` for another failure.
@@ -344,17 +312,142 @@ async fn the_stage_read_answers_the_stored_stage() {
     let pool = migrated_pool().await;
     let core = crate::broker::pools::core_pool_for_test_url(pool.url());
     assert_eq!(
-        read_line_stage(&core).await.expect("read the stage"),
-        LineStage::Settled { line: line(2) }
+        read_line_stage(&core, core.caller_work_deadline())
+            .await
+            .expect("read the stage"),
+        LineStage::Settled { line: RELEASE_LINE }
     );
     begin_advance_past_this_build(&pool).await;
     assert_eq!(
-        read_line_stage(&core).await.expect("read the stage"),
+        read_line_stage(&core, core.caller_work_deadline())
+            .await
+            .expect("read the stage"),
         LineStage::Migrating {
             from: RELEASE_LINE,
             to: line(RELEASE_LINE.as_sql() + 1),
         }
     );
+}
+
+/// The line read after a missing function runs within the deadline of the
+/// write that met it: with that deadline spent, the read is not sent, and
+/// the refusal stays as it was, although the database moved past this
+/// build's line. A read with a deadline of its own would answer
+/// `ReleaseLineAdvanced`.
+#[tokio::test]
+async fn the_line_read_after_a_missing_function_runs_within_the_write_deadline() {
+    let pool = migrated_pool().await;
+    begin_advance_past_this_build(&pool).await;
+    sql::raw_sql("ALTER FUNCTION horsies_enqueue_task RENAME TO horsies_enqueue_task_of_next_line")
+        .execute(&pool)
+        .await
+        .expect("drop this build's signature, as an advance migration would");
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let refused = send(&broker).await.expect_err("the function is gone");
+    let BrokerError::ReleaseLineAdvanced { cause, .. } = refused else {
+        panic!("expected ReleaseLineAdvanced, got {refused:?}");
+    };
+    let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+
+    let spent = WorkDeadline::caller_work(std::time::Duration::ZERO);
+    let kept = classify_producer_failure(&core, cause, spent).await;
+
+    assert_eq!(refused_code(&kept).as_deref(), Some("42883"), "{kept}");
+}
+
+/// A workflow pause, resume and cancel of this build while the advance
+/// migrates away from its line are refused by the fence with `HR001`, not
+/// retryable, and write nothing.
+#[tokio::test]
+async fn a_workflow_pause_resume_or_cancel_while_the_advance_migrates_is_hr001() {
+    let pool = migrated_pool().await;
+    begin_advance_past_this_build(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let workflow_id = Uuid::from_u128(0x5e2);
+    let source = crate::test_support::child_specs::TestChildSpecs::empty();
+
+    let paused = broker.pause_workflow(workflow_id).await;
+    let cancelled = broker.cancel_workflow(workflow_id).await;
+    let resumed = broker.resume_client_workflow(workflow_id, &source).await;
+
+    for (operation, refused) in [
+        ("pause", paused.map(|_| ())),
+        ("cancel", cancelled.map(|_| ())),
+        ("resume", resumed.map(|_| ())),
+    ] {
+        let error = refused.expect_err(operation);
+        let crate::WorkflowHandleError::DatabaseOperationFailed {
+            retryable,
+            cause: crate::workflow_engine::WorkflowError::Broker(cause),
+            ..
+        } = &error
+        else {
+            panic!("{operation}: expected a refused statement, got {error:?}");
+        };
+        assert_eq!(refused_code(cause).as_deref(), Some("HR001"), "{operation}");
+        assert!(!retryable, "{operation}");
+    }
+}
+
+/// A workflow pause, resume and cancel that meet a function that the advance
+/// dropped are `ReleaseLineAdvanced`.
+#[tokio::test]
+async fn a_workflow_pause_resume_or_cancel_that_meets_a_dropped_function_is_release_line_advanced()
+{
+    let pool = migrated_pool().await;
+    begin_advance_past_this_build(&pool).await;
+    sql::raw_sql(
+        "ALTER FUNCTION horsies_workflow_pause RENAME TO horsies_workflow_pause_of_next_line;
+         ALTER FUNCTION horsies_workflow_cancel RENAME TO horsies_workflow_cancel_of_next_line;
+         ALTER FUNCTION horsies_workflow_resume RENAME TO horsies_workflow_resume_of_next_line;",
+    )
+    .execute(&pool)
+    .await
+    .expect("drop this build's signatures, as an advance migration would");
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let workflow_id = Uuid::from_u128(0x5e3);
+    let source = crate::test_support::child_specs::TestChildSpecs::empty();
+
+    let paused = broker.pause_workflow(workflow_id).await;
+    let cancelled = broker.cancel_workflow(workflow_id).await;
+    let resumed = broker.resume_client_workflow(workflow_id, &source).await;
+
+    for (operation, refused) in [
+        ("pause", paused.map(|_| ())),
+        ("cancel", cancelled.map(|_| ())),
+        ("resume", resumed.map(|_| ())),
+    ] {
+        let error = refused.expect_err(operation);
+        assert!(
+            matches!(
+                &error,
+                crate::WorkflowHandleError::DatabaseOperationFailed {
+                    retryable: false,
+                    cause: crate::workflow_engine::WorkflowError::Broker(
+                        BrokerError::ReleaseLineAdvanced { own, .. }
+                    ),
+                    ..
+                } if *own == RELEASE_LINE
+            ),
+            "{operation}: {error:?}"
+        );
+    }
+}
+
+/// The SQL bound of a declared outage tolerance in migration 1012 (the
+/// liveness column CHECK and the argument check of the take) is the core's
+/// largest declared duration.
+#[test]
+fn the_outage_tolerance_bound_of_the_migration_is_the_largest_declared_duration() {
+    let text = crate::broker::migrations::LATER_MIGRATION_FILES[11].2;
+    let largest = crate::core::config::outage_tolerance::OUTAGE_DURATION_MAX_MS;
+    for pinned in [
+        format!("outage_tolerance_ms BETWEEN 0 AND {largest})"),
+        format!("p_outage_tolerance_ms > {largest}"),
+        format!("the outage tolerance 0 to {largest} ms"),
+    ] {
+        assert_eq!(text.matches(&pinned).count(), 1, "{pinned}");
+    }
 }
 
 /// A failure that is not a server refusal never names a missing object, so

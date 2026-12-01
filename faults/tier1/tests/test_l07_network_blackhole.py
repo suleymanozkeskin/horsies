@@ -28,7 +28,7 @@ import pytest
 from horsies import is_ok
 
 from faults.tier1.app import instance
-from faults.tier1.app.config import LIVENESS_REGAIN_BOUND_S, OWNER_GONE_SPAN_S
+from faults.tier1.app.config import REAPER_OWNER_GONE_SPAN_S
 from faults.tier1.app.instance import fault_l7_blackhole
 from faults.tier1.harness.db import fetch_external_write_summary, wait_postgres
 from faults.tier1.harness.invariants import ExitExpectation
@@ -49,7 +49,7 @@ INITIAL_TICKS_TIMEOUT_S: Final = 30.0
 LIVENESS_EXIT_MARGIN_S: Final = 30.0
 CHILD_KILL_UPPER_MARGIN_S: Final = 15.0
 RECOVERY_WAIT_MIN_S: Final = 110.0
-RECOVERY_WAIT_MARGIN_S: Final = 60.0
+RECOVERY_RETRY_AND_SETTLE_SLACK_S: Final = 20.0
 POST_CLEAR_EXIT_TIMEOUT_S: Final = 20.0
 PAUSE_CHILD_POLL_S: Final = 0.25
 PAUSE_POST_KILL_SETTLE_S: Final = 1.0
@@ -88,7 +88,9 @@ async def _run_l7_subcase(
     run_id = env.new_run_id(f'l7_{case_id}')
     await env.start_worker_ready(prior_worker_expectation=ExitExpectation.FAIL_CLOSED)
 
-    liveness_path_reachable = env.timing.fail_closed_window_s > LIVENESS_REGAIN_BOUND_S
+    regain_bound_s = env.timing.liveness_regain_bound_s
+    owner_gone_span_s = env.timing.owner_gone_span_s
+    liveness_path_reachable = env.timing.liveness_fail_closed_isolated
     attempt1_max_s = max(ATTEMPT1_MIN_S, env.timing.running_stale_s + ATTEMPT1_MARGIN_S)
     sent = await fault_l7_blackhole.send_async(
         run_id=run_id,
@@ -110,14 +112,21 @@ async def _run_l7_subcase(
     child_pid = int(initial_ticks[0]['pid'])
     await env.start_reaper_ready()
 
-    liveness_exit_upper_bound_s = LIVENESS_REGAIN_BOUND_S + LIVENESS_EXIT_MARGIN_S
+    liveness_exit_upper_bound_s = regain_bound_s + LIVENESS_EXIT_MARGIN_S
     child_kill_upper_bound_s = (
-        min(LIVENESS_REGAIN_BOUND_S, env.timing.fail_closed_window_s)
+        min(regain_bound_s, env.timing.fail_closed_window_s)
         + CHILD_KILL_UPPER_MARGIN_S
+    )
+    recovery_margin_s = (
+        env.timing.check_interval_s
+        + env.timing.crashed_worker_recovery_grace_s
+        + RECOVERY_RETRY_AND_SETTLE_SLACK_S
     )
     recovery_wait_s = max(
         RECOVERY_WAIT_MIN_S,
-        env.timing.running_stale_s + OWNER_GONE_SPAN_S + RECOVERY_WAIT_MARGIN_S,
+        env.timing.running_stale_s
+        + max(owner_gone_span_s, REAPER_OWNER_GONE_SPAN_S)
+        + recovery_margin_s,
     )
 
     t_fault_wall = time.time()
@@ -319,24 +328,30 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
     sub_obs: list[L7SubcaseObservation] = []
     expected_task_ids: list[str] = []
 
-    liveness_path_reachable = fault_env.timing.fail_closed_window_s > LIVENESS_REGAIN_BOUND_S
+    regain_bound_s = fault_env.timing.liveness_regain_bound_s
+    owner_gone_span_s = fault_env.timing.owner_gone_span_s
+    liveness_path_reachable = fault_env.timing.liveness_fail_closed_isolated
     if liveness_path_reachable:
         invariant = (
-            'Liveness watchdog kills held children and exits 79 at '
-            'LIVENESS_REGAIN_BOUND=60s under blackhole and docker pause; '
+            f'Liveness watchdog kills held children and exits 79 at derived '
+            f'regain_bound={regain_bound_s:g}s under blackhole and docker pause; '
             'idle reaper survives and recovers with zero concurrent overlap'
         )
     else:
+        margin_s = fault_env.timing.fail_closed_window_s - fault_env.timing.runner_heartbeat_s
         invariant = (
-            'Heartbeat watchdog kills held children at fail_closed_window with zero overlap '
-            'under blackhole and docker pause; liveness exit-79 unreachable under fast profile'
+            f'Fail-closed watchdog kills held children within '
+            f'{min(regain_bound_s, fault_env.timing.fail_closed_window_s):g}s with zero overlap '
+            'under blackhole and docker pause; exit-79 liveness path is not isolated from '
+            f'runner-heartbeat fail-closed (W-I={margin_s:g}s <= RB={regain_bound_s:g}s)'
         )
     fault_label = (
         'Network blackhole (Toxiproxy timeout=0) and frozen PostgreSQL server (docker pause)'
     )
     precondition_label = (
-        'fail_stale_running=True; LIVENESS_REGAIN_BOUND=60s / OWNER_GONE_SPAN=75s '
-        'are compiled constants'
+        f'fail_stale_running=True; derived worker regain_bound={regain_bound_s:g}s / '
+        f'owner_gone_span={owner_gone_span_s:g}s '
+        f'(reaper compiled OWNER_GONE_SPAN={REAPER_OWNER_GONE_SPAN_S:g}s)'
     )
 
     try:
@@ -395,8 +410,11 @@ async def test_l07_network_blackhole(fault_env: FaultEnv) -> None:
         metrics={
             'profile': fault_env.timing.name,
             'liveness_path_reachable': liveness_path_reachable,
-            'liveness_regain_bound_const_s': LIVENESS_REGAIN_BOUND_S,
-            'owner_gone_span_const_s': OWNER_GONE_SPAN_S,
+            'liveness_regain_bound_s': regain_bound_s,
+            'owner_gone_span_s': owner_gone_span_s,
+            'reaper_owner_gone_span_s': REAPER_OWNER_GONE_SPAN_S,
+            'fail_closed_window_s': fault_env.timing.fail_closed_window_s,
+            'runner_heartbeat_s': fault_env.timing.runner_heartbeat_s,
             'cases': cases,
         },
     )

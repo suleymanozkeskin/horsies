@@ -21,12 +21,12 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::RowDecodeError;
-use crate::broker::release_line::{classify_producer_failure, RELEASE_LINE};
+use crate::broker::release_line::RELEASE_LINE;
 use crate::broker::workflow_start::{ClientStartOutcome, ExistingRun, IdHolder};
-use crate::broker::{BrokerError, PostgresBroker};
+use crate::broker::PostgresBroker;
 use crate::core::workflow::node::SubWorkflowParameters;
 use crate::core::{AnyNode, OnError, OperationalCode, TaskError, TaskResult, WorkflowSpec};
-use crate::db::{BoundStatement, CheckoutClass, ParameterBinder, ParameterType, TypedStatement};
+use crate::db::{BoundStatement, ParameterBinder, ParameterType, TypedStatement};
 use crate::telemetry::trace_carrier::StoredTrace;
 use crate::workflow_engine::args_merge::{
     child_build_input, child_static_input, merge_args_from_sync, read_args_from, ArgsFromMerge,
@@ -43,8 +43,8 @@ use crate::workflow_engine::start::{
 };
 use crate::workflow_engine::start_fingerprint::{StartCommandV1, StartFingerprint, StartNodeV1};
 use crate::workflow_engine::steps::{
-    run_alone, run_in_transaction, step_row_select, step_rows, ChildStartSource,
-    OwedParentAdvances, StepContractError, StepDisposition,
+    run_producer_write_alone, run_producer_write_in_transaction, step_row_select, step_rows,
+    ChildStartSource, OwedParentAdvances, StepContractError, StepDisposition,
 };
 
 /// `horsies_workflow_start`: the workflow rows of the tree (top-level first),
@@ -1133,23 +1133,8 @@ fn start_statement<'a>(
         .finish()
 }
 
-/// The error of a failed start: a statement failure that names a missing
-/// function or table becomes [`BrokerError::ReleaseLineAdvanced`] when the
-/// stored release line moved past this build's line
-/// ([`classify_producer_failure`], one read on a new checkout of the main
-/// core pool). Every other error, and a failure whose read cannot get its
-/// pools, stays as it was.
-async fn start_failure(broker: &PostgresBroker, error: BrokerError) -> BrokerError {
-    match error {
-        BrokerError::Statement(failure) => match broker.core_pools_for_read() {
-            Ok(open) => classify_producer_failure(open.main(), failure).await,
-            Err(_pools_refused) => BrokerError::Statement(failure),
-        },
-        other => other,
-    }
-}
-
-/// Starts the tree as producer work ([`CheckoutClass::Batch`]), with
+/// Starts the tree as producer work ([`run_producer_write_alone`],
+/// [`run_producer_write_in_transaction`]), with
 /// `sent_at` as the start call time, `trace` as the trace of every workflow
 /// and task row of the tree, and `command` as the start command fingerprint
 /// of the top row ([`StartArguments::top_start_command`]).
@@ -1191,10 +1176,7 @@ pub(crate) async fn start_tree(
     let statement = start_statement(arguments, &sent_at, &trace, &command);
     let (disposition, detail, parent_advances) = match arguments.has_failed_records() {
         false => {
-            let rows = match run_alone(broker, CheckoutClass::Batch, &statement).await {
-                Ok(rows) => rows,
-                Err(error) => return Err(start_failure(broker, error).await.into()),
-            };
+            let rows = run_producer_write_alone(broker, &statement).await?;
             let step = step_rows::<StartDisposition>(&rows, &START)?;
             match step.owed_child_starts.len() {
                 0 => {}
@@ -1213,20 +1195,9 @@ pub(crate) async fn start_tree(
             )
         }
         true => {
-            let committed = match run_in_transaction::<StartDisposition>(
-                broker,
-                CheckoutClass::Batch,
-                &statement,
-                build,
-            )
-            .await
-            {
-                Ok(committed) => committed,
-                Err(WorkflowError::Broker(error)) => {
-                    return Err(start_failure(broker, error).await.into())
-                }
-                Err(other) => return Err(other),
-            };
+            let committed =
+                run_producer_write_in_transaction::<StartDisposition>(broker, &statement, build)
+                    .await?;
             (
                 committed.disposition,
                 committed.detail,

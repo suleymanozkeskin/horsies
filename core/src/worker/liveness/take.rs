@@ -135,11 +135,11 @@ impl LivenessTake {
     /// Errors: an unknown outcome, or a stored stage that does not decode.
     pub(crate) fn decode(
         outcome: &str,
-        state: &str,
-        settled: i32,
+        state: Option<&str>,
+        settled: Option<i32>,
         target: Option<i32>,
     ) -> Result<Self, String> {
-        let stored = LineStage::decode(state, settled, target)?;
+        let stored = LineStage::decode_nullable(state, settled, target)?;
         match outcome {
             "TAKEN" => Ok(Self::Taken),
             "HELD_ELSEWHERE" => Ok(Self::HeldElsewhere),
@@ -171,16 +171,16 @@ impl LockStatement for LivenessTakeStatement {
         let outcome: String = row
             .try_get("outcome")
             .map_err(|error| format!("column outcome: {error}"))?;
-        let state: String = row
+        let state: Option<String> = row
             .try_get("state")
             .map_err(|error| format!("column state: {error}"))?;
-        let settled: i32 = row
+        let settled: Option<i32> = row
             .try_get("settled_line")
             .map_err(|error| format!("column settled_line: {error}"))?;
         let target: Option<i32> = row
             .try_get("target_line")
             .map_err(|error| format!("column target_line: {error}"))?;
-        LivenessTake::decode(&outcome, &state, settled, target)
+        LivenessTake::decode(&outcome, state.as_deref(), settled, target)
     }
 }
 
@@ -197,19 +197,19 @@ mod tests {
     fn each_outcome_text_is_its_answer_and_an_unknown_one_is_refused() {
         let settled = LineStage::Settled { line: line(2) };
         assert_eq!(
-            LivenessTake::decode("TAKEN", "SETTLED", 2, None),
+            LivenessTake::decode("TAKEN", Some("SETTLED"), Some(2), None),
             Ok(LivenessTake::Taken)
         );
         assert_eq!(
-            LivenessTake::decode("HELD_ELSEWHERE", "SETTLED", 2, None),
+            LivenessTake::decode("HELD_ELSEWHERE", Some("SETTLED"), Some(2), None),
             Ok(LivenessTake::HeldElsewhere)
         );
         assert_eq!(
-            LivenessTake::decode("LINE_SUPERSEDED", "SETTLED", 2, None),
+            LivenessTake::decode("LINE_SUPERSEDED", Some("SETTLED"), Some(2), None),
             Ok(LivenessTake::LineSuperseded { stored: settled })
         );
         assert_eq!(
-            LivenessTake::decode("LINE_NOT_YET_ADVANCED", "MIGRATING", 2, Some(3)),
+            LivenessTake::decode("LINE_NOT_YET_ADVANCED", Some("MIGRATING"), Some(2), Some(3)),
             Ok(LivenessTake::LineNotYetAdvanced {
                 stored: LineStage::Migrating {
                     from: line(2),
@@ -217,12 +217,25 @@ mod tests {
                 },
             })
         );
-        let unknown = LivenessTake::decode("TAKEN_AGAIN", "SETTLED", 2, None)
+        let unknown = LivenessTake::decode("TAKEN_AGAIN", Some("SETTLED"), Some(2), None)
             .expect_err("an unknown outcome is refused");
         assert!(unknown.contains("\"TAKEN_AGAIN\""), "{unknown}");
-        let broken = LivenessTake::decode("TAKEN", "SETTLED", 2, Some(3))
+        let broken = LivenessTake::decode("TAKEN", Some("SETTLED"), Some(2), Some(3))
             .expect_err("a settled stage with a target is refused");
         assert!(broken.contains("SETTLED"), "{broken}");
+    }
+
+    #[test]
+    fn a_take_with_no_stored_line_is_not_yet_advanced_and_a_partly_empty_line_is_refused() {
+        assert_eq!(
+            LivenessTake::decode("LINE_NOT_YET_ADVANCED", None, None, None),
+            Ok(LivenessTake::LineNotYetAdvanced {
+                stored: LineStage::NotSettled,
+            })
+        );
+        let partly_empty = LivenessTake::decode("LINE_NOT_YET_ADVANCED", None, Some(2), None)
+            .expect_err("a stored line with a NULL state is refused");
+        assert!(partly_empty.contains("partly empty"), "{partly_empty}");
     }
 
     #[test]
