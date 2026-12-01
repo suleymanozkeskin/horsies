@@ -1006,7 +1006,8 @@ async fn end_task(pool: &PgPool, task_id: Uuid) {
     let claimed = sqlx::query(
         "UPDATE horsies_tasks SET status = 'RUNNING', claimed_at = NOW(), started_at = NOW(), \
          claimed_by_worker_id = $2, worker_pid = 81, worker_hostname = 'adapter-host', \
-         worker_process_name = 'adapter-process', updated_at = NOW() \
+         worker_process_name = 'adapter-process', updated_at = NOW(), \
+         attempt_claims = 1, first_claimed_at = NOW() \
          WHERE id = $1 AND status = 'PENDING'",
     )
     .bind(task_id)

@@ -6596,6 +6596,22 @@ async fn stop_failing_the_migration(database: &MigrationTestDatabase) {
         .await;
 }
 
+/// Asserts that `refused` is the refusal of an install at the first
+/// operation into a schema before the release line (a chain that stopped
+/// before migration 1012).
+fn assert_refused_as_a_schema_before_the_line(refused: &Result<(), SchemaInstallError>) {
+    assert!(
+        matches!(
+            refused,
+            Err(SchemaInstallError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                stored: crate::broker::release_line::StoredLine::SchemaBeforeLine,
+                own_line: own,
+            })) if *own == RELEASE_LINE
+        ),
+        "{refused:?}"
+    );
+}
+
 /// Asserts that `stopped` is the refusal of the text of the migration at
 /// `position`, by [`fail_the_migration_at`].
 fn assert_stopped_at(stopped: Result<(), SchemaInstallError>, position: usize) {
@@ -6614,8 +6630,11 @@ fn assert_stopped_at(stopped: Result<(), SchemaInstallError>, position: usize) {
 /// A Python or a Rust install into an empty database that stops after
 /// migration 1000 commits keeps the family row that migration 1000 wrote: the
 /// database belongs to the family that started the install. The install of
-/// each other family is refused before any write, and the next install of
-/// the same family applies the rest of the chain.
+/// each other family is refused before any write. The chain stopped before
+/// migration 1012, so the database is a schema before the release line: the
+/// next install at the first operation of the same family is refused with
+/// `NotYetAdvanced`, and the install of `horsies upgrade` of that family
+/// applies the rest of the chain.
 #[tokio::test]
 async fn a_python_or_rust_install_that_stops_after_migration_1000_keeps_its_family() {
     for stored in [ClientFamily::Python, ClientFamily::Rust] {
@@ -6634,8 +6653,12 @@ async fn a_python_or_rust_install_that_stops_after_migration_1000_keeps_its_fami
         stop_failing_the_migration(&database).await;
         assert_each_other_family_is_refused(&database, stored).await;
         assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
+        assert_refused_as_a_schema_before_the_line(
+            &database.install(stored, InstallLockPlan::fleet()).await,
+        );
+        assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
         database
-            .install(stored, InstallLockPlan::fleet())
+            .upgrade_install(stored, InstallLockPlan::fleet())
             .await
             .unwrap_or_else(|error| panic!("{stored:?} completes its install: {error}"));
         assert_eq!(
@@ -6652,10 +6675,12 @@ async fn a_python_or_rust_install_that_stops_after_migration_1000_keeps_its_fami
 
 /// A TypeScript install into an empty database that stops before migration
 /// 1006 commits keeps the migrations before it and writes no family row. No
-/// handle writes into a database with no family row, so the next install, of
-/// any client family, applies the rest of the chain and records its own
-/// family: a Rust install applies migration 1006, then writes its row after
-/// the chain (`CompleteInstall`).
+/// handle writes into a database with no family row, so the next install of
+/// `horsies upgrade`, of any client family, applies the rest of the chain and
+/// records its own family: a Rust upgrade applies migration 1006, then writes
+/// its row after the chain (`CompleteInstall`). The chain stopped before
+/// migration 1012, so an install at the first operation is refused with
+/// `NotYetAdvanced` and applies nothing.
 #[tokio::test]
 async fn a_typescript_install_that_stops_before_migration_1006_records_no_family() {
     let database = MigrationTestDatabase::create().await;
@@ -6671,10 +6696,16 @@ async fn a_typescript_install_that_stops_before_migration_1006_records_no_family
     assert_eq!(family_row(&database).await, None);
 
     stop_failing_the_migration(&database).await;
+    assert_refused_as_a_schema_before_the_line(
+        &database
+            .install(ClientFamily::Rust, InstallLockPlan::fleet())
+            .await,
+    );
+    assert_eq!(bookkeeping_rows(&database).await, chain_rows(admitting));
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
-        .expect("the next install applies the rest of the chain");
+        .expect("the next upgrade applies the rest of the chain");
 
     assert_eq!(
         bookkeeping_rows(&database).await,

@@ -2204,6 +2204,9 @@ async fn sse_route_emits_idle_heartbeat_comments() {
     broadcaster.close().await;
 }
 
+/// An observe-only broker on an empty database runs no DDL and no fleet
+/// gate: its first operation reads the release line once, and the line
+/// refuses it (no settled line admits it), with nothing written.
 #[tokio::test]
 async fn observe_only_construction_runs_no_ddl_or_fleet_gate() {
     let database = crate::test_support::TestDatabase::create_empty().await;
@@ -2224,7 +2227,19 @@ async fn observe_only_construction_runs_no_ddl_or_fleet_gate() {
         broker.schema_initialization_mode(),
         SchemaInitializationMode::ObserveOnly
     );
-    broker.ensure_schema_initialized().await.unwrap();
+    let first_operation = broker.ensure_schema_initialized().await;
+    assert!(
+        matches!(
+            first_operation,
+            Err(crate::broker::BrokerError::ReleaseLine(
+                crate::broker::release_line::ReleaseLineRefusal::NotYetAdvanced {
+                    stored: crate::broker::release_line::StoredLine::NoSchema,
+                    own_line,
+                }
+            )) if own_line == crate::RELEASE_LINE
+        ),
+        "{first_operation:?}"
+    );
     broker.migrate().await.unwrap();
     let row = database
         .client()
