@@ -13,6 +13,18 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Python: repr and equality of a workflow node stay linear in the chain
+  length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
+  `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and
+  `workflow_context_from` by value, so the work doubled with each chained
+  node (a chain of 16 nodes gave a repr of 42 MB; a chain of 20 gave 674 MB
+  and an `==` of 6 s). A node now shows a linked node by target name and
+  `node_id`, and `==` compares the links by the same pair, one level deep.
+  Two nodes with different links, or with different `args_from` keys, are
+  still not equal. The repr text of a node changes: a linked node appears as
+  `task_name[node_id='...']` and no longer as a full nested repr. Nodes stay
+  unhashable.
+
 - **The worker stop waits for every end write (breaking for process
   supervisors).** After the pools stop, the stop waits for the end writes
   for the outcome write drain, in place of a fixed 30 s: the longer of the
