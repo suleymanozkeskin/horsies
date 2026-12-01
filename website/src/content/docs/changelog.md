@@ -118,7 +118,8 @@ there is no migration contract between pre-1.0 versions.
   (`ROW_UNCHANGED`, or `COMMIT_UNKNOWN` once any send of the end may have
   committed; the new closed type `SpanEndState`) (event contract version 11;
   Python `AttemptRecordEndWriteSpanEnded`, Rust
-  `AttemptRecord::EndWriteSpanEnded { last_send }`). The release of a claim
+  `AttemptRecord::EndWriteSpanEnded { last_send }`; TypeScript
+  `AttemptRecordEndWriteSpanEnded`, `SpanEndState`). The release of a claim
   that no child took keeps its three sends; when they fail it records
   `AttemptRecord.LeftToRecovery` in place of `RetriesExhausted`, and the
   claim lease returns the row. New gauge `horsies.finalize.held_ends` and
