@@ -176,8 +176,9 @@ function fakeSource(): SignalSource & { send(signal: StopSignalName): void } {
 const INTERRUPTED: UpgradeEnded = { kind: "refused", outcome: "INTERRUPTED", text: reportText("INTERRUPTED") };
 
 /**
- * A fake addon over the handle `own-handle` and the cancel `run-cancel`. The run waits until the cancel of
- * `run-cancel`, unless `run` answers first.
+ * A fake addon over the handle `own-handle`. Each `newCancel` gives a cancel of its own: `run-cancel-1`, then
+ * `run-cancel-2`. The run waits until the cancel of the cancel that it was given, unless `run` answers first; the
+ * cancel of any other cancel leaves it waiting.
  */
 function fakeUpgradeNative(answers: {
   readonly config: AppConfigCheck["kind"];
@@ -185,7 +186,7 @@ function fakeUpgradeNative(answers: {
   readonly close?: () => Promise<undefined>;
 }): UpgradeNative<string, string> & { readonly calls: string[] } {
   const calls: string[] = [];
-  const cancelled = Promise.withResolvers<UpgradeEnded>();
+  const cancels = new Map<string, PromiseWithResolvers<UpgradeEnded>>();
 
   return {
     calls,
@@ -209,16 +210,28 @@ function fakeUpgradeNative(answers: {
     newCancel: () => {
       calls.push("newCancel");
 
-      return "run-cancel";
+      const cancel = `run-cancel-${cancels.size + 1}`;
+
+      cancels.set(cancel, Promise.withResolvers<UpgradeEnded>());
+
+      return cancel;
     },
     cancel: (cancel) => {
       calls.push(`cancel ${cancel}`);
-      cancelled.resolve(INTERRUPTED);
+      cancels.get(cancel)?.resolve(INTERRUPTED);
     },
     run: async (handle, cancel) => {
       calls.push(`run ${handle} ${cancel}`);
 
-      return answers.run === undefined ? cancelled.promise : answers.run();
+      if (answers.run !== undefined) {
+        return answers.run();
+      }
+
+      const own = cancels.get(cancel);
+
+      assert.ok(own !== undefined, `the run got the cancel ${cancel}, which newCancel did not give`);
+
+      return own.promise;
     },
     close: async (handle) => {
       calls.push(`close ${handle}`);
@@ -249,7 +262,7 @@ describe("the run of upgrade on its own handle", () => {
         "checkAppConfig OBSERVE_ONLY",
         "buildHandle observe-manifest",
         "newCancel",
-        "run own-handle run-cancel",
+        "run own-handle run-cancel-1",
         "close own-handle",
       ]);
       // The signals are installed after the cancel exists and before the run starts.
@@ -268,13 +281,14 @@ describe("the run of upgrade on its own handle", () => {
 
     // The run has started and waits for its cancel.
     await Promise.resolve();
-    assert.equal(native.calls.at(-1), "run own-handle run-cancel");
+    assert.equal(native.calls.at(-1), "run own-handle run-cancel-1");
 
     source.send("SIGTERM");
     source.send("SIGINT");
 
+    // Checked before the run is awaited: the cancel of any cancel but the run's own leaves the run waiting.
+    assert.deepEqual(native.calls.filter((call) => call.startsWith("cancel")), ["cancel run-cancel-1"]);
     assert.deepEqual(await running, INTERRUPTED);
-    assert.deepEqual(native.calls.filter((call) => call.startsWith("cancel")), ["cancel run-cancel"]);
     assert.equal(native.calls.at(-1), "close own-handle");
     assert.deepEqual(lines, [
       "horsies upgrade: SIGTERM received; the run ends at its next safe point",
