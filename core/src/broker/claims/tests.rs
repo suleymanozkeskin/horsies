@@ -784,7 +784,7 @@ fn each_answer_of_the_unstarted_release_decodes() {
         ),
         (
             "RELEASED_STARTED",
-            UnstartedRelease::Released(UnstartedReleased::FromStarted),
+            UnstartedRelease::Released(UnstartedReleased::FromRunning),
         ),
         ("NOT_HELD", UnstartedRelease::NotHeld),
     ];
@@ -797,7 +797,7 @@ fn each_answer_of_the_unstarted_release_decodes() {
     }
     for released in [
         UnstartedReleased::FromClaimed,
-        UnstartedReleased::FromStarted,
+        UnstartedReleased::FromRunning,
     ] {
         assert_eq!(
             decode_unstarted_release(task(1), &[released.answer().to_owned()]),

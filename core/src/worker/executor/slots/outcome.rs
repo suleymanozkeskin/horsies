@@ -120,6 +120,10 @@ pub enum WriteStage {
     /// The write of a child the worker killed or lost, and the last step of
     /// a `TASK_TIMEOUT` write whose retries all failed (Python `FUTURE`).
     CrashRecovery,
+    /// The release of an unstarted attempt: a child that stopped with
+    /// `OWNERSHIP_UNCONFIRMED` ran no task code
+    /// (`horsies_release_unstarted_attempt`).
+    UnstartedRelease,
 }
 
 impl WriteStage {
@@ -130,6 +134,7 @@ impl WriteStage {
             Self::PhaseOne => "phase1_persist",
             Self::TimeoutWrite => "timeout_write",
             Self::CrashRecovery => "future",
+            Self::UnstartedRelease => "unstarted_release",
         }
     }
 }
@@ -1124,7 +1129,7 @@ impl OutcomeWriter {
                 Settlement::NotHeld
             }
             ReadEnd::StoppedBeforeRunning(reason) => self.after_stop(task, reason).await,
-            ReadEnd::StartNotConfirmed { hold } => self.release_unstarted(task, hold.0).await,
+            ReadEnd::StartNotConfirmed { hold } => self.release_unstarted(task, hold).await,
             ReadEnd::Result { result, .. } => {
                 let ReadResult { write, hold, .. } = *result;
                 let write = write.into_phase_one(task, &self.worker_id, placement);
@@ -1662,29 +1667,51 @@ impl OutcomeWriter {
     ///
     /// A RUNNING row has no claim lease to return it, so this release is an
     /// end of the attempt under the end-write span, not under
-    /// [`RELEASE_SENDS`]. Settlements: a release is
-    /// [`WrittenEnd::ClaimReleased`], counted in
-    /// `horsies.finalize.unstarted_released` with its answer; `NOT_HELD` is
-    /// [`Settlement::NotHeld`] (after an unknown outcome of an earlier send,
-    /// a released row answers so); an error that no send can clear is
+    /// [`RELEASE_SENDS`]. Each send again counts in `horsies.finalize.retries`
+    /// under the stage [`WriteStage::UnstartedRelease`]. Settlements: a
+    /// release is [`WrittenEnd::ClaimReleased`], counted in
+    /// `horsies.finalize.unstarted_released` with the state it left;
+    /// `NOT_HELD` is [`Settlement::NotHeld`] (after an unknown outcome of an
+    /// earlier send, a released row answers so, and is not counted); an
+    /// error that no send can clear is
     /// [`Settlement::WriteFailed`]; a span that ends is
     /// [`Settlement::EndWriteSpanEnded`], and stale recovery decides the row.
-    async fn release_unstarted(&self, task: &ClaimedTask, hold: EndHold) -> Settlement {
+    async fn release_unstarted(&self, task: &ClaimedTask, hold: WriteHold) -> Settlement {
         let claim = fence(task, &self.worker_id);
         let send = |send: EndSend| Box::pin(self.release_unstarted_once(task, &claim, send));
+        self.release_unstarted_with(task, hold, send).await
+    }
+
+    /// [`OutcomeWriter::release_unstarted`] with `send` as one send of the
+    /// release: the sends within the span of `hold`, each send again
+    /// counted and logged, then the settlement. A test scripts `send`.
+    pub(super) async fn release_unstarted_with<S, Fut>(
+        &self,
+        task: &ClaimedTask,
+        hold: WriteHold,
+        send: S,
+    ) -> Settlement
+    where
+        S: FnMut(EndSend) -> Fut,
+        Fut: Future<Output = Result<UnstartedRelease, FinalizeError>>,
+    {
+        let WriteHold(hold) = hold;
+        let stage = WriteStage::UnstartedRelease;
         let send_again = |again: SendAgain<'_>| {
+            self.telemetry.finalize_retried(stage);
             let error = again.error;
-            let sends = again.sends;
+            let retry = again.sends;
             let wait = again.wait.as_secs_f64();
             tracing::warn!(
                 task_id = %task.task_id,
                 attempt = task.retry.attempt().get(),
                 trace_id = task.trace_id.log_field(),
-                sends,
+                stage = ?stage,
+                retry,
                 error = %error,
-                "the release of the unstarted attempt of task {} failed ({sends}): {error}; \
-                 sending it again in {wait:.1}s",
+                "Finalize retry scheduled for task {} stage={} ({retry}) in {wait:.1}s: {error}",
                 task.task_id,
+                stage.log_name(),
             );
         };
         let outcome = send_within_span(
@@ -1760,8 +1787,9 @@ impl OutcomeWriter {
                     attempt = task.retry.attempt().get(),
                     trace_id = task.trace_id.log_field(),
                     answer = "NOT_HELD",
-                    "the start of task {} was not confirmed; the row is not held by this claim \
-                     (NOT_HELD), so the release left it alone",
+                    "the start of task {} was not confirmed; the release answered NOT_HELD: \
+                     another claim or recovery moved the row, or an earlier send of this release \
+                     applied before its reply was lost; the release left the row as it is",
                     task.task_id,
                 );
                 Settlement::NotHeld

@@ -31,7 +31,7 @@ Every histogram has the same 21 bucket upper bounds, in seconds: `0.005`, `0.01`
 
 ## Series Bounds
 
-A series exists from its first sample. The 24 worker metrics whose labels are all closed sets hold at most 162 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A series exists from its first sample. The 24 worker metrics whose labels are all closed sets hold at most 163 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `queue`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -61,7 +61,7 @@ The core worker of each worker process records them. Its metrics endpoint (`--me
 | [`horsies.finalize.held_ends`](#horsiesfinalizeheld_ends) | `horsies_finalize_held_ends` | gauge | none |
 | [`horsies.finalize.unheld_ends`](#horsiesfinalizeunheld_ends) | `horsies_finalize_unheld_ends_total` | counter | none |
 | [`horsies.finalize.span_ended`](#horsiesfinalizespan_ended) | `horsies_finalize_span_ended_total` | counter | none |
-| [`horsies.finalize.unstarted_released`](#horsiesfinalizeunstarted_released) | `horsies_finalize_unstarted_released_total` | counter | `answer` |
+| [`horsies.finalize.unstarted_released`](#horsiesfinalizeunstarted_released) | `horsies_finalize_unstarted_released_total` | counter | `from` |
 | [`horsies.recovery.tasks`](#horsiesrecoverytasks) | `horsies_recovery_tasks_total` | counter | `action` |
 | [`horsies.recovery.pass.failures`](#horsiesrecoverypassfailures) | `horsies_recovery_pass_failures_total` | counter | `step` |
 | [`horsies.worker.children.started`](#horsiesworkerchildrenstarted) | `horsies_worker_children_started_total` | counter | `execution` |
@@ -234,11 +234,11 @@ Outcome writes that were sent again after a failure, by write stage.
 | Prometheus name | `horsies_finalize_retries_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 3 |
+| Series | At most 4 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `stage` / `horsies.finalize.stage` | `phase1_persist`, `timeout_write`, `future` |
+| `stage` / `horsies.finalize.stage` | `phase1_persist`, `timeout_write`, `future`, `unstarted_release` |
 
 ### horsies.finalize.held_bytes
 
@@ -294,7 +294,7 @@ No labels: one series.
 
 ### horsies.finalize.unstarted_released
 
-Attempts whose child ran no task code because its start was not confirmed, returned to the queue with no attempt charged, by the state they were released from.
+Attempts whose child ran no task code because its start was not confirmed, returned to the queue with no attempt charged, by the status they were released from.
 
 | Item | Value |
 | ---- | ----- |
@@ -305,7 +305,7 @@ Attempts whose child ran no task code because its start was not confirmed, retur
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `answer` / `horsies.finalize.answer` | `released_claimed`, `released_started` |
+| `from` / `horsies.finalize.from` | `claimed`, `running` |
 
 ### horsies.recovery.tasks
 

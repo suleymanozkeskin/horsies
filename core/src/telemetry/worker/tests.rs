@@ -1012,19 +1012,19 @@ fn each_finalize_retry_counts_under_its_stage() {
     );
 }
 
-/// Each release of an unstarted attempt counts once under the state it
-/// released the row from.
+/// Each release of an unstarted attempt counts once under the status it
+/// returned the row from.
 #[test]
-fn each_unstarted_release_counts_under_its_answer() {
+fn each_unstarted_release_counts_under_the_status_it_left() {
     use crate::broker::claims::UnstartedReleased;
     let watched = declaring_telemetry();
 
     watched
         .telemetry
-        .unstarted_released(UnstartedReleased::FromStarted);
+        .unstarted_released(UnstartedReleased::FromRunning);
     watched
         .telemetry
-        .unstarted_released(UnstartedReleased::FromStarted);
+        .unstarted_released(UnstartedReleased::FromRunning);
     watched
         .telemetry
         .unstarted_released(UnstartedReleased::FromClaimed);
@@ -1033,8 +1033,8 @@ fn each_unstarted_release_counts_under_its_answer() {
     assert_eq!(
         watched.series(MetricId::FinalizeUnstartedReleased),
         vec![
-            (vec!["released_claimed".to_owned()], SampleValue::Counter(1)),
-            (vec!["released_started".to_owned()], SampleValue::Counter(2)),
+            (vec!["claimed".to_owned()], SampleValue::Counter(1)),
+            (vec!["running".to_owned()], SampleValue::Counter(2)),
         ]
     );
 }

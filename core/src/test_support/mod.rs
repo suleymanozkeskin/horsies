@@ -10,6 +10,7 @@ mod database;
 pub(crate) mod history;
 mod log_capture;
 pub(crate) mod sql;
+pub(crate) mod start_stand_ins;
 pub(crate) mod telemetry;
 pub(crate) mod terminal_writes;
 

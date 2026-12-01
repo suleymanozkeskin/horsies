@@ -21,9 +21,8 @@
 //! Each is one statement in autocommit on a [`CorePool`], so its locks end
 //! with the statement. The claim pass and the start check are batch work
 //! ([`CheckoutClass::Batch`]); the start and the release are per-task writes
-//! ([`CheckoutClass::Reserved`]). The start, and the release after a failed
-//! start ([`release_claims_within`]), are child writes with the bounds of
-//! [`crate::broker::child_writes`].
+//! ([`CheckoutClass::Reserved`]). The start is a child write with the bounds
+//! of [`crate::broker::child_writes`].
 //!
 //! A row that breaks the function's row contract is
 //! [`BrokerError::ClaimContract`]; a column that does not decode is
@@ -37,7 +36,7 @@ use std::num::NonZeroU32;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::child_writes::{connection_for, query_within};
+use crate::broker::child_writes::connection_for;
 use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::config::bounded::BoundedU32;
@@ -1152,41 +1151,15 @@ pub(crate) async fn release_claims(
     log: StatementLog,
     command: &ReleaseClaims,
 ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
-    release_on(pool, log, command, ReleaseRun::PoolBounds).await
+    release_on(pool, log, command).await
 }
 
-/// [`release_claims`] as a child write within `deadline`
-/// ([`crate::broker::child_writes::query_within`]): the release of the
-/// claim of a start that failed, within the deadline of its start attempt.
-///
-/// Errors: as [`release_claims`]; [`BrokerError::Statement`] with nothing
-/// sent when `deadline` passed first, and refused when the cancel at the
-/// bound ended the statement (nothing released).
-pub(crate) async fn release_claims_within(
-    pool: &CorePool,
-    log: StatementLog,
-    command: &ReleaseClaims,
-    deadline: WorkDeadline,
-) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
-    release_on(pool, log, command, ReleaseRun::ChildWrite(deadline)).await
-}
-
-/// The bounds of one release statement.
-#[derive(Debug, Clone, Copy)]
-enum ReleaseRun {
-    /// The checkout wait of the pool and the connection's own timeouts.
-    PoolBounds,
-    /// A child write within this deadline.
-    ChildWrite(WorkDeadline),
-}
-
-/// Run one release with the bounds of `run` and decode its rows. Errors:
-/// as [`release_claims`].
+/// Run one release with the bounds of the pool and decode its rows.
+/// Errors: as [`release_claims`].
 async fn release_on(
     pool: &CorePool,
     log: StatementLog,
     command: &ReleaseClaims,
-    run: ReleaseRun,
 ) -> Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError> {
     let placement = command.placement.as_sql();
     let statement = &RELEASE_CLAIMS;
@@ -1198,13 +1171,9 @@ async fn release_on(
         .value(&placement)
         .finish();
     log.log(statement);
-    let rows = match run {
-        ReleaseRun::PoolBounds => {
-            pool.query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
-                .await?
-        }
-        ReleaseRun::ChildWrite(deadline) => query_within(pool, &bound, deadline).await?,
-    };
+    let rows = pool
+        .query(CheckoutClass::Reserved, &bound, pool.end_write_deadline())
+        .await?;
     let wire = rows
         .iter()
         .map(|row| -> Result<(i64, Uuid, String), BrokerError> {
@@ -1268,7 +1237,7 @@ pub(crate) enum UnstartedReleased {
     FromClaimed,
     /// `RELEASED_STARTED`: the row was RUNNING with no finalizing marker; the
     /// start committed and its reply was lost.
-    FromStarted,
+    FromRunning,
 }
 
 impl UnstartedReleased {
@@ -1276,7 +1245,7 @@ impl UnstartedReleased {
     pub(crate) fn answer(self) -> &'static str {
         match self {
             UnstartedReleased::FromClaimed => "RELEASED_CLAIMED",
-            UnstartedReleased::FromStarted => "RELEASED_STARTED",
+            UnstartedReleased::FromRunning => "RELEASED_STARTED",
         }
     }
 }
@@ -1338,7 +1307,7 @@ fn decode_unstarted_release(task_id: Uuid, answers: &[String]) -> Result<Unstart
     };
     match answer.as_str() {
         "RELEASED_CLAIMED" => Ok(UnstartedRelease::Released(UnstartedReleased::FromClaimed)),
-        "RELEASED_STARTED" => Ok(UnstartedRelease::Released(UnstartedReleased::FromStarted)),
+        "RELEASED_STARTED" => Ok(UnstartedRelease::Released(UnstartedReleased::FromRunning)),
         "NOT_HELD" => Ok(UnstartedRelease::NotHeld),
         other => Err(format!(
             "unknown outcome {other:?} of the release of the unstarted attempt of task {task_id}"

@@ -154,17 +154,18 @@ async fn node_of(session: &Session, task_id: Uuid) -> (String, Option<DateTime<U
 }
 
 /// Asserts that the live row of `task_id` is PENDING in the class
-/// `ISOLATED` with every claim and run field cleared, with `retry_count`,
+/// `execution` with every claim and run field cleared, with `retry_count`,
 /// one claim of the attempt at [`generation`], and `attempts` attempt rows.
 async fn assert_back_in_the_queue(
     session: &Session,
     task_id: Uuid,
+    execution: &str,
     retry_count: i32,
     attempts: usize,
 ) {
     let row = live_state(session, task_id).await;
     assert_eq!(row.get::<_, String>("status"), "PENDING");
-    assert_eq!(row.get::<_, String>("execution"), "ISOLATED");
+    assert_eq!(row.get::<_, String>("execution"), execution);
     for cleared in [
         "claimed_at",
         "claim_expires_at",
@@ -229,7 +230,7 @@ async fn a_claimed_row_of_this_claim_is_released_claimed() {
     .await;
 
     assert_eq!(released(&session, task_id).await, "RELEASED_CLAIMED");
-    assert_back_in_the_queue(&session, task_id, 0, 0).await;
+    assert_back_in_the_queue(&session, task_id, "ISOLATED", 0, 0).await;
 }
 
 /// After a committed start (its reply lost), the RUNNING row of this claim
@@ -253,7 +254,55 @@ async fn a_started_row_of_this_claim_is_released_started() {
     );
 
     assert_eq!(released(&session, task_id).await, "RELEASED_STARTED");
-    assert_back_in_the_queue(&session, task_id, 1, 1).await;
+    assert_back_in_the_queue(&session, task_id, "ISOLATED", 1, 1).await;
+}
+
+/// Moves the row `$1` to the execution class `$2`.
+const EXECUTION_SQL: &str = "
+    UPDATE horsies_tasks SET execution = CAST($2 AS text) WHERE id = CAST($1 AS uuid)
+";
+
+/// The release keeps the class of the row, from CLAIMED and from RUNNING:
+/// a row of `SHARED_ASYNC` or `SHARED_THREAD` goes back to the queue of its
+/// own class, never to `ISOLATED`.
+#[tokio::test]
+async fn the_release_keeps_the_class_of_the_row() {
+    let session = covered().await;
+    for (execution, committed_start) in [
+        ("SHARED_ASYNC", false),
+        ("SHARED_ASYNC", true),
+        ("SHARED_THREAD", false),
+        ("SHARED_THREAD", true),
+    ] {
+        let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+        let _moved = run(
+            &session,
+            "move the row to its class",
+            EXECUTION_SQL,
+            &[&task_id, &execution],
+        )
+        .await;
+        let _counted = run(
+            &session,
+            "count the claim",
+            ONE_ATTEMPT_CLAIM_SQL,
+            &[&task_id],
+        )
+        .await;
+        let answer = match committed_start {
+            true => {
+                assert_eq!(
+                    started(&session, task_id, generation()).await,
+                    ("STARTED".to_owned(), None)
+                );
+                "RELEASED_STARTED"
+            }
+            false => "RELEASED_CLAIMED",
+        };
+
+        assert_eq!(released(&session, task_id).await, answer, "{execution}");
+        assert_back_in_the_queue(&session, task_id, execution, 0, 0).await;
+    }
 }
 
 /// A workflow task released after a committed start keeps its node RUNNING
@@ -290,7 +339,7 @@ async fn a_started_workflow_task_keeps_its_node_running_for_the_next_start() {
     );
 
     assert_eq!(released(&session, task_id).await, "RELEASED_STARTED");
-    assert_back_in_the_queue(&session, task_id, 0, 0).await;
+    assert_back_in_the_queue(&session, task_id, "ISOLATED", 0, 0).await;
     assert_eq!(
         node_of(&session, task_id).await,
         ("RUNNING".to_owned(), first_start)

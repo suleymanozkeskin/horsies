@@ -26,10 +26,20 @@ there is no migration contract between pre-1.0 versions.
   left the row `RUNNING`, and stale recovery ended it `WORKER_CRASHED` with no
   body run (`FAILED` without `WORKER_CRASHED` in `retry_for`). The release is
   an end of the attempt: it is held and sent again within the end-write span,
-  and a span that ends settles as `EndWriteSpanEnded`. The release of a claim
-  that no child took keeps `horsies_release_claims` and its three sends. New
-  counter `horsies.finalize.unstarted_released` with the label `answer`
-  (`released_claimed`, `released_started`; Prometheus
+  and a span that ends settles as `EndWriteSpanEnded`; each send again counts
+  in `horsies.finalize.retries` with the new stage value `unstarted_release`.
+  The release of a claim that no child took keeps `horsies_release_claims` and
+  its three sends. A Rust or TypeScript child no longer releases the claim
+  itself after a failed start: the worker's release is the only write, as for
+  a Python child. A start that fails with an error that no resend clears (an
+  answer that does not decode, a row outside the function's contract, a
+  refusal that the same statement meets again) is a defect, not an
+  unconfirmed start: the child ends with exit code 1 and sends no frame, and
+  the worker records the attempt `WORKER_CRASHED` under the retry policy of
+  the task, so such a start cannot return the row to the queue with no bound.
+  A shared child that ends this way takes its other runs with it, on the
+  crashed-child path. New counter `horsies.finalize.unstarted_released` with
+  the label `from` (`claimed`, `running`; Prometheus
   `horsies_finalize_unstarted_released_total`). An added function is not a
   contract change: the contract snapshot gains one line and the release line
   stays 2. The migration declares `Online`.

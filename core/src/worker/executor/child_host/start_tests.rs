@@ -26,6 +26,7 @@ use crate::process_exit::ProcessExit;
 use crate::test_support::migrated_database_url;
 use crate::test_support::migrated_pool;
 use crate::test_support::sql::{self, TestConnection, TestPool, TestPoolOptions};
+use crate::test_support::start_stand_ins;
 use crate::worker::executor::protocol::StopReason;
 
 pub(super) const WORKER_ID: &str = "start-attempt-worker";
@@ -37,8 +38,7 @@ const WAIT_POLLS: u32 = 600;
 /// The time between two polls.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The bound of a start or a marker on a database that cannot be reached:
-/// each checkout fails at once, and the release after a failed start is
-/// sent three times with waits of 0.5 s and 1 s.
+/// each checkout fails at once.
 const UNREACHABLE_BOUND: Duration = Duration::from_secs(30);
 /// The miss path of a workflow task whose workflow stopped: one statement
 /// that takes the workflow row and abandons the claim of a paused workflow.
@@ -378,6 +378,7 @@ async fn a_start_reports_the_started_at_that_it_wrote() {
             assert_eq!(workflow, RunWorkflow::NotInWorkflow);
         }
         Started::Stopped(reason) => panic!("a held claim starts, not {reason:?}"),
+        Started::Defect(defect) => panic!("a held claim starts: {}", defect.error),
     }
     remove_task(&pool, task_id).await;
 }
@@ -463,6 +464,90 @@ async fn a_start_that_cannot_reach_the_database_is_ownership_unconfirmed() {
         started,
         Started::Stopped(StopReason::OwnershipUnconfirmed)
     ));
+}
+
+/// The status, the owner and the claim generation of the row of `task_id`.
+async fn claim_of(
+    pool: &TestPool,
+    task_id: Uuid,
+) -> (String, Option<String>, Option<DateTime<Utc>>) {
+    sql::query_as(
+        "SELECT status, claimed_by_worker_id, claimed_at FROM horsies_tasks WHERE id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(pool)
+    .await
+    .expect("read the claim of the row")
+}
+
+/// A start that committed and whose answer does not decode cannot be
+/// cleared by a resend: it is a defect ([`Started::Defect`]), not an
+/// unconfirmed start. The caller ends the child, so the worker records the
+/// attempt `WORKER_CRASHED` under the retry policy; an unconfirmed start
+/// would release the RUNNING row with no attempt charged, and the next
+/// claim would meet the same answer again, with no bound. The child sends
+/// no write after the failed start: the row stays RUNNING at its claim.
+#[tokio::test]
+async fn a_start_whose_answer_does_not_decode_is_a_defect_not_a_release() {
+    let pool = migrated_pool().await;
+    let (task_id, generation) = seed_claimed(&pool, false).await;
+    start_stand_ins::replace_the_start(&pool, start_stand_ins::UNDECODABLE_START).await;
+    let (context, _peer) = context(&pool);
+    let run = facts(task_id, generation);
+
+    let started = tokio::time::timeout(START_ATTEMPT_END, start_attempt(&context, &run))
+        .await
+        .expect("the start ends within its bound");
+
+    let Started::Defect(defect) = started else {
+        panic!("a start whose answer does not decode is a defect");
+    };
+    assert_eq!(defect.task_id, task_id);
+    assert!(
+        matches!(defect.error, crate::broker::BrokerError::ClaimContract(_)),
+        "{}",
+        defect.error,
+    );
+    assert_eq!(
+        claim_of(&pool, task_id).await,
+        (
+            "RUNNING".to_owned(),
+            Some(WORKER_ID.to_owned()),
+            Some(generation),
+        ),
+    );
+    remove_task(&pool, task_id).await;
+}
+
+/// A start refused with a cause that may clear is unconfirmed
+/// (`OWNERSHIP_UNCONFIRMED`), and the child sends no release of its own:
+/// the row stays CLAIMED at its claim for the worker, whose release of the
+/// unstarted attempt covers CLAIMED and RUNNING rows.
+#[tokio::test]
+async fn a_start_whose_error_may_clear_leaves_the_claim_to_the_worker() {
+    let pool = migrated_pool().await;
+    let (task_id, generation) = seed_claimed(&pool, false).await;
+    start_stand_ins::replace_the_start(&pool, start_stand_ins::TRANSIENT_START).await;
+    let (context, _peer) = context(&pool);
+    let run = facts(task_id, generation);
+
+    let started = tokio::time::timeout(START_ATTEMPT_END, start_attempt(&context, &run))
+        .await
+        .expect("the start ends within its bound");
+
+    assert!(matches!(
+        started,
+        Started::Stopped(StopReason::OwnershipUnconfirmed)
+    ));
+    assert_eq!(
+        claim_of(&pool, task_id).await,
+        (
+            "CLAIMED".to_owned(),
+            Some(WORKER_ID.to_owned()),
+            Some(generation),
+        ),
+    );
+    remove_task(&pool, task_id).await;
 }
 
 /// Python `TestMissedStart::test_a_claim_that_is_not_held_or_expired_is_lost_with_no_write`,
@@ -760,9 +845,8 @@ async fn a_refused_or_absent_expiry_is_not_an_expiry() {
 /// Python `TestSetRunning::test_a_transition_that_hangs_ends_at_its_bound`
 /// and `TestRefusalBound::*`: a start that waits on a row lock gets its
 /// cancel request at the statement bound and ends `OWNERSHIP_UNCONFIRMED`
-/// within the bound of one attempt (the release after the failed start
-/// waits on the same lock, in the time left of the attempt), and its write
-/// does not commit after the lock ends.
+/// within the bound of one attempt, and its write does not commit after the
+/// lock ends.
 #[tokio::test]
 async fn a_start_that_waits_on_a_row_lock_ends_at_its_bound() {
     let pool = migrated_pool().await;

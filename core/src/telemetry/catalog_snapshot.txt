@@ -83,7 +83,7 @@ horsies.finalize.retries
   unit: 1
   recorder: worker
   help: Outcome writes that were sent again after a failure, by write stage.
-  label stage (horsies.finalize.stage): "phase1_persist" "timeout_write" "future"
+  label stage (horsies.finalize.stage): "phase1_persist" "timeout_write" "future" "unstarted_release"
 horsies.finalize.held_bytes
   prometheus: horsies_finalize_held_bytes
   kind: gauge
@@ -113,8 +113,8 @@ horsies.finalize.unstarted_released
   kind: counter
   unit: 1
   recorder: worker
-  help: Attempts whose child ran no task code because its start was not confirmed, returned to the queue with no attempt charged, by the state they were released from.
-  label answer (horsies.finalize.answer): "released_claimed" "released_started"
+  help: Attempts whose child ran no task code because its start was not confirmed, returned to the queue with no attempt charged, by the status they were released from.
+  label from (horsies.finalize.from): "claimed" "running"
 horsies.recovery.tasks
   prometheus: horsies_recovery_tasks_total
   kind: counter

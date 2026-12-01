@@ -384,8 +384,9 @@ async fn a_release_that_cannot_reach_the_database_is_left_to_recovery() {
 /// end: on a database that cannot be reached it is sent again while its
 /// end-write span has time left, not for the three sends of a claim
 /// release, and the span that ends is `EndWriteSpanEnded` with the row
-/// unchanged, counted in `horsies.finalize.span_ended`; nothing counts as
-/// released.
+/// unchanged, counted in `horsies.finalize.span_ended`; each send again
+/// counts in `horsies.finalize.retries` under `unstarted_release`; nothing
+/// counts as released.
 #[tokio::test]
 async fn an_unconfirmed_start_on_a_database_that_cannot_be_reached_is_sent_until_its_span_ends() {
     let watched = crate::test_support::telemetry::WatchedTelemetry::new();
@@ -426,6 +427,17 @@ async fn an_unconfirmed_start_on_a_database_that_cannot_be_reached_is_sent_until
         crate::telemetry::catalog::MetricId::FinalizeUnstartedReleased,
     );
     assert!(released.is_empty(), "{released:?}");
+    let retries = crate::test_support::telemetry::series_of(
+        &watched.registry,
+        crate::telemetry::catalog::MetricId::FinalizeRetries,
+    );
+    match retries.as_slice() {
+        [(labels, crate::telemetry::registry::SampleValue::Counter(count))] => {
+            assert_eq!(labels, &vec!["unstarted_release".to_owned()]);
+            assert!(*count >= 1, "{count}");
+        }
+        other => panic!("each send again counts under unstarted_release: {other:?}"),
+    }
 }
 
 /// An end of a run whose task an operator cancelled sends no statement:

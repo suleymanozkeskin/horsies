@@ -161,11 +161,16 @@ statement instead of a transparent reconnect:
   is classified on that run, so it is not applied twice.
 - The claim loop retries a pass that failed with a connection error.
 - A RUNNING update of a child ends as `OWNERSHIP_UNCONFIRMED`: no task
-  code runs, and the worker releases the claim at once, fenced on its claim
-  generation, so the task goes back to the queue. If that release also
-  fails, the claim lease returns the task. A failed
-  finalizing marker is logged; the runner heartbeats of the worker cover
-  the row until the worker reads the end of the task.
+  code runs, and the worker releases the unstarted attempt at once, fenced
+  on its claim generation, so the task goes back to the queue with no
+  attempt charged. The row is `CLAIMED`, or `RUNNING` when the update
+  committed and its reply was lost; the release takes both. A release
+  that fails is sent again within the end-write span of the worker. When
+  the span ends first, recovery decides the row: the claim lease returns
+  a `CLAIMED` row, and stale recovery ends a `RUNNING` row
+  `WORKER_CRASHED`. A failed finalizing marker is logged; the runner
+  heartbeats of the worker cover the row until the worker reads the end
+  of the task.
 
 Turn the checks on for workers that sit idle for long stretches behind
 NAT or load balancers that kill idle connections, where stale connections

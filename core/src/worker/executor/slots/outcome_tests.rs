@@ -165,7 +165,7 @@ fn unstarted_released(
 
 /// An unconfirmed start returns the row of its dispatch generation to the
 /// queue at once, with its class and every claim and run field cleared, and
-/// writes no attempt; the release counts under `released_claimed`.
+/// writes no attempt; the release counts under `from=claimed`.
 #[tokio::test]
 async fn an_unconfirmed_start_releases_the_claim_at_once() {
     let pool = migrated_pool().await;
@@ -185,7 +185,7 @@ async fn an_unconfirmed_start_releases_the_claim_at_once() {
     assert_eq!(
         unstarted_released(&watched),
         vec![(
-            vec!["released_claimed".to_owned()],
+            vec!["claimed".to_owned()],
             crate::telemetry::registry::SampleValue::Counter(1)
         )]
     );
@@ -212,7 +212,7 @@ async fn an_unconfirmed_start_releases_the_claim_at_once() {
 /// A lost start reply is not a crash: the start committed (the row is
 /// RUNNING at this claim) and the child ran no task code, so the unstarted
 /// attempt goes back to the queue with no attempt row and the retry count
-/// unchanged; the release counts under `released_started`.
+/// unchanged; the release counts under `from=running`.
 #[tokio::test]
 async fn a_lost_start_reply_releases_the_started_row_not_a_crash() {
     let pool = migrated_pool().await;
@@ -234,12 +234,13 @@ async fn a_lost_start_reply_releases_the_started_row_not_a_crash() {
     assert_eq!(
         unstarted_released(&watched),
         vec![(
-            vec!["released_started".to_owned()],
+            vec!["running".to_owned()],
             crate::telemetry::registry::SampleValue::Counter(1)
         )]
     );
     let row = snapshot(&pool, task_id).await;
     assert_eq!(row["status"], "PENDING");
+    assert_eq!(row["execution"], "SHARED_THREAD");
     assert_eq!(row["retry_count"], 0);
     for cleared in [
         "claimed_at",
@@ -251,6 +252,223 @@ async fn a_lost_start_reply_releases_the_started_row_not_a_crash() {
     ] {
         assert!(row[cleared].is_null(), "{cleared} is not cleared: {row}");
     }
+    assert_eq!(attempts(&pool, task_id).await, 0);
+    remove(&pool, task_id).await;
+}
+
+/// A start whose answer does not decode ends charged, not looping. The
+/// start statement commits (the row is RUNNING) and fails with an error
+/// that no resend clears, so the child ends as a defect and sends no frame;
+/// the worker reads the lost child as a crash and records the attempt
+/// `WORKER_CRASHED` under the retry policy (none here, so the task ends
+/// `FAILED`). The row does not go back to PENDING with no attempt charged,
+/// so no later claim meets the same answer again.
+#[tokio::test]
+async fn a_start_whose_answer_does_not_decode_ends_charged_not_released() {
+    use crate::broker::claims::{start_attempt, StartAttempt};
+    use crate::core::lifecycle::OwnedClaim;
+    use crate::test_support::start_stand_ins;
+    let pool = migrated_pool().await;
+    let task_id = Uuid::new_v4();
+    let generation = seed_claimed(&pool, task_id).await;
+    start_stand_ins::replace_the_start(&pool, start_stand_ins::UNDECODABLE_START).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let (open, _write) = broker
+        .core_pools_for_write()
+        .expect("open the core pools of the test broker");
+    let command = StartAttempt::of_process(
+        task_id,
+        OwnedClaim {
+            worker_id: WORKER.to_owned(),
+            claimed_at: generation,
+        },
+        4242,
+        "outcome-host".to_owned(),
+    );
+    let started = start_attempt(
+        open.main(),
+        broker.statement_log(),
+        &command,
+        crate::db::WorkDeadline::start_attempt(),
+    )
+    .await;
+    let error = match started {
+        Err(error) => error,
+        Ok(outcome) => panic!("the start answer decodes: {outcome:?}"),
+    };
+    assert!(!error.is_retryable(), "{error}");
+    assert_eq!(snapshot(&pool, task_id).await["status"], "RUNNING");
+    let watched = crate::test_support::telemetry::WatchedTelemetry::new();
+
+    let settled = writer(&pool)
+        .with_telemetry(watched.telemetry.clone())
+        .settle(
+            &dispatched(task_id, generation),
+            AttemptEnd::Crashed {
+                reason: crate::worker::executor::protocol::FailureDetail::cut(
+                    "Worker child lost: child died: exited with code 1",
+                ),
+            },
+        )
+        .await;
+
+    assert!(matches!(settled, Settlement::Written(_)), "{settled:?}");
+    let ended: (String, Option<String>) =
+        sql::query_as("SELECT status, error_code FROM horsies_task_history WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the history row");
+    assert_eq!(
+        ended,
+        ("FAILED".to_owned(), Some("WORKER_CRASHED".to_owned()))
+    );
+    let live: i64 = sql::query_scalar("SELECT count(*) FROM horsies_tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count the live row");
+    assert_eq!(live, 0, "the row is not back in the queue");
+    assert!(unstarted_released(&watched).is_empty());
+}
+
+/// The count of `horsies.finalize.retries` in `watched`, by stage.
+fn finalize_retries(
+    watched: &crate::test_support::telemetry::WatchedTelemetry,
+) -> Vec<(Vec<String>, crate::telemetry::registry::SampleValue)> {
+    watched.series(crate::telemetry::catalog::MetricId::FinalizeRetries)
+}
+
+/// A release of an unstarted attempt that the database refuses for good (a
+/// trigger raises `raise_exception`, SQLSTATE `P0001`) is not sent again:
+/// the settlement is `WriteFailed`, the row is unchanged, and nothing
+/// counts as released or as a retry.
+#[tokio::test]
+async fn an_unstarted_release_refused_for_good_is_write_failed() {
+    let pool = migrated_pool().await;
+    let task_id = Uuid::new_v4();
+    let generation = seed_claimed(&pool, task_id).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let function = format!("outcome_refuse_release_{suffix}");
+    for statement in [
+        format!(
+            "CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $body$
+             BEGIN
+                 RAISE EXCEPTION 'a release refused for good in the test';
+             END
+             $body$"
+        ),
+        format!(
+            "CREATE TRIGGER {function} BEFORE UPDATE ON horsies_tasks
+             FOR EACH ROW WHEN (OLD.id = '{task_id}'::uuid)
+             EXECUTE FUNCTION {function}()"
+        ),
+    ] {
+        let _created = sql::raw_sql(&statement)
+            .execute(&pool)
+            .await
+            .expect("create the refusal of the release");
+    }
+    let before = snapshot(&pool, task_id).await;
+    let watched = crate::test_support::telemetry::WatchedTelemetry::new();
+
+    let settled = writer(&pool)
+        .with_telemetry(watched.telemetry.clone())
+        .settle(
+            &dispatched(task_id, generation),
+            stopped(StopReason::OwnershipUnconfirmed),
+        )
+        .await;
+
+    assert_eq!(settled, Settlement::WriteFailed);
+    assert_eq!(snapshot(&pool, task_id).await, before);
+    assert!(unstarted_released(&watched).is_empty());
+    assert!(finalize_retries(&watched).is_empty());
+    let _dropped = sql::raw_sql(&format!(
+        "DROP TRIGGER {function} ON horsies_tasks; DROP FUNCTION {function}()"
+    ))
+    .execute(&pool)
+    .await
+    .expect("drop the refusal of the release");
+    remove(&pool, task_id).await;
+}
+
+/// A release whose first send committed and lost its reply
+/// (`CommitUnknown`) is sent again, counted in `horsies.finalize.retries`
+/// under `unstarted_release`; the second send answers `NOT_HELD`, because
+/// the first one released the row. The settlement is `NotHeld`, the row is
+/// PENDING, and the release does not count in
+/// `horsies.finalize.unstarted_released`: the writer cannot tell that the
+/// first send applied.
+#[tokio::test]
+async fn an_unstarted_release_sent_again_after_a_lost_reply_is_not_held() {
+    use crate::broker::claims::{release_unstarted_attempt, UnstartedRelease, UnstartedReleased};
+    use crate::core::lifecycle::OwnedClaim;
+    use crate::worker::end_write_span::EndSend;
+    use crate::worker::execution::{FinalizeError, FinalizeStage, WriteFailure};
+    let pool = migrated_pool().await;
+    let task_id = Uuid::new_v4();
+    let generation = seed_claimed(&pool, task_id).await;
+    let watched = crate::test_support::telemetry::WatchedTelemetry::new();
+    let writer = writer(&pool).with_telemetry(watched.telemetry.clone());
+    let task = dispatched(task_id, generation);
+    let super::outcome::ReadEnd::StartNotConfirmed { hold } =
+        writer.read_end(&task, stopped(StopReason::OwnershipUnconfirmed))
+    else {
+        panic!("an unconfirmed start reads as the release of its unstarted attempt");
+    };
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let claim = OwnedClaim {
+        worker_id: WORKER.to_owned(),
+        claimed_at: generation,
+    };
+    let release = || async {
+        let (open, _write) = broker
+            .core_pools_for_write()
+            .expect("open the core pools of the test broker");
+        release_unstarted_attempt(
+            open.main(),
+            broker.statement_log(),
+            task_id,
+            &claim,
+            crate::test_support::test_deadline(),
+        )
+        .await
+    };
+    let send = |send: EndSend| {
+        let release = &release;
+        Box::pin(async move {
+            let released = release().await.expect("send the release");
+            match send.number {
+                0 => {
+                    assert_eq!(
+                        released,
+                        UnstartedRelease::Released(UnstartedReleased::FromClaimed)
+                    );
+                    Err(FinalizeError {
+                        stage: FinalizeStage::Phase1Persist,
+                        task_id,
+                        message: "the reply of the release was lost in the test".to_owned(),
+                        failure: WriteFailure::CommitUnknown,
+                    })
+                }
+                _ => Ok(released),
+            }
+        })
+    };
+
+    let settled = writer.release_unstarted_with(&task, hold, send).await;
+
+    assert_eq!(settled, Settlement::NotHeld);
+    assert_eq!(snapshot(&pool, task_id).await["status"], "PENDING");
+    assert!(unstarted_released(&watched).is_empty());
+    assert_eq!(
+        finalize_retries(&watched),
+        vec![(
+            vec!["unstarted_release".to_owned()],
+            crate::telemetry::registry::SampleValue::Counter(1)
+        )]
+    );
     assert_eq!(attempts(&pool, task_id).await, 0);
     remove(&pool, task_id).await;
 }
