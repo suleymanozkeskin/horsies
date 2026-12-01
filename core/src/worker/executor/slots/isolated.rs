@@ -57,7 +57,7 @@ use super::dispatch::{
     AttemptEnd, AttemptLog, BodyReturn, CancelledEnd, NotRunCause, SecondCancelAfterSignal,
     TimeoutCancel, TimeoutSeen,
 };
-use super::pool::{Answer, ExitNotSeen, MemoryLimit, PoolShared, QueuedRun, TaskLimit};
+use super::pool::{Answer, BusySlot, ExitNotSeen, MemoryLimit, PoolShared, QueuedRun, TaskLimit};
 use super::replacement::{reason_of_loss, tell_replaced, ChildLeave, GenerationChild};
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop, IsolatedDeadline};
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
@@ -426,8 +426,10 @@ enum IdleEnd {
 }
 
 /// What the wait for work gave.
-enum NextRun {
-    Run(Box<QueuedRun>),
+enum NextRun<'a> {
+    /// A task, and the slot's place in the busy count of its pool until the
+    /// slot ended the task.
+    Run(Box<QueuedRun>, BusySlot<'a>),
     /// The child takes no task.
     NoRun(IdleEnd),
 }
@@ -453,8 +455,8 @@ async fn serve_generation(
     let mut tasks_done: u64 = 0;
     let mut notice = ReadyNotice::AtFirstWait;
     let leaves = loop {
-        let run = match next_run(shared, &channel, notice).await {
-            NextRun::Run(run) => *run,
+        let (run, busy) = match next_run(shared, &channel, notice).await {
+            NextRun::Run(run, busy) => (*run, busy),
             NextRun::NoRun(idle) => break ChildLeaves::Idle(idle),
         };
         notice = ReadyNotice::Quiet;
@@ -487,6 +489,9 @@ async fn serve_generation(
                 AfterRun::Defect(defect)
             }
         };
+        // The slot ended the task: its run, its stop and the wait for a
+        // killed child's exit are over.
+        drop(busy);
         match after {
             AfterRun::Serve { rss } => {
                 defects.task_finished();
@@ -645,7 +650,11 @@ fn after_task(shared: &PoolShared, tasks_done: u64, rss: RssReading) -> AfterTas
 /// with no task queued it notes the ready child on the board, after it
 /// counts as idle: the claim pass that the note wakes counts this slot as
 /// free.
-async fn next_run(shared: &PoolShared, channel: &ChildChannel, mut notice: ReadyNotice) -> NextRun {
+async fn next_run<'a>(
+    shared: &'a PoolShared,
+    channel: &ChildChannel,
+    mut notice: ReadyNotice,
+) -> NextRun<'a> {
     let mut exit = channel.exit_watch();
     let mut idle = shared.idle_slot();
     loop {
@@ -655,8 +664,8 @@ async fn next_run(shared: &PoolShared, channel: &ChildChannel, mut notice: Ready
             (false, true) => return NextRun::NoRun(IdleEnd::ChildEnded),
             (false, false) => {}
         }
-        if let Some(run) = idle.take() {
-            return NextRun::Run(Box::new(run));
+        if let Some((run, busy)) = idle.take() {
+            return NextRun::Run(Box::new(run), busy);
         }
         match notice {
             ReadyNotice::AtFirstWait => {

@@ -104,6 +104,7 @@ fn request(classes: ClaimClasses) -> ClaimPassRequest {
         claim_lease_ms: NonZeroU32::new(60_000).expect("a lease above 0"),
         lock_keys: Vec::new(),
         skipped_task_names: crate::broker::claims::SkippedTaskNames::none(),
+        local_runs: crate::broker::claims::LocalRuns::none(),
     }
 }
 

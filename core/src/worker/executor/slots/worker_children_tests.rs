@@ -163,3 +163,81 @@ async fn a_row_of_an_unserved_class_never_reaches_a_child() {
     let _ = children.stop(STATE_WAIT).await;
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
+
+/// What the runs of a worker hold, for its claim: an isolated child that
+/// runs a task takes its slot, a run on a seat of a shared child takes the
+/// seat, and both tasks are live. The rows of these runs are in no
+/// database: the counts come from the children alone, as after stale
+/// recovery moved the rows of runs that still go on.
+#[tokio::test]
+async fn the_local_runs_count_the_children_and_seats_that_runs_take() {
+    let spawner = Spawner::start().unwrap();
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1},
+        "shared_async": {"kind": "shared_async_children", "count": 1, "seats": 2}
+    }));
+    let isolated = task(1, ExecutionClass::Isolated);
+    let shared_async = ClaimedTask {
+        options: read_stored_options(Some(r#"{"timeout_ms": 60000, "cancel_grace_ms": 500}"#)),
+        ..task(2, ExecutionClass::SharedAsync)
+    };
+    let script = format!(
+        "{}{}",
+        boot_any_kind(),
+        act_on_runs(
+            &[
+                (&isolated, "exec sleep 60".to_owned()),
+                (&shared_async, ":".to_owned()),
+            ],
+            1,
+        ),
+    );
+    let live = LiveDispatches::default();
+    let children = WorkerChildren::start(
+        &profile,
+        &launch(shell(&script)),
+        &facts(),
+        &spawner.handle(),
+        &live,
+    );
+    assert_eq!(
+        children.local_runs(),
+        crate::broker::claims::LocalRuns::none(),
+        "a worker with no run holds nothing"
+    );
+
+    let _ends: Vec<Submitted> = [&isolated, &shared_async]
+        .into_iter()
+        .map(|task| {
+            children.submit(Claimed {
+                task: task.clone(),
+                input: TaskInputText::new("{}".to_owned()),
+            })
+        })
+        .collect();
+    super::scripted::until(
+        "both children hold their run",
+        STATE_WAIT,
+        &[super::scripted::Shown::Board(children.board())],
+        || live.held_task_ids().len() == 2,
+    )
+    .await;
+
+    let runs = children.local_runs();
+    assert_eq!(
+        runs.taken(),
+        crate::broker::claims::LocalTaken {
+            isolated: 1,
+            shared_async: 1,
+            shared_thread: 0,
+        }
+    );
+    let mut live_ids = runs.live_task_ids().to_vec();
+    live_ids.sort();
+    let mut expected = vec![isolated.task_id, shared_async.task_id];
+    expected.sort();
+    assert_eq!(live_ids, expected);
+
+    let _ = children.stop(STATE_WAIT).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+}

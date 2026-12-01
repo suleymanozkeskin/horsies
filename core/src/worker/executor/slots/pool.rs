@@ -322,14 +322,18 @@ pub(super) struct QueuedRun {
     pub(super) log: AttemptLog,
 }
 
-/// The tasks that wait for a slot, and the slot tasks that wait for a task,
-/// under one lock: a slot that takes a task leaves the idle count in the
-/// same step, so the free slots read under the lock are exact.
+/// The tasks that wait for a slot, the slot tasks that wait for a task, and
+/// the slot tasks that hold one, under one lock: a slot that takes a task
+/// leaves the idle count and joins the busy count in the same step, so the
+/// free and the taken slots read under the lock are exact.
 struct SlotQueue {
     runs: VecDeque<QueuedRun>,
     /// The slot tasks that wait in `isolated::next_run`: their child is
     /// ready and holds no task.
     idle: usize,
+    /// The slot tasks that took a task and have not ended it: its child runs
+    /// it or its stop, or the slot ends it. At most one per slot.
+    busy: usize,
 }
 
 /// The tasks whose children the drain deadline killed, in the order of the
@@ -383,6 +387,15 @@ impl PoolShared {
         }
     }
 
+    /// The slots that a task takes now: the busy slots and the tasks that
+    /// wait for a slot. A run whose row stale recovery or another claim
+    /// moved counts until its slot ends it.
+    fn taken_slots(&self) -> u32 {
+        let queue = lock(&self.queue);
+        let taken = queue.busy.saturating_add(queue.runs.len());
+        u32::try_from(taken).unwrap_or(u32::MAX)
+    }
+
     /// The slots that take a task at once: the idle slots less the tasks
     /// that wait for a slot. 0 once the pools stop or failed.
     fn free_slots(&self) -> u32 {
@@ -419,21 +432,40 @@ pub(super) struct IdleSlot<'a> {
     counted: IdleCount,
 }
 
-impl IdleSlot<'_> {
+impl<'a> IdleSlot<'a> {
     /// Take the next waiting task. A slot that takes one leaves the idle
-    /// count under the same lock.
-    pub(super) fn take(&mut self) -> Option<QueuedRun> {
+    /// count and joins the busy count under the same lock; it stays busy
+    /// until the returned [`BusySlot`] drops.
+    pub(super) fn take(&mut self) -> Option<(QueuedRun, BusySlot<'a>)> {
         let mut queue = lock(&self.shared.queue);
         let run = queue.runs.pop_front()?;
         match self.counted {
             IdleCount::Counted => {
                 queue.idle -= 1;
+                queue.busy += 1;
                 self.counted = IdleCount::Left;
             }
             // A slot that took a task returns it from `next_run` at once.
             IdleCount::Left => panic!("an isolated slot took a second task while it waited"),
         }
-        Some(run)
+        Some((
+            run,
+            BusySlot {
+                shared: self.shared,
+            },
+        ))
+    }
+}
+
+/// One slot task in the busy count of its pool: it took a task, and it
+/// leaves the count when this value drops, after the slot ended the task.
+pub(super) struct BusySlot<'a> {
+    shared: &'a PoolShared,
+}
+
+impl Drop for BusySlot<'_> {
+    fn drop(&mut self) {
+        lock(&self.shared.queue).busy -= 1;
     }
 }
 
@@ -562,6 +594,7 @@ impl IsolatedPool {
             queue: Mutex::new(SlotQueue {
                 runs: VecDeque::new(),
                 idle: 0,
+                busy: 0,
             }),
             queued: Notify::new(),
             drain_kills: DrainKills::default(),
@@ -660,6 +693,15 @@ impl IsolatedPool {
     /// 0 once the pools stop or failed (Python `SlotPool.free_slots`).
     pub fn free_slots(&self) -> u32 {
         self.shared.free_slots()
+    }
+
+    /// The isolated slots that a task takes now: the slots whose child runs
+    /// a task or its stop, or whose slot ends one, and the tasks that wait
+    /// for a slot, under one lock. A run whose row stale recovery or
+    /// another claim moved counts until its slot ends it: the claim counts
+    /// these slots as used, whatever the database counts.
+    pub(crate) fn taken_slots(&self) -> u32 {
+        self.shared.taken_slots()
     }
 
     /// The service state of each isolated slot, for the claim budget.

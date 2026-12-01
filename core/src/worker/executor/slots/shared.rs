@@ -160,6 +160,15 @@ impl Placer {
         open_free.saturating_sub(self.queue.len())
     }
 
+    /// The seats that a task takes now: the runs of every child, open or
+    /// not, and the tasks that wait for a seat.
+    fn taken_seats(&self) -> usize {
+        self.loads
+            .iter()
+            .map(|load| load.runs)
+            .fold(self.queue.len(), usize::saturating_add)
+    }
+
     fn next_dispatch(&mut self) -> DispatchNumber {
         self.last_dispatch = self.last_dispatch.saturating_add(1);
         DispatchNumber::new(self.last_dispatch).expect("run numbers start at 1")
@@ -396,6 +405,16 @@ impl SharedPool {
             true => 0,
             false => u32::try_from(placer.free_seats(self.shared.seats)).unwrap_or(u32::MAX),
         }
+    }
+
+    /// The seats that a task takes now: the runs of every child of the pool,
+    /// a closing child's included, and the tasks that wait for a seat, under
+    /// one lock. A run whose row stale recovery or another claim moved
+    /// counts until its seat ends it: the claim counts these seats as used,
+    /// whatever the database counts.
+    pub(crate) fn taken_seats(&self) -> u32 {
+        let placer = lock(&self.shared.placer);
+        u32::try_from(placer.taken_seats()).unwrap_or(u32::MAX)
     }
 
     /// The service of each slot with its seats, for the claim budget.

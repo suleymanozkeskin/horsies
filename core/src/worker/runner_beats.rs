@@ -53,7 +53,7 @@
 //!   fails closed ([`FailClosedCause`]). The windows stay on the monotonic
 //!   clock. Other platforms see no suspend ([`MonotonicOnlyCause`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -610,6 +610,22 @@ impl LiveDispatches {
                 NotedMisses::NoneNoted => {}
             }
         }
+    }
+
+    /// The distinct ids of the tasks that a held dispatch runs now, a
+    /// dispatch with a stop included (its run, or its stop, has not ended),
+    /// in ticket order of their first dispatch: the tasks whose rows the
+    /// claim pass of this worker does not take. At most one per seat of the
+    /// worker. Empty after [`LiveDispatches::close`].
+    pub(crate) fn live_task_ids(&self) -> Vec<Uuid> {
+        let registry = self.lock();
+        let mut seen: HashSet<Uuid> = HashSet::with_capacity(registry.held.len());
+        registry
+            .held
+            .values()
+            .filter(|dispatch| seen.insert(dispatch.task_id))
+            .map(|dispatch| dispatch.task_id)
+            .collect()
     }
 
     /// Whether a task is held now: a task whose row a peer must not recover
@@ -2203,6 +2219,53 @@ mod tests {
         assert_eq!(live.snapshot(), (vec![task_id], vec![second]));
         drop(new);
         assert_eq!(live.snapshot(), (Vec::new(), Vec::new()));
+        end_child(spawner, spawned).await;
+    }
+
+    /// The live tasks, for the claim: each held task once, in ticket order
+    /// of its first dispatch, a dispatch with a stop included (its run or
+    /// its stop has not ended); a task leaves when its last dispatch
+    /// drops, and the closed registry names none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_live_tasks_name_each_held_task_once_with_its_stop() {
+        let spawner = Spawner::start().unwrap();
+        let (spawned, child) = sleeping_child(&spawner).await;
+        let live = LiveDispatches::default();
+        let (repeated, stopped) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = Utc::now();
+        let second = first + chrono::Duration::seconds(1);
+        let old = live
+            .hold(repeated, first, AttemptLog::FIRST_UNTRACED, child.clone())
+            .unwrap();
+        let stopped_guard = live
+            .hold(stopped, first, AttemptLog::FIRST_UNTRACED, child.clone())
+            .unwrap();
+        let new = live
+            .hold(repeated, second, AttemptLog::FIRST_UNTRACED, child)
+            .unwrap();
+        assert_eq!(live.live_task_ids(), vec![repeated, stopped]);
+
+        assert!(matches!(
+            live.request_stop(
+                stopped,
+                first,
+                StopCause::ClaimLost(LostEvidence::LiveAtOtherClaim)
+            ),
+            StopRouting::Routed { .. }
+        ));
+        assert_eq!(
+            live.snapshot(),
+            (vec![repeated, repeated], vec![first, second])
+        );
+        assert_eq!(live.live_task_ids(), vec![repeated, stopped]);
+
+        drop(old);
+        assert_eq!(live.live_task_ids(), vec![stopped, repeated]);
+        drop(new);
+        assert_eq!(live.live_task_ids(), vec![stopped]);
+        let _closed = live.close();
+        assert!(live.live_task_ids().is_empty());
+        drop(stopped_guard);
         end_child(spawner, spawned).await;
     }
 

@@ -24,7 +24,8 @@ use uuid::Uuid;
 
 use crate::broker::attempt_writes::ClaimHolder;
 use crate::broker::claims::{
-    ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow, SkippedTaskNames, MAX_SKIPPED_TASK_NAMES,
+    ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow, LocalRuns, SkippedTaskNames,
+    MAX_SKIPPED_TASK_NAMES,
 };
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
@@ -2191,12 +2192,14 @@ impl Worker {
     }
 
     /// The arguments of one claim pass with `classes`, the budgets and
-    /// routes of the slots now (Python `_claim_params`), and the task names
-    /// that this worker skips now (`skipped_task_names`).
+    /// routes of the slots now (Python `_claim_params`), the task names
+    /// that this worker skips now (`skipped_task_names`), and what the runs
+    /// of this worker hold now (`local_runs`).
     fn claim_request(
         &self,
         classes: ClaimClasses,
         skipped_task_names: SkippedTaskNames,
+        local_runs: LocalRuns,
     ) -> ClaimPassRequest {
         let ordered = self.ordered_queues();
         let queue_priority: std::collections::HashMap<String, i32> = ordered
@@ -2235,12 +2238,15 @@ impl Worker {
             cluster_wide_cap: self.app_config.cluster_wide_cap.claim_parameter(),
             claim_lease_ms: claim_lease(&self.app_config),
             skipped_task_names,
+            local_runs,
         }
     }
 
     /// One claim pass (Python `_claim_and_dispatch_all`): the claim with the
-    /// budgets and routes of the slots now and the task names of `skips`,
-    /// the workflow filter, the row class check, the return of unregistered
+    /// budgets and routes of the slots now, the task names of `skips` and
+    /// the runs of the children now (a child or seat that a run takes counts
+    /// as used whatever the database counts, and a task that a run holds is
+    /// not taken), the workflow filter, the row class check, the return of unregistered
     /// claims, then each row to the pool of its kind. The answers of the
     /// return go into `skips`. A row of a queue that `hold` checks waits in
     /// `hold` with the budget of its route; then the start check admits the
@@ -2277,6 +2283,7 @@ impl Worker {
         let request = self.claim_request(
             service.claim_classes(),
             skips.current(tokio::time::Instant::now()),
+            children.local_runs(),
         );
         let end = claim_for_dispatch(
             steps,
@@ -5095,6 +5102,34 @@ mod tests {
         assert!(list < turn);
         assert!(claim_loop
             .contains(".claim_and_dispatch(&steps, children, writer, writes, hold, &mut skips)"));
+    }
+
+    /// Each claim pass sends the runs of the children as they are at its
+    /// start: the request reads `local_runs` of the children (the slots and
+    /// seats that runs take, and the tasks that runs hold) before the claim
+    /// statement, and `claim_request` puts them in the request.
+    #[test]
+    fn each_claim_pass_sends_the_runs_of_the_children_at_its_start() {
+        let source = include_str!("worker.rs");
+        let section = |start: &str, end: &str| {
+            let from = &source[source
+                .find(start)
+                .unwrap_or_else(|| panic!("{start} in worker.rs"))..];
+            &from[..from
+                .find(end)
+                .unwrap_or_else(|| panic!("{end} after {start}"))]
+        };
+        let pass = section("async fn claim_and_dispatch(", "async fn dispatch_claimed(");
+        let at = |text: &str| {
+            pass.find(text)
+                .unwrap_or_else(|| panic!("{text} in claim_and_dispatch"))
+        };
+        let runs = at("children.local_runs(),");
+        let claim = at("claim_for_dispatch(");
+        assert!(runs < claim);
+        let request = section("fn claim_request(", "async fn claim_and_dispatch(");
+        assert!(request.contains("local_runs: LocalRuns,"), "{request}");
+        assert!(request.contains("            local_runs,\n"), "{request}");
     }
 
     /// The handler child starts once the first generation of the task

@@ -8,6 +8,30 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: a claim counts the children that runs take, and never takes a
+  task that a run on the worker still holds (migration 1026).** The use of
+  a claim budget was the count of the worker's RUNNING and live CLAIMED rows
+  of its classes. When stale recovery or another worker moved the row of a
+  run whose body still ran, that count dropped while the child or seat
+  stayed busy: a worker with 2 `ISOLATED` slots running 2 recovered tasks
+  claimed 2 more rows, which stayed CLAIMED with no free slot until their
+  claim lease ended, while an idle worker had room for them. The use of a
+  budget is now the greater of that count and the children or seats of the
+  budget that a task takes on the worker (a busy isolated child, a run on a
+  seat of a shared child, a task that waits for one); the use of the worker
+  is the greater of its rows in flight and the sum. A claim pass also takes
+  no row of a task that a run on the worker still holds, a run in the grace
+  of its stop included, so the next attempt of a recovered task never
+  starts on the worker that still runs the earlier one; another worker
+  takes it. `horsies_claim` takes `p_local_taken` (one count per budget,
+  integers of 0 to 2147483647) and `p_live_task_ids` (at most 1287168 ids,
+  the most seats of one worker profile); `horsies_claim_plan` and
+  `horsies_claim_candidates` take `p_skip_task_ids`. `ClaimPassRequest` of
+  `horsies-core` gains the field `local_runs` (`LocalRuns`;
+  `LocalRuns::none()` for a caller that runs no task), a breaking change
+  for code that builds the request. The claim pass of the Python binding
+  sends no local runs.
+
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with
   `{ kind: "superseded", toLine, reason, exitCode }` next to

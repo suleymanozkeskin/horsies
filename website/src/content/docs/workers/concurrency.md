@@ -293,9 +293,26 @@ of every class into its `ISOLATED` budget. See
 The capacity of a budget is its children (`ISOLATED`) or seats (a shared
 class) that are in service: a [slot that is down](/horsies/workers/worker-architecture/) does not
 count. A shared child that closes counts only the tasks it still runs: its
-free seats take no task. The claim counts the use of each budget from the
-rows: this worker's RUNNING and live CLAIMED rows of the classes that the
-budget claims.
+free seats take no task. The use of each budget is the greater of two
+counts:
+
+- The rows: this worker's RUNNING and live CLAIMED rows of the classes that
+  the budget claims.
+- The children: the children or seats of the budget that a task takes on
+  this worker. A busy isolated child, a run on a seat of a shared child
+  (also a child that closes), and a task that waits for a child or a seat
+  each count one.
+
+A run whose row stale recovery or another worker moved goes on until it
+ends or its [stop](/horsies/workers/heartbeats-recovery/#a-lost-claim-stops-its-run)
+ends it. Its child or seat takes no other task until then, so it counts as
+used, though the rows no longer count it. The worker claims no row for that
+child or seat, and the rows stay in the queue for a worker with room.
+
+A claim pass also takes no row of a task that a run on this worker still
+holds, also a run in the grace of its stop. The next attempt of that task
+runs on another worker, or on this worker after the earlier run ended. Two
+attempts of one task never run on one worker at the same time.
 
 The worker publishes each budget, its capacity, and the classes it claims in
 `horsies_worker_states.class_capacity`, with each state snapshot.
@@ -404,18 +421,23 @@ extra = 0 if hard_cap_mode else prefetch_buffer
 
 # One budget per budget class of the claim plan
 # A budget with no capacity in service gets no prefetch.
+# The use of a budget is the greater of its rows in flight and the
+# children or seats that tasks take on this worker.
 for budget in budgets:
     in_flight = count_running_and_claimed_for_worker(budget.classes)
+    used = max(in_flight, taken_on_this_worker(budget))
     if budget.capacity == 0:
         budget.available = 0
     else:
-        budget.available = budget.capacity + extra - in_flight
+        budget.available = budget.capacity + extra - used
 
 capacity = sum(budget.capacity for budget in budgets)
+used = max(count_running_and_claimed_for_worker(),
+           sum(taken_on_this_worker(budget) for budget in budgets))
 if capacity == 0:
     local_budget = 0
 else:
-    local_budget = capacity + extra - count_running_and_claimed_for_worker()
+    local_budget = capacity + extra - used
 
 # Global budget (if cluster_wide_cap set)
 if cluster_wide_cap:
@@ -442,7 +464,8 @@ for queue in queues:
 # Each budget takes at most budget.available rows of the classes it claims,
 # and the pass takes at most worker_budget rows in all. One walk in rank
 # order takes a row when its queue, its budget and the pass have room left;
-# a row that one limit drops uses no room of the others.
+# a row that one limit drops uses no room of the others. A row of a task
+# that a run on this worker still holds is never taken.
 ```
 
 ## Advisory Locks

@@ -5,9 +5,11 @@
 //! claim plan: the queues in claim order, their priorities and caps, the
 //! budget of each execution class and the class each served row class
 //! claims into, the limits, the lease and the advisory keys of the cap
-//! accounting; the pass skips no task name. The outcome is `ClaimPassRecord` (the claimed rows in
-//! dispatch order and the rows the take missed) or `ClaimPassFailed`. The
-//! dispatch of the claimed rows stays with the caller.
+//! accounting; the pass skips no task name, and its caller runs no task, so
+//! the budgets count the rows in flight alone. The outcome is
+//! `ClaimPassRecord` (the claimed rows in dispatch order and the rows the
+//! take missed) or `ClaimPassFailed`. The dispatch of the claimed rows stays
+//! with the caller.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -16,7 +18,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use horsies_core::{
     BrokerError, ClaimClasses, ClaimPass, ClaimPassRequest as CoreClaimPassRequest, ClaimTake,
-    ClaimedRow, Execution, SkippedTaskNames,
+    ClaimedRow, Execution, LocalRuns, SkippedTaskNames,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -130,6 +132,7 @@ impl ClaimPassRequest {
                 claim_lease_ms,
                 lock_keys,
                 skipped_task_names: SkippedTaskNames::none(),
+                local_runs: LocalRuns::none(),
             }),
         })
     }

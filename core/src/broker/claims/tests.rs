@@ -397,6 +397,80 @@ fn a_count_above_the_integer_range_is_refused() {
     );
 }
 
+// --- the runs of the claiming worker ---------------------------------------------
+
+/// The local use goes out as one count per budget of the pass: a budget
+/// that the runs do not use sends 0, and a kind of child that the pass has
+/// no budget for is not sent.
+#[test]
+fn the_local_use_encodes_one_count_per_budget_of_the_pass() {
+    let classes = ClaimClasses::new(
+        HashMap::from([(Execution::Isolated, 2), (Execution::SharedAsync, 8)]),
+        HashMap::from([
+            (Execution::Isolated, Execution::Isolated),
+            (Execution::SharedAsync, Execution::SharedAsync),
+        ]),
+    )
+    .expect("every route has its budget");
+    let runs = LocalRuns::of_runs(
+        LocalTaken {
+            isolated: 2,
+            shared_async: 0,
+            shared_thread: 5,
+        },
+        [task(1)],
+    )
+    .expect("one live task");
+    assert_eq!(
+        runs.taken_json(&classes),
+        serde_json::json!({"ISOLATED": 2, "SHARED_ASYNC": 0})
+    );
+    assert_eq!(
+        LocalRuns::none().taken_json(&classes),
+        serde_json::json!({"ISOLATED": 0, "SHARED_ASYNC": 0})
+    );
+}
+
+/// The live tasks go out once each, in their first order; a caller with no
+/// run sends none.
+#[test]
+fn the_live_tasks_are_distinct_in_their_first_order() {
+    let runs = LocalRuns::of_runs(LocalTaken::default(), [task(2), task(1), task(2)])
+        .expect("two live tasks");
+    assert_eq!(runs.live_task_ids(), [task(2), task(1)]);
+    assert_eq!(runs.taken(), LocalTaken::default());
+    assert!(LocalRuns::none().live_task_ids().is_empty());
+}
+
+/// The bound of the live tasks is the most seats of one worker profile;
+/// one distinct task more is refused, repeats of one task are not.
+#[test]
+fn more_live_tasks_than_the_seats_of_one_worker_are_refused() {
+    assert_eq!(MAX_LIVE_TASK_IDS, 1_287_168);
+    let at_bound = (1..=MAX_LIVE_TASK_IDS as u128).map(task);
+    assert_eq!(
+        LocalRuns::of_runs(LocalTaken::default(), at_bound)
+            .expect("the bound itself is allowed")
+            .live_task_ids()
+            .len(),
+        MAX_LIVE_TASK_IDS
+    );
+    let above = (1..=MAX_LIVE_TASK_IDS as u128 + 1).map(task);
+    assert_eq!(
+        LocalRuns::of_runs(LocalTaken::default(), above),
+        Err(TooManyLiveTasks {
+            given: MAX_LIVE_TASK_IDS + 1
+        })
+    );
+    let repeated = std::iter::repeat_n(task(1), MAX_LIVE_TASK_IDS + 1);
+    assert_eq!(
+        LocalRuns::of_runs(LocalTaken::default(), repeated)
+            .expect("one distinct task")
+            .live_task_ids(),
+        [task(1)]
+    );
+}
+
 // --- start --------------------------------------------------------------------
 
 #[test]

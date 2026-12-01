@@ -94,6 +94,13 @@
 //!   columns `answer_detail` and `source_task_id`, and its answer shape CHECK
 //!   admits the answers of the kind `TASK_RERUN` (added `NOT VALID`). Version 1022
 //!   (`1022_rerun_in_validate.sql`) validates that CHECK.
+//!   Version 1026 (`1026_claim_local_runs.sql`) gives the claim the runs of
+//!   the claiming worker: `horsies_claim` takes the use of each budget that
+//!   the worker's own runs and waiting tasks take (`p_local_taken`; the use
+//!   of a budget is the greater of it and the rows in flight) and the tasks
+//!   that a run of the worker still holds (`p_live_task_ids`), whose rows
+//!   `horsies_claim_plan` and `horsies_claim_candidates` neither plan nor
+//!   take (`p_skip_task_ids`).
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -334,13 +341,17 @@ pub(crate) const RERUN_IN_MIGRATION_VERSION: i64 = 1021;
 /// The migration that validates the answer shape CHECK of migration 1021
 /// (`core/migrations/1022_rerun_in_validate.sql`).
 pub(crate) const RERUN_IN_VALIDATE_MIGRATION_VERSION: i64 = 1022;
+/// Version of the migration that gives the claim the use of each budget
+/// that the claiming worker's runs take and the tasks that they hold
+/// (`core/migrations/1026_claim_local_runs.sql`).
+pub(crate) const CLAIM_LOCAL_RUNS_MIGRATION_VERSION: i64 = 1026;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 22] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 23] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -450,6 +461,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 22] = [
         RERUN_IN_VALIDATE_MIGRATION_VERSION,
         "1022_rerun_in_validate.sql",
         include_str!("../../migrations/1022_rerun_in_validate.sql"),
+    ),
+    (
+        CLAIM_LOCAL_RUNS_MIGRATION_VERSION,
+        "1026_claim_local_runs.sql",
+        include_str!("../../migrations/1026_claim_local_runs.sql"),
     ),
 ];
 
@@ -658,7 +674,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 23] = [
+const MIGRATION_SOURCES: [MigrationSource; 24] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -1040,6 +1056,23 @@ const MIGRATION_SOURCES: [MigrationSource; 23] = [
         script: SqlScript::new(
             "migration_1022_rerun_in_validate",
             LATER_MIGRATION_FILES[21].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration changes no table, builds no index, publishes no reader
+    // and writes no row. It replaces horsies_claim, horsies_claim_candidates
+    // and horsies_claim_plan with new signatures (DROP, then CREATE).
+    // Online: a function replacement locks only catalog rows.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[22].0,
+        description: "claim local runs",
+        script: SqlScript::new(
+            "migration_1026_claim_local_runs",
+            LATER_MIGRATION_FILES[22].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
