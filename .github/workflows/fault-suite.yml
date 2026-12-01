@@ -30,6 +30,8 @@ permissions: {}
 
 env:
   UV_PROJECT: ${{ github.workspace }}/clients/python
+  TYPESCRIPT_NODE_VERSION: "26.13.1"
+  TYPESCRIPT_BUN_VERSION: "1.4.4"
 
 jobs:
   python-wheel:
@@ -67,8 +69,77 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  rust-fault-worker:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build the Rust fault worker binary
+        run: cargo build -p horsies-fault-worker --bin horsies-fault-rust
+
+      - name: Upload the Rust fault worker binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horsies-fault-rust-worker
+          path: target/debug/horsies-fault-rust
+          if-no-files-found: error
+          retention-days: 7
+
+  ts-native-addon:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install TypeScript workspace dependencies
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Build the TypeScript native dev addon
+        run: bun run --cwd clients/typescript/bridge build:dev
+
+      - name: Upload the TypeScript native dev addon
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horsies-fault-ts-addon
+          path: clients/typescript/bridge/horsies.linux-x64-gnu.node
+          if-no-files-found: error
+          retention-days: 7
+
   fault-tier1:
-    needs: [python-wheel]
+    needs: [python-wheel, rust-fault-worker, ts-native-addon]
     runs-on: ubuntu-latest
     # 90m gives headroom for full default-bounds runs across extended L1, L5, and L7 subcases.
     timeout-minutes: 90
@@ -85,6 +156,18 @@ jobs:
           name: horsies-fault-dev-wheel
           path: faults/tier1/dist
 
+      - name: Download the Rust fault worker binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: horsies-fault-rust-worker
+          path: faults/tier1/dist/rust
+
+      - name: Download the TypeScript native dev addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: horsies-fault-ts-addon
+          path: faults/tier1/dist/ts
+
       - name: Guard zero host port bindings in Compose
         run: |
           if grep -Eq '^\s*ports\s*:' faults/tier1/compose.yaml; then
@@ -92,15 +175,16 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare output directory and build harness image
+      - name: Prepare output directory and build harness images
         env:
           FAULT_PROFILE: ${{ inputs.profile || 'fast' }}
         run: |
           mkdir -p faults/tier1/out/logs
           chmod -R 0777 faults/tier1/out
-          docker compose -f faults/tier1/compose.yaml build worker
+          chmod +x faults/tier1/dist/rust/horsies-fault-rust
+          docker compose -f faults/tier1/compose.yaml build worker worker-rust worker-ts
           docker compose -f faults/tier1/compose.yaml up -d postgres toxiproxy
-          docker compose -f faults/tier1/compose.yaml create worker reaper
+          docker compose -f faults/tier1/compose.yaml create worker reaper worker-rust reaper-rust client-rust worker-ts reaper-ts client-ts
 
       - name: Run harness rubric and invariant unit tests
         run: |
@@ -144,7 +228,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p faults/tier1/out/logs
-          for svc in postgres toxiproxy worker reaper; do
+          for svc in postgres toxiproxy worker reaper worker-rust reaper-rust worker-ts reaper-ts; do
             docker compose -f faults/tier1/compose.yaml logs --tail=200 "${svc}" > "faults/tier1/out/logs/${svc}_final.log" 2>&1 || true
             echo "=== ${svc} logs (tail 100) ==="
             tail -n 100 "faults/tier1/out/logs/${svc}_final.log" || true

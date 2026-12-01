@@ -1569,3 +1569,205 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
         assert 'diagnostic_logs' not in path.read_text(encoding='utf-8'), (
             f'{path.relative_to(REPO_ROOT)} must not read container logs'
         )
+
+
+def test_l37_verdict_and_client_mode_marker_helpers() -> None:
+    import struct
+
+    from faults.tier1.harness.docker_ctl import _demux_docker_streams
+    from faults.tier1.harness.report import DOC_LIMIT_REF_RE
+    from faults.tier1.harness.verdicts import (
+        L2Observation,
+        L3Observation,
+        L5Observation,
+        L5SubcaseObservation,
+        L37ClientSuiteObservation,
+        L37Observation,
+        TaskExecutionKind,
+        client_execution_mode_matches_marker,
+        decide_l37_verdict,
+    )
+
+    # Docker stream demux separates stdout (1) and stderr (2) cleanly.
+    stdout_payload = b'{"ok":true}\n'
+    stderr_payload = b'INFO worker log\n'
+    framed = (
+        struct.pack('>B3sI', 2, b'\x00\x00\x00', len(stderr_payload))
+        + stderr_payload
+        + struct.pack('>B3sI', 1, b'\x00\x00\x00', len(stdout_payload))
+        + stdout_payload
+    )
+    out_s, err_s = _demux_docker_streams(framed)
+    assert out_s == '{"ok":true}\n'
+    assert err_s == 'INFO worker log\n'
+
+    # Rust execution mode markers.
+    assert client_execution_mode_matches_marker(
+        'rust',
+        TaskExecutionKind.ISOLATED,
+        {
+            'mode_tag': 'ISOLATED',
+            'body_kind': 'blocking',
+            'has_running_loop': True,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'ISOLATED',
+    )
+    assert client_execution_mode_matches_marker(
+        'rust',
+        TaskExecutionKind.SHARED_ASYNC,
+        {
+            'mode_tag': 'SHARED_ASYNC',
+            'body_kind': 'async',
+            'has_running_loop': True,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'SHARED_ASYNC',
+    )
+    assert not client_execution_mode_matches_marker(
+        'rust',
+        TaskExecutionKind.SHARED_ASYNC,
+        {
+            'mode_tag': 'SHARED_ASYNC',
+            'body_kind': 'async',
+            'has_running_loop': False,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'SHARED_ASYNC',
+    )
+    assert client_execution_mode_matches_marker(
+        'rust',
+        TaskExecutionKind.SHARED_THREAD,
+        {
+            'mode_tag': 'SHARED_THREAD',
+            'body_kind': 'blocking',
+            'has_running_loop': False,
+            'thread_name': 'horsies-seat',
+        },
+        'SHARED_THREAD',
+    )
+    assert not client_execution_mode_matches_marker(
+        'rust',
+        TaskExecutionKind.SHARED_THREAD,
+        {
+            'mode_tag': 'SHARED_THREAD',
+            'body_kind': 'blocking',
+            'has_running_loop': True,
+            'thread_name': 'tokio-runtime-worker',
+        },
+        'SHARED_THREAD',
+    )
+    assert not client_execution_mode_matches_marker(
+        'rust',
+        TaskExecutionKind.SHARED_THREAD,
+        {
+            'mode_tag': 'SHARED_THREAD',
+            'body_kind': 'blocking',
+            'has_running_loop': False,
+            'thread_name': 'horsies-seat',
+        },
+        'ISOLATED',
+    )
+
+    # TypeScript execution mode markers (worker_threads check for SHARED_THREAD).
+    assert client_execution_mode_matches_marker(
+        'typescript',
+        TaskExecutionKind.ISOLATED,
+        {'mode_tag': 'ISOLATED', 'is_main_thread': True, 'thread_id': 0},
+        'ISOLATED',
+    )
+    assert client_execution_mode_matches_marker(
+        'typescript',
+        TaskExecutionKind.SHARED_ASYNC,
+        {'mode_tag': 'SHARED_ASYNC', 'is_main_thread': True, 'thread_id': 0},
+        'SHARED_ASYNC',
+    )
+    assert client_execution_mode_matches_marker(
+        'typescript',
+        TaskExecutionKind.SHARED_THREAD,
+        {'mode_tag': 'SHARED_THREAD', 'is_main_thread': False, 'thread_id': 2},
+        'SHARED_THREAD',
+    )
+    assert not client_execution_mode_matches_marker(
+        'typescript',
+        TaskExecutionKind.SHARED_THREAD,
+        {'mode_tag': 'SHARED_THREAD', 'is_main_thread': True, 'thread_id': 0},
+        'SHARED_THREAD',
+    )
+
+    # L37 verdict aggregation across clients and L2/L3/L5.
+    assert decide_l37_verdict(L37Observation(suites=())).verdict is Verdict.NOT_EXERCISED
+
+    l2_amber = L2Observation(
+        once_hit_before_commit=True,
+        retry_hit_before_commit=True,
+        once_kill_exit_code=137,
+        retry_kill_exit_code=137,
+        once_status='FAILED',
+        once_error_code='WORKER_CRASHED',
+        retry_status='COMPLETED',
+        retry_attempts=(1, 2),
+        retry_fenced_commits=1,
+    )
+    l3_green = L3Observation(
+        total_tasks=20,
+        completed_tasks=20,
+        worker_running=True,
+        reset_toxic_proven=True,
+        orphaned_claimed_count=4,
+        multi_claim_reclaim_count=4,
+        min_reclaim_delay_s=4.2,
+        reclaim_floor_s=3.5,
+        unstarted_crashed_count=0,
+    )
+    l3_red = replace(l3_green, completed_tasks=18, unstarted_crashed_count=2)
+    l5_sub_amber = L5SubcaseObservation(
+        case_id='isolated_retryable',
+        execution_mode=TaskExecutionKind.ISOLATED,
+        retryable=True,
+        mode_proven=True,
+        child_running_while_stopped=True,
+        attempt2_entry_seen=True,
+        attempt2_distinct_host=True,
+        attempt2_token_strictly_greater=True,
+        status='COMPLETED',
+        error_code=None,
+        post_sigcont_status='COMPLETED',
+        post_sigcont_attempts=(1, 2),
+        attempts=(1, 2),
+        committed_attempts=(2,),
+        refused_attempts=(1,),
+        unfenced_attempts=(2, 1),
+        attempt1_finished_while_parent_stopped=True,
+        attempt1_resumed_while_parent_stopped=True,
+    )
+    l5_amber = L5Observation(
+        parent_stopped_proven=True,
+        post_sigcont_worker_running=False,
+        post_sigcont_worker_exit_code=79,
+        subcases=(l5_sub_amber,),
+    )
+
+    rust_ok = L37ClientSuiteObservation(client='rust', l2=l2_amber, l3=l3_green, l5=l5_amber)
+    ts_ok = L37ClientSuiteObservation(client='typescript', l2=l2_amber, l3=l3_green, l5=l5_amber)
+
+    # All AMBER + GREEN -> AMBER with valid single doc_limit_ref.
+    dec_amber = decide_l37_verdict(L37Observation(suites=(rust_ok, ts_ok)))
+    assert dec_amber.verdict is Verdict.AMBER
+    assert dec_amber.fault_proof is not None and 'rust_l2=AMBER' in dec_amber.fault_proof
+    assert dec_amber.doc_limit_ref is not None and DOC_LIMIT_REF_RE.fullmatch(dec_amber.doc_limit_ref)
+
+    # Any RED overrides AMBER/GREEN -> RED.
+    ts_red = L37ClientSuiteObservation(client='typescript', l2=l2_amber, l3=l3_red, l5=l5_amber)
+    dec_red = decide_l37_verdict(L37Observation(suites=(rust_ok, ts_red)))
+    assert dec_red.verdict is Verdict.RED
+    assert dec_red.fault_proof is not None and 'typescript_l3=RED' in dec_red.fault_proof
+
+    # Any INCONCLUSIVE without RED -> INCONCLUSIVE.
+    rust_inc = L37ClientSuiteObservation(
+        client='rust',
+        l2=replace(l2_amber, once_hit_before_commit=False),
+        l3=l3_green,
+        l5=l5_amber,
+    )
+    assert decide_l37_verdict(L37Observation(suites=(rust_inc, ts_ok))).verdict is Verdict.INCONCLUSIVE

@@ -18,6 +18,7 @@ members = [
     "clients/rust/tests/support",
     "clients/rust/tests/worker",
     "clients/rust/tests/queue_mismatch",
+    "faults/tier1/clients/rust",
 ]
 
 [workspace.lints.rust]

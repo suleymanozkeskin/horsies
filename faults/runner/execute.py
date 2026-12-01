@@ -572,9 +572,20 @@ def _run_harness_rows_batch(
     setup_error: str | None = None
     try:
         dist_dir = repo_root / 'faults' / 'tier1' / 'dist'
+        build_services: list[str] = []
+        create_services: list[str] = ['worker', 'reaper']
         if dist_dir.is_dir() and any(dist_dir.glob('horsies-*.whl')):
+            build_services.append('worker')
+        if (dist_dir / 'rust' / 'horsies-fault-rust').is_file():
+            build_services.append('worker-rust')
+            create_services.extend(['worker-rust', 'reaper-rust', 'client-rust'])
+        if (dist_dir / 'ts' / 'horsies.linux-x64-gnu.node').is_file():
+            build_services.append('worker-ts')
+            create_services.extend(['worker-ts', 'reaper-ts', 'client-ts'])
+
+        if build_services:
             build = subprocess.run(
-                [*base_cmd, 'build', 'worker'],
+                [*base_cmd, 'build', *build_services],
                 cwd=str(repo_root),
                 env=compose_env,
                 capture_output=True,
@@ -600,7 +611,7 @@ def _run_harness_rows_batch(
 
         if setup_error is None:
             create = subprocess.run(
-                [*base_cmd, 'create', 'worker', 'reaper'],
+                [*base_cmd, 'create', *create_services],
                 cwd=str(repo_root),
                 env=compose_env,
                 capture_output=True,

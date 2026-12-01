@@ -913,3 +913,114 @@ def decide_l36_verdict(obs: L36Observation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L37: Rust and TypeScript worker images (L2, L3, L5)
+# --------------------------------------------------------------------------- #
+
+
+def client_execution_mode_matches_marker(
+    client: str,
+    mode: TaskExecutionKind,
+    marker: Mapping[str, object],
+    live_execution: str | None,
+) -> bool:
+    """Verify execution mode honesty for Rust and TypeScript L37 task markers. Pure."""
+    if live_execution != mode.value:
+        return False
+    if marker.get('mode_tag') != mode.value:
+        return False
+    if client == 'rust':
+        has_loop = marker.get('has_running_loop')
+        thread_name = marker.get('thread_name')
+        body_kind = marker.get('body_kind')
+        if not isinstance(has_loop, bool):
+            return False
+        if not isinstance(thread_name, str) or not thread_name:
+            return False
+        match mode:
+            case TaskExecutionKind.ISOLATED:
+                return body_kind == 'blocking'
+            case TaskExecutionKind.SHARED_ASYNC:
+                return body_kind == 'async' and has_loop
+            case TaskExecutionKind.SHARED_THREAD:
+                return body_kind == 'blocking' and not has_loop
+            case _ as unreachable:
+                assert_never(unreachable)
+    if client == 'typescript':
+        is_main = marker.get('is_main_thread')
+        thread_id = marker.get('thread_id')
+        if not isinstance(is_main, bool) or not isinstance(thread_id, int) or isinstance(thread_id, bool):
+            return False
+        match mode:
+            case TaskExecutionKind.ISOLATED | TaskExecutionKind.SHARED_ASYNC:
+                return is_main and thread_id == 0
+            case TaskExecutionKind.SHARED_THREAD:
+                return (not is_main) and thread_id > 0
+            case _ as unreachable:
+                assert_never(unreachable)
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class L37ClientSuiteObservation:
+    client: str
+    l2: L2Observation
+    l3: L3Observation
+    l5: L5Observation
+
+
+@dataclass(frozen=True, slots=True)
+class L37Observation:
+    suites: tuple[L37ClientSuiteObservation, ...]
+
+
+def decide_l37_verdict(obs: L37Observation) -> VerdictDecision:
+    """Combine Rust and TypeScript L2/L3/L5 verdicts under strict rollup precedence. Pure."""
+    if not obs.suites:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    sub_decisions: list[tuple[str, VerdictDecision]] = []
+    for suite in obs.suites:
+        sub_decisions.append((f'{suite.client}_l2', decide_l02_verdict(suite.l2)))
+        sub_decisions.append((f'{suite.client}_l3', decide_l03_verdict(suite.l3)))
+        sub_decisions.append((f'{suite.client}_l5', decide_l05_verdict(suite.l5)))
+
+    proof_parts = [
+        f'{label}={dec.verdict.value}({dec.fault_proof})'
+        for label, dec in sub_decisions
+        if dec.fault_proof
+    ]
+    combined_proof = ';'.join(proof_parts) if proof_parts else None
+
+    red_parts = [
+        f'{label}=RED({dec.fault_proof})'
+        for label, dec in sub_decisions
+        if dec.verdict is Verdict.RED and dec.fault_proof
+    ]
+    if any(dec.verdict is Verdict.RED for _, dec in sub_decisions):
+        return VerdictDecision(
+            verdict=Verdict.RED,
+            fault_proof=';'.join(red_parts) if red_parts else combined_proof,
+        )
+    if any(dec.verdict is Verdict.SETUP_FAILED for _, dec in sub_decisions):
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+    if any(dec.verdict is Verdict.INCONCLUSIVE for _, dec in sub_decisions):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if any(dec.verdict is Verdict.NOT_EXERCISED for _, dec in sub_decisions):
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    amber_refs = [
+        dec.doc_limit_ref
+        for _, dec in sub_decisions
+        if dec.verdict is Verdict.AMBER and dec.doc_limit_ref
+    ]
+    if any(dec.verdict is Verdict.AMBER for _, dec in sub_decisions):
+        return VerdictDecision(
+            verdict=Verdict.AMBER,
+            fault_proof=combined_proof,
+            doc_limit_ref=amber_refs[0] if amber_refs else None,
+        )
+
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=combined_proof)

@@ -32,6 +32,8 @@ services:
       interval: 1s
       timeout: 3s
       retries: 30
+    volumes:
+      - ./initdb:/docker-entrypoint-initdb.d:ro
     networks:
       - fault_net
 
@@ -94,6 +96,130 @@ services:
     networks:
       - fault_net
 
+  worker-rust:
+    build:
+      context: ..
+      dockerfile: tier1/clients/rust/Dockerfile
+    image: horsies-fault-tier1-rust:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults_rust?application_name=fault_worker_rust
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults_rust?application_name=fault_worker_rust_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_ext_writer_rust
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies-fault-rust
+      - worker
+      - --profile
+      - fault-worker
+    networks:
+      - fault_net
+
+  reaper-rust:
+    image: horsies-fault-tier1-rust:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_reaper_rust
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_reaper_rust_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_ext_reaper_rust
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies-fault-rust
+      - worker
+      - --profile
+      - fault-reaper
+    networks:
+      - fault_net
+
+  client-rust:
+    image: horsies-fault-tier1-rust:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_client_rust
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_client_rust
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - sleep
+      - infinity
+    networks:
+      - fault_net
+
+  worker-ts:
+    build:
+      context: ..
+      dockerfile: tier1/clients/typescript/Dockerfile
+      additional_contexts:
+        horsies_ts: ../../clients/typescript/horsies
+    image: horsies-fault-tier1-ts:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults_ts?application_name=fault_worker_ts
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults_ts?application_name=fault_worker_ts_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_ext_writer_ts
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - node
+      - /workspace/faults/tier1/clients/typescript/main.ts
+      - worker
+      - --profile
+      - fault-worker
+    networks:
+      - fault_net
+
+  reaper-ts:
+    image: horsies-fault-tier1-ts:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_reaper_ts
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_reaper_ts_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_ext_reaper_ts
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - node
+      - /workspace/faults/tier1/clients/typescript/main.ts
+      - worker
+      - --profile
+      - fault-reaper
+    networks:
+      - fault_net
+
+  client-ts:
+    image: horsies-fault-tier1-ts:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_client_ts
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_client_ts
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - sleep
+      - infinity
+    networks:
+      - fault_net
+
   runner:
     image: horsies-fault-tier1:local
     restart: "no"
@@ -104,6 +230,8 @@ services:
       FAULT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_runner_direct
+      FAULT_RUST_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_runner_rust_direct
+      FAULT_TS_DIRECT_DB_URL: postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_runner_ts_direct
       FAULT_PRODUCER_PROXY_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_producer_proxy
       FAULT_TOXIPROXY_URL: http://toxiproxy:8474
       FAULT_SHARED_DIR: /fault-shared

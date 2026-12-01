@@ -1,0 +1,8 @@
+{
+  "name": "horsies-fault-worker-ts",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "pg": "8.23.1"
+  }
+}

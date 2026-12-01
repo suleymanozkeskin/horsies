@@ -231,21 +231,19 @@ kind = "ROW"
 cell = "task-end-survives-outage/kill-in-finalize"
 guarantee = "task-end-survives-outage"
 client = "rust"
-runner = "missing"
+runner = "harness-row"
 id = "L37"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust worker fault image for kill-in-finalize not built yet"
 
 [[entry]]
 cell = "task-end-survives-outage/kill-in-finalize"
 guarantee = "task-end-survives-outage"
 client = "typescript"
-runner = "missing"
+runner = "harness-row"
 id = "L37"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript worker fault image for kill-in-finalize not built yet"
 
 [[entry]]
 cell = "task-end-survives-outage/replay-logic"
@@ -563,21 +561,19 @@ kind = "LINK"
 cell = "unstarted-is-not-a-crash/clients"
 guarantee = "unstarted-is-not-a-crash"
 client = "rust"
-runner = "missing"
+runner = "harness-row"
 id = "L37"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust worker fault image for start-reply reset not built yet"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/clients"
 guarantee = "unstarted-is-not-a-crash"
 client = "typescript"
-runner = "missing"
+runner = "harness-row"
 id = "L37"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript worker fault image for start-reply reset not built yet"
 
 # === no-overlapping-attempts ===
 
@@ -700,21 +696,19 @@ kind = "LINK"
 cell = "no-overlapping-attempts/clients"
 guarantee = "no-overlapping-attempts"
 client = "rust"
-runner = "missing"
+runner = "harness-row"
 id = "L37"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust worker fault image for stalled-parent not built yet"
 
 [[entry]]
 cell = "no-overlapping-attempts/clients"
 guarantee = "no-overlapping-attempts"
 client = "typescript"
-runner = "missing"
+runner = "harness-row"
 id = "L37"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript worker fault image for stalled-parent not built yet"
 
 [[entry]]
 cell = "no-overlapping-attempts/async-failover"
