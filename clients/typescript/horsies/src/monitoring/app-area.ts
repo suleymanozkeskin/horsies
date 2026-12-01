@@ -1,6 +1,6 @@
-// The monitoring area of the app: `app.monitoring`, `app.pingDatabase` and `app.pingWorkers`.
+// The monitoring area of the app: `app.monitoring`, `app.pingDatabase`, `app.pingWorkers` and `app.installSchema`.
 //
-// The app hub builds the area with the core access of its thread and puts its three members on the app. On a main
+// The app hub builds the area with the core access of its thread and puts its four members on the app. On a main
 // thread each call uses the app's core handle (`appCoreHandle`; in a worker child, the child's producer handle) and
 // loads the addon at its first use. In a seat isolate each call goes through the seat relay to the main thread of its
 // child (`seat-calls.ts`). In another worker thread a call throws `AddonOutsideMainThread`.
@@ -22,11 +22,12 @@ import type {
   WorkflowRunSummary,
 } from "../_catalog/monitoring_models.ts";
 import { cancelTask, type CancelTaskOptions } from "./cancel.ts";
-import { type RelayedAddon, relayedFacades, type RelayedPing } from "./seat-calls.ts";
+import { type RelayedAddon, relayedFacades, type RelayedInstall, type RelayedPing } from "./seat-calls.ts";
 import type {
   CancelTaskError,
   HealthInputError,
   HealthReadError,
+  InstallSchemaError,
   MonitoringQueryError,
   MonitoringReadError,
   PingDatabaseError,
@@ -36,6 +37,7 @@ import type {
 } from "./errors.ts";
 import {
   expiredTasks,
+  installSchema,
   pingDatabase,
   pingWorkers,
   readExecutionClassCoverage,
@@ -52,6 +54,7 @@ import type {
   DatabasePing,
   ExpiredTaskRow,
   PingWorkersOptions,
+  SchemaInstall,
   StaleTaskRow,
   TaskCancelled,
   WorkerHistoryLimit,
@@ -125,11 +128,12 @@ export interface MonitoringArea {
   readonly monitoring: Monitoring;
   pingDatabase(): Promise<Result<DatabasePing, PingDatabaseError>>;
   pingWorkers(options?: PingWorkersOptions): Promise<Result<readonly WorkerPong[], PingWorkersError>>;
+  installSchema(): Promise<Result<SchemaInstall, InstallSchemaError>>;
 }
 
 /**
- * The addons, the core handle and the database ping that the calls of the area use in its thread, in the form of a
- * relayed addon: in a seat isolate an answer can be the relay's `seatRelayFull`.
+ * The addons, the core handle, the database ping and the schema install that the calls of the area use in its thread,
+ * in the form of a relayed addon: in a seat isolate an answer can be the relay's `seatRelayFull`.
  */
 type AreaTargets = {
   readonly addons: {
@@ -139,6 +143,7 @@ type AreaTargets = {
   };
   readonly handle: () => NativeCoreHandle;
   readonly ping: () => RelayedPing;
+  readonly install: () => RelayedInstall;
 };
 
 /** The targets of `core`: the relayed facades in a seat isolate, else `addons` and the app's core handle. */
@@ -151,6 +156,7 @@ function areaTargets(core: CoreAccess, addons: MonitoringAddons): AreaTargets {
         addons: { reads: () => relayed.reads, health: () => relayed.health, cancel: () => relayed.cancel },
         handle: () => relayed.handle,
         ping: () => relayed.ping,
+        install: () => relayed.install,
       };
     }
 
@@ -158,7 +164,12 @@ function areaTargets(core: CoreAccess, addons: MonitoringAddons): AreaTargets {
     case "noCore": {
       const handle = (): NativeCoreHandle => appCoreHandle(core).native;
 
-      return { addons, handle, ping: () => async () => handle().pingDatabase() };
+      return {
+        addons,
+        handle,
+        ping: () => async () => handle().pingDatabase(),
+        install: () => async () => handle().installSchema(),
+      };
     }
 
     default:
@@ -168,7 +179,7 @@ function areaTargets(core: CoreAccess, addons: MonitoringAddons): AreaTargets {
 
 /** The monitoring area of an app whose thread reaches the core through `core`. Starts nothing. */
 export function createMonitoringArea(core: CoreAccess, native: MonitoringAddons = NATIVE_ADDONS): MonitoringArea {
-  const { addons, handle, ping } = areaTargets(core, native);
+  const { addons, handle, ping, install } = areaTargets(core, native);
   const reads = () => ({ addon: addons.reads(), handle: handle() });
   const health = () => ({ addon: addons.health(), handle: handle() });
 
@@ -199,5 +210,6 @@ export function createMonitoringArea(core: CoreAccess, native: MonitoringAddons 
     monitoring,
     pingDatabase: async () => pingDatabase(ping()),
     pingWorkers: async (options: PingWorkersOptions = {}) => pingWorkers(health(), options),
+    installSchema: async () => installSchema(install()),
   });
 }

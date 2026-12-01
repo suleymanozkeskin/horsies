@@ -33,7 +33,7 @@ async function checkHealth(app: Horsies): Promise<void> {
 }
 ```
 
-- `pingDatabase` connects the app's handle and sends a timed `SELECT 1`. It does not install the schema.
+- `pingDatabase` connects the app's handle and sends a timed `SELECT 1`. It does not install the schema. To install the schema at startup, call `app.installSchema()` ([Install at Startup](/horsies/typescript/configuration/app-config/#install-at-startup)).
 - Each other read connects the app's handle and installs the schema once per handle, as a send does. Then it reads only.
 - Each read calls the addon on the main thread of the process. In a worker child, the read uses the child's producer handle. In a `SHARED_THREAD` body, the read goes through the seat relay. A call in another `worker_threads` thread throws `AddonOutsideMainThread`.
 

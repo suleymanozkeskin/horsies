@@ -1,17 +1,19 @@
 //! Schema install and schema status.
 //!
-//! - Install reads the stored release line, applies the embedded migrations
-//!   once per handle, checks the version and runs the coverage pass of the
-//!   handle's request (`PostgresBroker::ensure_schema_initialized`). A handle
-//!   of the `OBSERVE_ONLY` or the `ASSUME_INITIALIZED` mode runs no schema
-//!   statement, and reads only the release line.
+//! - Install is the core's schema step of the handle
+//!   (`CoreConnection::install_schema`): it reads the stored release line,
+//!   applies the embedded migrations once per handle and runs the coverage
+//!   pass of the handle's request. A handle of the `OBSERVE_ONLY` or the
+//!   `ASSUME_INITIALIZED` mode runs no schema statement, and reads only the
+//!   release line. The core gives the answer and the error; the bridge
+//!   converts them.
 //! - Status is the web schema gate's read: the version that the last
 //!   successful migration reached, against the version this core expects. A
 //!   database that cannot be read answers `UNKNOWN`, as the gate does.
 
-use horsies_core::manifest::SchemaMode;
+use horsies_core::handle::SchemaInstall;
 use horsies_core::web::{SchemaProbe, SchemaState, SchemaStatus};
-use horsies_core::{expected_schema_version, BrokerError, DatabaseOperationError};
+use horsies_core::{expected_schema_version, DatabaseOperationError};
 use napi::bindgen_prelude::BigInt;
 use napi_derive::napi;
 
@@ -35,7 +37,10 @@ pub enum InstallOutcome {
     /// The schema mode of the manifest runs no install; the stored release
     /// line admitted the handle.
     NotRun,
-    /// The catalog value with `SCHEMA_INIT_FAILED`.
+    /// The catalog value of the core's `DatabaseOperationError`:
+    /// `RELEASE_LINE_NOT_YET_ADVANCED`, `RELEASE_LINE_NEWER` or
+    /// `RELEASE_LINE_SUPERSEDED` when the stored release line refused the
+    /// build, else `SCHEMA_INIT_FAILED`.
     Failed { error: RawCatalogError },
 }
 
@@ -98,39 +103,28 @@ impl From<SchemaStatus> for SchemaStatusRecord {
     }
 }
 
-/// Install the schema through the handle's broker: the read of the stored
-/// release line, the migrations, then the coverage pass. Writes. A handle of
-/// `OBSERVE_ONLY` or `ASSUME_INITIALIZED` reads the release line only. The
-/// broker keeps a success, so a second install on the same handle runs
-/// nothing.
+/// Install the schema: the core's schema step of the handle
+/// (`CoreConnection::install_schema`). Writes in `MIGRATE_AND_VALIDATE`; a
+/// handle of `OBSERVE_ONLY` or `ASSUME_INITIALIZED` reads the release line
+/// only. The broker keeps a success, so a second install on the same handle
+/// runs nothing and answers the same.
 pub async fn install_operation(connection: BrokerConnection) -> InstallOutcome {
-    let installed = match connection.broker().await {
-        Ok(broker) => broker.ensure_schema_initialized().await,
-        Err(error) => Err(error),
-    };
-    install_outcome(installed, connection.schema_mode())
+    install_outcome(connection.lazy_handle().install_schema().await)
 }
 
-/// The outcome of an install that ended with `installed`, for a handle of
-/// `mode`. Pure.
+/// The outcome of the core's answer `installed`. Pure.
 ///
-/// - A failure (a refusal of the stored release line, a database that
-///   cannot be reached, a refused schema): `SCHEMA_INIT_FAILED`, in every
-///   mode.
-/// - A success of `OBSERVE_ONLY` or `ASSUME_INITIALIZED`: not run (the line
-///   admitted the handle; no schema statement ran).
-/// - A success of `MIGRATE_AND_VALIDATE`: installed at this core's version.
-fn install_outcome(installed: Result<(), BrokerError>, mode: SchemaMode) -> InstallOutcome {
-    match (installed, mode) {
-        (Ok(()), SchemaMode::ObserveOnly | SchemaMode::AssumeInitialized) => InstallOutcome::NotRun,
-        (Ok(()), SchemaMode::MigrateAndValidate) => InstallOutcome::Installed {
-            version: bigint_of_i64(expected_schema_version()),
+/// - `Installed { version }` and `NotRun` keep their facts.
+/// - A failure is the catalog value of the core's error, under the subject
+///   `install_schema`.
+fn install_outcome(installed: Result<SchemaInstall, DatabaseOperationError>) -> InstallOutcome {
+    match installed {
+        Ok(SchemaInstall::Installed { version }) => InstallOutcome::Installed {
+            version: bigint_of_i64(version),
         },
-        (Err(error), _) => InstallOutcome::Failed {
-            error: RawCatalogError::of(
-                INSTALL_SUBJECT,
-                &DatabaseOperationError::schema_init_failed(error),
-            ),
+        Ok(SchemaInstall::NotRun) => InstallOutcome::NotRun,
+        Err(error) => InstallOutcome::Failed {
+            error: RawCatalogError::of(INSTALL_SUBJECT, &error),
         },
     }
 }
@@ -154,59 +148,77 @@ pub async fn schema_status_operation(connection: BrokerConnection) -> SchemaStat
 
 #[cfg(test)]
 mod tests {
+    use horsies_core::{BrokerError, LineStage, StoredLine, RELEASE_LINE};
+
     use super::*;
 
-    /// A handle that installs nothing reads the release line: a failure of
-    /// that read (here a line that changed during the check; a release line
-    /// refusal has no constructor outside the core) or a database that
-    /// cannot be reached fails the install with `SCHEMA_INIT_FAILED`, where
-    /// it answered not run before.
+    /// An installed answer keeps the version that the core gives: a version
+    /// other than this build's, so the conversion cannot read its own.
     #[test]
-    fn an_observing_install_that_the_line_read_failed_is_schema_init_failed() {
-        for mode in [SchemaMode::ObserveOnly, SchemaMode::AssumeInitialized] {
-            assert_eq!(
-                install_outcome(Err(BrokerError::ReleaseLineChanged), mode),
-                InstallOutcome::Failed {
-                    error: RawCatalogError::of(
-                        INSTALL_SUBJECT,
-                        &DatabaseOperationError::schema_init_failed(
-                            BrokerError::ReleaseLineChanged
-                        ),
-                    ),
-                },
-                "{mode:?}"
-            );
-            let refused = || BrokerError::ConnectionFailed("connection refused".to_owned());
-            assert_eq!(
-                install_outcome(Err(refused()), mode),
-                InstallOutcome::Failed {
-                    error: RawCatalogError::of(
-                        INSTALL_SUBJECT,
-                        &DatabaseOperationError::schema_init_failed(refused()),
-                    ),
-                },
-                "{mode:?}"
-            );
-        }
-    }
-
-    /// A handle that installs nothing and that the line admitted answers
-    /// not run; an installing handle answers installed.
-    #[test]
-    fn an_admitted_install_answers_by_its_mode() {
-        for mode in [SchemaMode::ObserveOnly, SchemaMode::AssumeInitialized] {
-            assert_eq!(
-                install_outcome(Ok(()), mode),
-                InstallOutcome::NotRun,
-                "{mode:?}"
-            );
-        }
+    fn an_installed_answer_keeps_its_version() {
+        let version = expected_schema_version() - 1;
         assert_eq!(
-            install_outcome(Ok(()), SchemaMode::MigrateAndValidate),
+            install_outcome(Ok(SchemaInstall::Installed { version })),
             InstallOutcome::Installed {
-                version: bigint_of_i64(expected_schema_version()),
+                version: bigint_of_i64(version),
             }
         );
+    }
+
+    /// A schema mode that runs no install answers not run.
+    #[test]
+    fn a_not_run_answer_is_not_run() {
+        assert_eq!(
+            install_outcome(Ok(SchemaInstall::NotRun)),
+            InstallOutcome::NotRun
+        );
+    }
+
+    /// Each failure of the core is the catalog value of that error, with its
+    /// own class: the release line refusals are not `SCHEMA_INIT_FAILED`.
+    #[test]
+    fn a_failed_install_is_the_catalog_value_of_the_core_error() {
+        let cases = [
+            (
+                DatabaseOperationError::ReleaseLineNotYetAdvanced {
+                    message: "not yet admitted".to_owned(),
+                    stored: StoredLine::NoSchema,
+                    own_line: RELEASE_LINE,
+                },
+                "DatabaseReleaseLineNotYetAdvanced",
+            ),
+            (
+                DatabaseOperationError::ReleaseLineNewer {
+                    message: "newer".to_owned(),
+                    stored: StoredLine::Stage(LineStage::Settled { line: RELEASE_LINE }),
+                    own_line: RELEASE_LINE,
+                },
+                "DatabaseReleaseLineNewer",
+            ),
+            (
+                DatabaseOperationError::ReleaseLineSuperseded {
+                    message: "superseded".to_owned(),
+                    own_line: RELEASE_LINE,
+                    to_line: RELEASE_LINE,
+                },
+                "DatabaseReleaseLineSuperseded",
+            ),
+            (
+                DatabaseOperationError::schema_init_failed(BrokerError::ConnectionFailed(
+                    "connection refused".to_owned(),
+                )),
+                "DatabaseOperationFailed",
+            ),
+        ];
+        for (error, class) in cases {
+            let expected = RawCatalogError::of(INSTALL_SUBJECT, &error);
+            assert_eq!(expected.class, class);
+            assert_eq!(
+                install_outcome(Err(error)),
+                InstallOutcome::Failed { error: expected },
+                "{class}"
+            );
+        }
     }
 
     #[test]

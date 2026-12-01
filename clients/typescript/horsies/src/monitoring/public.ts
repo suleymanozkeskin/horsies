@@ -6,6 +6,7 @@ export type {
   HealthInputRefused,
   HealthInputSubject,
   HealthReadError,
+  InstallSchemaError,
   MonitoringQueryError,
   MonitoringReadError,
   PingDatabaseError,
@@ -40,6 +41,9 @@ export type {
   PingTarget,
   PingWorkersOptions,
   RecoveryConfigSnapshot,
+  SchemaInstall,
+  SchemaInstalled,
+  SchemaInstallNotRun,
   ShortageErrno,
   SlotHealth,
   SnapshotProfile,
@@ -202,6 +206,9 @@ export type {
   DatabaseOperationFailed,
   DatabaseOperationFailedCode,
   DatabaseOperationFailedCodeKind,
+  DatabaseReleaseLineNewer,
+  DatabaseReleaseLineNotYetAdvanced,
+  DatabaseReleaseLineSuperseded,
 } from "../_catalog/broker_errors.ts";
 
 

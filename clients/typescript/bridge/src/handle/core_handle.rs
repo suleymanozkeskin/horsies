@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use horsies_core::handle::{CoreConnection as LazyHandle, HandleConnection};
-use horsies_core::manifest::{parse_producer_manifest, ProducerManifest, SchemaMode};
+use horsies_core::manifest::{parse_producer_manifest, ProducerManifest};
 use horsies_core::{
     BrokerError, ChildSpecSource, ClientFamily, CoverageRequest, DatabaseOperationError,
     PoolProfile, PostgresBroker, RetentionDays,
@@ -89,11 +89,6 @@ impl BrokerConnection {
     /// returned and not kept.
     pub async fn broker(&self) -> Result<Arc<PostgresBroker>, BrokerError> {
         self.handle.broker().await
-    }
-
-    /// The schema mode of the handle's manifest.
-    pub fn schema_mode(&self) -> SchemaMode {
-        self.handle.schema_mode()
     }
 
     /// The core's lazy handle, for a core function of a later area.

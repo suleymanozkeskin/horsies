@@ -1913,3 +1913,76 @@ replace = "        (Err(error), _) => Err(DatabaseOperationError::database_ping_
 command = "cargo test -p horsies --features tokio-postgres --test install_schema -- an_install_that_cannot_reach_the_database_is_schema_init_failed"
 expect = "fail"
 timeout_minutes = 45
+
+# ---- One schema install call, TypeScript: the bridge answer, the error union of the call, the seat relay, the release line slots ----
+
+[[check]]
+id = "install-schema-ts-bridge-not-run-is-installed"
+file = "clients/typescript/bridge/src/handle/schema.rs"
+find = "        Ok(SchemaInstall::NotRun) => InstallOutcome::NotRun,"
+replace = "        Ok(SchemaInstall::NotRun) => InstallOutcome::Installed { version: bigint_of_i64(0) },"
+command = "cargo test -p horsies-typescript --lib -- handle::schema::tests::a_not_run_answer_is_not_run"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-ts-bridge-version-is-the-build-s"
+file = "clients/typescript/bridge/src/handle/schema.rs"
+find = '''        Ok(SchemaInstall::Installed { version }) => InstallOutcome::Installed {
+            version: bigint_of_i64(version),
+        },'''
+replace = '''        Ok(SchemaInstall::Installed { version: _ }) => InstallOutcome::Installed {
+            version: bigint_of_i64(expected_schema_version()),
+        },'''
+command = "cargo test -p horsies-typescript --lib -- handle::schema::tests::an_installed_answer_keeps_its_version"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "install-schema-ts-line-refusal-is-a-defect"
+file = "clients/typescript/horsies/src/monitoring/errors.ts"
+find = ')[] = ["RELEASE_LINE_NOT_YET_ADVANCED", "RELEASE_LINE_NEWER", "RELEASE_LINE_SUPERSEDED", "SCHEMA_INIT_FAILED"];'
+replace = ')[] = ["SCHEMA_INIT_FAILED"];'
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/monitoring/schema-install.test.ts -t "releaseLine"'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-ts-not-run-is-installed"
+file = "clients/typescript/horsies/src/monitoring/health.ts"
+find = '''    case "notRun":
+      return ok(SCHEMA_INSTALL_NOT_RUN);'''
+replace = '''    case "notRun":
+      return ok({ kind: "installed", version: 0n });'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/monitoring/schema-install.test.ts -t "answers notRun"'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-ts-seat-relay-runs-the-ping"
+file = "clients/typescript/horsies/src/seats/operations.ts"
+find = '''    case "installSchema":
+      return handle.installSchema();'''
+replace = '''    case "installSchema":
+      return handle.pingDatabase();'''
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/seats/facades.test.ts -t "the schema install"'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-ts-seat-install-not-relayed"
+file = "clients/typescript/horsies/src/monitoring/app-area.ts"
+find = "        install: () => relayed.install,"
+replace = "        install: () => async () => relayed.handle.installSchema(),"
+command = '''cd clients/typescript && bun install --frozen-lockfile && bun test tests/unit/seats/facades.test.ts -t "the schema install"'''
+expect = "fail"
+timeout_minutes = 40
+
+[[check]]
+id = "install-schema-ts-codegen-to-line-is-bigint"
+file = "clients/typescript/codegen/src/error_catalogs.rs"
+find = 'const RELEASE_LINE_SLOTS: &[&str] = &["own_line", "to_line"];'
+replace = 'const RELEASE_LINE_SLOTS: &[&str] = &["own_line"];'
+command = "cargo test -p horsies-typescript-codegen -- error_catalogs::tests::the_model_s_release_line_slots_are_numbers_with_checked_bounds"
+expect = "fail"
+timeout_minutes = 45
