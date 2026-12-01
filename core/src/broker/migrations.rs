@@ -103,8 +103,11 @@
 //! - `Exclusive`: the installer's caller work bound
 //!   ([`exclusive_lock_wait`]).
 //!
-//! Each wait is at least 1 ms, since PostgreSQL reads 0 as no limit. A
-//! transaction that meets its wait (SQLSTATE 55P03) rolls back, and the
+//! `lock_timeout` bounds each lock wait of the transaction, not the
+//! transaction: a migration with k statements that wait for a lock can wait
+//! up to k times the wait, and the install runs at most
+//! [`INSTALL_MAX_ATTEMPTS`] times. Each wait is at least 1 ms, since
+//! PostgreSQL reads 0 as no limit. A transaction that meets its wait (SQLSTATE 55P03) rolls back, and the
 //! whole install runs again, as after a deadlock; after the last run the
 //! install fails with [`SchemaInstallError::LockWaitExhausted`]. A pending
 //! `Exclusive` migration on a database settled at this build's own release
@@ -440,16 +443,16 @@ pub(crate) enum MigrationLocking {
     /// Changes that hold ACCESS EXCLUSIVE on an existing table only for a
     /// catalog change (a nullable column with no default, a function
     /// replaced or added, a new table), and concurrent index steps. Runs
-    /// beside live workers; its transaction waits for a lock at most the
-    /// online lock wait ([`online_lock_wait`]).
+    /// beside live workers; each lock wait of its transaction is at most
+    /// the online lock wait ([`online_lock_wait`]).
     Online,
     /// A table rewrite, or a full read of an existing table under ACCESS
     /// EXCLUSIVE: a CHECK added and validated in one transaction (a CHECK
     /// added `NOT VALID` and validated in the same transaction is read
     /// under the ACCESS EXCLUSIVE lock of the ADD, which the transaction
     /// keeps). A new one is a contract change, so it runs only inside a
-    /// release line advance; its transaction waits for a lock at most the
-    /// installer's caller work bound ([`exclusive_lock_wait`]).
+    /// release line advance; each lock wait of its transaction is at most
+    /// the installer's caller work bound ([`exclusive_lock_wait`]).
     Exclusive,
 }
 
@@ -1482,13 +1485,18 @@ impl SchemaInstallError {
     }
 }
 
-/// Whether `failure` is the refusal of a statement that met its
+/// Whether `cause` is the server's refusal of a statement that met its
 /// `lock_timeout` (55P03, `lock_not_available`). Pure.
+fn is_lock_wait_cause(cause: &RefusalCause) -> bool {
+    *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE
+}
+
+/// Whether `failure` is the refusal of a statement that met its
+/// `lock_timeout`. Pure.
+#[cfg(test)]
 fn is_lock_wait_refusal(failure: &StatementFailure) -> bool {
     match failure {
-        StatementFailure::StatementRefused { cause, .. } => {
-            *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE
-        }
+        StatementFailure::StatementRefused { cause, .. } => is_lock_wait_cause(cause),
         StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
     }
 }
@@ -1529,9 +1537,22 @@ impl From<SchemaInstallError> for BrokerError {
             SchemaInstallError::Statement(failure) => BrokerError::Statement(failure),
             SchemaInstallError::RowDecode(error) => BrokerError::RowDecode(error),
             // The clients see the retryable statement failure of the last
-            // run (class 55 is transient); its statement name names the
-            // migration text or the bookkeeping step.
-            SchemaInstallError::LockWaitExhausted { failure, .. } => {
+            // run (class 55 is transient). Its statement name is the
+            // migration's script name, which carries the version; the wait
+            // is logged here, since the statement failure has no field for
+            // it.
+            SchemaInstallError::LockWaitExhausted {
+                version,
+                lock_wait,
+                failure,
+            } => {
+                tracing::error!(
+                    version,
+                    lock_wait_ms = u64::try_from(lock_wait.as_millis()).unwrap_or(u64::MAX),
+                    runs = INSTALL_MAX_ATTEMPTS,
+                    statement = failure.statement(),
+                    "a schema migration met its lock wait on every run of the install",
+                );
                 BrokerError::Statement(failure)
             }
         }
@@ -2926,7 +2947,7 @@ async fn apply_migration(
     {
         Ok(lock_wait) => migration_statements(&mut transaction, lock, migration, plan.rows, log)
             .await
-            .map_err(|error| lock_wait_met(error, migration.version, lock_wait)),
+            .map_err(|error| lock_wait_met(error, migration, lock_wait)),
         Err(error) => Err(RunFailure::Install(error)),
     };
     match ran {
@@ -2945,19 +2966,33 @@ async fn apply_migration(
 }
 
 /// The failure of a migration transaction whose lock wait was
-/// `lock_wait`: [`RunFailure::LockWaitMet`] for a refusal with 55P03,
-/// else the error as it is. Pure.
+/// `lock_wait`: [`RunFailure::LockWaitMet`] for a refusal with 55P03, else
+/// the error as it is. The refusal of any statement of the transaction (the
+/// text, the reader publication, the bookkeeping row, the family row, the
+/// first line row) is carried under the script name of `migration`, which
+/// names its version; the statement that met the wait is logged. Pure,
+/// except for that log line.
 fn lock_wait_met(
     error: SchemaInstallError,
-    version: i64,
+    migration: &EmbeddedMigration,
     lock_wait: MigrationLockWait,
 ) -> RunFailure {
     match error {
-        SchemaInstallError::Statement(failure) if is_lock_wait_refusal(&failure) => {
+        SchemaInstallError::Statement(StatementFailure::StatementRefused { statement, cause })
+            if is_lock_wait_cause(&cause) =>
+        {
+            tracing::warn!(
+                version = migration.version,
+                statement,
+                "a statement of a schema migration met its lock wait",
+            );
             RunFailure::LockWaitMet {
-                version,
+                version: migration.version,
                 lock_wait,
-                failure,
+                failure: StatementFailure::StatementRefused {
+                    statement: migration.script.name(),
+                    cause,
+                },
             }
         }
         other => RunFailure::Install(other),
