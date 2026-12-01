@@ -59,6 +59,10 @@ pub use environment::{
     PasswordFileMatch, PasswordFileRead, PasswordLookup, VariableRule, LIBPQ_VARIABLES,
     PASSWORD_VARIABLE,
 };
+// The name of the password file in the home directory, for the tests of a
+// plan that no longer loads.
+#[cfg(test)]
+pub(crate) use environment::PASSWORD_FILE_NAME;
 pub use failure::{
     error_scope, sqlstate_code_transience, sqlstate_transience, CancelRequestOutcome,
     CheckoutFailure, ConnectError, ConnectFailure, DbErrorText, ErrorScope, NotSentCause,

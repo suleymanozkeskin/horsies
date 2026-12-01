@@ -1121,8 +1121,25 @@ impl PostgresBroker {
         listener: ProcessListener,
         family: ClientFamily,
     ) -> Self {
+        Self::from_test_core_handle(
+            crate::broker::pools::handle_for_test_url(url),
+            schema_initialization_mode,
+            listener,
+            family,
+        )
+    }
+
+    /// The test broker on the core pools of `core` (a test that sets the
+    /// connection environment of the pools).
+    #[cfg(test)]
+    fn from_test_core_handle(
+        core: crate::broker::pools::CoreHandle,
+        schema_initialization_mode: SchemaInitializationMode,
+        listener: ProcessListener,
+        family: ClientFamily,
+    ) -> Self {
         Self {
-            core: crate::broker::pools::handle_for_test_url(url),
+            core,
             statement_log: StatementLog::Off,
             pgbouncer_transaction_mode: false,
             retain_rerun_input_default: false,
@@ -4880,6 +4897,52 @@ mod broker_operation_error_tests {
             failed.message()
         );
         assert!(failed.retryable(), "{}", failed.message());
+    }
+
+    /// `upgrade` on a broker whose pools were closed opens new pools
+    /// first, and the connection plan of each pool is loaded again. A plan
+    /// that no longer loads (here `~/.pgpass` became a directory after the
+    /// first open) ends the run with `POOL_SETTINGS_REFUSED`, before any
+    /// statement.
+    #[tokio::test]
+    async fn an_upgrade_whose_pools_do_not_open_again_is_pool_settings_refused() {
+        use crate::broker::release_line::{UpgradeCancel, UpgradeError};
+        use crate::db::{ConnectionEnvironment, EnvironmentPassword, HomeDirectory};
+        let home = std::env::temp_dir().join(format!("horsies_upgrade_home_{}", Uuid::new_v4()));
+        std::fs::create_dir(&home).expect("create the test home directory");
+        let core = crate::broker::pools::CoreHandle::open_with_environment(
+            &PostgresConfig::from_database_url(UNREACHABLE_URL),
+            crate::broker::pools::PoolProfile::Producer,
+            ConnectionEnvironment::new(
+                EnvironmentPassword::NotSet,
+                Vec::new(),
+                HomeDirectory::Known(home.clone()),
+            ),
+        )
+        .expect("with no password file the plans load");
+        let broker = PostgresBroker::from_test_core_handle(
+            core,
+            SchemaInitializationMode::MigrateAndValidate,
+            ProcessListener::without_session_url(),
+            crate::ClientFamily::Rust,
+        );
+        broker.close().await;
+        std::fs::create_dir(home.join(crate::db::PASSWORD_FILE_NAME))
+            .expect("a directory in place of the password file");
+
+        let ended = broker.upgrade(&UpgradeCancel::new()).await;
+
+        std::fs::remove_dir_all(&home).expect("remove the test home directory");
+        match ended {
+            Err(refused @ UpgradeError::PoolSettingsRefused { .. }) => {
+                assert_eq!(refused.name(), "POOL_SETTINGS_REFUSED");
+                assert!(
+                    refused.to_string().contains("not a regular file"),
+                    "{refused}"
+                );
+            }
+            other => panic!("expected POOL_SETTINGS_REFUSED, got {other:?}"),
+        }
     }
 
     fn checkout_failed(cause: crate::db::CheckoutFailure) -> BrokerError {

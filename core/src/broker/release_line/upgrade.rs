@@ -316,7 +316,11 @@ pub enum UpgradeError {
          nothing was written"
     )]
     SessionPoolTooSmall { sessions: u32, required: u32 },
-    /// The pools of the handle could not open again. Nothing was written.
+    /// The pools of the handle could not open again: after a close, the run
+    /// opens new pools and loads the connection plan of each again (the TLS
+    /// files, `~/.pgpass`, the process user name), and a plan no longer
+    /// loads. A connected handle whose pools are open never gives it.
+    /// Nothing was written.
     #[error("the pools of the handle did not open: {cause}; nothing was written")]
     PoolSettingsRefused { cause: PoolSettingsError },
     /// Workers of a build before the release line hold their liveness
