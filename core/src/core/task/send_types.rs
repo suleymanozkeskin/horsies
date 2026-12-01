@@ -6,9 +6,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::release_line::{
-    write_line_refusal, RefusedWriteLine, ReleaseLine, StoredLine, WriteLineRefusal,
-};
+use crate::broker::release_line::{refused_write_line, RefusedWriteLine, ReleaseLine, StoredLine};
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::EnqueueRetention;
 use crate::core::history::identity::key_horizon::{KeyHorizon, SendKey};
@@ -583,16 +581,31 @@ pub fn send_error_from_enqueue(
             message,
             cause: BrokerRefusalCause::Check,
         },
-        BrokerError::ReleaseLineAdvanced { .. }
-        | BrokerError::ReleaseLineNotYetAdvanced { .. }
-        | BrokerError::ReleaseLine(_) => match write_line_refusal(error) {
-            WriteLineRefusal::Refused(refused) => {
-                release_line_send_error(task_id, payload, message, refused)
-            }
-            WriteLineRefusal::NotLineRefusal => {
-                unreachable!("a release line error of the broker is a line refusal: {error}")
-            }
-        },
+        BrokerError::ReleaseLineAdvanced {
+            stored, own_line, ..
+        } => release_line_send_error(
+            task_id,
+            payload,
+            message,
+            RefusedWriteLine::Advanced {
+                stored: *stored,
+                own_line: *own_line,
+            },
+        ),
+        BrokerError::ReleaseLineNotYetAdvanced {
+            stored, own_line, ..
+        } => release_line_send_error(
+            task_id,
+            payload,
+            message,
+            RefusedWriteLine::NotYetAdvanced {
+                stored: *stored,
+                own_line: *own_line,
+            },
+        ),
+        BrokerError::ReleaseLine(refusal) => {
+            release_line_send_error(task_id, payload, message, refused_write_line(refusal))
+        }
         BrokerError::EnqueueConflictUnverifiable { .. } => TaskSendError::EnqueueFailed {
             task_id,
             payload: Box::new(payload),

@@ -194,6 +194,31 @@ pub(crate) enum LineVerdict {
     Refuse(ReleaseLineRefusal),
 }
 
+/// The decision of the stored line for a process of line `own` before its
+/// role decides a drain of `own`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageVerdict {
+    /// The process continues; an install applies the pending migrations.
+    Current,
+    /// An advance away from `own` to `to` is requested, and its holder is
+    /// `holder`: the workers of `own` drain.
+    OwnLineDraining {
+        to: ReleaseLine,
+        holder: AdvanceHolder,
+    },
+    /// The process stops at once, whatever its role.
+    Refuse(ReleaseLineRefusal),
+}
+
+/// The decision of a process that is not a worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProducerLineVerdict {
+    /// The process continues; an install applies the pending migrations.
+    Current,
+    /// The process stops at once.
+    Refuse(ReleaseLineRefusal),
+}
+
 /// The decision for a process of line `own` in `role` and `mode` that read
 /// `reading`. Pure.
 ///
@@ -208,8 +233,7 @@ pub(crate) enum LineVerdict {
 ///   newer.
 /// - An advance from `own` requested: a worker is superseded while the
 ///   holder is live, and withdraws the request when it is abandoned; every
-///   other process continues (writers of `own` are admitted during the
-///   drain).
+///   other process continues ([`producer_line_verdict`]).
 /// - An advance from `own` migrating: superseded, every role.
 /// - An advance from a line below `own`: not yet advanced; from a line
 ///   above `own`: newer.
@@ -219,12 +243,52 @@ pub(crate) fn line_verdict(
     role: LineRole,
     mode: LineCheckMode,
 ) -> LineVerdict {
+    match role {
+        LineRole::Other => match producer_line_verdict(reading, own, mode) {
+            ProducerLineVerdict::Current => LineVerdict::Current,
+            ProducerLineVerdict::Refuse(refusal) => LineVerdict::Refuse(refusal),
+        },
+        LineRole::Worker => match stage_verdict(reading, own, mode) {
+            StageVerdict::Current => LineVerdict::Current,
+            StageVerdict::OwnLineDraining {
+                to,
+                holder: AdvanceHolder::Live,
+            } => LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to }),
+            StageVerdict::OwnLineDraining {
+                to,
+                holder: AdvanceHolder::Abandoned,
+            } => LineVerdict::Withdraw { to },
+            StageVerdict::Refuse(refusal) => LineVerdict::Refuse(refusal),
+        },
+    }
+}
+
+/// The decision for a process of line `own` that is not a worker, in
+/// `mode`, that read `reading`: a drain of `own` admits it (writers of
+/// `own` are admitted during the drain); every other stage decides as for
+/// a worker ([`line_verdict`]). Pure.
+pub(crate) fn producer_line_verdict(
+    reading: LineReading,
+    own: ReleaseLine,
+    mode: LineCheckMode,
+) -> ProducerLineVerdict {
+    match stage_verdict(reading, own, mode) {
+        StageVerdict::Current | StageVerdict::OwnLineDraining { .. } => {
+            ProducerLineVerdict::Current
+        }
+        StageVerdict::Refuse(refusal) => ProducerLineVerdict::Refuse(refusal),
+    }
+}
+
+/// The decision of the stored line in `reading` for a process of line
+/// `own` in `mode`, before its role decides a drain of `own`. Pure.
+fn stage_verdict(reading: LineReading, own: ReleaseLine, mode: LineCheckMode) -> StageVerdict {
     let (stage, holder) = match reading {
         LineReading::NoSchema => {
             return not_settled_verdict(StoredLine::NoSchema, own, mode);
         }
         LineReading::SchemaBeforeLine => {
-            return LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+            return StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
                 stored: StoredLine::SchemaBeforeLine,
                 own_line: own,
             });
@@ -239,24 +303,18 @@ pub(crate) fn line_verdict(
             not_settled_verdict(StoredLine::Stage(LineStage::NotSettled), own, mode)
         }
         LineStage::Settled { line } => match line.cmp(&own) {
-            Ordering::Equal => LineVerdict::Current,
+            Ordering::Equal => StageVerdict::Current,
             Ordering::Less => not_yet_advanced(stage, own),
             Ordering::Greater => newer(stage, own),
         },
         LineStage::AdvanceRequested { from, to } => match from.cmp(&own) {
-            Ordering::Equal => match (role, holder) {
-                (LineRole::Other, _) => LineVerdict::Current,
-                (LineRole::Worker, AdvanceHolder::Live) => {
-                    LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to })
-                }
-                (LineRole::Worker, AdvanceHolder::Abandoned) => LineVerdict::Withdraw { to },
-            },
+            Ordering::Equal => StageVerdict::OwnLineDraining { to, holder },
             Ordering::Less => not_yet_advanced(stage, own),
             Ordering::Greater => newer(stage, own),
         },
         LineStage::Migrating { from, to } => match from.cmp(&own) {
             Ordering::Equal => {
-                LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to })
+                StageVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to })
             }
             Ordering::Less => not_yet_advanced(stage, own),
             Ordering::Greater => newer(stage, own),
@@ -266,25 +324,25 @@ pub(crate) fn line_verdict(
 
 /// The verdict when no line has settled: an install settles `own`, and a
 /// process that does not install is refused. Pure.
-fn not_settled_verdict(stored: StoredLine, own: ReleaseLine, mode: LineCheckMode) -> LineVerdict {
+fn not_settled_verdict(stored: StoredLine, own: ReleaseLine, mode: LineCheckMode) -> StageVerdict {
     match mode {
-        LineCheckMode::Install => LineVerdict::Current,
-        LineCheckMode::NoInstall => LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+        LineCheckMode::Install => StageVerdict::Current,
+        LineCheckMode::NoInstall => StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
             stored,
             own_line: own,
         }),
     }
 }
 
-fn not_yet_advanced(stored: LineStage, own: ReleaseLine) -> LineVerdict {
-    LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+fn not_yet_advanced(stored: LineStage, own: ReleaseLine) -> StageVerdict {
+    StageVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
         stored: StoredLine::Stage(stored),
         own_line: own,
     })
 }
 
-fn newer(stored: LineStage, own: ReleaseLine) -> LineVerdict {
-    LineVerdict::Refuse(ReleaseLineRefusal::Newer {
+fn newer(stored: LineStage, own: ReleaseLine) -> StageVerdict {
+    StageVerdict::Refuse(ReleaseLineRefusal::Newer {
         stored,
         own_line: own,
     })

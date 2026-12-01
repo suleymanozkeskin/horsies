@@ -21,7 +21,7 @@
 //!   its own failure code, and nothing is written.
 
 use crate::broker::release_line::{
-    line_verdict, LineCheckMode, LineReading, LineRole, LineVerdict, ReleaseLine,
+    producer_line_verdict, LineCheckMode, LineReading, ProducerLineVerdict, ReleaseLine,
     ReleaseLineRefusal,
 };
 
@@ -44,12 +44,9 @@ pub(crate) enum WebLineVerdict {
 /// The verdict for `reading` of a process of line `own` that is not a
 /// worker and does not install. Pure.
 pub(crate) fn web_line_verdict(reading: LineReading, own: ReleaseLine) -> WebLineVerdict {
-    match line_verdict(reading, own, LineRole::Other, LineCheckMode::NoInstall) {
-        LineVerdict::Current => WebLineVerdict::Admitted,
-        LineVerdict::Refuse(refusal) => WebLineVerdict::Incompatible(refusal),
-        LineVerdict::Withdraw { to } => unreachable!(
-            "only a worker withdraws an abandoned advance request (to release line {to})"
-        ),
+    match producer_line_verdict(reading, own, LineCheckMode::NoInstall) {
+        ProducerLineVerdict::Current => WebLineVerdict::Admitted,
+        ProducerLineVerdict::Refuse(refusal) => WebLineVerdict::Incompatible(refusal),
     }
 }
 
@@ -69,9 +66,9 @@ mod tests {
         }
     }
 
-    /// The settled line of this build and a drain away from it admit the
-    /// app; a newer line, an advance that migrates away, an older line and a
-    /// database with no line refuse it.
+    /// The settled line of this build and a drain away from it (with a live
+    /// or an abandoned holder) admit the app; a newer line, an advance that
+    /// migrates away, an older line and a database with no line refuse it.
     #[test]
     fn the_web_verdict_admits_the_line_of_a_producer() {
         let own = line(3);
@@ -81,6 +78,13 @@ mod tests {
                 from: own,
                 to: line(4),
             }),
+            LineReading::Stored {
+                stage: LineStage::AdvanceRequested {
+                    from: own,
+                    to: line(4),
+                },
+                holder: AdvanceHolder::Abandoned,
+            },
         ] {
             assert_eq!(
                 web_line_verdict(admitted, own),

@@ -46,7 +46,7 @@ pub(crate) use boot::{
 #[cfg(all(feature = "web", test))]
 pub(crate) use boot::AdvanceHolder;
 #[cfg(feature = "web")]
-pub(crate) use boot::{line_verdict, read_line_reading, LineVerdict};
+pub(crate) use boot::{producer_line_verdict, read_line_reading, ProducerLineVerdict};
 pub use boot::{ReleaseLineRefusal, StoredLine};
 pub use upgrade::{
     upgrade_connect_failed_report, upgrade_report, AdvanceRequester, AdvanceState, LivenessLock,
@@ -686,29 +686,25 @@ pub(crate) fn write_line_refusal(error: &BrokerError) -> WriteLineRefusal {
 /// producers, and a worker whose check refuses ends its start before any
 /// write. So the stored stage of that refusal is `Migrating { from: own,
 /// to }`.
-fn refused_write_line(refusal: &ReleaseLineRefusal) -> RefusedWriteLine {
+pub(crate) fn refused_write_line(refusal: &ReleaseLineRefusal) -> RefusedWriteLine {
     match refusal {
-        ReleaseLineRefusal::Newer {
-            stored,
-            own_line: own,
-        } => RefusedWriteLine::Advanced {
+        ReleaseLineRefusal::Newer { stored, own_line } => RefusedWriteLine::Advanced {
             stored: StoredLine::Stage(*stored),
-            own_line: *own,
+            own_line: *own_line,
         },
-        ReleaseLineRefusal::Superseded { own_line: own, to } => RefusedWriteLine::Advanced {
+        ReleaseLineRefusal::Superseded { own_line, to } => RefusedWriteLine::Advanced {
             stored: StoredLine::Stage(LineStage::Migrating {
-                from: *own,
+                from: *own_line,
                 to: *to,
             }),
-            own_line: *own,
+            own_line: *own_line,
         },
-        ReleaseLineRefusal::NotYetAdvanced {
-            stored,
-            own_line: own,
-        } => RefusedWriteLine::NotYetAdvanced {
-            stored: *stored,
-            own_line: *own,
-        },
+        ReleaseLineRefusal::NotYetAdvanced { stored, own_line } => {
+            RefusedWriteLine::NotYetAdvanced {
+                stored: *stored,
+                own_line: *own_line,
+            }
+        }
     }
 }
 
