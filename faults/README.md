@@ -4,10 +4,17 @@ Reproducible black-box fault-injection suite for Horsies durability and recovery
 
 ## Scope
 
-The Compose stack runs one PostgreSQL instance, Toxiproxy (`worker-pg`, `worker-session-pg`,
-`producer-pg`, and `web-pg`), and isolated worker containers (`init: true`) on a private Docker
-Compose network with **zero host port bindings** and **no privileged network
-operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
+The Tier 1 Compose stack (`faults/tier1/compose.yaml`) runs one PostgreSQL instance, Toxiproxy
+(`worker-pg`, `worker-session-pg`, `producer-pg`, and `web-pg`), and isolated worker containers
+(`init: true`) on a private Docker Compose network with **zero host port bindings** and **no
+privileged network operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
+
+The Tier 2 multi-node Compose stack (`faults/tier2/compose.yaml`) runs a synchronous PostgreSQL 16
+primary (`pg-primary`, `fsync=on`, `synchronous_commit=on`, `synchronous_standby_names='FIRST 1 (pg_standby)'`)
+and streaming standby (`pg-standby`, `synchronous_standby_names=''`) behind Toxiproxy (`worker-pg`,
+`producer-pg`, `worker-session-pg`, `pg-repl`, `reaper-pg`, `reaper-session-pg`) plus an optional
+PgBouncer service (`profiles: ["pooler"]`), also with **zero host port bindings** and `restart: "no"`
+on all database and worker services.
 
 | Row | Fault | Client(s) | Calibrated |
 | --- | --- | --- | --- |
@@ -34,6 +41,8 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L21 | `db.refuse` longer than derived `regain_bound` with only `ISOLATED` held ends (`task-end-survives-outage/past-regain-bound`) — strictly requires exit `79` within `RB` and peer `OWNER_GONE` recovery (`TaskError.data['liveness_lock_free_since']`) strictly after exit `79`, never before | Python | Yes (`default-bounds`) |
 | L22 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` and `docker pause postgres` shorter than declared tolerance (`O < fault < T < RB`; calibrated at `default-bounds` 45s vs `O=35s`, `T=60s`, `RB=95s`; `fast` runs 6s and reports `INCONCLUSIVE` when passing because `T=8s <= O=17s`) (`worker-fails-closed/below-tolerance`) — proves no fail-closed stop, blocked runner beats cancel within `[I - 0.25s, I + E]` with `cancel_to_reply = max(0, (gone_epoch - query_start_epoch) - I)` (includes 50ms poll lag), zero beats during fault, and resumption after lock/pause ends | Python | Yes (`default-bounds`) |
 | L23 | Open reader holding `AccessShareLock` on `horsies_key_reservations` while embedded `Online` migration `1014` waits for `AccessExclusiveLock` (`worker-fails-closed/ddl-behind-reader`) — proves `55P03` lock-timeout give-up, exact 5 wait episodes with per-episode PG-clock bounds, queued keyed-send unblock, automatic retry on reader end, `LockWaitExhausted` (`55P03`, `retryable=True`) after 5 runs, and `T=0` (`OutageTolerance.none()` inside Compose `runner` container) `1ms` floor (`[0.2s, 10s]`, never `lock_timeout=0`); runner beats (`horsies_heartbeats`/`horsies_tasks`) and worker fail-closed are not exercised (`Exclusive` migrations touching `horsies_tasks` not covered) | Python | Yes (`default-bounds`) |
+| L24 | Synchronous-replication primary `SIGKILL` + standby promotion (`pg_promote(true, 30)`) with outage strictly shorter than declared `outage_tolerance_s` (`faults/tier2/compose.yaml`; `owner-gone-rule/failover`, `sync-replication-no-loss/short-failover`, `liveness-after-failover/regain`) — proves pre-failover `sync_state='sync'` on timeline 1, zero committed-state loss across pre-committed tasks, pre-committed workflow, and in-flight held ends, timeline advance `>= 2`, both `worker` and `reaper` staying alive (`0` restarts) and regaining liveness locks at strictly greater generations on the promoted primary, and zero duplicate executions or fenced writes | Python | Pending CI (`group-verify.yml`) |
+| L25 | Synchronous-replication primary `SIGKILL` + standby promotion held strictly past worker `liveness_regain_bound_s` (`faults/tier2/compose.yaml`; `sync-replication-no-loss/long-failover`, `liveness-after-failover/past-bound`) — proves `worker` fails closed with exit `79` inside `RB` without restarting while old primary stays dead/fenced, promoted standby loses zero committed pre-failover tasks/workflows, fresh `reaper` starts on promoted timeline `>= 2` and recovers in-flight tasks via `OWNER_GONE` (`liveness_lock_free_since`), and replacement worker resumes cleanly | Python | Pending CI (`group-verify.yml`) |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
 | L37-rust-L2 / L37-ts-L2 | Rust and TypeScript worker images: `SIGKILL` during finalize commit (`task-end-survives-outage/kill-in-finalize`) | Rust, TypeScript | No |
 | L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/clients`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Rust, TypeScript | No |
@@ -59,7 +68,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 
 ## Permitted Direct Database Reads
 
-Every remaining direct SQL query in `faults/tier1/` is listed below with its reason; any unlisted internal table read is a defect:
+Every remaining direct SQL query in `faults/tier1/` and `faults/tier2/` is listed below with its reason; any unlisted internal table read is a defect:
 
 | File | Function | Tables / Catalogs | Reason |
 | --- | --- | --- | --- |
@@ -74,6 +83,7 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
 | `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
+| `tier2/harness/replication.py` | `read_sync_replication_snapshot`, `wait_sync_standby_ready`, `read_timeline_and_recovery`, `promote_standby`, `read_worker_liveness_rows` | `pg_stat_replication`, `pg_control_checkpoint()`, `pg_is_in_recovery()`, `pg_promote(true, 30)`, `pg_locks`, `horsies_worker_liveness` | Multi-node synchronous replication readiness, standby promotion, timeline advancement proof, and advisory liveness lock generation verification (`L24`, `L25`) |
 
 Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStateInfo`), `L3` reclaim counts, `L4` workflow task lists, and `L9` subcase task counts all run strictly through public `Horsies` and `horsies.monitoring` APIs.
 
@@ -272,9 +282,16 @@ Artifacts written to `faults/tier1/out/`:
 - `report.md` — Markdown run matrix table
 - `logs/` — per-row `worker` and `reaper` container diagnostic logs
 
+The Tier 2 multi-node failover suite (`L24`, `L25`) runs on GitHub Actions `ubuntu-latest` via the
+optional `fault-tier2` job in `.github/workflows/group-verify.yml` whenever the `fault_tier2_rows`
+dispatch input is non-empty (e.g. `fault_tier2_rows="l24 or l25"` or `"all"`, with
+`fault_tier2_profile` in `fast` / `default-bounds` and `fault_tier2_assert_all_green`). Standard
+`group-verify.yml` runs leave `fault_tier2_rows` empty and skip the job with zero overhead.
+Artifacts are written to `faults/tier2/out/` (`report.json`, `report.md`, `logs/`).
+
 ## Unified Dispatcher (`faults/run`)
 
-`faults/run` resolves and executes durability proofs defined in `faults/manifest.toml` across Rust core, Python, Rust, TypeScript, and Tier 1 fault rows:
+`faults/run` resolves and executes durability proofs defined in `faults/manifest.toml` across Rust core, Python, Rust, TypeScript, Tier 1, and Tier 2 fault rows:
 
 ```bash
 faults/run --resolve-only
