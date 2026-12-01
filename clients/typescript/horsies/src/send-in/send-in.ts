@@ -1,5 +1,5 @@
-// The send of a task in a transaction that the caller owns (`app.sendIn`), the read of a command's answer
-// (`app.commandResult`), and the typed command id of a stored text (`app.parseCommandId`).
+// The send of a task in a transaction that the caller owns (`app.sendIn`), the read of a command's answer of either
+// kind, a task send or a rerun (`app.commandResult`), and the typed command id of a stored text (`app.parseCommandId`).
 //
 // A send in the caller's transaction:
 // 1. the checks of a plain send that need no connection: the contract is listed, sends are not suppressed, the app
@@ -25,6 +25,8 @@ import { contractRecord } from "../contract/definition.ts";
 import type { CallerStatementRecord } from "../native/facades/rerun.ts";
 import type { EnqueueRequest } from "../native/sends/addon.ts";
 import type { CommandResultRecord, SqlStateRecord } from "../native/sends/send-in.ts";
+import type { RerunCommandResultRecord } from "../native/sends/rerun-in.ts";
+import { rerunApplied, rerunRefused } from "../rerun/rerun-in-errors.ts";
 import type { TraceArgument } from "../native/values/records.ts";
 import type { CoreAccess } from "../app/core-access.ts";
 import { type ReadForm, readFormOf, readFormOfCompiled, taskHandleOf } from "../read/handle.ts";
@@ -37,7 +39,7 @@ import { TaskSendInErrorCode } from "../_catalog/send_in.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type AppDatabases, lookupAppDatabase } from "./app-databases.ts";
-import { type CommandIdInvalid, parseTaskSendCommandId, readFormOfCommand, taskSendCommandId } from "./command-id.ts";
+import { type CommandIdInvalid, commandKindOf, parseTaskSendCommandId, taskSendCommandId } from "./command-id.ts";
 import type { SendInCore, SendInOperations } from "./core.ts";
 import {
   appDatabaseNotDeclared,
@@ -199,7 +201,7 @@ async function runStatement(
 }
 
 /** The one row of `statement` from `transaction`. A throw of the transaction is the driver's failure. */
-async function queryOne(
+export async function queryOne(
   transaction: CallerTransaction,
   statement: CallerStatementRecord,
 ): Promise<Result<CallerRow, CallerQueryFailure>> {
@@ -281,7 +283,7 @@ function sqlStateRecord(sqlState: SqlStateOf): SqlStateRecord {
 }
 
 /** The reason of a connection with no open transaction. Pure. */
-function stateReason(state: CallerConnectionState): TransactionNotUsableReason {
+export function stateReason(state: CallerConnectionState): TransactionNotUsableReason {
   switch (state.kind) {
     case "idle":
     case "unrecognized":
@@ -297,7 +299,7 @@ function stateReason(state: CallerConnectionState): TransactionNotUsableReason {
 }
 
 /** What the caller does about a connection in `state`. Pure. */
-function stateDetail(state: CallerConnectionState): string {
+export function stateDetail(state: CallerConnectionState): string {
   switch (state.kind) {
     case "idle":
       return "the connection has no open transaction; run BEGIN first";
@@ -348,14 +350,35 @@ function preparedRefusal(error: SendFailure): TaskSendInError {
   }
 }
 
-/** The answer of the command `commandId`. Effects: one read on the app's handle. */
+/**
+ * The answer of the command `commandId`, read by the kind of its command: a task send or a rerun. Effects: one read on
+ * the app's handle.
+ */
 export async function readCommandResult<A, R>(
   core: SendInCore,
   access: CoreAccess,
   commandId: CommandId<A, R>,
 ): Promise<Result<CommandResult<A, R>, CommandReadError>> {
-  const readForm = readFormOfCommand(commandId);
-  const read = await core.commandResult(commandId.text);
+  const command = commandKindOf(commandId);
+
+  switch (command.kind) {
+    case "taskSend":
+      return taskSendResult<A, R>(core, access, command.readForm, commandId.text);
+    case "rerun":
+      return rerunResult<A, R>(core, commandId.text);
+    default:
+      return unreachable(command, "command kind");
+  }
+}
+
+/** The answer of the task send `commandId` of a task of `readForm`. */
+async function taskSendResult<A, R>(
+  core: SendInCore,
+  access: CoreAccess,
+  readForm: ReadForm,
+  commandId: string,
+): Promise<Result<CommandResult<A, R>, CommandReadError>> {
+  const read = await core.commandResult(commandId);
 
   switch (read.kind) {
     case "read":
@@ -366,6 +389,43 @@ export async function readCommandResult<A, R>(
       return err(read.error);
     default:
       return unreachable(read, "command read");
+  }
+}
+
+/** The answer of the rerun `commandId`. */
+async function rerunResult<A, R>(core: SendInCore, commandId: string): Promise<Result<CommandResult<A, R>, CommandReadError>> {
+  const read = await core.rerunCommandResult(commandId);
+
+  switch (read.kind) {
+    case "read":
+      return ok(rerunResultOf<A, R>(read.result));
+    case "failed":
+      return err(commandReadErrorOf(read));
+    case "seatRelayFull":
+      return err(read.error);
+    default:
+      return unreachable(read, "rerun command read");
+  }
+}
+
+/**
+ * The public answer of a record of a rerun command. The applied answer type `A` of a rerun command id is
+ * `RerunApplied`, and its refused type `R` is `RerunRefused`: the command id carries both. Pure.
+ */
+function rerunResultOf<A, R>(record: RerunCommandResultRecord): CommandResult<A, R> {
+  switch (record.kind) {
+    case "commandApplied":
+      // SAFETY: a rerun command id types `A` as `RerunApplied`.
+      return Object.freeze({ kind: "commandApplied", answer: rerunApplied(record.answer) as A });
+    case "commandRefused":
+      // SAFETY: a rerun command id types `R` as `RerunRefused`.
+      return Object.freeze({ kind: "commandRefused", refusal: rerunRefused(record.refusal) as R });
+    case "commandPending":
+      return Object.freeze({ kind: "commandPending" });
+    case "commandNotRecorded":
+      return Object.freeze({ kind: "commandNotRecorded" });
+    default:
+      return unreachable(record, "rerun command result");
   }
 }
 

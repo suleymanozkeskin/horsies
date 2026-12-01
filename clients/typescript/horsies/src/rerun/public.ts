@@ -3,7 +3,9 @@
 // (`src/caller/postgres.ts`).
 
 export type {
+  RerunApplied,
   RerunCommand,
+  RerunCommandId,
   RerunDeadline,
   RerunEnqueued,
   RerunInputChoice,
@@ -15,6 +17,7 @@ export type {
   RerunNotEligibleReason,
   RerunOutcome,
   RerunEnqueuePolicy,
+  RerunRefused,
   RerunRetention,
   RerunSourceAbsent,
   RerunSourceCorrupt,
@@ -22,22 +25,18 @@ export type {
 } from "./types.ts";
 
 export type {
-  CallerRerunError,
   RerunIdempotencyKeyRefused,
   RerunClassNotRegistered,
   RerunClientFamily,
   RerunClientFamilyMismatch,
   RerunConnectFailed,
   RerunContractViolation,
-  RerunDriverFailed,
   RerunError,
   RerunFamilyCheckFailed,
   RerunIdMintRefused,
   RerunInvalidCommand,
   RerunInvalidPolicy,
-  RerunNoOpenTransaction,
   RerunRequestRefused,
-  RerunResultNotText,
   RerunRetryCodeNotDeclared,
   RerunStatementFailed,
   RerunStatementOutcome,
@@ -53,3 +52,28 @@ export type { CoreFailure } from "../_catalog/error_detail.ts";
 export type { TaskAbsenceReason } from "../_catalog/history.ts";
 
 export { RerunErrorCode } from "../_catalog/history.ts";
+
+export type {
+  RefusedRerunCommandId,
+  RerunInAppDatabaseNotDeclared,
+  RerunInClientFamilyMismatch,
+  RerunInError,
+  RerunInErrorFields,
+  RerunInHandleConnectFailed,
+  RerunInHorsiesSchemaMissing,
+  RerunInIdempotencyKeyRefused,
+  RerunInIdMintRefused,
+  RerunInRefused,
+  RerunInReleaseLineAdvanced,
+  RerunInReleaseLineNotRead,
+  RerunInReleaseLineNotYetAdvanced,
+  RerunInRetryCodeNotDeclared,
+  RerunInRowRefused,
+  RerunInStatementFailed,
+  RerunInTaskNotRegistered,
+  RerunInTransactionNotUsable,
+  RerunInTransactionOnOtherDatabase,
+  RerunInUnknownStoredFamily,
+} from "./rerun-in-errors.ts";
+
+export { RerunInErrorCode } from "../_catalog/send_in.ts";

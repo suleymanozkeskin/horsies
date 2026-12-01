@@ -38,11 +38,12 @@ import { createMonitoringArea, type Monitoring, type MonitoringArea } from "./mo
 import type { PingDatabaseError, PingWorkersError } from "./monitoring/errors.ts";
 import type { DatabasePing, PingWorkersOptions, WorkerPong } from "./monitoring/health-types.ts";
 import { type RerunArea, rerunAreaOfCore } from "./rerun/app-area.ts";
-import type { CallerTransaction } from "./caller/caller.ts";
 import { registeredCodesOf } from "./rerun/registered-codes.ts";
-import type { CallerRerunError, RerunError } from "./rerun/errors.ts";
-import type { RerunCommand, RerunOutcome, RerunEnqueuePolicy } from "./rerun/types.ts";
-import type { CommandIdInvalid } from "./send-in/command-id.ts";
+import type { RerunError } from "./rerun/errors.ts";
+import type { RerunInError } from "./rerun/rerun-in-errors.ts";
+import { type RerunInContext, rerunTaskIn } from "./rerun/rerun-in.ts";
+import type { RerunApplied, RerunCommand, RerunCommandId, RerunOutcome, RerunEnqueuePolicy, RerunRefused } from "./rerun/types.ts";
+import { type CommandIdInvalid, parseRerunCommandId } from "./send-in/command-id.ts";
 import { type SendInCore, sendInCoreOf } from "./send-in/core.ts";
 import type { CommandReadError, TaskSendInError } from "./send-in/errors.ts";
 import { parseCommandIdOf, readCommandResult, type SendInContext, sendTaskIn } from "./send-in/send-in.ts";
@@ -58,6 +59,7 @@ export class Horsies {
   readonly #monitoringArea: MonitoringArea;
   readonly #rerunArea: RerunArea;
   readonly #sendIn: SendInContext;
+  readonly #rerunIn: RerunInContext;
 
   /**
    * The monitoring reads, the health reads and the operator cancel. A monitoring read installs no schema and writes
@@ -87,6 +89,12 @@ export class Horsies {
       () => registeredCodesOf(context.listed),
     );
     this.#sendIn = sendInContextOf(context, sendInCoreOf(context.core));
+    this.#rerunIn = Object.freeze({
+      appDatabases: context.config.appDatabases,
+      core: this.#sendIn.core,
+      activeCarrier: () => context.observer.activeCarrier(),
+      registeredCodes: () => registeredCodesOf(context.listed),
+    });
     recordAppContext(this, context);
   }
 
@@ -194,9 +202,10 @@ export class Horsies {
   }
 
   /**
-   * The answer of the command `commandId`: `commandApplied`, `commandRefused`, or `commandNotRecorded` (the caller's
-   * transaction has not committed, rolled back, wrote nothing, or the answer is past its retention). A send whose
-   * statement ran in the horsies database is never `commandPending`. Reads only.
+   * The answer of the command `commandId`, a task send (`app.sendIn`) or a rerun (`app.rerunTaskIn`), by the kind of
+   * its id: `commandApplied`, `commandRefused`, or `commandNotRecorded` (the caller's transaction has not committed,
+   * rolled back, wrote nothing, or the answer is past its retention). A command whose statements ran in the horsies
+   * database is never `commandPending`. Reads only.
    */
   async commandResult<A, R>(commandId: CommandId<A, R>): Promise<Result<CommandResult<A, R>, CommandReadError>> {
     return readCommandResult(this.#sendIn.core, this.#context.core, commandId);
@@ -277,15 +286,27 @@ export class Horsies {
   }
 
   /**
-   * Rerun a retained terminal task in `transaction`, which the caller owns, so the rerun commits or rolls back with
-   * the caller's own writes. Nothing commits here; after an error the caller does not commit.
+   * Rerun a retained terminal task in `transaction`, a transaction that the caller owns on the app database
+   * `transaction.database`, so the rerun commits or rolls back with the caller's own writes. Two statements run in the
+   * transaction; nothing commits here. `Queued` names the command, whose id is the id of the new task;
+   * `app.commandResult` reads its answer after the caller's commit. A refusal that the statements know (the source
+   * cannot be rerun, a key conflict, a retention class that is not registered) is `refused`, and the transaction stays
+   * usable. Every error of the rerun-in catalog names the caller's transaction after it (`transactionAfter`) and its
+   * retry rule (`retry`); `invalidCommand`, `invalidPolicy` and `seatRelayFull` come before any statement, so the
+   * transaction is as it was. A throw (a `CoreError`, a defect) states no after-state: roll the transaction back. The
+   * new task stores the carrier of the active trace context; the call opens no span and never resends.
    */
   async rerunTaskIn(
-    transaction: CallerTransaction,
+    transaction: AppTransaction,
     command: RerunCommand,
     policy: RerunEnqueuePolicy,
-  ): Promise<Result<RerunOutcome, CallerRerunError>> {
-    return this.#rerunArea.rerunTaskIn(transaction, command, policy);
+  ): Promise<Result<Queued<RerunApplied, RerunRefused>, RerunInError>> {
+    return rerunTaskIn(this.#rerunIn, transaction, command, policy);
+  }
+
+  /** The typed command id of a stored `text` of a rerun in the caller's transaction, or why it is not one. Pure. */
+  parseRerunCommandId(text: string): Result<RerunCommandId, CommandIdInvalid> {
+    return parseRerunCommandId(text);
   }
 }
 

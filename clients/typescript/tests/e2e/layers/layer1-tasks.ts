@@ -8,8 +8,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe } from "node:test";
 
-import { defineTask, h, TaskId } from "#horsies";
+import pg from "pg";
+
+import { defineTask, h, pgTransaction, TaskId } from "#horsies";
 import { loadAddon } from "#horsies";
+import { pooledUrl } from "../src/connection.ts";
 import * as basic from "../src/tasks/basic.ts";
 import * as custom from "../src/tasks/custom.ts";
 import * as fencing from "../src/tasks/fencing.ts";
@@ -31,6 +34,29 @@ import { e2eTest, type Suite } from "../support/suite.ts";
 
 // The addon of these tests is the one that the entry of the lane loads (`entry/`).
 void loadAddon();
+
+/** The rerun of `sourceTaskId` in a `pg` transaction of the test's database that ends with `end`. */
+async function rerunInOwnTransaction(suite: Suite, sourceTaskId: TaskId, end: "COMMIT" | "ROLLBACK") {
+  const client = new pg.Client({ connectionString: pooledUrl(suite.db.connection) });
+
+  await client.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const outcome = await suite.app.rerunTaskIn(
+      { transaction: pgTransaction(client), database: "core" },
+      { sourceTaskId, goodUntil: { kind: "none" } },
+      { retention: { kind: "forever" }, retainRerunInput: "keep", reservationWindow: Temporal.Duration.from({ days: 1 }) },
+    );
+
+    await client.query(end);
+
+    return outcome;
+  } finally {
+    await client.end();
+  }
+}
 
 /** The longest wait for the outcome of a task that a running worker runs. */
 const RESULT_WAIT_MS = 15_000;
@@ -316,6 +342,34 @@ describe("layer 1: tasks", () => {
 
     assert.deepEqual(rerun, { ok: true, value: { kind: "notEligible", taskId: handle.taskId, reason: "COMPLETED_SOURCE" } });
   });
+
+  e2eTest(
+    "a rerun in the test's own transaction is a command: the refusal returns at the call, a commit records it, a rollback leaves no record",
+    "default",
+    async (suite) => {
+      await suite.worker("isolated-1");
+
+      const handle = await sentHandle("e2e_simple", suite.app.send(basic.simple, { x: 6 }));
+
+      await succeeded(handle, RESULT_WAIT_MS);
+
+      const committed = await rerunInOwnTransaction(suite, handle.taskId, "COMMIT");
+      const rolledBack = await rerunInOwnTransaction(suite, handle.taskId, "ROLLBACK");
+
+      for (const outcome of [committed, rolledBack]) {
+        assert.ok(!outcome.ok && outcome.error.kind === "refused", JSON.stringify(outcome));
+        assert.deepEqual(outcome.error.refusal, { kind: "notEligible", reason: "COMPLETED_SOURCE" });
+        assert.equal(outcome.error.transactionAfter, "USABLE_ANSWER_WRITTEN");
+      }
+
+      assert.ok(!committed.ok && committed.error.kind === "refused" && !rolledBack.ok && rolledBack.error.kind === "refused");
+      assert.deepEqual(await suite.app.commandResult(committed.error.commandId), {
+        ok: true,
+        value: { kind: "commandRefused", refusal: { kind: "notEligible", reason: "COMPLETED_SOURCE" } },
+      });
+      assert.deepEqual(await suite.app.commandResult(rolledBack.error.commandId), { ok: true, value: { kind: "commandNotRecorded" } });
+    },
+  );
 
   e2eTest("the info of a completed task names it and holds one attempt", "default", async (suite) => {
     await suite.worker("isolated-1");

@@ -15,6 +15,7 @@ import {
   TaskId,
   WorkflowId,
 } from "../../../horsies/src/index.ts";
+import { AppDatabase } from "../../../horsies/src/send-in/app-databases.ts";
 import type { RerunEnqueuePolicy } from "../../../horsies/src/rerun/types.ts";
 import type { TaskSendOptions } from "../../../horsies/src/send/options.ts";
 
@@ -43,12 +44,17 @@ export const KEEP_POLICY: RerunEnqueuePolicy = {
   reservationWindow: Temporal.Duration.from({ days: 1 }),
 };
 
-/** The app of the database `databaseUrl` that stores the input of a send for a rerun as `retainInput` says. */
+/**
+ * The app of the database `databaseUrl` that stores the input of a send for a rerun as `retainInput` says, and declares
+ * the app database `core` in the horsies database.
+ */
 export function sentApp(databaseUrl: string, retainInput: RerunInputDefault): Horsies {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: databaseUrl }, retainRerunInputDefault: retainInput },
     databaseOutageTolerance: OutageTolerance.none(),
     idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
+    // The app database of a rerun in the caller's transaction: the horsies database.
+    appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() },
     tasks: [sentTask, nodeTask],
     workflows: [sentWorkflow],
   });

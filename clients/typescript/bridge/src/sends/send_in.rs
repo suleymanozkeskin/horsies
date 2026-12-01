@@ -22,6 +22,11 @@
 //! - `checkAppDatabases`: the core's rule of the app database names of an
 //!   app config (`AppDatabases::new`), before the config text is read.
 //!
+//! The rerun in the caller's transaction (`rerun_in.rs`) shares the records
+//! of the release line, the installation, the SQLSTATE, the caller's
+//! transaction after an error, the retry rule and the failed read of a
+//! command's answer.
+//!
 //! Every error record carries the core's code of its class
 //! (`TaskSendInError::code`, `CommandReadError::code`) and its retry rule
 //! (`TaskSendInError::retry`, `CommandReadError::retry`).
@@ -32,7 +37,8 @@
 //! `CLIENT_DEFECT`.
 
 use horsies_core::core::config::app_databases::{
-    AppDatabaseLocation, AppDatabaseName, APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
+    AppDatabaseLocation, AppDatabaseName, AppDatabaseNotDeclared, APP_DATABASE_NAME_MAX_BYTES,
+    MAX_APP_DATABASES,
 };
 use horsies_core::db::Transience;
 use horsies_core::handle::CoreConnection as LazyHandle;
@@ -236,7 +242,7 @@ impl From<LineStage> for ReleaseLineStageRecord {
 }
 
 /// The number of a release line. Pure.
-fn line_number(line: ReleaseLine) -> u32 {
+pub(crate) fn line_number(line: ReleaseLine) -> u32 {
     u32::from(line.get())
 }
 
@@ -284,7 +290,7 @@ pub enum SqlStateRecord {
 impl SqlStateRecord {
     /// The core's value. A database code outside the SQLSTATE form is a
     /// defect of the package, which classifies it first.
-    fn sql_state(&self) -> Result<SqlStateOf, BoundaryRefusal> {
+    pub(crate) fn sql_state(&self) -> Result<SqlStateOf, BoundaryRefusal> {
         match self {
             Self::Database { code } => {
                 SqlStateCode::parse(code)
@@ -304,7 +310,7 @@ impl SqlStateRecord {
     }
 
     /// The record of the core's value. Pure.
-    fn of(sql_state: SqlStateOf) -> Self {
+    pub(crate) fn of(sql_state: SqlStateOf) -> Self {
         match sql_state {
             SqlStateOf::Database(code) => Self::Database {
                 code: code.as_str().to_owned(),
@@ -632,17 +638,29 @@ fn declared_on(
     handle: &LazyHandle,
     database: &AppDatabaseName,
 ) -> Result<(), TaskSendInError<KeptByCaller>> {
-    let declared = handle
-        .app_database(database.as_str())
-        .map_err(TaskSendInError::AppDatabaseNotDeclared)?;
+    declared_app_database(handle, database).map_err(TaskSendInError::AppDatabaseNotDeclared)
+}
+
+/// The app database `database` as `handle` declares it, for a command of
+/// the `_in` family. Pure.
+///
+/// Errors: [`AppDatabaseNotDeclared`]. Nothing ran.
+pub(crate) fn declared_app_database(
+    handle: &LazyHandle,
+    database: &AppDatabaseName,
+) -> Result<(), AppDatabaseNotDeclared> {
+    let declared = handle.app_database(database.as_str())?;
     match declared.location() {
-        // The statement joins the caller's transaction directly.
+        // The statements join the caller's transaction directly.
         AppDatabaseLocation::SameAsHorsiesDatabase => Ok(()),
     }
 }
 
-/// The open of `handle`, then the installation id that it gives a send.
-async fn installation_of(handle: &LazyHandle) -> Result<InstallationId, SendInHandleError> {
+/// The open of `handle`, then the installation id that it gives a command
+/// of the `_in` family.
+pub(crate) async fn installation_of(
+    handle: &LazyHandle,
+) -> Result<InstallationId, SendInHandleError> {
     let broker = handle.broker().await.map_err(SendInHandleError::Connect)?;
     broker.send_in_installation().await
 }
@@ -734,7 +752,7 @@ fn answer_of(
 
 /// The app database name `text`, which the package resolved against the
 /// app's declared entries. Pure.
-fn app_database_name(text: &str) -> Result<AppDatabaseName, BoundaryRefusal> {
+pub(crate) fn app_database_name(text: &str) -> Result<AppDatabaseName, BoundaryRefusal> {
     AppDatabaseName::parse(text).map_err(|_| {
         BoundaryRefusal::new(
             "database",
@@ -825,7 +843,7 @@ pub fn command_result<'env>(
 }
 
 /// The command id of `text`, which the package parsed first. Pure.
-fn command_id_of(text: &str) -> Result<CommandId, BoundaryRefusal> {
+pub(crate) fn command_id_of(text: &str) -> Result<CommandId, BoundaryRefusal> {
     CommandId::parse(text)
         .map_err(|_| BoundaryRefusal::new("commandId", "the canonical text of a UUID of version 7"))
 }
@@ -866,7 +884,18 @@ fn command_result_record(
 
 /// The record of a failed read of a command's answer. Pure.
 fn command_read_failed(error: &CommandReadError) -> CommandRead {
-    let detail = match error {
+    CommandRead::Failed {
+        code: error.code().into(),
+        message: error.to_string(),
+        retry: error.retry().into(),
+        error: command_read_error_detail(error),
+    }
+}
+
+/// The facts of a failed read of a command's answer, of any command kind.
+/// Pure.
+pub(crate) fn command_read_error_detail(error: &CommandReadError) -> CommandReadErrorDetail {
+    match error {
         CommandReadError::HandleConnectFailed(_) => CommandReadErrorDetail::HandleConnectFailed {
             cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
         },
@@ -879,12 +908,6 @@ fn command_read_failed(error: &CommandReadError) -> CommandRead {
                 detail: detail.clone(),
             }
         }
-    };
-    CommandRead::Failed {
-        code: error.code().into(),
-        message: error.to_string(),
-        retry: error.retry().into(),
-        error: detail,
     }
 }
 
@@ -931,14 +954,7 @@ fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
             SendInErrorDetail::ReleaseLineAdvanced {
                 stored: stored.into(),
                 own: line_number(own),
-                seen: match seen {
-                    LineAdvanceSeen::FenceAnswered => LineAdvanceSeenRecord::FenceAnswered,
-                    LineAdvanceSeen::MissingFunction { sql_state } => {
-                        LineAdvanceSeenRecord::MissingFunction {
-                            sql_state: sql_state.as_str().to_owned(),
-                        }
-                    }
-                },
+                seen: line_advance_seen(seen),
             }
         }
         TaskSendInError::ReleaseLineNotYetAdvanced { stored, own } => {
@@ -1001,8 +1017,19 @@ fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
     }
 }
 
+/// The record of how a command learned that the database moved past this
+/// build's line. Pure.
+pub(crate) fn line_advance_seen(seen: LineAdvanceSeen) -> LineAdvanceSeenRecord {
+    match seen {
+        LineAdvanceSeen::FenceAnswered => LineAdvanceSeenRecord::FenceAnswered,
+        LineAdvanceSeen::MissingFunction { sql_state } => LineAdvanceSeenRecord::MissingFunction {
+            sql_state: sql_state.as_str().to_owned(),
+        },
+    }
+}
+
 /// The record of the installation that the statement found. Pure.
-fn found_installation(found: FoundInstallation) -> FoundInstallationRecord {
+pub(crate) fn found_installation(found: FoundInstallation) -> FoundInstallationRecord {
     match found {
         FoundInstallation::Recorded(id) => FoundInstallationRecord::Recorded {
             installation_id: text_of_uuid(id.as_uuid()),

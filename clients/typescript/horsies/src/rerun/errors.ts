@@ -1,11 +1,10 @@
-// The errors of a rerun: a closed union for the rerun in the app's transaction (`RerunError`) and one
-// for the rerun in the caller's transaction (`CallerRerunError`), each told apart by `kind`, the code in `code` in
-// camelCase.
+// The errors of a rerun in the app's transaction (`RerunError`): a closed union told apart by `kind`, the code in
+// `code` in camelCase. The refusals of the command and the policy, the family values and the stored family are shared
+// with the errors of a rerun in the caller's transaction (`rerun-in-errors.ts`).
 
 import type { CoreFailure } from "../_catalog/error_detail.ts";
 import { RerunErrorCode } from "../_catalog/history.ts";
 import type { SeatRelayFull } from "../seats/relay-full.ts";
-import type { CallerConnectionState } from "../caller/caller.ts";
 
 /** The app's handle could not connect, install the schema, or open its closed pools again. Nothing ran. */
 export interface RerunConnectFailed {
@@ -143,52 +142,6 @@ export interface RerunContractViolation {
   readonly message: string;
 }
 
-/**
- * A statement of the rerun failed in the caller's driver. The caller's transaction is aborted: roll it
- * back. Whether to run the transaction again is the rule of `driverError`, for example its SQLSTATE.
- */
-export interface RerunDriverFailed {
-  readonly kind: "driverFailed";
-  readonly code: typeof RerunErrorCode.DRIVER_FAILED;
-  readonly message: string;
-  /** The name of the core statement that failed. */
-  readonly statement: string;
-  readonly driverError: Error;
-}
-
-/**
- * The caller's connection had no open transaction for a statement of the rerun, so the statement did
- * not run: without a transaction it would commit by itself. `state` tells why: run `BEGIN` first, or
- * roll back a failed transaction.
- */
-export interface RerunNoOpenTransaction {
-  readonly kind: "noOpenTransaction";
-  readonly code: typeof RerunErrorCode.NO_OPEN_TRANSACTION;
-  readonly retryable: false;
-  readonly message: string;
-  /** The name of the core statement that did not run. */
-  readonly statement: string;
-  readonly state: CallerConnectionState;
-}
-
-/**
- * The caller's driver gave a result column in a format other than text, for example a `pg` client
- * with `binary: true`; the rerun reads text. The statement ran: roll the caller's transaction back,
- * and use a client that reads text.
- */
-export interface RerunResultNotText {
-  readonly kind: "resultNotText";
-  readonly code: typeof RerunErrorCode.RESULT_NOT_TEXT;
-  readonly retryable: false;
-  readonly message: string;
-  /** The name of the core statement whose result is not text. */
-  readonly statement: string;
-  /** The result column that is not text. */
-  readonly column: string;
-  /** The format that the driver gave the column, for example `binary`. */
-  readonly format: string;
-}
-
 /** A refusal of the command or the policy, before any call. */
 export type RerunRequestRefused = RerunInvalidCommand | RerunInvalidPolicy;
 
@@ -214,14 +167,6 @@ export type RerunError =
   | RerunRequestRefused
   | RerunStepRefused
   | SeatRelayFull;
-
-/** Why a rerun in the caller's transaction failed. After it, the caller does not commit. */
-export type CallerRerunError =
-  | RerunDriverFailed
-  | RerunNoOpenTransaction
-  | RerunResultNotText
-  | RerunRequestRefused
-  | RerunStepRefused;
 
 /** The refusal of a command field. Pure. */
 export function invalidCommand(message: string): RerunInvalidCommand {

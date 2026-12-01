@@ -444,6 +444,33 @@ describe("SHARED_THREAD children", () => {
     },
   );
 
+  seatTest(
+    "a seat body reruns in its own transaction through the relay: the refusal returns at the call, and the commit records it",
+    "thread_profiles",
+    async (suite) => {
+      await suite.worker("split-isolated-1-thread-1x4");
+
+      const source = await sentHandle("e2e_simple", suite.app.send(basic.simple, { x: 8 }));
+
+      assert.equal(await succeeded(source, RESULT_WAIT_MS), 16);
+
+      const rerun = await succeeded(
+        await sentHandle("e2e_thread_reruns_in", suite.app.send(threads.threadRerunsIn, { sourceTaskId: source.taskId })),
+        RESULT_WAIT_MS,
+      );
+
+      assert.deepEqual([rerun.place.thread, rerun.outcome], ["seatIsolate", "refused"]);
+
+      const commandId = suite.app.parseRerunCommandId(rerun.commandId);
+
+      assert.ok(commandId.ok, `the body gave the command id ${rerun.commandId}`);
+      assert.deepEqual(await suite.app.commandResult(commandId.value), {
+        ok: true,
+        value: { kind: "commandRefused", refusal: { kind: "notEligible", reason: "COMPLETED_SOURCE" } },
+      });
+    },
+  );
+
   seatTest("two CPU-heavy thread bodies run at once past the block limit of the main thread; the child lives", "thread_profiles", async (suite) => {
     const worker = await suite.worker("thread-only-1x4");
 

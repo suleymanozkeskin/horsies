@@ -1,8 +1,10 @@
 // The command, the policy and the outcome of a rerun: a new task from the stored input of a retained
-// terminal task.
+// terminal task. The rerun in the app's transaction (`app.rerunTask`) answers `RerunOutcome`; the rerun in the
+// caller's transaction (`app.rerunTaskIn`) is a command whose answers are `RerunApplied` and `RerunRefused`.
 
 import type { TaskAbsenceReason } from "../_catalog/history.ts";
 import type { TaskId } from "../contract/ids.ts";
+import type { CommandId } from "../send-in/types.ts";
 
 /** The latest start of the new task: an instant, or the explicit choice of no limit. */
 export type RerunDeadline = { readonly kind: "until"; readonly at: Temporal.Instant } | { readonly kind: "none" };
@@ -115,3 +117,39 @@ export type RerunOutcome =
   | RerunInputCorrupt
   | RerunKeyConflict
   | RerunKeyReplay;
+
+/**
+ * The applied answer of a rerun in the caller's transaction (`app.rerunTaskIn`): the rerun created the new task, or the
+ * idempotency key holds the first new task of the same rerun command.
+ */
+export type RerunApplied = RerunEnqueued | RerunKeyReplay;
+
+/**
+ * The refused answer of a rerun in the caller's transaction. The rerun created no task and claimed no key. Each one
+ * but `retentionClassNotRegistered` is recorded as the answer of the command, so `app.commandResult` reads it after
+ * the caller's commit; an unregistered class wrote nothing, so the command id reads `commandNotRecorded`.
+ */
+export type RerunRefused =
+  /** The source is live: its own lifecycle owns its retry. A rerun of the same source can succeed after it ends. */
+  | { readonly kind: "sourceLive" }
+  /** No live or history record has the source id. `reason` says whether retention can explain it. */
+  | { readonly kind: "sourceAbsent"; readonly reason: TaskAbsenceReason }
+  /** The history row of the source does not decode. */
+  | { readonly kind: "sourceCorrupt"; readonly detail: string }
+  /** The source is a workflow task, or it completed. */
+  | { readonly kind: "notEligible"; readonly reason: RerunNotEligibleReason }
+  /** The source stores no input. `disposition` is the stored reason, for example `DECLINED_BY_POLICY`. */
+  | { readonly kind: "inputUnavailable"; readonly disposition: string }
+  /** The stored input or its options fail their checks. */
+  | { readonly kind: "inputCorrupt"; readonly detail: string }
+  /** The idempotency key holds the task `ownerTaskId` with another command, the source's own included. */
+  | { readonly kind: "keyConflict"; readonly ownerTaskId: TaskId }
+  /** The database has no retention class `classKey` in the snapshot of the statement: register the class first. */
+  | { readonly kind: "retentionClassNotRegistered"; readonly classKey: string };
+
+/**
+ * The command id of a rerun in the caller's transaction: the id of its new task. `app.commandResult` reads its
+ * `RerunApplied` or `RerunRefused` answer; `app.parseRerunCommandId(text)` gives it for a stored text. A command id of a
+ * task send is another type.
+ */
+export type RerunCommandId = CommandId<RerunApplied, RerunRefused>;

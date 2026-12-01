@@ -224,17 +224,17 @@ describe("through a worker of the entry", () => {
 
     const rerun = await rerunWithAudit(current.showcase, current.store, loyalty.value.taskId, "story rerun");
 
-    assert.ok(rerun.ok && rerun.value.kind === "enqueued", JSON.stringify(rerun));
+    assert.ok(rerun.ok && rerun.value.kind === "commandApplied" && rerun.value.answer.kind === "enqueued", JSON.stringify(rerun));
 
-    const audit = await current.store.pool.query("SELECT source_task_id FROM acme_reruns WHERE new_task_id = $1", [
-      rerun.value.newTaskId,
+    const audit = await current.store.pool.query("SELECT source_task_id FROM acme_reruns WHERE command_id = $1", [
+      rerun.value.answer.newTaskId,
     ]);
 
     assert.equal(audit.rows.length, 1, "the audit row commits with the rerun");
 
     const replay = await rerunWithAudit(current.showcase, current.store, loyalty.value.taskId, "story rerun");
 
-    assert.ok(replay.ok && replay.value.kind === "keyReplay", JSON.stringify(replay));
+    assert.ok(replay.ok && replay.value.kind === "commandApplied" && replay.value.answer.kind === "keyReplay", JSON.stringify(replay));
   });
 
   test("a crash of an export child is WORKER_CRASHED, and the retry completes it", { timeout: TEST_TIMEOUT_MS }, async () => {

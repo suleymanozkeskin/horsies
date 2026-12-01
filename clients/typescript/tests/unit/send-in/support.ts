@@ -1,6 +1,6 @@
-// The harness of the send-in tests: a send context with a fake producer, a fake send-in core that answers from a
-// script and records each call (and each start and end of a send), the fake addon calls of a main thread, and a fake
-// caller transaction that answers from a script and records each statement.
+// The harness of the send-in and rerun-in tests: a send context with a fake producer, a fake send-in core that answers
+// from a script and records each call (and each start and end of a send or a rerun), the fake addon calls of a main
+// thread, and a fake caller transaction that answers from a script and records each statement.
 
 import assert from "node:assert/strict";
 
@@ -19,9 +19,22 @@ import type {
   SendInPreparation,
   SqlStateRecord,
 } from "../../../horsies/src/native/sends/send-in.ts";
+import type {
+  RerunCommandRead,
+  RerunInAnswerRecord,
+  RerunInDecision,
+  RerunInErrorRecord,
+  RerunInFacts,
+  RerunInPreparation,
+} from "../../../horsies/src/native/sends/rerun-in.ts";
 import type { TraceArgument } from "../../../horsies/src/native/values/records.ts";
 import { AppDatabase, type AppDatabases, parseAppDatabases } from "../../../horsies/src/send-in/app-databases.ts";
 import type {
+  RerunInFailureRead,
+  RerunInOperations,
+  RerunInReadRow,
+  RerunInRequest,
+  RerunInWriteRow,
   SendInAddonCalls,
   SendInCore,
   SendInFailureRead,
@@ -94,6 +107,17 @@ export function errorRecord(
 /** The answer of the fake core to the row: a record, or a throw (a `CoreError` of the call, a defect). */
 export type AnswerScript = { readonly kind: "record"; readonly record: SendInAnswerRecord } | { readonly kind: "throw"; readonly cause: Error };
 
+/** The answers of the fake core to the operations of a rerun. */
+export type RerunScript = {
+  /** The start of a rerun: a relay at its bound of admitted commands. Without it, the rerun starts. */
+  readonly start?: SeatRelayFullOutcome;
+  readonly prepare?: RerunInPreparation | SeatRelayFullOutcome;
+  readonly decide?: RerunInDecision;
+  readonly answer?: RerunInAnswerRecord | { readonly kind: "throw"; readonly cause: Error };
+  readonly failure?: RerunInFailureRead;
+  readonly read?: RerunCommandRead | SeatRelayFullOutcome;
+};
+
 /** The answers of the fake core. */
 export type CoreScript = {
   /** The start of a send: a relay at its bound of admitted sends. Without it, the send starts. */
@@ -102,15 +126,26 @@ export type CoreScript = {
   readonly answer?: AnswerScript;
   readonly failure?: SendInFailureRead;
   readonly read?: CommandRead | SeatRelayFullOutcome;
+  readonly rerun?: RerunScript;
 };
 
-/** The calls that the fake core recorded; `lifecycle` holds each start and each end of a send, in order. */
+/** The rerun calls that the fake core recorded. */
+export type RerunCalls = {
+  readonly prepares: RerunInRequest[];
+  readonly decides: RerunInReadRow[];
+  readonly answers: RerunInWriteRow[];
+  readonly failures: { readonly database: string; readonly sqlState: SqlStateRecord }[];
+  readonly reads: string[];
+};
+
+/** The calls that the fake core recorded; `lifecycle` holds each start and each end of a send or a rerun, in order. */
 export type CoreCalls = {
-  readonly lifecycle: ("start" | "end")[];
+  readonly lifecycle: ("start" | "startRerun" | "end")[];
   readonly prepares: { readonly request: EnqueueRequest; readonly trace: TraceArgument; readonly database: string }[];
   readonly answers: SendInRow[];
   readonly failures: { readonly database: string; readonly sqlState: SqlStateRecord }[];
   readonly reads: string[];
+  readonly rerun: RerunCalls;
 };
 
 /** The answer of the fake core to the failure of a statement on `database` with `sqlState`. */
@@ -148,10 +183,54 @@ function fakeOperations(script: CoreScript, calls: CoreCalls): SendInOperations 
   };
 }
 
+/** The operations of one rerun of the fake core. */
+function fakeRerunOperations(script: RerunScript, calls: CoreCalls): RerunInOperations {
+  return {
+    prepare: async (request) => {
+      calls.rerun.prepares.push(request);
+
+      return script.prepare ?? PREPARED_RERUN;
+    },
+    decide: async (row) => {
+      calls.rerun.decides.push(row);
+
+      return script.decide ?? RERUN_WRITE;
+    },
+    answer: async (row) => {
+      calls.rerun.answers.push(row);
+
+      const answer = script.answer ?? RERUN_QUEUED;
+
+      if (answer.kind === "throw") {
+        throw answer.cause;
+      }
+
+      return answer;
+    },
+    failure: async (database, sqlState) => {
+      calls.rerun.failures.push({ database, sqlState });
+
+      return script.failure ?? rerunStatementFailedRead(database, sqlState);
+    },
+    end: () => {
+      calls.lifecycle.push("end");
+    },
+  };
+}
+
 /** A send-in core that answers from `script` and records each call. */
 export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendInCore; readonly calls: CoreCalls } {
-  const calls: CoreCalls = { lifecycle: [], prepares: [], answers: [], failures: [], reads: [] };
+  const calls: CoreCalls = {
+    lifecycle: [],
+    prepares: [],
+    answers: [],
+    failures: [],
+    reads: [],
+    rerun: { prepares: [], decides: [], answers: [], failures: [], reads: [] },
+  };
+
   const send = fakeOperations(script, calls);
+  const rerun = fakeRerunOperations(script.rerun ?? {}, calls);
 
   const core: SendInCore = {
     start: () => {
@@ -159,24 +238,104 @@ export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendIn
 
       return script.start ?? { kind: "started", send };
     },
+    startRerun: () => {
+      calls.lifecycle.push("startRerun");
+
+      return script.rerun?.start ?? { kind: "started", rerun };
+    },
     commandResult: async (commandId) => {
       calls.reads.push(commandId);
 
       return script.read ?? { kind: "read", result: { kind: "commandNotRecorded" } };
+    },
+    rerunCommandResult: async (commandId) => {
+      calls.rerun.reads.push(commandId);
+
+      return script.rerun?.read ?? { kind: "read", result: { kind: "commandNotRecorded" } };
     },
   };
 
   return { core, calls };
 }
 
-/** The addon calls of a main thread, answered at once: the prepared statement, `QUEUED`, a statement failure, no record. */
+/**
+ * The addon calls of a main thread, answered at once: the prepared statement, `QUEUED`, a statement failure, no record;
+ * for a rerun the prepared read, the write, `RERUN_QUEUED`, a statement failure, no record.
+ */
 export function fakeAddonCalls(): SendInAddonCalls {
   return {
     prepare: async () => PREPARED_SEND_IN,
     answer: async () => QUEUED,
     failure: async (database, sqlState) => statementFailedRead(database, sqlState),
     commandResult: async () => ({ kind: "read", result: { kind: "commandNotRecorded" } }),
+    rerunPrepare: async () => PREPARED_RERUN,
+    rerunDecide: async () => RERUN_WRITE,
+    rerunAnswer: async () => RERUN_QUEUED,
+    rerunFailure: async (database, sqlState) => rerunStatementFailedRead(database, sqlState),
+    rerunCommandResult: async () => ({ kind: "read", result: { kind: "commandNotRecorded" } }),
   };
+}
+
+/** The facts that the fake prepare of a rerun gives: the command id is `TASK_ID`. */
+export const RERUN_FACTS: RerunInFacts = { commandId: TASK_ID, installationId: INSTALLATION_ID, sentAtMicros: SENT_AT_MICROS };
+
+/** The first statement of a rerun that the fake prepare gives. */
+export const RERUN_READ_STATEMENT: CallerStatementRecord = {
+  name: "rerun_in_read",
+  sql: "SELECT outcome FROM horsies_rerun_in_read($1::integer)",
+  parameters: [{ kind: "text", text: "1" }],
+  columns: [{ name: "outcome", valueType: "text" }],
+};
+
+/** The second statement of a rerun that the fake decision gives. */
+export const RERUN_WRITE_STATEMENT: CallerStatementRecord = {
+  name: "rerun_in",
+  sql: "SELECT outcome FROM horsies_rerun_in($1::integer)",
+  parameters: [{ kind: "text", text: "1" }],
+  columns: [{ name: "outcome", valueType: "text" }],
+};
+
+/** The prepared answer of the fake prepare of a rerun. */
+export const PREPARED_RERUN: RerunInPreparation = { kind: "prepared", statement: RERUN_READ_STATEMENT, facts: RERUN_FACTS };
+
+/** The decision of the fake core: the second statement. */
+export const RERUN_WRITE: RerunInDecision = { kind: "write", statement: RERUN_WRITE_STATEMENT };
+
+/** A queued rerun of the core. */
+export const RERUN_QUEUED: RerunInAnswerRecord = { kind: "queued", commandId: TASK_ID };
+
+/** The core's code of each class of a rerun record (`RerunInError::code`). */
+export const RERUN_CODE_OF_DETAIL: { readonly [K in RerunInErrorRecord["error"]["kind"]]: RerunInErrorRecord["code"] } = {
+  appDatabaseNotDeclared: "APP_DATABASE_NOT_DECLARED",
+  handleConnectFailed: "HANDLE_CONNECT_FAILED",
+  idMintRefused: "ID_MINT_REFUSED",
+  releaseLineAdvanced: "RELEASE_LINE_ADVANCED",
+  releaseLineNotYetAdvanced: "RELEASE_LINE_NOT_YET_ADVANCED",
+  transactionOnOtherDatabase: "TRANSACTION_ON_OTHER_DATABASE",
+  refused: "REFUSED",
+  clientFamilyMismatch: "CLIENT_FAMILY_MISMATCH",
+  unknownStoredFamily: "UNKNOWN_STORED_FAMILY",
+  idempotencyKeyRefused: "IDEMPOTENCY_KEY_REFUSED",
+  retryCodeNotDeclared: "RETRY_CODE_NOT_DECLARED",
+  taskNotRegistered: "TASK_NOT_REGISTERED",
+  horsiesSchemaMissing: "HORSIES_SCHEMA_MISSING",
+  releaseLineNotRead: "RELEASE_LINE_NOT_READ",
+  statementFailed: "STATEMENT_FAILED",
+  rowRefused: "ROW_REFUSED",
+};
+
+/** A record of a core rerun error with `detail`, `transactionAfter` and `retry`, and the core's code of its class. */
+export function rerunErrorRecord(
+  error: RerunInErrorRecord["error"],
+  transactionAfter: RerunInErrorRecord["transactionAfter"],
+  retry: RerunInErrorRecord["retry"],
+): RerunInErrorRecord {
+  return { code: RERUN_CODE_OF_DETAIL[error.kind], message: `core text of ${error.kind}`, transactionAfter, retry, error };
+}
+
+/** The answer of the fake core to the failure of a rerun statement on `database` with `sqlState`. */
+function rerunStatementFailedRead(database: string, sqlState: SqlStateRecord): RerunInFailureRead {
+  return { kind: "failed", error: rerunErrorRecord({ kind: "statementFailed", database, sqlState }, "ABORTED", "DRIVER_RULE") };
 }
 
 /** The answer of a fake transaction: a result, or a throw. */
