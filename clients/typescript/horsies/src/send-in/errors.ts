@@ -25,6 +25,7 @@ import type {
   SendInErrorRecord,
   TaskSendRefusedRecord,
 } from "../native/sends/send-in.ts";
+import type { RerunCommandRead } from "../native/sends/rerun-in.ts";
 import type { ReadForm } from "../read/handle.ts";
 import { coreFailureOf } from "../send/catalog-value.ts";
 import type { SeatRelayFull } from "../seats/relay-full.ts";
@@ -265,7 +266,7 @@ export function transactionNotUsable(
  * The caller's transaction after a connection that cannot hold the statement for `reason`: the core's `UNCHANGED`, but
  * after `RESULT_NOT_TEXT`, which the adapter sees after the statement ran: `MAY_HAVE_WRITTEN`. Pure.
  */
-function notUsableAfter(reason: TransactionNotUsableReason): CallerTransactionAfter {
+export function notUsableAfter(reason: TransactionNotUsableReason): CallerTransactionAfter {
   switch (reason) {
     case "RESULT_NOT_TEXT":
       return "MAY_HAVE_WRITTEN";
@@ -407,20 +408,26 @@ export function taskSendRefused(record: TaskSendRefusedRecord): TaskSendRefused 
   }
 }
 
-function lineStage(record: ReleaseLineStageRecord): LineStage {
+/** The public stage of a record. Pure. */
+export function lineStage(record: ReleaseLineStageRecord): LineStage {
   return Object.freeze({ ...record });
 }
 
-function lineAdvanceSeen(record: LineAdvanceSeenRecord): LineAdvanceSeen {
+/** How the command learned of the advance, as a public value. Pure. */
+export function lineAdvanceSeen(record: LineAdvanceSeenRecord): LineAdvanceSeen {
   return Object.freeze({ ...record });
 }
 
-function foundInstallation(record: FoundInstallationRecord): FoundInstallation {
+/** The found installation, as a public value. Pure. */
+export function foundInstallation(record: FoundInstallationRecord): FoundInstallation {
   return Object.freeze({ ...record });
 }
+
+/** A failed read of a command's answer, of any command kind: the records share one shape. */
+export type FailedCommandRead = Extract<CommandRead, { readonly kind: "failed" }> | Extract<RerunCommandRead, { readonly kind: "failed" }>;
 
 /** The public error of a failed read record. Pure. */
-export function commandReadErrorOf(read: Extract<CommandRead, { readonly kind: "failed" }>): CommandReadError {
+export function commandReadErrorOf(read: FailedCommandRead): CommandReadError {
   const detail = read.error;
 
   switch (detail.kind) {
@@ -453,7 +460,7 @@ export function commandReadErrorOf(read: Extract<CommandRead, { readonly kind: "
  * per class (`CommandReadError::code`), so another code is a defect: `TypeError`. Pure.
  */
 function readCoded<C extends CommandReadErrorCode>(
-  read: Extract<CommandRead, { readonly kind: "failed" }>,
+  read: FailedCommandRead,
   code: C,
 ): { readonly code: C; readonly message: string; readonly retry: SendInRetry } {
   if (read.code !== code) {

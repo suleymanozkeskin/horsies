@@ -5,16 +5,18 @@
 //! - [`AppRerunFailure`]: a failure of the rerun in the app's transaction
 //!   (`PostgresBroker::rerun_task`). Each record carries the core's text of
 //!   the error as `message`.
-//! - [`CallerStepRefusal`]: a refusal of the rerun steps in the caller's
-//!   transaction. Nothing is written; the caller does not commit after it.
+//!
+//! The rerun in the caller's transaction has its own records
+//! (`sends/rerun_in.rs`); it shares the names of the absence reason, the
+//! eligibility reason and the stored family.
 //!
 //! The grouping `CONTRACT_VIOLATION`: a row of the source read or of the
 //! write that does not fit its statement (`RowDecode`, `CallerRow`), and the
 //! three preparation variants that the core keeps in `RerunError`
-//! (`EnqueuePreparation`, `Fingerprint`, `Serialization`). The rerun steps
-//! turn a preparation refusal into `inputCorrupt` or `IDEMPOTENCY_KEY_REFUSED`
-//! (`horsies_core::prepare_rerun_write`), so the three reach no rerun of
-//! this core; the map keeps them total.
+//! (`EnqueuePreparation`, `Fingerprint`, `Serialization`). The core's
+//! decision on the source turns a preparation refusal into `inputCorrupt` or
+//! `IDEMPOTENCY_KEY_REFUSED`, so the three reach no rerun of this core; the
+//! map keeps them total.
 
 use horsies_core::db::{FailedTransactionOutcome, StatementFailure, Transience};
 use horsies_core::{
@@ -142,7 +144,7 @@ impl From<RerunOutcome> for RerunOutcomeRecord {
 }
 
 /// The name of `reason`. Pure.
-fn absence_reason_name(reason: TaskAbsenceReason) -> AbsenceReasonName {
+pub(crate) fn absence_reason_name(reason: TaskAbsenceReason) -> AbsenceReasonName {
     match reason {
         TaskAbsenceReason::PredatesRetainedHistory => AbsenceReasonName::PredatesRetainedHistory,
         TaskAbsenceReason::WithinRetainedHistory => AbsenceReasonName::WithinRetainedHistory,
@@ -151,7 +153,7 @@ fn absence_reason_name(reason: TaskAbsenceReason) -> AbsenceReasonName {
 }
 
 /// The name of `reason`. Pure.
-fn not_eligible_name(reason: NotEligibleReason) -> NotEligibleName {
+pub(crate) fn not_eligible_name(reason: NotEligibleReason) -> NotEligibleName {
     match reason {
         NotEligibleReason::CompletedSource => NotEligibleName::CompletedSource,
         NotEligibleReason::WorkflowTask => NotEligibleName::WorkflowTask,
@@ -363,52 +365,6 @@ fn transient(transience: Transience) -> bool {
         Transience::Transient => true,
         Transience::Permanent => false,
     }
-}
-
-/// A refusal of the rerun steps in the caller's transaction. Nothing is
-/// written.
-#[napi(
-    discriminant = "code",
-    discriminant_case = "UPPER_SNAKE",
-    object_from_js = false
-)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CallerStepRefusal {
-    ClassNotRegistered {
-        message: String,
-        class_key: String,
-    },
-    IdempotencyKeyRefused {
-        message: String,
-    },
-    IdMintRefused {
-        message: String,
-    },
-    ClientFamilyMismatch {
-        message: String,
-        stored: StoredFamilyRecord,
-    },
-    UnknownStoredFamily {
-        message: String,
-        stored: String,
-    },
-    /// The stored retry list of the source names a custom code that the
-    /// task does not declare.
-    RetryCodeNotDeclared {
-        message: String,
-        task_name: String,
-        retry_code: String,
-    },
-    /// The stored retry list of the source names a custom code, and the app
-    /// does not list the task.
-    TaskNotRegistered {
-        message: String,
-        task_name: String,
-    },
-    /// A row that the caller's driver read does not fit its statement.
-    ContractViolation {
-        message: String,
-    },
 }
 
 #[cfg(test)]

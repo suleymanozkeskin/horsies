@@ -1,32 +1,36 @@
-// The rerun in the caller's transaction with a built addon, a database, and each driver adapter:
-// `pg` and `postgres.js`. The drivers are dev dependencies of the tests; this file loads them at run
-// time, so the type check needs neither.
+// `app.rerunTaskIn` and `app.commandResult` of a rerun id with a built addon, a database, and each driver adapter:
+// `pg` and `postgres.js`. One case per answer of the statements that a database can give here, per state of a `pg`
+// connection, and per answer of the command read. The drivers are dev dependencies of the tests; this file loads them
+// at run time, so the type check needs neither.
 //
-// Each case runs in a transaction that the test owns. The test, not the rerun, ends it.
+// Each rerun runs in a transaction that the test owns. The test, not the rerun, ends it.
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 
-import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
-import { buildCoreHandle } from "../../../horsies/src/native/handle/core-handle.ts";
-import { mintTaskId } from "../../../horsies/src/native/process-core/process-core.ts";
-import { TaskId } from "../../../horsies/src/contract/ids.ts";
-import { NO_ACTIVE_CARRIER, createRerunArea } from "../../../horsies/src/rerun/app-area.ts";
-import type { RerunArea } from "../../../horsies/src/rerun/app-area.ts";
-import type { CallerRerunError } from "../../../horsies/src/rerun/errors.ts";
+import type { CallerTransaction } from "../../../horsies/src/caller/caller.ts";
 import { pgTransaction } from "../../../horsies/src/caller/pg.ts";
 import type { PgTextQuery, PgTextResult } from "../../../horsies/src/caller/pg.ts";
 import { postgresTransaction } from "../../../horsies/src/caller/postgres.ts";
 import type { PostgresTransactionSql } from "../../../horsies/src/caller/postgres.ts";
-import type { RerunCommand, RerunOutcome, RerunEnqueuePolicy } from "../../../horsies/src/rerun/types.ts";
+import { TaskId } from "../../../horsies/src/contract/ids.ts";
 import type { Horsies } from "../../../horsies/src/index.ts";
+import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
+import { mintTaskId } from "../../../horsies/src/native/process-core/process-core.ts";
+import type { RerunInError } from "../../../horsies/src/rerun/rerun-in-errors.ts";
+import type { RerunApplied, RerunCommand, RerunCommandId, RerunRefused } from "../../../horsies/src/rerun/types.ts";
+import type { Queued } from "../../../horsies/src/send-in/types.ts";
 import type { Result } from "../../../horsies/src/wire/result.ts";
-import { manifestJson, testDatabaseUrl } from "./manifest.ts";
-import { closeApp, KEEP_POLICY, sendCancelled, sentApp } from "./sent-support.ts";
+import { createFreshDatabase, type FreshDatabase } from "./fresh-database.ts";
+import { testDatabaseUrl } from "./manifest.ts";
+import { closeApp, KEEP_POLICY, sendCancelled, sendPending, sentApp } from "./sent-support.ts";
 
 // The addon of these tests is the dev build that HORSIES_NATIVE_ADDON_PATH names.
 void requireDevAddon();
+
+/** The answer of one rerun in the caller's transaction. */
+type RerunOutcome = Result<Queued<RerunApplied, RerunRefused>, RerunInError>;
 
 /** The part of a `pg` client that the tests call. */
 interface PgTestClient {
@@ -37,15 +41,9 @@ interface PgTestClient {
   end(): Promise<void>;
 }
 
-/** The options of a `pg` client that the tests set. */
-interface PgTestClientConfig {
-  readonly connectionString: string;
-  readonly binary?: boolean;
-}
-
 /** The part of the `pg` module that the tests call. */
 interface PgModule {
-  readonly Client: new (config: PgTestClientConfig) => PgTestClient;
+  readonly Client: new (config: { readonly connectionString: string; readonly binary?: boolean }) => PgTestClient;
 }
 
 /** A parameter of `postgres.js`, which the tests pass through. */
@@ -65,23 +63,13 @@ type PostgresModule = (url: string, options: { readonly onnotice: () => void }) 
 /** A retention period that no install of the tests registers. */
 const UNREGISTERED_DAYS = 1777;
 
-const POLICY: RerunEnqueuePolicy = {
-  retention: { kind: "forever" },
-  retainRerunInput: "keep",
-  reservationWindow: Temporal.Duration.from({ days: 1 }),
-};
-
-/**
- * The default export of the driver package `name`: the exports object of `pg`, the `postgres` function
- * of `postgres.js`. Throws when the dev dependency is missing.
- */
+/** The default export of the driver package `name`. Throws when the dev dependency is missing. */
 async function driverDefault(name: "pg" | "postgres"): Promise<object> {
   // A specifier of type `string`: the type check does not resolve the package.
   const specifier: string = name;
 
   try {
-    // SAFETY: an import of a package gives its module namespace, whose `default` is the export of the
-    // package on Node (CommonJS) and on Bun (ES module).
+    // SAFETY: an import of a package gives its module namespace, whose `default` is the export of the package.
     const loaded = (await import(specifier)) as { readonly default: object };
 
     return loaded.default;
@@ -90,17 +78,79 @@ async function driverDefault(name: "pg" | "postgres"): Promise<object> {
   }
 }
 
-/** The `pg` module. */
 async function pg(): Promise<PgModule> {
   // SAFETY: `pg` exports `Client`, a class with these methods (`@types/pg`).
   return (await driverDefault("pg")) as PgModule;
 }
 
-/** The `postgres` function of `postgres.js`. */
 async function postgres(): Promise<PostgresModule> {
   // SAFETY: the default export of `postgres` is this function (`postgres/types`).
   return (await driverDefault("postgres")) as PostgresModule;
 }
+
+/** How a test ends its transaction. */
+type TransactionEnd = "commit" | "rollback";
+
+/** Run `body` in a `pg` transaction on `url`, then end it as `end` says. */
+async function inPg<T>(url: string, end: TransactionEnd, body: (transaction: CallerTransaction) => Promise<T>): Promise<T> {
+  const client = new (await pg()).Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const answer = await body(pgTransaction(client));
+
+    await client.query(end === "commit" ? "COMMIT" : "ROLLBACK");
+
+    return answer;
+  } finally {
+    await client.end();
+  }
+}
+
+/** The rollback of `sql.begin`: a throw of its callback rolls the transaction back. */
+class RollBack<T> extends Error {
+  readonly answer: T;
+
+  constructor(answer: T) {
+    super("the test rolls the transaction back");
+    this.answer = answer;
+  }
+}
+
+/** Run `body` in a `postgres.js` transaction on `url`, then end it as `end` says. */
+async function inPostgres<T>(url: string, end: TransactionEnd, body: (transaction: CallerTransaction) => Promise<T>): Promise<T> {
+  const sql = (await postgres())(url, { onnotice: () => undefined });
+
+  try {
+    return await sql.begin(async (transactionSql) => {
+      const answer = await body(postgresTransaction(transactionSql));
+
+      if (end === "rollback") {
+        throw new RollBack(answer);
+      }
+
+      return answer;
+    });
+  } catch (cause) {
+    if (cause instanceof RollBack) {
+      // SAFETY: the callback of this call threw the value with the answer of `body`, of type `T`.
+      return cause.answer as T;
+    }
+
+    throw cause;
+  } finally {
+    await sql.end();
+  }
+}
+
+/** The adapters under test, each with its transaction runner. */
+const DRIVERS: readonly { readonly name: string; readonly run: typeof inPg }[] = [
+  { name: "pg", run: inPg },
+  { name: "postgres.js", run: inPostgres },
+];
 
 /** An unkeyed command for an unsent UUIDv7, with no deadline. */
 function unsentCommand(): RerunCommand {
@@ -115,243 +165,16 @@ function unsentCommand(): RerunCommand {
   return { sourceTaskId: sourceTaskId.value, goodUntil: { kind: "none" } };
 }
 
-/** The answer of `rerunIn` on a `pg` client in a transaction that the test rolls back. */
-async function inPgTransaction(
-  area: RerunArea,
-  command: RerunCommand,
-  policy: RerunEnqueuePolicy,
-): Promise<Result<RerunOutcome, CallerRerunError>> {
-  const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
-
-  await client.connect();
-
-  try {
-    await client.query("BEGIN");
-
-    return await area.rerunTaskIn(pgTransaction(client), command, policy);
-  } finally {
-    await client.query("ROLLBACK");
-    await client.end();
-  }
+/** A keyed command of `source` with no deadline. */
+function keyedCommand(source: TaskId, key: string = `rerun-in-${randomUUID()}`): RerunCommand {
+  return { sourceTaskId: source, goodUntil: { kind: "none" }, idempotencyKey: key };
 }
 
-/** The answer of `rerunIn` on a `postgres.js` transaction `sql`; the test ends the transaction. */
-async function inPostgresTransaction(
-  area: RerunArea,
-  command: RerunCommand,
-  policy: RerunEnqueuePolicy,
-): Promise<Result<RerunOutcome, CallerRerunError>> {
-  const sql = (await postgres())(testDatabaseUrl(), { onnotice: () => undefined });
+/** The command id of a queued rerun. */
+function queued(outcome: RerunOutcome): RerunCommandId {
+  assert.ok(outcome.ok, JSON.stringify(outcome));
 
-  try {
-    return await sql.begin(async (transactionSql) => area.rerunTaskIn(postgresTransaction(transactionSql), command, policy));
-  } finally {
-    await sql.end();
-  }
-}
-
-/** The adapters under test, each with its transaction runner. */
-const DRIVERS: readonly {
-  readonly name: string;
-  readonly run: typeof inPgTransaction;
-}[] = [
-  { name: "pg", run: inPgTransaction },
-  { name: "postgres.js", run: inPostgresTransaction },
-];
-
-describe("app.rerunTaskIn with a database", () => {
-  let area: RerunArea;
-
-  before(async () => {
-    const handle = buildCoreHandle(manifestJson(testDatabaseUrl(), false), "PRODUCER");
-
-    assert.equal((await handle.installSchema()).kind, "installed");
-    area = createRerunArea({ coreHandle: () => handle, activeCarrier: () => NO_ACTIVE_CARRIER, registeredCodes: () => ({ tasks: [] }) });
-  });
-
-  for (const driver of DRIVERS) {
-    test(`${driver.name}: the source read runs in the caller's transaction and an unsent id is sourceAbsent`, async () => {
-      const command = unsentCommand();
-
-      assert.deepEqual(await driver.run(area, command, POLICY), {
-        ok: true,
-        value: { kind: "sourceAbsent", taskId: command.sourceTaskId, reason: "WITHIN_RETAINED_HISTORY" },
-      });
-    });
-
-    test(`${driver.name}: a period with no class row is CLASS_NOT_REGISTERED`, async () => {
-      const answer = await driver.run(area, unsentCommand(), { ...POLICY, retention: { kind: "period", days: UNREGISTERED_DAYS } });
-
-      assert.ok(!answer.ok && answer.error.code === "CLASS_NOT_REGISTERED", JSON.stringify(answer));
-      assert.equal(answer.error.classKey, `standard_${UNREGISTERED_DAYS}d`);
-    });
-  }
-
-  test("pg: a client closed in its transaction is DRIVER_FAILED with the driver's error", async () => {
-    const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
-
-    await client.connect();
-    await client.query("BEGIN");
-    await client.end();
-
-    const answer = await area.rerunTaskIn(pgTransaction(client), unsentCommand(), POLICY);
-
-    assert.ok(!answer.ok && answer.error.code === "DRIVER_FAILED", JSON.stringify(answer));
-    assert.equal(answer.error.statement, "rerun_source_read");
-    assert.ok(answer.error.driverError instanceof Error);
-  });
-
-  test("pg: a client with no BEGIN is NO_OPEN_TRANSACTION, and no statement runs", async () => {
-    const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
-
-    await client.connect();
-
-    try {
-      const answer = await area.rerunTaskIn(pgTransaction(client), unsentCommand(), POLICY);
-
-      assert.ok(!answer.ok && answer.error.code === "NO_OPEN_TRANSACTION", JSON.stringify(answer));
-      assert.equal(answer.error.statement, "rerun_source_read");
-      assert.deepEqual(answer.error.state, { kind: "idle" });
-      assert.equal(client.getTransactionStatus(), "I");
-    } finally {
-      await client.end();
-    }
-  });
-
-  test("pg: a failed transaction is NO_OPEN_TRANSACTION, and the caller rolls it back", async () => {
-    const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
-
-    await client.connect();
-
-    try {
-      await client.query("BEGIN");
-      await assert.rejects(client.query("SELECT 1 / 0"));
-      // pg rejects a query at its ErrorResponse and sets the transaction status at the ReadyForQuery after it, which
-      // can arrive in a later read. pg sends the next query only after that ReadyForQuery, so when this second query
-      // is rejected, the status is the failed transaction.
-      await assert.rejects(client.query("SELECT 1"));
-
-      const answer = await area.rerunTaskIn(pgTransaction(client), unsentCommand(), POLICY);
-
-      assert.ok(!answer.ok && answer.error.code === "NO_OPEN_TRANSACTION", JSON.stringify(answer));
-      assert.deepEqual(answer.error.state, { kind: "failedTransaction" });
-    } finally {
-      await client.query("ROLLBACK");
-      await client.end();
-    }
-  });
-
-  test("pg: a client with binary: true is RESULT_NOT_TEXT", async () => {
-    const client = new (await pg()).Client({ connectionString: testDatabaseUrl(), binary: true });
-
-    await client.connect();
-
-    try {
-      await client.query("BEGIN");
-
-      const answer = await area.rerunTaskIn(pgTransaction(client), unsentCommand(), POLICY);
-
-      assert.ok(!answer.ok && answer.error.code === "RESULT_NOT_TEXT", JSON.stringify(answer));
-      assert.equal(answer.error.statement, "rerun_source_read");
-      assert.equal(answer.error.format, "binary");
-    } finally {
-      await client.query("ROLLBACK");
-      await client.end();
-    }
-  });
-
-  test("postgres.js: a transaction sql after its end is DRIVER_FAILED with the driver's error", async () => {
-    const sql = (await postgres())(testDatabaseUrl(), { onnotice: () => undefined });
-    const ended = await sql.begin(async (transactionSql) => transactionSql);
-
-    await sql.end();
-
-    const answer = await area.rerunTaskIn(postgresTransaction(ended), unsentCommand(), POLICY);
-
-    assert.ok(!answer.ok && answer.error.code === "DRIVER_FAILED", JSON.stringify(answer));
-    assert.equal(answer.error.statement, "rerun_source_read");
-  });
-});
-
-/** How the caller ends the transaction after the rerun: commit it, or roll it back. */
-type Ending = "commit" | "rollback";
-
-/** A rerun in a transaction that the test ends as `ending` says (an error of the rerun always rolls back). */
-type EndedRun = (
-  app: Horsies,
-  command: RerunCommand,
-  ending: Ending,
-) => Promise<Result<RerunOutcome, CallerRerunError>>;
-
-/** Whether the caller commits after `answer`: only an `ending` of commit after a rerun with no error. */
-function commits(ending: Ending, answer: Result<RerunOutcome, CallerRerunError>): boolean {
-  return ending === "commit" && answer.ok;
-}
-
-/** The rerun of `command` on a `pg` client in a transaction that ends as `ending` says. */
-const endedPgRun: EndedRun = async (app, command, ending) => {
-  const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
-
-  await client.connect();
-
-  try {
-    await client.query("BEGIN");
-
-    const answer = await app.rerunTaskIn(pgTransaction(client), command, KEEP_POLICY);
-
-    await client.query(commits(ending, answer) ? "COMMIT" : "ROLLBACK");
-
-    return answer;
-  } finally {
-    await client.end();
-  }
-};
-
-/** The answer of a rerun that a `postgres.js` transaction rolled back. */
-class RolledBack extends Error {
-  readonly answer: Result<RerunOutcome, CallerRerunError>;
-
-  constructor(answer: Result<RerunOutcome, CallerRerunError>) {
-    super("the test rolls the transaction back");
-    this.answer = answer;
-  }
-}
-
-/** The rerun of `command` on a `postgres.js` transaction that ends as `ending` says. */
-const endedPostgresRun: EndedRun = async (app, command, ending) => {
-  const sql = (await postgres())(testDatabaseUrl(), { onnotice: () => undefined });
-
-  try {
-    return await sql.begin(async (transactionSql) => {
-      const answer = await app.rerunTaskIn(postgresTransaction(transactionSql), command, KEEP_POLICY);
-
-      if (!commits(ending, answer)) {
-        throw new RolledBack(answer);
-      }
-
-      return answer;
-    });
-  } catch (cause) {
-    if (cause instanceof RolledBack) {
-      return cause.answer;
-    }
-
-    throw cause;
-  } finally {
-    await sql.end();
-  }
-};
-
-/** The id of the new task of an `enqueued` answer, or the failed test. */
-function enqueuedIdOf(answer: Result<RerunOutcome, unknown>): string {
-  assert.ok(answer.ok && answer.value.kind === "enqueued", JSON.stringify(answer));
-
-  return answer.value.newTaskId;
-}
-
-/** A deadline with every microsecond digit set, a year ahead: it holds a value in each part of the stored time. */
-function microsecondDeadline(): Temporal.Instant {
-  return Temporal.Instant.from(`${String(Temporal.Now.plainDateISO().year + 1)}-03-04T05:06:07.123456Z`);
+  return outcome.value.commandId;
 }
 
 /** The number of rows of the task `taskId` in the live table and in history, read on a connection of its own. */
@@ -378,20 +201,12 @@ async function rowsOfTask(taskId: string): Promise<number> {
   }
 }
 
-/** A keyed rerun of a new cancelled source in a transaction that ends as `ending` says; the id of its new task. */
-async function endedRerunTaskId(app: Horsies, run: EndedRun, ending: Ending, n: number): Promise<string> {
-  const source = await sendCancelled(app, n);
-  const command: RerunCommand = { sourceTaskId: source, goodUntil: { kind: "none" }, idempotencyKey: `${ending}-rows-${randomUUID()}` };
-
-  return enqueuedIdOf(await run(app, command, ending));
+/** A deadline with every microsecond digit set, a year ahead: it holds a value in each part of the stored time. */
+function microsecondDeadline(): Temporal.Instant {
+  return Temporal.Instant.from(`${String(Temporal.Now.plainDateISO().year + 1)}-03-04T05:06:07.123456Z`);
 }
 
-const ENDED_DRIVERS: readonly { readonly name: string; readonly run: EndedRun }[] = [
-  { name: "pg", run: endedPgRun },
-  { name: "postgres.js", run: endedPostgresRun },
-];
-
-describe("app.rerunTaskIn with a keyed rerun of a sent task", () => {
+describe("app.rerunTaskIn with a database", () => {
   let app: Horsies;
 
   before(() => {
@@ -402,81 +217,267 @@ describe("app.rerunTaskIn with a keyed rerun of a sent task", () => {
     await closeApp(app);
   });
 
-  for (const driver of ENDED_DRIVERS) {
-    test(`${driver.name}: after the caller commits, the same command in the app's transaction answers keyReplay with the new task`, async () => {
+  for (const driver of DRIVERS) {
+    test(`${driver.name}: a committed rerun is Queued, its task is written, and its answer is commandApplied enqueued with the lineage`, async () => {
       const source = await sendCancelled(app, 20);
-      const command: RerunCommand = { sourceTaskId: source, goodUntil: { kind: "none" }, idempotencyKey: `commit-${randomUUID()}` };
-      const created = enqueuedIdOf(await driver.run(app, command, "commit"));
-      const replay = await app.rerunTask(command, KEEP_POLICY);
 
-      assert.deepEqual(replay, { ok: true, value: { kind: "keyReplay", existingTaskId: created } });
+      const commandId = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), KEEP_POLICY),
+      ));
+
+      assert.equal(await rowsOfTask(commandId.text), 1);
+      assert.deepEqual(await app.commandResult(commandId), {
+        ok: true,
+        value: { kind: "commandApplied", answer: { kind: "enqueued", newTaskId: commandId.text, sourceTaskId: source, rerunRootTaskId: source } },
+      });
     });
 
-    test(`${driver.name}: after the caller rolls back, the same command in the app's transaction answers enqueued with another task`, async () => {
+    test(`${driver.name}: a rolled back rerun leaves no row, and its answer is commandNotRecorded`, async () => {
       const source = await sendCancelled(app, 21);
-      const command: RerunCommand = { sourceTaskId: source, goodUntil: { kind: "none" }, idempotencyKey: `rollback-${randomUUID()}` };
-      const rolledBack = enqueuedIdOf(await driver.run(app, command, "rollback"));
-      const again = await app.rerunTask(command, KEEP_POLICY);
 
-      assert.ok(again.ok && again.value.kind === "enqueued", JSON.stringify(again));
-      assert.notEqual(again.value.newTaskId, rolledBack);
+      const commandId = queued(await driver.run(testDatabaseUrl(), "rollback", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), KEEP_POLICY),
+      ));
+
+      assert.equal(await rowsOfTask(commandId.text), 0);
+      assert.deepEqual(await app.commandResult(commandId), { ok: true, value: { kind: "commandNotRecorded" } });
+    });
+
+    test(`${driver.name}: the same keyed command in a second transaction is Queued, and its answer is the key replay of the first task`, async () => {
+      const command = keyedCommand(await sendCancelled(app, 22));
+
+      const first = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, command, KEEP_POLICY),
+      ));
+
+      const second = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, command, KEEP_POLICY),
+      ));
+
+      assert.notEqual(second.text, first.text);
+      assert.deepEqual(await app.commandResult(second), {
+        ok: true,
+        value: { kind: "commandApplied", answer: { kind: "keyReplay", existingTaskId: first.text } },
+      });
+      assert.deepEqual(await app.rerunTask(command, KEEP_POLICY), { ok: true, value: { kind: "keyReplay", existingTaskId: first.text } });
+    });
+
+    test(`${driver.name}: a live source is refused at the call, the transaction stays usable, and the commit records the refusal`, async () => {
+      const source = await sendPending(app, 23);
+
+      const refused = await driver.run(testDatabaseUrl(), "commit", async (transaction) => {
+        const outcome = await app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), KEEP_POLICY);
+        const usable = await transaction.queryOne({ name: "probe", sql: "SELECT 1::text", parameters: [], columns: [{ name: "text", type: "text" }] });
+
+        return { outcome, usable: usable.ok };
+      });
+
+      assert.ok(!refused.outcome.ok && refused.outcome.error.kind === "refused", JSON.stringify(refused.outcome));
+      assert.deepEqual(refused.outcome.error.refusal, { kind: "sourceLive", sourceTaskId: source });
+      assert.deepEqual([refused.outcome.error.transactionAfter, refused.outcome.error.retry, refused.usable], ["USABLE_ANSWER_WRITTEN", "WHEN_CAUSE_CLEARS", true]);
+      assert.equal(await rowsOfTask(refused.outcome.error.commandId.text), 0);
+      assert.deepEqual(await app.commandResult(refused.outcome.error.commandId), {
+        ok: true,
+        value: { kind: "commandRefused", refusal: { kind: "sourceLive", sourceTaskId: source } },
+      });
+    });
+
+    test(`${driver.name}: an unsent source is refused sourceAbsent, and the commit records it with its source`, async () => {
+      const command = unsentCommand();
+
+      const outcome = await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, command, KEEP_POLICY),
+      );
+
+      const refusal = { kind: "sourceAbsent", sourceTaskId: command.sourceTaskId, reason: "WITHIN_RETAINED_HISTORY" };
+
+      assert.ok(!outcome.ok && outcome.error.kind === "refused", JSON.stringify(outcome));
+      assert.deepEqual(outcome.error.refusal, refusal);
+      assert.deepEqual(await app.commandResult(outcome.error.commandId), { ok: true, value: { kind: "commandRefused", refusal } });
+    });
+
+    test(`${driver.name}: a period with no class row is refused retentionClassNotRegistered and writes nothing`, async () => {
+      const source = await sendCancelled(app, 24);
+
+      const outcome = await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), {
+          ...KEEP_POLICY,
+          retention: { kind: "period", days: UNREGISTERED_DAYS },
+        }),
+      );
+
+      assert.ok(!outcome.ok && outcome.error.kind === "refused", JSON.stringify(outcome));
+      assert.deepEqual(outcome.error.refusal, {
+        kind: "retentionClassNotRegistered",
+        sourceTaskId: source,
+        classKey: `standard_${String(UNREGISTERED_DAYS)}d`,
+      });
+      assert.deepEqual([outcome.error.transactionAfter, outcome.error.retry], ["USABLE_NOTHING_WRITTEN", "IN_NEW_TRANSACTION"]);
+      assert.deepEqual(await app.commandResult(outcome.error.commandId), { ok: true, value: { kind: "commandNotRecorded" } });
     });
 
     test(`${driver.name}: a keyed rerun with a deadline sends each parameter type, and the detail read gives the deadline to the microsecond`, async () => {
-      const source = await sendCancelled(app, 22);
       const goodUntil = microsecondDeadline();
+      const command: RerunCommand = { ...keyedCommand(await sendCancelled(app, 25)), goodUntil: { kind: "until", at: goodUntil } };
 
-      const command: RerunCommand = {
-        sourceTaskId: source,
-        goodUntil: { kind: "until", at: goodUntil },
-        idempotencyKey: `types-${randomUUID()}`,
-      };
+      const commandId = queued(await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, command, KEEP_POLICY),
+      ));
 
-      const created = enqueuedIdOf(await driver.run(app, command, "commit"));
-      const parsed = TaskId.parse(created);
+      const parsed = TaskId.parse(commandId.text);
 
-      assert.ok(parsed.ok, "the new task id is a canonical UUID");
+      assert.ok(parsed.ok, "the command id is the canonical id of the new task");
 
       const detail = await app.monitoring.getTaskDetail(parsed.value);
 
       assert.ok(detail.ok && detail.value.kind === "found", JSON.stringify(detail));
       assert.equal(detail.value.taskDetail.taskRow.goodUntil?.epochNanoseconds, goodUntil.epochNanoseconds);
     });
+
+    test(`${driver.name}: an undeclared app database is APP_DATABASE_NOT_DECLARED, and nothing runs`, async () => {
+      const outcome = await driver.run(testDatabaseUrl(), "rollback", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "billing" }, unsentCommand(), KEEP_POLICY),
+      );
+
+      assert.ok(!outcome.ok && outcome.error.kind === "appDatabaseNotDeclared", JSON.stringify(outcome));
+      assert.equal(outcome.error.transactionAfter, "UNCHANGED");
+    });
   }
+
+  test("a rerun id parsed from its text reads the same answer", async () => {
+    const commandId = queued(await inPg(testDatabaseUrl(), "commit", async (transaction) =>
+      app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(await sendCancelled(app, 26)), KEEP_POLICY),
+    ));
+
+    const parsed = app.parseRerunCommandId(commandId.text);
+
+    assert.ok(parsed.ok);
+    assert.deepEqual(await app.commandResult(parsed.value), await app.commandResult(commandId));
+  });
+
+  test("pg: a client with no BEGIN is TRANSACTION_NOT_USABLE NO_OPEN_TRANSACTION, and no statement runs", async () => {
+    const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
+
+    await client.connect();
+
+    try {
+      const outcome = await app.rerunTaskIn({ transaction: pgTransaction(client), database: "core" }, unsentCommand(), KEEP_POLICY);
+
+      assert.ok(!outcome.ok && outcome.error.kind === "transactionNotUsable", JSON.stringify(outcome));
+      assert.deepEqual([outcome.error.reason, outcome.error.transactionAfter], ["NO_OPEN_TRANSACTION", "UNCHANGED"]);
+      assert.equal(client.getTransactionStatus(), "I");
+    } finally {
+      await client.end();
+    }
+  });
+
+  test("pg: a failed transaction is TRANSACTION_NOT_USABLE FAILED_TRANSACTION", async () => {
+    const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
+
+    await client.connect();
+
+    try {
+      await client.query("BEGIN");
+      await assert.rejects(client.query("SELECT 1 / 0"));
+      // pg sets the failed status at the ReadyForQuery after the error; the second rejected query waits for it.
+      await assert.rejects(client.query("SELECT 1"));
+
+      const outcome = await app.rerunTaskIn({ transaction: pgTransaction(client), database: "core" }, unsentCommand(), KEEP_POLICY);
+
+      assert.ok(!outcome.ok && outcome.error.kind === "transactionNotUsable", JSON.stringify(outcome));
+      assert.equal(outcome.error.reason, "FAILED_TRANSACTION");
+    } finally {
+      await client.query("ROLLBACK");
+      await client.end();
+    }
+  });
+
+  test("pg: a client closed in its transaction is STATEMENT_FAILED with the driver's error, ABORTED", async () => {
+    const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
+
+    await client.connect();
+    await client.query("BEGIN");
+    await client.end();
+
+    const outcome = await app.rerunTaskIn({ transaction: pgTransaction(client), database: "core" }, unsentCommand(), KEEP_POLICY);
+
+    assert.ok(!outcome.ok && outcome.error.kind === "statementFailed", JSON.stringify(outcome));
+    assert.deepEqual(outcome.error.sqlState, { kind: "notADatabaseError" });
+    assert.equal(outcome.error.driverError.message, "Client was closed and is not queryable");
+    assert.equal(outcome.error.transactionAfter, "ABORTED");
+  });
+
+  test("pg: a client with binary: true is TRANSACTION_NOT_USABLE RESULT_NOT_TEXT, MAY_HAVE_WRITTEN", async () => {
+    const client = new (await pg()).Client({ connectionString: testDatabaseUrl(), binary: true });
+
+    await client.connect();
+
+    try {
+      await client.query("BEGIN");
+
+      const outcome = await app.rerunTaskIn({ transaction: pgTransaction(client), database: "core" }, unsentCommand(), KEEP_POLICY);
+
+      assert.ok(!outcome.ok && outcome.error.kind === "transactionNotUsable", JSON.stringify(outcome));
+      assert.deepEqual([outcome.error.reason, outcome.error.transactionAfter], ["RESULT_NOT_TEXT", "MAY_HAVE_WRITTEN"]);
+    } finally {
+      await client.query("ROLLBACK");
+      await client.end();
+    }
+  });
+
+  test("postgres.js: a transaction sql after its end is STATEMENT_FAILED with the driver's error", async () => {
+    const sql = (await postgres())(testDatabaseUrl(), { onnotice: () => undefined });
+    const ended = await sql.begin(async (transactionSql) => transactionSql);
+
+    await sql.end();
+
+    const outcome = await app.rerunTaskIn({ transaction: postgresTransaction(ended), database: "core" }, unsentCommand(), KEEP_POLICY);
+
+    assert.ok(!outcome.ok && outcome.error.kind === "statementFailed", JSON.stringify(outcome));
+    assert.ok(outcome.error.driverError instanceof Error);
+  });
 });
 
-describe("app.rerunTaskIn leaves rows as the caller's transaction ends", () => {
+describe("app.rerunTaskIn on a database that is not the app's horsies database", () => {
   let app: Horsies;
+  let plain: FreshDatabase;
+  let other: FreshDatabase;
+  let otherApp: Horsies;
 
-  before(() => {
+  before(async () => {
     app = sentApp(testDatabaseUrl(), "keep");
+    plain = await createFreshDatabase();
+    other = await createFreshDatabase();
+    // A send of a second app installs the horsies schema, and so a second installation, in the database `other`.
+    otherApp = sentApp(other.url, "keep");
+    await sendPending(otherApp, 0);
   });
 
   after(async () => {
+    await closeApp(otherApp);
     await closeApp(app);
+    await plain.drop();
+    await other.drop();
   });
 
-  test("pg: a rolled-back caller transaction leaves no row of the new task", async () => {
-    const newTaskId = await endedRerunTaskId(app, endedPgRun, "rollback", 30);
+  for (const driver of DRIVERS) {
+    test(`${driver.name}: a database with no horsies schema is HORSIES_SCHEMA_MISSING, and the transaction is aborted`, async () => {
+      const outcome = await driver.run(plain.url, "rollback", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, unsentCommand(), KEEP_POLICY),
+      );
 
-    assert.equal(await rowsOfTask(newTaskId), 0);
-  });
+      assert.ok(!outcome.ok && outcome.error.kind === "horsiesSchemaMissing", JSON.stringify(outcome));
+      assert.equal(outcome.error.transactionAfter, "ABORTED");
+    });
 
-  test("pg: a committed caller transaction leaves one row of the new task", async () => {
-    const newTaskId = await endedRerunTaskId(app, endedPgRun, "commit", 31);
+    test(`${driver.name}: another installation is TRANSACTION_ON_OTHER_DATABASE after the read, and nothing is written`, async () => {
+      const outcome = await driver.run(other.url, "commit", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, unsentCommand(), KEEP_POLICY),
+      );
 
-    assert.equal(await rowsOfTask(newTaskId), 1);
-  });
-
-  test("postgres.js: a rolled-back caller transaction leaves no row of the new task", async () => {
-    const newTaskId = await endedRerunTaskId(app, endedPostgresRun, "rollback", 32);
-
-    assert.equal(await rowsOfTask(newTaskId), 0);
-  });
-
-  test("postgres.js: a committed caller transaction leaves one row of the new task", async () => {
-    const newTaskId = await endedRerunTaskId(app, endedPostgresRun, "commit", 33);
-
-    assert.equal(await rowsOfTask(newTaskId), 1);
-  });
+      assert.ok(!outcome.ok && outcome.error.kind === "transactionOnOtherDatabase", JSON.stringify(outcome));
+      assert.equal(outcome.error.found.kind, "recorded");
+      assert.equal(outcome.error.transactionAfter, "USABLE_NOTHING_WRITTEN");
+    });
+  }
 });

@@ -5,8 +5,9 @@
 // - `facades`: one function of a facade part of the addon (the monitoring and health reads, the cancel, the rerun),
 //   or the database ping of the core handle, with the app's own core handle; the reply is the envelope that it gave.
 // - `workflows`: a workflow start, restart, read or handle change (`ProducerCore.workflows`).
-// - `sendIn`: the prepare, the row answer and the failure of a send in the caller's transaction, and the read of a
-//   command's answer, on the app's own core handle (`send-in/core.ts`).
+// - `sendIn`: the prepare, the row answer and the failure of a send or a rerun in the caller's transaction, the
+//   decision on the first row of a rerun, and the read of a command's answer, on the app's own core handle
+//   (`send-in/core.ts`).
 // - A core call that throws a `CoreError` (a process-state refusal) answers `refused` with the facts of the error; the
 //   relay of the isolate throws the same class. A defect of the package rejects: the pool gives it to the defect rule.
 

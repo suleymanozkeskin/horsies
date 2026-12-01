@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { CallerConnectionState } from "../../../horsies/src/caller/caller.ts";
-import { parseTaskSendCommandId, readFormOfCommand, taskSendCommandId } from "../../../horsies/src/send-in/command-id.ts";
+import { commandKindOf, parseTaskSendCommandId, taskSendCommandId } from "../../../horsies/src/send-in/command-id.ts";
 import type { TaskSendInError } from "../../../horsies/src/send-in/errors.ts";
 import { parseCommandIdOf, readCommandResult, sendTaskIn } from "../../../horsies/src/send-in/send-in.ts";
 import type { AppTransaction, CommandId } from "../../../horsies/src/send-in/types.ts";
@@ -646,11 +646,12 @@ describe("the answer of a command", () => {
     assert.equal(result.error.retry, "NEVER");
   });
 
-  test("a command id that no send and no parse made is a TypeError", () => {
+  test("a command id that no send and no parse made is a TypeError", async () => {
     // SAFETY: a JavaScript caller can pass any value; the test passes a plain object on purpose.
     const forged = { text: TASK_ID, toString: () => TASK_ID } as CommandId<never, never>;
 
-    assert.throws(() => readFormOfCommand(forged), TypeError);
+    assert.throws(() => commandKindOf(forged), TypeError);
+    await assert.rejects(readCommandResult(fakeSendInCore().core, access, forged), TypeError);
   });
 });
 

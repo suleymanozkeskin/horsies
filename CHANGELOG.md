@@ -252,6 +252,37 @@ and there is no migration contract between pre-1.0 versions.
   Both are online. The core's `PostgresBroker::caller_statement_failure`
   classifies a driver error of a statement of either command.
 
+- **TypeScript: rerun in the caller's transaction is a command.**
+  `app.rerunTaskIn({ transaction, database }, command, policy)` takes an
+  `AppTransaction`, as `app.sendIn` does, and returns `Queued` with the
+  command id, the id of the new task (`RerunCommandId`, a
+  `CommandId<RerunApplied, RerunRefused>`, which is not the command id of a
+  task send). It runs `horsies_rerun_in_read` and, decided from its row,
+  `horsies_rerun_in` or `horsies_rerun_in_refusal` in the caller's
+  transaction, and never commits, rolls back or changes a setting. A refusal
+  that the statements know returns at the call (`refused` with the command
+  id and a `RerunRefused`: `sourceLive`, `sourceAbsent`, `sourceCorrupt`,
+  `notEligible`, `inputUnavailable`, `inputCorrupt`, `keyConflict`,
+  `retentionClassNotRegistered`, each with its `sourceTaskId`; the
+  disposition of `inputUnavailable` is the generated `InputDisposition`); the
+  transaction stays usable. A command id that cannot be minted is
+  `validationFailed`, as for a send. Every `RerunInError` (told apart by
+  `kind`; `invalidCommand`, `invalidPolicy`, `validationFailed` and
+  `seatRelayFull` come before any statement) has a code of the generated
+  catalog `RerunInErrorCode`, the caller's transaction after it
+  (`transactionAfter`) and its retry rule (`retry`). `app.commandResult`
+  reads the answer of a rerun id: `commandApplied` with `RerunApplied`
+  (`enqueued` or `keyReplay`), `commandRefused` with `RerunRefused`, or
+  `commandNotRecorded`; `app.parseRerunCommandId(text)` gives the typed id of
+  a stored text. In a `SHARED_THREAD` body the rerun goes through the seat
+  relay; the caller's transaction stays in the isolate. Breaking: the old
+  `app.rerunTaskIn(transaction, command, policy)` with its
+  `Result<RerunOutcome, CallerRerunError>` is replaced; `CallerRerunError`,
+  `RerunDriverFailed`, `RerunNoOpenTransaction` and `RerunResultNotText` are
+  removed; an app that reruns in a caller's transaction declares
+  `appDatabases`. `app.rerunTask` (the app's own transaction) keeps its
+  outcome.
+
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
   send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's

@@ -115,9 +115,10 @@ acme cancel <task-id> [--policy include-running|pending-or-claimed-only]
 acme rerun <task-id> [--reason TEXT]         a rerun and its audit row in one transaction
 ```
 
-`rerun` calls `app.rerunTaskIn` with the `pg` adapter of `horsies/caller/pg` in a transaction of the Acme store, and writes
-the row of `acme_reruns` in the same transaction: both commit, or neither is written. A second rerun of the same task
-in 24 hours is a replay of the first.
+`rerun` calls `app.rerunTaskIn` with the `pg` adapter of `horsies/caller/pg` in a transaction of the Acme store (the app
+database `core`, the horsies database), and writes the row of `acme_reruns` with the command id in the same transaction:
+both commit, or neither is written. After the commit `app.commandResult` reads the answer of the command. A second rerun
+of the same task in 24 hours is a replay of the first.
 
 ## Tests
 
