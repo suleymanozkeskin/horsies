@@ -278,6 +278,7 @@ npx horsies skills install --target DIR [--force]
 - Exit codes of the entry: 0 after an operator stop or a passing check, 1
   for a failure, 2 for arguments that do not parse, 82 for a `worker` that
   an advance of the release line superseded ("superseded, do not restart").
+  The core gives the exit code of a worker run end (`WorkerRunEnded.exitCode`).
   See `configs.md`.
 - `--profile` has no default. Worker settings are in named profiles in
   `workerProfiles`, not in flags. See `configs.md`.

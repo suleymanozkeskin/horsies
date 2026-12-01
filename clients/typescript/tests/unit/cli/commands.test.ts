@@ -15,15 +15,13 @@ import {
   parseCheckFlags,
   runCheckCommand,
 } from "../../../horsies/src/cli/check-command.ts";
-import { type CommandOutput, EXIT_SUPERSEDED, type WorkerExitCode } from "../../../horsies/src/cli/usage.ts";
+import type { CommandOutput } from "../../../horsies/src/cli/usage.ts";
 import {
-  bootCauseExitCode,
   parseWorkerStart,
   runWorkerCommand,
   type WorkerCommandDeps,
   workerExitCode,
 } from "../../../horsies/src/cli/worker-command.ts";
-import { RELEASE_LINE_SUPERSEDED_EXIT_CODE } from "../../../horsies/src/_catalog/exit_codes.ts";
 import { type CheckOutcome, checkReport } from "../../../horsies/src/check/report.ts";
 import type { WorkerLogLevel } from "../../../horsies/src/_catalog/worker_manifest.ts";
 import type {
@@ -102,7 +100,7 @@ describe("the worker command", () => {
     assert.deepEqual(parsed.ok ? undefined : parsed.error.message, "--metrics-listen: 'localhost' is not HOST:PORT");
   });
 
-  test("a stop gives 0; each worker run error gives 1 with its text", async () => {
+  test("a refusal before the run gives 1 with its text", async () => {
     const errors: readonly WorkerRunError[] = [
       { kind: "checkRefused", report: REPORT },
       { kind: "childCommandRefused", refused: { kind: "noEntryScript" } },
@@ -110,10 +108,20 @@ describe("the worker command", () => {
       { kind: "profileRefused", report: REPORT },
       { kind: "connectionSettingsRefused", cause: "no session URL" },
       { kind: "sharedThreadUnavailable", profile: "cpu" },
-      { kind: "bootFailed", cause: "SCHEMA_REFUSED", message: "schema" },
-      { kind: "failed", cause: "CLAIM_FAILED", message: "claim" },
+      { kind: "coreRefused", error: new RuntimeStartFailed({ cause: "no threads" }) },
     ];
 
+    for (const error of errors) {
+      const output = recordingOutput();
+      const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
+
+      assert.equal(await runWorkerCommand(["--profile", "io"], deps), 1, error.kind);
+      assert.equal(workerExitCode(error), 1, error.kind);
+      assert.equal(output.errors.length, 1);
+    }
+  });
+
+  test("a stopped run exits with the exit code that it carries, and the start has the default log level", async () => {
     const starts: WorkerStart[] = [];
 
     const stopped: WorkerCommandDeps = {
@@ -122,63 +130,56 @@ describe("the worker command", () => {
       runWorker: async (start) => {
         starts.push(start);
 
-        return ok({ kind: "stopped" });
+        return ok({ kind: "stopped", exitCode: 0 });
       },
     };
 
     assert.equal(await runWorkerCommand(["--profile", "io"], stopped), 0);
     assert.equal(starts[0]?.logLevel, "INFO");
 
-    for (const error of errors) {
-      const output = recordingOutput();
-      const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
+    // A code that no rule of the command produces: the command passes on the code that it is given.
+    const other: WorkerCommandDeps = { ...stopped, runWorker: async () => ok({ kind: "stopped", exitCode: 41 }) };
 
-      assert.equal(await runWorkerCommand(["--profile", "io"], deps), 1, error.kind);
-      assert.equal(output.errors.length, 1);
-    }
+    assert.equal(await runWorkerCommand(["--profile", "io"], other), 41);
   });
 
-  test("a superseded run of each reason gives 82, with the target line and the reason on stderr", async () => {
+  test("a superseded run of each reason exits with the code that it carries, with the target line and the reason on stderr", async () => {
     for (const reason of SUPERSEDED_REASONS) {
       const output = recordingOutput();
-      const error: WorkerRunError = { kind: "superseded", toLine: 3, reason };
+      const error: WorkerRunError = { kind: "superseded", toLine: 3, reason, exitCode: 82 };
       const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
 
       assert.equal(await runWorkerCommand(["--profile", "io"], deps), 82, reason);
-      assert.equal(workerExitCode(error), 82, reason);
       assert.deepEqual(output.errors, [
         `worker superseded (${reason}): an advance to release line 3 superseded this build; do not restart this build`,
       ]);
+
+      const other: WorkerRunError = { ...error, exitCode: 41 };
+
+      assert.equal(workerExitCode(other), 41, reason);
     }
   });
 
-  test("each boot cause gives its exit code: 82 for a newer and a superseded line, 1 for every other cause", async () => {
-    // SAFETY: the type of BOOT_CAUSE_EXIT_CODES names each WorkerBootCauseName once as a key, with a WorkerExitCode.
-    for (const [cause, code] of Object.entries(BOOT_CAUSE_EXIT_CODES) as [WorkerBootCauseName, WorkerExitCode][]) {
+  test("a failed start of each cause exits with the code that it carries", async () => {
+    for (const cause of BOOT_CAUSES) {
       const output = recordingOutput();
-      const error: WorkerRunError = { kind: "bootFailed", cause, message: "refused" };
+      const error: WorkerRunError = { kind: "bootFailed", cause, message: "refused", exitCode: 41 };
       const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
 
-      assert.equal(bootCauseExitCode(cause), code, cause);
-      assert.equal(await runWorkerCommand(["--profile", "io"], deps), code, cause);
+      assert.equal(await runWorkerCommand(["--profile", "io"], deps), 41, cause);
       assert.deepEqual(output.errors, [`worker start failed (${cause}): refused`]);
     }
   });
 
-  test("a worker that failed after it was ready gives 1 for each cause, a line that moved back included", async () => {
+  test("a worker that failed after it was ready, of each cause, exits with the code that it carries", async () => {
     for (const cause of FAIL_CAUSES) {
       const output = recordingOutput();
-      const error: WorkerRunError = { kind: "failed", cause, message: "ended" };
+      const error: WorkerRunError = { kind: "failed", cause, message: "ended", exitCode: 41 };
       const deps: WorkerCommandDeps = { output, parseListenAddress: checkAddress, runWorker: async () => err(error) };
 
-      assert.equal(await runWorkerCommand(["--profile", "io"], deps), 1, cause);
+      assert.equal(await runWorkerCommand(["--profile", "io"], deps), 41, cause);
       assert.deepEqual(output.errors, [`worker failed (${cause}): ended`]);
     }
-  });
-
-  test("the superseded exit code is the generated catalog's 82", () => {
-    assert.equal(RELEASE_LINE_SUPERSEDED_EXIT_CODE, 82);
-    assert.equal(EXIT_SUPERSEDED, RELEASE_LINE_SUPERSEDED_EXIT_CODE);
   });
 });
 
@@ -202,27 +203,29 @@ const FAIL_CAUSE_SET: { readonly [Cause in WorkerFailCauseName]: Cause } = {
 
 const FAIL_CAUSES: readonly WorkerFailCauseName[] = Object.values(FAIL_CAUSE_SET);
 
-/** The exit code of each boot cause. A new cause fails the type check here until the test names its code. */
-const BOOT_CAUSE_EXIT_CODES: { readonly [Cause in WorkerBootCauseName]: WorkerExitCode } = {
-  SCHEMA_REFUSED: 1,
-  CLIENT_FAMILY_REFUSED: 1,
-  STATEMENT_POOLED_URL: 1,
-  SESSION_NOT_CAPABLE: 1,
-  START_TIMED_OUT: 1,
-  DATABASE_UNAVAILABLE: 1,
-  DATABASE_REFUSED: 1,
-  BOOT_ATTEMPTS_EXHAUSTED: 1,
-  CHILD_HOOK_FAILED: 1,
-  PRELOAD_REFUSED: 1,
-  BASELINE_OVER_LIMIT: 1,
-  PLACEMENT_REFUSED: 1,
-  SPAWNER_START_FAILED: 1,
-  CONFIG_REFUSED: 1,
-  LISTENER_REFUSED: 1,
-  RELEASE_LINE_NEWER: 82,
-  RELEASE_LINE_SUPERSEDED: 82,
-  RELEASE_LINE_NOT_YET_ADVANCED: 1,
+/** Each cause of a refused start, by itself: the record names each member of `WorkerBootCauseName` once. */
+const BOOT_CAUSE_SET: { readonly [Cause in WorkerBootCauseName]: Cause } = {
+  SCHEMA_REFUSED: "SCHEMA_REFUSED",
+  CLIENT_FAMILY_REFUSED: "CLIENT_FAMILY_REFUSED",
+  STATEMENT_POOLED_URL: "STATEMENT_POOLED_URL",
+  SESSION_NOT_CAPABLE: "SESSION_NOT_CAPABLE",
+  START_TIMED_OUT: "START_TIMED_OUT",
+  DATABASE_UNAVAILABLE: "DATABASE_UNAVAILABLE",
+  DATABASE_REFUSED: "DATABASE_REFUSED",
+  BOOT_ATTEMPTS_EXHAUSTED: "BOOT_ATTEMPTS_EXHAUSTED",
+  CHILD_HOOK_FAILED: "CHILD_HOOK_FAILED",
+  PRELOAD_REFUSED: "PRELOAD_REFUSED",
+  BASELINE_OVER_LIMIT: "BASELINE_OVER_LIMIT",
+  PLACEMENT_REFUSED: "PLACEMENT_REFUSED",
+  SPAWNER_START_FAILED: "SPAWNER_START_FAILED",
+  CONFIG_REFUSED: "CONFIG_REFUSED",
+  LISTENER_REFUSED: "LISTENER_REFUSED",
+  RELEASE_LINE_NEWER: "RELEASE_LINE_NEWER",
+  RELEASE_LINE_SUPERSEDED: "RELEASE_LINE_SUPERSEDED",
+  RELEASE_LINE_NOT_YET_ADVANCED: "RELEASE_LINE_NOT_YET_ADVANCED",
 };
+
+const BOOT_CAUSES: readonly WorkerBootCauseName[] = Object.values(BOOT_CAUSE_SET);
 
 /** Fake deps of `check` with the outcomes of the static and the live check. */
 function checkDeps(staticOutcome: CheckOutcome, liveOutcome: LiveStepsOutcome): CheckCommandDeps & {

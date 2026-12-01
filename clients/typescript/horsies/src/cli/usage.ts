@@ -4,7 +4,6 @@
 
 import type { ParseArgsOptionsConfig } from "node:util";
 
-import { RELEASE_LINE_SUPERSEDED_EXIT_CODE } from "../_catalog/exit_codes.ts";
 import type { WorkerLogLevel } from "../_catalog/worker_manifest.ts";
 import { raiseDefect } from "../native/call/defect.ts";
 import { ClientDefect } from "../thrown-errors.ts";
@@ -23,17 +22,12 @@ export const EXIT_FAILED: CommandExitCode = 1;
 /** Arguments that do not parse. */
 export const EXIT_USAGE: CommandExitCode = 2;
 
-/** The exit code of a worker whose release line an advance superseded: "superseded, do not restart" (82). */
-export type SupersededExitCode = typeof RELEASE_LINE_SUPERSEDED_EXIT_CODE;
-
 /**
- * The exit code of the `worker` command: a code of every command, or 82. No other command exits 82, so the type of
- * the other commands stays `CommandExitCode`.
+ * The exit code of the `worker` command: a code of every command, or the exit code that the core gives to a run end
+ * (`WorkerRunEnded.exitCode`: 0, 1 or 82). No other command takes a code from the core, so the type of the other
+ * commands stays `CommandExitCode`.
  */
-export type WorkerExitCode = CommandExitCode | SupersededExitCode;
-
-/** A worker that an advance of the release line superseded, after its drain; a start refused by a newer line. */
-export const EXIT_SUPERSEDED: SupersededExitCode = RELEASE_LINE_SUPERSEDED_EXIT_CODE;
+export type WorkerExitCode = number;
 
 /** Where a command writes its lines. */
 export interface CommandOutput {

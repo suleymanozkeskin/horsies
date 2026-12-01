@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 
 import { EXIT_LOG_POLL_MS, EXIT_LOG_WAIT_MS, MAX_EXIT_LOG_POLLS, waitForLogRecords } from "../../../horsies/src/cli/exit-log-wait.ts";
 import { type CliDeps, COMMAND_NAMES, type CommandTable, processMode, type ProcessFacts, runCli } from "../../../horsies/src/cli/run.ts";
-import { type CommandExitCode, EXIT_SUPERSEDED } from "../../../horsies/src/cli/usage.ts";
+import type { CommandExitCode } from "../../../horsies/src/cli/usage.ts";
 import type { LogBacklog } from "../../../horsies/src/native/worker/addon.ts";
 import { ClientDefect, type CoreDefect, ManifestRefused } from "../../../horsies/src/thrown-errors.ts";
 import { testApp } from "../worker/support.ts";
@@ -227,8 +227,8 @@ describe("cli.run", () => {
     assert.deepEqual(table.calls, [["check", "--live"]]);
   });
 
-  test("a superseded worker ends the process with 82 after the wait for the core log records", async () => {
-    const table: CommandTable = { ...recordingTable(0), worker: async () => EXIT_SUPERSEDED };
+  test("a worker command that resolves with 82 ends the process with 82 after the wait for the core log records", async () => {
+    const table: CommandTable = { ...recordingTable(0), worker: async () => 82 };
     const deps = fakeDeps(main("worker", "--profile", "io"), table, ["waiting", "waiting", "empty"]);
 
     assert.equal(await endedCode(runCli(testApp(), deps)), 82);

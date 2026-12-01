@@ -63,12 +63,13 @@ export type WorkerStart = {
   readonly metricsEndpoint: MetricsEndpoint;
 };
 
-/** The worker ran until a stop request and drained. */
-export type WorkerStopped = { readonly kind: "stopped" };
+/** The worker ran until a stop request and drained. `exitCode` is the exit code that the core gives to the end. */
+export type WorkerStopped = { readonly kind: "stopped"; readonly exitCode: number };
 
 /**
- * Why a worker run ended without a stop request. The `worker` command exits 82 for `superseded` and for the boot
- * causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`, and 1 for each other error (`workerExitCode`).
+ * Why a worker run ended without a stop request. `bootFailed`, `failed` and `superseded` are run ends of the core:
+ * each carries `exitCode`, the exit code that the core gives to the end, and the `worker` command exits with it. Every
+ * other error is a refusal before the run; the command exits 1 for it (`workerExitCode`).
  */
 export type WorkerRunError =
   /** The static check refused the app (the `worker-startup` report). Nothing started. */
@@ -92,14 +93,29 @@ export type WorkerRunError =
   /** The core of this process refused the call: it could not start, it stopped, or this process is a fork. */
   | { readonly kind: "coreRefused"; readonly error: CoreError }
   /** The start failed; the worker claimed nothing. */
-  | { readonly kind: "bootFailed"; readonly cause: WorkerBootCauseName; readonly message: string }
+  | {
+      readonly kind: "bootFailed";
+      readonly cause: WorkerBootCauseName;
+      readonly message: string;
+      readonly exitCode: number;
+    }
   /** The worker was ready, then failed; its running tasks drained first. */
-  | { readonly kind: "failed"; readonly cause: WorkerFailCauseName; readonly message: string }
+  | {
+      readonly kind: "failed";
+      readonly cause: WorkerFailCauseName;
+      readonly message: string;
+      readonly exitCode: number;
+    }
   /**
    * An advance to the release line `toLine` superseded the line of this build: the worker stopped claiming and
    * drained. A build of the newer line replaces it; a supervisor must not restart this build.
    */
-  | { readonly kind: "superseded"; readonly toLine: number; readonly reason: SupersededReasonName };
+  | {
+      readonly kind: "superseded";
+      readonly toLine: number;
+      readonly reason: SupersededReasonName;
+      readonly exitCode: number;
+    };
 
 /** What the worker run does that has effects. The process gives the addon's; a test gives fakes. */
 export interface WorkerRunDeps {
@@ -216,13 +232,13 @@ async function runPrepared(worker: NativePreparedWorker, deps: WorkerRunDeps): P
 export function outcomeOf(ended: WorkerRunEnded): Result<WorkerStopped, WorkerRunError> {
   switch (ended.kind) {
     case "stopped":
-      return ok({ kind: "stopped" });
+      return ok({ kind: "stopped", exitCode: ended.exitCode });
     case "bootFailed":
-      return err({ kind: "bootFailed", cause: ended.cause, message: ended.message });
+      return err({ kind: "bootFailed", cause: ended.cause, message: ended.message, exitCode: ended.exitCode });
     case "failed":
-      return err({ kind: "failed", cause: ended.cause, message: ended.message });
+      return err({ kind: "failed", cause: ended.cause, message: ended.message, exitCode: ended.exitCode });
     case "superseded":
-      return err({ kind: "superseded", toLine: ended.toLine, reason: ended.reason });
+      return err({ kind: "superseded", toLine: ended.toLine, reason: ended.reason, exitCode: ended.exitCode });
     default:
       return unreachable(ended);
   }

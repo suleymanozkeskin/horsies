@@ -215,12 +215,12 @@ The fields of the core's records are on [Logs](/horsies/observability/logs/).
 
 ## Exit Codes
 
-The exit codes of `cli.run` in a process that runs a command:
+The exit codes of `cli.run` in a process that runs a command. For `worker`, the exit code of a run end is the `exitCode` of `WorkerRunEnded`, which the core gives; a refusal before the run exits 1.
 
 | Code | Meaning |
 |------|---------|
 | 0 | The worker, the scheduler, the web server or the metrics server stopped at `SIGTERM` or `SIGINT`, or the check passed |
-| 1 | Any other end: a refused check, a refused profile, a start that failed (other than the two start causes of 82), a worker that failed, an address that does not bind, or a command that threw |
+| 1 | Any other end of the core, and every refusal before the run: a refused check, a refused profile, a start that failed (other than the two start causes of 82), a worker that failed, an address that does not bind, or a command that threw |
 | 2 | Arguments that do not parse, no command, or an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
@@ -245,7 +245,7 @@ A worker child ends with one of these codes. The worker reads the code to name h
 
 Exit code 82 means "superseded, do not restart". `<entry> worker` exits with it in two cases:
 
-- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks and ended its liveness row. The run ends with `{ kind: "superseded", toLine, reason }` (`toLine`: the line that the advance moves to); `cli.run` waits at most 2,000 ms for the core log records, then ends the process with 82. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task, and the core ends the process with 82 at once, with no drain.
+- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks and ended its liveness row. The run ends with `{ kind: "superseded", toLine, reason }` (`toLine`: the line that the advance moves to); `cli.run` waits at most 2,000 ms for the core log records, then ends the process with the `exitCode` of the run end, which is 82. The core gives that code: the command has no exit rule of its own. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and ends the run `superseded` with the reason `ADVANCED_WHILE_RUNNING` at once, with no drain, and the process exits 82; the fail-closed watchdog ends the process with 82 when the run does not end first. If the stop of the worker ends first, the exit is 82 too, also after a failed stop; the stop error is logged. An advance request together with a stop error ends the run with that error: the exit is 1.
 - A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from the line of this build runs (`RELEASE_LINE_SUPERSEDED`).
 
 A build of the newer line replaces the worker. Do not restart the same build:

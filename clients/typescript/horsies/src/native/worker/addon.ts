@@ -83,14 +83,30 @@ export type WorkerFailCauseName =
 export type SupersededReasonName = "ADVANCE_REQUESTED" | "ADVANCED_WHILE_RUNNING";
 
 /**
- * How a worker run ended. `message` names the subject and the cause. `superseded`: an advance to the release line
+ * How a worker run ended. `message` names the subject and the cause. `exitCode` is the exit code that the core
+ * gives to the end (`WorkerRunEnd::exit().code()`); the CLI exits with it. `superseded`: an advance to the release line
  * `toLine` superseded the line of this build; the worker stopped claiming and drained.
  */
 export type WorkerRunEnded =
-  | { readonly kind: "stopped" }
-  | { readonly kind: "bootFailed"; readonly cause: WorkerBootCauseName; readonly message: string }
-  | { readonly kind: "failed"; readonly cause: WorkerFailCauseName; readonly message: string }
-  | { readonly kind: "superseded"; readonly toLine: number; readonly reason: SupersededReasonName };
+  | { readonly kind: "stopped"; readonly exitCode: number }
+  | {
+      readonly kind: "bootFailed";
+      readonly cause: WorkerBootCauseName;
+      readonly message: string;
+      readonly exitCode: number;
+    }
+  | {
+      readonly kind: "failed";
+      readonly cause: WorkerFailCauseName;
+      readonly message: string;
+      readonly exitCode: number;
+    }
+  | {
+      readonly kind: "superseded";
+      readonly toLine: number;
+      readonly reason: SupersededReasonName;
+      readonly exitCode: number;
+    };
 
 /** The connectivity step of the live check that refused. */
 export type ConnectivityStep = "CONNECT" | "POOL_SETTINGS" | "MAIN_URL" | "SESSION_URL" | "LISTENER";

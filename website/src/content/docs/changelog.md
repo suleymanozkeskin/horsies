@@ -127,11 +127,13 @@ there is no migration contract between pre-1.0 versions.
   target line and the reason `ADVANCE_REQUESTED` or `ADVANCED_WHILE_RUNNING`) when
   an advance of the release line superseded it, and a start can fail with
   `RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED` or
-  `RELEASE_LINE_NOT_YET_ADVANCED`. `<entry> worker` exits 82 ("superseded, do not restart") for a superseded
-  run, after the bounded wait of `cli.run` for the core log records, and for
-  the start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`;
-  `RELEASE_LINE_NOT_YET_ADVANCED` exits 1. The code comes from the
-  generated `RELEASE_LINE_SUPERSEDED_EXIT_CODE`. `TaskSendError` gains
+  `RELEASE_LINE_NOT_YET_ADVANCED`. Each run end carries `exitCode`, the
+  exit code that the core gives to the end, and `<entry> worker` exits with
+  it after the bounded wait of `cli.run` for the core log records: 0 for a
+  stop, 82 ("superseded, do not restart") for a superseded run and for the
+  start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED`, 1 for
+  each other end. `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the
+  generated exit-code catalog. `TaskSendError` gains
   `TaskSendReleaseLineAdvanced` and `TaskSendReleaseLineNotYetAdvanced`,
   and `WorkflowStartError` gains `WorkflowStartReleaseLineAdvanced` and
   `WorkflowStartReleaseLineNotYetAdvanced`, each with `stored` (the stored
