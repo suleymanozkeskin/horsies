@@ -19,6 +19,7 @@ function configWith(fields: Partial<AppConfigInput>): AppConfigInput {
   return {
     database: { databaseUrl: { kind: "value", value: DATABASE_URL } },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     ...fields,
   };
 }
@@ -46,6 +47,7 @@ describe("parseAppConfig", () => {
     assert.deepEqual(coreObjectOf(configWith({})), {
       database: { database_url: DATABASE_URL },
       database_outage_tolerance: { kind: "none" },
+      idempotency_key_horizon_micros: 86_400_000_000,
       resend_on_transient_error: false,
     });
   });
@@ -54,6 +56,7 @@ describe("parseAppConfig", () => {
     const input: AppConfigInput = {
       database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     };
 
     const environment: EnvironmentRead = (name) => (name === "APP_DATABASE_URL" ? DATABASE_URL : undefined);
@@ -61,12 +64,13 @@ describe("parseAppConfig", () => {
     assert.deepEqual(coreObjectOf(input, environment), {
       database: { database_url: DATABASE_URL },
       database_outage_tolerance: { kind: "none" },
+      idempotency_key_horizon_micros: 86_400_000_000,
       resend_on_transient_error: false,
     });
   });
 
   test("an environment variable that is not set is refused with HRS-203, and the message names the variable", () => {
-    const refusals = refusalsOf({ database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } }, databaseOutageTolerance: OutageTolerance.none() });
+    const refusals = refusalsOf({ database: { databaseUrl: { kind: "fromEnv", name: "APP_DATABASE_URL" } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }) });
 
     assert.deepEqual(
       refusals.map((one) => [one.code, one.path]),
@@ -118,6 +122,7 @@ describe("parseAppConfig", () => {
       customQueues: [{ name: "urgent\uD800", priority: 1 }],
       database: { databaseUrl: { kind: "value", value: "postgresql://\uD800" } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       retention: { queueRetention: { ["bulk\uD800"]: { kind: "forever" } } },
     });
 
@@ -277,6 +282,7 @@ describe("parseAppConfig", () => {
       customQueues: [{ name: "urgent", priority: 1.5 }],
       database: { databaseUrl: { kind: "fromEnv", name: "UNSET_URL" }, maxOverflow: -1 },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       claim: { kind: "softCap", prefetchBuffer: 0.5, leaseMs: 30_000 },
       workerProfiles: { cpu: { drainTimeoutMs: 0 } },
     });
@@ -302,6 +308,7 @@ describe("parseAppConfig", () => {
     assert.deepEqual(Object.keys(coreObjectOf(configWith({ schemaMode: "OBSERVE_ONLY", logFormat: { kind: "jsonLogs" } }))), [
       "database",
       "database_outage_tolerance",
+      "idempotency_key_horizon_micros",
       "resend_on_transient_error",
     ]);
   });
@@ -339,7 +346,7 @@ describe("parseAppConfig", () => {
     }
 
     assert.equal(Object.isFrozen(parsed.value), true);
-    assert.deepEqual(Object.keys(parsed.value), ["queues", "resendOnTransientError", "schemaMode", "logFormat"]);
+    assert.deepEqual(Object.keys(parsed.value), ["queues", "resendOnTransientError", "schemaMode", "logFormat", "keyHorizon"]);
     assert.equal(JSON.stringify(parsed.value).includes("secret"), false);
     assert.match(parsed.value.coreConfigJson, /secret/);
   });

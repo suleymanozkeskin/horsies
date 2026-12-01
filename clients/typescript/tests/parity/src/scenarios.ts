@@ -9,7 +9,16 @@
 // A scenario runs in this order: the sends, the reruns, the workflow starts, the actions on the started workflows, then
 // the pings. Each scenario ends the same way on every run: no step depends on the timing of a worker.
 
-import { CHAIN_NAME, ISOLATED, PARENT_NAME, type ProfileName, SHARED_ASYNC, SHARED_THREAD, type WorkflowName } from "./app.ts";
+import {
+  CHAIN_NAME,
+  ISOLATED,
+  PARENT_NAME,
+  type ProfileName,
+  SEND_KEY_HORIZON,
+  SHARED_ASYNC,
+  SHARED_THREAD,
+  type WorkflowName,
+} from "./app.ts";
 
 /** The input of the tasks that add two numbers. */
 export type PairInput = { readonly a: number; readonly b: number };
@@ -21,7 +30,7 @@ export type ValueInput = { readonly value: number };
 export type NoInput = { readonly [name: string]: never };
 
 /** The tasks that take `PairInput`. */
-export type PairTask = "parity.add" | "parity.add_async" | "parity.add_thread";
+export type PairTask = "parity.add" | "parity.add_task_horizon" | "parity.add_async" | "parity.add_thread";
 
 /** The tasks that take `ValueInput`. */
 export type ValueTask =
@@ -41,8 +50,11 @@ export type TaskInput =
   | { readonly task: ValueTask; readonly input: ValueInput }
   | { readonly task: NoInputTask; readonly input: NoInput };
 
-/** The idempotency key of a send: none, or a key. */
-export type KeyChoice = { readonly kind: "noKey" } | { readonly kind: "key"; readonly key: string };
+/** The idempotency key of a send: none, a key, or a key with its own horizon. */
+export type KeyChoice =
+  | { readonly kind: "noKey" }
+  | { readonly kind: "key"; readonly key: string }
+  | { readonly kind: "keyWithHorizon"; readonly key: string; readonly horizon: Temporal.Duration };
 
 const NO_KEY: KeyChoice = { kind: "noKey" };
 
@@ -154,6 +166,23 @@ export const SCENARIOS: readonly Scenario[] = [
     sends: [
       direct({ task: "parity.add", input: { a: 1, b: 1 } }, { kind: "key", key: "parity-key" }),
       direct({ task: "parity.add", input: { a: 1, b: 1 } }, { kind: "key", key: "parity-key" }),
+    ],
+  }),
+  // The key horizon from each source: the app's (`idempotency_key`), the task's, the key's. Each stores its own window
+  // in the reservation.
+  scenario({
+    name: "idempotency_key_task_horizon",
+    profiles: [ISOLATED],
+    sends: [direct({ task: "parity.add_task_horizon", input: { a: 1, b: 1 } }, { kind: "key", key: "parity-key" })],
+  }),
+  scenario({
+    name: "idempotency_key_key_horizon",
+    profiles: [ISOLATED],
+    sends: [
+      direct(
+        { task: "parity.add_task_horizon", input: { a: 1, b: 1 } },
+        { kind: "keyWithHorizon", key: "parity-key", horizon: SEND_KEY_HORIZON },
+      ),
     ],
   }),
   scenario({ name: "workflow_chain", profiles: [ISOLATED], workflows: [CHAIN_NAME] }),

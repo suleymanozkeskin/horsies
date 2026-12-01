@@ -54,6 +54,7 @@ describe("nativeCatalogValue", () => {
       enqueue_delay_seconds: 30,
       task_options: '{"task_name":"fake"}',
       idempotency_key: "key-1",
+      idempotency_key_horizon_micros: 259_200_000_000,
       retention_class_key: null,
     });
   });

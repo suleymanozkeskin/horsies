@@ -48,6 +48,7 @@ export function sentApp(databaseUrl: string, retainInput: RerunInputDefault): Ho
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: databaseUrl }, retainRerunInputDefault: retainInput },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     tasks: [sentTask, nodeTask],
     workflows: [sentWorkflow],
   });

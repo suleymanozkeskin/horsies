@@ -13,6 +13,21 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **TypeScript: the idempotency key horizon. Breaking: `idempotencyKeyHorizon`
+  is required in `AppConfigInput`.** The horizon is a `Temporal.Duration` in
+  days and smaller units, a whole number of microseconds, from 1 microsecond
+  to 1825 days. A task declares its own with `defineTask({ ...,
+  idempotencyKeyHorizon })`, and a send names one for its key with
+  `idempotencyKey: { key, horizon }` (`IdempotencyKey`; a plain string key
+  stays valid). A keyed send takes the key's horizon, else the task's, else
+  the app's; `resend` sends the horizon of the first send
+  (`TaskSendPayload.idempotencyKeyHorizonMicros`). `Horsies.create` refuses a
+  horizon outside its bounds with `HRS-233` (`KEY_HORIZON_INVALID`), and the
+  horizon of a task above the retention period of its queue's class with
+  `HRS-234` (`KEY_HORIZON_ABOVE_RETENTION`). A send whose horizon is above the
+  period of its own class is `VALIDATION_FAILED`, and nothing is written.
+  `check` prints the app's horizon and the horizon of each task with its
+  source, in the core's words.
 - **The idempotency key horizon (Python, Rust; migrations 1014 and 1015).
   Breaking: `idempotency_key_horizon` is required in
   `AppConfig`.** The key horizon is how long an idempotency key holds its

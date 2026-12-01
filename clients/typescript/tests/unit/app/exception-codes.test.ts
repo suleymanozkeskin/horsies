@@ -41,6 +41,12 @@ function checks(): CoreChecks & { readonly codeLists: string[][] } {
     crashRuleLines: () => {
       throw new TypeError("not called on a worker thread");
     },
+    keyHorizonLines: () => {
+      throw new TypeError("not called on a worker thread");
+    },
+    keyHorizonCheck: () => {
+      throw new TypeError("not called on a worker thread");
+    },
   };
 }
 
@@ -78,7 +84,7 @@ function appWith(...registrations: readonly ((app: ReturnType<typeof created>) =
 
 function created() {
   const outcome = createHorsies(
-    { database: { databaseUrl: { kind: "value", value: "postgresql://127.0.0.1:55432/none" } }, databaseOutageTolerance: OutageTolerance.none(), tasks: [open, declared] },
+    { database: { databaseUrl: { kind: "value", value: "postgresql://127.0.0.1:55432/none" } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [open, declared] },
     environment,
   );
 

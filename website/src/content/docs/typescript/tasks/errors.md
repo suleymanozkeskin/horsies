@@ -42,6 +42,7 @@ The listed codes are the task's [declared error codes](/horsies/tasks/errors/#de
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [chargeCard],
 });
 

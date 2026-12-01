@@ -13,6 +13,7 @@ export interface TaskSendPayload {
   readonly enqueueDelaySeconds: number | null;
   readonly taskOptions: string | null;
   readonly idempotencyKey: string | null;
+  readonly idempotencyKeyHorizonMicros: number | null;
   readonly retentionClassKey: RetentionClassKey | null;
 }
 
@@ -83,6 +84,7 @@ export interface NativeTaskSendPayload {
   readonly enqueue_delay_seconds: number | null;
   readonly task_options: string | null;
   readonly idempotency_key: string | null;
+  readonly idempotency_key_horizon_micros: number | null;
   readonly retention_class_key: RetentionClassKey | null;
 }
 
@@ -178,6 +180,7 @@ export function taskSendPayloadFromNative(raw: NativeTaskSendPayload): TaskSendP
     enqueueDelaySeconds: raw.enqueue_delay_seconds,
     taskOptions: raw.task_options,
     idempotencyKey: raw.idempotency_key,
+    idempotencyKeyHorizonMicros: raw.idempotency_key_horizon_micros,
     retentionClassKey: raw.retention_class_key,
   };
 

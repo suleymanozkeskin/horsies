@@ -39,7 +39,7 @@ const REQUEST: EnqueueRequest = {
   deadline: { kind: "until", epochMicros: SENT_AT_MICROS + 60_000_000n },
   delay: { kind: "seconds", seconds: 30 },
   taskOptions: { kind: "text", text: '{"task_name":"crunch"}' },
-  idempotencyKey: { kind: "none" },
+  idempotencyKey: { kind: "unkeyed" },
   retention: { kind: "classKey", key: "days_30" },
 };
 

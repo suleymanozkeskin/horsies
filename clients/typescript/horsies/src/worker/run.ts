@@ -31,7 +31,14 @@ import { raiseDefect } from "../native/call/defect.ts";
 import { unreachable } from "../native/call/never.ts";
 import type { CoreHandle } from "../native/handle/core-handle.ts";
 import { setPanicRule } from "../native/process-core/process-core.ts";
-import { checkAppConfig, checkTaskOptions, crashRuleLines, parseDeclaredErrorCodes } from "../native/sends/sends.ts";
+import {
+  checkAppConfig,
+  checkTaskOptions,
+  crashRuleLines,
+  keyHorizonCheck,
+  keyHorizonLines,
+  parseDeclaredErrorCodes,
+} from "../native/sends/sends.ts";
 import { prepareWorker, requestWorkerStop, runWorker } from "../native/worker/worker.ts";
 import { appCoreHandle } from "../app/core-access.ts";
 import { type CommandLogging, configureCommandLogging } from "../logging.ts";
@@ -282,7 +289,14 @@ export function processWorkerRunDeps(
   return {
     setLogLevel: (level) => commandLogging(level, context.config.logFormat),
     setWorkerPanicRule: () => setPanicRule("ABORT_PROCESS"),
-    coreChecks: { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines },
+    coreChecks: {
+    checkAppConfig,
+    parseDeclaredErrorCodes,
+    checkTaskOptions,
+    crashRuleLines,
+    keyHorizonLines,
+    keyHorizonCheck,
+  },
     launchFacts: processLaunchFacts,
     writeLine: (line) => {
       process.stderr.write(`${line}\n`);

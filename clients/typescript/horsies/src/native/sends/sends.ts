@@ -13,8 +13,11 @@ import { sendsAddon } from "./addon.ts";
 import type {
   AppConfigCheck,
   DeclaredCodesCheck,
+  DeclaredKeyHorizon,
   EnqueueOutcome,
   EnqueueRequest,
+  KeyHorizonCheck,
+  KeyHorizonLines,
   NativeSendRules,
   NativeTaskError,
   NativeTaskOptions,
@@ -55,6 +58,27 @@ export function checkTaskOptions(facts: TaskOptionsFacts): TaskOptionsCheck {
  */
 export function crashRuleLines(storedOptions: readonly string[]): readonly string[] {
   return nativeValue("crashRuleLines", () => sendsAddon().crashRuleLines([...storedOptions]));
+}
+
+/**
+ * The text of `check` for the app's key horizon of `appHorizonMicros` and the declared horizon of each task, in list
+ * order, from the core: the count in the largest whole unit, then the source. Pure.
+ */
+export function keyHorizonLines(appHorizonMicros: number, tasks: readonly DeclaredKeyHorizon[]): KeyHorizonLines {
+  return nativeValue("keyHorizonLines", () => sendsAddon().keyHorizonLines(appHorizonMicros, [...tasks]));
+}
+
+/**
+ * The core's cap check of the key horizon of the task `taskName` on `queueName` (its declared horizon, else the
+ * app's) against the class that a send on the queue stamps when it names none. Pure.
+ */
+export function keyHorizonCheck(
+  rules: NativeSendRules,
+  taskName: string,
+  queueName: string,
+  declared: DeclaredKeyHorizon,
+): KeyHorizonCheck {
+  return nativeValue("keyHorizonCheck", () => rules.keyHorizonCheck(taskName, queueName, declared));
 }
 
 /** The stored options text of a send of a task with no deadline. Pure. */

@@ -441,7 +441,7 @@ const ENQUEUE_REQUEST: EnqueueRequest = {
   deadline: { kind: "noDeadline" },
   delay: { kind: "noDelay" },
   taskOptions: { kind: "none" },
-  idempotencyKey: { kind: "none" },
+  idempotencyKey: { kind: "unkeyed" },
   retention: { kind: "forever" },
 };
 
