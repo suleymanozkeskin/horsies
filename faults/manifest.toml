@@ -171,12 +171,12 @@ note = "Planned fault row L1 (gha host) not built yet"
 [[entry]]
 cell = "task-end-survives-outage/reply-reset"
 guarantee = "task-end-survives-outage"
-client = "core"
-runner = "missing"
+client = "python"
+runner = "harness-row"
 id = "L36"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L36 (gha host) not built yet"
+note = "Downstream reset_peer on finalize bursts across ISOLATED, SHARED_ASYNC, SHARED_THREAD, and 64-row batch"
 
 [[entry]]
 cell = "task-end-survives-outage/lock"
@@ -2274,11 +2274,11 @@ note = "SIGKILL worker parent after phase-1 commit before phase-2 (latency hold)
 cell = "node-advance-once/reply-reset"
 guarantee = "node-advance-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L36"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L36 (gha host) not built yet"
+note = "Downstream reset_peer on workflow phase-2 replies across ISOLATED, SHARED_ASYNC, and SHARED_THREAD diamonds"
 
 [[entry]]
 cell = "node-advance-once/logic"

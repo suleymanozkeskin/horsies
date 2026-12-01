@@ -218,7 +218,7 @@ def list_app_backend_pids(
     *,
     application_name: str,
 ) -> set[int]:
-    """Return all active Postgres backend PIDs matching ``application_name``."""
+    """Return all active PostgreSQL backend PIDs currently connected as ``application_name``."""
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
