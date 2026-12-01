@@ -213,6 +213,7 @@ With the default interval of 30 s, this is 77 s.
 
 The stop of a lost claim sends the cancel with the cause `CLAIM_LOST` to the run:
 
+<!-- members: Execution -->
 | Mode | The stop |
 | ---- | -------- |
 | `ISOLATED` | The worker kills the child `cancel_grace_ms` after the cancel when the task declares a grace (100 to 10,000 ms). Without a declared grace, it kills the child at once |

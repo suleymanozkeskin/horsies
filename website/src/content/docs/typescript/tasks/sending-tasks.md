@@ -158,12 +158,15 @@ Bounds:
 | `releaseLineNotYetAdvanced` | `RELEASE_LINE_NOT_YET_ADVANCED` | `RetryableSendError<O, E>` | `taskId`, `payload`, `message`, `stored`, `ownLine` (`number`, 1 to 65535), `retryable: true` | Accepted |
 | `seatRelayFull` | `SEAT_RELAY_FULL` | `SeatRelayFull` | `message`, `retryable: true`, `cause` | Refused by the typecheck |
 
+<!-- members: TaskSendErrorCode subset -->
 - `ENQUEUE_FAILED`: the row may or may not exist. `retryable` is the classification of the cause: `true` when the condition may clear. `cause` is the cause that the send met, or `{ kind: "noCause" }`.
 - `PAYLOAD_MISMATCH`: the task id exists with another command or idempotency key. Nothing was written.
 - `IDEMPOTENCY_KEY_CONFLICT`: another task (`ownerTaskId`) holds the key with another command. Nothing was written. `retryable` is always `false`: a resend under this task id meets the same reservation.
 - `RELEASE_LINE_ADVANCED`: the database admits a newer release line than the line of this build (`ownLine`). `stored` is the stored release line as text. Nothing was written. A build of the database's line sends; this build never does.
 - `RELEASE_LINE_NOT_YET_ADVANCED`: the database does not admit the release line of this build yet: it is at an older line, or the migrations of the advance run. Nothing was written. `resend` succeeds after the advance settles.
-- `SEAT_RELAY_FULL`: a `SHARED_THREAD` body only. The seat relay holds its bound of waiting calls. Nothing was sent. Send again.
+
+`SEAT_RELAY_FULL` comes only from a `SHARED_THREAD` body: the seat relay holds its bound of waiting calls. Nothing was sent. Send again.
+
 - `cause` of `VALIDATION_FAILED` is the cause that the send met, or `{ kind: "noCause" }`.
 - `payload` is a `TaskSendPayload`: the task name, the queue, the priority, the input text, the sent instant and the options of the send. It is not enumerable, so `JSON.stringify` of an error does not write the input.
 - `message` is not enumerable either.
