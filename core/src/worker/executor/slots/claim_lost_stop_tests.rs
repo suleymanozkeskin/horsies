@@ -378,10 +378,7 @@ fn the_stop_of_a_lost_claim_closes_a_thread_child_only() {
     );
     assert_eq!(thread_child.close_culprit(), CloseCulprit::NotNamed);
     thread_child.close_at_deadline(SharedChildKind::Thread, neighbour);
-    assert_eq!(
-        thread_child.close_culprit(),
-        CloseCulprit::Named(neighbour)
-    );
+    assert_eq!(thread_child.close_culprit(), CloseCulprit::Named(neighbour));
 }
 
 // ---------------------------------------------------------------------------
