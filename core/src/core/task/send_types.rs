@@ -1567,7 +1567,7 @@ mod tests {
                 BrokerError::ReleaseLineAdvanced {
                     stored: migrating(2, 3),
                     own_line: own,
-                    cause: statement_not_sent(),
+                    cause: Box::new(statement_not_sent()),
                 },
                 migrating(2, 3),
             ),
@@ -1621,7 +1621,7 @@ mod tests {
             BrokerError::ReleaseLineNotYetAdvanced {
                 stored: settled(2),
                 own_line: own,
-                cause: statement_not_sent(),
+                cause: Box::new(statement_not_sent()),
             },
             BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
                 stored: settled(2),
@@ -1662,7 +1662,7 @@ mod tests {
             &BrokerError::ReleaseLineAdvanced {
                 stored: migrating(2, 3),
                 own_line: line(2),
-                cause: statement_not_sent(),
+                cause: Box::new(statement_not_sent()),
             },
         );
         let slots = sent.slot_values();

@@ -197,7 +197,7 @@ fn refused_code(error: &BrokerError) -> Option<String> {
 fn fence_code(error: &BrokerError) -> Option<String> {
     match error {
         BrokerError::ReleaseLineAdvanced { cause, .. }
-        | BrokerError::ReleaseLineNotYetAdvanced { cause, .. } => match cause {
+        | BrokerError::ReleaseLineNotYetAdvanced { cause, .. } => match cause.as_ref() {
             StatementFailure::StatementRefused { cause, .. } => {
                 Some(cause.server_error().code().code().to_owned())
             }
@@ -423,7 +423,7 @@ async fn the_line_read_after_a_missing_function_runs_within_the_write_deadline()
     let core = crate::broker::pools::core_pool_for_test_url(pool.url());
 
     let spent = WorkDeadline::caller_work(std::time::Duration::ZERO);
-    let kept = classify_producer_failure(&core, cause, spent).await;
+    let kept = classify_producer_failure(&core, *cause, spent).await;
 
     assert_eq!(refused_code(&kept).as_deref(), Some("42883"), "{kept}");
 }
@@ -640,7 +640,7 @@ async fn an_hr001_whose_line_read_fails_keeps_the_server_refusal() {
     let core = crate::broker::pools::core_pool_for_test_url(pool.url());
 
     let spent = WorkDeadline::caller_work(std::time::Duration::ZERO);
-    let kept = classify_producer_failure(&core, cause, spent).await;
+    let kept = classify_producer_failure(&core, *cause, spent).await;
 
     assert_eq!(refused_code(&kept).as_deref(), Some("HR001"), "{kept}");
     assert!(!kept.is_retryable());
@@ -660,7 +660,7 @@ async fn a_55h02_whose_line_read_fails_keeps_the_server_refusal() {
     let core = crate::broker::pools::core_pool_for_test_url(pool.url());
 
     let spent = WorkDeadline::caller_work(std::time::Duration::ZERO);
-    let kept = classify_producer_failure(&core, cause, spent).await;
+    let kept = classify_producer_failure(&core, *cause, spent).await;
 
     assert_eq!(refused_code(&kept).as_deref(), Some("55H02"), "{kept}");
     assert!(kept.is_retryable());

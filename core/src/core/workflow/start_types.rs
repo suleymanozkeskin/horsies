@@ -1118,12 +1118,12 @@ mod tests {
                 BrokerError::ReleaseLineNotYetAdvanced {
                     stored: StoredLine::Stage(LineStage::Settled { line: line(2) }),
                     own_line: line(3),
-                    cause: crate::db::StatementFailure::NotSent {
+                    cause: Box::new(crate::db::StatementFailure::NotSent {
                         statement: "workflow_start",
                         cause: crate::db::NotSentCause::TransactionAborted {
                             failed_statement: "earlier",
                         },
-                    },
+                    }),
                 },
             )),
         );

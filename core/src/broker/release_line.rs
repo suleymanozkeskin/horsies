@@ -540,13 +540,13 @@ pub(crate) async fn classify_producer_failure(
         WriteFailure::LineAdvanced { stored, cause } => BrokerError::ReleaseLineAdvanced {
             stored,
             own_line: RELEASE_LINE,
-            cause,
+            cause: Box::new(cause),
         },
         WriteFailure::LineNotYetAdvanced { stored, cause } => {
             BrokerError::ReleaseLineNotYetAdvanced {
                 stored,
                 own_line: RELEASE_LINE,
-                cause,
+                cause: Box::new(cause),
             }
         }
     }

@@ -290,7 +290,9 @@ pub enum BrokerError {
     ReleaseLineAdvanced {
         stored: crate::broker::release_line::StoredLine,
         own_line: crate::broker::release_line::ReleaseLine,
-        cause: StatementFailure,
+        /// The refused statement; boxed, so the line values beside it do not
+        /// grow every value of this enum.
+        cause: Box<StatementFailure>,
     },
 
     /// The write fence refused a producer write of this build because the
@@ -307,7 +309,8 @@ pub enum BrokerError {
     ReleaseLineNotYetAdvanced {
         stored: crate::broker::release_line::StoredLine,
         own_line: crate::broker::release_line::ReleaseLine,
-        cause: StatementFailure,
+        /// The refused statement; boxed, as in `ReleaseLineAdvanced`.
+        cause: Box<StatementFailure>,
     },
 
     /// The stored release line refused this process at the first operation
