@@ -525,7 +525,7 @@ async fn liveness_probe_process() {
     .expect("the probe takes its lock");
     tokio::time::sleep(PROBE_LIFETIME).await;
     // Reached only when no test ended the process.
-    started.running.stop().await;
+    started.running.stop(WorkerStop::Clean).await;
     drop(started.holder);
     end_child(spawner, spawned).await;
 }
@@ -1115,7 +1115,7 @@ async fn a_stopped_liveness_lock_is_released() {
     .expect("the lock is taken");
     let _holder = wait_for_holder(&pool, &worker_id, None).await;
 
-    started.running.stop().await;
+    started.running.stop(WorkerStop::Clean).await;
 
     let until = Instant::now() + WAIT;
     while holder_backend(&pool, &worker_id).await.is_some() {
@@ -1168,7 +1168,7 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
             567_500,
         )
     );
-    started.running.stop().await;
+    started.running.stop(WorkerStop::Clean).await;
     drop(started.holder);
 }
 
@@ -1240,7 +1240,7 @@ fn test_holder(url: &str, worker_id: &str) -> Holder {
         shared: SharedConfirmation::new(Instant::now()),
         regained: crate::worker::held_ends::test_held_ends(),
         line: LineWatcher::new(record.release_line, CancellationToken::new()),
-        stop_deadline: Arc::new(OnceLock::new()),
+        stop_request: Arc::new(OnceLock::new()),
         cancel: CancellationToken::new(),
     }
 }
@@ -1755,7 +1755,7 @@ async fn a_probe_that_reads_a_request_from_the_worker_line_asks_for_the_stop() {
     assert_eq!(started.running.line.seen(), LineSeen::Draining { to });
     assert_eq!(holder_backend(&pool, &worker_id).await, Some(holder));
     assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
-    let _ended = started.running.stop().await;
+    let _ended = started.running.stop(WorkerStop::Clean).await;
     drop(started.holder);
 }
 
@@ -1776,7 +1776,7 @@ async fn the_stop_of_a_superseded_worker_ends_its_row_before_the_lock_is_release
         .await
         .expect("a probe reads the request and asks for the stop");
 
-    let ended = started.running.stop().await;
+    let ended = started.running.stop(WorkerStop::Clean).await;
 
     assert_eq!(ended, LivenessEnd::Superseded { to });
     assert_eq!(liveness_rows(&pool, &worker_id).await, 0);
@@ -1798,7 +1798,7 @@ async fn the_stop_of_a_worker_at_its_line_keeps_its_row() {
     // Several probes read the settled line.
     tokio::time::sleep(PROBE_INTERVAL * 5).await;
 
-    let ended = started.running.stop().await;
+    let ended = started.running.stop(WorkerStop::Clean).await;
 
     assert_eq!(ended, LivenessEnd::Released);
     assert!(!stop.is_cancelled());
@@ -1831,4 +1831,138 @@ async fn a_probe_that_reads_a_line_past_the_worker_fails_it_closed_with_82() {
 
     assert_eq!(code, Some(RELEASE_LINE_SUPERSEDED_EXIT_CODE));
     assert!(moved_at.elapsed() < bound);
+}
+
+/// The stop of a superseded worker that left work (here: claimed rows that
+/// its release did not return) keeps its liveness row and releases the
+/// lock: the owner-gone rule recovers what the stop left.
+#[tokio::test]
+async fn the_stop_of_a_superseded_worker_that_left_work_keeps_its_row() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let stop = CancellationToken::new();
+    let started = start_watched(&url, &worker_id, &stop).await;
+    let _holder = wait_for_holder(&pool, &worker_id, None).await;
+    let _generation = wait_for_generation(&pool, &worker_id, None).await;
+    let to = crate::test_support::request_advance_past_this_build(&pool).await;
+    tokio::time::timeout(WAIT, stop.cancelled())
+        .await
+        .expect("a probe reads the request and asks for the stop");
+
+    let ended = started
+        .running
+        .stop(WorkerStop::LeftWork(LeftWork::ClaimsLeft))
+        .await;
+
+    assert_eq!(ended, LivenessEnd::Superseded { to });
+    assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
+    wait_for_release(&pool, &worker_id).await;
+    drop(started.holder);
+}
+
+/// A clean stop of a superseded worker that still owns a CLAIMED and a
+/// RUNNING row (a write whose commit Rust cannot judge) keeps its liveness
+/// row: `horsies_end_worker_liveness` answers `OWNS_ROWS`.
+#[tokio::test]
+async fn the_row_end_of_a_superseded_worker_that_owns_rows_keeps_its_row() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let stop = CancellationToken::new();
+    let started = start_watched(&url, &worker_id, &stop).await;
+    let _holder = wait_for_holder(&pool, &worker_id, None).await;
+    let _generation = wait_for_generation(&pool, &worker_id, None).await;
+    let _rows = seed_rows(&pool, &worker_id).await;
+    let to = crate::test_support::request_advance_past_this_build(&pool).await;
+    tokio::time::timeout(WAIT, stop.cancelled())
+        .await
+        .expect("a probe reads the request and asks for the stop");
+
+    let ended = started.running.stop(WorkerStop::Clean).await;
+
+    assert_eq!(ended, LivenessEnd::Superseded { to });
+    assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
+    wait_for_release(&pool, &worker_id).await;
+    drop(started.holder);
+}
+
+/// A server refusal of the probe's line read (here 42883: the function is
+/// gone, as after a restore to an older schema) proves that the session
+/// lives: the lock stays confirmed on the same session, and the watch keeps
+/// what it saw.
+#[tokio::test]
+async fn a_server_refusal_of_the_line_read_keeps_the_lock_confirmed() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let stop = CancellationToken::new();
+    let started = start_watched(&url, &worker_id, &stop).await;
+    let holder = wait_for_holder(&pool, &worker_id, None).await;
+    let _hidden = sql::query(
+        "ALTER FUNCTION horsies_release_line_stage() RENAME TO horsies_release_line_stage_hidden",
+    )
+    .execute(&pool)
+    .await
+    .expect("hide the probe's function");
+    let hidden_at = Instant::now();
+
+    // Several probes meet the refusal.
+    tokio::time::sleep(PROBE_INTERVAL * 10).await;
+    let after = started.running.shared.read();
+
+    assert_eq!(after.hold, Hold::Confirmed);
+    assert!(
+        after.confirmed_at > hidden_at,
+        "a refused read confirms the session"
+    );
+    assert_eq!(holder_backend(&pool, &worker_id).await, Some(holder));
+    assert_eq!(started.running.line.seen(), LineSeen::AtOwnLine);
+    assert!(!stop.is_cancelled());
+    let _restored = sql::query(
+        "ALTER FUNCTION horsies_release_line_stage_hidden() RENAME TO horsies_release_line_stage",
+    )
+    .execute(&pool)
+    .await
+    .expect("restore the probe's function");
+    let ended = started.running.stop(WorkerStop::Clean).await;
+    assert_eq!(ended, LivenessEnd::Released);
+    drop(started.holder);
+}
+
+/// A probe that reads a line below the worker's (the line moved back, as
+/// after a restore of a backup taken before an advance) asks for the stop
+/// of the worker; the stop keeps the liveness row and ends with that line.
+#[tokio::test]
+async fn a_probe_that_reads_a_line_below_the_worker_stops_it_and_keeps_its_row() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let stop = CancellationToken::new();
+    let started = start_watched(&url, &worker_id, &stop).await;
+    let _holder = wait_for_holder(&pool, &worker_id, None).await;
+    let _generation = wait_for_generation(&pool, &worker_id, None).await;
+    let older = crate::broker::release_line::RELEASE_LINE.as_sql() - 1;
+    let stored = crate::broker::release_line::LineStage::Settled {
+        line: ReleaseLine::from_stored(older).expect("this build's line is above 1"),
+    };
+    let _moved = sql::query("UPDATE horsies_release_line SET settled_line = $1")
+        .bind(older)
+        .execute(&pool)
+        .await
+        .expect("move the stored line below the worker");
+
+    tokio::time::timeout(WAIT, stop.cancelled())
+        .await
+        .expect("a probe reads the older line and asks for the stop");
+    assert_eq!(
+        started.running.line.seen(),
+        LineSeen::NotAdmitted { stored }
+    );
+    let ended = started.running.stop(WorkerStop::Clean).await;
+
+    assert_eq!(ended, LivenessEnd::LineNotAdmitted { stored });
+    assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
+    wait_for_release(&pool, &worker_id).await;
+    drop(started.holder);
 }

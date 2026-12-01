@@ -274,7 +274,7 @@ impl BrokerError {
             | Self::PoolSettings(_)
             | Self::ReleaseLineAdvanced { .. }
             | Self::ReleaseLine(_)
-            | Self::ReleaseLineChanged { .. }
+            | Self::ReleaseLineChanged
             | Self::ProcessRuntime(_) => FailureCause::PreconditionFailed,
         }
     }

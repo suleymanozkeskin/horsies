@@ -296,15 +296,17 @@ pub enum BrokerError {
     #[error("{0}")]
     ReleaseLine(crate::broker::release_line::ReleaseLineRefusal),
 
-    /// The release line check of a worker found an abandoned advance request
-    /// at each of its `reads` reads, and each withdraw found that the stored
-    /// line had changed meanwhile. Nothing was written. Retryable: a later
-    /// check reads the line again.
+    /// The stored release line changed while the release line check of the
+    /// first operation ran: each of its reads (at most two) found an
+    /// abandoned advance request that the withdraw then did not find, or the
+    /// read under the install lock found a request that the read before the
+    /// lock had not found. Nothing was written. Retryable: a later check
+    /// reads the line again.
     #[error(
-        "the release line changed between each of {reads} reads and the withdraw of an \
-         abandoned advance request"
+        "the stored release line changed while the release line check ran; nothing was \
+         written; a later check reads the line again"
     )]
-    ReleaseLineChanged { reads: u32 },
+    ReleaseLineChanged,
 
     /// The client did not run the operation: the core's process runtime
     /// refused it. Nothing ran. Retryable when the OS refused the runtime's
@@ -336,9 +338,7 @@ impl BrokerError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::ConnectionFailed(_) | Self::ListenerClosed | Self::ReleaseLineChanged { .. } => {
-                true
-            }
+            Self::ConnectionFailed(_) | Self::ListenerClosed | Self::ReleaseLineChanged => true,
             Self::ProcessRuntime(refusal) => match refusal {
                 crate::process_runtime::ProcessRuntimeRefusal::StartFailed { .. } => true,
                 crate::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart { .. } => false,

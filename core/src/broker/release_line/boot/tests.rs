@@ -7,7 +7,7 @@ use crate::broker::enqueue_history_tests::migrated_pool;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::broker::release_line::RELEASE_LINE;
-use crate::broker::{PostgresBroker, SchemaInitializationMode};
+use crate::broker::PostgresBroker;
 use crate::test_support::sql;
 use crate::test_support::{
     begin_advance_past_this_build, hold_the_advance, request_advance_past_this_build, TestDatabase,
@@ -265,6 +265,175 @@ fn a_refusal_names_the_build_line_and_the_stored_line() {
 }
 
 // ---------------------------------------------------------------------------
+// The withdraw loop, over a scripted port
+// ---------------------------------------------------------------------------
+
+/// A port that answers each read and each withdraw from its script, in
+/// order, and counts the reads. A call past the script is a defect of the
+/// test.
+struct ScriptedPort {
+    reads: std::sync::Mutex<std::collections::VecDeque<LineReading>>,
+    withdraws: std::sync::Mutex<std::collections::VecDeque<WithdrawAnswer>>,
+    reads_made: std::sync::atomic::AtomicU32,
+}
+
+impl ScriptedPort {
+    fn new(reads: Vec<LineReading>, withdraws: Vec<WithdrawAnswer>) -> Self {
+        Self {
+            reads: std::sync::Mutex::new(reads.into()),
+            withdraws: std::sync::Mutex::new(withdraws.into()),
+            reads_made: std::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    fn reads_made(&self) -> u32 {
+        self.reads_made.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl LineCheckPort for ScriptedPort {
+    async fn read(&self) -> Result<LineReading, LineCheckError> {
+        let _counted = self
+            .reads_made
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let next = self.reads.lock().expect("the script lock").pop_front();
+        Ok(next.expect("the check read past its script"))
+    }
+
+    async fn withdraw(&self, to: ReleaseLine) -> Result<WithdrawAnswer, LineCheckError> {
+        assert_eq!(to, line(3), "the withdraw names the target of the request");
+        let next = self.withdraws.lock().expect("the script lock").pop_front();
+        Ok(next.expect("the check withdrew past its script"))
+    }
+}
+
+/// An abandoned request from the build line to line 3.
+fn abandoned_request() -> LineReading {
+    stored(
+        LineStage::AdvanceRequested {
+            from: line(OWN),
+            to: line(3),
+        },
+        AdvanceHolder::Abandoned,
+    )
+}
+
+/// The worker check of line 2 over `port`.
+async fn worker_check(port: &ScriptedPort) -> Result<(), LineCheckError> {
+    run_line_check(port, line(OWN), LineRole::Worker, LineCheckMode::Install).await
+}
+
+/// A withdraw that found no request (another worker withdrew first) reads
+/// again, and the settled line of the second read admits the worker.
+#[tokio::test]
+async fn a_withdraw_that_found_no_request_reads_again_and_a_settled_line_admits() {
+    let port = ScriptedPort::new(
+        vec![
+            abandoned_request(),
+            stored(
+                LineStage::Settled { line: line(OWN) },
+                AdvanceHolder::Abandoned,
+            ),
+        ],
+        vec![WithdrawAnswer::NotRequested],
+    );
+
+    worker_check(&port)
+        .await
+        .expect("the second read admits the worker");
+
+    assert_eq!(port.reads_made(), 2);
+}
+
+/// Each of the two reads finds an abandoned request that its withdraw then
+/// does not find: the check ends with `Changed` after two reads, and a later
+/// start reads again.
+#[tokio::test]
+async fn two_withdraws_that_found_no_request_end_the_check_as_changed() {
+    let port = ScriptedPort::new(
+        vec![abandoned_request(), abandoned_request()],
+        vec![WithdrawAnswer::NotRequested, WithdrawAnswer::NotRequested],
+    );
+
+    let checked = worker_check(&port).await;
+
+    assert!(
+        matches!(checked, Err(LineCheckError::Changed)),
+        "{checked:?}"
+    );
+    assert_eq!(port.reads_made(), LINE_CHECK_READS);
+    assert_eq!(LINE_CHECK_READS, 2);
+}
+
+/// A holder that took the advance, or migrations that started, between the
+/// read and the withdraw: the worker is superseded and reads no more.
+#[tokio::test]
+async fn a_withdraw_that_meets_a_live_advance_supersedes_the_worker() {
+    for answer in [WithdrawAnswer::HolderLive, WithdrawAnswer::MigrationStarted] {
+        let port = ScriptedPort::new(vec![abandoned_request()], vec![answer]);
+
+        let checked = worker_check(&port).await;
+
+        assert_eq!(
+            refusal_of(checked),
+            ReleaseLineRefusal::Superseded {
+                own: line(OWN),
+                to: line(3),
+            },
+            "{answer:?}"
+        );
+        assert_eq!(port.reads_made(), 1, "{answer:?}");
+    }
+}
+
+/// A withdraw that withdrew the request admits the worker after one read.
+#[tokio::test]
+async fn a_withdraw_that_withdrew_admits_the_worker() {
+    let port = ScriptedPort::new(vec![abandoned_request()], vec![WithdrawAnswer::Withdrawn]);
+
+    worker_check(&port)
+        .await
+        .expect("the withdraw admits the worker");
+
+    assert_eq!(port.reads_made(), 1);
+}
+
+/// The read under the install lock: the same table in install mode, and a
+/// withdraw that the check before the lock would have run is a change.
+#[test]
+fn the_read_under_the_install_lock_continues_refuses_or_names_a_change() {
+    let own = line(OWN);
+    assert_eq!(
+        line_verdict_under_install_lock(LineReading::NotSettled, own, LineRole::Other),
+        LockedLineVerdict::Continue
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(LineReading::NoLineTable, own, LineRole::Worker),
+        LockedLineVerdict::Continue
+    );
+    let settled_older = LineStage::Settled { line: line(1) };
+    assert_eq!(
+        line_verdict_under_install_lock(
+            stored(settled_older, AdvanceHolder::Abandoned),
+            own,
+            LineRole::Other,
+        ),
+        LockedLineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::Stage(settled_older),
+            own,
+        })
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(abandoned_request(), own, LineRole::Worker),
+        LockedLineVerdict::Changed
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(abandoned_request(), own, LineRole::Other),
+        LockedLineVerdict::Continue
+    );
+}
+
+// ---------------------------------------------------------------------------
 // On a database
 // ---------------------------------------------------------------------------
 
@@ -495,33 +664,9 @@ async fn a_database_with_no_line_table_admits_an_install_only() {
 // The schema step of the broker, per schema mode
 // ---------------------------------------------------------------------------
 
-/// `MigrateAndValidate`: the line is read before any migration; a database
-/// that migrates away from this build's line refuses the install with
-/// `ReleaseLine`, not retryable.
-#[tokio::test]
-async fn an_installing_broker_reads_the_line_before_any_migration() {
-    let pool = migrated_pool().await;
-    begin_advance_past_this_build(&pool).await;
-    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
-    assert_eq!(
-        broker.schema_initialization_mode(),
-        SchemaInitializationMode::MigrateAndValidate
-    );
-
-    let refused = broker
-        .ensure_schema_initialized()
-        .await
-        .expect_err("the line refuses the install");
-
-    assert!(
-        matches!(
-            refused,
-            BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own, .. }) if own == RELEASE_LINE
-        ),
-        "{refused:?}"
-    );
-    assert!(!refused.is_retryable());
-}
+// `MigrateAndValidate` reads the line before the install lock and again
+// under it, before any migration: see the release line tests of
+// `broker::migrations::tests`, which run on a database at a chain prefix.
 
 /// `ObserveOnly` (the core mode of `ASSUME_INITIALIZED` too): no schema
 /// statement runs, but the first operation of each handle reads the line

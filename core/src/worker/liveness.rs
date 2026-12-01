@@ -20,12 +20,18 @@
 //!   statement bound, and opens it again after a loss with the listener's
 //!   reconnect backoff.
 //! - Each probe reads the stored release line (the line watch,
-//!   [`LineWatcher`]), and so does each take that the line refuses. An
+//!   [`LineWatcher`]; `horsies_release_line_stage()`, which reads no
+//!   `pg_locks`), and so does each take that the line refuses. A server
+//!   refusal of that read (an SQLSTATE of a statement error) confirms the
+//!   session and is logged; a connection failure or a timeout is a loss. An
 //!   advance requested from the worker's line stops the worker: it drains,
-//!   deletes its own liveness row while it holds the lock, and exits with
-//!   [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]. A database that moved past the
-//!   worker's line while it ran makes the watchdog fail closed with the same
-//!   code.
+//!   deletes its own liveness row while it holds the lock when its stop was
+//!   clean ([`WorkerStop`]), and exits with
+//!   [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]. A database at no settled line or
+//!   at a line below the worker's stops it the same way, keeps its row, and
+//!   ends it with the refusal of that line ([`LivenessEnd::LineNotAdmitted`]).
+//!   A database that moved past the worker's line while it ran makes the
+//!   watchdog fail closed with [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
 //! - A lock that another session holds counts as held: only this worker
 //!   uses the key, so that session is an earlier session of this worker
 //!   that the server has not ended yet. After a lock statement that failed
@@ -79,13 +85,13 @@ use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 
 use crate::broker::core_rows::RowDecodeError;
-use crate::broker::release_line::{line_stage_of_rows, LineStage, ReleaseLine, RELEASE_LINE_STAGE};
+use crate::broker::release_line::{line_stage_of_rows, LineStage, ReleaseLine, RELEASE_LINE_PROBE};
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::PostgresConfig;
 use crate::db::{
-    parse_connection_url, ConnectPlan, ConnectPlanError, ConnectionEnvironment, EnvironmentError,
-    LockSession, Row, SessionLockFailure, Transience, UrlError, SESSION_LOCK_RECONNECT_FIRST,
-    SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
+    error_scope, parse_connection_url, ConnectPlan, ConnectPlanError, ConnectionEnvironment,
+    EnvironmentError, ErrorScope, LockSession, Row, SessionLockFailure, Transience, UrlError,
+    SESSION_LOCK_RECONNECT_FIRST, SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 use crate::process_exit::ProcessExit;
 use crate::worker::held_ends::HeldEnds;
@@ -558,9 +564,10 @@ pub(crate) struct RunningLivenessLock {
     shared: SharedConfirmation,
     /// What the line watch has seen, read by the stop.
     line: LineWatcher,
-    /// The deadline of the stop, set before the cancel of the holder: the
-    /// end of the liveness row of a superseded worker runs within it.
-    stop_deadline: Arc<OnceLock<tokio::time::Instant>>,
+    /// The stop, set before the cancel of the holder: the end of the
+    /// liveness row of a superseded worker runs within its deadline, and
+    /// only after a clean stop.
+    stop_request: Arc<OnceLock<StopRequest>>,
     holder_cancel: CancellationToken,
     released: oneshot::Receiver<()>,
     watch_stop: Sender<()>,
@@ -573,10 +580,53 @@ pub(crate) enum LivenessEnd {
     /// The lock was released; the liveness row stays for the sweep.
     Released,
     /// An advance of the release line from the worker's line to `to` was
-    /// requested: the holder tried to end the liveness row before the lock
-    /// was released. The worker exits with
+    /// requested: after a clean stop the holder tried to end the liveness
+    /// row before the lock was released. The worker exits with
     /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
     Superseded { to: ReleaseLine },
+    /// The line watch read `stored`, a database at no settled line or at a
+    /// line below the worker's: the worker stopped claiming and drained. The
+    /// lock was released and the liveness row stays for the sweep. The
+    /// worker ends with the refusal of that line.
+    LineNotAdmitted { stored: LineStage },
+}
+
+/// What the stop of the worker left, given to [`RunningLivenessLock::stop`]:
+/// the liveness row of a superseded worker is deleted only after a clean
+/// stop, so the owner-gone rule still recovers the rows that an unclean
+/// stop left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkerStop {
+    /// Every end was written, no claimed row was left, and the runner
+    /// heartbeats did not fail closed.
+    Clean,
+    /// The stop left work that a recovery rule ends.
+    LeftWork(LeftWork),
+}
+
+/// The work that an unclean stop left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeftWork {
+    /// The outcome write drain cancelled writes with ends that were not
+    /// settled.
+    UnsettledEnds,
+    /// The close of the finalize batcher left rows in a cancelled statement
+    /// (commit unknown) or not sent.
+    BatchRowsLeft,
+    /// The release of the rows still claimed at the stop did not end with
+    /// none left.
+    ClaimsLeft,
+    /// The runner heartbeats failed closed.
+    RunnerBeatsFailedClosed,
+    /// The start of the worker failed.
+    StartFailed,
+}
+
+/// The stop as the holder reads it: its deadline and what it left.
+#[derive(Debug, Clone, Copy)]
+struct StopRequest {
+    deadline: tokio::time::Instant,
+    worker: WorkerStop,
 }
 
 /// A started liveness lock, and the holder task that the worker supervises
@@ -651,7 +701,7 @@ pub(crate) async fn start_liveness_lock(
     );
     let view = shared.clone();
     let holder_cancel = CancellationToken::new();
-    let stop_deadline = Arc::new(OnceLock::new());
+    let stop_request = Arc::new(OnceLock::new());
     let (released_sender, released) = oneshot::channel();
     let holder = tokio::spawn(
         hold_then_release(
@@ -664,7 +714,7 @@ pub(crate) async fn start_liveness_lock(
                 shared,
                 regained,
                 line: line.clone(),
-                stop_deadline: Arc::clone(&stop_deadline),
+                stop_request: Arc::clone(&stop_request),
                 cancel: holder_cancel.clone(),
             },
             session,
@@ -678,7 +728,7 @@ pub(crate) async fn start_liveness_lock(
         running: RunningLivenessLock {
             shared: view,
             line,
-            stop_deadline,
+            stop_request,
             holder_cancel,
             released,
             watch_stop,
@@ -697,10 +747,11 @@ impl RunningLivenessLock {
 
     /// Stop the watchdog, then the holder, and wait at most the statement
     /// bound for its connection to close: the server then releases the lock.
-    /// When the line watch saw an advance requested from the worker's line,
-    /// the holder first ends the liveness row, within the same bound. Call
-    /// it after every task of the worker ended.
-    pub(crate) async fn stop(self) -> LivenessEnd {
+    /// When the line watch saw an advance requested from the worker's line
+    /// and `worker` is [`WorkerStop::Clean`], the holder first ends the
+    /// liveness row, within the same bound. Call it after every task of the
+    /// worker ended.
+    pub(crate) async fn stop(self, worker: WorkerStop) -> LivenessEnd {
         // A send error means the watchdog already ended.
         let _sent = self.watch_stop.send(());
         let watch = self.watch;
@@ -718,7 +769,7 @@ impl RunningLivenessLock {
         }
         let deadline = tokio::time::Instant::now() + SESSION_LOCK_STATEMENT_BOUND;
         // Set once, here: a second set cannot happen, the stop takes self.
-        let _first = self.stop_deadline.set(deadline);
+        let _first = self.stop_request.set(StopRequest { deadline, worker });
         self.holder_cancel.cancel();
         match tokio::time::timeout_at(deadline, self.released).await {
             Ok(Ok(())) => {}
@@ -737,6 +788,7 @@ impl RunningLivenessLock {
         }
         match self.line.seen() {
             LineSeen::Draining { to } => LivenessEnd::Superseded { to },
+            LineSeen::NotAdmitted { stored } => LivenessEnd::LineNotAdmitted { stored },
             LineSeen::AtOwnLine | LineSeen::AdvancedWhileRunning { .. } => LivenessEnd::Released,
         }
     }
@@ -757,8 +809,9 @@ struct Holder {
     regained: HeldEnds,
     /// The line watch, fed by each probe and each refused take.
     line: LineWatcher,
-    /// The deadline of the stop ([`RunningLivenessLock::stop`]).
-    stop_deadline: Arc<OnceLock<tokio::time::Instant>>,
+    /// The stop ([`RunningLivenessLock::stop`]); not set when the holder is
+    /// cancelled from elsewhere.
+    stop_request: Arc<OnceLock<StopRequest>>,
     cancel: CancellationToken,
 }
 
@@ -898,7 +951,20 @@ async fn hold_session(
                     holder.confirm(started);
                     note_line_read(holder, read);
                 }
-                Err(failure) => return HoldEnd::Lost(failure.to_string()),
+                Err(failure) => match probe_failure(&failure) {
+                    ProbeFailure::LineNotRead => {
+                        // The server answered: the session lives and holds
+                        // the lock. The watch keeps what it saw.
+                        holder.confirm(started);
+                        tracing::error!(
+                            worker_id = %holder.worker_id,
+                            %failure,
+                            "the liveness probe did not read the release line: {failure}; the \
+                             session answered, so the lock stays confirmed",
+                        );
+                    }
+                    ProbeFailure::SessionLost => return HoldEnd::Lost(failure.to_string()),
+                },
             },
             LockTake::HeldElsewhere => match session.take().await {
                 Ok(answer) => {
@@ -931,22 +997,89 @@ async fn hold_session(
 }
 
 /// The probe of a session that holds the lock: one read of the stored
-/// release line, within the statement bound of the session. A row that
-/// does not decode still confirms the session.
+/// release line ([`RELEASE_LINE_PROBE`], no `pg_locks` scan), within the
+/// statement bound of the session. A row that does not decode still
+/// confirms the session.
 ///
-/// Errors: the [`SessionLockFailure`] of the read.
+/// Errors: the [`SessionLockFailure`] of the read ([`probe_failure`] tells
+/// a refusal from a loss).
 async fn read_line(
     session: &LockSession<LivenessTakeStatement>,
 ) -> Result<Result<LineStage, RowDecodeError>, SessionLockFailure> {
+    let statement = &RELEASE_LINE_PROBE;
     let rows = session
         .query_within(
-            RELEASE_LINE_STAGE.name(),
-            RELEASE_LINE_STAGE.sql(),
+            statement.name(),
+            statement.sql(),
             &[],
             SESSION_LOCK_STATEMENT_BOUND,
         )
         .await?;
-    Ok(line_stage_of_rows(&rows))
+    Ok(line_stage_of_rows(&rows, statement))
+}
+
+/// What a failed line read of the probe says about the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeFailure {
+    /// The server refused the statement and the session lives (for example
+    /// 42883 after a restore to an older schema, 42501, 57014): the lock is
+    /// held; the line was not read.
+    LineNotRead,
+    /// The connection failed, the session ended, or the read met its bound:
+    /// the lock counts as lost.
+    SessionLost,
+}
+
+/// The SQLSTATE classes of a server error that ends or breaks the session:
+/// connection exceptions (`08`) and operator intervention that ends the
+/// session (`57P`).
+const SESSION_ENDING_SQLSTATE_PREFIXES: [&str; 2] = ["08", "57P"];
+
+/// What `failure`, the failure of the probe's line read, says about the
+/// session. Pure.
+///
+/// - A server error of statement scope (severity ERROR or lower) whose
+///   SQLSTATE is outside [`SESSION_ENDING_SQLSTATE_PREFIXES`]:
+///   [`ProbeFailure::LineNotRead`].
+/// - Every other failure (a FATAL or PANIC, a session-ending SQLSTATE, a
+///   failure with no server error, a timeout, a connect failure, an answer
+///   outside the contract): [`ProbeFailure::SessionLost`].
+fn probe_failure(failure: &SessionLockFailure) -> ProbeFailure {
+    let server_error = match failure {
+        SessionLockFailure::Statement { error, .. } => error.as_db_error(),
+        SessionLockFailure::Connect(_)
+        | SessionLockFailure::TimedOut { .. }
+        | SessionLockFailure::Answer(_) => None,
+    };
+    match server_error {
+        Some(server_error) => match (
+            error_scope(server_error),
+            session_ending_sqlstate(server_error.code().code()),
+        ) {
+            (ErrorScope::Statement, SqlStateScope::Statement) => ProbeFailure::LineNotRead,
+            (ErrorScope::Session, _) | (_, SqlStateScope::Session) => ProbeFailure::SessionLost,
+        },
+        None => ProbeFailure::SessionLost,
+    }
+}
+
+/// What a SQLSTATE says it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SqlStateScope {
+    Statement,
+    Session,
+}
+
+/// The scope of SQLSTATE `code` by [`SESSION_ENDING_SQLSTATE_PREFIXES`].
+/// Pure.
+fn session_ending_sqlstate(code: &str) -> SqlStateScope {
+    match SESSION_ENDING_SQLSTATE_PREFIXES
+        .iter()
+        .any(|prefix| code.starts_with(prefix))
+    {
+        true => SqlStateScope::Session,
+        false => SqlStateScope::Statement,
+    }
 }
 
 /// Feed one probe read to the line watch. A row that does not decode is
@@ -967,6 +1100,9 @@ fn note_line_read(holder: &Holder, read: Result<LineStage, RowDecodeError>) {
 enum RowEnd {
     /// The row was deleted while this session held the lock.
     Ended,
+    /// The worker owns a CLAIMED or RUNNING row: nothing was deleted, and
+    /// the owner-gone rule recovers those rows after the lock is released.
+    OwnsRows,
     /// This session did not hold the lock, or the row held another
     /// generation: nothing was deleted.
     NotHeld,
@@ -989,6 +1125,7 @@ fn row_end_of(rows: &[Row]) -> Result<RowEnd, String> {
         .map_err(|error| format!("column answer: {error}"))?;
     match answer.as_str() {
         "ENDED" => Ok(RowEnd::Ended),
+        "OWNS_ROWS" => Ok(RowEnd::OwnsRows),
         "NOT_HELD" => Ok(RowEnd::NotHeld),
         other => Err(format!("horsies_end_worker_liveness answered {other:?}")),
     }
@@ -997,10 +1134,12 @@ fn row_end_of(rows: &[Row]) -> Result<RowEnd, String> {
 /// At the stop of a worker whose line watch saw an advance requested from
 /// its line: delete its liveness row on `session` while the session holds
 /// the lock (`take` is [`LockTake::Taken`]), within the deadline of the
-/// stop. The drain wait of the advance then waits for no owner-gone span of
-/// this worker. A row that stays (another session of this worker holds the
-/// lock, the statement failed or met the deadline) is logged; the sweep and
-/// the owner-gone rule handle it. Nothing to do for any other line state.
+/// stop, when the stop was clean ([`WorkerStop::Clean`]). The drain wait of
+/// the advance then waits for no owner-gone span of this worker. A row that
+/// stays (an unclean stop, a holder cancelled with no stop request, another
+/// session of this worker holds the lock, the worker owns rows, the
+/// statement failed or met the deadline) is logged; the sweep and the
+/// owner-gone rule handle it. Nothing to do for any other line state.
 async fn end_row_of_superseded(
     holder: &Holder,
     session: &LockSession<LivenessTakeStatement>,
@@ -1008,7 +1147,37 @@ async fn end_row_of_superseded(
 ) {
     let to = match holder.line.seen() {
         LineSeen::Draining { to } => to,
-        LineSeen::AtOwnLine | LineSeen::AdvancedWhileRunning { .. } => return,
+        LineSeen::AtOwnLine
+        | LineSeen::NotAdmitted { .. }
+        | LineSeen::AdvancedWhileRunning { .. } => return,
+    };
+    let deadline = match holder.stop_request.get().copied() {
+        Some(StopRequest {
+            deadline,
+            worker: WorkerStop::Clean,
+        }) => deadline,
+        Some(StopRequest {
+            worker: WorkerStop::LeftWork(left),
+            ..
+        }) => {
+            tracing::warn!(
+                worker_id = %holder.worker_id,
+                target_line = %to,
+                left = ?left,
+                "the liveness row of the superseded worker stays: its stop left work ({left:?}); \
+                 the owner-gone rule recovers its rows, and the advance waits its owner-gone span",
+            );
+            return;
+        }
+        None => {
+            tracing::warn!(
+                worker_id = %holder.worker_id,
+                target_line = %to,
+                "the liveness row of the superseded worker stays: the holder ended with no stop \
+                 request",
+            );
+            return;
+        }
     };
     match take {
         LockTake::Taken => {}
@@ -1022,13 +1191,6 @@ async fn end_row_of_superseded(
             return;
         }
     }
-    // The stop sets its deadline before it cancels the holder; a cancel from
-    // elsewhere (a test of the holder) gets one statement bound from now.
-    let deadline = holder
-        .stop_deadline
-        .get()
-        .copied()
-        .unwrap_or_else(|| tokio::time::Instant::now() + SESSION_LOCK_STATEMENT_BOUND);
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
     let ended = session
         .query_within(
@@ -1046,7 +1208,7 @@ async fn end_row_of_superseded(
             target_line = %to,
             "the liveness row of the superseded worker is deleted; its lock is released next",
         ),
-        Ok(end @ (RowEnd::NotHeld | RowEnd::NoRow)) => tracing::warn!(
+        Ok(end @ (RowEnd::OwnsRows | RowEnd::NotHeld | RowEnd::NoRow)) => tracing::warn!(
             worker_id = %holder.worker_id,
             target_line = %to,
             answer = ?end,
@@ -1073,7 +1235,7 @@ fn run_watch(context: &WatchContext, stop: &Receiver<()>) {
         }
         match context.line.seen() {
             LineSeen::AdvancedWhileRunning { stored } => fail_closed_superseded(context, stored),
-            LineSeen::AtOwnLine | LineSeen::Draining { .. } => {}
+            LineSeen::AtOwnLine | LineSeen::Draining { .. } | LineSeen::NotAdmitted { .. } => {}
         }
         let confirmation = context.shared.read();
         let now = Instant::now();

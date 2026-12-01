@@ -547,7 +547,7 @@ pub fn send_error_from_enqueue(
         | BrokerError::ProcessRuntime(_)
         | BrokerError::ReleaseLineAdvanced { .. }
         | BrokerError::ReleaseLine(_)
-        | BrokerError::ReleaseLineChanged { .. }
+        | BrokerError::ReleaseLineChanged
         | BrokerError::RowDecode(_) => TaskSendError::EnqueueFailed {
             task_id,
             payload: Box::new(payload),

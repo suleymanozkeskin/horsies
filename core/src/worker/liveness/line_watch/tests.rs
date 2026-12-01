@@ -117,13 +117,13 @@ fn the_seen_state_moves_only_forward() {
         stored: LineStage::NotSettled,
     };
     let draining = LineSeen::Draining { to };
+    let not_admitted = LineSeen::NotAdmitted {
+        stored: LineStage::NotSettled,
+    };
     let failed = LineSeen::AdvancedWhileRunning { stored: past };
 
     assert_eq!(seen_after(LineSeen::AtOwnLine, at_own), LineSeen::AtOwnLine);
-    assert_eq!(
-        seen_after(LineSeen::AtOwnLine, moved_back),
-        LineSeen::AtOwnLine
-    );
+    assert_eq!(seen_after(LineSeen::AtOwnLine, moved_back), not_admitted);
     assert_eq!(seen_after(LineSeen::AtOwnLine, requested), draining);
     assert_eq!(seen_after(LineSeen::AtOwnLine, advanced), failed);
     // A withdraw during the drain does not undo the stop.
@@ -132,7 +132,13 @@ fn the_seen_state_moves_only_forward() {
         seen_after(draining, LineWatch::AdvanceRequested { to: line(4) }),
         draining
     );
+    assert_eq!(seen_after(draining, moved_back), draining);
     assert_eq!(seen_after(draining, advanced), failed);
+    // A line that moved back keeps its stop over a later read.
+    for watch in [at_own, requested, moved_back] {
+        assert_eq!(seen_after(not_admitted, watch), not_admitted, "{watch:?}");
+    }
+    assert_eq!(seen_after(not_admitted, advanced), failed);
     for watch in [at_own, requested, moved_back] {
         assert_eq!(seen_after(failed, watch), failed, "{watch:?}");
     }
@@ -160,13 +166,13 @@ fn a_request_from_the_worker_line_asks_for_the_stop_once_and_stays() {
     assert_eq!(watcher.seen(), LineSeen::Draining { to: line(3) });
 }
 
-/// A line that moved back, or a request of another line, neither stops the
-/// worker nor changes what the watch saw.
+/// A line that does not admit the worker (no settled line, a line below
+/// it, an advance from a line below it) asks for the stop of the worker at
+/// the first such read; the first stage is kept over later reads, also over
+/// a request of the worker's own line.
 #[test]
-fn a_line_that_does_not_supersede_the_worker_asks_for_no_stop() {
-    let stop = tokio_util::sync::CancellationToken::new();
-    let watcher = LineWatcher::new(line(OWN), stop.clone());
-    for stage in [
+fn a_line_that_does_not_admit_the_worker_asks_for_the_stop_and_stays() {
+    for first in [
         LineStage::NotSettled,
         LineStage::Settled { line: line(1) },
         LineStage::AdvanceRequested {
@@ -174,10 +180,28 @@ fn a_line_that_does_not_supersede_the_worker_asks_for_no_stop() {
             to: line(2),
         },
     ] {
-        watcher.note(stage);
-        assert_eq!(watcher.seen(), LineSeen::AtOwnLine, "{stage:?}");
+        let stop = tokio_util::sync::CancellationToken::new();
+        let watcher = LineWatcher::new(line(OWN), stop.clone());
+
+        watcher.note(first);
+        assert_eq!(
+            watcher.seen(),
+            LineSeen::NotAdmitted { stored: first },
+            "{first:?}"
+        );
+        assert!(stop.is_cancelled(), "{first:?}");
+
+        watcher.note(LineStage::Settled { line: line(OWN) });
+        watcher.note(LineStage::AdvanceRequested {
+            from: line(OWN),
+            to: line(3),
+        });
+        assert_eq!(
+            watcher.seen(),
+            LineSeen::NotAdmitted { stored: first },
+            "{first:?}"
+        );
     }
-    assert!(!stop.is_cancelled());
 }
 
 /// A database that moved past the line is kept, also over a later read of

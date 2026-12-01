@@ -16,9 +16,9 @@
 --   admits no line.
 -- - horsies_release_line_advance_key, horsies_release_line_fence_answer, horsies_release_line_fence,
 --   horsies_release_line_fence_admitting, horsies_release_line_admit_write, horsies_release_line_state,
---   horsies_settle_first_line, horsies_request_line_advance, horsies_live_workers_below_line,
---   horsies_begin_line_migration, horsies_settle_line_advance, horsies_withdraw_line_advance,
---   horsies_end_worker_liveness: new.
+--   horsies_release_line_stage, horsies_settle_first_line, horsies_request_line_advance,
+--   horsies_live_workers_below_line, horsies_begin_line_migration, horsies_settle_line_advance,
+--   horsies_withdraw_line_advance, horsies_end_worker_liveness: new.
 -- - horsies_worker_liveness: four nullable columns (release_line, regain_bound_ms, outage_tolerance_ms,
 --   lock_release_bound_ms), written together at each take. A row of a build before this change holds none of them.
 -- - horsies_take_worker_liveness: takes the worker's release line and its three bounds, checks the line before it
@@ -270,6 +270,25 @@ BEGIN
             ELSE 'ABANDONED'
         END;
 END
+$$;
+
+-- horsies_release_line_stage: the stored release line, with no read of the advance holder lock: the read of the
+-- periodic liveness probe of every worker, which needs no holder.
+--
+-- Guarantee: one row: state, settled_line and target_line of horsies_release_line in the snapshot of this statement.
+-- It reads no pg_locks.
+-- Locks: ACCESS SHARE on horsies_release_line (its SELECT) until the caller's transaction ends. It waits behind a
+--   transition (horsies_begin_line_migration, horsies_settle_line_advance, horsies_settle_first_line) that holds or
+--   waits for ACCESS EXCLUSIVE, at most the lock_timeout of that transition. A reader whose statement bound is
+--   shorter than that lock_timeout (a periodic probe of the line) can meet its own bound while a transition waits.
+-- Returns no row when the table holds no row: no line has settled.
+CREATE FUNCTION horsies_release_line_stage()
+RETURNS TABLE(state text, settled_line integer, target_line integer)
+    LANGUAGE sql STABLE
+    AS $$
+SELECT r.state, r.settled_line, r.target_line
+FROM horsies_release_line r
+WHERE r.only_row
 $$;
 
 -- horsies_settle_first_line: the first row of the table: SETTLED at p_line, the line of the installing build.
@@ -704,9 +723,12 @@ $$;
 -- the liveness lock.
 --
 -- Guarantee:
--- - This session holds the advisory lock of horsies_worker_liveness_key(p_worker_id) (pg_locks of this backend), and
---   the row of p_worker_id holds p_generation: deletes the row; answers ENDED. A peer then never waits an owner-gone
---   span for this worker.
+-- - This session holds the advisory lock of horsies_worker_liveness_key(p_worker_id) (pg_locks of this backend), the
+--   worker owns no CLAIMED or RUNNING row of horsies_tasks, and the row of p_worker_id holds p_generation: deletes the
+--   row; answers ENDED. A peer then never waits an owner-gone span for this worker.
+-- - This session holds the lock and the worker owns a CLAIMED or RUNNING row (its stop left work: an end that was not
+--   written, a claim that was not released): deletes nothing; answers OWNS_ROWS. The row stays, so the owner-gone rule
+--   recovers those rows after the lock is released.
 -- - Otherwise (another session holds the lock, no session holds it, or the row holds another generation or is gone):
 --   deletes nothing; answers NOT_HELD.
 -- - It does not release the lock: the session end does.
@@ -732,6 +754,14 @@ BEGIN
           AND ((l.classid::bigint << 32) | l.objid::bigint) = horsies_worker_liveness_key(p_worker_id)
     ) THEN
         RETURN 'NOT_HELD';
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM horsies_tasks t
+        WHERE t.claimed_by_worker_id = p_worker_id
+          AND t.status IN ('CLAIMED', 'RUNNING')
+    ) THEN
+        RETURN 'OWNS_ROWS';
     END IF;
     DELETE FROM horsies_worker_liveness r
     WHERE r.worker_id = p_worker_id

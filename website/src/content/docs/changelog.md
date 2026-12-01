@@ -15,33 +15,57 @@ there is no migration contract between pre-1.0 versions.
 
 - **Core: the release line check at the first operation, and the line watch
   of a running worker. Breaking.** Every handle reads the stored release line
-  once at its first schema step, before any migration, in every schema mode
-  (`ObserveOnly` and `AssumeInitialized` run no schema statement, but read
-  the line; the Python broker of `ASSUME_INITIALIZED` now calls the core's
-  schema step once, and the Python and TypeScript `install_schema` of those
-  modes read the line before they answer `SchemaInstallNotRun` / `notRun`).
-  A database at a newer line, an older line, an advance from an older or a
-  newer line, or (without an install) no line refuses the process at once
-  with `BrokerError::ReleaseLine` (`ReleaseLineRefusal::Newer`,
-  `NotYetAdvanced` or `Superseded`), not retryable; an advance from the
-  build's line that migrates refuses every process as `Superseded`. A
-  requested advance from the build's line refuses a worker while the advance
-  holder lock is held; when no session holds it (the advance was abandoned)
-  the worker withdraws the request (`horsies_withdraw_line_advance`) and
-  starts; producers continue during the drain and withdraw nothing. A worker
-  whose withdraw meets a changed line twice gets
-  `BrokerError::ReleaseLineChanged` (retryable). An install into a database
-  with no line table (no schema, or a schema before migration 1012) still
-  runs as before and settles the build's line. The liveness probe of a
-  running worker reads the stored line (one statement every 5 s, in place of
-  `SELECT 1`): an advance requested from its line stops the worker, which
-  stops claiming, drains, deletes its own liveness row while it holds the
-  lock, releases the lock and exits with code 82 ("superseded, do not
-  restart"); a database that moved past its line while it ran (it missed the
-  request) makes the worker fail closed with exit code 82: every child that
-  holds a task is killed and the process ends with no drain. A worker
-  refused at its start still ends with the boot cause `DATABASE_REFUSED`
-  and exit code 1.
+  once, before any migration, in every schema mode. For a Rust or TypeScript
+  handle the read runs at its first send, workflow start, result read, task
+  or workflow info read, or health read; for a Python handle at
+  `ensure_schema_initialized` or its first operation; for a worker at its
+  start. A database at a newer line, an older line, an advance from an older
+  or a newer line, or (for a handle that does not install) no line refuses
+  the process at once with `BrokerError::ReleaseLine`
+  (`ReleaseLineRefusal::Newer`, `NotYetAdvanced` or `Superseded`), not
+  retryable; an advance from the build's line that migrates refuses every
+  process as `Superseded`. A requested advance from the build's line refuses
+  a worker while the advance holder lock is held; when no session holds it
+  (the advance was abandoned) the worker withdraws the request
+  (`horsies_withdraw_line_advance`) and starts; producers continue during the
+  drain and withdraw nothing. A stored line that changes during the check
+  gives `BrokerError::ReleaseLineChanged` (retryable).
+  - `ObserveOnly` and `AssumeInitialized` handles still run no schema
+    statement, but they now read the line: such a handle is now refused on an
+    empty database, on a database before migration 1012, on a database of
+    another line, and while an advance from its line migrates, where before
+    it ran. The Python and TypeScript `install_schema` of those modes now
+    connect: a database that cannot be reached gives `SCHEMA_INIT_FAILED`
+    (retryable) where it gave `SchemaInstallNotRun` / `notRun`. The Python
+    scheduler with `ASSUME_INITIALIZED` now waits for the database at its
+    start (`horsies scheduler` retries the schema step with the worker
+    resilience settings), where before it started at once.
+  - An install reads the line before it waits for the install lock, and again
+    under the lock before its first migration: an install that waited while
+    another installer settled another line is refused and applies nothing. An
+    install into a database with no line table (no schema, or a schema before
+    migration 1012) or with no settled line still runs and settles the
+    build's line.
+  - The liveness probe of a running worker reads the stored line (one
+    statement every 5 s, in place of `SELECT 1`; the new function
+    `horsies_release_line_stage()` of migration 1012 reads no `pg_locks`). A
+    server refusal of that read keeps the lock confirmed; a connection failure
+    or a timeout is a lost lock, as before. An advance requested from the
+    worker's line stops the worker: it stops claiming, drains, deletes its own
+    liveness row while it holds the lock (only after a clean stop: every end
+    written, no claimed row left, the runner heartbeats not failed closed;
+    `horsies_end_worker_liveness` now answers `OWNS_ROWS` and keeps the row of
+    a worker that owns a CLAIMED or RUNNING row), releases the lock and exits
+    with code 82 ("superseded, do not restart"); a stop that ends with an
+    error exits with that error. A database at no settled line or at a line
+    below the worker's (the line moved back, for example a restore) stops the
+    worker the same way: it stops claiming, drains, keeps its liveness row and
+    ends with `BrokerError::ReleaseLine` (`NotYetAdvanced`), exit code 1. A
+    database that moved past the worker's line while it ran (it missed the
+    request) makes the worker fail closed with exit code 82: every child that
+    holds a task is killed and the process ends with no drain. A worker
+    refused at its start still ends with the boot cause `DATABASE_REFUSED` and
+    exit code 1.
 
 - **Python: repr and equality of a workflow node stay linear in the chain
   length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a

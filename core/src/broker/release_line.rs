@@ -32,7 +32,10 @@ mod boot;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use boot::{check_line_at_first_operation, LineCheckMode, LineRole};
+pub(crate) use boot::{
+    check_line_at_first_operation, line_reading_of_rows, line_verdict_under_install_lock,
+    LineCheckMode, LineReading, LineRole, LockedLineVerdict, RELEASE_LINE_READING,
+};
 pub use boot::{ReleaseLineRefusal, StoredLine};
 
 /// A release line: 1 to 65535. Frozen.
@@ -230,6 +233,15 @@ pub(crate) static RELEASE_LINE_STAGE: TypedStatement = TypedStatement::new(
     &[],
 );
 
+/// `horsies_release_line_stage()`: the stage columns, with no read of the
+/// advance holder lock (no `pg_locks` scan). The statement of the periodic
+/// liveness probe of every worker. No parameter.
+pub(crate) static RELEASE_LINE_PROBE: TypedStatement = TypedStatement::new(
+    "release_line_probe",
+    "SELECT state, settled_line, target_line FROM horsies_release_line_stage()",
+    &[],
+);
+
 /// SQLSTATEs of a statement that names a function or a table that the
 /// database does not have: `undefined_function` and `undefined_table`.
 const MISSING_OBJECT_SQLSTATES: [&str; 2] = ["42883", "42P01"];
@@ -271,16 +283,19 @@ pub(crate) async fn read_line_stage(
         .query(CheckoutClass::Batch, &bound, deadline)
         .await
         .map_err(StageReadError::Statement)?;
-    line_stage_of_rows(&rows).map_err(StageReadError::RowDecode)
+    line_stage_of_rows(&rows, statement).map_err(StageReadError::RowDecode)
 }
 
-/// The stage of the rows of [`RELEASE_LINE_STAGE`]: no row is
+/// The stage of the rows of `statement`, [`RELEASE_LINE_STAGE`] or
+/// [`RELEASE_LINE_PROBE`] (the same three columns): no row is
 /// [`LineStage::NotSettled`]. Pure.
 ///
 /// Errors: more than one row, a column that does not decode, or a row
 /// that [`LineStage::decode`] refuses.
-pub(crate) fn line_stage_of_rows(rows: &[Row]) -> Result<LineStage, RowDecodeError> {
-    let statement = &RELEASE_LINE_STAGE;
+pub(crate) fn line_stage_of_rows(
+    rows: &[Row],
+    statement: &TypedStatement,
+) -> Result<LineStage, RowDecodeError> {
     let row = match rows {
         [] => return Ok(LineStage::NotSettled),
         [row] => row,

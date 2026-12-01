@@ -355,6 +355,7 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
             "horsies_release_line_fence",
             "horsies_release_line_admit_write",
             "horsies_release_line_state",
+            "horsies_release_line_stage",
             "horsies_settle_first_line",
             "horsies_request_line_advance",
             "horsies_live_workers_below_line",

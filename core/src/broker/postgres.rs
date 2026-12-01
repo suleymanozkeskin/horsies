@@ -1349,9 +1349,13 @@ impl PostgresBroker {
             pool.caller_work_deadline(),
         )
         .await?;
+        // The install reads the line again under the install lock, before
+        // its first migration: another installer can settle its own line
+        // while this one waits for the lock.
         crate::broker::migrations::install_schema_on(
             open.pools().session_work(),
             self.client_family,
+            role,
             crate::broker::migrations::InstallLockPlan::fleet(),
             self.statement_log,
         )
