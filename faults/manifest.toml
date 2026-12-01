@@ -65,10 +65,20 @@ cell = "task-end-once/stale-attempt"
 guarantee = "task-end-once"
 client = "python"
 runner = "harness-row"
-id = "L5"
+id = "L5-after-beats-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): asserts late attempt 1 cannot alter terminal task state after SIGCONT"
+note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] claim-lease bounds before attempt 2 started_at, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
+
+[[entry]]
+cell = "task-end-once/stale-attempt"
+guarantee = "task-end-once"
+client = "python"
+runner = "harness-row"
+id = "L5-before-first-beat-isolated-retryable"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame claim lease exits child with code 83 inside [lower, upper] bounds before attempt 2 started_at, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
 
 [[entry]]
 cell = "task-end-once/fence-logic"
@@ -371,10 +381,20 @@ cell = "crash-at-most-once/stalled-parent"
 guarantee = "crash-at-most-once"
 client = "python"
 runner = "harness-row"
-id = "L5"
+id = "L5-after-beats-isolated-default"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): SIGSTOP worker parent past stale threshold with default no-retry ISOLATED policy; asserts FAILED (WORKER_CRASHED) with 1 attempt only and no attempt 2, and observes whether attempt 1 body resumes while parent is stopped (AMBER under documented limit when observed; not required for GREEN)"
+note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED default no-retry policy (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed claim-lease bounds, task ends FAILED (WORKER_CRASHED) with 1 attempt only, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
+
+[[entry]]
+cell = "crash-at-most-once/stalled-parent"
+guarantee = "crash-at-most-once"
+client = "python"
+runner = "harness-row"
+id = "L5-before-first-beat-isolated-default"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED default no-retry policy (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame claim lease exits child with code 83 inside [lower, upper] bounds, task ends FAILED (WORKER_CRASHED) with 1 attempt only, post-SIGCONT parent exits 79 (0 restarts), and attempt-1 history row is unchanged"
 
 [[entry]]
 cell = "crash-at-most-once/at-drain"
@@ -618,20 +638,60 @@ cell = "no-overlapping-attempts/stalled-parent"
 guarantee = "no-overlapping-attempts"
 client = "python"
 runner = "harness-row"
-id = "L5"
+id = "L5-after-beats-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): measures stalled-parent overlap on ISOLATED retryable (row is AMBER under documented limit, does not prove no overlap) and asserts fenced store commits [2] with stale attempt 1 refused"
+note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed claim-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap, single unfenced write [2], single fenced commit [2])"
+
+[[entry]]
+cell = "no-overlapping-attempts/stalled-parent"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L5-before-first-beat-isolated-retryable"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves initial run-frame claim lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap, single unfenced write [2], single fenced commit [2])"
 
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent-modes"
 guarantee = "no-overlapping-attempts"
 client = "python"
 runner = "harness-row"
-id = "L5"
+id = "L5-after-beats-shared-async"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): SIGSTOP worker parent past stale threshold across SHARED_ASYNC and SHARED_THREAD children; measures the stalled-parent overlap (row is AMBER under documented limit, does not prove no overlap) and asserts fenced store commits [2] with stale attempt 1 refused"
+note = "SIGSTOP worker parent after derived runner beat passes on SHARED_ASYNC (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed claim-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
+
+[[entry]]
+cell = "no-overlapping-attempts/stalled-parent-modes"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L5-after-beats-shared-thread"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGSTOP worker parent after derived runner beat passes on SHARED_THREAD (worker connects through Toxiproxy in this stack; no toxic set): proves child exits with code 83 inside [lower, upper] renewed claim-lease bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
+
+[[entry]]
+cell = "no-overlapping-attempts/stalled-parent-modes"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L5-before-first-beat-shared-async"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on SHARED_ASYNC (worker connects through Toxiproxy in this stack; no toxic set): proves ParentFrame::SharedRun initial claim lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
+
+[[entry]]
+cell = "no-overlapping-attempts/stalled-parent-modes"
+guarantee = "no-overlapping-attempts"
+client = "python"
+runner = "harness-row"
+id = "L5-before-first-beat-shared-thread"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on SHARED_THREAD (worker connects through Toxiproxy in this stack; no toxic set): proves ParentFrame::SharedRun initial claim lease exits child with code 83 inside [lower, upper] bounds strictly before attempt 2 started_at on PostgreSQL clock with named margin (zero overlap)"
 
 [[entry]]
 cell = "no-overlapping-attempts/blackhole"
@@ -840,10 +900,20 @@ cell = "fencing-token/stalled-overlap"
 guarantee = "fencing-token"
 client = "python"
 runner = "harness-row"
-id = "L5"
+id = "L5-after-beats-isolated-retryable"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): asserts monotonically greater fencing token on attempt 2, single fenced commit [2], and stale attempt 1 refusal [1]"
+note = "SIGSTOP worker parent after derived runner beat passes on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves monotonically greater fencing token on attempt 2, single fenced commit [2], and zero attempt 1 overlap after child claim-lease exit (code 83)"
+
+[[entry]]
+cell = "fencing-token/stalled-overlap"
+guarantee = "fencing-token"
+client = "python"
+runner = "harness-row"
+id = "L5-before-first-beat-isolated-retryable"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "SIGSTOP worker parent before first runner beat pass (0 runner heartbeats in DB) on ISOLATED retryable (worker connects through Toxiproxy in this stack; no toxic set): proves monotonically greater fencing token on attempt 2, single fenced commit [2], and zero attempt 1 overlap after initial run-frame claim-lease exit (code 83)"
 
 # === crash-detected ===
 

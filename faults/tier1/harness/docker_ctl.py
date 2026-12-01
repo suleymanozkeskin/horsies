@@ -67,6 +67,66 @@ class ChildProcState(str, Enum):
     PROBE_FAILED = 'PROBE_FAILED'
 
 
+_PROC_STAT_EXIT_CODE_FIELD_INDEX = 49
+
+
+@dataclass(frozen=True, slots=True)
+class ProcStatSample:
+    """Closed result of sampling Linux ``/proc/<pid>/stat``.
+
+    Unlike :func:`classify_proc_state_sample`, this distinguishes stopped
+    (``T``/``t`` -> ``STOPPED_OR_ZOMBIE``) from terminated/zombie
+    (``Z``/``X``/``x`` or absent ``/proc/<pid>/stat`` -> ``GONE``) and decodes
+    Linux field 52 (``waitpid(2)`` exit status) when present on a zombie/dead
+    entry so claim-lease exits can be attributed to exit code 83.
+    """
+
+    state: ChildProcState
+    raw_code: str | None = None
+    exit_code: int | None = None
+    term_signal: int | None = None
+
+
+def parse_proc_stat_sample(rc: int, stdout: str) -> ProcStatSample:
+    """Parse ``/proc/<pid>/stat`` probe ``(rc, stdout)`` into a closed ``ProcStatSample``. Pure."""
+    if rc != 0:
+        return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+    text = stdout.strip()
+    if not text or text == 'GONE':
+        return ProcStatSample(state=ChildProcState.GONE)
+    if ')' not in text:
+        return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+    fields = text.rsplit(')', 1)[1].split()
+    if not fields:
+        return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+    raw_code = fields[0]
+    if len(raw_code) != 1 or not raw_code.isalpha():
+        return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+    if raw_code in ('Z', 'X', 'x'):
+        exit_code: int | None = None
+        term_signal: int | None = None
+        if len(fields) > _PROC_STAT_EXIT_CODE_FIELD_INDEX:
+            try:
+                raw_wait = int(fields[_PROC_STAT_EXIT_CODE_FIELD_INDEX])
+            except ValueError:
+                raw_wait = None
+            if raw_wait is not None:
+                sig = raw_wait & 0x7F
+                if sig == 0:
+                    exit_code = (raw_wait >> 8) & 0xFF
+                elif sig != 0x7F:
+                    term_signal = sig
+        return ProcStatSample(
+            state=ChildProcState.GONE,
+            raw_code=raw_code,
+            exit_code=exit_code,
+            term_signal=term_signal,
+        )
+    if raw_code in ('T', 't'):
+        return ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code=raw_code)
+    return ProcStatSample(state=ChildProcState.RUNNING, raw_code=raw_code)
+
+
 def classify_proc_state_sample(rc: int, stdout: str) -> ChildProcState:
     """Classify ``proc_state`` shell probe ``(rc, stdout)`` into a closed ``ChildProcState``. Pure."""
     if rc != 0:
@@ -548,6 +608,24 @@ class DockerCtl:
         except Exception:
             return ChildProcState.PROBE_FAILED
         return classify_proc_state_sample(rc, out)
+
+    def sample_proc_stat(self, service: str, pid: int) -> ProcStatSample:
+        """Sample ``/proc/<pid>/stat``, distinguishing stopped, gone/zombie (+ exit code), and probe failure."""
+        script = (
+            'p="/proc/$1/stat"; '
+            'if [ ! -e "$p" ]; then echo GONE; exit 0; fi; '
+            'out=$(cat "$p" 2>/dev/null) || { '
+            'if [ ! -e "$p" ]; then echo GONE; exit 0; else exit 2; fi; }; '
+            'printf "%s\\n" "$out"'
+        )
+        try:
+            rc, out = self.exec_run(
+                service,
+                ['/bin/sh', '-c', script, '--', str(pid)],
+            )
+        except Exception:
+            return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+        return parse_proc_stat_sample(rc, out)
 
     def inspect_cpu_quota(self, service: str) -> CpuQuotaInfo:
         """Return ``HostConfig.CpuPeriod`` and ``HostConfig.CpuQuota`` for ``service``."""
