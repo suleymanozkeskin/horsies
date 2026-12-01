@@ -227,7 +227,7 @@ fn an_init_frame_of_version_three_is_a_named_mismatch() {
 assert isinstance(refused, core.ParentProtocolMismatch), refused
 assert refused.received == 3
 assert refused.expected == core.protocol_numbers().protocol_version
-assert refused.expected == 6
+assert refused.expected == 7
 ",
             &[("meta", meta), ("body", body)],
         )

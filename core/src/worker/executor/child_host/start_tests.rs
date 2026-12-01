@@ -379,7 +379,7 @@ async fn a_start_reports_the_started_at_that_it_wrote() {
             assert_eq!(workflow, RunWorkflow::NotInWorkflow);
         }
         Started::Stopped(reason) => panic!("a held claim starts, not {reason:?}"),
-        Started::Defect(defect) => panic!("a held claim starts: {}", defect.error),
+        Started::Refused(refusal) => panic!("a held claim starts: {}", refusal.error),
     }
     remove_task(&pool, task_id).await;
 }
@@ -482,14 +482,14 @@ async fn claim_of(
 }
 
 /// A start that committed and whose answer does not decode cannot be
-/// cleared by a resend: it is a defect ([`Started::Defect`]), not an
-/// unconfirmed start. The caller ends the child, so the worker records the
-/// attempt `WORKER_CRASHED` under the retry policy; an unconfirmed start
-/// would release the RUNNING row with no attempt charged, and the next
-/// claim would meet the same answer again, with no bound. The child sends
-/// no write after the failed start: the row stays RUNNING at its claim.
+/// cleared by a resend: it is refused for good ([`Started::Refused`]), not
+/// an unconfirmed start. The run ends `START_REFUSED`, and the worker charges
+/// the attempt under the retry policy; an unconfirmed start would release
+/// the RUNNING row with no attempt charged, and the next claim would meet
+/// the same answer again, with no bound. The child sends no write after the
+/// failed start: the row stays RUNNING at its claim.
 #[tokio::test]
-async fn a_start_whose_answer_does_not_decode_is_a_defect_not_a_release() {
+async fn a_start_whose_answer_does_not_decode_is_refused_not_released() {
     let pool = migrated_pool().await;
     let (task_id, generation) = seed_claimed(&pool, false).await;
     start_stand_ins::replace_the_start(&pool, start_stand_ins::UNDECODABLE_START).await;
@@ -500,14 +500,14 @@ async fn a_start_whose_answer_does_not_decode_is_a_defect_not_a_release() {
         .await
         .expect("the start ends within its bound");
 
-    let Started::Defect(defect) = started else {
-        panic!("a start whose answer does not decode is a defect");
+    let Started::Refused(refusal) = started else {
+        panic!("a start whose answer does not decode is refused for good");
     };
-    assert_eq!(defect.task_id, task_id);
+    assert_eq!(refusal.task_id, task_id);
     assert!(
-        matches!(defect.error, crate::broker::BrokerError::ClaimContract(_)),
+        matches!(refusal.error, crate::broker::BrokerError::ClaimContract(_)),
         "{}",
-        defect.error,
+        refusal.error,
     );
     assert_eq!(
         claim_of(&pool, task_id).await,

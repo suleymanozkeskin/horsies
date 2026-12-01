@@ -1,17 +1,20 @@
 //! The release of an attempt whose child ran no task code,
-//! `horsies_release_unstarted_attempt` (migration 1016): one case per
-//! answer (`RELEASED_CLAIMED`, `RELEASED_STARTED`, and `NOT_HELD` for a row
-//! with the finalizing marker, at another claim generation, at another
-//! owner, PENDING, moved, and absent), the workflow node, and the refusal.
+//! `horsies_release_unstarted_attempt` (migration 1016, with the reclaim
+//! delay of migration 1018): one case per answer (`RELEASED_CLAIMED`,
+//! `RELEASED_STARTED`, and `NOT_HELD` for a row with the finalizing marker,
+//! at another claim generation, at another owner, PENDING, moved, and
+//! absent), the workflow node, the reclaim delay, and the refusals.
 
 use super::*;
+use crate::broker::claims::UNSTARTED_RECLAIM_DELAY_SECONDS;
 
 /// The release. Parameters: `$1` task id, `$2` claim generation, `$3`
-/// worker id.
+/// worker id, `$4` reclaim delay in seconds.
 const RELEASE_UNSTARTED_SQL: &str = "
     SELECT outcome
     FROM horsies_release_unstarted_attempt(
-        CAST($1 AS uuid), CAST($2 AS timestamptz), CAST($3 AS text)
+        CAST($1 AS uuid), CAST($2 AS timestamptz), CAST($3 AS text),
+        CAST($4 AS double precision)
     )
 ";
 
@@ -74,16 +77,21 @@ const CLAIM_SQL: &str = "
     WHERE id = CAST($1 AS uuid)
 ";
 
-/// The answer of the release of `task_id` at `claimed_at` for `worker_id`.
+/// The answer of the release of `task_id` at `claimed_at` for `worker_id`,
+/// with the reclaim delay `delay_s`.
 async fn release(
     session: &Session,
     task_id: Option<Uuid>,
     claimed_at: Option<DateTime<Utc>>,
     worker_id: Option<&str>,
+    delay_s: Option<f64>,
 ) -> Result<Vec<String>, tokio_postgres::Error> {
     let rows = session
         .client()
-        .query(RELEASE_UNSTARTED_SQL, &[&task_id, &claimed_at, &worker_id])
+        .query(
+            RELEASE_UNSTARTED_SQL,
+            &[&task_id, &claimed_at, &worker_id, &delay_s],
+        )
         .await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }
@@ -102,9 +110,15 @@ async fn released_at(
     claimed_at: DateTime<Utc>,
     worker_id: &str,
 ) -> String {
-    let answers = release(session, Some(task_id), Some(claimed_at), Some(worker_id))
-        .await
-        .unwrap_or_else(|error| panic!("release the unstarted attempt: {}", describe(&error)));
+    let answers = release(
+        session,
+        Some(task_id),
+        Some(claimed_at),
+        Some(worker_id),
+        Some(UNSTARTED_RECLAIM_DELAY_SECONDS),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("release the unstarted attempt: {}", describe(&error)));
     assert_eq!(answers.len(), 1, "one row per call");
     answers[0].clone()
 }
@@ -473,12 +487,13 @@ async fn a_moved_row_and_an_absent_row_are_not_held() {
 }
 
 /// One refused call: the name of the NULL argument, then the task id, the
-/// claim generation and the worker id of the call.
+/// claim generation, the worker id and the reclaim delay of the call.
 type NullArgumentCase = (
     &'static str,
     Option<Uuid>,
     Option<DateTime<Utc>>,
     Option<&'static str>,
+    Option<f64>,
 );
 
 /// Each NULL argument is refused (22023) and the row keeps its state.
@@ -486,13 +501,21 @@ type NullArgumentCase = (
 async fn a_null_argument_is_refused() {
     let session = covered().await;
     let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
-    let cases: [NullArgumentCase; 3] = [
-        ("task id", None, Some(generation()), Some(WORKER)),
-        ("claim generation", Some(task_id), None, Some(WORKER)),
-        ("worker id", Some(task_id), Some(generation()), None),
+    let delay = Some(UNSTARTED_RECLAIM_DELAY_SECONDS);
+    let cases: [NullArgumentCase; 4] = [
+        ("task id", None, Some(generation()), Some(WORKER), delay),
+        ("claim generation", Some(task_id), None, Some(WORKER), delay),
+        ("worker id", Some(task_id), Some(generation()), None, delay),
+        (
+            "reclaim delay",
+            Some(task_id),
+            Some(generation()),
+            Some(WORKER),
+            None,
+        ),
     ];
-    for (case, task, claimed_at, worker_id) in cases {
-        let refused = release(&session, task, claimed_at, worker_id).await;
+    for (case, task, claimed_at, worker_id, delay_s) in cases {
+        let refused = release(&session, task, claimed_at, worker_id, delay_s).await;
         let error = refused.expect_err(case);
         assert_eq!(
             error.code(),
@@ -503,4 +526,132 @@ async fn a_null_argument_is_refused() {
         assert_refused(Err::<(), _>(error), "every argument is required", case);
     }
     assert_eq!(status_of(&session, task_id).await, "CLAIMED");
+}
+
+/// A reclaim delay that is negative, infinite or NaN is refused (22023), and
+/// the row keeps its state.
+#[tokio::test]
+async fn a_reclaim_delay_that_is_not_finite_and_non_negative_is_refused() {
+    let session = covered().await;
+    let task_id = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    for delay_s in [-1.0, f64::INFINITY, f64::NAN] {
+        let refused = release(
+            &session,
+            Some(task_id),
+            Some(generation()),
+            Some(WORKER),
+            Some(delay_s),
+        )
+        .await;
+        let error = refused.expect_err("a delay outside the bounds is refused");
+        assert_eq!(
+            error.code(),
+            Some(&SqlState::INVALID_PARAMETER_VALUE),
+            "{delay_s}: {}",
+            describe(&error)
+        );
+        assert_refused(
+            Err::<(), _>(error),
+            "the reclaim delay is not a finite, non-negative value",
+            "delay",
+        );
+    }
+    assert_eq!(status_of(&session, task_id).await, "CLAIMED");
+}
+
+/// Moves the row `$1` to the queue `$2`, enqueued an hour ago.
+const QUEUE_SQL: &str = "
+    UPDATE horsies_tasks
+    SET queue_name = CAST($2 AS text), enqueued_at = NOW() - INTERVAL '1 hour'
+    WHERE id = CAST($1 AS uuid)
+";
+
+/// The queue order time and the earliest next claim of the row `$1`, and the
+/// time of the database.
+const DUE_SQL: &str = "
+    SELECT enqueued_at, next_retry_at, clock_timestamp() AS now
+    FROM horsies_tasks WHERE id = CAST($1 AS uuid)
+";
+
+/// One claim pass of [`OTHER_WORKER`] on the queue `$1`: one ISOLATED row
+/// at most. Returns the ids of the rows it claimed.
+const CLAIM_PASS_SQL: &str = r#"
+    SELECT id FROM horsies_claim(
+        'someone-else', jsonb_build_array(CAST($1 AS text)), '{}'::jsonb, '{}'::jsonb, FALSE,
+        '{"ISOLATED": 1}'::jsonb, '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 60000,
+        '[]'::jsonb
+    )
+    WHERE row_kind = 'CLAIMED'
+"#;
+
+/// The ids that one claim pass on `queue` claims.
+async fn claimed_on(session: &Session, queue: &str) -> Vec<Uuid> {
+    session
+        .client()
+        .query(CLAIM_PASS_SQL, &[&queue])
+        .await
+        .unwrap_or_else(|error| panic!("run a claim pass: {}", describe(&error)))
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A released row is not claimed before its reclaim delay: the release sets
+/// `next_retry_at` to the delay after its own time and keeps `enqueued_at`,
+/// so the row keeps its place in the queue order. A claim pass inside the
+/// delay takes nothing; with no delay the same pass takes the row.
+#[tokio::test]
+async fn a_released_row_waits_for_its_reclaim_delay() {
+    let session = covered().await;
+    let queue = format!("reclaim-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let held_back = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let _queued = run(&session, "move the row", QUEUE_SQL, &[&held_back, &queue]).await;
+    let before: DateTime<Utc> = session
+        .client()
+        .query_one(DUE_SQL, &[&held_back])
+        .await
+        .unwrap_or_else(|error| panic!("read the due time: {}", describe(&error)))
+        .get(0);
+    let delay_s = 30.0;
+
+    let answers = release(
+        &session,
+        Some(held_back),
+        Some(generation()),
+        Some(WORKER),
+        Some(delay_s),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("release: {}", describe(&error)));
+    assert_eq!(answers, ["RELEASED_CLAIMED"]);
+
+    let due = session
+        .client()
+        .query_one(DUE_SQL, &[&held_back])
+        .await
+        .unwrap_or_else(|error| panic!("read the due time: {}", describe(&error)));
+    let enqueued_at: DateTime<Utc> = due.get(0);
+    let next_claim: Option<DateTime<Utc>> = due.get(1);
+    let now: DateTime<Utc> = due.get(2);
+    assert_eq!(enqueued_at, before, "the queue order is kept");
+    let next_claim = next_claim.expect("the release sets the earliest next claim");
+    assert!(
+        next_claim > now + chrono::Duration::seconds(25),
+        "the next claim waits for the delay: {next_claim} at {now}"
+    );
+    assert_eq!(claimed_on(&session, &queue).await, Vec::<Uuid>::new());
+
+    let at_once = seed(&session, &Seed::claimed_by_this_worker("CLAIMED", false)).await;
+    let _queued = run(&session, "move the row", QUEUE_SQL, &[&at_once, &queue]).await;
+    let answers = release(
+        &session,
+        Some(at_once),
+        Some(generation()),
+        Some(WORKER),
+        Some(0.0),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("release: {}", describe(&error)));
+    assert_eq!(answers, ["RELEASED_CLAIMED"]);
+    assert_eq!(claimed_on(&session, &queue).await, vec![at_once]);
 }

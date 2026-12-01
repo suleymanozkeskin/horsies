@@ -3854,23 +3854,20 @@ fn release_unstarted_attempt_position() -> usize {
         .expect("migration 1016 is a link of the chain")
 }
 
-/// Migration 1016 is the newest link of the chain: it publishes no reader,
-/// declares no index step, admits no client family, locks no table
+/// Migration 1016 is the seventeenth link of the chain: it publishes no
+/// reader, declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, drops nothing, alters nothing,
 /// replaces nothing and writes no row: it creates one function
-/// (`horsies_release_unstarted_attempt`). The file list of the harnesses
-/// ends with this file.
+/// (`horsies_release_unstarted_attempt`). Migration 1018 follows it.
 #[test]
-fn the_release_of_an_unstarted_attempt_is_the_newest_migration() {
+fn the_release_of_an_unstarted_attempt_is_the_seventeenth_migration() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
+    let (version, name, text) = LATER_MIGRATION_FILES[15];
     let position = release_unstarted_attempt_position();
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(position, chain.len() - 1);
+    let migration = &chain[position];
+    assert_eq!(position, 16);
+    assert_eq!(start_refusal_position(), position + 1);
     assert_eq!(version, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION);
     assert_eq!(migration.version, 1016);
     assert_eq!(migration.description, "release unstarted attempt");
@@ -3890,10 +3887,6 @@ fn the_release_of_an_unstarted_attempt_is_the_newest_migration() {
     assert_eq!(
         migration.checksum.as_slice(),
         Sha384::digest(text.as_bytes()).as_slice()
-    );
-    assert_eq!(
-        expected_schema_version(),
-        RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),
@@ -3930,10 +3923,128 @@ fn the_release_of_an_unstarted_attempt_is_the_newest_migration() {
     );
     let files = migration_sql_file_texts();
     assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 15],
+        (version, name, text)
+    );
+}
+
+/// The position of migration 1018 in the embedded chain: the number of
+/// migrations that a database before it holds.
+fn start_refusal_position() -> usize {
+    embedded_migrations()
+        .iter()
+        .position(|migration| migration.version == START_REFUSAL_MIGRATION_VERSION)
+        .expect("migration 1018 is a link of the chain")
+}
+
+/// Migration 1018 is the newest link of the chain: it publishes no reader,
+/// declares no index step, admits no client family, locks no table
+/// (`Online`), and its checksum is SHA-384 of its file. Its text names no
+/// schema, holds no transaction control, alters no table, builds no index
+/// and writes no row: it replaces `horsies_finish_failed_attempt` in place,
+/// creates `horsies_charge_refused_start`, and drops and creates
+/// `horsies_release_unstarted_attempt`. The file list of the harnesses ends
+/// with this file.
+#[test]
+fn the_start_refusal_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    let position = start_refusal_position();
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(position, chain.len() - 1);
+    assert_eq!(version, START_REFUSAL_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1018);
+    assert_eq!(migration.description, "start refusal");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    for own in [
+        ClientFamily::Python,
+        ClientFamily::Rust,
+        ClientFamily::TypeScript,
+    ] {
+        assert_eq!(family_row_at(chain, position, own), FamilyRow::NotWritten);
+    }
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(expected_schema_version(), START_REFUSAL_MIGRATION_VERSION);
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    for statement in text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .map(|line| line.trim().to_uppercase())
+    {
+        assert!(
+            !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
+            "the migration holds transaction control: {statement}"
+        );
+        // A function body inserts and updates rows; the file itself alters
+        // no table and builds no index.
+        for refused in ["ALTER ", "CREATE TABLE ", "CREATE INDEX "] {
+            assert!(
+                !statement.starts_with(refused),
+                "the migration does more than change its functions: {statement}"
+            );
+        }
+    }
+    assert_eq!(
+        text.matches("\nCREATE OR REPLACE FUNCTION horsies_finish_failed_attempt(")
+            .count(),
+        1
+    );
+    assert_eq!(
+        text.matches("\nCREATE FUNCTION horsies_charge_refused_start(")
+            .count(),
+        1
+    );
+    assert_eq!(
+        text.matches(
+            "\nDROP FUNCTION horsies_release_unstarted_attempt(uuid, timestamp with time zone, text);"
+        )
+        .count(),
+        1
+    );
+    assert_eq!(
+        text.matches("\nCREATE FUNCTION horsies_release_unstarted_attempt(")
+            .count(),
+        1
+    );
+    assert_eq!(text.matches("\nCREATE FUNCTION ").count(), 2);
+    assert_eq!(text.matches("\nDROP ").count(), 1);
+    let files = migration_sql_file_texts();
+    assert_eq!(
         files.len(),
         BASELINE_SQL_FILE_TEXTS.len() + LATER_MIGRATION_FILES.len()
     );
     assert_eq!(files.last(), Some(&(version, name, text)));
+}
+
+/// A build whose chain ends before migration 1018 meets a database that
+/// applied migration 1018: the classification refuses it as newer.
+#[test]
+fn a_chain_without_the_start_refusal_refuses_a_database_that_has_it() {
+    let chain = embedded_migrations();
+    let position = start_refusal_position();
+    let applied: Vec<AppliedMigration> = chain[..=position].iter().map(succeeded).collect();
+
+    assert_eq!(
+        classify(ledger(applied, RUST), &chain[..position]),
+        Classification::Settled(DatabaseState::Unsupported(SchemaRefusal::SchemaNewer {
+            stored: START_REFUSAL_MIGRATION_VERSION,
+            own: chain[position - 1].version,
+        })),
+    );
 }
 
 /// A build whose chain ends before migration 1016 meets a database that
@@ -5957,6 +6068,7 @@ fn each_migration_declares_how_it_locks() {
             (1014, online),
             (1015, online),
             (1016, online),
+            (1018, online),
         ]
     );
     assert_eq!(

@@ -8,6 +8,41 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Core: a start refused for good charges an attempt (migration 1018).** A
+  start statement that fails with an error that no resend clears (the server
+  refuses it for good, or its answer does not decode) ends the run with the
+  new stop reason `START_REFUSED`, and the worker charges the attempt with the
+  new error code `START_REFUSED` under the retry policy of the task: a retry
+  runs only when `retry_for` names the code, after the policy's backoff, and
+  the attempts count against `max_retries`. No task code ran. The charge is
+  one statement, the new function `horsies_charge_refused_start`, fenced on
+  the worker and the claim generation: it charges the row from `CLAIMED` (it
+  records the hostname and process id of the worker that holds the claim on
+  the attempt row, since no start wrote a child's) or from `RUNNING`. It calls
+  `horsies_finish_failed_attempt` with the new claimed-row rule `CHARGE`. The
+  charge is an end of the attempt, held and sent again within the end-write
+  span. A charge that the database refuses for good too releases nothing: a
+  `CLAIMED` row waits for its claim lease, a `RUNNING` row for stale
+  recovery. In a `SHARED_ASYNC` or `SHARED_THREAD` child only the refused run
+  ends; the other runs of the child go on (before, the whole child exited
+  with code 1, and each of its other runs was charged `WORKER_CRASHED`). An
+  isolated child sends the end, then ends itself with exit code 1; the worker
+  replaces it as a child that died. Before, the worker released a refused row
+  that was still `CLAIMED` with no attempt charged, and the next claim took
+  it again at once, with no bound. A start that is not confirmed (a lost
+  reply, a timeout, a failed connection) still returns the row to the queue
+  with no attempt charged, and the row is now not claimed again for 1 s:
+  `horsies_release_unstarted_attempt` takes a fourth argument, the reclaim
+  delay, and sets `next_retry_at`; `enqueued_at` and the queue order are
+  kept, and the worker wakes the queue when the delay ends. The stop reason
+  is the new value `START_REFUSED` of the event `AttemptNotStarted` (event
+  contract version 12) and the new value `start_refused` of the label
+  `reason` of `horsies.task.starts.refused`; a retry it schedules counts under
+  the code `START_REFUSED` in `horsies.task.retries`. Protocol version 7: a version-6
+  child and a version-7 worker refuse each other by the protocol check. The
+  migration declares `Online`. Breaking: exhaustive matches on the stop
+  reason and on the operational error codes see one more value.
+
 - **Worker: the claim lease of a child.** With `fail_stale_running` on, each
   child that holds a run has a claim lease: the run frame carries the first
   one, computed when the frame is sent, and after each covered runner beat
@@ -58,12 +93,9 @@ and there is no migration contract between pre-1.0 versions.
   itself after a failed start: the worker's release is the only write, as for
   a Python child. A start that fails with an error that no resend clears (an
   answer that does not decode, a row outside the function's contract, a
-  refusal that the same statement meets again) is a defect, not an
-  unconfirmed start: the child ends with exit code 1 and sends no frame, and
-  the worker records the attempt `WORKER_CRASHED` under the retry policy of
-  the task, so such a start cannot return the row to the queue with no bound.
-  A shared child that ends this way takes its other runs with it, on the
-  crashed-child path. New counter `horsies.finalize.unstarted_released` with
+  refusal that the same statement meets again) is not an unconfirmed start:
+  the worker charges its attempt (see the entry of migration 1018). New
+  counter `horsies.finalize.unstarted_released` with
   the label `from` (`claimed`, `running`; Prometheus
   `horsies_finalize_unstarted_released_total`). An added function is not a
   contract change: the contract snapshot gains one line and the release line

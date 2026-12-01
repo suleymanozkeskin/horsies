@@ -154,7 +154,10 @@ When a CLAIMED task has no recent claimer heartbeat:
 - Another worker will claim it
 - No data corruption risk
 
-One exception: a start whose commit reached the database and whose reply was lost. The worker cannot confirm the start, and it sends a fenced release. The release does not apply, because the row is already RUNNING. Stale RUNNING recovery then ends the task with `WORKER_CRASHED`, or retries it when `retry_for` lists it. The task body ran zero times.
+A start that a child cannot confirm or that the database refuses runs no task code. The worker handles it by the cause:
+
+- A fault that may clear (the reply of the start is lost or late, a connection fails): the worker releases the attempt, from CLAIMED or from RUNNING when the start committed, fenced on its claim. No attempt is charged. The row is not claimed again for 1 s (its `next_retry_at`), and the worker wakes its queue when that second ends; it keeps its place in the queue.
+- An error that no resend clears (the server refuses the start for good, or its answer does not decode): the worker charges the attempt with the code `START_REFUSED`, under the retry policy of the task. A retry runs only when `retry_for` names `START_REFUSED`, after the policy's backoff, and counts against `max_retries`. In a shared child only that run ends; the other runs of the child go on. When the database refuses the charge too, nothing is released: a CLAIMED row waits for its claim lease, a RUNNING row for stale RUNNING recovery.
 
 ### Stale RUNNING Recovery
 

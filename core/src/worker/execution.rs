@@ -27,8 +27,9 @@ use uuid::Uuid;
 #[cfg(test)]
 use crate::broker::attempt_writes::RetryPlacement;
 use crate::broker::attempt_writes::{
-    finish_failed_attempt, finish_unreported_attempt, finish_workflow_success, AttemptFailure,
-    AttemptFailureKind, FinishFailedAttempt, FinishWorkflowSuccess, RetryRequest,
+    charge_refused_start, finish_failed_attempt, finish_unreported_attempt,
+    finish_workflow_success, AttemptFailure, AttemptFailureKind, ClaimHolder, FinishFailedAttempt,
+    FinishWorkflowSuccess, RetryRequest,
 };
 use crate::broker::child_writes::query_within;
 use crate::broker::core_rows::{column, one_row, scalar, StatementLog};
@@ -810,6 +811,38 @@ pub(crate) async fn persist_failed_attempt(
     after_failed_attempt(broker, command, log, is_workflow_task, outcome).await
 }
 
+/// Write the failed attempt of a start that the database refused for good,
+/// from CLAIMED (with `holder` as the identity of the attempt row) or from
+/// RUNNING, in one statement (`horsies_charge_refused_start`), and map its
+/// outcome as [`persist_failed_attempt`] does. No task code ran.
+///
+/// Errors: a phase-1 [`FinalizeError`], retryable when the database error
+/// is. After an unknown outcome the same write sent again answers
+/// `AlreadyApplied` for a terminal failure that committed, and a lost claim
+/// for a retry that committed.
+pub(crate) async fn persist_refused_start(
+    broker: &PostgresBroker,
+    command: &FinishFailedAttempt,
+    holder: &ClaimHolder,
+    log: AttemptLog,
+    is_workflow_task: bool,
+    deadline: WorkDeadline,
+) -> Result<FinalizeOutcome, FinalizeError> {
+    let (open, _write) = broker
+        .core_pools_for_write()
+        .map_err(|error| phase1_error(command.task_id, "refused start", &error))?;
+    let outcome = charge_refused_start(
+        open.main(),
+        broker.statement_log(),
+        command,
+        holder,
+        deadline,
+    )
+    .await
+    .map_err(|error| phase1_error(command.task_id, "refused start", &error))?;
+    after_failed_attempt(broker, command, log, is_workflow_task, outcome).await
+}
+
 /// What the write of an attempt whose child ended without a report did.
 pub(crate) enum UnreportedAttemptWrite {
     /// The row was still CLAIMED by this claim generation: no child started
@@ -920,7 +953,27 @@ fn wake_when_retry_due(
             command.task_id
         ),
     };
-    let task_id = command.task_id;
+    wake_queue_after(
+        broker,
+        command.task_id,
+        log,
+        queue_name,
+        Duration::from_secs_f64(delay_seconds),
+    );
+}
+
+/// Send the wake of `queue_name` for `task_id` once `delay` passed: one
+/// `pg_notify` in autocommit on the main core pool of `broker`, as open
+/// now, from a spawned task. A failed wake is logged: the row is PENDING
+/// and the worker's poll finds it. `log` names the attempt whose write made
+/// the row due later.
+pub(crate) fn wake_queue_after(
+    broker: &PostgresBroker,
+    task_id: Uuid,
+    log: AttemptLog,
+    queue_name: String,
+    delay: Duration,
+) {
     let open = match broker.core_pools_for_write() {
         Ok((open, _write)) => open,
         Err(error) => {
@@ -930,14 +983,15 @@ fn wake_when_retry_due(
                 trace_id = log.trace_id.log_field(),
                 queue = %queue_name,
                 error = %error,
-                "delayed retry NOTIFY not scheduled: {error}; worker polling fallback will recover",
+                "the delayed wake of the queue is not scheduled: {error}; the poll of the worker finds \
+                 the row",
             );
             return;
         }
     };
     let statement_log = broker.statement_log();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs_f64(delay_seconds)).await;
+        tokio::time::sleep(delay).await;
         if let Err(error) =
             notify_task_queue(open.main(), statement_log, &queue_name, task_id).await
         {
@@ -947,7 +1001,7 @@ fn wake_when_retry_due(
                 trace_id = log.trace_id.log_field(),
                 queue = %queue_name,
                 error = %error,
-                "Error sending delayed notification for retry:{task_id}: {error}",
+                "the delayed wake of the queue for task {task_id} failed: {error}",
             );
         }
     });

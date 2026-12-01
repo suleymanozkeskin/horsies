@@ -740,28 +740,6 @@ def _start_unconfirmed(task_id: str, cause: object) -> StoppedBeforeRunning:
     return StoppedBeforeRunning('OWNERSHIP_UNCONFIRMED')
 
 
-class StartDefect(Exception):
-    """The start statement failed with an error that no resend clears: an
-    answer that does not decode, a row outside the function's contract, or
-    a refusal that the same statement meets again. The start may have
-    committed, so the row may be RUNNING.
-
-    A defect: it escapes the task runner, and the child ends with
-    ``CHILD_DEFECT_EXIT_CODE`` and sends no frame for the run. The worker
-    reads the lost child as a crash and records the attempt
-    ``WORKER_CRASHED`` under the retry policy of the task. A release with
-    no attempt charged would take the row again at once, with no bound.
-    """
-
-    def __init__(self, task_id: str, message: str) -> None:
-        super().__init__(
-            f'the start of task {task_id} failed with an error that no resend '
-            f'clears: {message}'
-        )
-        self.task_id = task_id
-        self.message = message
-
-
 def start_failed_of(task_id: str, failed: core.StartFailed) -> StoppedBeforeRunning:
     """The end of a start statement that failed (``core.StartFailed``), by
     whether a resend can clear its cause (``retryable``):
@@ -769,16 +747,26 @@ def start_failed_of(task_id: str, failed: core.StartFailed) -> StoppedBeforeRunn
     - It can (a lost reply, a cancel at the bound, a failed checkout):
       OWNERSHIP_UNCONFIRMED (``_start_unconfirmed``); the worker releases
       the unstarted attempt.
-    - It cannot: raises ``StartDefect``.
+    - It cannot (an answer that does not decode, a row outside the contract
+      of the function, a refusal that the same statement meets again):
+      START_REFUSED. Logs an error. The start may have committed. The worker
+      charges the attempt START_REFUSED under the retry policy of the task,
+      so the refusal has a bound. The child keeps running.
 
-    Raises:
-        StartDefect: the cause is not retryable.
+    Never raises.
     """
     match failed.retryable:
         case True:
             return _start_unconfirmed(task_id, failed.message)
         case False:
-            raise StartDefect(task_id, failed.message)
+            logger.error(
+                'The start of task %s was refused with a cause that no resend '
+                'clears: %s. The worker charges the attempt START_REFUSED under '
+                'the retry policy of the task.',
+                task_id,
+                failed.message,
+            )
+            return StoppedBeforeRunning('START_REFUSED')
 
 
 def start_ended_by(
@@ -966,7 +954,7 @@ def _confirm_ownership_and_set_running(
     clears (``start_ended_by``): ``CoreStopped`` gives
     ``CoreStoppedBeforeStart``, and ``ForkedAfterCoreStart`` ends this
     process at once. A failed start statement whose cause no resend clears
-    raises ``StartDefect`` (``start_failed_of``). The start and its miss path are one start
+    gives START_REFUSED (``start_failed_of``). The start and its miss path are one start
     attempt with the bound of the core (``START_ATTEMPT_BOUND``, 40 s): the
     wait for a connection is at most 30 s, and a statement gets a cancel
     request after 10 s or at the end of the attempt. A start that waits on a

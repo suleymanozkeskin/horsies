@@ -8,7 +8,7 @@
 //! | `Result`, a value | a plain task: its row in the next batch of the finalize batcher; a workflow task: the workflow success |
 //! | `Result`, a task error | the failed attempt, with the retry the policy admits for its code |
 //! | `Result` that does not read as the envelope | the failed attempt, `WORKER_SERIALIZATION_ERROR`, no retry |
-//! | `StoppedBeforeRunning` | none; an expired workflow task replays phase 2; an unconfirmed start releases its unstarted attempt (`horsies_release_unstarted_attempt`), a held end; the child's stop before start already wrote every other stop, the orphan cancel included |
+//! | `StoppedBeforeRunning` | none; an expired workflow task replays phase 2; an unconfirmed start releases its unstarted attempt (`horsies_release_unstarted_attempt`), a held end; a start refused for good charges its attempt `START_REFUSED` with the retry the policy admits (`horsies_charge_refused_start`, from CLAIMED or RUNNING), a held end; the child's stop before start already wrote every other stop, the orphan cancel included |
 //! | `WorkerFailure` | the failed attempt, `DATABASE_ERROR`, no retry |
 //! | `TimedOut`, `KilledForLoop`, `Crashed` | the failed attempt with `TASK_TIMEOUT`, the loop code or `WORKER_CRASHED`, the retry the policy admits, at the placement of the end, under the claimed-row rule `RELEASE`: a row that is still CLAIMED goes back to the queue in the same statement |
 //! | `EndUnknown` | none: stale recovery or the lease decides the row |
@@ -49,11 +49,12 @@ use super::dispatch::{
     TimeoutCancel, TimeoutSeen, WrittenEnd,
 };
 use crate::broker::attempt_writes::{
-    AttemptFailure, AttemptFailureKind, FinishFailedAttempt, RetryPlacement, RetryRequest,
+    AttemptFailure, AttemptFailureKind, ClaimHolder, FinishFailedAttempt, RetryPlacement,
+    RetryRequest,
 };
 use crate::broker::claims::{
     release_claims, release_unstarted_attempt, ReleaseBatch, ReleaseClaims, ReleaseOutcome,
-    ReleasePlacement, UnstartedRelease,
+    ReleasePlacement, UnstartedRelease, UNSTARTED_RECLAIM_DELAY_SECONDS,
 };
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::config::payload::{enforce_payload_policy, PayloadKind, PayloadPolicy};
@@ -71,9 +72,9 @@ use crate::worker::end_write_span::{
     StageSends, StageStart,
 };
 use crate::worker::execution::{
-    end_write_deadline, persist_failed_attempt, persist_undecodable_result,
+    end_write_deadline, persist_failed_attempt, persist_refused_start, persist_undecodable_result,
     persist_unreported_attempt, persist_workflow_success, phase_retry_delay, run_phase2,
-    FinalizeError, FinalizeOutcome, FinalizeStage, Phase2Work, PhaseTwoForm,
+    wake_queue_after, FinalizeError, FinalizeOutcome, FinalizeStage, Phase2Work, PhaseTwoForm,
     UnreportedAttemptWrite, WriteFailure,
 };
 use crate::worker::executor::protocol::{
@@ -89,6 +90,12 @@ use crate::workflow_engine::child_spec::ChildSpecSource;
 /// The text of a worker failure with no detail (Python
 /// `_WORKER_FAILURE_FALLBACK`).
 const WORKER_FAILURE_FALLBACK: &str = "Worker failure";
+
+/// The message of the attempt of a start refused for good. The child logged
+/// the error of the start statement, with the task id.
+const START_REFUSED_MESSAGE: &str = "The database refused the start of the attempt with an error \
+     that no resend clears, or its answer did not decode; no task code ran. The worker child \
+     logged the error.";
 
 /// Sends of a `TASK_TIMEOUT` write, the first included, before its
 /// crash-recovery form takes over within the rest of the end-write span
@@ -316,6 +323,13 @@ pub enum ReadEnd {
     StartNotConfirmed {
         hold: WriteHold,
     },
+    /// The child stopped before RUNNING with `StartRefused`: it ran no task
+    /// code, and the start was refused for good. The charge of the attempt
+    /// is an end of the attempt, held from the read. [`ReadEnd::view`]
+    /// shows it as the stop it is.
+    StartRefused {
+        hold: WriteHold,
+    },
     WorkerFailure {
         detail: FailureDetail,
         start: AttemptStart,
@@ -390,6 +404,7 @@ impl ReadEnd {
             Self::StartNotConfirmed { .. } => {
                 EndView::StoppedBeforeRunning(StopReason::OwnershipUnconfirmed)
             }
+            Self::StartRefused { .. } => EndView::StoppedBeforeRunning(StopReason::StartRefused),
             Self::WorkerFailure { start, .. } => EndView::WorkerFailure { start: *start },
             Self::TimedOut { seen, .. } => EndView::TimedOut { seen: *seen },
             Self::KilledForLoop { code, .. } => EndView::KilledForLoop(*code),
@@ -435,6 +450,10 @@ enum ClaimedRowRule {
     /// CLAIMED row goes back to the queue with no attempt, in the same
     /// statement (`RELEASE`).
     Release,
+    /// The child reported a start refused for good: a CLAIMED row is charged
+    /// as a RUNNING row is, with the identity of the worker that holds the
+    /// claim (`horsies_charge_refused_start`, `CHARGE`).
+    Charge,
 }
 
 /// The retry that the task's policy admits for `code` (Python
@@ -531,6 +550,26 @@ pub fn worker_failure_write(
         },
         placement: attempt_placement,
     }
+}
+
+/// The failed attempt of a start that the database refused for good: the
+/// code `START_REFUSED`, the retry the task's policy admits for it (at the
+/// same class, after the policy's backoff), with Python's error `data`
+/// (`task_id` and `worker_id`), and `attempt_placement`. No task code ran.
+/// The task's failed reason is not written. Pure.
+pub(crate) fn refused_start_write(
+    task: &ClaimedTask,
+    worker_id: &str,
+    attempt_placement: AttemptPlacement,
+) -> FinishFailedAttempt {
+    killed_child_write(
+        task,
+        worker_id,
+        OperationalCode::StartRefused.into(),
+        START_REFUSED_MESSAGE.to_owned(),
+        RetryPlacement::SameClass,
+        attempt_placement,
+    )
 }
 
 /// The failed attempt of a child the worker killed or lost: the code of
@@ -742,6 +781,12 @@ pub(crate) const TEST_STATEMENT_BOUND: Duration = Duration::from_secs(1);
 #[cfg(test)]
 pub(crate) const TEST_END_WRITE_SPAN: Duration = Duration::from_secs(4);
 
+/// The worker process of an outcome writer under test.
+#[cfg(test)]
+pub(crate) fn test_claim_holder() -> ClaimHolder {
+    ClaimHolder::of_process("test-host".to_owned(), 4242)
+}
+
 /// The holding of an outcome writer under test: held ends of 64 ends and
 /// 64 MiB, and a span of [`TEST_END_WRITE_SPAN`] for held ends and for the
 /// one send of an end that is not held.
@@ -890,6 +935,9 @@ pub(crate) fn read_attempt_end(
                 hold: holding.hold(UNSTARTED_RELEASE_STORED_BYTES),
             }
         }
+        AttemptEnd::StoppedBeforeRunning(StopReason::StartRefused) => ReadEnd::StartRefused {
+            hold: holding.hold(byte_size_of(START_REFUSED_MESSAGE.len())),
+        },
         AttemptEnd::StoppedBeforeRunning(reason) => ReadEnd::StoppedBeforeRunning(reason),
         AttemptEnd::Result { envelope, start } => ReadEnd::Result {
             result: Box::new(read_result(task, envelope, payload_policy, holding)),
@@ -1004,6 +1052,9 @@ enum EnvelopeRead {
 /// the end of its write.
 pub struct OutcomeWriter {
     broker: Arc<PostgresBroker>,
+    /// The worker process, recorded on the attempt row of a start refused
+    /// while its row is still CLAIMED.
+    holder: ClaimHolder,
     /// Where phase 2 gets the spec of a sub-workflow child that it starts.
     child_specs: Arc<dyn ChildSpecSource>,
     worker_id: String,
@@ -1036,9 +1087,11 @@ impl OutcomeWriter {
         payload_policy: PayloadPolicy,
         successes: FinalizeBatcher<WorkerPoolSuccessWrite>,
         holding: EndHolding,
+        holder: ClaimHolder,
     ) -> Self {
         Self {
             broker,
+            holder,
             child_specs,
             worker_id,
             payload_policy,
@@ -1130,6 +1183,20 @@ impl OutcomeWriter {
             }
             ReadEnd::StoppedBeforeRunning(reason) => self.after_stop(task, reason).await,
             ReadEnd::StartNotConfirmed { hold } => self.release_unstarted(task, hold).await,
+            ReadEnd::StartRefused { hold } => {
+                // A refusal of this charge for good settles as WriteFailed
+                // and releases nothing: a CLAIMED row waits for its claim
+                // lease, a RUNNING row for stale recovery.
+                let write = refused_start_write(task, &self.worker_id, placement);
+                self.phase_one(
+                    task,
+                    &PhaseOneWrite::Failure(write),
+                    ClaimedRowRule::Charge,
+                    placement,
+                    hold.0,
+                )
+                .await
+            }
             ReadEnd::Result { result, .. } => {
                 let ReadResult { write, hold, .. } = *result;
                 let write = write.into_phase_one(task, &self.worker_id, placement);
@@ -1316,6 +1383,16 @@ impl OutcomeWriter {
                     .await
                     .map(PhaseOneOutcome::Finalize)
             }
+            ClaimedRowRule::Charge => persist_refused_start(
+                &self.broker,
+                command,
+                &self.holder,
+                task.log(),
+                workflow,
+                deadline,
+            )
+            .await
+            .map(PhaseOneOutcome::Finalize),
             ClaimedRowRule::Release => {
                 persist_unreported_attempt(&self.broker, command, task.log(), workflow, deadline)
                     .await
@@ -1663,7 +1740,9 @@ impl OutcomeWriter {
     /// its class from CLAIMED (the start did not commit) or from RUNNING
     /// with no finalizing marker (the start committed and its reply was
     /// lost), with no attempt charged; a row in any other state is left
-    /// alone.
+    /// alone. A released row is not claimed again before the reclaim delay
+    /// ([`UNSTARTED_RECLAIM_DELAY_SECONDS`]); its queue is woken when the
+    /// delay ends.
     ///
     /// A RUNNING row has no claim lease to return it, so this release is an
     /// end of the attempt under the end-write span, not under
@@ -1779,6 +1858,15 @@ impl OutcomeWriter {
                     released.answer(),
                 );
                 self.telemetry.unstarted_released(released);
+                // The row is due again after the reclaim delay: wake its
+                // queue then, as a charged retry wakes it at its time.
+                wake_queue_after(
+                    &self.broker,
+                    task.task_id,
+                    task.log(),
+                    task.queue_name.clone(),
+                    Duration::from_secs_f64(UNSTARTED_RECLAIM_DELAY_SECONDS),
+                );
                 Settlement::Written(WrittenEnd::ClaimReleased)
             }
             StageOutcome::Applied(UnstartedRelease::NotHeld) => {
@@ -1841,7 +1929,8 @@ impl OutcomeWriter {
     /// - An expired workflow task replays phase 2.
     /// - An unconfirmed start is never here: the read gives it its own end
     ///   ([`ReadEnd::StartNotConfirmed`], written by
-    ///   [`OutcomeWriter::release_unstarted`]).
+    ///   [`OutcomeWriter::release_unstarted`]). A refused start neither
+    ///   ([`ReadEnd::StartRefused`], charged in phase 1).
     /// - A task whose node is not linked was not cancelled by the child's
     ///   stop before start, because the app turns the self-heal off: the row
     ///   stays CLAIMED for inspection.
@@ -1855,6 +1944,11 @@ impl OutcomeWriter {
             }
             (StopReason::OwnershipUnconfirmed, _) => unreachable!(
                 "the read of task {} gives an unconfirmed start the end StartNotConfirmed, never \
+                 StoppedBeforeRunning",
+                task.task_id,
+            ),
+            (StopReason::StartRefused, _) => unreachable!(
+                "the read of task {} gives a refused start the end StartRefused, never \
                  StoppedBeforeRunning",
                 task.task_id,
             ),

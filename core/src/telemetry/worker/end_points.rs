@@ -373,7 +373,7 @@ impl TelemetryOn {
                 self.not_started(task, reason);
                 EndNoted::Seen {
                     seen,
-                    error_code: ErrorCodeValue::NO_ERROR_CODE,
+                    error_code: self.not_started_code(&task.task_name, reason),
                 }
             }
             EndKind::Ran(ran) => match placement {
@@ -391,6 +391,23 @@ impl TelemetryOn {
                     EndNoted::NothingToRecord
                 }
             },
+        }
+    }
+
+    /// The `error_code` label of a stop before RUNNING: `START_REFUSED` for a
+    /// start refused for good, whose write charges the attempt (a retry it
+    /// schedules counts under that code); no code for every other stop.
+    fn not_started_code(&self, task_name: &str, reason: StopReason) -> ErrorCodeValue {
+        match reason {
+            StopReason::StartRefused => {
+                self.code_label(task_name, &built_in(OperationalCode::StartRefused))
+            }
+            StopReason::ClaimLost
+            | StopReason::OwnershipUnconfirmed
+            | StopReason::WorkflowStopped
+            | StopReason::TaskExpired
+            | StopReason::NodeNotLinked
+            | StopReason::OrphanCancelled => ErrorCodeValue::NO_ERROR_CODE,
         }
     }
 

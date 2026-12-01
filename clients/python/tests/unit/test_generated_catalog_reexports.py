@@ -134,6 +134,7 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
             'TASK_BLOCKED_LOOP',
             'NEIGHBOUR_BLOCKED_LOOP',
             'WORKFLOW_START_INCOMPLETE',
+            'START_REFUSED',
         ),
     ),
     (

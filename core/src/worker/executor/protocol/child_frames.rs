@@ -41,7 +41,8 @@ pub enum ReportedBootCause {
 
 /// Why a child stopped before it ran task code. The start's miss path wrote
 /// what each case needs, except for `OwnershipUnconfirmed`, whose unstarted
-/// attempt the parent releases.
+/// attempt the parent releases, and `StartRefused`, whose attempt the parent
+/// charges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum StopReason {
     /// The row is not CLAIMED by this worker at this claim generation.
@@ -53,6 +54,13 @@ pub enum StopReason {
     /// returns the unstarted attempt to the queue with no attempt charged,
     /// fenced on the claim generation.
     OwnershipUnconfirmed,
+    /// The start statement failed with a cause that no resend clears: the
+    /// server refused it for good (for example a constraint, a trigger, or a
+    /// refusal of the function), or its answer does not decode. No task code
+    /// ran; the start may have committed, so the row is CLAIMED or RUNNING.
+    /// The parent charges the attempt `START_REFUSED` under the retry policy
+    /// of the task, fenced on the claim generation.
+    StartRefused,
     /// The workflow of the task is PAUSED or CANCELLED.
     WorkflowStopped,
     /// The task's deadline passed while it was CLAIMED; it is EXPIRED.
@@ -71,6 +79,7 @@ impl StopReason {
         match self {
             Self::ClaimLost => "CLAIM_LOST",
             Self::OwnershipUnconfirmed => "OWNERSHIP_UNCONFIRMED",
+            Self::StartRefused => "START_REFUSED",
             Self::WorkflowStopped => "WORKFLOW_STOPPED",
             Self::TaskExpired => "TASK_EXPIRED",
             Self::NodeNotLinked => "NODE_NOT_LINKED",
@@ -82,6 +91,7 @@ impl StopReason {
         match text {
             "CLAIM_LOST" => Some(Self::ClaimLost),
             "OWNERSHIP_UNCONFIRMED" => Some(Self::OwnershipUnconfirmed),
+            "START_REFUSED" => Some(Self::StartRefused),
             "WORKFLOW_STOPPED" => Some(Self::WorkflowStopped),
             "TASK_EXPIRED" => Some(Self::TaskExpired),
             "NODE_NOT_LINKED" => Some(Self::NodeNotLinked),
@@ -202,10 +212,12 @@ impl LeftWorkEnd {
 pub enum ChildAfterFrame {
     /// The child takes the next run.
     ServesOn,
-    /// The core of the child stopped: the child ends itself with
-    /// [`CORE_STOPPED_EXIT_CODE`](super::CORE_STOPPED_EXIT_CODE) once the
-    /// frame is written. The parent sends it no run, waits for its exit,
-    /// and starts a new child.
+    /// The child ends itself once the frame is written. The parent sends it
+    /// no run, waits for its exit, and starts a new child. Two causes, told
+    /// apart by the exit code: the core of the child stopped
+    /// ([`CORE_STOPPED_EXIT_CODE`](super::CORE_STOPPED_EXIT_CODE)), or the
+    /// start of the run of an isolated child was refused for good
+    /// ([`StopReason::StartRefused`], exit code 1).
     EndsItself,
 }
 

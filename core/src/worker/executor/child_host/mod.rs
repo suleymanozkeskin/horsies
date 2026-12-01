@@ -87,6 +87,8 @@ pub(crate) mod in_process;
 #[cfg(test)]
 mod start_node_tests;
 #[cfg(test)]
+mod start_refusal_tests;
+#[cfg(test)]
 mod start_tests;
 #[cfg(test)]
 mod stored_form_vector_tests;

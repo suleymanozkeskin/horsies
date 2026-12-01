@@ -48,6 +48,7 @@ use crate::db::{
 };
 use crate::events::{Priority, RunTrace, TraceCarrierText};
 use crate::telemetry::trace_carrier::{StoredTraceId, TRACE_ID_BYTES};
+use crate::worker::retry::MIN_RETRY_DELAY_SECONDS;
 
 /// The most rows one release statement takes (the bound of
 /// `horsies_release_claims`).
@@ -105,16 +106,28 @@ static RELEASE_CLAIMS: TypedStatement = TypedStatement::new(
 );
 
 /// `horsies_release_unstarted_attempt`. Parameters in order: task id, claim
-/// generation, worker id.
+/// generation, worker id, reclaim delay in seconds.
 static RELEASE_UNSTARTED_ATTEMPT: TypedStatement = TypedStatement::new(
     "release_unstarted_attempt",
-    "SELECT * FROM horsies_release_unstarted_attempt($1, $2, $3)",
+    "SELECT * FROM horsies_release_unstarted_attempt($1, $2, $3, $4)",
     &[
         ParameterType::Uuid,
         ParameterType::Timestamptz,
         ParameterType::Text,
+        ParameterType::Float8,
     ],
 );
+
+/// The wait, in seconds, before the next claim of a row that the release of
+/// an unstarted attempt returned to the queue (the row's `next_retry_at`).
+/// No attempt is charged for such a release, so the policy's backoff never
+/// applies to it. The value is the floor of a charged retry
+/// ([`MIN_RETRY_DELAY_SECONDS`], 1 s): an uncharged turn never comes back
+/// sooner than a charged one, and a start that keeps failing with a fault
+/// that may clear (a lost connection, a timeout) is claimed at most once per
+/// second. One second is short next to the start deadline that a slow start
+/// already took, so a fault that cleared costs the task at most that second.
+pub(crate) const UNSTARTED_RECLAIM_DELAY_SECONDS: f64 = MIN_RETRY_DELAY_SECONDS;
 
 /// The start check of soft-cap mode, one row per queue that has a row it
 /// counts: the queue's RUNNING rows on every worker, and its rows CLAIMED by
@@ -1263,7 +1276,9 @@ pub(crate) enum UnstartedRelease {
 
 /// Release the row of an attempt whose child ran no task code:
 /// `horsies_release_unstarted_attempt` for `claim` of `task_id` on `pool`,
-/// as a per-task write within `deadline`. Writes no attempt row.
+/// as a per-task write within `deadline`. Writes no attempt row. The
+/// released row is not claimed again before
+/// [`UNSTARTED_RECLAIM_DELAY_SECONDS`].
 ///
 /// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`];
 /// [`BrokerError::ClaimContract`] when the call does not answer with one
@@ -1282,6 +1297,7 @@ pub(crate) async fn release_unstarted_attempt(
         .value(&task_id)
         .value(&claim.claimed_at)
         .value(&claim.worker_id)
+        .value(&UNSTARTED_RECLAIM_DELAY_SECONDS)
         .finish();
     log.log(statement);
     let rows = pool

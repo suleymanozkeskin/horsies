@@ -49,6 +49,7 @@ fn writer(broker: Arc<PostgresBroker>) -> OutcomeWriter {
         PayloadPolicy::default(),
         successes,
         crate::worker::executor::slots::outcome::test_holding(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     )
 }
 
@@ -741,6 +742,7 @@ async fn an_end_that_is_not_held_is_sent_once_on_a_database_that_cannot_be_reach
         PayloadPolicy::default(),
         successes,
         crate::worker::executor::slots::outcome::test_holding_without_budget(),
+        crate::worker::executor::slots::outcome::test_claim_holder(),
     );
     for end in [crashed(), reported_value()] {
         let started = std::time::Instant::now();

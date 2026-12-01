@@ -3755,7 +3755,7 @@ const FRAME_CLASSES: &[StubClass] = &[
     StubClass {
         name: "StoppedBeforeRunning",
         doc: "The child stopped before it set the row RUNNING; no task code ran.",
-        constructor: Constructor::Parameters(&[keyword("reason", "Literal['CLAIM_LOST', 'OWNERSHIP_UNCONFIRMED', 'WORKFLOW_STOPPED', 'TASK_EXPIRED', 'NODE_NOT_LINKED', 'ORPHAN_CANCELLED']")]),
+        constructor: Constructor::Parameters(&[keyword("reason", "Literal['CLAIM_LOST', 'OWNERSHIP_UNCONFIRMED', 'START_REFUSED', 'WORKFLOW_STOPPED', 'TASK_EXPIRED', 'NODE_NOT_LINKED', 'ORPHAN_CANCELLED']")]),
         properties: &[],
         methods: &[],
     },

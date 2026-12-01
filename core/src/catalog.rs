@@ -328,8 +328,8 @@ mod tests {
 
     #[test]
     fn built_in_task_code_catalogs_equal_python_s() {
-        // clients/python/horsies/core/models/tasks.py; WORKFLOW_START_INCOMPLETE is the one
-        // approved addition, last in both catalogs.
+        // clients/python/horsies/core/models/tasks.py; WORKFLOW_START_INCOMPLETE and
+        // START_REFUSED are the approved additions, last in the catalog.
         assert_python_members::<OperationalCode>(&[
             "UNHANDLED_EXCEPTION",
             "TASK_EXCEPTION",
@@ -345,6 +345,7 @@ mod tests {
             "TASK_BLOCKED_LOOP",
             "NEIGHBOUR_BLOCKED_LOOP",
             "WORKFLOW_START_INCOMPLETE",
+            "START_REFUSED",
         ]);
         assert_python_members::<ContractCode>(&[
             "RETURN_TYPE_MISMATCH",

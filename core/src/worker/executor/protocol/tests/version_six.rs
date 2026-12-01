@@ -101,11 +101,6 @@ fn with_lease(meta: &Value, key: &str, lease: Value) -> Value {
     meta
 }
 
-#[test]
-fn this_build_speaks_version_six() {
-    assert_eq!(PROTOCOL_VERSION, 6);
-}
-
 /// A version-5 child: its ready frame is named as a mismatch.
 #[test]
 fn a_version_five_ready_frame_is_a_protocol_mismatch() {
