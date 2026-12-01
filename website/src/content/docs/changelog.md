@@ -20,21 +20,27 @@ there is no migration contract between pre-1.0 versions.
   (recovery put the row back, another claim took it, it is in history with
   another end, or no row exists) gets a stop with the cancel cause
   `CLAIM_LOST`: Python `CancelCause.CLAIM_LOST`, Rust
-  `CancelCause::ClaimLost`. A held run is never stopped, whether it is not
-  started, running or finalizing, and neither is a run whose own end is in
-  history. An `ISOLATED` run is killed `cancel_grace_ms` after the stop when
+  `CancelCause::ClaimLost`, TypeScript `"CLAIM_LOST"` (the `cause` of the
+  reason of `runtime.signal` and of `runtime.cancelState()`). A held run is
+  never stopped, whether it is not started, running or finalizing, and
+  neither is a run whose own end is in history. An `ISOLATED` run is killed `cancel_grace_ms` after the stop when
   the task declares a grace, else at once; its effects that no fencing token
   guards can go on next to the new attempt for up to that grace. A
   `SHARED_ASYNC` run gets the cancel at its next `await` and the cancel rounds
-  after its grace; a `SHARED_THREAD` run reads the cause and ends at the
-  latest at its `timeout_ms`. The worker writes nothing for a stopped run
+  after its grace. A `SHARED_THREAD` run reads the cause; a thread cannot be
+  stopped, so its child takes no new task from the stop on, and is killed when
+  no task in it has time left (at the latest at the `timeout_ms` of the tasks
+  it holds). The worker writes nothing for a stopped run
   (`AttemptRecorded` with `NotHeld`). The event value `AttemptEnd` gains
   `ClaimLost { end: LostClaimEnd }` (event contract version 10); the
-  parent-child protocol is version 5 (`cancel_run` carries its `cause`). A
-  beat pass whose beats did not land no longer counts as covered for the
-  fail-closed watchdog until the claim state of each miss was read. The SQL
-  function `horsies_cancelled_runs` stays for a worker of an earlier build.
-  The TypeScript cause `"CLAIM_LOST"` follows in a later change.
+  parent-child protocol is version 5 (`cancel_run` carries its `cause`). The
+  runner beat statement also answers, on the beat connection, for each held
+  run that gets no beat (CLAIMED, or RUNNING with the finalizing marker, at
+  this worker and claim generation). A beat pass counts as covered for the
+  fail-closed watchdog when each run it sent got its beat or was answered as
+  held; a run with neither answer is a miss, and the pass counts only once
+  the claim state of each miss was read. The SQL function
+  `horsies_cancelled_runs` stays for a worker of an earlier build.
 
 - **Rust: `CallerTransaction` has a second required method, `sql_state`
   (breaking for a user-written adapter).** `fn sql_state(error: &Self::Error)
