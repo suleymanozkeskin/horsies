@@ -24,6 +24,8 @@ from typing import Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from tests.release_line import RELEASE_LINE
+
 _CLAIM_OF_ROW: Final = (
     '(SELECT t.claimed_at FROM horsies_tasks t WHERE t.id = CAST(:task_id AS uuid))'
 )
@@ -64,10 +66,11 @@ reason are the failed reason, as the pass writes them."""
 
 _CANCEL_LIVE_TASK_SQL: Final = text(
     'SELECT outcome FROM horsies_cancel_task('
-    'CAST(:task_id AS uuid), CAST(:include_running AS BOOLEAN), 2)'
+    'CAST(:task_id AS uuid), CAST(:include_running AS BOOLEAN), '
+    'CAST(:release_line AS INTEGER))'
 )
-"""The administrative cancel of one plain task, as a writer of release
-line 2 (the line that migration 1012 settles)."""
+"""The administrative cancel of one plain task, as a writer of the release
+line of this build (``RELEASE_LINE``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +217,11 @@ async def cancel_live_task(
         (
             await connection.execute(
                 _CANCEL_LIVE_TASK_SQL,
-                {'task_id': task_id, 'include_running': include_running},
+                {
+                    'task_id': task_id,
+                    'include_running': include_running,
+                    'release_line': RELEASE_LINE,
+                },
             )
         ).scalar_one()
     )

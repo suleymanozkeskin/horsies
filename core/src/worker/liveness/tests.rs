@@ -1118,6 +1118,156 @@ async fn a_start_on_a_database_of_another_line_tries_no_lock() {
     assert_eq!(rows, 0);
 }
 
+/// A holder of `worker_id` on `url`, outside a started lock: the values of
+/// [`test_record`] and the probe interval of the tests.
+fn test_holder(url: &str, worker_id: &str) -> Holder {
+    let record = test_record();
+    Holder {
+        plan: Arc::new(test_plan(url)),
+        worker_id: worker_id.to_owned(),
+        statement: LivenessTakeStatement::new(worker_id, record),
+        release_line: record.release_line,
+        probe_interval: PROBE_INTERVAL,
+        shared: SharedConfirmation::new(Instant::now()),
+        cancel: CancellationToken::new(),
+    }
+}
+
+/// Requests the advance from this build's line to the next on `pool`: the
+/// takes of this build are refused as superseded from then on.
+async fn request_advance_away_from_this_line(pool: &TestPool) -> LivenessLineRefusal {
+    let own = crate::broker::release_line::RELEASE_LINE;
+    let requested: String = sql::query_scalar(
+        "SELECT outcome FROM horsies_request_line_advance($1, $1 + 1, 'liveness test')",
+    )
+    .bind(own.as_sql())
+    .fetch_one(pool)
+    .await
+    .expect("request an advance away from this build's line");
+    assert_eq!(requested, "REQUESTED");
+    LivenessLineRefusal::Superseded {
+        own,
+        stored: crate::broker::release_line::LineStage::AdvanceRequested {
+            from: own,
+            to: crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
+                .expect("the next line is a line"),
+        },
+    }
+}
+
+/// The cause of the hold, or `None` while it is confirmed.
+fn lost_cause(shared: &SharedConfirmation) -> Option<String> {
+    match shared.read().hold {
+        Hold::Confirmed => None,
+        Hold::Lost { cause } => Some(cause),
+    }
+}
+
+/// After a loss, a new session whose take the release line refuses holds
+/// nothing, writes no generation, and keeps the hold lost with the refusal
+/// as its cause: the worker never counts it as a regain.
+#[tokio::test]
+async fn a_line_refusal_after_a_loss_keeps_the_hold_lost() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let holder = test_holder(&url, &worker_id);
+    let (session, answer) = LockSession::open(&holder.plan, holder.statement.clone())
+        .await
+        .expect("open the first session");
+    let take = answer
+        .lock_take(holder.release_line)
+        .expect("the settled line is admitted");
+    assert_eq!(take, LockTake::Taken);
+    let first = wait_for_holder(&pool, &worker_id, None).await;
+    let generation = wait_for_generation(&pool, &worker_id, None).await;
+    let refusal = request_advance_away_from_this_line(&pool).await;
+
+    let observed = async {
+        terminate(&pool, first).await;
+        let until = Instant::now() + WAIT;
+        while lost_cause(&holder.shared) != Some(refusal.to_string()) {
+            assert!(
+                Instant::now() < until,
+                "no new session met the refusal: {:?}",
+                lost_cause(&holder.shared)
+            );
+            tokio::time::sleep(PASS_INTERVAL).await;
+        }
+        let refused_at = holder.shared.read().confirmed_at;
+        // More reconnects pass; each one is refused again.
+        tokio::time::sleep(SESSION_LOCK_RECONNECT_FIRST * 4).await;
+        let after = holder.shared.read();
+        let backend = holder_backend(&pool, &worker_id).await;
+        let generation_after = committed_generation(&pool, &worker_id).await;
+        holder.cancel.cancel();
+        (refused_at, after, backend, generation_after)
+    };
+    let ((), (refused_at, after, backend, generation_after)) = tokio::join!(
+        hold(&holder, session, take, DroppedSessions::Recorded),
+        observed,
+    );
+
+    assert_eq!(
+        after.hold,
+        Hold::Lost {
+            cause: refusal.to_string()
+        }
+    );
+    assert_eq!(
+        after.confirmed_at, refused_at,
+        "a refused take confirms nothing"
+    );
+    assert_eq!(backend, None, "a refused take holds no lock");
+    assert_eq!(generation_after, Some(generation));
+}
+
+/// A session whose lock another session holds takes it again at each probe;
+/// once the release line refuses the take, the session ends as lost with the
+/// refusal as its cause, and the take neither took the lock nor wrote a row.
+#[tokio::test]
+async fn a_line_refusal_while_another_session_holds_the_lock_ends_the_session() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let worker_id = Uuid::new_v4().to_string();
+    let holder = test_holder(&url, &worker_id);
+    let blocker = crate::test_support::connect(&url).await;
+    let blocker_pid: i32 = blocker
+        .query_one(
+            "SELECT pg_advisory_lock(horsies_worker_liveness_key($1))::text, pg_backend_pid()",
+            &[&worker_id],
+        )
+        .await
+        .expect("a session of the test takes the worker's lock")
+        .get(1);
+    let (mut session, answer) = LockSession::open(&holder.plan, holder.statement.clone())
+        .await
+        .expect("open the worker's session");
+    let take = answer
+        .lock_take(holder.release_line)
+        .expect("the settled line is admitted");
+    assert_eq!(take, LockTake::HeldElsewhere);
+    let refusal = request_advance_away_from_this_line(&pool).await;
+    let mut dropped = DroppedSessions::Recorded;
+
+    let end = tokio::time::timeout(
+        WAIT,
+        hold_session(&holder, &mut session, take, &mut dropped),
+    )
+    .await
+    .expect("the refused take ends the session");
+
+    match end {
+        HoldEnd::Lost(cause) => assert_eq!(cause, refusal.to_string()),
+        HoldEnd::Stopped => panic!("the session ended without a stop being asked for"),
+    }
+    assert_eq!(dropped, DroppedSessions::Recorded);
+    assert_eq!(holder_backend(&pool, &worker_id).await, Some(blocker_pid));
+    assert_eq!(committed_generation(&pool, &worker_id).await, None);
+    drop(session);
+    drop(blocker);
+}
+
 /// The sequence of #1923 on a live worker: a read finds its lock free (loss
 /// 1); the worker takes the lock again with a new generation; the new
 /// connection breaks (loss 2); and the next read, a span after the first,

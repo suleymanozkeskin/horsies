@@ -6,7 +6,7 @@ import { describe } from "node:test";
 
 import type { TaskHandle, TaskId } from "#horsies";
 import { loadAddon } from "#horsies";
-import { CLUSTER_WIDE_CAP, CUSTOM_QUEUES, type Profile } from "../src/instances.ts";
+import { CLUSTER_WIDE_CAP, CRASH_RECOVERY_WAIT_MS, CUSTOM_QUEUES, type Profile } from "../src/instances.ts";
 import * as basic from "../src/tasks/basic.ts";
 import * as custom from "../src/tasks/custom.ts";
 import * as retry from "../src/tasks/retry.ts";
@@ -120,7 +120,7 @@ describe("layer 2: cluster", () => {
     await suite.rows.waitForStatus(handle.taskId, "RUNNING", RESULT_WAIT_MS);
     await crash(crashed);
     await suite.worker("isolated-1");
-    assert.equal(await failedCode(handle, RESULT_WAIT_MS), "WORKER_CRASHED");
+    assert.equal(await failedCode(handle, CRASH_RECOVERY_WAIT_MS), "WORKER_CRASHED");
   });
 
   e2eTest("failed tasks give their cluster cap back", "cluster_cap", async (suite) => {

@@ -9,7 +9,7 @@ import { type CheckPassed, checkReport, passedText, reportText } from "../../../
 import { catalogRefusal } from "../app/support.ts";
 import { ClientDefect } from "../../../horsies/src/thrown-errors.ts";
 
-const PASSED: CheckPassed = { taskCount: 2, declaredErrorCodes: new Map() };
+const PASSED: CheckPassed = { taskCount: 2, declaredErrorCodes: new Map(), crashRules: new Map() };
 
 describe("the check report", () => {
   test("each refusal with its catalog code and help lines, then the count", () => {
@@ -35,12 +35,59 @@ describe("the check report", () => {
   });
 
   test("a passing check lists the declared codes of each task", () => {
-    const passed: CheckPassed = { taskCount: 1, declaredErrorCodes: new Map([["charge", ["CARD_DECLINED", "BANK_DOWN"]]]) };
+    const passed: CheckPassed = { taskCount: 1, declaredErrorCodes: new Map([["charge", ["CARD_DECLINED", "BANK_DOWN"]]]), crashRules: new Map() };
 
     assert.equal(
       passedText(passed),
       "ok: all validations passed\n  1 task(s) registered\n  declared error codes:\n    charge: CARD_DECLINED, BANK_DOWN",
     );
+  });
+
+  test("a task that ends FAILED on a crash and a task that is retried after one, in the order given", () => {
+    const passed: CheckPassed = {
+      taskCount: 2,
+      declaredErrorCodes: new Map(),
+      crashRules: new Map([
+        ["charge", "ends FAILED on a crash; a crash is never retried"],
+        ["sync", "retried after a crash, at most 4 attempts"],
+      ]),
+    };
+
+    assert.equal(
+      passedText(passed),
+      [
+        "ok: all validations passed",
+        "  2 task(s) registered",
+        "  declared error codes: none",
+        "  after a worker crash (WORKER_CRASHED):",
+        "    charge: ends FAILED on a crash; a crash is never retried",
+        "    sync: retried after a crash, at most 4 attempts",
+      ].join("\n"),
+    );
+  });
+
+  test("the crash rule section follows the declared codes", () => {
+    const passed: CheckPassed = {
+      taskCount: 1,
+      declaredErrorCodes: new Map([["charge", ["CARD_DECLINED"]]]),
+      crashRules: new Map([["charge", "retried after a crash, at most 2 attempts"]]),
+    };
+
+    assert.equal(
+      passedText(passed),
+      [
+        "ok: all validations passed",
+        "  1 task(s) registered",
+        "  declared error codes:",
+        "    charge: CARD_DECLINED",
+        "  after a worker crash (WORKER_CRASHED):",
+        "    charge: retried after a crash, at most 2 attempts",
+      ].join("\n"),
+    );
+  });
+
+  test("no task: no crash rule section", () => {
+    assert.ok(!passedText({ taskCount: 0, declaredErrorCodes: new Map(), crashRules: new Map() }).includes("WORKER_CRASHED"));
   });
 });
 

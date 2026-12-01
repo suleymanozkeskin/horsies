@@ -162,7 +162,7 @@ CREATE FUNCTION test_fire(
     LANGUAGE sql AS $$
     SELECT * FROM horsies_fire_schedule(
         p_name, p_expected, p_next, p_slots, 'app.scheduled', 'default', 70, '{"day":"monday"}',
-        '{"timeout_ms":5000}', 'SHARED_THREAD', 2, 'standard_30d', TRUE, 1::smallint, p_fingerprint, 2
+        '{"timeout_ms":5000}', 'SHARED_THREAD', 2, 'standard_30d', TRUE, 1::smallint, p_fingerprint, build_release_line()
     )
 $$;
 
@@ -404,7 +404,7 @@ SELECT test_raises(
     'fire: a slot that the task table refuses fails the call',
     format(
         $q$SELECT * FROM horsies_fire_schedule('skip', %L, %L, ARRAY[%L]::timestamptz[], 'app.scheduled', %L, 70,
-            '{}', NULL, 'ISOLATED', 0, 'forever', FALSE, 1::smallint, sha256('x'::bytea), 2)$q$,
+            '{}', NULL, 'ISOLATED', 0, 'forever', FALSE, 1::smallint, sha256('x'::bytea), build_release_line())$q$,
         date_trunc('minute', now()) - interval '1 minute', date_trunc('minute', now()),
         date_trunc('minute', now()) - interval '1 minute', repeat('q', 53)
     ),
