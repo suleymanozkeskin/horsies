@@ -265,11 +265,13 @@ def test_a_key_conflict_is_refused_at_the_call_and_the_transaction_commits(
             AppTransaction(connection, database=DATABASE), order_id=6,
         ):
             case Err(TaskSendInRefused(
+                command_id=refused_id,
                 refusal=TaskKeyConflict(holder_task_id=holder),
                 transaction_after=after,
                 retry=retry,
             )):
                 assert holder == first.command_id.value
+                assert refused_id != first.command_id.value
                 assert after is CallerTransactionAfter.USABLE_ANSWER_WRITTEN
                 assert retry is SendInRetry.NEVER
             case other:

@@ -204,8 +204,8 @@ def receipt_answer(text: str) -> str:
 | `TaskSendInReleaseLineAdvanced(stored, own_line, seen)` | The database admits a newer release line than this build's | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen` is `MissingFunction` | `NEVER` for this build |
 | `TaskSendInReleaseLineNotYetAdvanced(stored, own_line)` | The database does not admit this build's line yet | `USABLE_NOTHING_WRITTEN` | `AFTER_LINE_SETTLES` |
 | `TaskSendInTransactionOnOtherDatabase(database, expected, found)` | Your transaction runs on a horsies database of another installation | `USABLE_NOTHING_WRITTEN` | `NEVER` |
-| `TaskSendInRefused(TaskKeyConflict(holder_task_id))` | The idempotency key holds another command's task | `USABLE_ANSWER_WRITTEN`: a commit records the refusal | `NEVER` |
-| `TaskSendInRefused(TaskRetentionClassNotRegistered(class_key))` | The database has no class row for the send's retention | `USABLE_NOTHING_WRITTEN` | `IN_NEW_TRANSACTION`, once the class is registered |
+| `TaskSendInRefused(command_id, TaskKeyConflict(holder_task_id))` | The idempotency key holds another command's task | `USABLE_ANSWER_WRITTEN`: a commit records the refusal under `command_id` | `NEVER` |
+| `TaskSendInRefused(command_id, TaskRetentionClassNotRegistered(class_key))` | The database has no class row for the send's retention | `USABLE_NOTHING_WRITTEN` | `IN_NEW_TRANSACTION`, once the class is registered |
 | `TaskSendInHorsiesSchemaMissing(database, sql_state)` | `42883` or `42P01`: no horsies schema, a schema older than this build, or a `search_path` that does not reach it | `ABORTED`: roll back | `NEVER` |
 | `TaskSendInReleaseLineNotRead(database, sql_state, message)` | `42883` or `42P01`, and the read of the stored line on the app's handle failed | `ABORTED` | `WHEN_CAUSE_CLEARS` or `NEVER` |
 | `TaskSendInStatementFailed(database, sql_state, driver_error)` | Any other driver error | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`; else `DRIVER_RULE` |

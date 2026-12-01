@@ -313,8 +313,11 @@ class TaskSendInTransactionOnOtherDatabase:
 class TaskSendInRefused:
     """The statement refused the send (`refusal`). A key conflict wrote only
     its answer (a commit records it); a retention class that is not
-    registered wrote nothing. The caller's transaction is usable."""
+    registered wrote nothing. The caller's transaction is usable.
+    `command_id` is the id of the refused command: after a commit,
+    `command_result` reads a key conflict under it."""
 
+    command_id: UUID
     refusal: TaskSendRefused
     transaction_after: CallerTransactionAfter
     retry: SendInRetry

@@ -28,8 +28,8 @@ there is no migration contract between pre-1.0 versions.
   `TransactionNotUsableReason`: `NO_OPEN_TRANSACTION`, `FAILED_TRANSACTION`,
   `AUTOCOMMIT`, `AUTOCOMMIT_NOT_READABLE`, `NOT_CONNECTED`, `NOT_POSTGRESQL`).
   A refusal that the statement knows returns at the call
-  (`TaskSendInRefused(TaskKeyConflict(holder_task_id))`, the transaction
-  usable). Every `TaskSendIn...` error carries `transaction_after` (a
+  (`TaskSendInRefused(command_id, TaskKeyConflict(holder_task_id))`, the
+  transaction usable). Every `TaskSendIn...` error carries `transaction_after` (a
   `CallerTransactionAfter`) and `retry` (a `SendInRetry`), as the core
   decides them; a driver error keeps its SQLSTATE (psycopg `sqlstate`;
   through SQLAlchemy the driver error's `sqlstate` or `pgcode`, asyncpg

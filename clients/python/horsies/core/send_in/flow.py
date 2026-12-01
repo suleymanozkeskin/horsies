@@ -295,10 +295,12 @@ def _line_error(
 def statement_error(
     record: SendInFailureRecord,
     driver: StatementDriverFailed | None,
+    command_id: UUID,
 ) -> TaskSendInError:
     """The error of the core's record of a send after its statement.
     `driver` is the driver's failure when the statement failed, `None` when
-    the row answered. Pure.
+    the row answered; `command_id` is the id that the statement carried.
+    Pure.
 
     Raises AssertionError: a `SendInStatementFailed` with no driver failure
     (a defect: only a driver failure gives it)."""
@@ -306,12 +308,14 @@ def statement_error(
     match record:
         case SendInKeyConflict(holder_task_id=holder):
             return TaskSendInRefused(
+                command_id=command_id,
                 refusal=TaskKeyConflict(holder_task_id=holder),
                 transaction_after=after,
                 retry=retry,
             )
         case SendInClassNotRegistered(class_key=class_key):
             return TaskSendInRefused(
+                command_id=command_id,
                 refusal=TaskRetentionClassNotRegistered(class_key=class_key),
                 transaction_after=after,
                 retry=retry,
@@ -403,7 +407,7 @@ def _row_answer[T, C](
         case SendInQueued(command_id=command_id):
             return Ok(Queued(CommandId(command_id, answers)))
         case refused:
-            return Err(statement_error(refused, None))
+            return Err(statement_error(refused, None, prepared.command_id))
 
 
 def send_in_blocking[T, C](
@@ -432,7 +436,8 @@ def send_in_blocking[T, C](
     answer = run_blocking(transaction.connection, prepared.statement)
     match answer:
         case StatementDriverFailed(sql_state=sql_state):
-            return Err(_failure_error(broker.send_in_failure(database, sql_state), answer, database))
+            failure = broker.send_in_failure(database, sql_state)
+            return Err(_failure_error(failure, answer, database, prepared.command_id))
         case _:
             return _statement_answer(prepared, answer, database, answers)
 
@@ -463,7 +468,7 @@ async def send_in_async[T, C](
     match answer:
         case StatementDriverFailed(sql_state=sql_state):
             failure = await broker.send_in_failure_async(database, sql_state)
-            return Err(_failure_error(failure, answer, database))
+            return Err(_failure_error(failure, answer, database, prepared.command_id))
         case _:
             return _statement_answer(prepared, answer, database, answers)
 
@@ -488,6 +493,7 @@ def _failure_error(
     failure: SendInFailureRecord | CoreCallRefusal,
     driver: StatementDriverFailed,
     database: DeclaredAppDatabase,
+    command_id: UUID,
 ) -> TaskSendInError:
     """The error of a failed statement: the core's classification. When the
     core of this process could not run the classification, the driver's
@@ -505,7 +511,7 @@ def _failure_error(
             | SendInStatementFailed()
             | SendInRowRefused()
         ):
-            return statement_error(failure, driver)
+            return statement_error(failure, driver, command_id)
         case _:
             return TaskSendInStatementFailed(
                 database=database.name,
