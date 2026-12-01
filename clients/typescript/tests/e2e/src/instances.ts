@@ -293,6 +293,17 @@ export const FAST_RECOVERY = {
   workerStateSnapshotIntervalMs: 1_000,
 } as const satisfies RecoveryConfigInput;
 
+/** The time beyond the recovery terms for the start of the new worker and the polling loop, in milliseconds. */
+export const RECOVERY_MARGIN_MS = 30_000;
+
+/**
+ * The longest wait for a crashed worker's RUNNING task to reach FAILED, in milliseconds: the running stale threshold
+ * (34 s) + the crashed worker recovery grace (2 s) + one reaper pass (1 s) + `RECOVERY_MARGIN_MS` (30 s) = 67 s
+ * (Python `CRASH_RECOVERY_WAIT_S`).
+ */
+export const CRASH_RECOVERY_WAIT_MS =
+  FAST_RECOVERY.runningStaleThresholdMs + FAST_RECOVERY.crashedWorkerRecoveryGraceMs + FAST_RECOVERY.checkIntervalMs + RECOVERY_MARGIN_MS;
+
 /** The recovery settings `FAST_RECOVERY`. Pure. */
 export function fastRecovery(): RecoveryConfigInput {
   return FAST_RECOVERY;
