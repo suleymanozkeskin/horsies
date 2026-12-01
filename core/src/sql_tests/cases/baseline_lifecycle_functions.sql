@@ -806,8 +806,9 @@ SELECT lc_expect(
 );
 
 -- The skipped task names: the queue q_skip_names holds a due row of lc.skipped at the head (priority 10) and a due row
--- of lc.task behind it. A pass of budget 1 that skips lc.skipped plans and takes the lc.task row, with no SHORT row
--- (the plan leaves the skipped row out too); a CLAIMED row of lc.skipped whose lease expired is not taken either.
+-- of lc.task behind it. A pass of budget 2 that skips lc.skipped plans and takes the lc.task row only, with no SHORT
+-- row: the plan leaves the skipped rows out too, so it plans one row, not two; a CLAIMED row of lc.skipped whose
+-- lease expired is not taken either.
 SELECT lc_task('00000000-0000-7000-8000-00000000c201', 'PENDING');
 SELECT lc_task('00000000-0000-7000-8000-00000000c202', 'PENDING');
 SELECT lc_task('00000000-0000-7000-8000-00000000c203', 'CLAIMED', 'w9');
@@ -820,8 +821,8 @@ WHERE id = '00000000-0000-7000-8000-00000000c203';
 SELECT lc_expect(
     'claim: a skipped task name is not planned or taken, and the pass is not short for it',
     (SELECT string_agg(row_kind || ':' || COALESCE(right(id::text, 3), '-'), ',') FROM horsies_claim(
-        'ws', '["q_skip_names"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 1}'::jsonb,
-        '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 45000, '[]'::jsonb, ARRAY['lc.skipped'])),
+        'ws', '["q_skip_names"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 2}'::jsonb,
+        '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 2, 2, NULL, 45000, '[]'::jsonb, ARRAY['lc.skipped'])),
     'CLAIMED:202'
 );
 SELECT lc_expect(

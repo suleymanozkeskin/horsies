@@ -535,10 +535,10 @@ async fn pending_row(pool: &TestPool, queue: &'static str, task_name: &str, prio
 }
 
 /// A worker that learned that another worker runs a task name skips it: its
-/// claim pass of one row neither plans nor takes the row of that name at the
-/// head of the queue, and takes the row behind it in full (no short take).
-/// The next pass of a worker that skips nothing (a capable one) takes the
-/// skipped row.
+/// claim pass of up to two rows neither plans nor takes the row of that name
+/// at the head of the queue, and takes the row behind it in full (one row
+/// planned, one taken: no short take). The next pass of a worker that skips
+/// nothing (a capable one) takes the skipped row.
 #[tokio::test]
 async fn a_pass_that_skips_a_name_leaves_its_rows_to_a_capable_worker() {
     const QUEUE: &str = "unregistered_claims_skip";
@@ -550,7 +550,7 @@ async fn a_pass_that_skips_a_name_leaves_its_rows_to_a_capable_worker() {
 
     let incapable = crate::broker::claims::ClaimPassRequest {
         worker_id: format!("incapable-{}", Uuid::new_v4()),
-        max_claim_batch: 1,
+        max_claim_batch: 2,
         skipped_task_names: SkippedTaskNames::of_names([skipped.clone()])
             .expect("one skipped name"),
         ..claim_request(QUEUE)
