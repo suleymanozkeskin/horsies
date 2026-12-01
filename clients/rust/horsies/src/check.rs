@@ -26,6 +26,8 @@
 //!    transaction mode, a LISTEN probe on the session URL.
 //! 5. Worker connections: each worker profile against the server's
 //!    connection limit (none through a transaction pooler).
+//! 6. The installation id of the database (`horsies_installation`), read
+//!    once; the success text prints it.
 
 use std::collections::BTreeMap;
 
@@ -33,8 +35,8 @@ use horsies_core::core::task::crash_rule::CrashRule;
 use horsies_core::core::task::error::check_error_code_text;
 use horsies_core::handle::{CoreConnection, HandleClose};
 use horsies_core::{
-    check_worker_connections, ClientFamily, ConnectivityRefusal, Execution, PoolProfile,
-    RegisteredTask, TaskOptions,
+    check_worker_connections, ClientFamily, ConnectivityRefusal, Execution,
+    InstallationQueryFailure, PoolProfile, RecordedInstallation, RegisteredTask, TaskOptions,
 };
 
 use crate::app::broker_refusal_errors;
@@ -107,6 +109,41 @@ impl std::fmt::Display for CheckPassed {
     }
 }
 
+/// The live check passed: the static check's result and the installation
+/// id that the live check read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveCheckPassed {
+    passed: CheckPassed,
+    installation: RecordedInstallation,
+}
+
+impl LiveCheckPassed {
+    /// The result of the static check.
+    pub fn check(&self) -> &CheckPassed {
+        &self.passed
+    }
+
+    /// What the database records as its installation id: the id, no row,
+    /// or no installation table (a schema that is not installed, or older
+    /// than this build). The live check installs no schema.
+    pub fn installation(&self) -> RecordedInstallation {
+        self.installation
+    }
+}
+
+impl std::fmt::Display for LiveCheckPassed {
+    /// The success text of the static check, then the line
+    /// `installation id: <value>` (Python's `check_passed_text` with an
+    /// installation, before its tracing line).
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{}\n  installation id: {}",
+            self.passed, self.installation
+        )
+    }
+}
+
 /// The phase name of `horsies check` (Python's report name).
 pub(crate) const CHECK: &str = "check";
 /// The phase name of the check before a worker starts.
@@ -144,12 +181,12 @@ impl Horsies {
         self.check_scope(CheckScope::of_role(self.role()), CHECK)
     }
 
-    /// The static check, then the connectivity and the worker connections
-    /// (Python `check(live=True)`). Connects a handle of its own with the
-    /// schema mode [`SchemaMode::ObserveOnly`], whatever the mode of the
-    /// app's handle, and closes it at the end; the app's handle does not
-    /// connect. Writes nothing but the LISTEN probe's one NOTIFY in
-    /// PgBouncer transaction mode. Installs no schema.
+    /// The static check, then the connectivity, the worker connections and
+    /// the read of the installation id (Python `check_live()`). Connects a
+    /// handle of its own with the schema mode [`SchemaMode::ObserveOnly`],
+    /// whatever the mode of the app's handle, and closes it at the end; the
+    /// app's handle does not connect. Writes nothing but the LISTEN probe's
+    /// one NOTIFY in PgBouncer transaction mode. Installs no schema.
     ///
     /// Errors: [`ValidationReport`] with the refusals of the first phase that
     /// refused.
@@ -158,13 +195,16 @@ impl Horsies {
     ///
     /// After the static check passed, in a process that was forked without
     /// `exec` after the core's process runtime started. Nothing connected.
-    pub async fn check_live(&self) -> Result<CheckPassed, ValidationReport> {
+    pub async fn check_live(&self) -> Result<LiveCheckPassed, ValidationReport> {
         let passed = self.check()?;
         refuse_in_a_fork(format_args!("Horsies::check_live"));
         let handle = live_check_handle(self.config())?;
         let outcome = run_live_phases(self.config(), &handle).await;
         let _closed: HandleClose = handle.close().await;
-        outcome.map(|()| passed)
+        outcome.map(|installation| LiveCheckPassed {
+            passed,
+            installation,
+        })
     }
 
     /// The static check with the phases of `scope`; a refusal names
@@ -205,7 +245,7 @@ impl Horsies {
 /// refused database setting; `config` passed validation when the app was
 /// built, so a refusal here is a setting that the manifest bounds refuse
 /// and the config validation does not.
-fn live_check_handle(config: &AppConfig) -> Result<CoreConnection, ValidationReport> {
+pub(crate) fn live_check_handle(config: &AppConfig) -> Result<CoreConnection, ValidationReport> {
     let manifest = producer_manifest(&config.database, SchemaMode::ObserveOnly)
         .map_err(|refusals| ValidationReport::of(CHECK, broker_refusal_errors(&refusals)))?;
     Ok(CoreConnection::new(
@@ -215,14 +255,15 @@ fn live_check_handle(config: &AppConfig) -> Result<CoreConnection, ValidationRep
     ))
 }
 
-/// The live phases on `handle`: the connectivity check, then the worker
-/// connections. Connects `handle` and reads; leaves it open.
+/// The live phases on `handle`: the connectivity check, the worker
+/// connections, then the read of the installation id. Connects `handle` and
+/// reads; leaves it open.
 ///
 /// Errors: the report of the first phase that refused.
 async fn run_live_phases(
     config: &AppConfig,
     handle: &CoreConnection,
-) -> Result<(), ValidationReport> {
+) -> Result<RecordedInstallation, ValidationReport> {
     let broker = match handle.broker().await {
         Ok(broker) => broker,
         Err(error) => return Err(connectivity_report(&error.to_string())),
@@ -230,10 +271,14 @@ async fn run_live_phases(
     if let Err(refused) = broker.check_connectivity().await {
         return Err(refusal_report(&refused));
     }
-    match check_worker_connections(config, &broker).await {
-        errors if errors.is_empty() => Ok(()),
-        errors => Err(ValidationReport::of(CHECK, errors)),
+    let errors = check_worker_connections(config, &broker).await;
+    if !errors.is_empty() {
+        return Err(ValidationReport::of(CHECK, errors));
     }
+    broker
+        .installation()
+        .await
+        .map_err(|failure| installation_report(&failure))
 }
 
 /// The declared error codes of each task that declares at least one, by
@@ -272,6 +317,18 @@ pub(crate) fn connectivity_report(cause: &str) -> ValidationReport {
             .with_code(HorsiesErrorCode::DatabaseInvalidUrl)
             .with_note(cause.to_owned())
             .with_help("check database_url in PostgresConfig")],
+    )
+}
+
+/// The report of a failed read of the installation id after the
+/// connectivity passed (Python `_installation_read_failed`). Pure.
+fn installation_report(failure: &InstallationQueryFailure) -> ValidationReport {
+    ValidationReport::of(
+        CHECK,
+        vec![HorsiesError::new("installation id read failed")
+            .with_code(HorsiesErrorCode::DatabaseInvalidUrl)
+            .with_note(failure.to_string())
+            .with_help("check that database_url names the horsies database")],
     )
 }
 
@@ -667,6 +724,46 @@ mod tests {
             "ok: all validations passed\n  0 task(s) registered\n  declared error codes: none"
         );
         assert!(passed.crash_rules().is_empty());
+    }
+
+    /// The live text is the static text, then the installation line of each
+    /// state; the Python client prints the same lines before its tracing
+    /// line.
+    #[test]
+    fn the_live_text_ends_with_the_installation_line_of_each_state() {
+        let app = Horsies::new(AppConfig::from_database_url(
+            "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
+        ))
+        .unwrap();
+        let static_text = "ok: all validations passed\n  0 task(s) registered\n  declared \
+                           error codes: none";
+        let id = horsies_core::InstallationId::from_uuid(
+            uuid::Uuid::parse_str("0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f").unwrap(),
+        );
+        for (installation, line) in [
+            (
+                RecordedInstallation::Recorded(id),
+                "  installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f",
+            ),
+            (
+                RecordedInstallation::NotRecorded,
+                "  installation id: not recorded (horsies_installation holds no row)",
+            ),
+            (
+                RecordedInstallation::NoInstallationTable,
+                "  installation id: none (no horsies_installation table: the schema is not \
+                 installed, or it is older than this build)",
+            ),
+        ] {
+            let passed = LiveCheckPassed {
+                passed: app.check().unwrap(),
+                installation,
+            };
+            assert_eq!(passed.installation(), installation);
+            assert_eq!(passed.check().task_count(), 0);
+            assert_eq!(passed.to_string(), format!("{static_text}\n{line}"));
+        }
     }
 
     #[test]

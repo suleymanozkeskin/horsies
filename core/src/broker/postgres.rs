@@ -49,6 +49,10 @@ use crate::broker::workflow_claim_settle::{settle_claimed_workflow_tasks, ClaimD
 use crate::broker::client_family::{
     admit_family, recorded_family_from, ClientFamily, FamilyCheckError, FamilyCheckFailure,
 };
+use crate::broker::installation::{
+    read_installation_on, reset_installation_on, InstallationId, InstallationQueryFailure,
+    InstallationReset, RecordedInstallation,
+};
 use crate::broker::partition_maintenance::default_install_coverage;
 use crate::broker::process_listener::{
     default_payload_capacity, fixed_channel, ListenError, ProcessListener, SessionCheckFailure,
@@ -912,6 +916,16 @@ impl<'a> CheckedSend<'a> {
     }
 }
 
+/// The installation id that a handle keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptInstallation {
+    /// No read recorded an id yet.
+    NotRead,
+    /// The id that the first recorded read, or this handle's last reset,
+    /// gave.
+    Read(InstallationId),
+}
+
 /// PostgreSQL-backed task broker.
 ///
 /// Every statement runs on the statement layer's pools (`core`:
@@ -941,6 +955,9 @@ pub struct PostgresBroker {
     client_family: ClientFamily,
     /// Set once the family check before the first write passed.
     client_family_admitted: tokio::sync::OnceCell<()>,
+    /// The installation id that this handle read, or `NotRead`
+    /// ([`PostgresBroker::installation`]).
+    installation: std::sync::Mutex<KeptInstallation>,
     /// Whether this broker saw the staged result function published. The
     /// result read keeps it ([`read_task_result`]).
     result_reader: ResultReaderSeen,
@@ -1016,6 +1033,7 @@ impl PostgresBroker {
             install_coverage: default_install_coverage(),
             client_family: family,
             client_family_admitted: tokio::sync::OnceCell::new(),
+            installation: std::sync::Mutex::new(KeptInstallation::NotRead),
             result_reader: ResultReaderSeen::default(),
         }
     }
@@ -1181,6 +1199,7 @@ impl PostgresBroker {
             install_coverage: default_install_coverage(),
             client_family: family,
             client_family_admitted: tokio::sync::OnceCell::new(),
+            installation: std::sync::Mutex::new(KeptInstallation::NotRead),
             result_reader: ResultReaderSeen::default(),
         })
     }
@@ -1350,6 +1369,83 @@ impl PostgresBroker {
             )),
             None => Ok(None),
         }
+    }
+
+    /// The installation of the database. The first read that finds the row
+    /// is kept for the life of the handle, so a handle reads the id once; a
+    /// reset through this handle keeps the new id. A handle does not see a
+    /// reset from another process: it keeps the id it read until the
+    /// process restarts. `NotRecorded` and `NoInstallationTable` are not
+    /// kept, so the next call reads again. Reads only; runs on the main core
+    /// pool with its caller deadline; installs no schema.
+    ///
+    /// Errors: [`InstallationQueryFailure`] (nothing kept).
+    pub async fn installation(&self) -> Result<RecordedInstallation, InstallationQueryFailure> {
+        if let KeptInstallation::Read(id) = self.kept_installation() {
+            return Ok(RecordedInstallation::Recorded(id));
+        }
+        let open = self
+            .core
+            .pools()
+            .map_err(InstallationQueryFailure::PoolsNotReopened)?;
+        self.log_statement(&crate::broker::installation::READ_INSTALLATION);
+        let recorded = read_installation_on(open.main()).await?;
+        match recorded {
+            RecordedInstallation::Recorded(id) => {
+                let mut kept = self.lock_kept_installation();
+                if *kept == KeptInstallation::NotRead {
+                    *kept = KeptInstallation::Read(id);
+                }
+            }
+            RecordedInstallation::NotRecorded | RecordedInstallation::NoInstallationTable => {}
+        }
+        Ok(recorded)
+    }
+
+    /// Give the database a new installation id when `current` is the stored
+    /// id (`horsies_reset_installation`). An operator runs it on a database
+    /// restored from a dump of another database, before any process of the
+    /// copy starts. On `Reset` this handle keeps the new id; other handles
+    /// and processes keep the id they read until they restart. Writes only
+    /// the installation row; checks no client family (the id belongs to the
+    /// database, not to a client); installs no schema.
+    ///
+    /// Errors: [`InstallationQueryFailure`]. After
+    /// [`StatementFailure::OutcomeUnknown`] the reset may have committed:
+    /// read the id again.
+    pub async fn reset_installation(
+        &self,
+        current: InstallationId,
+    ) -> Result<InstallationReset, InstallationQueryFailure> {
+        let (open, _write) = self
+            .core
+            .pools_for_write()
+            .map_err(InstallationQueryFailure::PoolsNotReopened)?;
+        self.log_statement(&crate::broker::installation::RESET_INSTALLATION);
+        let reset = reset_installation_on(open.main(), current).await?;
+        match reset {
+            InstallationReset::Reset { current: new, .. } => {
+                *self.lock_kept_installation() = KeptInstallation::Read(new);
+            }
+            InstallationReset::CurrentDiffers { .. }
+            | InstallationReset::NotRecorded
+            | InstallationReset::NoInstallationTable => {}
+        }
+        Ok(reset)
+    }
+
+    /// The installation id that this handle keeps.
+    fn kept_installation(&self) -> KeptInstallation {
+        *self.lock_kept_installation()
+    }
+
+    /// The lock of the kept installation id. The value is `Copy` and every
+    /// write is one assignment, so a panic while it was held leaves a valid
+    /// value: a poisoned lock is taken as it is.
+    fn lock_kept_installation(&self) -> std::sync::MutexGuard<'_, KeptInstallation> {
+        self.installation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Install the schema once for this broker: the migrations

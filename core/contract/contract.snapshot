@@ -54,6 +54,9 @@ column horsies_heartbeats.role character varying(7) NOT NULL NO DEFAULT
 column horsies_heartbeats.sender_id character varying(255) NOT NULL NO DEFAULT
 column horsies_heartbeats.sent_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_heartbeats.task_id uuid NOT NULL NO DEFAULT
+column horsies_installation.installation_id uuid NOT NULL NO DEFAULT
+column horsies_installation.only_row boolean NOT NULL NO DEFAULT
+column horsies_installation.recorded_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_key_reservations.command_fingerprint bytea NOT NULL NO DEFAULT
 column horsies_key_reservations.disposition character varying(8) NOT NULL NO DEFAULT
 column horsies_key_reservations.expires_at timestamp with time zone NULL NO DEFAULT
@@ -348,6 +351,8 @@ constraint horsies_client_family.horsies_client_family_family_known CHECK ((fami
 constraint horsies_client_family.horsies_client_family_only_row CHECK (only_row)
 constraint horsies_client_family.horsies_client_family_pkey PRIMARY KEY (only_row)
 constraint horsies_heartbeats.horsies_heartbeats_role_known CHECK (((role)::text = ANY ((ARRAY['claimer'::character varying, 'runner'::character varying])::text[])))
+constraint horsies_installation.horsies_installation_only_row CHECK (only_row)
+constraint horsies_installation.horsies_installation_pkey PRIMARY KEY (only_row)
 constraint horsies_key_reservations.horsies_key_reservations_disposition_shape CHECK (((((disposition)::text = 'LIVE'::text) AND (expires_at IS NULL)) OR (((disposition)::text = 'TERMINAL'::text) AND (expires_at IS NOT NULL))))
 constraint horsies_key_reservations.horsies_key_reservations_pkey PRIMARY KEY (idempotency_key_digest)
 constraint horsies_key_reservations.horsies_key_reservations_window_range CHECK (((reservation_window > '00:00:00'::interval) AND (reservation_window <= '30 days'::interval)))
@@ -555,6 +560,7 @@ function horsies_requeue_stale_claims(p_evidence text, p_stale_after_ms integer,
 function horsies_require_attempt_placement(p_function text, p_placement_kind text, p_slot_wait_us bigint) -> void
 function horsies_require_history_leaf(p_class_key text, p_terminal_at timestamp with time zone) -> void
 function horsies_rerun_source_read(p_source_task_id uuid, p_retention_class_key text) -> TABLE(class_registered boolean, client_family text, location text, absence_reason text, task_id uuid, task_name text, queue_name text, priority integer, max_retries integer, status text, terminalization_kind text, terminal_at timestamp with time zone, is_workflow_task boolean, rerun_root_task_id uuid, attempt_archive_version smallint, attempt_snapshot bytea, attempt_snapshot_digest bytea, rerun_input_disposition text, rerun_input_version smallint, rerun_input_digest bytea, rerun_input_inline bytea)
+function horsies_reset_installation(p_current uuid) -> TABLE(outcome text, installation_id uuid)
 function horsies_retention_period_days(p_declared_days smallint[]) -> smallint[]
 function horsies_run_claim_states(p_worker_id text, p_task_ids uuid[], p_claimed_ats timestamp with time zone[]) -> TABLE(task_id uuid, claimed_at timestamp with time zone, state text, evidence text)
 function horsies_schedule_slot_task_id(p_schedule_name text, p_slot_at timestamp with time zone) -> uuid

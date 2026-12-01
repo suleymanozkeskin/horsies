@@ -67,7 +67,7 @@ use crate::check::{connectivity_report, CHECK};
 use crate::handle::checked_task_wait;
 use crate::process_state::{runtime_for, RuntimeStartFailed};
 use crate::{
-    CheckPassed, CustomErrorCode, Horsies, HorsiesError, HorsiesErrorCode, MinResponses,
+    CustomErrorCode, Horsies, HorsiesError, HorsiesErrorCode, LiveCheckPassed, MinResponses,
     PingTarget, ReadError, StoredResult, TaskFunction, TaskHandle, TaskInfo, TaskInfoParts,
     TaskOutcome, TaskSendOptions, ValidationReport, WaitLimit, WorkerHistoryLimit,
 };
@@ -508,7 +508,7 @@ impl HorsiesView<'_> {
     /// `Horsies::check_live`, blocking. The static check runs anywhere; on
     /// a runtime thread the live phases do not run, and the report holds
     /// `HRS-217` (Python `CHECK_LIVE_ASYNC_CONTEXT`).
-    pub fn check_live(&self) -> Result<CheckPassed, ValidationReport> {
+    pub fn check_live(&self) -> Result<LiveCheckPassed, ValidationReport> {
         let _static_passed = self.app.check()?;
         match place(format_args!("blocking Horsies::check_live()")) {
             Place::Runs(runtime) => runtime.block_on(self.app.check_live()),

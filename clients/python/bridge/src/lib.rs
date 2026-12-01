@@ -198,10 +198,7 @@ struct AttemptCount {
 /// it: `EndsFailed` or `RetriedUpTo`. Pure: no I/O, and it starts no
 /// runtime.
 #[pyfunction]
-fn crash_rule_of_stored_options(
-    py: Python<'_>,
-    task_options: Option<&str>,
-) -> PyResult<Py<PyAny>> {
+fn crash_rule_of_stored_options(py: Python<'_>, task_options: Option<&str>) -> PyResult<Py<PyAny>> {
     let rule = CrashRule::of_stored_options(task_options);
     let line = rule.to_string();
     match rule {
@@ -209,7 +206,12 @@ fn crash_rule_of_stored_options(
         CrashRule::RetriedUpTo(attempts) => Py::new(
             py,
             RetriedUpTo {
-                attempts: Py::new(py, AttemptCount { value: attempts.get() })?,
+                attempts: Py::new(
+                    py,
+                    AttemptCount {
+                        value: attempts.get(),
+                    },
+                )?,
                 line,
             },
         )?
@@ -259,6 +261,12 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<records::HandleClosed>()?;
     module.add_class::<operations::connectivity::ConnectivityPassed>()?;
     module.add_class::<operations::connectivity::ConnectivityRefused>()?;
+    module.add_class::<operations::installation::InstallationRecorded>()?;
+    module.add_class::<operations::installation::InstallationNotRecorded>()?;
+    module.add_class::<operations::installation::NoInstallationTable>()?;
+    module.add_class::<operations::installation::InstallationReset>()?;
+    module.add_class::<operations::installation::InstallationCurrentDiffers>()?;
+    module.add_class::<operations::installation::InstallationQueryFailed>()?;
     module.add_class::<operations::worker_connections::WorkerConnectionError>()?;
     module.add_class::<IdMintRefused>()?;
     module.add_class::<operations::arguments::StartNow>()?;

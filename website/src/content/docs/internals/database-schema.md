@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1012).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1013).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -25,6 +25,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1010 | `core/migrations/1010_terminalization_miss_claim_generation.sql` | The miss classification of a terminal write fenced on its claim generation: `horsies_terminalization_miss` answers `LOST_CLAIM` when history holds an end of the same class from another claim generation or another worker. The function is replaced in place; no row is written |
 | 1011 | `core/migrations/1011_run_claim_states.sql` | The claim state of each run that a worker holds: `horsies_run_claim_states` returns `HELD` (`NOT_STARTED`, `RUNNING` or `FINALIZING`), `CANCELLED_BY_OPERATOR` (`CANCEL_ADMIN`) or `CLAIM_LOST` (`LIVE_AT_OTHER_CLAIM`, `IN_HISTORY` or `NOT_FOUND`) for each task id and claim generation. It writes nothing |
 | 1012 | `core/migrations/1012_release_line.sql` | The release line: the table `horsies_release_line` (one row, `SETTLED` at line 2), its write fence (`horsies_release_line_fence`) and its transitions (`horsies_request_line_advance`, `horsies_begin_line_migration`, `horsies_settle_line_advance`, `horsies_withdraw_line_advance`). Four nullable columns on `horsies_worker_liveness` (the worker's release line and bounds), written by `horsies_take_worker_liveness`, which now takes them and answers a closed text. `horsies_unheld_worker_owners` returns each owner's recorded regain bound. The producer functions `horsies_enqueue_task`, `horsies_fire_schedule`, `horsies_workflow_start` and `horsies_cancel_task` take the writer's release line as their last argument and refuse a line that the database does not admit (SQLSTATE `HR001` or `55H02`) |
+| 1013 | `core/migrations/1013_installation.sql` | The installation id: the table `horsies_installation` (one row, an id from `gen_random_uuid()`) and its reset (`horsies_reset_installation`) |
 
 The files of migration 1000:
 
@@ -512,6 +513,21 @@ A producer write calls `horsies_release_line_fence` first: the writer's line is 
 line and no advance migrates. An older line is refused with SQLSTATE `HR001`, a newer one (or any line while the
 advance migrates) with `55H02`; nothing of the write commits. The fence reads the admitted line from the body of
 `horsies_release_line_fence_answer`, which only the two transitions replace, under ACCESS EXCLUSIVE on this table.
+
+## horsies_installation
+
+The installation id of the database. One row. Migration 1013 writes it; no later migration changes it.
+
+| Column | Type | Description |
+| ------ | ---- | ----------- |
+| `only_row` | `boolean` PK | Always `true` |
+| `installation_id` | `uuid` | The id of the database |
+| `recorded_at` | `timestamptz` | When the id was written: by the migration, or by the last reset |
+
+A handle reads the id once and keeps it; `check --live` prints it. `horsies_reset_installation(p_current)` writes a
+new id only when the stored id is `p_current` (`RESET`); it answers `CURRENT_DIFFERS` with the stored id, or
+`NOT_RECORDED` for a table with no row, and writes nothing. The command `installation reset` calls it. The row
+replicates, so a promoted standby keeps the id; a database restored from a dump keeps it too, until it is reset.
 
 ## horsies_schedule_state
 

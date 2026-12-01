@@ -109,7 +109,7 @@ fn run_worker(app: Horsies) -> ExitCode {
 | `worker --profile <name>` | `Horsies::run_worker(self, WorkerRunOptions) -> Result<WorkerStopped, WorkerRunError>` (async) |
 | `scheduler` | `Horsies::run_scheduler(&self) -> Result<SchedulerStopped, SchedulerRunError>` (async), or `Horsies::scheduler(&self)` for a `PreparedScheduler` with `run()` and `stop_handle()` |
 | `check` | `Horsies::check(&self) -> Result<CheckPassed, ValidationReport>` |
-| `check --live` | `Horsies::check_live(&self) -> Result<CheckPassed, ValidationReport>` (async) |
+| `check --live` | `Horsies::check_live(&self) -> Result<LiveCheckPassed, ValidationReport>` (async) |
 
 `run_worker` and `run_scheduler` stop at `SIGTERM` or `SIGINT`, as the commands do.
 
@@ -121,6 +121,7 @@ fn run_worker(app: Horsies) -> ExitCode {
 | `<binary> scheduler [--log-level LEVEL]` | Starts the scheduler of `AppConfig.schedule` | [`horsies scheduler`](/horsies/cli/#horsies-scheduler) |
 | `<binary> check [--live] [--log-level LEVEL]` | Checks the app without starting a service | [`horsies check`](/horsies/cli/#horsies-check) |
 | `<binary> metrics --metrics-listen HOST:PORT [--log-level LEVEL]` | Serves the fleet metrics of the app's database at `GET /metrics` | [`horsies metrics`](/horsies/cli/#horsies-metrics) |
+| `<binary> installation reset --current ID [--log-level LEVEL]` | Gives the app's database a new installation id when it stores `ID` | [`horsies installation reset`](/horsies/cli/#horsies-installation-reset) |
 
 An unknown command, or no command, is an argument error: exit code 2.
 
@@ -167,10 +168,10 @@ An unknown command, or no command, is an argument error: exit code 2.
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--live` | off | Also connect to the database, and compare each worker profile with the connection limit of the server |
+| `--live` | off | Also connect to the database, compare each worker profile with the connection limit of the server, and read the installation id of the database |
 | `--log-level LEVEL` | `WARNING` | See [Logs](#logs) |
 
-A check that passes prints its text on stdout and exits with code 0. The text holds the task count, the declared error codes, and the crash rule of each task in name order ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)). `CheckPassed::crash_rules()` returns the same rules by task name. A refused check prints its report on stderr and exits with code 1. `--live` installs no schema. It connects with a handle of its own in the schema mode `ObserveOnly`, whatever the schema mode of the app, and closes it at the end.
+A check that passes prints its text on stdout and exits with code 0. The text holds the task count, the declared error codes, and the crash rule of each task in name order ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)). `CheckPassed::crash_rules()` returns the same rules by task name. With `--live`, the last line is `installation id: <id>`, or the state of a database with no installation row or table (the lines of [`horsies check`](/horsies/cli/#horsies-check)). `LiveCheckPassed::check()` returns the `CheckPassed`, and `LiveCheckPassed::installation()` returns the `RecordedInstallation`: `Recorded(InstallationId)`, `NotRecorded` or `NoInstallationTable`. A refused check prints its report on stderr and exits with code 1. `--live` installs no schema. It connects with a handle of its own in the schema mode `ObserveOnly`, whatever the schema mode of the app, and closes it at the end.
 
 ### `metrics`
 
@@ -186,6 +187,23 @@ A check that passes prints its text on stdout and exits with code 0. The text ho
 - The command serves the fleet metrics of the app's database at `GET /metrics`, in the Prometheus text format. What the metrics hold and when the command reads them: [Fleet Collector](/horsies/observability/fleet-collector/).
 - The connection runs no schema step and opens no listener.
 - An address that does not parse is an argument error: exit code 2. The command exits with code 0 at `SIGTERM` or `SIGINT`, and with code 1 when the config does not build a handle or the address does not bind. A database that does not answer does not end it.
+
+### `installation reset`
+
+```bash
+./myapp check --live
+./myapp installation reset --current 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--current ID` | required | The installation id that the database stores now. `check --live` prints it. A database that stores another id is not changed |
+| `--log-level LEVEL` | `WARNING` | See [Logs](#logs) |
+
+- Run it on a database restored from a dump of another horsies database, before any process of the copy starts: the two databases share the installation id until one is reset.
+- The connection runs no schema step and opens no listener. It checks no client family and writes only the installation row.
+- A repeat with the same `--current` changes nothing. A running process keeps the id that it read until it restarts.
+- The texts and the exit codes are those of [`horsies installation reset`](/horsies/cli/#horsies-installation-reset): 0 when the database stores a new id, 1 when nothing was changed or the outcome is not known, 2 when `--current` is missing or is not a UUID.
 
 ## Logs
 
@@ -255,7 +273,7 @@ The exit codes of `run`, the codes of the app's own binary:
 
 | Code | Meaning |
 |------|---------|
-| 0 | The worker or the scheduler stopped at `SIGTERM` or `SIGINT`, the check passed, or `--help` printed the usage |
+| 0 | The worker or the scheduler stopped at `SIGTERM` or `SIGINT`, the check passed, `installation reset` wrote a new id, or `--help` printed the usage |
 | 1 | Any other end: a refused check, a refused profile, a start that failed, a worker or a scheduler that failed, or `run` inside a tokio runtime |
 | 2 | Arguments that do not parse, or a removed flag |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |

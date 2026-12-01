@@ -154,11 +154,16 @@ from horsies._core import (
     CoreError,
     CoreHandle,
     EndsFailed,
+    InstallationNotRecorded,
+    InstallationQueryFailed,
+    InstallationRecorded,
+    NoInstallationTable,
     RetriedUpTo,
     WorkerConnectionError,
     crash_rule_of_stored_options,
 )
 from horsies.core.history.identity.keys import IDEMPOTENCY_WINDOW_DEFAULT
+from horsies.core.installation import RecordedInstallation
 from horsies.core.manifest import to_producer_manifest
 from horsies.core.worker_manifest import dump_worker_profiles
 from horsies._catalog.events import AnyEvent
@@ -236,6 +241,14 @@ class _HookIsSync:
 
 
 type _SharedAsyncHookKind = _HookReturnsCoroutine | _HookIsLambda | _HookIsSync
+
+
+@dataclass(frozen=True, slots=True)
+class LiveCheckPassed:
+    """The live check passed (``Horsies.check_live``): the installation id
+    of the database that it read. The live check installs no schema."""
+
+    installation: RecordedInstallation
 
 
 def _returns_awaitable(fn: Callable[..., object]) -> bool:
@@ -501,6 +514,28 @@ def _retry_entry_error(
         location=location,
         notes=[f"task '{task_name}'", entry_note, declared_note],
         help_text=_RETRY_CODES_HELP,
+    )
+
+
+def _report_of(errors: list[HorsiesError]) -> ValidationReport:
+    """The report of the phase ``check`` that holds ``errors``. Pure."""
+    report = ValidationReport(CHECK_PHASE)
+    for error in errors:
+        report.add(error)
+    return report
+
+
+def _installation_read_failed(cause: str) -> ConfigurationError:
+    """The refusal of a failed read of the installation id after the
+    connectivity passed, with its cause as the note (the Rust client's
+    `installation_report`). Pure."""
+    return _no_location(
+        ConfigurationError(
+            message='installation id read failed',
+            code=HorsiesErrorCode.DATABASE_INVALID_URL,
+            notes=[cause],
+            help_text='check that database_url names the horsies database',
+        )
     )
 
 
@@ -1275,10 +1310,12 @@ class Horsies:
         Phase 4.1 (if live): Worker connections — the core's check of each
             worker profile against the server connection limit. Nothing is
             read with no profile or through a transaction pooler.
-        Both live phases run on one core handle of their own.
+        Phase 4.2 (if live): The installation id of the database, read once
+            (``check_live`` returns it).
+        The live phases run on one core handle of their own.
 
         Args:
-            live: If True, also run the live phases (Phase 4 and 4.1).
+            live: If True, also run the live phases (Phase 4 to 4.2).
 
         Returns:
             A ``ValidationReport`` of the phase ``check``: its ``refusals``
@@ -1298,13 +1335,42 @@ class Horsies:
                 core started, or whose core stopped
                 (``call_refusal_or_raise``).
         """
-        report = ValidationReport(CHECK_PHASE)
-        for error in self._check_phases(live=live):
-            report.add(error)
-        return report
+        match live:
+            case False:
+                return _report_of(self._check_static_phases())
+            case True:
+                match self.check_live():
+                    case LiveCheckPassed():
+                        return ValidationReport(CHECK_PHASE)
+                    case ValidationReport() as report:
+                        return report
 
-    def _check_phases(self, *, live: bool) -> list[HorsiesError]:
-        """The errors of the first phase of ``check`` that refused, or none."""
+    def check_live(self) -> LiveCheckPassed | ValidationReport:
+        """The phases of ``check``, then the live phases (Phase 4 to 4.2 of
+        ``check``) on one core handle of its own, with the schema mode
+        ``OBSERVE_ONLY``. Installs no schema; writes nothing but the LISTEN
+        probe's one NOTIFY in PgBouncer transaction mode.
+
+        Returns:
+            ``LiveCheckPassed`` with the installation id that the database
+            records, or the ``ValidationReport`` of the first phase that
+            refused (never empty).
+
+        Raises:
+            As ``check``.
+        """
+        static_errors = self._check_static_phases()
+        if static_errors:
+            return _report_of(static_errors)
+        match self._check_live():
+            case LiveCheckPassed() as passed:
+                return passed
+            case live_errors:
+                return _report_of(live_errors)
+
+    def _check_static_phases(self) -> list[HorsiesError]:
+        """The errors of the first static phase of ``check`` that refused,
+        or none."""
         all_errors: list[HorsiesError] = []
 
         # Phase 2: task module imports (also triggers Phase 3 workflow validation)
@@ -1334,14 +1400,6 @@ class Horsies:
 
         # Phase 3.6: validate configured schedules (skipped for workers).
         all_errors.extend(self._check_schedules())
-        if all_errors:
-            return all_errors
-
-        # Phase 4 and 4.1 (optional): connectivity, then the worker profiles
-        # against the server connection limit
-        if live:
-            all_errors.extend(self._check_live())
-
         return all_errors
 
     def _check_schedules(self) -> list[HorsiesError]:
@@ -1790,9 +1848,10 @@ class Horsies:
 
         return errors
 
-    def _check_live(self) -> list[HorsiesError]:
+    def _check_live(self) -> LiveCheckPassed | list[HorsiesError]:
         """Run the live phases on one core handle of their own: the
-        connectivity check, then, when it passed, the worker connections.
+        connectivity check, then, when it passed, the worker connections,
+        then, when they passed, the read of the installation id.
 
         The handle is built from ``config.database`` with the schema mode
         ``OBSERVE_ONLY`` (no schema step) and closed at the end; the app's
@@ -1800,8 +1859,9 @@ class Horsies:
         blocking core calls cannot run, so the check reports
         ``CHECK_LIVE_ASYNC_CONTEXT`` and connects to nothing.
 
-        Returns the errors of the first phase that refused, or none. Nothing
-        is written but the LISTEN probe's one NOTIFY.
+        Returns ``LiveCheckPassed``, or the errors of the first phase that
+        refused (never empty). Nothing is written but the LISTEN probe's one
+        NOTIFY.
         """
         if in_running_event_loop():
             return [
@@ -1834,9 +1894,37 @@ class Horsies:
             connectivity_errors = self._check_broker_connectivity(handle)
             if connectivity_errors:
                 return connectivity_errors
-            return self._check_worker_connections(handle)
+            connection_errors = self._check_worker_connections(handle)
+            if connection_errors:
+                return connection_errors
+            return self._read_check_installation(handle)
         finally:
             self._close_check_handle(handle)
+
+    def _read_check_installation(
+        self, handle: CoreHandle
+    ) -> LiveCheckPassed | list[HorsiesError]:
+        """Read the installation id of the database on ``handle``, the live
+        check's own handle, after the connectivity passed on it
+        (``CoreHandle.read_installation``).
+
+        Returns ``LiveCheckPassed`` for a recorded id, a table with no row
+        and no table; one ``DATABASE_INVALID_URL`` error ("installation id
+        read failed") when the read had no answer or the core could not run
+        the call. Reads only. Raises ``ForkedAfterCoreStart`` and
+        ``CoreStopped``.
+        """
+        try:
+            outcome = handle.read_installation()
+        except CoreError as exc:
+            return [_installation_read_failed(str(call_refusal_or_raise(exc)))]
+        match outcome:
+            case InstallationRecorded() | InstallationNotRecorded() | NoInstallationTable():
+                return LiveCheckPassed(installation=outcome)
+            case InstallationQueryFailed(message=message):
+                return [_installation_read_failed(message)]
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def _check_broker_connectivity(self, handle: CoreHandle) -> list[HorsiesError]:
         """Check the database paths with the core's connectivity check, the

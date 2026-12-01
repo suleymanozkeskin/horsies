@@ -18,6 +18,10 @@
 //! - `<binary> metrics --metrics-listen HOST:PORT [--log-level LEVEL]`:
 //!   Python `horsies metrics`; the fleet metrics of the app's database at
 //!   `GET /metrics`. `--metrics-listen` has no default.
+//! - `<binary> installation reset --current ID [--log-level LEVEL]`: Python
+//!   `horsies installation reset`; a new installation id for the app's
+//!   database when it stores `ID` (a database restored from a dump of
+//!   another one).
 //!
 //! The worker starts this binary again for each child; `run` sees the child
 //! mode argument first and serves the child. Every line of `main` before
@@ -27,11 +31,12 @@
 //! [`LogFormat::JsonLogs`] writes one JSON object per record instead, in the
 //! runner and in each child.
 //!
-//! Exit codes: 0 on an operator stop (`SIGTERM`, `SIGINT`) and on a passing
-//! check; 1 on any other end; 2 for arguments that do not parse or a
+//! Exit codes: 0 on an operator stop (`SIGTERM`, `SIGINT`), on a passing
+//! check and on a reset that wrote a new id; 1 on any other end; 2 for arguments that do not parse or a
 //! removed flag; a child exits with the code of `ChildHostExit`.
 
 // The shipped binary's commands (`crate::tools`) log through it too.
+mod installation;
 pub(crate) mod logging;
 mod metrics;
 mod removed_flags;
@@ -45,9 +50,11 @@ use horsies_core::{ChildHostExit, ChildLogSetup, ChildMode};
 
 use crate::child::exit_byte;
 use crate::process_state::runtime_for;
+use horsies_core::InstallationId;
+
 use crate::{
-    AppRole, CheckPassed, Horsies, SchedulerRunError, ValidationReport, WorkerLogLevel,
-    WorkerRunError, WorkerRunOptions,
+    AppRole, Horsies, SchedulerRunError, ValidationReport, WorkerLogLevel, WorkerRunError,
+    WorkerRunOptions,
 };
 
 /// The exit status of an argument error, as argparse and clap give it.
@@ -119,8 +126,8 @@ pub fn run_with_log_format(app: Horsies, format: LogFormat) -> ExitCode {
 /// The commands of the runner.
 #[derive(Debug, Parser)]
 #[command(
-    about = "Run the horsies worker, the scheduler or the check of this app, or serve its fleet \
-             metrics"
+    about = "Run the horsies worker, the scheduler or the check of this app, serve its fleet \
+             metrics, or reset the installation id of its database"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -164,6 +171,27 @@ enum Command {
         #[arg(long, value_name = "HOST:PORT", value_parser = ListenAddress::parse)]
         metrics_listen: ListenAddress,
         #[arg(long, value_enum, ignore_case = true, default_value = "INFO")]
+        log_level: LogLevel,
+    },
+    /// The installation id of the app's database.
+    Installation {
+        #[command(subcommand)]
+        command: InstallationCommand,
+    },
+}
+
+/// The commands of `installation`.
+#[derive(Debug, Subcommand)]
+enum InstallationCommand {
+    /// Give the app's database a new installation id. Run it on a database
+    /// restored from a dump of another horsies database, before any process
+    /// of the copy starts.
+    Reset {
+        /// The installation id that the database stores now (`check --live`
+        /// prints it). A database that stores another id is not changed.
+        #[arg(long, value_name = "ID", value_parser = installation::parse_installation_id)]
+        current: InstallationId,
+        #[arg(long, value_enum, ignore_case = true, default_value = "WARNING")]
         log_level: LogLevel,
     },
 }
@@ -222,14 +250,21 @@ fn run_command(mut app: Horsies, command: Command, format: LogFormat) -> ExitCod
         }
         Command::Check { live, log_level } => {
             logging::install_logs(log_level.child_level(), format);
-            let checked = match live {
-                false => app.check(),
-                true => match block_on_process_runtime(app.check_live()) {
-                    Some(checked) => checked,
-                    None => return ExitCode::FAILURE,
-                },
-            };
-            check_exit(checked)
+            match live {
+                false => check_exit(app.check()),
+                true => {
+                    block_on_process_runtime(app.check_live()).map_or(ExitCode::FAILURE, check_exit)
+                }
+            }
+        }
+        Command::Installation {
+            command: InstallationCommand::Reset { current, log_level },
+        } => {
+            logging::install_logs(log_level.child_level(), format);
+            block_on_process_runtime(installation::reset(&app, current))
+                .map_or(ExitCode::FAILURE, |outcome| {
+                    reset_exit(&installation::reset_report(current, &outcome))
+                })
         }
         Command::Metrics {
             metrics_listen,
@@ -322,9 +357,25 @@ fn metrics_exit(end: Result<(), metrics::MetricsFailed>) -> ExitCode {
     }
 }
 
+/// The exit status of a reset: its text on stdout and 0 when the database
+/// stores a new id, on stderr and 1 otherwise (Python
+/// `installation_reset_command`).
+fn reset_exit(report: &installation::ResetReport) -> ExitCode {
+    match report {
+        installation::ResetReport::Done(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        installation::ResetReport::Refused(text) => {
+            eprintln!("{text}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The exit status of a check: the success text on stdout, or the report on
 /// stderr (Python `check_command`).
-fn check_exit(checked: Result<CheckPassed, ValidationReport>) -> ExitCode {
+fn check_exit<P: std::fmt::Display>(checked: Result<P, ValidationReport>) -> ExitCode {
     match checked {
         Ok(passed) => {
             println!("{passed}");
@@ -361,6 +412,33 @@ mod tests {
                 assert_eq!(metrics_listen, None);
             }
             other => panic!("expected worker, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn installation_reset_takes_the_current_id() {
+        let text = "0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f";
+        let cli = parse(&["app", "installation", "reset", "--current", text]).unwrap();
+        match cli.command {
+            Command::Installation {
+                command: InstallationCommand::Reset { current, log_level },
+            } => {
+                assert_eq!(current.to_string(), text);
+                assert_eq!(log_level, LogLevel::Warning);
+            }
+            other => panic!("expected installation reset, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn installation_reset_without_a_uuid_is_a_usage_error() {
+        for arguments in [
+            &["app", "installation", "reset"][..],
+            &["app", "installation", "reset", "--current", "prod"][..],
+            &["app", "installation"][..],
+        ] {
+            let error = parse(arguments).unwrap_err();
+            assert_eq!(error.exit_code(), 2, "{arguments:?}: {error}");
         }
     }
 
