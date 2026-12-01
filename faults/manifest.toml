@@ -68,6 +68,7 @@ runner = "harness-row"
 id = "L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): asserts late attempt 1 cannot alter terminal task state after SIGCONT"
 
 [[entry]]
 cell = "task-end-once/fence-logic"
@@ -184,11 +185,11 @@ note = "Downstream reset_peer on finalize bursts across ISOLATED, SHARED_ASYNC, 
 cell = "task-end-survives-outage/lock"
 guarantee = "task-end-survives-outage"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L1-lock"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L1-lock (gha host) not built yet"
+note = "LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE at ISOLATED finalize held past derived EndWriteSpan min(RB, F) + named margin: proves blocked end-write statement (horsies_complete_tasks_fused/horsies_complete_task_fused), AttemptRecordEndWriteSpanEnded inside lock window, horsies_finalize_span_ended_total=+1, bounded held_ends 1->0, head+tail /livez worker survival with 0 restarts and follow-up completion, and FAILED (WORKER_CRASHED) with 1 attempt only (no second attempt; child-exit/overlap check not exercised) attributed via horsies_recovery_tasks_total after unlock; calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/sigterm-in-outage"
@@ -359,11 +360,11 @@ note = "Shared L6 row verdict (covers both isolated_oom_siblings_survive and sha
 cell = "crash-at-most-once/stalled-parent"
 guarantee = "crash-at-most-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L5 (gha host) not built yet"
+note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): SIGSTOP worker parent past stale threshold with default no-retry ISOLATED policy; asserts FAILED (WORKER_CRASHED) with 1 attempt only and no attempt 2, and observes whether attempt 1 body resumes while parent is stopped (AMBER under documented limit when observed; not required for GREEN)"
 
 [[entry]]
 cell = "crash-at-most-once/at-drain"
@@ -610,16 +611,17 @@ runner = "harness-row"
 id = "L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): measures stalled-parent overlap on ISOLATED retryable (row is AMBER under documented limit, does not prove no overlap) and asserts fenced store commits [2] with stale attempt 1 refused"
 
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent-modes"
 guarantee = "no-overlapping-attempts"
-client = "core"
-runner = "missing"
+client = "python"
+runner = "harness-row"
 id = "L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L5 (gha host) not built yet"
+note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): SIGSTOP worker parent past stale threshold across SHARED_ASYNC and SHARED_THREAD children; measures the stalled-parent overlap (row is AMBER under documented limit, does not prove no overlap) and asserts fenced store commits [2] with stale attempt 1 refused"
 
 [[entry]]
 cell = "no-overlapping-attempts/blackhole"
@@ -629,6 +631,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
+note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (observed exit 79 within derived RB, child killed in bounds, zero overlap; fast reports INCONCLUSIVE when passing because W-I <= RB)"
 
 [[entry]]
 cell = "no-overlapping-attempts/beats-blocked"
@@ -830,6 +833,7 @@ runner = "harness-row"
 id = "L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Shared L5 row verdict (single row covers isolated_retryable, isolated_default_policy, shared_async, shared_thread; any failing sub-case colors all L5 cells): asserts monotonically greater fencing token on attempt 2, single fenced commit [2], and stale attempt 1 refusal [1]"
 
 # === crash-detected ===
 
@@ -902,6 +906,7 @@ runner = "harness-row"
 id = "L7"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
+note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (observed exit 79 at 91.99s within derived RB=95s, child killed in bounds, zero overlap; fast reports INCONCLUSIVE when passing because W-I <= RB)"
 
 [[entry]]
 cell = "worker-fails-closed/lock"
@@ -926,11 +931,11 @@ note = "Missing suite proof planned in core:worker/runner_beats/"
 cell = "worker-fails-closed/frozen-server"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L7"
-requires = ["docker-toxiproxy"]
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L7 (gha host) not built yet"
+note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): docker pause postgres past regain bound on default-bounds (observed exit 79 at 91.88s, before W=150s; states the observed exit without claiming exit-code precedence if both RB and W breach; fast reports INCONCLUSIVE when passing because W-I <= RB); proves child killed in bounds, idle reaper survives, and recovery completes with zero overlap"
 
 [[entry]]
 cell = "worker-fails-closed/conn-exhaust"

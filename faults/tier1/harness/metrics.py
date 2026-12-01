@@ -182,9 +182,27 @@ def parse_recovery_pass_failures(text: str, *, step: str) -> int:
     )
 
 
+def parse_recovery_tasks(text: str, *, action: str) -> int:
+    """Parse ``horsies_recovery_tasks_total`` for one recovery ``action``. Pure."""
+    return int(
+        round(
+            parse_prometheus_counter_sum(
+                text,
+                'horsies_recovery_tasks_total',
+                labels={'action': action},
+            ),
+        ),
+    )
+
+
 def parse_held_ends(text: str) -> int:
     """Parse ``horsies_finalize_held_ends`` gauge value from worker ``/metrics``. Pure."""
     return int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_held_ends')))
+
+
+def parse_finalize_span_ended_total(text: str) -> int:
+    """Parse ``horsies_finalize_span_ended_total`` counter value from worker ``/metrics``. Pure."""
+    return int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_span_ended_total')))
 
 
 def parse_task_run_duration_count(text: str, *, task_name: str) -> int:
