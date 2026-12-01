@@ -25,7 +25,7 @@ import { unreachable } from "../native/call/never.ts";
 import type { CoreHandle } from "../native/handle/core-handle.ts";
 import type { NativePreparedScheduler, SchedulerRunEnded } from "../native/scheduler/addon.ts";
 import { requestSchedulerStop, runScheduler } from "../native/scheduler/scheduler.ts";
-import { checkAppConfig, checkTaskOptions, parseDeclaredErrorCodes } from "../native/sends/sends.ts";
+import { checkAppConfig, checkTaskOptions, crashRuleLines, parseDeclaredErrorCodes } from "../native/sends/sends.ts";
 import { type DeclaredScheduler, scheduleDeclaration } from "../schedules/app-member.ts";
 import { ClientDefect, CoreError } from "../thrown-errors.ts";
 import { err, ok, type Result } from "../wire/result.ts";
@@ -192,7 +192,7 @@ export function processSchedulerRunDeps(
 ): SchedulerRunDeps {
   return {
     setLogLevel: (level) => commandLogging(level, context.config.logFormat),
-    coreChecks: { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions },
+    coreChecks: { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines },
     run: async (scheduler) => native.runScheduler(scheduler, appCoreHandle(context.core)),
     requestStop: (scheduler) => native.requestSchedulerStop(scheduler),
     stopOnSignals,

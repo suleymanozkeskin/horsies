@@ -48,6 +48,9 @@ export const SENT_AT_MICROS = 1_700_000_000_123_456n;
 /** The options text that the fake core gives. */
 export const OPTIONS_TEXT = '{"task_name":"fake"}';
 
+/** The line that the fake core checks give for the crash rule of every task. */
+export const FAKE_CRASH_RULE_LINE = "fake crash rule line";
+
 /** A fake task options record of the core. */
 export function fakeTaskOptions(): NativeTaskOptions {
   return { storedText: () => ({ kind: "value", value: OPTIONS_TEXT }) };
@@ -112,6 +115,9 @@ export function fakeChecks(script: CheckScript = {}): FakeChecks {
       return script.options === undefined
         ? { kind: "accepted", options: fakeTaskOptions() }
         : { kind: "refused", refusals: [...script.options] };
+    },
+    crashRuleLines: (storedOptions: readonly string[]): readonly string[] => {
+      return storedOptions.map(() => FAKE_CRASH_RULE_LINE);
     },
   };
 }

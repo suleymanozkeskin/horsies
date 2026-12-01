@@ -105,9 +105,20 @@ def validate_row_record(entry: RowRecord) -> None:
 class BaselineReporter:
     """Collects per-row results across the pytest session and writes artifacts."""
 
-    def __init__(self, *, out_dir: Path, profile: str) -> None:
+    def __init__(
+        self,
+        *,
+        out_dir: Path,
+        profile: str,
+        liveness_bounds_note: str | None = None,
+    ) -> None:
         self._out_dir = out_dir
         self._profile = profile
+        self._liveness_bounds_note = liveness_bounds_note or (
+            'Worker liveness regain_bound and owner_gone_span are derived from the profile '
+            'database_outage_tolerance and connect_timeout (core/src/worker/liveness/ride_through.rs); '
+            'the reaper still uses compiled OWNER_GONE_SPAN (75s) in core/src/worker/recovery.rs:1241.'
+        )
         self._rows: dict[str, RowRecord] = {}
         self._started_at = datetime.now(timezone.utc).isoformat()
         self._out_dir.mkdir(parents=True, exist_ok=True)
@@ -152,11 +163,7 @@ class BaselineReporter:
             'ci_run_url': ci_run_url,
             'started_at': self._started_at,
             'updated_at': datetime.now(timezone.utc).isoformat(),
-            'liveness_const_gap_note': (
-                'LIVENESS_REGAIN_BOUND (60s) and OWNER_GONE_SPAN (75s) in '
-                'core/src/worker/liveness.rs are compiled pub consts with no '
-                'runtime override; the fast profile keeps product code untouched.'
-            ),
+            'liveness_bounds_note': self._liveness_bounds_note,
             'rows': serialized_rows,
         }
         (self._out_dir / 'report.json').write_text(
@@ -172,9 +179,7 @@ class BaselineReporter:
             f'- **CI Run:** {ci_run_url or "N/A"}',
             f'- **Updated:** `{payload["updated_at"]}`',
             '',
-            '> **Constant gap note (`fast` profile):** `LIVENESS_REGAIN_BOUND` (60s) and '
-            '`OWNER_GONE_SPAN` (75s) in `core/src/worker/liveness.rs` are compiled `pub const` '
-            'values with no runtime override. Product code is unmodified in these runs.',
+            f'> **Liveness bounds (`{self._profile}` profile):** {self._liveness_bounds_note}',
             '',
             '| Row | Fault | Invariant | Client(s) | Precondition | Result | Calibrated | Observation | CI Run |',
             '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',

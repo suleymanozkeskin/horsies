@@ -547,7 +547,7 @@ def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
             if not (exit_in_bounds and child_killed_in_bounds and recovered_ok and sub.zero_overlap):
                 return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
         else:
-            # Fast profile cannot reach the compiled 60s LIVENESS_REGAIN_BOUND.
+            # Profile does not isolate liveness exit-79 from the runner-heartbeat watchdog (W - I <= RB).
             fast_ok = (
                 child_killed_in_bounds
                 and recovered_ok

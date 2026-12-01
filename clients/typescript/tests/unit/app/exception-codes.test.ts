@@ -38,6 +38,9 @@ function checks(): CoreChecks & { readonly codeLists: string[][] } {
     checkTaskOptions: () => {
       throw new TypeError("not called on a worker thread");
     },
+    crashRuleLines: () => {
+      throw new TypeError("not called on a worker thread");
+    },
   };
 }
 

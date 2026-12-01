@@ -21,6 +21,7 @@ import { loadAddon } from "#horsies";
 import { threadProvidedState } from "../src/app.ts";
 import { type Instance, THREAD_MEMORY_BOUND_MB, type ThreadProfile } from "../src/instances.ts";
 import * as basic from "../src/tasks/basic.ts";
+import * as crash from "../src/tasks/crash.ts";
 import * as fencing from "../src/tasks/fencing.ts";
 import * as threads from "../src/tasks/threads.ts";
 import { runtimeName } from "../src/tasks/waits.ts";
@@ -55,6 +56,10 @@ const LOOP_KILL_LINE = "the event loop of a shared child did not turn; killing t
 
 /** How long the neighbour of a timed-out thread run runs (Python `NEIGHBOUR_S`). */
 const NEIGHBOUR_MS = 4_000;
+
+/** How long the isolated sibling of a crash runs, and how long the resident thread tasks wait: past the crash. */
+const ISOLATED_SIBLING_MS = 4_000;
+const RESIDENT_WAIT_MS = 20_000;
 
 /** How long each sleeper of the run-at-once case sleeps (Rust and Python `1_500` ms). */
 const SLEEPER_MS = 1_500;
@@ -120,6 +125,15 @@ async function failedAtMs<O, E extends string>(handle: TaskHandle<O, E>): Promis
   }
 
   return info.failedAt.value.epochMilliseconds;
+}
+
+/** Wait for `handle` to fail with `WORKER_CRASHED`, and check that it ran one attempt, with no retry. */
+async function endedCrashedOnce<O, E extends string>(handle: TaskHandle<O, E>): Promise<void> {
+  assert.equal(await failedCode(handle, RESULT_WAIT_MS), "WORKER_CRASHED");
+
+  const info = await infoOf(handle);
+
+  assert.deepEqual([info.status, info.retryCount, info.attempts.length], ["FAILED", 0, 1]);
 }
 
 /** The text of the marker `name`. Fails the test when it is absent. */
@@ -235,6 +249,38 @@ describe("SHARED_THREAD children", () => {
     },
     REPLACED_WAIT_MS + TEST_LIMIT_MS / 2,
   );
+
+  // The shared-child half of `child-model.ts` "a crash of a shared async child fails every task in it".
+  seatTest("a crash of a thread child fails every task in it with WORKER_CRASHED; an isolated task runs on, and a new thread child serves", "thread_profiles", async (suite) => {
+    const worker = await suite.worker("split-isolated-1-thread-1x4");
+    const isolatedSibling = await sentHandle("e2e_slow", suite.app.send(basic.slow, { durationMs: ISOLATED_SIBLING_MS }));
+    const residents = [];
+
+    for (let index = 0; index < SEATS - 2; index += 1) {
+      residents.push(await sentHandle("e2e_thread_sleep", suite.app.send(threads.threadSleep, { milliseconds: RESIDENT_WAIT_MS })));
+    }
+
+    for (const resident of [isolatedSibling, ...residents]) {
+      await suite.rows.waitForStatus(resident.taskId, "RUNNING", RESULT_WAIT_MS);
+    }
+
+    const token = randomUUID();
+    const crashing = await sentHandle("e2e_thread_crash", suite.app.send(crash.threadCrash, { token }));
+
+    await endedCrashedOnce(crashing);
+
+    for (const resident of residents) {
+      await endedCrashedOnce(resident);
+    }
+
+    assert.equal(await succeeded(isolatedSibling, RESULT_WAIT_MS), `slept_${String(ISOLATED_SIBLING_MS)}`);
+
+    const next = await succeeded(await sentHandle("e2e_thread_place", suite.app.send(threads.threadPlace, {})), RESULT_WAIT_MS);
+    const crashedPid = Number((markerText(suite, crash.bodyMarkerName(token)).split(" ")[0]) ?? "");
+
+    assert.notEqual(next.pid, crashedPid, "a new thread child served the next task");
+    assert.equal(worker.exitState().kind, "running", `the worker ended with the child: ${exitText(worker.exitState())}`);
+  });
 
   // Rust `child_model.rs::shared_thread_runs_read_their_own_fencing_tokens`.
   seatTest("two runs on one shared thread child each read the token of their own task", "thread_profiles", async (suite) => {

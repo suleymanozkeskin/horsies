@@ -18,11 +18,14 @@
 
 import { HorsiesErrorCode } from "../_catalog/error_codes.ts";
 import type { AppContext } from "../app/context.ts";
-import type { CoreChecks } from "../app/core-checks.ts";
+import type { ListedEntry } from "../app/contract-list.ts";
+import { type CoreChecks, taskOptionsFacts } from "../app/core-checks.ts";
 import { exceptionCodeRefusals } from "../app/implement.ts";
 import { refusal, type HorsiesError } from "../app/refusal.ts";
 import type { RefusalArea } from "../app/refusals.ts";
 import { unreachable } from "../native/call/never.ts";
+import { storedOptionsText } from "../native/sends/sends.ts";
+import { ClientDefect } from "../thrown-errors.ts";
 import { checkWorkflows } from "../workflow/check-cases.ts";
 import { type CheckOutcome, type CheckPassed, type CheckPhaseName, checkReport } from "./report.ts";
 
@@ -67,7 +70,7 @@ export function staticCheck(
     }
   }
 
-  return { kind: "passed", passed: passedOf(context) };
+  return { kind: "passed", passed: passedOf(context, checks) };
 }
 
 /**
@@ -109,14 +112,53 @@ export function implementationRefusals(context: AppContext): readonly HorsiesErr
     );
 }
 
-/** The summary of a passing check: the listed tasks, and the declared codes of each task by name. Pure. */
-function passedOf(context: AppContext): CheckPassed {
+/**
+ * The summary of a passing check: the listed tasks, the declared codes of each task by name, and the crash rule line
+ * of each task by name, which the core gives from the stored options text of the task.
+ */
+function passedOf(context: AppContext, checks: CoreChecks): CheckPassed {
   const declared = context.listed
     .map((entry) => entry.task.compiled.record)
     .flatMap((record) => (record.codes.kind === "declared" && record.codes.codes.length > 0 ? [[record.name, record.codes.codes] as const] : []))
     .toSorted(([left], [right]) => codeUnitOrder(left, right));
 
-  return { taskCount: context.listed.length, declaredErrorCodes: new Map(declared) };
+  return { taskCount: context.listed.length, declaredErrorCodes: new Map(declared), crashRules: crashRulesOf(context, checks) };
+}
+
+/** The crash rule line of each listed task, in task name order: the core reads the stored options text of each. */
+function crashRulesOf(context: AppContext, checks: CoreChecks): ReadonlyMap<string, string> {
+  const entries = context.listed.toSorted((left, right) =>
+    codeUnitOrder(left.task.compiled.record.name, right.task.compiled.record.name),
+  );
+
+  const lines = checks.crashRuleLines(entries.map((entry) => storedOptionsTextOf(checks, entry)));
+
+  const pairs = entries.map((entry, index): readonly [string, string] => {
+    const line = lines[index];
+
+    if (line === undefined || lines.length !== entries.length) {
+      throw new ClientDefect({ subject: "check", rule: "the core gives one crash rule line for each stored options text" });
+    }
+
+    return [entry.task.compiled.record.name, line];
+  });
+
+  return new Map(pairs);
+}
+
+/** The stored options text of a listed task. The options passed the core's check at create, so a refusal is a defect. */
+function storedOptionsTextOf(checks: CoreChecks, entry: ListedEntry): string {
+  const record = entry.task.compiled.record;
+  const checked = checks.checkTaskOptions(taskOptionsFacts(record, entry.task.route));
+
+  switch (checked.kind) {
+    case "accepted":
+      return storedOptionsText(checked.options);
+    case "refused":
+      throw new ClientDefect({ subject: "check", rule: `the options of the task ${record.name} passed the core's check at create` });
+    default:
+      return unreachable(checked);
+  }
 }
 
 /** The order of two texts by UTF-16 code units, as the Rust client orders the names in a sorted map. Pure. */

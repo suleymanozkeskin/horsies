@@ -194,6 +194,8 @@ def test_reporter_serializes_not_exercised_and_fault_proof(tmp_path: Path) -> No
     assert payload['rows'][1]['verdict'] == 'AMBER'
     assert payload['rows'][1]['fault_proof'] == 'live_running_at_kill=True'
     assert payload['rows'][1]['doc_limit_ref'] == L2_DOC_LIMIT_REF
+    assert 'liveness_bounds_note' in payload
+    assert 'liveness_const_gap_note' not in payload
 
 
 # --------------------------------------------------------------------------- #
@@ -628,12 +630,12 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         liveness_path_reachable=True,
         worker_exited_during_fault=True,
         worker_exit_code=79,
-        time_to_worker_exit_s=61.0,
-        liveness_exit_upper_bound_s=90.0,
+        time_to_worker_exit_s=94.0,
+        liveness_exit_upper_bound_s=125.0,
         child_process_gone_during_fault=True,
         attempt1_finished_normally=False,
-        child_stopped_after_fault_s=60.5,
-        child_kill_upper_bound_s=75.0,
+        child_stopped_after_fault_s=93.5,
+        child_kill_upper_bound_s=110.0,
         reaper_running_after_fault=True,
         recovered_status='COMPLETED',
         attempts=(1, 2),
@@ -652,17 +654,24 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         L7Observation((bh_default, replace(pause_default, fault_proven=False))),
     ).verdict is Verdict.INCONCLUSIVE
 
-    # Fast profile cannot reach 60s bound -> INCONCLUSIVE when both pass fast bounds.
+    # Fast profile (W - I = 24s <= RB = 25s) cannot isolate exit-79 -> INCONCLUSIVE when healthy.
     bh_fast = replace(
         bh_default,
         liveness_path_reachable=False,
         worker_exited_during_fault=False,
         worker_exit_code=1,
         time_to_worker_exit_s=None,
-        child_stopped_after_fault_s=5.0,
-        child_kill_upper_bound_s=19.0,
+        child_stopped_after_fault_s=24.5,
+        child_kill_upper_bound_s=40.0,
     )
-    pause_fast = replace(bh_fast, case_id='frozen_server', mechanism=L7FaultMechanism.PAUSE)
+    pause_fast = replace(
+        bh_fast,
+        case_id='frozen_server',
+        mechanism=L7FaultMechanism.PAUSE,
+        worker_exited_during_fault=True,
+        worker_exit_code=79,
+        time_to_worker_exit_s=23.0,
+    )
     assert decide_l07_verdict(L7Observation((bh_fast, pause_fast))).verdict is Verdict.INCONCLUSIVE
 
     # Idle reaper died during postgres pause -> RED.
@@ -675,11 +684,129 @@ def test_decide_l07_verdict_all_outcomes() -> None:
 
     # Exit 79 exceeded upper bound or child kill exceeded upper bound -> RED.
     assert decide_l07_verdict(
-        L7Observation((replace(bh_default, time_to_worker_exit_s=95.0), pause_default)),
+        L7Observation((replace(bh_default, time_to_worker_exit_s=130.0), pause_default)),
     ).verdict is Verdict.RED
     assert decide_l07_verdict(
-        L7Observation((bh_default, replace(pause_default, child_stopped_after_fault_s=80.0))),
+        L7Observation((bh_default, replace(pause_default, child_stopped_after_fault_s=115.0))),
     ).verdict is Verdict.RED
+
+
+def test_profile_timing_derives_regain_bound_owner_gone_and_liveness_isolation() -> None:
+    from faults.tier1.app.config import (
+        DEFAULT_BOUNDS_TIMING,
+        FAST_TIMING,
+        REAPER_OWNER_GONE_SPAN_S,
+        load_profile_timing,
+    )
+
+    assert load_profile_timing('fast') is FAST_TIMING
+    assert FAST_TIMING.effective_connect_timeout_s == 1.0
+    assert FAST_TIMING.regain_overhead_s == 17.0
+    assert FAST_TIMING.liveness_regain_bound_s == 25.0
+    assert FAST_TIMING.owner_gone_span_s == 40.0
+    assert FAST_TIMING.fail_closed_window_s == 25.0
+    assert FAST_TIMING.liveness_fail_closed_isolated is False
+    assert 'regain_bound=25s' in FAST_TIMING.liveness_bounds_note()
+    assert 'owner_gone_span=40s' in FAST_TIMING.liveness_bounds_note()
+
+    assert load_profile_timing('default-bounds') is DEFAULT_BOUNDS_TIMING
+    assert DEFAULT_BOUNDS_TIMING.effective_connect_timeout_s == 10.0
+    assert DEFAULT_BOUNDS_TIMING.regain_overhead_s == 35.0
+    assert DEFAULT_BOUNDS_TIMING.liveness_regain_bound_s == 95.0
+    assert DEFAULT_BOUNDS_TIMING.owner_gone_span_s == 110.0
+    assert DEFAULT_BOUNDS_TIMING.fail_closed_window_s == 150.0
+    assert DEFAULT_BOUNDS_TIMING.liveness_fail_closed_isolated is True
+    assert 'regain_bound=95s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
+    assert 'owner_gone_span=110s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
+    assert 'reaper-before-worker overlap' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
+    assert REAPER_OWNER_GONE_SPAN_S == 75.0
+
+    # Strict W - I > RB boundary (exact integer ms): W - I == RB stays False; W - I > RB is True.
+    exact_margin = replace(FAST_TIMING, running_stale_threshold_ms=52_000)
+    assert exact_margin.fail_closed_window_s == 26.0
+    assert exact_margin.liveness_fail_closed_isolated is False
+    above_margin_odd_ms = replace(FAST_TIMING, running_stale_threshold_ms=52_001)
+    assert above_margin_odd_ms.liveness_fail_closed_isolated is True
+    above_margin = replace(FAST_TIMING, running_stale_threshold_ms=52_002)
+    assert above_margin.liveness_fail_closed_isolated is True
+
+
+def test_validate_session_url_for_profile_enforces_single_host_and_connect_timeout() -> None:
+    from faults.tier1.app.config import (
+        DEFAULT_BOUNDS_TIMING,
+        FAST_TIMING,
+        resolve_effective_session_url,
+        validate_session_url_for_profile,
+    )
+
+    # Valid single-host URLs for both profiles (including IPv6 and ?host= form).
+    fast_resolved = resolve_effective_session_url(
+        FAST_TIMING,
+        db_url='postgresql://horsies:horsies@toxiproxy:15432/horsies_faults',
+        session_db_url='postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session',
+    )
+    validate_session_url_for_profile(fast_resolved, FAST_TIMING)
+    validate_session_url_for_profile(
+        'postgresql://horsies:horsies@[::1]:15434/horsies_faults?connect_timeout=1',
+        FAST_TIMING,
+    )
+    validate_session_url_for_profile(
+        'postgresql:///horsies_faults?host=toxiproxy&connect_timeout=1',
+        FAST_TIMING,
+    )
+
+    default_resolved = resolve_effective_session_url(
+        DEFAULT_BOUNDS_TIMING,
+        db_url='postgresql://horsies:horsies@toxiproxy:15432/horsies_faults',
+        session_db_url='postgresql://horsies:horsies@toxiproxy:15434/horsies_faults',
+    )
+    validate_session_url_for_profile(default_resolved, DEFAULT_BOUNDS_TIMING)
+
+    # Multi-host authority or query -> rejected.
+    with pytest.raises(ValueError, match='2 hosts'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@h1:5432,h2:5432/db?connect_timeout=1',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='2 hosts'):
+        validate_session_url_for_profile(
+            'postgresql:///db?host=h1,h2&connect_timeout=1',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='both authority and query'):
+        validate_session_url_for_profile(
+            'postgresql://h1:5432/db?host=h2&connect_timeout=1',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='names no host'):
+        validate_session_url_for_profile('postgresql:///db?connect_timeout=1', FAST_TIMING)
+
+    # Mismatched, missing, duplicate, or unexpected connect_timeout -> rejected.
+    with pytest.raises(ValueError, match='expected connect_timeout=1'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=5',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='omits connect_timeout'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='expected connect_timeout to be absent'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=10',
+            DEFAULT_BOUNDS_TIMING,
+        )
+    with pytest.raises(ValueError, match='repeats the query parameter "connect_timeout"'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=1&connect_timeout=1',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='expected connect_timeout=1'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=abc',
+            FAST_TIMING,
+        )
 
 
 def test_fault_app_config_and_instance_pass_static_check_both_profiles() -> None:

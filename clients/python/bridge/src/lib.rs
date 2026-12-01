@@ -198,10 +198,7 @@ struct AttemptCount {
 /// it: `EndsFailed` or `RetriedUpTo`. Pure: no I/O, and it starts no
 /// runtime.
 #[pyfunction]
-fn crash_rule_of_stored_options(
-    py: Python<'_>,
-    task_options: Option<&str>,
-) -> PyResult<Py<PyAny>> {
+fn crash_rule_of_stored_options(py: Python<'_>, task_options: Option<&str>) -> PyResult<Py<PyAny>> {
     let rule = CrashRule::of_stored_options(task_options);
     let line = rule.to_string();
     match rule {
@@ -209,7 +206,12 @@ fn crash_rule_of_stored_options(
         CrashRule::RetriedUpTo(attempts) => Py::new(
             py,
             RetriedUpTo {
-                attempts: Py::new(py, AttemptCount { value: attempts.get() })?,
+                attempts: Py::new(
+                    py,
+                    AttemptCount {
+                        value: attempts.get(),
+                    },
+                )?,
                 line,
             },
         )?

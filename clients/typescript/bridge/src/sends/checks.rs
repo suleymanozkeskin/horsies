@@ -14,6 +14,7 @@
 //!   (`CoverageRequest::of_retention`).
 
 use horsies_core::core::config::SessionDatabase as CoreSessionDatabase;
+use horsies_core::core::task::crash_rule::CrashRule;
 use horsies_core::manifest::{
     core_scheme_url, producer_manifest, DatabaseSettingRefused, SchemaMode,
 };
@@ -145,6 +146,30 @@ pub fn parse_declared_error_codes(codes: Vec<String>) -> Envelope<DeclaredCodesC
     sync_call("parse_declared_error_codes", || {
         Envelope::Value(declared_codes_check(&codes))
     })
+}
+
+/// The line of `horsies check` that the core prints after the task name, for
+/// the crash rule of each task: one line per text of `stored_options`, in the
+/// order of the list. Each text is a stored task options text
+/// (`TaskOptionsRecord.storedText`); the core reads it as the worker does
+/// (`CrashRule::of_stored_options`). Pure: starts nothing.
+#[napi(ts_return_type = "NativeEnvelope<string[]>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn crash_rule_lines(stored_options: Vec<String>) -> Envelope<Vec<String>> {
+    sync_call("crash_rule_lines", || {
+        Envelope::Value(crash_lines_of(&stored_options))
+    })
+}
+
+/// The crash rule line of each stored options text. Pure.
+fn crash_lines_of(stored_options: &[String]) -> Vec<String> {
+    stored_options
+        .iter()
+        .map(|text| CrashRule::of_stored_options(Some(text)).to_string())
+        .collect()
 }
 
 /// The check of a declared code list. Pure.
@@ -284,6 +309,62 @@ fn broker_refusal(refused: &DatabaseSettingRefused) -> Option<CoreRefusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ENDS_FAILED_LINE: &str = "ends FAILED on a crash; a crash is never retried";
+
+    const NO_POLICY_TEXT: &str = r#"{"retry_policy":null}"#;
+
+    fn policy_text(retry_for: &str, max_retries: u32) -> String {
+        format!(
+            r#"{{"retry_policy": {{"max_retries": {max_retries}, "intervals_seconds": [1], "backoff_strategy": "exponential", "jitter": false, "retry_for": [{retry_for}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn a_text_with_no_retry_policy_ends_failed_on_a_crash() {
+        assert_eq!(
+            crash_lines_of(&[NO_POLICY_TEXT.to_owned()]),
+            vec![ENDS_FAILED_LINE]
+        );
+    }
+
+    #[test]
+    fn a_policy_that_does_not_list_a_crash_ends_failed_on_a_crash() {
+        let text = policy_text(r#""RATE_LIMITED""#, 3);
+        assert_eq!(crash_lines_of(&[text]), vec![ENDS_FAILED_LINE]);
+    }
+
+    #[test]
+    fn a_policy_that_lists_a_crash_retries_up_to_max_retries_plus_one_attempts() {
+        let text = policy_text(r#""WORKER_CRASHED""#, 3);
+        assert_eq!(
+            crash_lines_of(&[text]),
+            vec!["retried after a crash, at most 4 attempts"],
+        );
+    }
+
+    #[test]
+    fn each_text_gives_one_line_in_list_order() {
+        let retried = policy_text(r#""WORKER_CRASHED""#, 2);
+        let lines = crash_lines_of(&[
+            NO_POLICY_TEXT.to_owned(),
+            retried,
+            NO_POLICY_TEXT.to_owned(),
+        ]);
+        assert_eq!(
+            lines,
+            vec![
+                ENDS_FAILED_LINE,
+                "retried after a crash, at most 3 attempts",
+                ENDS_FAILED_LINE,
+            ],
+        );
+    }
+
+    #[test]
+    fn an_empty_list_gives_no_line() {
+        assert!(crash_lines_of(&[]).is_empty());
+    }
 
     /// The JSON text of an app config with `broker` as its broker section.
     fn config_text(broker: &str) -> String {
