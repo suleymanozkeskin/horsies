@@ -11,7 +11,9 @@ use std::process::ExitCode;
 use acme_showcase::app::{build_app, WORKER_PROFILE};
 use acme_showcase::scenarios;
 use clap::{Args, Parser, Subcommand};
-use horsies::{AppRole, ChildArgs, ChildHostExit, ChildMode, SchemaMode, WorkerRunOptions};
+use horsies::{
+    AppRole, ChildArgs, ChildHostExit, ChildMode, SchemaMode, WorkerEnded, WorkerRunOptions,
+};
 
 #[derive(Debug, Parser)]
 #[command(name = "acme", about = "Acme Clothing showcase")]
@@ -158,15 +160,19 @@ async fn run(command: Command) -> Result<(), String> {
     }
 }
 
-/// Run a worker of `options.profile` until `SIGTERM` or `SIGINT`.
+/// Run a worker of `options.profile` until `SIGTERM` or `SIGINT`. A worker
+/// that an advance of the release line superseded ends with its message.
 async fn run_worker(options: WorkerOptions) -> Result<(), String> {
     let showcase = build_app(SchemaMode::MigrateAndValidate).map_err(|error| error.to_string())?;
-    showcase
+    let ended = showcase
         .app
         .run_worker(WorkerRunOptions::profile(options.profile))
         .await
-        .map(|_stopped| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    match ended {
+        WorkerEnded::Stopped => Ok(()),
+        WorkerEnded::Superseded { .. } => Err(ended.to_string()),
+    }
 }
 
 /// Run the scheduler until `SIGTERM` or `SIGINT`.

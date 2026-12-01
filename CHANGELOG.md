@@ -37,10 +37,11 @@ and there is no migration contract between pre-1.0 versions.
   code (Python, Rust).** A worker whose release line an advance superseded
   no longer ends the process in the core: its run returns
   `WorkerRunEnd::Superseded { to_line, reason }`, where `to_line` is the
-  line that superseded it (Python `WorkerSuperseded`, Rust
-  `WorkerRunError::Superseded`; `SupersededReason` is `ADVANCE_REQUESTED`
-  or `ADVANCED_WHILE_RUNNING`), and `horsies worker` writes its logs, then
-  exits 82 ("superseded, do not restart"). A worker that finds the database
+  line that superseded it (Python `WorkerSuperseded`; Rust
+  `WorkerEnded::Superseded`, an orderly end in the `Ok` of `run_worker`;
+  `SupersededReason` is `ADVANCE_REQUESTED` or `ADVANCED_WHILE_RUNNING`),
+  and `horsies worker` writes its logs, then exits 82 ("superseded, do not
+  restart"). A worker that finds the database
   moved past its line while it runs exits 82 at once from its liveness
   watchdog, with no drain; when its stop ends first, the run ends
   `Superseded` with `ADVANCED_WHILE_RUNNING`, also after a stop error. New
@@ -76,12 +77,14 @@ and there is no migration contract between pre-1.0 versions.
   admit this build, and `/api/meta` shows the actions disabled with that
   reason; the schema version and the line are read in one probe read
   (kept for 60 s, a failed read for 5 s). Breaking: new variants in
-  `WorkerRunEnd`, `WorkerBootCause`, `WorkerFailCause`, `WorkerRunError`,
-  `TaskSendError`, `TaskSendErrorCode`, `WorkflowStartError`,
-  `WorkflowStartErrorCode`, `DatabaseOperationError`, `DatabaseErrorCode`,
-  `ScheduleFireError` and `BrokerError`; `BrokerError::ReleaseLineAdvanced`
+  `WorkerRunEnd`, `WorkerBootCause`, `WorkerFailCause`, `TaskSendError`,
+  `TaskSendErrorCode`, `WorkflowStartError`, `WorkflowStartErrorCode`,
+  `DatabaseOperationError`, `DatabaseErrorCode`, `ScheduleFireError` and
+  `BrokerError`; `BrokerError::ReleaseLineAdvanced`
   carries `stored: StoredLine` and `own_line`; `Worker::run` returns
-  `WorkerRunCompleted`; the documented exit contract of `horsies worker`
+  `WorkerRunCompleted`; Rust `Horsies::run_worker` returns
+  `Result<WorkerEnded, WorkerRunError>` (`WorkerEnded::Stopped` or
+  `WorkerEnded::Superseded`), and `WorkerStopped` is removed; the documented exit contract of `horsies worker`
   was 0 or 1. With systemd, set `RestartPreventExitStatus=82`. An abandoned
   advance request (the upgrade run died during the drain) keeps the older
   workers stopped until an operator runs the upgrade again or starts one

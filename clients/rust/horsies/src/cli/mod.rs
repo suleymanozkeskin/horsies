@@ -338,21 +338,22 @@ fn block_on_process_runtime<F: std::future::Future>(future: F) -> Option<F::Outp
 
 /// The exit status of a worker run, with its log line (Python
 /// `_exit_code_of`): a report goes to stderr, a failure to the log.
-fn worker_exit(end: Result<crate::WorkerStopped, WorkerRunError>) -> ExitCode {
+fn worker_exit(end: Result<crate::WorkerEnded, WorkerRunError>) -> ExitCode {
+    let code = worker_exit_byte(&end);
     match end {
-        Ok(crate::WorkerStopped) => {
-            tracing::info!("worker stopped");
-            ExitCode::SUCCESS
+        Ok(ended @ crate::WorkerEnded::Stopped) => {
+            tracing::info!("{ended}");
+            ExitCode::from(code)
+        }
+        Ok(ended @ crate::WorkerEnded::Superseded { .. }) => {
+            // An orderly stop at a contract upgrade, not a failure.
+            tracing::warn!("{ended}");
+            ExitCode::from(code)
         }
         Err(WorkerRunError::CheckRefused(report)) => print_report(&report),
         Err(error @ WorkerRunError::ProfileRefused { .. }) => {
             eprintln!("{error}");
-            ExitCode::FAILURE
-        }
-        Err(error @ WorkerRunError::Superseded { .. }) => {
-            // An orderly stop at a contract upgrade, not a failure.
-            tracing::warn!("{error}");
-            ExitCode::from(worker_error_exit_byte(&error))
+            ExitCode::from(code)
         }
         Err(
             error @ (WorkerRunError::ManifestBound { .. }
@@ -363,15 +364,19 @@ fn worker_exit(end: Result<crate::WorkerStopped, WorkerRunError>) -> ExitCode {
             | WorkerRunError::Failed { .. }),
         ) => {
             tracing::error!("{error}");
-            ExitCode::from(worker_error_exit_byte(&error))
+            ExitCode::from(code)
         }
     }
 }
 
-/// The exit status of a worker run that ended with `error` (no report):
-/// 82 for a superseded line, else 1. Pure.
-fn worker_error_exit_byte(error: &WorkerRunError) -> u8 {
-    let code = error.exit().code();
+/// The exit status of a worker run that ended with `end`: 0 for a stop, 82
+/// for a superseded line (the orderly end, or a start that a newer or
+/// superseding line refused), else 1. Pure.
+fn worker_exit_byte(end: &Result<crate::WorkerEnded, WorkerRunError>) -> u8 {
+    let code = match end {
+        Ok(ended) => ended.exit().code(),
+        Err(error) => error.exit().code(),
+    };
     u8::try_from(code)
         .unwrap_or_else(|_| panic!("the worker exit code {code} is a code of one byte (0 to 255)"))
 }
@@ -447,59 +452,60 @@ fn print_report(report: &ValidationReport) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    /// The exit status of each worker end without a report: 82 for a
-    /// superseded run and for a start that a newer or superseding line
-    /// refused; 1 for a start of a line not advanced yet and every other
-    /// failure.
+    /// The exit status of each worker end without a report: 0 for a stop;
+    /// 82 for a superseded run and for a start that a newer or superseding
+    /// line refused; 1 for a start of a line not advanced yet and every
+    /// other failure.
     #[test]
     fn a_superseded_worker_exits_82() {
-        use crate::{SupersededReason, WorkerBootCause, WorkerFailCause};
+        use crate::{SupersededReason, WorkerBootCause, WorkerEnded, WorkerFailCause};
         let cases = [
+            (Ok(WorkerEnded::Stopped), 0),
             (
-                WorkerRunError::Superseded {
+                Ok(WorkerEnded::Superseded {
                     to_line: horsies_core::RELEASE_LINE,
                     reason: SupersededReason::AdvanceRequested,
-                },
+                }),
                 82,
             ),
             (
-                WorkerRunError::Superseded {
+                Ok(WorkerEnded::Superseded {
                     to_line: horsies_core::RELEASE_LINE,
                     reason: SupersededReason::AdvancedWhileRunning,
-                },
+                }),
                 82,
             ),
             (
-                WorkerRunError::BootFailed {
+                Err(WorkerRunError::BootFailed {
                     cause: WorkerBootCause::ReleaseLineNewer,
                     message: String::new(),
-                },
+                }),
                 82,
             ),
             (
-                WorkerRunError::BootFailed {
+                Err(WorkerRunError::BootFailed {
                     cause: WorkerBootCause::ReleaseLineSuperseded,
                     message: String::new(),
-                },
+                }),
                 82,
             ),
             (
-                WorkerRunError::BootFailed {
+                Err(WorkerRunError::BootFailed {
                     cause: WorkerBootCause::ReleaseLineNotYetAdvanced,
                     message: String::new(),
-                },
+                }),
                 1,
             ),
             (
-                WorkerRunError::Failed {
+                Err(WorkerRunError::Failed {
                     cause: WorkerFailCause::ClaimFailed,
                     message: String::new(),
-                },
+                }),
                 1,
             ),
         ];
-        for (error, code) in cases {
-            assert_eq!(worker_error_exit_byte(&error), code, "{error}");
+        for (end, code) in cases {
+            assert_eq!(worker_exit_byte(&end), code, "{end:?}");
         }
     }
 

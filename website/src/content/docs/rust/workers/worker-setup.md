@@ -166,9 +166,9 @@ To give task bodies a value that each child builds, use `provide` in `main`: eve
 |------|------|
 | `WorkerRunOptions::profile(name)` | A worker of the profile `name`, whose children log at `INFO` |
 | `.with_log_level(WorkerLogLevel)` | The log level of the children: `Debug`, `Info`, `Warning`, `Error`, `Critical` |
-| `app.run_worker(start).await` | `Result<WorkerStopped, WorkerRunError>`. Runs until `SIGTERM` or `SIGINT`, then drains |
+| `app.run_worker(start).await` | `Result<WorkerEnded, WorkerRunError>`. Runs until `SIGTERM` or `SIGINT`, then drains |
 
-`run_worker` runs these steps in order: the role of the app becomes `Worker`; the check without the schedules; the worker manifest of the app; the profile and the connection settings; then the worker process of the core, which connects, starts the children and claims. It returns `Ok(WorkerStopped)` only at a stop request.
+`run_worker` runs these steps in order: the role of the app becomes `Worker`; the check without the schedules; the worker manifest of the app; the profile and the connection settings; then the worker process of the core, which connects, starts the children and claims. It returns `Ok(WorkerEnded::Stopped)` at a stop request, and `Ok(WorkerEnded::Superseded { to_line, reason })` when an advance of the release line superseded the worker's line: the worker drained and stopped, and a build of `to_line` replaces it.
 
 | `WorkerRunError` | When |
 |------------------|------|

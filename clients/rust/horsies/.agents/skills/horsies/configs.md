@@ -490,20 +490,27 @@ fn run_worker(app: Horsies) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(app.run_worker(WorkerRunOptions::profile("default"))) {
-        Ok(_stopped) => ExitCode::SUCCESS,
+    let exit = match runtime.block_on(app.run_worker(WorkerRunOptions::profile("default"))) {
+        Ok(ended) => {
+            eprintln!("{ended}");
+            ended.exit()
+        }
         Err(error) => {
             eprintln!("{error}");
-            ExitCode::FAILURE
+            error.exit()
         }
-    }
+    };
+    // 0 after a stop, 82 for a worker that an advance of the release line
+    // superseded ("do not restart"), 1 for every other end.
+    let code = exit.code();
+    ExitCode::from(u8::try_from(code).expect("a worker exit code is 0, 1 or 82"))
 }
 ```
 
 | Command of `run` | Method |
 |---|---|
 | child mode | `horsies::child_mode() -> ChildMode`, then `Horsies::serve_child(self, ChildArgs) -> ExitCode`. Call it outside any tokio runtime |
-| `worker --profile <name>` | `Horsies::run_worker(self, WorkerRunOptions) -> Result<WorkerStopped, WorkerRunError>` (async). `WorkerRunOptions::profile(name).with_log_level(level)` |
+| `worker --profile <name>` | `Horsies::run_worker(self, WorkerRunOptions) -> Result<WorkerEnded, WorkerRunError>` (async): `WorkerEnded::Stopped` after a stop, `WorkerEnded::Superseded` when an advance of the release line ended the run (exit 82, do not restart). `WorkerRunOptions::profile(name).with_log_level(level)` |
 | `scheduler` | `Horsies::run_scheduler(&self) -> Result<SchedulerStopped, SchedulerRunError>` (async), or `Horsies::scheduler(&self)` for a `PreparedScheduler` with `run()` and `stop_handle()` |
 | `check` | `Horsies::check(&self)` |
 | `check --live` | `Horsies::check_live(&self)` (async) |
@@ -565,7 +572,7 @@ use horsies::{
     ScheduleConfig, TaskSchedule, SchedulePattern, IntervalSchedule, HourlySchedule,
     DailySchedule, WeeklySchedule, MonthlySchedule, CronSchedule, Weekday, Month,
     // Check and services
-    CheckPassed, ValidationReport, WorkerRunOptions, WorkerStopped, WorkerRunError, SchedulerStopped,
+    CheckPassed, ValidationReport, WorkerRunOptions, WorkerEnded, WorkerRunError, SchedulerStopped,
     SchedulerRunError, PreparedScheduler, ChildMode, ChildArgs, ChildHostExit,
     CHILD_START_HOOK_BOUND,
 };

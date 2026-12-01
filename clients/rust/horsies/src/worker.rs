@@ -6,7 +6,8 @@
 //! the outcome writes, the heartbeats, the reaper and the children's
 //! supervision. `SIGTERM` and `SIGINT` ask it to stop: the claim loop ends,
 //! the children drain within the profile's drain timeout, and the run
-//! answers [`WorkerStopped`].
+//! answers [`WorkerEnded::Stopped`]. An advance of the release line ends
+//! the run in order too: [`WorkerEnded::Superseded`].
 
 use std::sync::Arc;
 
@@ -82,14 +83,51 @@ impl WorkerRunOptions {
     }
 }
 
-/// The worker ran until a stop request (a signal) and drained.
+/// How a worker run ended in order: its children drained, and nothing
+/// failed. `horsies worker` exits 0 for `Stopped` and 82 ("superseded, do
+/// not restart") for `Superseded` ([`WorkerEnded::exit`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WorkerStopped;
+pub enum WorkerEnded {
+    /// The worker ran until a stop request (a signal) and drained.
+    Stopped,
+    /// An advance to the release line `to_line` superseded the worker's
+    /// line: the worker stopped claiming, drained and stopped. Do not
+    /// restart it with this build: a build of `to_line` replaces it.
+    Superseded {
+        to_line: ReleaseLine,
+        reason: SupersededReason,
+    },
+}
 
-/// Why a worker run ended without a stop request. `horsies worker` exits
-/// 82 ("superseded, do not restart") for `Superseded` and for a `BootFailed`
-/// whose cause is `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`
-/// ([`WorkerRunError::exit`]), and 1 for every other variant.
+impl WorkerEnded {
+    /// The exit of `horsies worker` for this end: stopped (0) or
+    /// superseded (82). Pure.
+    pub fn exit(&self) -> WorkerExit {
+        match self {
+            Self::Stopped => WorkerExit::Stopped,
+            Self::Superseded { .. } => WorkerExit::Superseded,
+        }
+    }
+}
+
+impl std::fmt::Display for WorkerEnded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped => formatter.write_str("worker stopped"),
+            Self::Superseded { to_line, reason } => write!(
+                formatter,
+                "worker superseded ({}): an advance to release line {to_line} superseded this \
+                 build; do not restart it",
+                reason.as_str(),
+            ),
+        }
+    }
+}
+
+/// Why a worker run failed. `horsies worker` exits 82 ("superseded, do not
+/// restart") for a `BootFailed` whose cause is `RELEASE_LINE_NEWER` or
+/// `RELEASE_LINE_SUPERSEDED` ([`WorkerRunError::exit`]), and 1 for every
+/// other variant.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum WorkerRunError {
     /// The static check refused the app (Python's `worker-startup` report).
@@ -132,27 +170,14 @@ pub enum WorkerRunError {
         cause: WorkerFailCause,
         message: String,
     },
-    /// An advance to the release line `to_line` superseded the worker's
-    /// line: the worker stopped. Do not restart it with this build: a build
-    /// of `to_line` replaces it.
-    #[error(
-        "worker superseded ({}): an advance to release line {to_line} superseded this build; do \
-         not restart it",
-        .reason.as_str()
-    )]
-    Superseded {
-        to_line: ReleaseLine,
-        reason: SupersededReason,
-    },
 }
 
 impl WorkerRunError {
-    /// The exit of `horsies worker` for this end: superseded for
-    /// `Superseded` and for the boot causes of a line that moved past this
-    /// build, failed for every other variant. Pure.
+    /// The exit of `horsies worker` for this end: superseded for the boot
+    /// causes of a line that moved past this build, failed for every other
+    /// variant. Pure.
     pub fn exit(&self) -> WorkerExit {
         match self {
-            Self::Superseded { .. } => WorkerExit::Superseded,
             Self::BootFailed { cause, .. } => cause.exit(),
             Self::CheckRefused(_)
             | Self::ManifestBound { .. }
@@ -181,10 +206,11 @@ impl Horsies {
     /// handler child: the worker waits at most 30 s for it before the first
     /// claim, and a handler child that fails never stops the worker.
     ///
-    /// Errors: [`WorkerRunError`]. The run returns `Ok` only at a stop
-    /// request. An advance of the release line ends it with
-    /// [`WorkerRunError::Superseded`] after the drain; the core does not end
-    /// the process for it.
+    /// Returns [`WorkerEnded::Stopped`] after a stop request, and
+    /// [`WorkerEnded::Superseded`] when an advance of the release line ended
+    /// the run after the drain; the core does not end the process for it.
+    ///
+    /// Errors: [`WorkerRunError`].
     ///
     /// # Panics
     ///
@@ -193,7 +219,7 @@ impl Horsies {
     pub async fn run_worker(
         mut self,
         options: WorkerRunOptions,
-    ) -> Result<WorkerStopped, WorkerRunError> {
+    ) -> Result<WorkerEnded, WorkerRunError> {
         self.set_role(AppRole::Worker);
         self.check_scope(CheckScope::WithoutSchedules, WORKER_STARTUP)
             .map_err(WorkerRunError::CheckRefused)?;
@@ -287,15 +313,15 @@ fn plan_refusal(refused: WorkerPlanRefused) -> WorkerRunError {
 }
 
 /// The outcome of a run end. Pure.
-fn outcome_of(end: WorkerRunEnd) -> Result<WorkerStopped, WorkerRunError> {
+fn outcome_of(end: WorkerRunEnd) -> Result<WorkerEnded, WorkerRunError> {
     match end {
-        WorkerRunEnd::Stopped => Ok(WorkerStopped),
+        WorkerRunEnd::Stopped => Ok(WorkerEnded::Stopped),
         WorkerRunEnd::BootFailed { cause, message } => {
             Err(WorkerRunError::BootFailed { cause, message })
         }
         WorkerRunEnd::Failed { cause, message } => Err(WorkerRunError::Failed { cause, message }),
         WorkerRunEnd::Superseded { to_line, reason } => {
-            Err(WorkerRunError::Superseded { to_line, reason })
+            Ok(WorkerEnded::Superseded { to_line, reason })
         }
     }
 }
@@ -529,8 +555,9 @@ isolated = { kind = "isolated_children", count = 2 }
     fn a_run_end_maps_to_its_outcome() {
         assert!(matches!(
             outcome_of(WorkerRunEnd::Stopped),
-            Ok(WorkerStopped)
+            Ok(WorkerEnded::Stopped)
         ));
+        assert_eq!(WorkerEnded::Stopped.exit().code(), 0);
         let boot = outcome_of(WorkerRunEnd::BootFailed {
             cause: WorkerBootCause::ChildHookFailed,
             message: "hook".to_owned(),
@@ -555,22 +582,22 @@ isolated = { kind = "isolated_children", count = 2 }
         horsies_core::RELEASE_LINE
     }
 
-    /// A superseded run is `WorkerRunError::Superseded` with its line and
-    /// reason, and its exit is superseded (82).
+    /// A superseded run is the orderly end `WorkerEnded::Superseded` with
+    /// its line and reason, not an error, and its exit is superseded (82).
     #[test]
     fn a_superseded_run_end_is_superseded_with_exit_82() {
         let superseded = outcome_of(WorkerRunEnd::Superseded {
             to_line: this_line(),
             reason: SupersededReason::AdvanceRequested,
         })
-        .unwrap_err();
-        assert!(matches!(
+        .expect("a superseded run is an orderly end");
+        assert_eq!(
             superseded,
-            WorkerRunError::Superseded {
+            WorkerEnded::Superseded {
+                to_line: this_line(),
                 reason: SupersededReason::AdvanceRequested,
-                ..
             }
-        ));
+        );
         assert_eq!(superseded.exit(), WorkerExit::Superseded);
         assert_eq!(superseded.exit().code(), 82);
         assert!(superseded.to_string().contains("ADVANCE_REQUESTED"));
