@@ -413,6 +413,15 @@ requires = []
 kind = "SUITE-GAP"
 note = "Missing suite proof planned in py-unit:"
 
+[[entry]]
+cell = "crash-at-most-once/check-text"
+guarantee = "crash-at-most-once"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/unit/check/report.test.ts::a task that ends FAILED on a crash and a task that is retried after one, in the order given"
+requires = []
+kind = "LINK"
+
 # === crash-retry-bounded ===
 
 [[entry]]
