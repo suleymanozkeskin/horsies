@@ -691,14 +691,13 @@ async fn end_while_draining(pool: &TestPool, workflow_id: Uuid, end: DrainEnd) {
                 kind: crate::core::TaskErrorKind::Plain,
             })
             .expect("encode the expiry error");
-            let expired: String = sql::query_scalar(
-                "SELECT outcome FROM horsies_workflow_expire_paused($1, 0, $2)",
-            )
-            .bind(workflow_id)
-            .bind(expiry_error)
-            .fetch_one(pool)
-            .await
-            .expect("expire the paused workflow");
+            let expired: String =
+                sql::query_scalar("SELECT outcome FROM horsies_workflow_expire_paused($1, 0, $2)")
+                    .bind(workflow_id)
+                    .bind(expiry_error)
+                    .fetch_one(pool)
+                    .await
+                    .expect("expire the paused workflow");
             assert_eq!(expired, "EXPIRED");
             "EXPIRED"
         }
