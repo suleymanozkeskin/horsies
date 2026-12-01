@@ -61,14 +61,30 @@ $$;
 
 SELECT rl_expect('table: the migration writes no line row',
     (SELECT count(*)::text FROM horsies_release_line), '0');
-SELECT rl_expect_sqlstate('state: no line row is refused', $q$SELECT * FROM horsies_release_line_state()$q$,
-    'XX001');
+SELECT rl_expect('state: no line row returns no row',
+    (SELECT count(*)::text FROM horsies_release_line_state()), '0');
 SELECT rl_expect('fence: no line settled: every line is not yet advanced',
     rl_fence(), 'LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED');
 SELECT rl_expect_sqlstate('admit write: no line settled is 55H02',
     $q$SELECT horsies_release_line_admit_write(2, 'rl')$q$, '55H02');
-SELECT rl_expect_sqlstate('take: no line row is refused',
-    $q$SELECT * FROM horsies_take_worker_liveness('R-z', 2, 60000, 25000, 400000)$q$, 'XX001');
+SELECT rl_expect('take: no line row answers not yet advanced, with no stored line',
+    (SELECT concat_ws(':', t.outcome, COALESCE(t.state, '-'), COALESCE(t.settled_line::text, '-'),
+        COALESCE(t.target_line::text, '-'))
+     FROM horsies_take_worker_liveness('R-z', 2, 60000, 25000, 400000) t),
+    'LINE_NOT_YET_ADVANCED:-:-:-');
+SELECT rl_expect('take: no line row writes no liveness row and holds no lock',
+    (SELECT count(*)::text FROM horsies_worker_liveness w WHERE w.worker_id = 'R-z'), '0');
+SELECT rl_expect('request: no line row answers not settled at the source, with no stored line',
+    (SELECT concat_ws(':', r.outcome, COALESCE(r.state, '-'), COALESCE(r.settled_line::text, '-'),
+        COALESCE(r.target_line::text, '-'))
+     FROM horsies_request_line_advance(2, 3, 'host-a 7 t0') r),
+    'NOT_SETTLED_AT_FROM:-:-:-');
+SELECT rl_expect('withdraw: no line row answers not requested', horsies_withdraw_line_advance(3), 'NOT_REQUESTED');
+SET LOCAL lock_timeout = '5s';
+SELECT rl_expect('begin: no line row answers not requested', horsies_begin_line_migration(3), 'NOT_REQUESTED');
+SELECT rl_expect('settle: no line row answers not migrating', horsies_settle_line_advance(3), 'NOT_MIGRATING');
+SELECT rl_expect('table: the empty-table answers write no line row',
+    (SELECT count(*)::text FROM horsies_release_line), '0');
 SELECT rl_expect_sqlstate('first settle: line 0', $q$SELECT horsies_settle_first_line(0)$q$, '22023');
 SELECT rl_expect_sqlstate('first settle: line 65536', $q$SELECT horsies_settle_first_line(65536)$q$, '22023');
 SELECT rl_expect('first settle: an empty table records the line', horsies_settle_first_line(2), 'SETTLED');

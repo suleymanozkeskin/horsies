@@ -224,7 +224,8 @@ $$;
 --   transition (horsies_begin_line_migration, horsies_settle_line_advance, horsies_settle_first_line) that holds or
 --   waits for ACCESS EXCLUSIVE, at most the lock_timeout of that transition. A reader whose statement bound is
 --   shorter than that lock_timeout (a periodic probe of the line) can meet its own bound while a transition waits.
--- Raises XX001 (data_corrupted) when the table holds no row (the install that applied this migration did not end).
+-- Returns no row when the table holds no row: no line has settled (an install stopped after this migration and before
+-- the last migration of its chain; the next install settles it).
 CREATE FUNCTION horsies_release_line_state()
 RETURNS TABLE(
     state text,
@@ -244,8 +245,7 @@ DECLARE
 BEGIN
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_release_line_state: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN;
     END IF;
     RETURN QUERY
     SELECT
@@ -313,8 +313,10 @@ $$;
 -- - SETTLED at p_from_line: writes ADVANCE_REQUESTED with target p_to_line, requested_at = statement_timestamp() and
 --   requested_by; answers REQUESTED. The fence does not change: writers of p_from_line stay admitted.
 -- - ADVANCE_REQUESTED from p_from_line to p_to_line: writes nothing; answers ALREADY_REQUESTED.
--- - Any other state (another settled line, another target, MIGRATING): writes nothing; answers NOT_SETTLED_AT_FROM.
--- - Every answer returns the stored state after the call: state, settled_line, target_line.
+-- - Any other state (another settled line, another target, MIGRATING), or no row (no line has settled): writes
+--   nothing; answers NOT_SETTLED_AT_FROM.
+-- - Every answer returns the stored state after the call: state, settled_line, target_line (all NULL when the table
+--   holds no row).
 -- Arguments: p_from_line and p_to_line 1..65535 with p_to_line > p_from_line; p_requested_by 1..512 characters (else
 --   22023).
 -- Locks: the line row (FOR UPDATE), until the transaction ends. It does not commit.
@@ -337,8 +339,8 @@ BEGIN
     END IF;
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row FOR UPDATE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_request_line_advance: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN QUERY SELECT 'NOT_SETTLED_AT_FROM'::text, NULL::text, NULL::integer, NULL::integer;
+        RETURN;
     END IF;
     IF v_line.state = 'SETTLED' AND v_line.settled_line = p_from_line THEN
         UPDATE horsies_release_line r
@@ -371,7 +373,7 @@ $$;
 --   transaction and then reads MIGRATING. A drain read that ran before a take committed therefore cannot let the
 --   migrations start while that worker holds its lock.
 -- - ADVANCE_REQUESTED to another line: answers OTHER_TARGET; changes nothing.
--- - SETTLED or MIGRATING: answers NOT_REQUESTED; changes nothing.
+-- - SETTLED, MIGRATING, or no row (no line has settled): answers NOT_REQUESTED; changes nothing.
 -- Preconditions (else 25000, invalid_transaction_state; nothing changes):
 -- - The transaction is READ COMMITTED, so the check above reads a snapshot taken after the lock.
 -- - lock_timeout is not 0: the caller bounds its wait for the lock (the operator command sets lock_timeout to its
@@ -403,8 +405,7 @@ BEGIN
     LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_begin_line_migration: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN 'NOT_REQUESTED';
     END IF;
     IF v_line.state <> 'ADVANCE_REQUESTED' THEN
         RETURN 'NOT_REQUESTED';
@@ -458,7 +459,7 @@ $$;
 --   transaction of the last advance migration, so the settled line, the fence and the schema of the line commit
 --   together.
 -- - MIGRATING to another line: answers OTHER_TARGET; changes nothing.
--- - SETTLED or ADVANCE_REQUESTED: answers NOT_MIGRATING; changes nothing.
+-- - SETTLED, ADVANCE_REQUESTED, or no row (no line has settled): answers NOT_MIGRATING; changes nothing.
 -- Precondition (else 25000, invalid_transaction_state; nothing changes): lock_timeout is not 0, as
 --   horsies_begin_line_migration.
 -- Arguments: p_to_line 1..65535 (else 22023).
@@ -481,8 +482,7 @@ BEGIN
     LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_settle_line_advance: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN 'NOT_MIGRATING';
     END IF;
     IF v_line.state <> 'MIGRATING' THEN
         RETURN 'NOT_MIGRATING';
@@ -512,7 +512,8 @@ $$;
 --   WITHDRAWN. The fence does not change: the settled line stayed admitted.
 -- - ADVANCE_REQUESTED to p_expected_to_line with a live holder: answers HOLDER_LIVE; changes nothing.
 -- - MIGRATING: answers MIGRATION_STARTED; changes nothing (a migrating advance is never withdrawn).
--- - SETTLED, or ADVANCE_REQUESTED to another line: answers NOT_REQUESTED; changes nothing.
+-- - SETTLED, ADVANCE_REQUESTED to another line, or no row (no line has settled): answers NOT_REQUESTED; changes
+--   nothing.
 -- Arguments: p_expected_to_line 1..65535 (else 22023).
 -- Locks: the line row (FOR UPDATE), until the transaction ends. It does not commit.
 CREATE FUNCTION horsies_withdraw_line_advance(p_expected_to_line integer) RETURNS text
@@ -527,8 +528,7 @@ BEGIN
     END IF;
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row FOR UPDATE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_withdraw_line_advance: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN 'NOT_REQUESTED';
     END IF;
     IF v_line.state = 'MIGRATING' THEN
         RETURN 'MIGRATION_STARTED';
@@ -622,9 +622,10 @@ DROP FUNCTION horsies_take_worker_liveness(text);
 --   horsies_worker_liveness, until the transaction ends; ACCESS SHARE on horsies_release_line until the transaction
 --   ends. It waits for a concurrent write of that row, and behind a line transition that holds or waits for ACCESS
 --   EXCLUSIVE on horsies_release_line.
--- Raises XX001 (data_corrupted) when horsies_release_line holds no row. It does not commit.
+-- It does not commit.
 -- Returns one row: outcome (TAKEN, HELD_ELSEWHERE, LINE_SUPERSEDED, LINE_NOT_YET_ADVANCED), and the stored line
---   state that the take read: state, settled_line, target_line (NULL in state SETTLED).
+--   state that the take read: state, settled_line, target_line (target_line NULL in state SETTLED; all three NULL
+--   when the table holds no row: no line has settled, the outcome is LINE_NOT_YET_ADVANCED).
 -- Python: none (a core addition).
 CREATE FUNCTION horsies_take_worker_liveness(
     p_worker_id text,
@@ -658,8 +659,8 @@ BEGIN
     v_admission := horsies_release_line_fence(p_release_line);
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_take_worker_liveness: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN QUERY SELECT 'LINE_NOT_YET_ADVANCED'::text, NULL::text, NULL::integer, NULL::integer;
+        RETURN;
     END IF;
     IF v_admission <> 'ADMITTED' OR v_line.state <> 'SETTLED' OR p_release_line <> v_line.settled_line THEN
         RETURN QUERY SELECT

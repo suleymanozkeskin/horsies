@@ -101,6 +101,10 @@ pub(crate) const RELEASE_LINE: ReleaseLine =
 /// (`horsies_release_line.state`, `settled_line`, `target_line`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineStage {
+    /// The table holds no row: no line has settled. An install stopped after
+    /// migration 1012 and before the last migration of its chain; the next
+    /// install settles its line. No line is admitted.
+    NotSettled,
     /// `SETTLED`: `line` is admitted.
     Settled { line: ReleaseLine },
     /// `ADVANCE_REQUESTED`: the workers of `from` drain; writers of `from`
@@ -132,9 +136,31 @@ impl LineStage {
     }
 }
 
+impl LineStage {
+    /// The stage of three values that are all NULL when the table holds no
+    /// row ([`LineStage::NotSettled`]). Pure.
+    ///
+    /// Errors: some values NULL and some not (a defect of the answering
+    /// function), or [`LineStage::decode`]'s errors.
+    pub(crate) fn decode_nullable(
+        state: Option<&str>,
+        settled: Option<i32>,
+        target: Option<i32>,
+    ) -> Result<Self, String> {
+        match (state, settled, target) {
+            (None, None, None) => Ok(Self::NotSettled),
+            (Some(state), Some(settled), target) => Self::decode(state, settled, target),
+            (state, settled, target) => Err(format!(
+                "a partly empty stored line: state {state:?}, settled line {settled:?}, target line {target:?}"
+            )),
+        }
+    }
+}
+
 impl fmt::Display for LineStage {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotSettled => write!(formatter, "no settled release line"),
             Self::Settled { line } => write!(formatter, "release line {line}, settled"),
             Self::AdvanceRequested { from, to } => write!(
                 formatter,
@@ -172,6 +198,7 @@ pub(crate) fn missing_function_verdict(
     own: ReleaseLine,
 ) -> MissingFunctionVerdict {
     match stage {
+        LineStage::NotSettled => MissingFunctionVerdict::NotAdvanced,
         LineStage::Settled { line: settled }
         | LineStage::AdvanceRequested { from: settled, .. }
         | LineStage::Migrating { from: settled, .. }
@@ -236,11 +263,15 @@ pub(crate) async fn read_line_stage(
         .query(CheckoutClass::Batch, &bound, deadline)
         .await
         .map_err(StageReadError::Statement)?;
-    let [row] = rows.as_slice() else {
-        return Err(StageReadError::RowDecode(RowDecodeError::Shape {
-            statement: statement.name(),
-            reason: format!("{} rows; the function returns one", rows.len()),
-        }));
+    let row = match rows.as_slice() {
+        [] => return Ok(LineStage::NotSettled),
+        [row] => row,
+        _ => {
+            return Err(StageReadError::RowDecode(RowDecodeError::Shape {
+                statement: statement.name(),
+                reason: format!("{} rows; the function returns at most one", rows.len()),
+            }));
+        }
     };
     let state: String = column(row, statement, "state").map_err(StageReadError::RowDecode)?;
     let settled: i32 = column(row, statement, "settled_line").map_err(StageReadError::RowDecode)?;
