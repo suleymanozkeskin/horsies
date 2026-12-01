@@ -31,7 +31,7 @@ Every histogram has the same 21 bucket upper bounds, in seconds: `0.005`, `0.01`
 
 ## Series Bounds
 
-A series exists from its first sample. The 24 worker metrics whose labels are all closed sets hold at most 163 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
+A series exists from its first sample. The 24 worker metrics whose labels are all closed sets hold at most 165 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
 - [`horsies.task.attempts`](#horsiestaskattempts): `task`, `queue`, `error_code`
 - [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
@@ -219,7 +219,7 @@ Attempts that stopped before the child set the task RUNNING, by reason.
 | Prometheus name | `horsies_task_starts_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 6 |
+| Series | At most 7 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
