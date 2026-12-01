@@ -701,9 +701,7 @@ impl<R: ClaimStatesReader> ClaimStatesReader for CountedReads<R> {
         &self,
         runs: &[RunClaim],
     ) -> Result<Vec<ClaimStateOfRun>, RunClaimStatesReadError> {
-        let _before = self
-            .reads
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _before = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.read_claim_states(runs).await
     }
 }
