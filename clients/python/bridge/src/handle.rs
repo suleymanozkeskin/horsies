@@ -22,7 +22,9 @@ use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
 use uuid::Uuid;
 
-use crate::bridge::blocking::{call_blocking, call_blocking_within};
+use crate::bridge::blocking::{
+    call_blocking, call_blocking_cancel_on_signal, call_blocking_within,
+};
 use crate::bridge::completion_queue::{call_async, done_future};
 use crate::bridge::CallKind;
 use crate::child_spec::{PythonChildSpecSource, RaisedExceptions, RegisteredSource};
@@ -70,6 +72,7 @@ use crate::operations::task_lists::{
     expired_tasks_operation, stale_tasks_operation, stale_threshold,
 };
 use crate::operations::task_workflow_node::task_workflow_node_operation;
+use crate::operations::upgrade::upgrade_operation;
 use crate::operations::worker_connections::check_worker_connections_operation;
 use crate::operations::worker_ping::{ping_request, ping_wait_bound, ping_workers_operation};
 use crate::operations::worker_reads::{
@@ -397,6 +400,27 @@ impl CoreHandle {
             "CoreHandle.reset_installation",
             CallKind::Write,
             reset_installation_operation(self.connection(), current),
+        )
+    }
+
+    /// `horsies upgrade` (`PostgresBroker::upgrade`): advance the release
+    /// line of the database to this build's line. Answers `UpgradeDone` or
+    /// `UpgradeRefused` with the core's report. The first signal (Ctrl+C,
+    /// or `SIGTERM` when the caller routes it to `KeyboardInterrupt`)
+    /// cancels the run, which ends at its next safe point and answers
+    /// `UpgradeRefused` with the outcome `INTERRUPTED`; a second signal
+    /// leaves it. No bound: every wait of the run is bounded in the core.
+    /// Blocking only: its caller, the CLI, is sync.
+    fn upgrade(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let core = checked_core(py)?;
+        let cancel = horsies_core::UpgradeCancel::new();
+        let on_signal = cancel.clone();
+        call_blocking_cancel_on_signal(
+            py,
+            core,
+            "CoreHandle.upgrade",
+            move || on_signal.cancel(),
+            upgrade_operation(self.connection(), cancel),
         )
     }
 

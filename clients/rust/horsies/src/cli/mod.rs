@@ -22,6 +22,10 @@
 //!   `horsies installation reset`; a new installation id for the app's
 //!   database when it stores `ID` (a database restored from a dump of
 //!   another one).
+//! - `<binary> upgrade [--log-level LEVEL]`: Python `horsies upgrade`;
+//!   advance the release line of the app's database to this build's line:
+//!   the drain of the workers of the older line, the migrations and the
+//!   settle. `SIGTERM` and `SIGINT` cancel it at its next safe point.
 //!
 //! The worker starts this binary again for each child; `run` sees the child
 //! mode argument first and serves the child. Every line of `main` before
@@ -32,7 +36,8 @@
 //! runner and in each child.
 //!
 //! Exit codes: 0 on an operator stop (`SIGTERM`, `SIGINT`), on a passing
-//! check and on a reset that wrote a new id; 1 on any other end; 2 for
+//! check, on a reset that wrote a new id and on an upgrade that ends with
+//! the database at this build's line; 1 on any other end; 2 for
 //! arguments that do not parse or a removed flag; a child exits with the code
 //! of `ChildHostExit`.
 
@@ -41,6 +46,7 @@ mod installation;
 pub(crate) mod logging;
 mod metrics;
 mod removed_flags;
+mod upgrade;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -128,7 +134,7 @@ pub fn run_with_log_format(app: Horsies, format: LogFormat) -> ExitCode {
 #[derive(Debug, Parser)]
 #[command(
     about = "Run the horsies worker, the scheduler or the check of this app, serve its fleet \
-             metrics, or reset the installation id of its database"
+             metrics, reset the installation id of its database, or advance its release line"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -178,6 +184,14 @@ enum Command {
     Installation {
         #[command(subcommand)]
         command: InstallationCommand,
+    },
+    /// Advance the release line of the app's database to this build's line:
+    /// workers of the older line drain and exit with code 82, then the
+    /// migrations run and the line settles. Run it before the workers of
+    /// this build start.
+    Upgrade {
+        #[arg(long, value_enum, ignore_case = true, default_value = "INFO")]
+        log_level: LogLevel,
     },
 }
 
@@ -274,6 +288,30 @@ fn run_command(mut app: Horsies, command: Command, format: LogFormat) -> ExitCod
             logging::install_logs(log_level.child_level(), format);
             block_on_process_runtime(metrics::serve(&app, &metrics_listen))
                 .map_or(ExitCode::FAILURE, metrics_exit)
+        }
+        Command::Upgrade { log_level } => {
+            logging::install_logs(log_level.child_level(), format);
+            block_on_process_runtime(upgrade::upgrade(&app)).map_or(ExitCode::FAILURE, |ran| {
+                upgrade_exit(&upgrade::report_of(&ran))
+            })
+        }
+    }
+}
+
+/// The exit status of an upgrade: the report on stdout and 0 when the
+/// database is at this build's line, on stderr and 1 otherwise (Python
+/// `upgrade_command`). The outcome name is in the last log line too.
+fn upgrade_exit(report: &horsies_core::UpgradeReport) -> ExitCode {
+    match report {
+        horsies_core::UpgradeReport::Done { outcome, text } => {
+            tracing::info!(outcome, "horsies upgrade ended");
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        horsies_core::UpgradeReport::Refused { outcome, text } => {
+            tracing::error!(outcome, "horsies upgrade ended");
+            eprintln!("{text}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -441,6 +479,26 @@ mod tests {
             let error = parse(arguments).unwrap_err();
             assert_eq!(error.exit_code(), 2, "{arguments:?}: {error}");
         }
+    }
+
+    #[test]
+    fn upgrade_takes_a_level_and_no_other_argument() {
+        let cli = parse(&["app", "upgrade"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Upgrade {
+                log_level: LogLevel::Info
+            }
+        ));
+        let cli = parse(&["app", "upgrade", "--log-level", "debug"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Upgrade {
+                log_level: LogLevel::Debug
+            }
+        ));
+        let error = parse(&["app", "upgrade", "--line", "3"]).unwrap_err();
+        assert_eq!(error.exit_code(), 2);
     }
 
     #[test]

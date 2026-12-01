@@ -142,18 +142,19 @@ def reset_installation(database: PostgresConfig, current: uuid.UUID) -> ResetOut
     except CoreError as exc:
         return call_refusal_or_raise(exc)
     finally:
-        _close_handle(handle)
+        close_handle(handle, 'installation reset')
 
 
-def _close_handle(handle: CoreHandle) -> None:
-    """Close ``handle``. A core that cannot run the close is logged: the
-    reset's answer stands. Raises ``ForkedAfterCoreStart`` and
-    ``CoreStopped``."""
+def close_handle(handle: CoreHandle, command: str) -> None:
+    """Close ``handle``, the core handle of the CLI command ``command``. A
+    core that cannot run the close is logged: the command's answer stands.
+    Raises ``ForkedAfterCoreStart`` and ``CoreStopped``."""
     try:
         _ = handle.close()
     except CoreError as exc:
         get_logger('cli').warning(
-            'the core handle of the installation reset did not close: %s',
+            'the core handle of the %s did not close: %s',
+            command,
             call_refusal_or_raise(exc),
         )
 

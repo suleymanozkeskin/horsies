@@ -155,13 +155,40 @@ fn the_decision_of_an_installing_process_follows_every_row_of_the_table() {
         );
     }
     for role in [LineRole::Worker, LineRole::Other] {
-        for reading in [LineReading::NoLineTable, LineReading::NotSettled] {
+        for reading in [LineReading::NoSchema, LineReading::NotSettled] {
             assert_eq!(
                 line_verdict(reading, own, role, mode),
                 LineVerdict::Current,
                 "{role:?}, {reading:?}"
             );
         }
+    }
+}
+
+/// A horsies schema with no release line table (a chain before the release
+/// line) refuses every process, in both modes: only `horsies upgrade`
+/// installs into it. An empty database admits an install only.
+#[test]
+fn a_schema_before_the_release_line_refuses_every_process_and_an_empty_database_an_observer() {
+    let own = line(OWN);
+    for role in [LineRole::Worker, LineRole::Other] {
+        for mode in [LineCheckMode::Install, LineCheckMode::NoInstall] {
+            assert_eq!(
+                line_verdict(LineReading::SchemaBeforeLine, own, role, mode),
+                not_yet(StoredLine::NoLineTable),
+                "{role:?}, {mode:?}"
+            );
+        }
+        assert_eq!(
+            line_verdict(LineReading::NoSchema, own, role, LineCheckMode::Install),
+            LineVerdict::Current,
+            "{role:?}"
+        );
+        assert_eq!(
+            line_verdict(LineReading::NoSchema, own, role, LineCheckMode::NoInstall),
+            not_yet(StoredLine::NoLineTable),
+            "{role:?}"
+        );
     }
 }
 
@@ -186,11 +213,13 @@ fn the_decision_of_a_process_that_does_not_install_refuses_where_no_line_settled
         );
     }
     for role in [LineRole::Worker, LineRole::Other] {
-        assert_eq!(
-            line_verdict(LineReading::NoLineTable, own, role, mode),
-            not_yet(StoredLine::NoLineTable),
-            "{role:?}"
-        );
+        for reading in [LineReading::NoSchema, LineReading::SchemaBeforeLine] {
+            assert_eq!(
+                line_verdict(reading, own, role, mode),
+                not_yet(StoredLine::NoLineTable),
+                "{role:?}, {reading:?}"
+            );
+        }
         assert_eq!(
             line_verdict(LineReading::NotSettled, own, role, mode),
             not_yet(StoredLine::Stage(LineStage::NotSettled)),
@@ -408,8 +437,15 @@ fn the_read_under_the_install_lock_continues_refuses_or_names_a_change() {
         LockedLineVerdict::Continue
     );
     assert_eq!(
-        line_verdict_under_install_lock(LineReading::NoLineTable, own, LineRole::Worker),
+        line_verdict_under_install_lock(LineReading::NoSchema, own, LineRole::Worker),
         LockedLineVerdict::Continue
+    );
+    assert_eq!(
+        line_verdict_under_install_lock(LineReading::SchemaBeforeLine, own, LineRole::Worker),
+        LockedLineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+            stored: StoredLine::NoLineTable,
+            own,
+        })
     );
     let settled_older = LineStage::Settled { line: line(1) };
     assert_eq!(
@@ -623,9 +659,10 @@ async fn a_build_of_another_line_is_refused_at_once_in_both_directions() {
     );
 }
 
-/// A database with no schema has no line table: an install continues (it
-/// creates the table and settles this build's line), and a process that
-/// does not install is refused as not yet advanced.
+/// An empty database has no line table and no migration bookkeeping table
+/// (`LineReading::NoSchema`): an install continues (it creates the table and
+/// settles this build's line), and a process that does not install is
+/// refused as not yet advanced.
 #[tokio::test]
 async fn a_database_with_no_line_table_admits_an_install_only() {
     let database = TestDatabase::create_empty().await;
@@ -658,6 +695,60 @@ async fn a_database_with_no_line_table_admits_an_install_only() {
         }
     );
     installing.expect("an install continues on a database with no line table");
+}
+
+/// A database with the migration bookkeeping table and no release line
+/// table (a chain that ends before the release line;
+/// `LineReading::SchemaBeforeLine`) refuses an installing worker and an
+/// observer as not yet advanced, and writes nothing.
+#[tokio::test]
+async fn a_schema_before_the_release_line_refuses_an_install_on_a_database() {
+    let database = TestDatabase::create_empty().await;
+    let client = database.connect().await;
+    client
+        .batch_execute(
+            "CREATE TABLE horsies_migrations (version bigint PRIMARY KEY);
+             INSERT INTO horsies_migrations VALUES (1000);",
+        )
+        .await
+        .expect("a bookkeeping table of a chain before the release line");
+    let core = core_pool_for_test_url(database.url());
+    let deadline = core.caller_work_deadline();
+    let mut refusals = Vec::new();
+    for mode in [LineCheckMode::Install, LineCheckMode::NoInstall] {
+        refusals.push(refusal_of(
+            check_line_at_first_operation(&core, RELEASE_LINE, LineRole::Worker, mode, deadline)
+                .await,
+        ));
+    }
+    core.close();
+    let rows: i64 = client
+        .query_one("SELECT count(*) FROM horsies_migrations", &[])
+        .await
+        .expect("read the bookkeeping rows")
+        .get(0);
+    drop(client);
+    database.drop().await;
+
+    for refusal in refusals {
+        assert_eq!(
+            refusal,
+            ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::NoLineTable,
+                own: RELEASE_LINE,
+            }
+        );
+    }
+    assert_eq!(rows, 1);
+}
+
+/// The ledger read decides the reading of a database with no line table.
+#[test]
+fn the_reading_without_a_line_table_needs_its_one_row() {
+    assert!(matches!(
+        reading_without_line_table(&[]),
+        Err(RowDecodeError::Shape { .. })
+    ));
 }
 
 // ---------------------------------------------------------------------------

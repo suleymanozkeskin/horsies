@@ -169,9 +169,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::broker::release_line::{
-    line_reading_of_rows, line_stage_of_rows, line_verdict_under_install_lock,
-    names_a_missing_object, LineReading, LineRole, LineStage, LockedLineVerdict, ReleaseLine,
-    ReleaseLineRefusal, RELEASE_LINE, RELEASE_LINE_READING, RELEASE_LINE_STAGE,
+    line_stage_of_rows, line_verdict_under_install_lock, read_line_on,
+    upgrade_settle_under_install_lock, InstallLineVerdict, LineCheckError, LineRole, LineStage,
+    LockedLineVerdict, ReleaseLine, ReleaseLineRefusal, RELEASE_LINE, RELEASE_LINE_STAGE,
 };
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
@@ -488,37 +488,78 @@ fn family_row_at(chain: &[EmbeddedMigration], position: usize, own: ClientFamily
     }
 }
 
-/// Whether the transaction of a migration also writes the first row of
-/// `horsies_release_line`. The install decides it from the position of the
-/// migration in the chain that it applies ([`line_settle_at`]).
+/// Whether the transaction of a migration also writes the release line
+/// row. The install decides it from the position of the migration in the
+/// chain that it applies and from the read of the stored line under the
+/// install lock ([`line_settle_at`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LineSettle {
-    /// After the family row, the transaction writes the row `SETTLED` at
-    /// this line when the table holds none ([`SETTLE_FIRST_LINE`]).
-    Written(ReleaseLine),
+    /// After the family row, the transaction writes the first row `SETTLED`
+    /// at this line when the table holds none ([`SETTLE_FIRST_LINE`]).
+    FirstLine(ReleaseLine),
+    /// After the family row, the transaction settles the advance that
+    /// migrates to this line ([`SETTLE_LINE_ADVANCE`]).
+    Advance(ReleaseLine),
     /// The transaction writes no release line row.
     NotWritten,
 }
 
+/// Which settle the last migration of an install carries, from the read of
+/// the stored line under the install lock ([`check_line_under_lock`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChainSettle {
+    /// The first row, settled at this line, when the table holds none: an
+    /// install at the first operation of a process, or an upgrade into a
+    /// database with no line or at its own line.
+    FirstLine(ReleaseLine),
+    /// The settle of the advance that migrates to this line: an upgrade
+    /// that found `MIGRATING` to its own line.
+    Advance(ReleaseLine),
+}
+
+/// What the read of the stored line under the install lock admits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InstallLineRule {
+    /// The install at the first operation of a process in this role: the
+    /// decision of the first operation ([`line_verdict_under_install_lock`]).
+    FirstOperation(LineRole),
+    /// The install of `horsies upgrade` of this build
+    /// ([`upgrade_settle_under_install_lock`]): it also installs into a
+    /// schema before the release line, and runs the advance migrations of
+    /// `MIGRATING` to its own line.
+    Upgrade,
+}
+
 /// The release line row of the transaction of the migration at `position`
-/// of `chain`, in an install of a build of line `own`. Pure.
+/// of `chain`, for the settle `settle` of the install. Pure.
 ///
-/// The transaction of the last migration of `chain` writes the row, when
-/// migration 1012 (the one that creates the table) is at or before it; no
-/// other transaction writes it. So a database that an install brought to
-/// the end of the chain holds the line of the installing build, the line
-/// commits with the last migration, and a database whose install stopped
-/// after migration 1012 holds no row until the next install reaches the end
-/// of the chain. A chain that ends before migration 1012 writes no row.
-fn line_settle_at(chain: &[EmbeddedMigration], position: usize, own: ReleaseLine) -> LineSettle {
-    let creates_the_table = chain
-        .iter()
-        .position(|migration| migration.version == RELEASE_LINE_MIGRATION_VERSION);
-    match creates_the_table {
-        Some(creating) if creating <= position && position + 1 == chain.len() => {
-            LineSettle::Written(own)
+/// - [`ChainSettle::FirstLine`]: the transaction of the last migration of
+///   `chain` writes the row, when migration 1012 (the one that creates the
+///   table) is at or before it; no other transaction writes it. So a
+///   database that an install brought to the end of the chain holds the line
+///   of the installing build, the line commits with the last migration, and
+///   a database whose install stopped after migration 1012 holds no row
+///   until the next install reaches the end of the chain. A chain that ends
+///   before migration 1012 writes no row.
+/// - [`ChainSettle::Advance`]: the transaction of the last migration of
+///   `chain` settles the advance, so the settled line, the fence and the
+///   schema of the line commit together.
+fn line_settle_at(chain: &[EmbeddedMigration], position: usize, settle: ChainSettle) -> LineSettle {
+    let last = position + 1 == chain.len();
+    match settle {
+        ChainSettle::Advance(to) => match last {
+            true => LineSettle::Advance(to),
+            false => LineSettle::NotWritten,
+        },
+        ChainSettle::FirstLine(own) => {
+            let creates_the_table = chain
+                .iter()
+                .position(|migration| migration.version == RELEASE_LINE_MIGRATION_VERSION);
+            match creates_the_table {
+                Some(creating) if creating <= position && last => LineSettle::FirstLine(own),
+                Some(_) | None => LineSettle::NotWritten,
+            }
         }
-        Some(_) | None => LineSettle::NotWritten,
     }
 }
 
@@ -1066,7 +1107,7 @@ impl MigrationLockWait {
     }
 
     /// The value of `lock_timeout`: the whole milliseconds with the unit.
-    fn setting(self) -> String {
+    pub(crate) fn setting(self) -> String {
         format!("{}ms", self.0.as_millis())
     }
 }
@@ -1106,7 +1147,7 @@ fn online_lock_wait(live: LiveWorkerTolerances, caller_work_bound: Duration) -> 
 /// bound. During an advance no worker holds a task, but producers may hold
 /// a transaction; a wait longer than their deadline would turn each send
 /// into a failure, so the DDL gives up first. Pure.
-fn exclusive_lock_wait(caller_work_bound: Duration) -> MigrationLockWait {
+pub(crate) fn exclusive_lock_wait(caller_work_bound: Duration) -> MigrationLockWait {
     MigrationLockWait::within_bounds(caller_work_bound)
 }
 
@@ -1357,6 +1398,16 @@ static SETTLE_FIRST_LINE: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+/// The settle of the advance to `$1` (`horsies_settle_line_advance`), in
+/// the transaction of the last advance migration, or alone when the
+/// advance has no migration. One row: `SETTLED`, `NOT_MIGRATING` or
+/// `OTHER_TARGET`. The transaction sets `lock_timeout` first.
+pub(crate) static SETTLE_LINE_ADVANCE: TypedStatement = TypedStatement::new(
+    "settle_line_advance",
+    "SELECT horsies_settle_line_advance($1) AS outcome",
+    &[ParameterType::Int4],
+);
+
 /// One try of the install lock; it never waits.
 static TRY_INSTALL_LOCK: TypedStatement = TypedStatement::new(
     "try_install_lock",
@@ -1418,7 +1469,7 @@ static READ_LIVE_WORKERS_WITHOUT_TOLERANCE: TypedStatement = TypedStatement::new
 
 /// `set_config('lock_timeout', $1, true)`: the lock wait of the rest of
 /// the caller's transaction (`SET LOCAL`), as text with its unit.
-static SET_LOCAL_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
+pub(crate) static SET_LOCAL_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
     "set_local_lock_timeout",
     "SELECT set_config('lock_timeout', $1, true)",
     &[ParameterType::Text],
@@ -1727,7 +1778,7 @@ impl SchemaInstallError {
 
 /// Whether `cause` is the server's refusal of a statement that met its
 /// `lock_timeout` (55P03, `lock_not_available`). Pure.
-fn is_lock_wait_cause(cause: &RefusalCause) -> bool {
+pub(crate) fn is_lock_wait_cause(cause: &RefusalCause) -> bool {
     *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE
 }
 
@@ -2665,11 +2716,14 @@ async fn claim_in(
 /// - `LockWaitExhausted`: a migration transaction met its lock wait on
 ///   every run; the migrations before it stay committed; retryable.
 /// - `ReleaseLine`: the stored release line, read again under the install
-///   lock before any migration, refuses a process of this build in `role`;
-///   nothing was changed; not retryable.
+///   lock before any migration, refuses a process of this build under
+///   `rule`; nothing was changed; not retryable.
 /// - `ReleaseLineChanged`: that read found an abandoned advance request of
-///   a worker's line that the check before the lock had not found; nothing
-///   was changed; retryable.
+///   a worker's line that the check before the lock had not found, or,
+///   under [`InstallLineRule::Upgrade`], a line that the upgrade does not
+///   install into; nothing was changed; retryable. Also when the settle of
+///   an advance in the last migration's transaction found no `MIGRATING`
+///   to this line (that transaction rolled back).
 ///
 /// # Panics
 ///
@@ -2679,11 +2733,11 @@ async fn claim_in(
 pub(crate) async fn install_schema_on(
     pool: &CorePool,
     own: ClientFamily,
-    role: LineRole,
+    rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
-    install_chain_on(pool, embedded_migrations(), own, role, lock, log).await
+    install_chain_on(pool, embedded_migrations(), own, rule, lock, log).await
 }
 
 /// How one run of the install failed.
@@ -2788,13 +2842,13 @@ async fn install_chain_on(
     pool: &CorePool,
     chain: &[EmbeddedMigration],
     own: ClientFamily,
-    role: LineRole,
+    rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<(), SchemaInstallError> {
     let mut attempt: u32 = 1;
     loop {
-        let outcome = install_once(pool, chain, own, role, lock, log).await;
+        let outcome = install_once(pool, chain, own, rule, lock, log).await;
         let cause = match after_run(outcome, attempt) {
             AfterRun::Finished(result) => return result,
             AfterRun::RunAgain(cause) => cause,
@@ -2835,7 +2889,7 @@ async fn install_once(
     pool: &CorePool,
     chain: &[EmbeddedMigration],
     own: ClientFamily,
-    role: LineRole,
+    rule: InstallLineRule,
     lock: InstallLockPlan,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
@@ -2851,7 +2905,7 @@ async fn install_once(
         &session.held,
         chain,
         own,
-        role,
+        rule,
         log,
     )
     .await;
@@ -2913,17 +2967,17 @@ async fn install_under_lock(
     lock: &InstallLockHeld,
     chain: &[EmbeddedMigration],
     own: ClientFamily,
-    role: LineRole,
+    rule: InstallLineRule,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
-    check_line_under_lock(connection, role, log, lock.step_deadline()).await?;
+    let settle = check_line_under_lock(connection, rule, log, lock.step_deadline()).await?;
     let mut state = read_state(connection, chain, log, lock.step_deadline()).await?;
     for _action in 0..LOCKED_ACTION_BOUND {
         match decide(&state, own) {
             InstallAction::Ready => return Ok(()),
             InstallAction::Refuse(refusal) => return Err(SchemaInstallError::from(refusal).into()),
             InstallAction::ApplyFrom(first) => {
-                apply_chain(connection, lock, chain, first, own, log).await?;
+                apply_chain(connection, lock, chain, first, own, settle, log).await?;
             }
             InstallAction::CompleteInstall => {
                 complete_install(connection, own, log, lock.step_deadline()).await?;
@@ -2942,36 +2996,52 @@ async fn install_under_lock(
 }
 
 /// Reads the stored release line once on `connection`, which holds the
-/// install lock, before `deadline`, and applies the decision of the first
-/// operation for a process of this build in `role`
-/// ([`line_verdict_under_install_lock`]). A database with no
-/// `horsies_release_line_state` (no schema, or a schema before migration
-/// 1012) and a table with no row admit the install. Writes nothing.
+/// install lock, before `deadline`, and applies the decision of `rule` for
+/// this build: for [`InstallLineRule::FirstOperation`] the decision of the
+/// first operation ([`line_verdict_under_install_lock`]: an empty database
+/// and a table with no row admit the install, a schema before the release
+/// line refuses it); for [`InstallLineRule::Upgrade`] the upgrade's
+/// decision ([`upgrade_settle_under_install_lock`]). Returns the settle of
+/// the last migration. Writes nothing.
 ///
 /// The check before the lock ran on another connection, and this install
 /// may have waited for the lock since: another installer can have settled
 /// its own line in that time. Without this read, the install would apply
 /// this build's migrations to a database settled at that line.
 ///
-/// Errors: `ReleaseLine` and `ReleaseLineChanged` from the decision
-/// ([`LockedLineVerdict`]); `Statement` (every failure other than a missing
-/// function or table); `RowDecode`.
+/// Errors: `ReleaseLine` and `ReleaseLineChanged` from the decision;
+/// `Statement` (every failure other than a missing function or table);
+/// `RowDecode`.
 async fn check_line_under_lock(
     connection: &mut PooledConnection,
-    role: LineRole,
+    rule: InstallLineRule,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<(), SchemaInstallError> {
-    let statement = &RELEASE_LINE_READING;
-    let reading = match query_on(connection, log, &statement.bind().finish(), deadline).await {
-        Ok(rows) => line_reading_of_rows(&rows)?,
-        Err(failure) if names_a_missing_object(&failure) => LineReading::NoLineTable,
-        Err(failure) => return Err(SchemaInstallError::Statement(failure)),
+) -> Result<ChainSettle, SchemaInstallError> {
+    let reading = read_line_on(connection, log, deadline)
+        .await
+        .map_err(|error| match error {
+            LineCheckError::Statement(failure) => SchemaInstallError::Statement(failure),
+            LineCheckError::RowDecode(error) => SchemaInstallError::RowDecode(error),
+            LineCheckError::Refused(refusal) => SchemaInstallError::ReleaseLine(refusal),
+            LineCheckError::Changed => SchemaInstallError::ReleaseLineChanged,
+        })?;
+    let verdict = match rule {
+        InstallLineRule::FirstOperation(role) => {
+            match line_verdict_under_install_lock(reading, RELEASE_LINE, role) {
+                LockedLineVerdict::Continue => {
+                    InstallLineVerdict::Continue(ChainSettle::FirstLine(RELEASE_LINE))
+                }
+                LockedLineVerdict::Refuse(refusal) => InstallLineVerdict::Refuse(refusal),
+                LockedLineVerdict::Changed => InstallLineVerdict::Changed,
+            }
+        }
+        InstallLineRule::Upgrade => upgrade_settle_under_install_lock(reading, RELEASE_LINE),
     };
-    match line_verdict_under_install_lock(reading, RELEASE_LINE, role) {
-        LockedLineVerdict::Continue => Ok(()),
-        LockedLineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
-        LockedLineVerdict::Changed => Err(SchemaInstallError::ReleaseLineChanged),
+    match verdict {
+        InstallLineVerdict::Continue(settle) => Ok(settle),
+        InstallLineVerdict::Refuse(refusal) => Err(SchemaInstallError::ReleaseLine(refusal)),
+        InstallLineVerdict::Changed => Err(SchemaInstallError::ReleaseLineChanged),
     }
 }
 
@@ -3094,8 +3164,8 @@ fn applied_migration(
 /// 3. its transaction with its lock wait and its bookkeeping row, for the
 ///    first migration of `chain` that admits `own` this client's family row
 ///    ([`apply_migration`], [`family_row_at`]), and for the last migration of
-///    `chain` the first release line row, settled at [`RELEASE_LINE`]
-///    ([`line_settle_at`]);
+///    `chain` the release line row of `settle`: the first row, settled at
+///    [`RELEASE_LINE`], or the settle of the advance ([`line_settle_at`]);
 /// 4. after that commit, the retired indexes of every migration of `chain`
 ///    up to it, outside a transaction ([`remove_retired_indexes`]). A
 ///    removal that a failure stopped runs again with the next migration that
@@ -3118,6 +3188,7 @@ async fn apply_chain(
     chain: &[EmbeddedMigration],
     first: usize,
     own: ClientFamily,
+    settle: ChainSettle,
     log: StatementLog,
 ) -> Result<(), RunFailure> {
     for (position, migration) in chain.iter().enumerate().skip(first) {
@@ -3131,7 +3202,7 @@ async fn apply_chain(
         let plan = TransactionPlan {
             rows: TransactionRows {
                 family: family_row_at(chain, position, own),
-                line: line_settle_at(chain, position, RELEASE_LINE),
+                line: line_settle_at(chain, position, settle),
             },
             liveness: liveness_shape_at(chain, position),
         };
@@ -3208,8 +3279,9 @@ struct TransactionPlan {
 /// `install_baseline`): its lock wait ([`set_lock_wait`]), its text, then
 /// for migration 1000 the publication of the history readers, then its
 /// bookkeeping row, then, for `FamilyRow::Written`, the family row when the
-/// table has none, then, for `LineSettle::Written`, the first release line
-/// row. READ COMMITTED is named, not taken from the server default, because
+/// table has none, then, for `LineSettle::FirstLine`, the first release line
+/// row, for `LineSettle::Advance` the settle of the advance. READ COMMITTED
+/// is named, not taken from the server default, because
 /// the publication refuses any other isolation. On a failure nothing of the
 /// migration stays; the failure is returned, as
 /// [`RunFailure::LockWaitMet`] when a statement after the lock wait met it.
@@ -3417,7 +3489,7 @@ async fn migration_statements(
         FamilyRow::NotWritten => {}
     }
     match rows.line {
-        LineSettle::Written(own) => {
+        LineSettle::FirstLine(own) => {
             let settled = settle_first_line(transaction, own, log, deadline).await?;
             tracing::info!(
                 version = migration.version,
@@ -3426,9 +3498,75 @@ async fn migration_statements(
                 "release line recorded with the last schema migration of the install",
             );
         }
+        LineSettle::Advance(to) => {
+            match settle_line_advance(transaction, to, log, deadline).await? {
+                AdvanceSettle::Settled => tracing::info!(
+                    version = migration.version,
+                    release_line = %to,
+                    "release line advance settled with the last schema migration",
+                ),
+                AdvanceSettle::NotMigrating | AdvanceSettle::OtherTarget => {
+                    return Err(SchemaInstallError::ReleaseLineChanged);
+                }
+            }
+        }
         LineSettle::NotWritten => {}
     }
     Ok(deadline)
+}
+
+/// The answer of `horsies_settle_line_advance`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AdvanceSettle {
+    /// `MIGRATING` to the line: the line is settled, and the fence admits it.
+    Settled,
+    /// The stored line is not `MIGRATING`: nothing changed.
+    NotMigrating,
+    /// `MIGRATING` to another line: nothing changed.
+    OtherTarget,
+}
+
+impl AdvanceSettle {
+    /// The answer of its text. Pure.
+    ///
+    /// Errors: an unknown text.
+    pub(crate) fn decode(answer: &str) -> Result<Self, String> {
+        match answer {
+            "SETTLED" => Ok(Self::Settled),
+            "NOT_MIGRATING" => Ok(Self::NotMigrating),
+            "OTHER_TARGET" => Ok(Self::OtherTarget),
+            other => Err(format!("horsies_settle_line_advance answered {other:?}")),
+        }
+    }
+}
+
+/// The settle of the advance to `to` in `transaction`
+/// (`horsies_settle_line_advance`), whose `lock_timeout` the caller set.
+///
+/// Errors: `Statement` when the call fails (the caller's transaction then
+/// rolls back); `RowDecode` when it returns no row or an unknown answer.
+async fn settle_line_advance(
+    transaction: &mut Transaction<'_>,
+    to: ReleaseLine,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<AdvanceSettle, SchemaInstallError> {
+    let statement = &SETTLE_LINE_ADVANCE;
+    let line = to.as_sql();
+    let rows = query_in(
+        transaction,
+        log,
+        &statement.bind().value(&line).finish(),
+        deadline,
+    )
+    .await?;
+    let outcome: String = column(&one_row(rows, statement)?, statement, "outcome")?;
+    AdvanceSettle::decode(&outcome).map_err(|reason| {
+        SchemaInstallError::RowDecode(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason,
+        })
+    })
 }
 
 /// What the write of the first release line row did.

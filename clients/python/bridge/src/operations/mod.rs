@@ -32,6 +32,7 @@ pub mod success;
 pub mod task_info;
 pub mod task_lists;
 pub mod task_workflow_node;
+pub mod upgrade;
 pub mod worker_connections;
 pub mod worker_ping;
 pub mod worker_reads;

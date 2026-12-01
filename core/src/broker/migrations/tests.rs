@@ -37,12 +37,34 @@ impl MigrationTestDatabase {
         self.database.url()
     }
 
-    /// Runs the install for `own` with `lock` through a new core handle, and
-    /// closes the handle.
+    /// Runs the install of the first operation of a producer for `own` with
+    /// `lock` through a new core handle, and closes the handle.
     async fn install(
         &self,
         own: ClientFamily,
         lock: InstallLockPlan,
+    ) -> Result<(), SchemaInstallError> {
+        self.install_with(own, lock, InstallLineRule::FirstOperation(LineRole::Other))
+            .await
+    }
+
+    /// Runs the install of `horsies upgrade` for `own` with the fleet lock:
+    /// the only install into a schema before the release line.
+    async fn upgrade_install(
+        &self,
+        own: ClientFamily,
+        lock: InstallLockPlan,
+    ) -> Result<(), SchemaInstallError> {
+        self.install_with(own, lock, InstallLineRule::Upgrade).await
+    }
+
+    /// Runs the install for `own` with `lock` and `rule` through a new core
+    /// handle, and closes the handle.
+    async fn install_with(
+        &self,
+        own: ClientFamily,
+        lock: InstallLockPlan,
+        rule: InstallLineRule,
     ) -> Result<(), SchemaInstallError> {
         let handle = core_handle(self.database.url());
         let open = handle
@@ -51,7 +73,7 @@ impl MigrationTestDatabase {
         let installed = install_schema_on(
             open.pools().session_work(),
             own,
-            LineRole::Other,
+            rule,
             lock,
             StatementLog::Off,
         )
@@ -96,6 +118,7 @@ impl MigrationTestDatabase {
             &embedded_migrations()[..end],
             first,
             own,
+            ChainSettle::FirstLine(RELEASE_LINE),
             StatementLog::Off,
         )
         .await
@@ -1154,7 +1177,7 @@ async fn a_database_with_the_baseline_only_gets_the_rest_of_the_chain() {
     assert_eq!(bookkeeping_rows(&database).await, chain_rows(1));
 
     database
-        .install(ClientFamily::Python, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Python, InstallLockPlan::fleet())
         .await
         .expect("apply the rest of the chain");
 
@@ -2317,6 +2340,7 @@ impl MigrationTestDatabase {
             chain,
             1,
             ClientFamily::Rust,
+            ChainSettle::FirstLine(RELEASE_LINE),
             StatementLog::Off,
         )
         .await;
@@ -3559,7 +3583,8 @@ fn only_the_last_migration_of_a_chain_from_1012_on_settles_the_line() {
     for end in 1..=chain.len() {
         let written: Vec<usize> = (0..end)
             .filter(|position| {
-                line_settle_at(&chain[..end], *position, own) == LineSettle::Written(own)
+                line_settle_at(&chain[..end], *position, ChainSettle::FirstLine(own))
+                    == LineSettle::FirstLine(own)
             })
             .collect();
         let expected: Vec<usize> = match end > creating {
@@ -3583,9 +3608,10 @@ async fn stored_release_line(database: &MigrationTestDatabase) -> (String, i32) 
     (row.get(0), row.get(1))
 }
 
-/// A fresh install, and an install over a database before migration 1012,
-/// settle the line of this build: the database admits the writes of this
-/// build, whatever line the committed contract file holds.
+/// A fresh install, and the install of `horsies upgrade` over a database
+/// before migration 1012, settle the line of this build: the database admits
+/// the writes of this build, whatever line the committed contract file
+/// holds.
 #[tokio::test]
 async fn an_install_that_creates_the_line_table_settles_the_line_of_this_build() {
     let own = crate::broker::release_line::RELEASE_LINE;
@@ -3599,7 +3625,7 @@ async fn an_install_that_creates_the_line_table_settles_the_line_of_this_build()
         .install_first_migrations(ClientFamily::Rust, release_line_position())
         .await;
     before_1012
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migration 1012");
 
@@ -5089,7 +5115,7 @@ async fn a_0_8_0_database_with_live_rows_gets_the_lifecycle_record() {
     database.execute(ROWS_OF_A_0_8_0_DATABASE).await;
 
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migration 1001 over the live rows");
 
@@ -5257,7 +5283,7 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
     database.execute(WORKFLOWS_OF_A_0_8_0_DATABASE).await;
 
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migration 1001 over the workflow rows");
 
@@ -5336,7 +5362,7 @@ async fn a_1001_database_with_workflows_gets_the_start_command_columns_with_no_v
     database.execute(WORKFLOWS_OF_A_0_8_0_DATABASE).await;
 
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1002 to 1013 over the workflow rows");
 
@@ -5404,7 +5430,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
     upgraded.execute(ROWS_OF_A_0_8_0_DATABASE).await;
     upgraded.execute(WORKFLOWS_OF_A_0_8_0_DATABASE).await;
     upgraded
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1001 to 1013 over the live rows");
     let from_1001 = MigrationTestDatabase::create().await;
@@ -5413,7 +5439,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .await;
     from_1001.execute(WORKFLOWS_OF_A_0_8_0_DATABASE).await;
     from_1001
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1002 to 1013 over the workflow rows");
     let from_1002 = MigrationTestDatabase::create().await;
@@ -5422,7 +5448,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .await;
     from_1002.execute(ROWS_OF_A_0_8_0_DATABASE).await;
     from_1002
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1003 to 1013 over the live rows");
     let from_1003 = MigrationTestDatabase::create().await;
@@ -5431,7 +5457,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .await;
     from_1003.execute(WORKER_STATE_OF_A_1003_DATABASE).await;
     from_1003
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1004 to 1013 over the worker snapshot");
     let from_1004 = MigrationTestDatabase::create().await;
@@ -5440,7 +5466,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .await;
     from_1004.execute(ROWS_OF_A_0_8_0_DATABASE).await;
     from_1004
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1005 to 1013 over the live rows");
     let before_1006 = MigrationTestDatabase::create().await;
@@ -5448,7 +5474,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .install_first_migrations(ClientFamily::Rust, typescript_client_family_position())
         .await;
     before_1006
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1006 to 1013");
     let before_1007 = MigrationTestDatabase::create().await;
@@ -5456,7 +5482,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .install_first_migrations(ClientFamily::Rust, sub_workflow_failed_code_position())
         .await;
     before_1007
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1007 to 1013");
     let before_1008 = MigrationTestDatabase::create().await;
@@ -5467,7 +5493,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         )
         .await;
     before_1008
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1008 to 1013");
     let before_1009 = MigrationTestDatabase::create().await;
@@ -5475,7 +5501,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .install_first_migrations(ClientFamily::Rust, outputless_plain_result_position())
         .await;
     before_1009
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1009 to 1013");
 
@@ -5487,7 +5513,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         )
         .await;
     before_1010
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1010 to 1013");
 
@@ -5496,7 +5522,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .install_first_migrations(ClientFamily::Rust, run_claim_states_position())
         .await;
     before_1011
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1011 to 1013");
 
@@ -5505,7 +5531,7 @@ async fn a_fresh_install_and_an_upgraded_database_end_in_the_same_shape() {
         .install_first_migrations(ClientFamily::Rust, release_line_position())
         .await;
     before_1012
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1012 and 1013");
 
@@ -5577,7 +5603,7 @@ async fn a_1002_database_with_live_rows_gets_the_cancelled_attempt() {
     database.execute(ROWS_OF_A_0_8_0_DATABASE).await;
 
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1003 to 1013 over the live rows");
 
@@ -5722,7 +5748,7 @@ async fn a_1003_database_with_a_worker_snapshot_gets_the_profile_name_with_no_va
     database.execute(WORKER_STATE_OF_A_1003_DATABASE).await;
 
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1004 to 1013 over the worker snapshot");
 
@@ -5891,7 +5917,7 @@ async fn a_1004_database_with_claimed_rows_with_no_claim_generation_stops_at_100
     database.execute(ROWS_WITH_NO_CLAIM_GENERATION).await;
 
     let stopped = database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await;
 
     let refusal = match stopped {
@@ -5934,7 +5960,7 @@ async fn a_1004_database_with_claimed_rows_with_no_claim_generation_stops_at_100
         )
         .await;
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1005 to 1013 after each row holds a claim generation");
     assert_eq!(
@@ -5964,7 +5990,7 @@ async fn a_1004_database_with_another_constraint_of_the_rule_name_gets_the_rule_
         .await;
 
     database
-        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
         .await
         .expect("apply migrations 1005 to 1013 over a constraint of the same name");
 
@@ -6108,7 +6134,7 @@ async fn a_database_before_1006_of_each_family_gets_the_typescript_family_and_ke
         );
 
         database
-            .install(own, InstallLockPlan::fleet())
+            .upgrade_install(own, InstallLockPlan::fleet())
             .await
             .expect("apply migrations 1006 to 1013");
 
@@ -6159,7 +6185,7 @@ async fn migration_1006_gives_the_family_check_its_predicate_whatever_the_databa
         database.execute(change).await;
 
         database
-            .install(ClientFamily::Rust, InstallLockPlan::fleet())
+            .upgrade_install(ClientFamily::Rust, InstallLockPlan::fleet())
             .await
             .expect("apply migrations 1006 to 1013");
 
@@ -6518,7 +6544,7 @@ async fn a_refused_family_row_rolls_back_the_migration_that_admits_its_family() 
         .await;
 
     let refused = database
-        .install(ClientFamily::TypeScript, InstallLockPlan::fleet())
+        .upgrade_install(ClientFamily::TypeScript, InstallLockPlan::fleet())
         .await;
 
     match refused {
@@ -7082,6 +7108,26 @@ impl MigrationTestDatabase {
     /// Runs the install of `chain` through a new core handle
     /// ([`install_chain_on`]), and closes the handle.
     async fn install_chain(&self, chain: &[EmbeddedMigration]) -> Result<(), SchemaInstallError> {
+        self.install_chain_with(chain, InstallLineRule::FirstOperation(LineRole::Other))
+            .await
+    }
+
+    /// [`Self::install_chain`] with the rule of `horsies upgrade`.
+    async fn upgrade_install_chain(
+        &self,
+        chain: &[EmbeddedMigration],
+    ) -> Result<(), SchemaInstallError> {
+        self.install_chain_with(chain, InstallLineRule::Upgrade)
+            .await
+    }
+
+    /// Runs the install of `chain` with `rule` through a new core handle,
+    /// and closes the handle.
+    async fn install_chain_with(
+        &self,
+        chain: &[EmbeddedMigration],
+        rule: InstallLineRule,
+    ) -> Result<(), SchemaInstallError> {
         let handle = core_handle(self.database.url());
         let open = handle
             .pools()
@@ -7090,7 +7136,7 @@ impl MigrationTestDatabase {
             open.pools().session_work(),
             chain,
             ClientFamily::Rust,
-            LineRole::Other,
+            rule,
             test_lock(),
             StatementLog::Off,
         )
@@ -7235,7 +7281,7 @@ async fn an_online_migration_before_migration_1012_beside_a_live_worker_waits_on
         .live_worker("worker-before-1012", RecordedTolerance::NotRecorded)
         .await;
     database
-        .install_chain(&chain_with_test_migration_after(
+        .upgrade_install_chain(&chain_with_test_migration_after(
             line_position,
             MigrationLocking::Online,
             RECORD_LOCK_WAIT,
@@ -7314,7 +7360,7 @@ async fn an_exclusive_migration_at_the_own_settled_line_is_a_release_defect() {
             open.pools().session_work(),
             &chain,
             ClientFamily::Rust,
-            LineRole::Other,
+            InstallLineRule::FirstOperation(LineRole::Other),
             test_lock(),
             StatementLog::Off,
         )
@@ -7465,5 +7511,361 @@ async fn a_lock_wait_that_clears_runs_the_install_again_and_installs() {
 
     assert_eq!(lock_wait_runs(&database).await, 1);
     assert!(tasks_has_test_column(&database).await);
+    database.drop().await;
+}
+
+// ---------------------------------------------------------------------------
+// The install of a schema before the release line, and `horsies upgrade` on
+// a database
+// ---------------------------------------------------------------------------
+
+/// The transaction of the last migration of the chain settles the advance,
+/// whatever the position of migration 1012: every chain cut at each length.
+#[test]
+fn only_the_last_migration_of_a_chain_settles_an_advance() {
+    let chain = embedded_migrations();
+    let own = RELEASE_LINE;
+    for end in 1..=chain.len() {
+        let settles: Vec<usize> = (0..end)
+            .filter(|position| {
+                line_settle_at(&chain[..end], *position, ChainSettle::Advance(own))
+                    == LineSettle::Advance(own)
+            })
+            .collect();
+        assert_eq!(settles, vec![end - 1], "a chain of {end}");
+    }
+}
+
+/// The install of the first operation of a process into a schema before
+/// the release line (a chain that ends before migration 1012) is refused
+/// under the install lock, and applies nothing: only `horsies upgrade`
+/// installs into it.
+#[tokio::test]
+async fn an_install_at_the_first_operation_into_a_schema_before_the_release_line_is_refused() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(ClientFamily::Rust, release_line_position())
+        .await;
+    let refused = database
+        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(SchemaInstallError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                stored: crate::broker::release_line::StoredLine::NoLineTable,
+                own,
+            })) if own == RELEASE_LINE
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(release_line_position())
+    );
+    database.drop().await;
+}
+
+/// Runs `horsies upgrade` of this build on `database` through a new core
+/// handle, and closes the handle.
+async fn run_upgrade_on(
+    url: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<crate::broker::release_line::UpgradeOutcome, crate::broker::release_line::UpgradeError>
+{
+    let handle = core_handle(url);
+    let open = handle
+        .pools()
+        .expect("the statement layer accepts the test URL");
+    let ended = crate::broker::release_line::upgrade::database::upgrade_on(
+        open.pools().session_work(),
+        ClientFamily::Rust,
+        StatementLog::Off,
+        cancel,
+    )
+    .await;
+    drop(open);
+    let _closed = handle.close().await;
+    ended
+}
+
+/// The line before this build's line, which the advance tests store.
+fn line_before_this_build() -> i32 {
+    let before = RELEASE_LINE.as_sql() - 1;
+    assert!(before >= 1, "this build's release line is above 1");
+    before
+}
+
+/// Stores the line before this build's as the settled line of an installed
+/// database: the state a database of the older line holds.
+async fn settle_at_the_line_before_this_build(database: &MigrationTestDatabase) {
+    database
+        .execute(&format!(
+            "UPDATE horsies_release_line SET settled_line = {}",
+            line_before_this_build()
+        ))
+        .await;
+}
+
+/// The fence answer for `line`.
+async fn fence_answer(database: &MigrationTestDatabase, line: i32) -> String {
+    database
+        .client()
+        .query_one("SELECT horsies_release_line_fence($1)", &[&line])
+        .await
+        .expect("call the fence")
+        .get(0)
+}
+
+#[tokio::test]
+async fn an_upgrade_of_an_empty_database_installs_the_chain_and_settles_the_first_line() {
+    let database = MigrationTestDatabase::create().await;
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            ended,
+            Ok(crate::broker::release_line::UpgradeOutcome::FirstLineSettled { line })
+                if line == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(embedded_migrations().len())
+    );
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn an_upgrade_of_a_schema_before_the_release_line_with_no_live_worker_settles_it() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(ClientFamily::Rust, release_line_position())
+        .await;
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            ended,
+            Ok(crate::broker::release_line::UpgradeOutcome::FirstLineSettled { line })
+                if line == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(embedded_migrations().len())
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn an_upgrade_of_a_schema_before_the_release_line_with_a_live_worker_changes_nothing() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(ClientFamily::Rust, release_line_position())
+        .await;
+    let worker = database
+        .live_worker("worker-0.8.2", RecordedTolerance::NotRecorded)
+        .await;
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            &ended,
+            Err(crate::broker::release_line::UpgradeError::WorkersWithoutReleaseLine {
+                workers,
+                ..
+            }) if workers == &vec!["worker-0.8.2".to_owned()]
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(release_line_position())
+    );
+    drop(worker);
+    database.drop().await;
+}
+
+/// The advance from the line before this build's, with the last migration
+/// pending: its transaction settles the advance, and the fence admits this
+/// build's line only.
+#[tokio::test]
+async fn an_upgrade_from_the_line_before_settles_in_the_last_migration() {
+    let database = MigrationTestDatabase::create().await;
+    let last = embedded_migrations().len() - 1;
+    database
+        .install_first_migrations(ClientFamily::Rust, last)
+        .await;
+    settle_at_the_line_before_this_build(&database).await;
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            ended,
+            Ok(crate::broker::release_line::UpgradeOutcome::Settled { from, to })
+                if from.as_sql() == line_before_this_build() && to == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        bookkeeping_rows(&database).await,
+        chain_rows(embedded_migrations().len())
+    );
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
+    assert_eq!(
+        fence_answer(&database, RELEASE_LINE.as_sql()).await,
+        "ADMITTED"
+    );
+    assert_eq!(
+        fence_answer(&database, line_before_this_build()).await,
+        "LINE_ADVANCED"
+    );
+    database.drop().await;
+}
+
+/// A contract change with no migration: the chain is current, so the
+/// settle runs alone.
+#[tokio::test]
+async fn an_upgrade_with_no_pending_migration_settles_alone() {
+    let database = MigrationTestDatabase::create_installed().await;
+    settle_at_the_line_before_this_build(&database).await;
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            ended,
+            Ok(crate::broker::release_line::UpgradeOutcome::Settled { to, .. })
+                if to == RELEASE_LINE
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql())
+    );
+    assert_eq!(
+        fence_answer(&database, RELEASE_LINE.as_sql()).await,
+        "ADMITTED"
+    );
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn an_upgrade_while_another_session_holds_the_advance_writes_nothing() {
+    let database = MigrationTestDatabase::create_installed().await;
+    settle_at_the_line_before_this_build(&database).await;
+    let holder = crate::test_support::hold_the_advance(database.url()).await;
+    let ended = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            ended,
+            Err(crate::broker::release_line::UpgradeError::AdvanceInProgress { .. })
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), line_before_this_build())
+    );
+    drop(holder);
+    database.drop().await;
+}
+
+/// A live worker of the older line keeps the drain waiting; a cancel during
+/// the wait leaves the request with no `MIGRATING`; after the worker ends, a
+/// rerun continues the drain and settles.
+#[tokio::test]
+async fn an_upgrade_cancelled_in_the_drain_keeps_the_request_and_a_rerun_settles() {
+    let database = MigrationTestDatabase::create_installed().await;
+    settle_at_the_line_before_this_build(&database).await;
+    let before = line_before_this_build();
+    database
+        .execute(&format!(
+            "INSERT INTO horsies_worker_liveness
+                 (worker_id, generation, release_line, regain_bound_ms, outage_tolerance_ms,
+                  lock_release_bound_ms)
+             VALUES ('older-worker', nextval('horsies_worker_liveness_generation'), {before},
+                     25000, 0, 60000)"
+        ))
+        .await;
+    let worker = database.database.connect().await;
+    let _locked = worker
+        .execute(
+            "SELECT pg_advisory_lock(horsies_worker_liveness_key('older-worker'))",
+            &[],
+        )
+        .await
+        .expect("take the liveness lock");
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let url = database.url().to_owned();
+    let running = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move { run_upgrade_on(&url, &cancel).await })
+    };
+    let requested = async {
+        loop {
+            let (state, _) = stored_release_line(&database).await;
+            if state == "ADVANCE_REQUESTED" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), requested)
+        .await
+        .expect("the run writes its request");
+    cancel.cancel();
+    let ended = running.await.expect("the run ends");
+    assert!(
+        matches!(
+            ended,
+            Err(crate::broker::release_line::UpgradeError::Interrupted {
+                at: crate::broker::release_line::InterruptedAt::Draining { .. }
+            })
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(stored_release_line(&database).await.0, "ADVANCE_REQUESTED");
+
+    drop(worker);
+    database
+        .execute("DELETE FROM horsies_worker_liveness WHERE worker_id = 'older-worker'")
+        .await;
+    // The first run's session ends when the server sees its socket close.
+    let abandoned = async {
+        loop {
+            let holder: String = database
+                .client()
+                .query_one(
+                    "SELECT advance_holder FROM horsies_release_line_state()",
+                    &[],
+                )
+                .await
+                .expect("read the advance holder")
+                .get(0);
+            if holder == "ABANDONED" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), abandoned)
+        .await
+        .expect("the first run's session ends");
+    let rerun = run_upgrade_on(database.url(), &tokio_util::sync::CancellationToken::new()).await;
+    assert!(
+        matches!(
+            rerun,
+            Ok(crate::broker::release_line::UpgradeOutcome::Settled { to, .. })
+                if to == RELEASE_LINE
+        ),
+        "{rerun:?}"
+    );
     database.drop().await;
 }

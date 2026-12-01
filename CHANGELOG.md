@@ -8,6 +8,47 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **`horsies upgrade`: the operator command that advances the release line
+  (Python, Rust). Breaking: an install into a schema before the release line
+  is refused.** `horsies upgrade` (Python) and `<binary> upgrade` (Rust)
+  advance the release line of the app's database to the line of the build
+  (the core operation `PostgresBroker::upgrade`). The run holds the advance
+  holder lock on a session of its own (a second run ends with
+  `ADVANCE_IN_PROGRESS`), reads the stored line and:
+  - no release line (an empty database, a schema before migration 1012, or
+    the line table with no row) and no live worker: installs the chain and
+    settles the build's line (`FIRST_LINE_SETTLED`); with a live worker of an
+    earlier build: `WORKERS_WITHOUT_RELEASE_LINE`, nothing installed;
+  - at the build's line: applies the pending migrations of the line
+    (`ALREADY_SETTLED`);
+  - at an older line: writes the advance request, waits while the workers of
+    the older line drain (one read every 5 s; a worker whose lock is free is
+    waited its owner-gone span), writes `MIGRATING`, runs the pending
+    migrations under the install lock and settles in the transaction of the
+    last one, or alone when the advance has no migration (`SETTLED`). The
+    wait ends at the largest, over the waited workers, of 5 s, the recorded
+    lock release bound and the owner-gone span (`OLDER_LINE_WORKERS_LIVE`,
+    the request stays); a live worker of a build before the release line
+    ends it with `WORKERS_WITHOUT_RELEASE_LINE`;
+  - an abandoned request of the build's line continues the drain; an
+    abandoned request to another line is withdrawn and replaced;
+    `MIGRATING` to the build's line continues at the install;
+  - a database ahead of the build: `RELEASE_LINE_NEWER`; `MIGRATING` to
+    another line: `ADVANCE_CONFLICT`. Neither writes.
+
+  The other ends are `LOCK_WAIT_EXHAUSTED`, `INSTALL_FAILED`, `LINE_CHANGED`,
+  `DATABASE_UNAVAILABLE`, `ROW_DECODE` and `INTERRUPTED`. `SIGTERM` and
+  `SIGINT` cancel a run at its next safe point (an install that started runs
+  to its end); `INTERRUPTED` names what stays: nothing written, the request
+  (a rerun continues the drain, an older worker that starts withdraws it), or
+  `MIGRATING` (a rerun installs and settles). Exit status 0 with the report
+  on stdout for `SETTLED`, `FIRST_LINE_SETTLED` and `ALREADY_SETTLED`, 1 with
+  the report on stderr otherwise. The process install at the first
+  operation of a worker or a producer now refuses a database that holds the
+  migration bookkeeping table and no release line table (a schema before
+  migration 1012) with `ReleaseLineRefusal::NotYetAdvanced`, in every schema
+  mode; an empty database still installs and settles the build's line.
+
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
   send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's
@@ -361,9 +402,9 @@ and there is no migration contract between pre-1.0 versions.
   - An install reads the line before it waits for the install lock, and again
     under the lock before its first migration: an install that waited while
     another installer settled another line is refused and applies nothing. An
-    install into a database with no line table (no schema, or a schema before
-    migration 1012) or with no settled line still runs and settles the
-    build's line.
+    install into an empty database or a database with no settled line runs and
+    settles the build's line; a schema before migration 1012 is refused (only
+    `horsies upgrade` installs into it).
   - The liveness probe of a running worker reads the stored line (one
     statement every 5 s, in place of `SELECT 1`; the new function
     `horsies_release_line_stage()` of migration 1012 reads no `pg_locks`). A
