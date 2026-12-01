@@ -2,9 +2,10 @@
 //! form) on PostgreSQL: one test per answer, and the database ping, which
 //! runs no schema statement.
 //!
-//! Each test runs on a database of its own (`core/src/test_support/database.rs`):
-//! an empty one, or a copy of the test template (the installed schema, Rust
-//! family, settled at this build's release line).
+//! Each test that reaches a database runs on one of its own
+//! (`core/src/test_support/database.rs`): an empty one, or a copy of the test
+//! template (the installed schema, Rust family, settled at this build's
+//! release line). One test uses an address where no server listens.
 
 #![cfg(feature = "tokio-postgres")]
 
@@ -19,6 +20,9 @@ use horsies_core::{expected_schema_version, PostgresBroker, RELEASE_LINE};
 mod test_database;
 
 use test_database::TestDatabase;
+
+/// A database URL with nothing listening on its port.
+const UNREACHABLE_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
 
 /// The release line of this build as its stored SQL value.
 fn own_line() -> i32 {
@@ -288,6 +292,19 @@ async fn an_install_during_an_advance_away_from_the_build_line_is_superseded() {
             }
         }
         other => panic!("expected RELEASE_LINE_SUPERSEDED, got {other:?}"),
+    }
+}
+
+/// A database that cannot be reached is `SCHEMA_INIT_FAILED`, retryable:
+/// the connect of the step failed, and nothing ran on a database.
+#[tokio::test]
+async fn an_install_that_cannot_reach_the_database_is_schema_init_failed() {
+    match install_once(UNREACHABLE_URL).await {
+        Err(error @ DatabaseOperationError::OperationFailed { .. }) => {
+            assert_eq!(error.code(), DatabaseErrorCode::SchemaInitFailed);
+            assert!(error.retryable(), "{error}");
+        }
+        other => panic!("expected SCHEMA_INIT_FAILED, got {other:?}"),
     }
 }
 

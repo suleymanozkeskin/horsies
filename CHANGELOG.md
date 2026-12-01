@@ -9,8 +9,9 @@ and there is no migration contract between pre-1.0 versions.
 ## [Unreleased]
 
 - **One schema install call (Python, Rust). Breaking: the Rust database
-  ping no longer installs the schema, and
-  `PostgresBroker.ensure_schema_initialized` is removed.**
+  ping no longer installs the schema,
+  `PostgresBroker.ensure_schema_initialized` is removed, and two new error
+  variants widen the database error types.**
   `app.install_schema()` and `await app.install_schema_async()` (Python),
   `app.install_schema().await` and `app.blocking().install_schema()` (Rust)
   run the schema step of the app's handle now: the step that the first send
@@ -40,9 +41,16 @@ and there is no migration contract between pre-1.0 versions.
   with no release line read and no schema statement; code that used it to
   install the schema calls `install_schema`. Python
   `PostgresBroker.ensure_schema_initialized` is removed, with no
-  replacement on the broker: call `app.install_schema_async()`. New
-  variants in `DatabaseErrorCode` and `DatabaseOperationError` (Rust
-  `ReleaseLineNewer`, `ReleaseLineSuperseded`).
+  replacement on the broker: call `app.install_schema_async()`. Breaking:
+  the new variants widen closed types, so an exhaustive `match` on them
+  needs the new arms: in Python, `DatabaseErrorCode` (`RELEASE_LINE_NEWER`,
+  `RELEASE_LINE_SUPERSEDED`) and the unions `DatabaseCoreError` and
+  `DatabaseOperationError` (`DatabaseReleaseLineNewer`,
+  `DatabaseReleaseLineSuperseded`); in Rust, `DatabaseErrorCode` and
+  `DatabaseOperationError` (`ReleaseLineNewer`, `ReleaseLineSuperseded`).
+  A send and a workflow start keep `RELEASE_LINE_ADVANCED` for both states
+  that the install call names `RELEASE_LINE_NEWER` and
+  `RELEASE_LINE_SUPERSEDED`.
 
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with

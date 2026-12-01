@@ -10,7 +10,6 @@ import psycopg
 import pytest
 
 from horsies.core.brokers.enqueue_task import SendKind
-from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.models.broker import PostgresConfig, SessionDatabaseSeparate
 from horsies.core.types.result import is_ok
 from horsies.core.utils.url import to_psycopg_url
@@ -19,7 +18,7 @@ from tests.pgbouncer_utils import (
     isolated_pgbouncer_database,
     skip_if_pgbouncer_disabled,
 )
-from tests.schema_install_support import install_schema_of
+from tests.schema_install_support import app_on
 
 
 skip_if_pgbouncer_disabled()
@@ -63,7 +62,7 @@ def test_transaction_pool_reproduces_prepared_statement_collision(
 async def test_horsies_transaction_mode_disables_psycopg_prepared_statements(
     pgbouncer_urls: PgbouncerUrls,
 ) -> None:
-    broker = PostgresBroker(
+    installing_app = app_on(
         PostgresConfig(
             database_url=pgbouncer_urls.transaction,
             session_database=SessionDatabaseSeparate(url=pgbouncer_urls.direct),
@@ -72,8 +71,9 @@ async def test_horsies_transaction_mode_disables_psycopg_prepared_statements(
             max_overflow=0,
         )
     )
+    broker = installing_app.get_broker()
     try:
-        schema_r = await install_schema_of(broker)
+        schema_r = await installing_app.install_schema_async()
         assert is_ok(schema_r)
 
         for idx in range(12):

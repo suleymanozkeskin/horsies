@@ -28,7 +28,6 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.brokers.result_types import (
     DatabaseErrorCode,
 )
@@ -42,7 +41,7 @@ from tests.integration.isolated_database import (
     make_database,
 )
 from tests.sqlalchemy_url import sqlalchemy_url
-from tests.schema_install_support import install_schema_of
+from tests.schema_install_support import app_on
 
 __all__ = ['make_database']
 
@@ -133,11 +132,12 @@ class TestHistoryFallback:
         self, make_database: MakeDatabase
     ) -> None:
         url = await make_database()
-        broker = PostgresBroker(
+        installing_app = app_on(
             PostgresConfig(database_url=SecretStr(url))
         )
+        broker = installing_app.get_broker()
         try:
-            installed = await install_schema_of(broker)
+            installed = await installing_app.install_schema_async()
             assert is_ok(installed), installed
             completed, cancelled = await populated_history(url)
 
@@ -164,11 +164,12 @@ class TestHistoryFallback:
         """An id that neither the live table nor history holds: the readers
         that the install publishes answer absent, and the result is Ok(None)."""
         url = await make_database()
-        broker = PostgresBroker(
+        installing_app = app_on(
             PostgresConfig(database_url=SecretStr(url))
         )
+        broker = installing_app.get_broker()
         try:
-            installed = await install_schema_of(broker)
+            installed = await installing_app.install_schema_async()
             assert is_ok(installed), installed
             outcome = await broker.get_raw_result_record_async(
                 uuid.UUID('11111111-1111-1111-1111-111111111111')
@@ -183,11 +184,12 @@ class TestHistoryFallback:
         self, make_database: MakeDatabase
     ) -> None:
         url = await make_database()
-        broker = PostgresBroker(
+        installing_app = app_on(
             PostgresConfig(database_url=SecretStr(url))
         )
+        broker = installing_app.get_broker()
         try:
-            installed = await install_schema_of(broker)
+            installed = await installing_app.install_schema_async()
             assert is_ok(installed), installed
             completed, _ = await populated_history(url)
             engine = create_async_engine(sqlalchemy_url(url))
@@ -226,11 +228,12 @@ class TestStagedResultReader:
         self, make_database: MakeDatabase
     ) -> None:
         url = await make_database()
-        broker = PostgresBroker(
+        installing_app = app_on(
             PostgresConfig(database_url=SecretStr(url))
         )
+        broker = installing_app.get_broker()
         try:
-            installed = await install_schema_of(broker)
+            installed = await installing_app.install_schema_async()
             assert is_ok(installed), installed
             completed, _ = await populated_history(url)
             warm = await broker.get_raw_result_record_async(uuid.UUID(completed))

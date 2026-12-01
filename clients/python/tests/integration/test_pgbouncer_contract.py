@@ -18,7 +18,7 @@ from tests.pgbouncer_utils import (
     isolated_pgbouncer_database,
     skip_if_pgbouncer_disabled,
 )
-from tests.schema_install_support import install_schema_of
+from tests.schema_install_support import app_on
 
 
 skip_if_pgbouncer_disabled()
@@ -72,9 +72,10 @@ async def test_statement_pool_fails_loudly_for_runtime_transactions(
         pool_size=2,
         max_overflow=0,
     )
-    broker = PostgresBroker(config)
+    installing_app = app_on(config)
+    broker = installing_app.get_broker()
     try:
-        schema_r = await install_schema_of(broker)
+        schema_r = await installing_app.install_schema_async()
         assert is_ok(schema_r)
 
         enqueue_r = await _enqueue_probe(broker, task_name="pgbouncer_statement_probe")
