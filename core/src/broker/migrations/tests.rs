@@ -5811,12 +5811,21 @@ const RECORD_LOCK_WAIT: SqlScript = SqlScript::new(
          SELECT setting::bigint AS lock_timeout_ms FROM pg_settings WHERE name = 'lock_timeout'",
 );
 
-/// The script of a test migration that counts its runs (a sequence is not
-/// rolled back) and then waits for ACCESS EXCLUSIVE on `horsies_tasks`.
+/// The script of a test migration that waits for ACCESS EXCLUSIVE on
+/// `horsies_tasks`. Each time the server refuses the wait with
+/// `lock_not_available` it counts that refusal (a sequence is not rolled
+/// back) and raises the refusal again. The count therefore moves only
+/// after a met wait, never before the wait is tried.
 const ADD_COLUMN_TO_TASKS: SqlScript = SqlScript::new(
     "test_add_column_to_tasks",
-    "SELECT nextval('lock_wait_runs');
-     ALTER TABLE horsies_tasks ADD COLUMN lock_wait_test integer",
+    "DO $migration$
+     BEGIN
+         ALTER TABLE horsies_tasks ADD COLUMN lock_wait_test integer;
+     EXCEPTION WHEN lock_not_available THEN
+         PERFORM nextval('lock_wait_runs');
+         RAISE;
+     END
+     $migration$",
 );
 
 /// The embedded chain and one test migration after it, of `locking`, with
@@ -6226,7 +6235,8 @@ async fn a_lock_wait_met_on_every_run_ends_with_lock_wait_exhausted() {
 }
 
 /// A reader that ends after the first met wait: the next run applies the
-/// migration.
+/// migration. The reader is released only after the server refused the
+/// first run, so the first run cannot succeed.
 #[tokio::test]
 async fn a_lock_wait_that_clears_runs_the_install_again_and_installs() {
     let database = MigrationTestDatabase::create_installed().await;
@@ -6267,7 +6277,7 @@ async fn a_lock_wait_that_clears_runs_the_install_again_and_installs() {
         .expect("a later run installs");
     release.await.expect("the reader ended");
 
-    assert!(lock_wait_runs(&database).await >= 2);
+    assert_eq!(lock_wait_runs(&database).await, 1);
     assert!(tasks_has_test_column(&database).await);
     database.drop().await;
 }
