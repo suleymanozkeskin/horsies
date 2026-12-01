@@ -1651,8 +1651,11 @@ async fn an_installer_that_waits_for_the_lock_does_not_block_a_concurrent_index_
 }
 
 /// Python `test_broker_postgres.py::TestBaselineInstall::test_read_only_broker_runs_no_schema_statement`:
-/// an observe-only broker runs no schema statement. On an empty database its
-/// install calls return and the database stays empty.
+/// an observe-only broker runs no schema statement. Its first operation
+/// reads the release line, and a database with no line table does not admit
+/// it (`NotYetAdvanced` with `StoredLine::NoLineTable`): the read is not a
+/// schema statement, and the database stays empty. Its `migrate` installs
+/// nothing and reads nothing.
 #[tokio::test]
 async fn an_observe_only_broker_runs_no_schema_statement() {
     let database = MigrationTestDatabase::create().await;
@@ -1663,10 +1666,22 @@ async fn an_observe_only_broker_runs_no_schema_statement() {
     .await
     .expect("connect an observe-only broker");
 
-    broker
+    let refused = broker
         .ensure_schema_initialized()
         .await
-        .expect("an observe-only broker installs nothing");
+        .expect_err("a database with no release line does not admit an observe-only broker");
+    assert!(
+        matches!(
+            refused,
+            crate::broker::BrokerError::ReleaseLine(
+                crate::broker::release_line::ReleaseLineRefusal::NotYetAdvanced {
+                    stored: crate::broker::release_line::StoredLine::NoLineTable,
+                    own,
+                }
+            ) if own == crate::broker::release_line::RELEASE_LINE
+        ),
+        "{refused:?}"
+    );
     broker
         .migrate()
         .await
@@ -1674,6 +1689,35 @@ async fn an_observe_only_broker_runs_no_schema_statement() {
 
     assert!(!relation_exists(&database, MIGRATIONS_TABLE).await);
     assert!(!relation_exists(&database, "horsies_client_family").await);
+    broker.close().await;
+    drop(broker);
+    database.drop().await;
+}
+
+/// An observe-only broker on a database at this build's line is admitted by
+/// its read of the line and applies nothing: the bookkeeping rows keep their
+/// install times.
+#[tokio::test]
+async fn an_observe_only_broker_on_an_installed_database_is_admitted_and_writes_nothing() {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .await
+        .expect("install into an empty database");
+    let before = installed_on(&database).await;
+    let broker = crate::broker::PostgresBroker::connect_observe_only(
+        &crate::core::config::PostgresConfig::from_database_url(database.database.url()),
+        crate::ClientFamily::Rust,
+    )
+    .await
+    .expect("connect an observe-only broker");
+
+    broker
+        .ensure_schema_initialized()
+        .await
+        .expect("a database at this build's line admits an observe-only broker");
+
+    assert_eq!(installed_on(&database).await, before);
     broker.close().await;
     drop(broker);
     database.drop().await;
