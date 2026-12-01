@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final
 
+from faults.runner.manifest import derive_cell_kind
 from faults.runner.model import CellRollup, EntryResult, GuaranteeRollup, Verdict
 
 # Conservative rollup severity order (worst case wins).
@@ -51,6 +52,7 @@ def build_rollups(
             CellRollup(
                 cell=cell,
                 guarantee=cell_entries[0].guarantee,
+                kind=derive_cell_kind(cell_entries),
                 verdict=rollup_verdicts(verdicts),
                 entry_count=len(cell_entries),
                 verdict_counts=counts,
@@ -149,6 +151,7 @@ def write_run_report(
             {
                 'cell': c.cell,
                 'guarantee': c.guarantee,
+                'kind': c.kind.value,
                 'verdict': c.verdict.value,
                 'entry_count': c.entry_count,
                 'verdict_counts': c.verdict_counts,
@@ -193,14 +196,14 @@ def write_run_report(
             '',
             '## Per-Cell Rollup',
             '',
-            '| Cell | Guarantee | Verdict | Entries | Entry Verdicts |',
-            '| --- | --- | --- | --- | --- |',
+            '| Cell | Guarantee | Kind | Verdict | Entries | Entry Verdicts |',
+            '| --- | --- | --- | --- | --- | --- |',
         ],
     )
     for c in cell_rollups:
         vc = ', '.join(f'{k}={v}' for k, v in c.verdict_counts.items())
         md_lines.append(
-            f'| `{c.cell}` | `{c.guarantee}` | **{c.verdict.value}** | {c.entry_count} | {vc} |',
+            f'| `{c.cell}` | `{c.guarantee}` | `{c.kind.value}` | **{c.verdict.value}** | {c.entry_count} | {vc} |',
         )
 
     md_lines.extend(

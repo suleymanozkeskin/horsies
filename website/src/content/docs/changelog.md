@@ -36,7 +36,15 @@ there is no migration contract between pre-1.0 versions.
   function `horsies_cancelled_runs` stays for a worker of an earlier build.
   The TypeScript cause `"CLAIM_LOST"` follows in a later change.
 
-- **Python and Rust: `check` prints the crash rule of each task.** After the
+- **Rust: `CallerTransaction` has a second required method, `sql_state`
+  (breaking for a user-written adapter).** `fn sql_state(error: &Self::Error)
+  -> SqlStateOf` classifies a driver error by SQLSTATE: `Database(SqlStateCode)`,
+  `DatabaseCodeAbsent`, `DatabaseCodeMalformed` or `NotADatabaseError`.
+  `SqlStateCode` is a validated five-character code with `as_str()` and `class()`. `SqlxCaller` and
+  `TokioPostgresCaller` implement it. An adapter of your own must add the
+  method; there is no default.
+
+- **Python, Rust and TypeScript: `check` prints the crash rule of each task.** After the
   declared error codes, the success text has the section `after a worker crash
   (WORKER_CRASHED):` with one line per task in name order: `ends FAILED on a crash; a crash is
   never retried` (no retry policy, or `WORKER_CRASHED` not in `retry_for`) or
@@ -46,7 +54,8 @@ there is no migration contract between pre-1.0 versions.
   does. The check
   adds no refusal and no warning. Rust: `CheckPassed::crash_rules()`, the types
   `CrashRule` and `AttemptCount`. Python: `Horsies.crash_rules()`, which
-  returns `EndsFailed` or `RetriedUpTo` of `horsies._core`.
+  returns `EndsFailed` or `RetriedUpTo` of `horsies._core`. TypeScript: the
+  check text of the `horsies` CLI.
 
 - **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
   a worker holds (task id and claim generation), the function returns one

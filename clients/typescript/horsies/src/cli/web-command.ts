@@ -15,7 +15,7 @@ import type { WorkerLogLevel } from "../_catalog/worker_manifest.ts";
 import { reportText } from "../check/report.ts";
 import { staticCheck } from "../check/static-check.ts";
 import { configureLogging } from "../logging.ts";
-import { checkAppConfig, checkTaskOptions, parseDeclaredErrorCodes } from "../native/sends/sends.ts";
+import { checkAppConfig, checkTaskOptions, crashRuleLines, parseDeclaredErrorCodes } from "../native/sends/sends.ts";
 import { unreachable } from "../native/call/never.ts";
 import { allowAll, trustedHeader, trustedHeaderRefusalText, viewOnly } from "../web/auth.ts";
 import type { ActionsSwitch, MonitoringAuthorizationPolicy } from "../web/auth.ts";
@@ -115,7 +115,7 @@ export interface WebCommandDeps {
 
 /** The dependencies of `web` for the app of `context` in this process, with the check without the live step. */
 export function processWebCommandDeps(context: AppContext): WebCommandDeps {
-  const checks = { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions };
+  const checks = { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines };
 
   return webCommandDeps(monitoringAppOf(context), async () => {
     const checked = staticCheck(context, checks, "withSchedules", "check");

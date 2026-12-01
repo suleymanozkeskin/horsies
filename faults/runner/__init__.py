@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from faults.runner.manifest import load_manifest, select_entries
+from faults.runner.manifest import (
+    cell_kinds_by_cell,
+    derive_cell_kind,
+    load_manifest,
+    select_entries,
+)
 from faults.runner.model import (
     CellKind,
     CellRollup,
@@ -44,6 +49,8 @@ __all__ = [
     'SelectGuarantee',
     'Verdict',
     'build_rollups',
+    'cell_kinds_by_cell',
+    'derive_cell_kind',
     'load_manifest',
     'rollup_verdicts',
     'select_entries',
