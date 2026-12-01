@@ -1,13 +1,14 @@
-// The facade calls of a seat isolate: the monitoring reads, the health reads, the database ping, the cancel and the
-// rerun in the app's transaction. A seat isolate never loads the addon, so each call of a facade there goes through the
+// The facade calls of a seat isolate: the monitoring reads, the health reads, the database ping, the schema install,
+// the cancel and the rerun in the app's transaction. A seat isolate never loads the addon, so each call of a facade there goes through the
 // seat relay to the main thread of its child, which runs the same addon function with its own core handle.
 //
 // - The operation is plain data: the part of the addon, the function, and its arguments after the core handle. The
 //   reply is the envelope that the function resolved with. The facade code of the isolate reads it as it reads the
 //   addon's envelope on a main thread, so each call keeps its own `Result`.
 // - The relayed addons ignore the handle that the facade code passes: the main thread uses its own. The database ping
-//   goes through `ping`. The members of the relayed core handle are calls that a facade of a seat body never makes, and
-//   each answers with a thrown `CLIENT_DEFECT` envelope.
+//   goes through `ping`, the schema install through `install`; each runs on the main thread's core handle. The members
+//   of the relayed core handle are calls that a facade of a seat body never makes, and each answers with a thrown
+//   `CLIENT_DEFECT` envelope.
 // - Past the bound of the relay nothing is sent: the envelope holds the relay's `seatRelayFull`, and the facade code
 //   gives `SEAT_RELAY_FULL` through the error union of the call (`RelayedAddon`).
 // - `rerunIn` takes the caller's transaction object, which cannot cross a thread: it is not relayed.
@@ -18,7 +19,7 @@ import type { CancelAddon } from "../native/facades/cancel.ts";
 import type { HealthAddon } from "../native/facades/health.ts";
 import type { MonitoringReadsAddon } from "../native/facades/monitoring-reads.ts";
 import type { RerunAddon } from "../native/facades/rerun.ts";
-import type { DatabasePingRecord, NativeCoreHandle } from "../native/handle/addon.ts";
+import type { DatabasePingRecord, InstallOutcome, NativeCoreHandle } from "../native/handle/addon.ts";
 import type { NativeOutcome } from "../native/values/records.ts";
 import type { SeatRelayFullOutcome } from "../seats/relay-full.ts";
 import { unreachable } from "../wire/unreachable.ts";
@@ -38,13 +39,21 @@ type HandleAnswer<A> = {
 /** The envelope of the database ping of a core handle. */
 type DatabasePingAnswer = Awaited<ReturnType<NativeCoreHandle["pingDatabase"]>>;
 
+/** The envelope of the schema install of a core handle. */
+type InstallSchemaAnswer = Awaited<ReturnType<NativeCoreHandle["installSchema"]>>;
+
+/** A call of the main thread's core handle itself: the database ping, or the schema install. Neither takes an argument. */
+export type DatabaseHandleCall =
+  | { readonly method: "pingDatabase"; readonly args: [] }
+  | { readonly method: "installSchema"; readonly args: [] };
+
 /** One facade call of a seat isolate. */
 export type FacadesSeatOperation =
   | { readonly part: "reads"; readonly call: HandleCall<MonitoringReadsAddon> }
   | { readonly part: "health"; readonly call: HandleCall<HealthAddon> }
   | { readonly part: "cancel"; readonly call: HandleCall<CancelAddon> }
   | { readonly part: "rerun"; readonly call: HandleCall<RerunAddon> }
-  | { readonly part: "database"; readonly call: { readonly method: "pingDatabase"; readonly args: [] } };
+  | { readonly part: "database"; readonly call: DatabaseHandleCall };
 
 /** The reply to a facade call: the envelope that the addon function resolved with on the main thread. */
 export type FacadesSeatReply = {
@@ -53,7 +62,8 @@ export type FacadesSeatReply = {
     | HandleAnswer<HealthAddon>
     | HandleAnswer<CancelAddon>
     | HandleAnswer<RerunAddon>
-    | DatabasePingAnswer;
+    | DatabasePingAnswer
+    | InstallSchemaAnswer;
 };
 
 /**
@@ -70,6 +80,9 @@ export type RelayedAddon<A> = {
 /** The database ping of the app's core handle, in the form of `RelayedAddon`. */
 export type RelayedPing = () => Promise<NativeEnvelope<NativeOutcome<DatabasePingRecord> | SeatRelayFullOutcome>>;
 
+/** The schema install of the app's core handle, in the form of `RelayedAddon`. */
+export type RelayedInstall = () => Promise<NativeEnvelope<InstallOutcome | SeatRelayFullOutcome>>;
+
 /** The facade addons of a seat isolate, on its relay. */
 export interface RelayedFacades {
   readonly reads: RelayedAddon<MonitoringReadsAddon>;
@@ -77,6 +90,7 @@ export interface RelayedFacades {
   readonly cancel: RelayedAddon<CancelAddon>;
   readonly rerun: RelayedAddon<Pick<RerunAddon, "rerunTask">>;
   readonly ping: RelayedPing;
+  readonly install: RelayedInstall;
   readonly handle: NativeCoreHandle;
 }
 
@@ -108,6 +122,7 @@ export function relayedFacades(relay: SeatRelay): RelayedFacades {
         relayed(relay, { part: "rerun", call: { method: "rerunTask", args: [command, policy, trace, codes] } }),
     } satisfies RelayedAddon<Pick<RerunAddon, "rerunTask">>),
     ping: async () => relayed<NativeOutcome<DatabasePingRecord>>(relay, { part: "database", call: { method: "pingDatabase", args: [] } }),
+    install: async () => relayed<InstallOutcome>(relay, { part: "database", call: { method: "installSchema", args: [] } }),
     handle: relayedHandle(),
   });
 }
@@ -154,7 +169,7 @@ function notRelayed(member: string): NativeEnvelope<never> {
     thrown: {
       code: "CLIENT_DEFECT",
       subject: `seat core handle: ${member}`,
-      rule: "the main thread of the child holds the core handle; a seat isolate relays its database ping through `ping`",
+      rule: "the main thread of the child holds the core handle; a seat isolate relays its database ping through `ping` and its schema install through `install`",
     },
   };
 }

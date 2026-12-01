@@ -8,11 +8,12 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
-- **One schema install call (Python, Rust). Breaking: the Rust database
-  ping no longer installs the schema, and
+- **One schema install call (Python, Rust, TypeScript). Breaking: the Rust
+  database ping no longer installs the schema, and
   `PostgresBroker.ensure_schema_initialized` is removed.**
   `app.install_schema()` and `await app.install_schema_async()` (Python),
-  `app.install_schema().await` and `app.blocking().install_schema()` (Rust)
+  `app.install_schema().await` and `app.blocking().install_schema()` (Rust),
+  `await app.installSchema()` (TypeScript)
   run the schema step of the app's handle now: the step that the first send
   runs otherwise (the core call `CoreConnection::install_schema`). Call it
   once at process start, before the first send. In
@@ -34,8 +35,14 @@ and there is no migration contract between pre-1.0 versions.
   `SCHEMA_INIT_FAILED`. Python: the failure union is
   `DatabaseSchemaInstallError`, the answer union `SchemaInstall`; the sync
   form answers `ASYNC_CONTEXT` on a thread that runs an event loop. Rust:
-  the failure is `DatabaseOperationError`. `horsies scheduler` installs
-  through `install_schema_async` and retries a retryable failure as before.
+  the failure is `DatabaseOperationError`. TypeScript: the answer is
+  `SchemaInstall` (`{ kind: "installed", version }` or
+  `{ kind: "notRun" }`), the failure union `InstallSchemaError`
+  (`releaseLineNotYetAdvanced`, `releaseLineNewer`, `releaseLineSuperseded`
+  with `ownLine` and `toLine`, `schemaInitFailed`, and `seatRelayFull` in a
+  `SHARED_THREAD` body, where the call goes through the seat relay).
+  `horsies scheduler` installs through `install_schema_async` and retries a
+  retryable failure as before.
   Breaking: Rust `Horsies::ping_database` connects and runs one `SELECT 1`,
   with no release line read and no schema statement; code that used it to
   install the schema calls `install_schema`. Python

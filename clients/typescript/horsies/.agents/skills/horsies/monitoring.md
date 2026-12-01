@@ -89,7 +89,8 @@ export async function checkHealth(app: Horsies): Promise<boolean> {
   nothing ran.
 - Each health read connects the app's handle and installs the schema once
   per handle, as a send does; then it reads only. The database ping reads
-  only.
+  only. To install the schema at startup, call `app.installSchema()`
+  (configs.md).
 - `BoundedTaskList<T>` is `{ kind: "complete", rows }` or
   `{ kind: "truncated", rows, bound }`, at most `TASK_LIST_BOUND` (10,000) rows.
 - `WorkerStateSnapshot.profile` is `{ kind: "named", name }` (the worker

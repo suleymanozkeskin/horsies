@@ -143,6 +143,19 @@ for example `https://suleymanozkeskin.github.io/horsies/configuration/broker-con
   schema statement and uses no listener. The worker's own connection always
   migrates and validates, and `check --live` reads through a connection of
   its own with `"OBSERVE_ONLY"`.
+- `await app.installSchema()` runs the schema step of the app's handle now,
+  the step that the first send runs otherwise. Call it once at process
+  start, before the first send. It answers `ok` with
+  `{ kind: "installed", version }` (`"MIGRATE_AND_VALIDATE"`; `version` is
+  a `bigint`) or `{ kind: "notRun" }` (`"OBSERVE_ONLY"`,
+  `"ASSUME_INITIALIZED"`: the release line read only). Failures
+  (`InstallSchemaError`): `releaseLineNotYetAdvanced` (retryable; run
+  `upgrade` with this build), `releaseLineNewer` and
+  `releaseLineSuperseded` (`toLine`; not retryable; run a build of the
+  database's line), `schemaInitFailed` (`SCHEMA_INIT_FAILED`, every other
+  failure), and `seatRelayFull` in a `SHARED_THREAD` body. It never
+  advances the release line. `app.pingDatabase()` runs no schema
+  statement.
 
 ### `schedule`
 
@@ -666,6 +679,9 @@ import {
   type RecoveryConfigInput, type RetentionConfigInput, type HoursRetention, type PausedWorkflowExpiry,
   type RetentionPeriod, type QueueRetention, type ResilienceConfigInput, type RetryAttempts,
   type SchemaMode, type LogFormat,
+  // Schema install
+  type SchemaInstall, type SchemaInstalled, type SchemaInstallNotRun, type InstallSchemaError,
+  type DatabaseReleaseLineNotYetAdvanced, type DatabaseReleaseLineNewer, type DatabaseReleaseLineSuperseded,
   // Tracing
   currentTask, type TracingConfigInput, type AttemptParentage, type WorkerEndedSpans, type CurrentTask,
   type RunningTask, type NoRunningTask, type SpanIds, type NoSpanIds,

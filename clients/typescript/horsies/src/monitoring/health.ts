@@ -1,8 +1,8 @@
-// The health reads and the pings.
+// The health reads, the pings and the schema install.
 //
 // - Each health read connects the handle and installs the schema once per handle, as a send does; then it reads only.
-//   The database ping reads only.
-// - Expected failures are values: the database codes that each read lists (`errors.ts`), or `invalidInput`
+//   The database ping reads only. The schema install runs the schema step of the handle, by its schema mode.
+// - Expected failures are values: the database codes that each call lists (`errors.ts`), or `invalidInput`
 //   (`INVALID_INPUT`, `HealthInputRefused`) for a worker id that is not well-formed text, and for a count, a wait or a
 //   threshold outside its rule (the core's check), answered before any connect. In a `SHARED_THREAD` body,
 //   `SEAT_RELAY_FULL` when the seat relay sent nothing.
@@ -18,6 +18,8 @@ import { err, ok, type Result } from "../wire/result.ts";
 import {
   type HealthInputError,
   healthInputError,
+  type InstallSchemaError,
+  installSchemaError,
   type HealthInputRefused,
   healthInputRefused,
   type HealthInputSubject,
@@ -37,6 +39,9 @@ import type {
   ExecutionClassReport,
   ExpiredTaskRow,
   PingWorkersOptions,
+  SchemaInstall,
+  SchemaInstalled,
+  SchemaInstallNotRun,
   StaleTaskRow,
   WorkerHistoryLimit,
   WorkerPong,
@@ -50,7 +55,7 @@ import {
   staleTaskList,
   workerStateSnapshot,
 } from "./health-values.ts";
-import type { RelayedAddon, RelayedPing } from "./seat-calls.ts";
+import type { RelayedAddon, RelayedInstall, RelayedPing } from "./seat-calls.ts";
 
 /** The wait of a worker ping when the options name none: the default of the Python client. */
 export const DEFAULT_PING_WAIT_MS = 2_000;
@@ -69,6 +74,35 @@ export async function pingDatabase(ping: RelayedPing): Promise<Result<DatabasePi
     (record) => Object.freeze({ ...record }),
     pingDatabaseError,
   );
+}
+
+/** The answer of a schema mode that runs no install. */
+const SCHEMA_INSTALL_NOT_RUN: SchemaInstallNotRun = Object.freeze({ kind: "notRun" });
+
+/**
+ * Run the schema step of the app's handle now: the step that the first send runs otherwise. `install` is the schema
+ * install of the app's core handle. The handle keeps a success, so a later call runs nothing and answers the same; a
+ * failure is not kept. It never advances the release line.
+ */
+export async function installSchema(install: RelayedInstall): Promise<Result<SchemaInstall, InstallSchemaError>> {
+  const outcome = await nativeValueAsync("installSchema", install);
+
+  switch (outcome.kind) {
+    case "installed": {
+      const installed: SchemaInstalled = { kind: "installed", version: outcome.version };
+
+      return ok(Object.freeze(installed));
+    }
+
+    case "notRun":
+      return ok(SCHEMA_INSTALL_NOT_RUN);
+    case "failed":
+      return err(installSchemaError(outcome.error));
+    case "seatRelayFull":
+      return err(outcome.error);
+    default:
+      return unreachable(outcome);
+  }
 }
 
 /**

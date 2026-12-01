@@ -82,7 +82,13 @@ function fakeAddons(handle: NativeCoreHandle, called: string[]): MonitoringAddon
 describe("createMonitoringArea", () => {
   test("each member calls its addon function with the app's handle", async () => {
     const called: string[] = [];
-    const native: NativeCoreHandle = { ...fakeHandle(), pingDatabase: async () => valueEnvelope({ kind: "done" as const, record: { latencyMs: 1 } }) };
+
+    const native: NativeCoreHandle = {
+      ...fakeHandle(),
+      pingDatabase: async () => valueEnvelope({ kind: "done" as const, record: { latencyMs: 1 } }),
+      installSchema: async () => valueEnvelope({ kind: "notRun" as const }),
+    };
+
     const area = createMonitoringArea(mainThreadAccess(native), fakeAddons(native, called));
     const { monitoring } = area;
 
@@ -107,6 +113,7 @@ describe("createMonitoringArea", () => {
       await monitoring.cancelTask(TASK_ID, { policy: "includeRunning" }),
       await area.pingWorkers(),
       await area.pingDatabase(),
+      await area.installSchema(),
     ];
 
     assert.ok(answers.every((answer) => answer.ok));
@@ -146,5 +153,6 @@ describe("createMonitoringArea", () => {
 
     await assert.rejects(area.monitoring.listTasks(), ClientDefect);
     await assert.rejects(area.pingDatabase(), ClientDefect);
+    await assert.rejects(area.installSchema(), ClientDefect);
   });
 });

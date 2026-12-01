@@ -1,4 +1,4 @@
-// The error unions of the monitoring reads, the health reads and the cancel.
+// The error unions of the monitoring reads, the health reads, the cancel and the schema install.
 //
 // - The core catalog errors come from the generated converters (`monitoring_errors.ts`, `broker_errors.ts`).
 // - `invalidInput` (`INVALID_INPUT`) is one variant per union: an argument that the call refuses before any connect.
@@ -6,13 +6,16 @@
 //   `HealthInputRefused` (the read and the cause), for the client's own check of a worker id and for the core's check of
 //   a count, a wait or a threshold alike.
 // - `SEAT_RELAY_FULL` comes in a `SHARED_THREAD` body only: the seat relay held its bound and sent nothing.
-// - Each health read lists only the database codes that the read can give. A code outside the list is a defect of the
-//   core: it crashes loud.
+// - Each health read, and the schema install, lists only the database codes that the call can give. A code outside the
+//   list is a defect of the core: it crashes loud.
 
 import type {
   DatabaseCoreError,
   DatabaseListenerDisabled,
   DatabaseOperationFailed,
+  DatabaseReleaseLineNewer,
+  DatabaseReleaseLineNotYetAdvanced,
+  DatabaseReleaseLineSuperseded,
   NativeDatabaseCoreError,
 } from "../_catalog/broker_errors.ts";
 import { databaseCoreErrorFromNative } from "../_catalog/broker_errors.ts";
@@ -88,6 +91,20 @@ export type CancelTaskError = TaskActionCoreError | SeatRelayFull;
 export type PingDatabaseError = DatabaseOperationFailed<"DATABASE_PING_FAILED"> | SeatRelayFull;
 
 /**
+ * The error of a schema install. The stored release line refused this build before any schema statement, so nothing
+ * was written: `releaseLineNotYetAdvanced` (retryable; run `upgrade` with this build), `releaseLineNewer` and
+ * `releaseLineSuperseded` (not retryable; run a build of the database's line, `toLine` for an advance). Every other
+ * failure is `schemaInitFailed` (`SCHEMA_INIT_FAILED`), with the retry rule of its cause; migrations that committed
+ * before it stay committed.
+ */
+export type InstallSchemaError =
+  | DatabaseReleaseLineNotYetAdvanced
+  | DatabaseReleaseLineNewer
+  | DatabaseReleaseLineSuperseded
+  | DatabaseOperationFailed<"SCHEMA_INIT_FAILED">
+  | SeatRelayFull;
+
+/**
  * The error of a worker ping. `LISTENER_DISABLED`: the app's `schemaMode` is `ASSUME_INITIALIZED`, so its handle has no
  * listener to take the answers; the ping sent nothing.
  */
@@ -159,6 +176,11 @@ export function pingDatabaseError(raw: RawCatalogError): PingDatabaseError {
   return readError("pingDatabase", databaseError(raw), PING_DATABASE_CODES);
 }
 
+/** The error of a schema install. Another code is a defect. */
+export function installSchemaError(raw: RawCatalogError): Exclude<InstallSchemaError, SeatRelayFull> {
+  return readError("installSchema", databaseError(raw), INSTALL_SCHEMA_CODES);
+}
+
 /** The error of a worker ping. Another code is a defect. */
 export function pingWorkersError(raw: RawCatalogError): PingWorkersError {
   const error = readError("pingWorkers", databaseError(raw), PING_WORKERS_CODES);
@@ -204,6 +226,14 @@ type DatabaseErrorWith<Code extends DatabaseCode> = Extract<DatabaseCoreError, {
 
 /** The one code that a database ping can give. */
 const PING_DATABASE_CODES: readonly "DATABASE_PING_FAILED"[] = ["DATABASE_PING_FAILED"];
+
+/** The codes that a schema install can give: the three release line refusals, and `SCHEMA_INIT_FAILED`. */
+const INSTALL_SCHEMA_CODES: readonly (
+  | "RELEASE_LINE_NOT_YET_ADVANCED"
+  | "RELEASE_LINE_NEWER"
+  | "RELEASE_LINE_SUPERSEDED"
+  | "SCHEMA_INIT_FAILED"
+)[] = ["RELEASE_LINE_NOT_YET_ADVANCED", "RELEASE_LINE_NEWER", "RELEASE_LINE_SUPERSEDED", "SCHEMA_INIT_FAILED"];
 
 /** The codes that a worker ping can give. */
 const PING_WORKERS_CODES: readonly ("INVALID_INPUT" | "LISTENER_DISABLED" | "WORKER_PING_FAILED")[] = [

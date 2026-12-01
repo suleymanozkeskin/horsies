@@ -950,7 +950,7 @@ fn the_model_s_monitoring_module_has_two_converters_and_imports_the_status() {
 }
 
 #[test]
-fn the_model_s_broker_module_has_the_subset_and_both_unions() {
+fn the_model_s_broker_module_has_the_subset_and_its_unions() {
     let text = model_module("broker_errors");
     assert!(text.contains(
         "\nexport type DatabaseOperationFailedCode =\n  | \"SCHEMA_INIT_FAILED\"\n  \
@@ -967,4 +967,27 @@ fn the_model_s_broker_module_has_the_subset_and_both_unions() {
          | DatabaseInvalidTaskOptions\n  | DatabaseInvalidInput\n  \
          | DatabaseReleaseLineAdvanced\n  | DatabaseReleaseLineNotYetAdvanced;\n"
     ));
+    assert!(text.contains(
+        "\nexport type DatabaseCoreSchemaInstallError =\n  | DatabaseOperationFailed\n  \
+         | DatabaseReleaseLineNewer\n  | DatabaseReleaseLineNotYetAdvanced\n  \
+         | DatabaseReleaseLineSuperseded;\n"
+    ));
+}
+
+/// Each release line slot of the model (the build's line `own_line`, the
+/// advance's line `to_line`) is a `number` in the public value, narrowed
+/// with its bounds checked; the native form keeps the `bigint`.
+#[test]
+fn the_model_s_release_line_slots_are_numbers_with_checked_bounds() {
+    let text = model_module("broker_errors");
+    let superseded = text
+        .split("\nexport interface DatabaseReleaseLineSuperseded {\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("the module has the superseded class");
+    assert!(superseded.contains("\n  readonly ownLine: number;"));
+    assert!(superseded.contains("\n  readonly toLine: number;"));
+    assert!(text.contains("\n    readonly to_line: bigint;\n"));
+    assert!(text.contains("ownLine: releaseLineOfNative(raw.slots.own_line, \"own_line\"),"));
+    assert!(text.contains("toLine: releaseLineOfNative(raw.slots.to_line, \"to_line\"),"));
 }
