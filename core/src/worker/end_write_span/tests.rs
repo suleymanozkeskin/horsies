@@ -31,6 +31,7 @@ fn ends_of(count: usize, budget_bytes: u64, telemetry: WorkerTelemetry) -> HeldE
     HeldEnds::new(
         capacity(count),
         ResolvedHeldResults::Budget(budget),
+        crate::worker::reconnect_flush::LockRegains::new(),
         telemetry,
     )
 }
@@ -163,6 +164,7 @@ async fn an_end_that_is_not_held_gets_one_send_and_is_counted() {
     let no_budget = HeldEnds::new(
         capacity(2),
         ResolvedHeldResults::NotHeld,
+        crate::worker::reconnect_flush::LockRegains::new(),
         WorkerTelemetry::Off,
     );
     let hold = holding(&no_budget).hold(ByteSize::from_bytes(1), &watched.telemetry);
@@ -213,6 +215,7 @@ async fn an_end_that_is_not_held_counts_for_liveness_until_its_send_ends() {
     let no_budget = HeldEnds::new(
         capacity(1),
         ResolvedHeldResults::NotHeld,
+        crate::worker::reconnect_flush::LockRegains::new(),
         WorkerTelemetry::Off,
     );
     assert!(!no_budget.holds_any());
@@ -471,6 +474,7 @@ async fn an_end_that_is_not_held_takes_one_send() {
     let ends = HeldEnds::new(
         capacity(2),
         ResolvedHeldResults::NotHeld,
+        crate::worker::reconnect_flush::LockRegains::new(),
         WorkerTelemetry::Off,
     );
     let hold = holding(&ends).hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off);
@@ -507,7 +511,9 @@ async fn a_stage_with_a_send_bound_hands_over_after_its_sends() {
 }
 
 /// A confirmation of the liveness lock after a loss wakes an end that waits
-/// between two sends: the next send starts at the wake, not after the wait.
+/// between two sends: the next send starts after its reconnect jitter from
+/// the wake, in `[0, min(J, left / 2)]` with `left` the span left at the
+/// wake, not after the wait.
 #[tokio::test(start_paused = true)]
 async fn a_lock_confirmation_after_a_loss_wakes_the_wait_between_sends() {
     let ends = ends_of(2, 1_000, WorkerTelemetry::Off);
@@ -531,7 +537,76 @@ async fn a_lock_confirmation_after_a_loss_wakes_the_wait_between_sends() {
     waker.await.expect("the waker ends");
     assert!(matches!(outcome, StageOutcome::Applied(1)));
     let at: Vec<Duration> = sends.iter().map(|(at, _left)| *at).collect();
-    assert_eq!(at, vec![Duration::ZERO, wake_at]);
+    let jitter_bound = crate::worker::reconnect_flush::reconnect_jitter_bound(SPAN - wake_at);
+    assert_eq!(at.len(), 2, "{at:?}");
+    assert_eq!(at[0], Duration::ZERO);
+    assert!(
+        at[1] >= wake_at && at[1] <= wake_at + jitter_bound,
+        "the woken send at {:?} is outside [{wake_at:?}, {:?}]",
+        at[1],
+        wake_at + jitter_bound,
+    );
+}
+
+/// The ends that one confirmation of the liveness lock after a loss wakes
+/// do not send all at once: each sends after its own jitter from the wake,
+/// within `min(J, left / 2)`, so their sends spread over the window.
+#[tokio::test(start_paused = true)]
+async fn ends_woken_by_one_lock_confirmation_spread_their_sends_over_the_jitter() {
+    const ENDS: usize = 16;
+    let ends = ends_of(ENDS, 1_000, WorkerTelemetry::Off);
+    let wake_at = Duration::from_millis(100);
+    let woken_sends: Arc<Mutex<Vec<Duration>>> = Arc::new(Mutex::new(Vec::new()));
+    let stages: Vec<_> = (0..ENDS)
+        .map(|_| {
+            let ends = ends.clone();
+            let woken_sends = Arc::clone(&woken_sends);
+            tokio::spawn(async move {
+                let hold = holding(&ends).hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off);
+                let (outcome, sends) =
+                    run_stage(
+                        &hold,
+                        &ends,
+                        StageSends::WithinSpan,
+                        |number| match number {
+                            0 => Err(error(WriteFailure::RowUnchanged)),
+                            _ => Ok(number),
+                        },
+                    )
+                    .await;
+                assert!(matches!(outcome, StageOutcome::Applied(1)));
+                // The stage starts with the test: the paused clock does not
+                // move before the first wait.
+                woken_sends
+                    .lock()
+                    .expect("the sends lock is not poisoned")
+                    .push(sends[1].0);
+            })
+        })
+        .collect();
+    tokio::time::sleep(wake_at).await;
+    ends.note_lock_regained();
+    for stage in stages {
+        stage.await.expect("each stage ends without a panic");
+    }
+
+    let jitter_bound = crate::worker::reconnect_flush::reconnect_jitter_bound(SPAN - wake_at);
+    let mut at = woken_sends
+        .lock()
+        .expect("the sends lock is not poisoned")
+        .clone();
+    at.sort_unstable();
+    at.dedup();
+    assert!(
+        at.iter()
+            .all(|send| *send >= wake_at && *send <= wake_at + jitter_bound),
+        "a woken send outside [{wake_at:?}, {:?}]: {at:?}",
+        wake_at + jitter_bound,
+    );
+    assert!(
+        at.len() > 1,
+        "the {ENDS} woken ends sent at one instant: {at:?}"
+    );
 }
 
 /// One envelope per end across its sends: every send of the stage gets the

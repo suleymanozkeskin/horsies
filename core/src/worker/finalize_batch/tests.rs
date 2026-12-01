@@ -1407,3 +1407,293 @@ async fn a_row_with_less_than_the_statement_bound_left_is_written_alone() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// The byte cap of a fused batch and the take rule
+// ---------------------------------------------------------------------------
+
+/// One MiB: the envelope size of the byte cap tests.
+const MIB: usize = 1_048_576;
+
+/// The byte cap as a count of envelope bytes.
+fn cap_bytes() -> usize {
+    usize::try_from(FUSED_BATCH_MAX_BYTES.size_bytes()).expect("8 MiB fits usize")
+}
+
+/// A test row named `name` whose result envelope is `bytes` long.
+fn row_of_bytes(name: &str, bytes: usize) -> PlainSuccess {
+    PlainSuccess {
+        result_json: Arc::from("x".repeat(bytes)),
+        ..row(name)
+    }
+}
+
+/// A queued row of `row` with a span end that no test reaches; its key is
+/// `key`.
+fn queued(key: u64, row: PlainSuccess) -> QueuedRow {
+    QueuedRow {
+        key: RowKey(key),
+        row,
+        span_end: far_span_end(),
+    }
+}
+
+/// A queue of `rows`, oldest first.
+fn queue_of(rows: Vec<PlainSuccess>) -> VecDeque<QueuedRow> {
+    rows.into_iter()
+        .zip(0_u64..)
+        .map(|(row, key)| queued(key, row))
+        .collect()
+}
+
+fn task_ids_of(rows: &[QueuedRow]) -> Vec<Uuid> {
+    rows.iter().map(|queued| queued.row.task_id).collect()
+}
+
+fn queued_task_ids(queue: &VecDeque<QueuedRow>) -> Vec<Uuid> {
+    queue.iter().map(|queued| queued.row.task_id).collect()
+}
+
+/// The take stops at `FUSED_BATCH_MAX_ROWS` rows; the rows after them stay
+/// queued in their order.
+#[tokio::test(start_paused = true)]
+async fn the_take_stops_at_the_max_rows() {
+    let names = numbered("t", FUSED_BATCH_MAX_ROWS + 6);
+    let mut queue = queue_of(names.iter().map(|name| row(name)).collect());
+
+    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+
+    let all: Vec<Uuid> = names.iter().map(|name| task(name)).collect();
+    assert_eq!(task_ids_of(&taken), all[..FUSED_BATCH_MAX_ROWS].to_vec());
+    assert_eq!(
+        queued_task_ids(&queue),
+        all[FUSED_BATCH_MAX_ROWS..].to_vec()
+    );
+}
+
+/// The take stops at the byte cap: eight rows of 1 MiB are exactly the cap
+/// and form one batch; the ninth stays queued, first in line.
+#[tokio::test(start_paused = true)]
+async fn the_take_stops_at_the_byte_cap() {
+    let rows_at_cap = cap_bytes() / MIB;
+    let names = numbered("m", rows_at_cap + 1);
+    let mut queue = queue_of(names.iter().map(|name| row_of_bytes(name, MIB)).collect());
+
+    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+
+    let all: Vec<Uuid> = names.iter().map(|name| task(name)).collect();
+    assert_eq!(task_ids_of(&taken), all[..rows_at_cap].to_vec());
+    assert_eq!(queued_task_ids(&queue), all[rows_at_cap..].to_vec());
+}
+
+/// A row that would take the batch above the cap ends the batch and stays
+/// first in line, behind a short row that the batch left queued.
+#[tokio::test(start_paused = true)]
+async fn a_row_above_what_the_cap_leaves_ends_the_batch_and_stays_in_line() {
+    let now = tokio::time::Instant::now();
+    let mut queue: VecDeque<QueuedRow> = VecDeque::from(vec![
+        queued(0, row_of_bytes("first", MIB)),
+        QueuedRow {
+            span_end: now + STATEMENT_BOUND / 2,
+            ..queued(1, row("short"))
+        },
+        queued(2, row_of_bytes("large", cap_bytes())),
+        queued(3, row("after")),
+    ]);
+
+    let taken = take_rows(&mut queue, now, STATEMENT_BOUND);
+
+    assert_eq!(task_ids_of(&taken), tasks(&["first"]));
+    assert_eq!(queued_task_ids(&queue), tasks(&["short", "large", "after"]));
+}
+
+/// A first row above the cap is taken alone: never refused, never split.
+#[tokio::test(start_paused = true)]
+async fn a_first_row_above_the_byte_cap_is_taken_alone() {
+    let mut queue = queue_of(vec![
+        row_of_bytes("large", cap_bytes() + 1),
+        row("small-1"),
+        row("small-2"),
+    ]);
+
+    let taken = take_rows(&mut queue, tokio::time::Instant::now(), STATEMENT_BOUND);
+
+    assert_eq!(task_ids_of(&taken), tasks(&["large"]));
+    assert_eq!(
+        taken[0].row.result_json.len(),
+        cap_bytes() + 1,
+        "the large row is taken whole"
+    );
+    assert_eq!(queued_task_ids(&queue), tasks(&["small-1", "small-2"]));
+}
+
+/// The shapes of a fused batch: 1 to 64 rows within the cap, or one row of
+/// any size; every other shape is a defect.
+#[tokio::test(start_paused = true)]
+async fn a_fused_batch_holds_its_rows_within_the_cap_or_one_row() {
+    let within = queue_of(
+        numbered("t", FUSED_BATCH_MAX_ROWS)
+            .iter()
+            .map(|name| row(name))
+            .collect(),
+    );
+    let within: Vec<QueuedRow> = within.into_iter().collect();
+    assert_eq!(FusedBatch::shape_of(&within), Ok(()));
+    let one_large = vec![queued(0, row_of_bytes("large", cap_bytes() + 1))];
+    assert_eq!(FusedBatch::shape_of(&one_large), Ok(()));
+
+    assert_eq!(FusedBatch::shape_of(&[]), Err(FusedBatchDefect::NoRow));
+    let too_many: Vec<QueuedRow> = queue_of(
+        numbered("t", FUSED_BATCH_MAX_ROWS + 1)
+            .iter()
+            .map(|name| row(name))
+            .collect(),
+    )
+    .into_iter()
+    .collect();
+    assert_eq!(
+        FusedBatch::shape_of(&too_many),
+        Err(FusedBatchDefect::RowsAboveMax {
+            rows: FUSED_BATCH_MAX_ROWS + 1
+        })
+    );
+    let above_cap = vec![
+        queued(0, row_of_bytes("a", cap_bytes())),
+        queued(1, row_of_bytes("b", 1)),
+    ];
+    assert_eq!(
+        FusedBatch::shape_of(&above_cap),
+        Err(FusedBatchDefect::BytesAboveCap {
+            rows: 2,
+            bytes: FUSED_BATCH_MAX_BYTES.size_bytes() + 1,
+        })
+    );
+    let defect = std::panic::catch_unwind(AssertUnwindSafe(|| FusedBatch::of_taken(above_cap)));
+    let payload = match defect {
+        Ok(_batch) => panic!("a batch above the cap was built"),
+        Err(payload) => payload,
+    };
+    assert!(panic_text(payload.as_ref()).contains("above 8388608 bytes"));
+}
+
+/// Through the batcher: ten rows of 1 MiB queued together are written as a
+/// batch of eight (the cap) and a batch of two; a row above the cap is
+/// written alone, whole, and the rows behind it form the next batch.
+#[tokio::test]
+async fn the_batcher_writes_batches_within_the_byte_cap() {
+    let harness = open_harness(steady_only());
+    let names = numbered("m", 10);
+    let handles: Vec<JoinHandle<RowAnswer>> = names
+        .iter()
+        .map(|name| {
+            tokio::spawn(
+                harness
+                    .batcher
+                    .submit(row_of_bytes(name, MIB), far_span_end())
+                    .answer(),
+            )
+        })
+        .collect();
+    let answers = answers_of(handles).await;
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_eq!(harness.record.sizes(), vec![8, 2]);
+
+    let harness = open_harness(bound(1));
+    let handles: Vec<JoinHandle<RowAnswer>> = [
+        row_of_bytes("large", cap_bytes() + 1),
+        row("small-1"),
+        row("small-2"),
+    ]
+    .into_iter()
+    .map(|row| tokio::spawn(harness.batcher.submit(row, far_span_end()).answer()))
+    .collect();
+    let answers = answers_of(handles).await;
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+    assert_eq!(
+        harness.record.batches(),
+        vec![tasks(&["large"]), tasks(&["small-1", "small-2"])]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The reconnect ramp
+// ---------------------------------------------------------------------------
+
+/// For `RECONNECT_RAMP` after a lock confirmation after a loss, a full
+/// batch that waits behind busy steady flushers starts no surge flusher;
+/// after the ramp, the next submit starts one.
+#[tokio::test(start_paused = true)]
+async fn no_surge_flusher_starts_in_the_reconnect_ramp() {
+    let harness = gated_harness(bound(3));
+    let mut handles = vec![
+        submit_alone(&harness.batcher, "a").await,
+        submit_alone(&harness.batcher, "b").await,
+    ];
+    harness.batcher.lock_regains().note();
+
+    handles.extend(submit_together(&harness.batcher, &numbered("w", FUSED_BATCH_MAX_ROWS)).await);
+
+    assert_eq!(harness.record.out(), STEADY_FLUSHERS);
+    assert_eq!(harness.batcher.running_flushers().surge, 0);
+    assert_eq!(harness.record.sizes(), vec![1, 1]);
+
+    tokio::time::advance(crate::worker::reconnect_flush::RECONNECT_RAMP).await;
+    handles.extend(submit_together(&harness.batcher, &["last".to_owned()]).await);
+
+    assert_eq!(harness.record.out(), STEADY_FLUSHERS + 1);
+    assert_eq!(harness.record.sizes(), vec![1, 1, FUSED_BATCH_MAX_ROWS]);
+    harness.gate.open();
+    let answers = answers_of(handles).await;
+    assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+}
+
+/// A surge flusher that runs at the lock confirmation finishes its
+/// statement and takes no new batch in the ramp, although full batches
+/// wait: the rows wait for the steady flushers.
+#[tokio::test(start_paused = true)]
+async fn a_running_surge_flusher_takes_no_batch_in_the_reconnect_ramp() {
+    let gates = Arc::new(PerWriteGates::default());
+    let record = Arc::new(Record::default());
+    let write = PerWriteGatedWrite {
+        record: Arc::clone(&record),
+        gates: Arc::clone(&gates),
+    };
+    let batcher = FinalizeBatcher::new(write, STATEMENT_BOUND, QUEUE_BOUND, bound(3));
+    let mut handles = Vec::new();
+    for name in ["a", "b"] {
+        handles.push(tokio::spawn(
+            batcher.submit(row(name), far_span_end()).answer(),
+        ));
+        settle().await;
+    }
+    for name in numbered("w", 2 * FUSED_BATCH_MAX_ROWS) {
+        handles.push(tokio::spawn(
+            batcher.submit(row(&name), far_span_end()).answer(),
+        ));
+    }
+    settle().await;
+    assert_eq!(record.sizes(), vec![1, 1, FUSED_BATCH_MAX_ROWS]);
+    assert_eq!(batcher.running_flushers().surge, 1);
+
+    batcher.lock_regains().note();
+    gates.open(2);
+    settle().await;
+
+    assert_eq!(record.sizes(), vec![1, 1, FUSED_BATCH_MAX_ROWS]);
+    assert_eq!(batcher.running_flushers().surge, 0);
+    gates.open(0);
+    settle().await;
+    assert_eq!(
+        record.sizes(),
+        vec![1, 1, FUSED_BATCH_MAX_ROWS, FUSED_BATCH_MAX_ROWS]
+    );
+    gates.open(1);
+    gates.open(3);
+    for handle in handles {
+        let answer = tokio::time::timeout(OUTER_BOUND, handle)
+            .await
+            .expect("the answer came within the outer bound")
+            .expect("the answer task ended without a panic");
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+}

@@ -49,9 +49,9 @@ use crate::telemetry::worker::{EventQueue, TelemetryOn, WorkerTelemetry};
 use crate::worker::backoff::RetryBackoff;
 use crate::worker::cancel_router::{spawn_cancel_router, BrokerClaimStates, CANCEL_CHANNEL};
 use crate::worker::children::{
-    attempt_end, baseline_limits, claim_budget, exit_not_seen, handler_child_config,
-    pending_task_limit, plan_placement, preload_plan, ChildLaunch, ChildrenStopped, PoolFacts,
-    WorkerChildren,
+    attempt_end, baseline_limits, claim_budget, exit_not_seen, finalize_queue_bound,
+    handler_child_config, pending_task_limit, plan_placement, preload_plan, ChildLaunch,
+    ChildrenStopped, PoolFacts, WorkerChildren,
 };
 use crate::worker::claim_pass::{
     claim_for_dispatch, BrokerClaimSteps, ClaimBatchLimit, ClaimPassCounts, ClaimPassEnd,
@@ -2039,8 +2039,9 @@ impl Worker {
 
     /// The finalize batcher of the plain successes, on the worker pool of
     /// the broker: as many flushers as its batch connections leave after the
-    /// claim pass, a queue bound of the pending limit, and the uncut
-    /// end-write deadline of the pool as its statement bound.
+    /// claim pass, the queue bound [`finalize_queue_bound`] (strictly above
+    /// the held ends and the tasks in flight), and the uncut end-write
+    /// deadline of the pool as its statement bound.
     ///
     /// Errors: [`WorkerError::Broker`] when the broker's core pools cannot
     /// be built; [`WorkerError::Config`] when its main pool keeps no reserve
@@ -2068,7 +2069,7 @@ impl Worker {
         Ok(FinalizeBatcher::new(
             WorkerPoolSuccessWrite::new(Arc::clone(&self.broker), self.worker_id.clone()),
             open.main().end_write_bound(),
-            pending_task_limit(&self.profile.profile, self.app_config.prefetch_buffer),
+            finalize_queue_bound(&self.profile.profile, self.app_config.prefetch_buffer),
             flushers,
         ))
     }
@@ -2501,10 +2502,13 @@ impl Worker {
 
         // The ends whose writes wait, bounded by the seats and the held
         // results budget: the liveness watchdog counts them as held tasks,
-        // and the claim loop reads their gate.
+        // and the claim loop reads their gate. A lock confirmation after a
+        // loss that wakes them also starts the reconnect ramp of the
+        // batcher: both share the batcher's record.
         let held_ends = HeldEnds::new(
             HeldEndsCapacity::of_profile(&self.profile.profile),
             liveness_setup.ride_through.held_results(),
+            batcher.lock_regains(),
             self.telemetry.clone(),
         );
         // Each end is held from its read for min(RB, F), or gets one send
@@ -4871,6 +4875,41 @@ mod tests {
 
         assert_eq!(end, DrainMarkEnd::NotStarted);
         assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    /// The finalize batcher of the worker takes the queue bound
+    /// `finalize_queue_bound`, and the held ends that the liveness holder
+    /// wakes share the batcher's record of lock confirmations, so a
+    /// confirmation after a loss starts the reconnect ramp of the batcher.
+    #[test]
+    fn the_finalize_batcher_takes_the_queue_bound_and_shares_its_lock_regains() {
+        let source = include_str!("worker.rs");
+        let section = |start: &str, end: &str| {
+            let from = &source[source
+                .find(start)
+                .unwrap_or_else(|| panic!("{start} in worker.rs"))..];
+            &from[..from
+                .find(end)
+                .unwrap_or_else(|| panic!("{end} after {start} in worker.rs"))]
+        };
+        let batcher = section("fn finalize_batcher(&self)", "fn log_claim_settings(");
+        assert!(
+            batcher.contains(
+                "finalize_queue_bound(&self.profile.profile, self.app_config.prefetch_buffer),"
+            ),
+            "{batcher}"
+        );
+        assert!(!batcher.contains("pending_task_limit("), "{batcher}");
+        let held_ends = section("let held_ends = HeldEnds::new(", ");");
+        assert!(held_ends.contains("batcher.lock_regains(),"), "{held_ends}");
+        let serve = section("async fn serve(", "fn stop_result(");
+        let built = serve
+            .find("let held_ends = HeldEnds::new(")
+            .expect("serve builds the held ends");
+        let liveness = serve
+            .find("ends: held_ends.clone(),")
+            .expect("the liveness start gets the held ends");
+        assert!(built < liveness);
     }
 
     /// Each turn of the claim loop reads the claim gate (the liveness lock,

@@ -527,6 +527,7 @@ impl StopRig {
         let ends = HeldEnds::new(
             HeldEndsCapacity::of_count(NonZeroUsize::new(8).expect("eight")),
             ride_through(profile).held_results(),
+            crate::worker::reconnect_flush::LockRegains::new(),
             WorkerTelemetry::Off,
         );
         let outage = Outage {

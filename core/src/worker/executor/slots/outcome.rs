@@ -819,6 +819,7 @@ pub(crate) fn test_holding_without_budget() -> EndHolding {
         crate::worker::held_ends::HeldEnds::new(
             crate::worker::held_ends::HeldEndsCapacity::of_count(TEST_SEATS),
             crate::core::config::ResolvedHeldResults::NotHeld,
+            crate::worker::reconnect_flush::LockRegains::new(),
             WorkerTelemetry::Off,
         ),
         crate::worker::end_write_span::HeldSpan::of_config(

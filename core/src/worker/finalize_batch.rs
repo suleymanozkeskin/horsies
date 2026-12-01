@@ -3,7 +3,9 @@
 //! The outcome writer hands each plain success to [`FinalizeBatcher::submit`]
 //! and waits for the answer of its own row. The batcher writes the queued
 //! rows with one statement per batch: one round trip for up to
-//! [`FUSED_BATCH_MAX_ROWS`] rows.
+//! [`FUSED_BATCH_MAX_ROWS`] rows and up to `FUSED_BATCH_MAX_BYTES` of
+//! result envelopes. A row larger than `FUSED_BATCH_MAX_BYTES` is written
+//! alone; the batcher never refuses it and never splits it.
 //!
 //! Flush rule, with no timer:
 //!
@@ -17,6 +19,11 @@
 //!
 //! So a lone row is written at once, and the rows that arrive while the
 //! steady flushers write form the next batch.
+//!
+//! For `RECONNECT_RAMP` after a confirmation of the liveness lock after a
+//! loss (`LockRegains`), no surge flusher starts and a running surge
+//! flusher takes no new batch: the held ends that the confirmation woke
+//! reach the database through the steady flushers only.
 //!
 //! Connections: no flusher holds a connection. Each write checks out one
 //! connection of the worker pool for its statement, through the reserve gate
@@ -50,9 +57,11 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::config::child_sizing::{FINALIZE_BATCH_FLUSHERS, PARENT_POOL_CLAIM_CONNECTIONS};
+use crate::core::config::ByteSize;
 use crate::core::lifecycle::{AttemptPlacement, TerminalizationOutcome};
 use crate::db::{PoolSizing, StatementFailure, Transience, WORST_END_AFTER_DEADLINE};
 use crate::failure_cause::{FailureCause, ServerErrorFacts};
+use crate::worker::reconnect_flush::{LockRegains, SurgeFlushers};
 
 pub mod statement;
 pub mod stop;
@@ -63,6 +72,13 @@ mod tests;
 /// task's advisory lock and row lock until the statement ends, so this
 /// bounds the locks and the server time of one statement.
 pub const FUSED_BATCH_MAX_ROWS: usize = 64;
+
+/// The most bytes of result envelopes that one batched plain-success
+/// statement carries, unless it carries one row: 8 MiB, 64 rows of 128 KiB,
+/// or 8 rows of the 1 MiB warn size of one result. Each statement in flight
+/// holds one copy of its rows, so the flushers hold at most the flusher
+/// bound times this, plus the rows larger than it, each written alone.
+pub(crate) const FUSED_BATCH_MAX_BYTES: ByteSize = ByteSize::from_mebibytes(8);
 
 /// How long the worker stop lets the flushers write the queued rows before
 /// it cancels them (Python `FINALIZE_BATCH_CLOSE_TIMEOUT_S`): the longest end
@@ -436,9 +452,173 @@ fn span_left_at(span_end: SpanEnd, now: Instant, statement_bound: Duration) -> S
     }
 }
 
+/// The byte length of the result envelope of `row`: what its statement
+/// carries for it. Pure.
+fn envelope_bytes(row: &PlainSuccess) -> ByteSize {
+    ByteSize::from_bytes(u64::try_from(row.result_json.len()).unwrap_or(u64::MAX))
+}
+
+/// Whether one more row keeps a batch within [`FUSED_BATCH_MAX_BYTES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteFit {
+    /// The batch with the row is at most the cap.
+    WithinCap,
+    /// The batch with the row is above the cap.
+    AboveCap,
+}
+
+/// Whether a batch of `taken` bytes keeps within [`FUSED_BATCH_MAX_BYTES`]
+/// with one more row of `row` bytes. Pure.
+fn byte_fit(taken: ByteSize, row: ByteSize) -> ByteFit {
+    match taken.size_bytes().saturating_add(row.size_bytes()) <= FUSED_BATCH_MAX_BYTES.size_bytes()
+    {
+        true => ByteFit::WithinCap,
+        false => ByteFit::AboveCap,
+    }
+}
+
+/// What a take does with the next queued row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextRow {
+    /// The row joins the batch; the take goes on.
+    Take,
+    /// The row is the batch: the take ends with it.
+    TakeAlone,
+    /// The row stays queued, first in line, and the take goes on.
+    LeaveQueued,
+    /// The row stays queued, first in line, and the take ends.
+    EndBatch,
+}
+
+/// The rule of [`take_rows`] for the next queued row. Pure.
+///
+/// The first row is always taken: alone when its span left is short. A
+/// later row stays queued when its span left is short or when the batch
+/// holds its task id; a later row that would take the batch above
+/// [`FUSED_BATCH_MAX_BYTES`] ends the batch. So a first row larger than the
+/// cap is written alone.
+fn next_row(first: bool, left: SpanLeft, repeated: bool, fit: ByteFit) -> NextRow {
+    match (first, left, repeated, fit) {
+        (true, SpanLeft::Short, _, _) => NextRow::TakeAlone,
+        (true, SpanLeft::Full, _, _) | (false, SpanLeft::Full, false, ByteFit::WithinCap) => {
+            NextRow::Take
+        }
+        (false, SpanLeft::Short, _, _) | (false, SpanLeft::Full, true, _) => NextRow::LeaveQueued,
+        (false, SpanLeft::Full, false, ByteFit::AboveCap) => NextRow::EndBatch,
+    }
+}
+
+/// Take the rows of one statement from the front of `queue` at `now`,
+/// oldest first, by [`next_row`]: up to [`FUSED_BATCH_MAX_ROWS`] rows and
+/// up to [`FUSED_BATCH_MAX_BYTES`], or one row. The rows left keep their
+/// order. Takes nothing from an empty queue.
+fn take_rows(
+    queue: &mut VecDeque<QueuedRow>,
+    now: Instant,
+    statement_bound: Duration,
+) -> Vec<QueuedRow> {
+    let mut taken: Vec<QueuedRow> = Vec::new();
+    let mut taken_bytes = ByteSize::from_bytes(0);
+    let mut task_ids = HashSet::new();
+    let mut left_queued: Vec<QueuedRow> = Vec::new();
+    while taken.len() < FUSED_BATCH_MAX_ROWS {
+        let Some(queued) = queue.pop_front() else {
+            break;
+        };
+        let bytes = envelope_bytes(&queued.row);
+        let rule = next_row(
+            taken.is_empty(),
+            span_left_at(queued.span_end, now, statement_bound),
+            task_ids.contains(&queued.row.task_id),
+            byte_fit(taken_bytes, bytes),
+        );
+        match rule {
+            NextRow::Take => {
+                let _new = task_ids.insert(queued.row.task_id);
+                taken_bytes = ByteSize::from_bytes(
+                    taken_bytes.size_bytes().saturating_add(bytes.size_bytes()),
+                );
+                taken.push(queued);
+            }
+            NextRow::TakeAlone => {
+                taken.push(queued);
+                break;
+            }
+            NextRow::LeaveQueued => left_queued.push(queued),
+            NextRow::EndBatch => {
+                left_queued.push(queued);
+                break;
+            }
+        }
+    }
+    for queued in left_queued.into_iter().rev() {
+        queue.push_front(queued);
+    }
+    taken
+}
+
+/// A shape of taken rows that no statement may carry: a defect of the take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum FusedBatchDefect {
+    #[error("a fused batch with no row")]
+    NoRow,
+    #[error("a fused batch of {rows} rows, above {FUSED_BATCH_MAX_ROWS}")]
+    RowsAboveMax { rows: usize },
+    #[error(
+        "a fused batch of {rows} rows and {bytes} bytes, above {} bytes",
+        FUSED_BATCH_MAX_BYTES.size_bytes()
+    )]
+    BytesAboveCap { rows: usize, bytes: u64 },
+}
+
+/// The rows that one flusher took for one statement: 1 to
+/// [`FUSED_BATCH_MAX_ROWS`] rows, and at most [`FUSED_BATCH_MAX_BYTES`] of
+/// result envelopes or exactly one row. Built only by
+/// [`FusedBatch::of_taken`].
+#[derive(Debug)]
+struct FusedBatch {
+    rows: Vec<QueuedRow>,
+}
+
+impl FusedBatch {
+    /// The shape check of [`FusedBatch`]. Pure.
+    fn shape_of(rows: &[QueuedRow]) -> Result<(), FusedBatchDefect> {
+        let bytes = rows
+            .iter()
+            .map(|queued| envelope_bytes(&queued.row).size_bytes())
+            .fold(0_u64, u64::saturating_add);
+        match rows.len() {
+            0 => Err(FusedBatchDefect::NoRow),
+            1 => Ok(()),
+            count if count > FUSED_BATCH_MAX_ROWS => {
+                Err(FusedBatchDefect::RowsAboveMax { rows: count })
+            }
+            count if bytes > FUSED_BATCH_MAX_BYTES.size_bytes() => {
+                Err(FusedBatchDefect::BytesAboveCap { rows: count, bytes })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The batch of `rows`, which [`take_rows`] took.
+    ///
+    /// Panics on any other shape: a defect of the take.
+    fn of_taken(rows: Vec<QueuedRow>) -> FusedBatch {
+        match FusedBatch::shape_of(&rows) {
+            Ok(()) => FusedBatch { rows },
+            Err(defect) => panic!("the finalize batcher took {defect}"),
+        }
+    }
+
+    fn rows(&self) -> &[QueuedRow] {
+        &self.rows
+    }
+}
+
 /// What a flusher takes from the queue.
 enum Taken {
-    /// Rows for one statement.
+    /// Rows for one statement, by [`take_rows`]. The flusher checks their
+    /// shape ([`FusedBatch::of_taken`]) after it leaves the lock.
     Batch(Vec<QueuedRow>),
     /// Nothing for this role: the flusher ends, and its count is already
     /// lowered.
@@ -461,7 +641,8 @@ struct State {
 
 impl State {
     /// Queue `row` and say which flusher the flush rule starts, if any. The
-    /// count of that role is raised here, in the same critical section.
+    /// count of that role is raised here, in the same critical section. A
+    /// surge flusher starts only when `surge` allows it.
     fn admit(
         &mut self,
         row: PlainSuccess,
@@ -469,6 +650,7 @@ impl State {
         answer: oneshot::Sender<RowAnswer>,
         max_queued_rows: NonZeroUsize,
         bounds: FlusherBounds,
+        surge: SurgeFlushers,
     ) -> Result<Option<FlusherRole>, SubmitRefusal> {
         match self.phase {
             BatcherState::Open => {}
@@ -486,10 +668,11 @@ impl State {
         let role = match (
             self.running.steady < bounds.steady,
             self.running.surge < bounds.surge && self.queue.len() >= FUSED_BATCH_MAX_ROWS,
+            surge,
         ) {
-            (true, _) => Some(FlusherRole::Steady),
-            (false, true) => Some(FlusherRole::Surge),
-            (false, false) => None,
+            (true, _, _) => Some(FlusherRole::Steady),
+            (false, true, SurgeFlushers::Allowed) => Some(FlusherRole::Surge),
+            (false, false, _) | (false, true, SurgeFlushers::HeldInRamp) => None,
         };
         match role {
             Some(FlusherRole::Steady) => self.running.steady += 1,
@@ -517,55 +700,38 @@ impl State {
         }
     }
 
-    /// Take the queued rows for one statement at `now`, oldest first, up to
-    /// [`FUSED_BATCH_MAX_ROWS`], after the rows whose span ended are
-    /// answered ([`State::answer_span_ended`]).
+    /// Take the queued rows for one statement at `now` ([`take_rows`]),
+    /// after the rows whose span ended are answered
+    /// ([`State::answer_span_ended`]).
     ///
     /// The oldest row decides the batch: a row with less than
     /// `statement_bound` of its span left ([`SpanLeft::Short`]) is taken
     /// alone; else the batch takes the rows with at least that much left,
-    /// and the short rows stay queued, first in line. A surge flusher takes
-    /// nothing while less than a full batch waits. A row whose task id the
-    /// batch already holds stays queued, first in line, for the next batch.
-    /// Taking nothing ends the flusher: its count is lowered here, so a
-    /// submit never sees a flusher that ended.
-    fn take_batch(&mut self, role: FlusherRole, now: Instant, statement_bound: Duration) -> Taken {
+    /// and the short rows stay queued, first in line. A row whose task id
+    /// the batch already holds stays queued, first in line, for the next
+    /// batch. A row that would take the batch above
+    /// [`FUSED_BATCH_MAX_BYTES`] ends the batch and stays first in line. A
+    /// surge flusher takes nothing while less than a full batch waits, and
+    /// nothing while `surge` holds it back. Taking nothing ends the flusher:
+    /// its count is lowered here, so a submit never sees a flusher that
+    /// ended.
+    fn take_batch(
+        &mut self,
+        role: FlusherRole,
+        now: Instant,
+        statement_bound: Duration,
+        surge: SurgeFlushers,
+    ) -> Taken {
         self.answer_span_ended(now);
         let full_batch_waits = self.queue.len() >= FUSED_BATCH_MAX_ROWS;
-        let mut taken: Vec<QueuedRow> = Vec::new();
-        match (role, full_batch_waits) {
-            (FlusherRole::Surge, false) => {}
-            (FlusherRole::Steady, _) | (FlusherRole::Surge, true) => {
-                let mut task_ids = HashSet::new();
-                let mut skipped: Vec<QueuedRow> = Vec::new();
-                while taken.len() < FUSED_BATCH_MAX_ROWS {
-                    let Some(queued) = self.queue.pop_front() else {
-                        break;
-                    };
-                    let left = span_left_at(queued.span_end, now, statement_bound);
-                    match (
-                        taken.is_empty(),
-                        left,
-                        task_ids.contains(&queued.row.task_id),
-                    ) {
-                        (true, SpanLeft::Short, _) => {
-                            taken.push(queued);
-                            break;
-                        }
-                        (false, SpanLeft::Short, _) | (_, SpanLeft::Full, true) => {
-                            skipped.push(queued);
-                        }
-                        (_, SpanLeft::Full, false) => {
-                            let _new = task_ids.insert(queued.row.task_id);
-                            taken.push(queued);
-                        }
-                    }
-                }
-                for queued in skipped.into_iter().rev() {
-                    self.queue.push_front(queued);
-                }
+        let taken = match (role, full_batch_waits, surge) {
+            (FlusherRole::Surge, false, _) | (FlusherRole::Surge, _, SurgeFlushers::HeldInRamp) => {
+                Vec::new()
             }
-        }
+            (FlusherRole::Steady, _, _) | (FlusherRole::Surge, true, SurgeFlushers::Allowed) => {
+                take_rows(&mut self.queue, now, statement_bound)
+            }
+        };
         match taken.is_empty() {
             true => {
                 self.lower_count(role);
@@ -608,6 +774,9 @@ struct Shared<W: SuccessBatchWrite> {
     statement_bound: Duration,
     max_queued_rows: NonZeroUsize,
     bounds: FlusherBounds,
+    /// The confirmations of the liveness lock after a loss: the ramp of the
+    /// surge flushers.
+    regains: LockRegains,
     state: Mutex<State>,
 }
 
@@ -616,6 +785,11 @@ impl<W: SuccessBatchWrite> Shared<W> {
         self.state.lock().expect(
             "no critical section of the finalize batcher panics, so its lock is not poisoned",
         )
+    }
+
+    /// Whether surge flushers may run now.
+    fn surge_flushers_now(&self) -> SurgeFlushers {
+        self.regains.surge_flushers_at(Instant::now())
     }
 
     /// Send `answer` to the caller of `key`. A caller that left (its future
@@ -780,9 +954,11 @@ async fn flush<W: SuccessBatchWrite>(shared: Arc<Shared<W>>, role: FlusherRole) 
         ended: false,
     };
     loop {
-        let taken = shared
-            .lock_state()
-            .take_batch(role, Instant::now(), shared.statement_bound);
+        let surge = shared.surge_flushers_now();
+        let taken =
+            shared
+                .lock_state()
+                .take_batch(role, Instant::now(), shared.statement_bound, surge);
         let rows = match taken {
             Taken::Batch(rows) => rows,
             Taken::Ended => {
@@ -792,7 +968,10 @@ async fn flush<W: SuccessBatchWrite>(shared: Arc<Shared<W>>, role: FlusherRole) 
             }
         };
         running.in_flight = rows.iter().map(|queued| queued.key).collect();
-        shared.write_and_answer(&rows).await;
+        // A shape defect panics here, outside the lock: the drop of `running`
+        // drops the answers of its rows, so each caller fails loud.
+        let batch = FusedBatch::of_taken(rows);
+        shared.write_and_answer(batch.rows()).await;
         running.finish_batch();
     }
 }
@@ -836,9 +1015,10 @@ impl PendingRow {
 
 /// Group commit of plain-success writes; see the module documentation.
 ///
-/// Each row in flight submits once, so the queue never holds more rows than
-/// the worker has in flight. `max_queued_rows` bounds it; a full queue is a
-/// defect.
+/// Each end submits one row at a time, so the queue never holds more rows
+/// than the worker has ends held and tasks in flight. `max_queued_rows`
+/// bounds it (on a worker: `finalize_queue_bound`, strictly above both); a
+/// full queue is a defect.
 pub struct FinalizeBatcher<W: SuccessBatchWrite> {
     shared: Arc<Shared<W>>,
 }
@@ -855,7 +1035,9 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
     /// A batcher that writes with `write`. `statement_bound` is the
     /// end-write deadline of a statement with no span cut (`I`, the runner
     /// heartbeat interval on a worker pool): a row with less of its span
-    /// left is written alone. Starts no flusher.
+    /// left is written alone. Starts no flusher. The batcher keeps the
+    /// record of the confirmations of the liveness lock after a loss, which
+    /// the held ends of its worker share (`FinalizeBatcher::lock_regains`).
     pub fn new(
         write: W,
         statement_bound: Duration,
@@ -868,6 +1050,7 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
                 statement_bound,
                 max_queued_rows,
                 bounds: flushers.split(),
+                regains: LockRegains::new(),
                 state: Mutex::new(State {
                     phase: BatcherState::Open,
                     queue: VecDeque::new(),
@@ -884,6 +1067,13 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
     /// `I`: the end-write deadline of a statement with no span cut.
     pub(crate) fn statement_bound(&self) -> Duration {
         self.shared.statement_bound
+    }
+
+    /// The record of the confirmations of the liveness lock after a loss
+    /// that this batcher reads for its reconnect ramp. The held ends of the
+    /// worker write it ([`crate::worker::held_ends::HeldEnds::new`]).
+    pub(crate) fn lock_regains(&self) -> LockRegains {
+        self.shared.regains.clone()
     }
 
     #[cfg(test)]
@@ -914,6 +1104,7 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
     pub fn submit(&self, row: PlainSuccess, span_end: SpanEnd) -> PendingRow {
         let task_id = row.task_id;
         let (sender, receiver) = oneshot::channel();
+        let surge = self.shared.surge_flushers_now();
         let (admitted, flusher_panic) = {
             let mut state = self.shared.lock_state();
             let admitted = state.admit(
@@ -922,6 +1113,7 @@ impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
                 sender,
                 self.shared.max_queued_rows,
                 self.shared.bounds,
+                surge,
             );
             if let Ok(Some(role)) = admitted {
                 let _abort = state.flushers.spawn(flush(Arc::clone(&self.shared), role));

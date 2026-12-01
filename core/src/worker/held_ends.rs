@@ -30,7 +30,8 @@
 //! - So the liveness watchdog sees the attempt held at every moment from its
 //!   dispatch to the end of its write, held or not.
 //! - A confirmation of the liveness lock after a loss wakes the ends that
-//!   wait between two sends ([`HeldEnds::lock_regained`]).
+//!   wait between two sends ([`HeldEnds::lock_regained`]), and starts the
+//!   reconnect ramp of the finalize batcher: both read one [`LockRegains`].
 //! - Each change of the held count and bytes sets the gauges
 //!   `horsies.finalize.held_ends` and `horsies.finalize.held_bytes`, inside
 //!   the same critical section, so the gauges hold the last state.
@@ -39,11 +40,10 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::Notify;
-
 use crate::core::config::{ByteSize, HeldResultsBudget, ResolvedHeldResults, WorkerProfile};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{LockHold, LockHoldView};
+use crate::worker::reconnect_flush::LockRegains;
 
 #[cfg(test)]
 mod tests;
@@ -152,8 +152,9 @@ struct Shared {
     budget: ResolvedHeldResults,
     ledger: Mutex<Ledger>,
     telemetry: WorkerTelemetry,
-    /// Notified at each confirmation of the liveness lock after a loss.
-    lock_regained: Notify,
+    /// The confirmations of the liveness lock after a loss, shared with the
+    /// finalize batcher of the worker.
+    regains: LockRegains,
 }
 
 /// The ends that this worker holds while their writes wait. Clones share
@@ -244,11 +245,13 @@ impl fmt::Debug for HeldEndTicket {
 
 impl HeldEnds {
     /// An empty registry with `capacity` and `budget`, whose count and byte
-    /// changes go to `telemetry`. Sets `horsies.finalize.held_ends` and
+    /// changes go to `telemetry`, and whose lock confirmations after a loss
+    /// go to `regains`. Sets `horsies.finalize.held_ends` and
     /// `horsies.finalize.held_bytes` to 0.
     pub(crate) fn new(
         capacity: HeldEndsCapacity,
         budget: ResolvedHeldResults,
+        regains: LockRegains,
         telemetry: WorkerTelemetry,
     ) -> Self {
         let empty = Ledger {
@@ -264,7 +267,7 @@ impl HeldEnds {
             budget,
             ledger: Mutex::new(empty),
             telemetry,
-            lock_regained: Notify::new(),
+            regains,
         }))
     }
 
@@ -365,15 +368,16 @@ impl HeldEnds {
         UnheldEndSend { ends: self.clone() }
     }
 
-    /// The liveness lock was confirmed after a loss: wake every end that
-    /// waits between two sends now.
+    /// The liveness lock was confirmed after a loss: record it in the
+    /// shared [`LockRegains`], which starts the reconnect ramp, and wake
+    /// every end that waits between two sends now.
     pub(crate) fn note_lock_regained(&self) {
-        self.0.lock_regained.notify_waiters();
+        self.0.regains.note();
     }
 
     /// Complete at the next [`HeldEnds::note_lock_regained`] after this call.
     pub(crate) async fn lock_regained(&self) {
-        self.0.lock_regained.notified().await;
+        self.0.regains.regained().await;
     }
 
     /// The attempts in hand-over, for the tests of the hand-over order.
@@ -498,6 +502,12 @@ impl Drop for UnheldEndSend {
 /// need a registry and do not read it.
 #[cfg(test)]
 pub(crate) fn test_held_ends() -> HeldEnds {
+    test_held_ends_with(LockRegains::new())
+}
+
+/// [`test_held_ends`] whose lock confirmations after a loss go to `regains`.
+#[cfg(test)]
+pub(crate) fn test_held_ends_with(regains: LockRegains) -> HeldEnds {
     const TEST_CAPACITY: NonZeroUsize = match NonZeroUsize::new(64) {
         Some(count) => count,
         None => panic!("64 is not zero"),
@@ -508,6 +518,7 @@ pub(crate) fn test_held_ends() -> HeldEnds {
     HeldEnds::new(
         HeldEndsCapacity::of_count(TEST_CAPACITY),
         ResolvedHeldResults::Budget(budget),
+        regains,
         WorkerTelemetry::Off,
     )
 }

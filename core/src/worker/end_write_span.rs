@@ -18,9 +18,11 @@
 //!   deadline `min(I, time left in the span)`. Between two sends it waits
 //!   [`END_SEND_FIRST_WAIT`], doubled after each failed send, at most
 //!   [`END_SEND_LONGEST_WAIT`], and wakes early when the liveness lock is
-//!   confirmed again after a loss. The span bounds the count of sends; no
-//!   count constant applies, apart from the sends of a stage that hands over
-//!   to another stage ([`StageSends::AtMost`]).
+//!   confirmed again after a loss; a woken end then waits its reconnect
+//!   jitter, a random time in `[0, min(J, left / 2)]`
+//!   ([`reconnect_jitter`]), before its send. The span bounds the count of
+//!   sends; no count constant applies, apart from the sends of a stage that
+//!   hands over to another stage ([`StageSends::AtMost`]).
 //! - A span that ends is a named outcome ([`StageOutcome::SpanEnded`]) with
 //!   the state of the row after the sends of the end, never a silent drop.
 //!   Once a send of the end may have committed, the state stays
@@ -42,6 +44,7 @@ use crate::worker::held_ends::{
     HeldEndTicket, HeldEnds, HeldEndsCapacity, Reservation, UnheldEndSend,
 };
 use crate::worker::liveness::LIVENESS_PROBE_INTERVAL;
+use crate::worker::reconnect_flush::{reconnect_jitter, JitterFraction};
 
 #[cfg(test)]
 mod tests;
@@ -364,13 +367,27 @@ pub(crate) fn left_after(earlier: SpanEndState, this_send: SpanEndState) -> Span
     }
 }
 
+/// The wait of an end that a confirmation of the liveness lock after a loss
+/// woke, before its next send: [`reconnect_jitter`] of the span that `hold`
+/// has left now, with a random [`JitterFraction`]. An end with no span left
+/// waits nothing.
+async fn wait_reconnect_jitter(hold: &EndHold, sends_done: u32) {
+    match hold.span_left(sends_done) {
+        Some(span_left) => {
+            tokio::time::sleep(reconnect_jitter(span_left, JitterFraction::random())).await;
+        }
+        None => {}
+    }
+}
+
 /// Send one stage of an end write within the span of `hold`: the one send
 /// loop of the end path.
 ///
 /// `start` says what earlier stages of the end sent; `send` makes one send
 /// with its [`EndSend`]; `send_again` is told of each failed send that is
 /// sent again, before its wait. `wake` wakes a wait when the liveness lock
-/// is confirmed again after a loss.
+/// is confirmed again after a loss; the woken send then waits its reconnect
+/// jitter ([`wait_reconnect_jitter`]).
 ///
 /// Outcomes: [`StageOutcome::Applied`] at the first send that answers;
 /// [`StageOutcome::Refused`] at the first send whose error no send can clear;
@@ -444,7 +461,9 @@ where
                 });
                 tokio::select! {
                     () = tokio::time::sleep(wait.min(time_left)) => {}
-                    () = wake.lock_regained() => {}
+                    () = wake.lock_regained() => {
+                        wait_reconnect_jitter(hold, sends_before + sends).await;
+                    }
                 }
             }
         }
