@@ -8,6 +8,18 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Python: repr and equality of a workflow node stay linear in the chain
+  length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a
+  `WorkflowSpec` read the linked nodes of `waits_for`, `args_from` and
+  `workflow_context_from` by value, so the work doubled with each chained
+  node (a chain of 16 nodes gave a repr of 42 MB; a chain of 20 gave 674 MB
+  and an `==` of 6 s). A node now shows a linked node by target name and
+  `node_id`, and `==` compares the links by the same pair, one level deep.
+  Two nodes with different links, or with different `args_from` keys, are
+  still not equal. The repr text of a node changes: a linked node appears as
+  `task_name[node_id='...']` and no longer as a full nested repr. Nodes stay
+  unhashable.
+
 - **Worker: the claim lease of a child.** With `fail_stale_running` on, each
   child that holds a run has a claim lease: the run frame carries the first
   one, computed when the frame is sent, and after each covered runner beat
