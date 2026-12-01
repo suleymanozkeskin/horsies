@@ -681,15 +681,23 @@ async fn end_while_draining(pool: &TestPool, workflow_id: Uuid, end: DrainEnd) {
         DrainEnd::PauseThenExpiry => {
             assert!(handle(pool, workflow_id).pause().await.expect("pause()"));
             assert_eq!(workflow_status(pool, workflow_id).await, "PAUSED");
-            let expired: String = sql::query_scalar(
-                "SELECT outcome FROM horsies_workflow_expire_paused(
-                     $1, 0, horsies_task_error_object('WORKFLOW_EXPIRED', 'expired by the test', NULL)
-                 )",
-            )
-            .bind(workflow_id)
-            .fetch_one(pool)
-            .await
-            .expect("expire the paused workflow");
+            // The core builds this error (`OutcomeCode::WorkflowExpired`); the SQL error helper's
+            // closed set holds only the codes the engine builds in SQL.
+            let expiry_error = serde_json::to_string(&TaskError {
+                exception: None,
+                error_code: crate::core::OutcomeCode::WorkflowExpired.into(),
+                data: None,
+                message: Some("expired by the test".to_owned()),
+                kind: crate::core::TaskErrorKind::Plain,
+            })
+            .expect("encode the expiry error");
+            let expired: String =
+                sql::query_scalar("SELECT outcome FROM horsies_workflow_expire_paused($1, 0, $2)")
+                    .bind(workflow_id)
+                    .bind(expiry_error)
+                    .fetch_one(pool)
+                    .await
+                    .expect("expire the paused workflow");
             assert_eq!(expired, "EXPIRED");
             "EXPIRED"
         }

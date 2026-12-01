@@ -6,6 +6,7 @@ instead of the default 2-5 minutes.
 
 from __future__ import annotations
 from datetime import timedelta
+from typing import Any
 
 import os
 
@@ -18,7 +19,7 @@ from horsies.core.models.queues import QueueMode, CustomQueueConfig
 from horsies.core.models.recovery import RecoveryConfig
 from horsies.core.models.tasks import OperationalCode, RetryPolicy, TaskError
 from horsies.core.types.result import Ok, Result
-from horsies.core.models.workflow import TaskNode
+from horsies.core.models.workflow import TaskNode, WorkflowSpec
 
 from tests.e2e.helpers.env import e2e_database_url
 from tests.e2e.tasks.profiles import E2E_WORKER_PROFILES
@@ -75,7 +76,7 @@ app._broker = broker
 broker.app = app
 
 
-def _workflow(*, name: str, tasks: list[TaskNode], **kwargs: object) -> object:
+def _workflow(*, name: str, tasks: list[TaskNode], **kwargs: Any) -> WorkflowSpec[Any]:
     return app.workflow(
         name=name,
         nodes=tasks,
