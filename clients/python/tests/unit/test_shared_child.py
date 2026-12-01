@@ -31,7 +31,7 @@ from horsies.core.telemetry.attempt_span import (
     BodyEndOrder,
     BodyFirst,
     DeadlineFirst,
-    OperatorCancelFirst,
+    ParentStopFirst,
 )
 from horsies.core.types.result import Ok, Result
 from horsies.core.worker import child_main, run_mark, shared_child
@@ -187,7 +187,7 @@ class _ScriptedSeats:
         try:
             value = await self._behaviors[frame.task_name]()
         except asyncio.CancelledError:
-            if not cancel.operator_requested():
+            if not cancel.parent_requested():
                 raise
             value = 'cancelled'
         cancel.end_body()
@@ -1001,7 +1001,7 @@ class TestAnOperatorCancel:
         assert result.started == StartReported(STARTED_AT)
         assert started.cancel_states == {1: CancelRequested(cause=CancelCause.OPERATOR)}
         assert started.markers == []
-        assert started.orders == {1: OperatorCancelFirst()}
+        assert started.orders == {1: ParentStopFirst()}
 
     def test_a_value_returned_after_the_cancel_is_dropped(self) -> None:
         async def returns_a_value() -> str:

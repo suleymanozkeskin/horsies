@@ -69,6 +69,7 @@ from horsies.core.worker.run_cancel import (
     RunCancel,
     SkipTheBody,
     StartTheBody,
+    parent_stop_cause,
 )
 from horsies.core.worker.run_return import (
     CancelledBody,
@@ -191,7 +192,7 @@ def _cancel_once_started(runs: IsolatedRuns) -> threading.Thread:
 
     def control() -> None:
         assert BODY_STARTED.wait(WAIT_S)
-        _ = runs.request(TASK_ID)
+        _ = runs.request(TASK_ID, CancelCause.OPERATOR)
 
     thread = threading.Thread(target=control, name='horsies-test-control')
     thread.start()
@@ -221,6 +222,15 @@ class TestTheFramesOfACancel:
         assert isolated.target.task_id == TASK_ID
         assert isinstance(shared.target, core.SharedCancelTarget)
         assert (shared.target.dispatch, shared.target.task_id) == (4, TASK_ID)
+
+    def test_a_cancel_run_frame_names_its_cause(self) -> None:
+        operator = isolated_cancel_frame(task_id=TASK_ID, cause='operator')
+        lost = shared_cancel_frame(dispatch=4, task_id=TASK_ID, cause='claim_lost')
+
+        assert operator.cause == 'OPERATOR'
+        assert lost.cause == 'CLAIM_LOST'
+        assert parent_stop_cause(operator.cause) is CancelCause.OPERATOR
+        assert parent_stop_cause(lost.cause) is CancelCause.CLAIM_LOST
 
     def test_the_cancel_report_of_a_shared_run(self) -> None:
         assert _meta(CancelFiredFrame(dispatch=4, task_id=TASK_ID)) == {
@@ -291,7 +301,7 @@ class TestThePhasesOfARun:
     def test_a_cancel_before_the_body_is_kept_and_skips_the_body(self) -> None:
         cancel = RunCancel()
 
-        assert cancel.request_operator() == CancelKept()
+        assert cancel.request_stop(CancelCause.OPERATOR) == CancelKept()
         assert cancel.begin_body() == SkipTheBody()
         assert cancel.phase() is BodyPhase.SKIPPED
         assert cancel.fix_end() == EndCancelled(body=CancelledBody.NOT_STARTED)
@@ -300,7 +310,7 @@ class TestThePhasesOfARun:
         cancel = RunCancel()
         assert cancel.begin_body() == StartTheBody()
 
-        assert cancel.request_operator() == CancelToBody()
+        assert cancel.request_stop(CancelCause.OPERATOR) == CancelToBody()
         cancel.end_body()
         assert cancel.fix_end() == EndCancelled(body=CancelledBody.RAN)
 
@@ -309,7 +319,7 @@ class TestThePhasesOfARun:
         _ = cancel.begin_body()
         cancel.end_body()
 
-        assert cancel.request_operator() == CancelAfterBody()
+        assert cancel.request_stop(CancelCause.OPERATOR) == CancelAfterBody()
         assert cancel.fix_end() == EndCancelled(body=CancelledBody.RAN)
 
     def test_a_cancel_after_the_end_is_ignored(self) -> None:
@@ -318,7 +328,7 @@ class TestThePhasesOfARun:
         cancel.end_body()
         assert cancel.fix_end() == EndNotCancelled()
 
-        assert cancel.request_operator() == CancelAfterEnd()
+        assert cancel.request_stop(CancelCause.OPERATOR) == CancelAfterEnd()
         assert cancel.cell.state() == CancelNotRequested()
 
     def test_a_deadline_first_keeps_the_body_and_ignores_the_operator(self) -> None:
@@ -326,13 +336,35 @@ class TestThePhasesOfARun:
         _ = cancel.request_deadline()
 
         assert cancel.begin_body() == StartTheBody()
-        assert cancel.request_operator() == CancelEarlierCause(cause=CancelCause.DEADLINE)
+        assert cancel.request_stop(CancelCause.OPERATOR) == CancelEarlierCause(cause=CancelCause.DEADLINE)
         cancel.end_body()
         assert cancel.fix_end() == EndNotCancelled()
 
+    def test_a_lost_claim_goes_to_the_body_with_its_cause_and_ends_the_run_cancelled(
+        self,
+    ) -> None:
+        cancel = RunCancel()
+        assert cancel.begin_body() == StartTheBody()
+
+        assert cancel.request_stop(CancelCause.CLAIM_LOST) == CancelToBody()
+        assert cancel.cell.state() == CancelRequested(cause=CancelCause.CLAIM_LOST)
+        assert cancel.parent_requested()
+        assert cancel.request_stop(CancelCause.OPERATOR) == CancelEarlierCause(
+            cause=CancelCause.CLAIM_LOST,
+        )
+        cancel.end_body()
+        assert cancel.fix_end() == EndCancelled(body=CancelledBody.RAN)
+
+    def test_a_lost_claim_before_the_body_skips_the_body(self) -> None:
+        cancel = RunCancel()
+
+        assert cancel.request_stop(CancelCause.CLAIM_LOST) == CancelKept()
+        assert cancel.begin_body() == SkipTheBody()
+        assert cancel.fix_end() == EndCancelled(body=CancelledBody.NOT_STARTED)
+
     def test_a_kept_cancel_is_dropped_when_the_start_ends_the_run(self) -> None:
         cancel = RunCancel()
-        _ = cancel.request_operator()
+        _ = cancel.request_stop(CancelCause.OPERATOR)
 
         assert cancel.fix_end() == EndNotCancelled()
 
@@ -349,17 +381,17 @@ class TestIsolatedRuns:
         runs = IsolatedRuns()
         cancel = runs.begin(TASK_ID)
 
-        assert runs.request(TASK_ID) == CancelKept()
+        assert runs.request(TASK_ID, CancelCause.OPERATOR) == CancelKept()
         assert cancel.cell.state() == CancelRequested(cause=CancelCause.OPERATOR)
 
     def test_a_cancel_of_another_task_or_with_no_run_is_ignored(self) -> None:
         runs = IsolatedRuns()
 
-        assert runs.request(TASK_ID) == NotThisRun()
+        assert runs.request(TASK_ID, CancelCause.OPERATOR) == NotThisRun()
         cancel = runs.begin(TASK_ID)
-        assert runs.request(uuid.UUID(int=1)) == NotThisRun()
+        assert runs.request(uuid.UUID(int=1), CancelCause.OPERATOR) == NotThisRun()
         runs.end()
-        assert runs.request(TASK_ID) == NotThisRun()
+        assert runs.request(TASK_ID, CancelCause.OPERATOR) == NotThisRun()
         assert cancel.cell.state() == CancelNotRequested()
 
     def test_a_second_run_while_one_runs_is_a_defect(self) -> None:
@@ -449,7 +481,7 @@ class TestAnIsolatedRunThatAnOperatorCancels:
     def test_a_cancel_before_the_body_skips_it(self, task_loop: TaskLoop) -> None:
         runs = IsolatedRuns()
         cancel = runs.begin(TASK_ID)
-        assert runs.request(TASK_ID) == CancelKept()
+        assert runs.request(TASK_ID, CancelCause.OPERATOR) == CancelKept()
 
         returned = _run('cancel.quick', task_loop, cancel)
 
@@ -465,7 +497,7 @@ class TestAnIsolatedRunThatAnOperatorCancels:
     ) -> None:
         runs = IsolatedRuns()
         cancel = runs.begin(TASK_ID)
-        _ = runs.request(TASK_ID)
+        _ = runs.request(TASK_ID, CancelCause.OPERATOR)
 
         returned = _run('cancel.quick', task_loop, cancel, StoppedBeforeRunning('CLAIM_LOST'))
 
@@ -480,4 +512,4 @@ class TestAnIsolatedRunThatAnOperatorCancels:
         returned = _run('cancel.quick', task_loop, cancel)
 
         assert isinstance(returned, SetRunning), returned
-        assert cancel.request_operator() == CancelAfterEnd()
+        assert cancel.request_stop(CancelCause.OPERATOR) == CancelAfterEnd()

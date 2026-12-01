@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use horsies_core::events::RunTrace;
 use horsies_core::frame_protocol::{
-    CancelTarget, ChildKind, ChildLogLevel, ChildPool, ChildProgram, EventsFrame, InitFrame,
-    IsolatedWork, MalformedFrame, ParentFrame, ParentFrameRefusal, ProtocolMismatch,
+    CancelRunCause, CancelTarget, ChildKind, ChildLogLevel, ChildPool, ChildProgram, EventsFrame,
+    InitFrame, IsolatedWork, MalformedFrame, ParentFrame, ParentFrameRefusal, ProtocolMismatch,
     ReceivedProtocol, RunFrame, SharedRunFrame, SharedWork, StoredOptionsRefusal, PROTOCOL_VERSION,
 };
 use horsies_core::OrphanSelfHeal;
@@ -196,15 +196,19 @@ pub struct SharedCancelTarget {
     task_id: Uuid,
 }
 
-/// An operator cancelled the task of a run: the cancel statement moved its
-/// row to history and recorded the attempt as `CANCELLED`. The child gives
-/// the cancel to the task code and reports the end of the run as cancelled.
-/// A cancel of a run that the child does not run now is ignored: the end of
-/// the run and the cancel can cross.
+/// The parent stops a run: an operator cancelled its task (`'OPERATOR'`: the
+/// cancel statement moved its row to history and recorded the attempt as
+/// `CANCELLED`), or its claim is lost (`'CLAIM_LOST'`: recovery or another
+/// claim took the task). The child gives the cancel, with its cause, to the
+/// task code and reports the end of the run as cancelled. A cancel of a run
+/// that the child does not run now is ignored: the end of the run and the
+/// cancel can cross.
 #[pyclass(module = "horsies._core", name = "CancelRunFrame", frozen, get_all)]
 pub struct CancelRunFrameRecord {
     /// `IsolatedCancelTarget` or `SharedCancelTarget`.
     target: Py<PyAny>,
+    /// `'OPERATOR'` or `'CLAIM_LOST'`: the value of the Python `CancelCause`.
+    cause: &'static str,
 }
 
 /// Lifecycle events for a handler child, in the order that the core emitted
@@ -250,7 +254,7 @@ pub fn parent_frame_object(py: Python<'_>, frame: ParentFrame) -> PyResult<Py<Py
         ParentFrame::Init(init) => init_object(py, init),
         ParentFrame::Run(run) => run_object(py, run),
         ParentFrame::SharedRun(run) => shared_run_object(py, run),
-        ParentFrame::CancelRun(target) => cancel_run_object(py, target),
+        ParentFrame::CancelRun { target, cause } => cancel_run_object(py, target, cause),
         ParentFrame::Events(events) => events_object(py, &events),
         ParentFrame::Stop => StopFrameRecord {}.into_py_any(py),
     }
@@ -407,7 +411,20 @@ fn trace_object(py: Python<'_>, trace: RunTrace) -> PyResult<Py<PyAny>> {
     }
 }
 
-fn cancel_run_object(py: Python<'_>, target: CancelTarget) -> PyResult<Py<PyAny>> {
+/// The value of the Python `CancelCause` for the cause of a `cancel_run`
+/// frame. Pure.
+fn cancel_cause_value(cause: CancelRunCause) -> &'static str {
+    match cause {
+        CancelRunCause::Operator => "OPERATOR",
+        CancelRunCause::ClaimLost => "CLAIM_LOST",
+    }
+}
+
+fn cancel_run_object(
+    py: Python<'_>,
+    target: CancelTarget,
+    cause: CancelRunCause,
+) -> PyResult<Py<PyAny>> {
     let target = match target {
         CancelTarget::Isolated { task_id } => IsolatedCancelTarget { task_id }.into_py_any(py)?,
         CancelTarget::Shared(run) => SharedCancelTarget {
@@ -416,7 +433,11 @@ fn cancel_run_object(py: Python<'_>, target: CancelTarget) -> PyResult<Py<PyAny>
         }
         .into_py_any(py)?,
     };
-    CancelRunFrameRecord { target }.into_py_any(py)
+    CancelRunFrameRecord {
+        target,
+        cause: cancel_cause_value(cause),
+    }
+    .into_py_any(py)
 }
 
 fn events_object(py: Python<'_>, events: &EventsFrame) -> PyResult<Py<PyAny>> {

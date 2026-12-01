@@ -609,7 +609,8 @@ struct DecidedFacts<'a> {
 impl<'a> DecidedFacts<'a> {
     /// The facts of `end` when the worker ended the attempt; `None` for an
     /// end that the child reported (its own span covers the attempt, a
-    /// timeout included) or that is not known. Pure.
+    /// timeout included), that is not known, or of a lost claim (the worker
+    /// records no outcome for it). Pure.
     fn of(end: &'a AttemptEnd) -> Option<DecidedFacts<'a>> {
         match end {
             AttemptEnd::DecidedByWorker {
@@ -629,7 +630,9 @@ impl<'a> DecidedFacts<'a> {
                 worker_id,
                 workflow: *workflow,
             }),
-            AttemptEnd::ReportedByChild { .. } | AttemptEnd::NotKnown { .. } => None,
+            AttemptEnd::ReportedByChild { .. }
+            | AttemptEnd::NotKnown { .. }
+            | AttemptEnd::ClaimLost { .. } => None,
         }
     }
 }

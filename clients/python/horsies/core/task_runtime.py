@@ -225,6 +225,14 @@ class CancelCause(Enum):
     `policy=CancelPolicy.INCLUDE_RUNNING`. The task is `CANCELLED` already;
     what the body returns is dropped."""
 
+    CLAIM_LOST = 'CLAIM_LOST'
+    """The claim of the run is lost: recovery or another worker took the
+    task while this run held it. What the body returns is dropped, and the
+    writes of the run are refused. An `ISOLATED` run is killed after its
+    `cancel_grace_ms` when it declares one, else at once; its effects that
+    no fencing token guards can go on next to the new attempt for up to
+    that grace."""
+
 
 @final
 @dataclass(frozen=True, slots=True)
@@ -369,6 +377,9 @@ class TaskRuntime:
         - `CancelRequested(cause=CancelCause.DEADLINE)`: the deadline of a
           `SHARED_ASYNC` or `SHARED_THREAD` run fired. The run ends as
           `TASK_TIMEOUT`.
+        - `CancelRequested(cause=CancelCause.CLAIM_LOST)`: the claim of the
+          run is lost (recovery or another worker took the task). What the
+          body returns is dropped, so the body can stop at once.
 
         An `async def` body also gets `asyncio.CancelledError` at its next
         `await`. A `def` body gets no signal: it reads this state between

@@ -179,6 +179,19 @@ export class TaskRows {
     assert.equal(written.tag, "UPDATE 1", `task ${taskId} is a PENDING live row`);
   }
 
+  /**
+   * Give the live RUNNING row of `taskId` to the worker `otherWorkerId`: the claim of the worker that runs it is lost,
+   * as when recovery or another claim takes the task. The row stays RUNNING, so nothing claims it again.
+   */
+  async giveClaimTo(taskId: TaskId, otherWorkerId: string): Promise<void> {
+    const written = await this.query(
+      `give the claim of task ${taskId} to ${otherWorkerId}`,
+      `UPDATE horsies_tasks SET claimed_by_worker_id = ${sqlText(otherWorkerId)} WHERE id = ${sqlText(taskId)} AND status = 'RUNNING'`,
+    );
+
+    assert.equal(written.tag, "UPDATE 1", `task ${taskId} is a RUNNING live row`);
+  }
+
   /** The number of live rows with `status`, of `queue` when it names one. */
   async liveCount(status: "RUNNING" | "CLAIMED", queue: string | "anyQueue"): Promise<number> {
     const queueFilter = queue === "anyQueue" ? "" : ` AND queue_name = ${sqlText(queue)}`;

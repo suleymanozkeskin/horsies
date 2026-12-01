@@ -3,10 +3,12 @@
 //!
 //! A run is held while its live row is CLAIMED or RUNNING at the worker and
 //! at the claim generation of the run, whatever its finalizing marker
-//! holds. Otherwise an operator cancelled it at that claim (history kind
-//! `CANCEL_ADMIN` at the same claim generation), or its claim is lost: the
-//! live row is at another claim, the task is in history with another end,
-//! or neither table holds it. A lost claim stays lost.
+//! holds. Otherwise the claim ended the task itself (a history row that only
+//! the claim writes, at the worker and the claim generation), an operator
+//! cancelled it at that claim (history kind `CANCEL_ADMIN` at the same claim
+//! generation), or its claim is lost: the live row is at another claim, the
+//! task is in history with another end, or neither table holds it. A lost
+//! claim stays lost.
 //!
 //! The read is bounded: at most [`MAX_RUN_CLAIM_STATES_READ`] runs per
 //! statement, and one deadline from before the checkout
@@ -14,17 +16,13 @@
 //! most [`RUN_CLAIM_STATES_CHECKOUT_WAIT`], and the statement gets its cancel
 //! request at the end of the read, at least
 //! [`RUN_CLAIM_STATES_STATEMENT_BOUND`] after the checkout. These are the
-//! bounds of the read of cancelled runs (`crate::broker::cancelled_runs`).
+//! bounds that the read of cancelled runs had before it.
 //!
-//! The worker's cancel router does not call this read yet; until it does,
-//! only tests use the items of this module.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the cancel router does not read claim states yet; tests use the reader"
-    )
-)]
+//! The worker's cancel router reads the claim states of its beat misses and,
+//! after its listener lost notices, of every held run
+//! (`crate::worker::cancel_router`). The SQL function
+//! `horsies_cancelled_runs` stays in the schema for a worker of an earlier
+//! build; this core does not call it.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -32,9 +30,9 @@ use std::time::Duration;
 use chrono::{DateTime, SubsecRound, Utc};
 use uuid::Uuid;
 
-use crate::broker::cancelled_runs::RunClaim;
 use crate::broker::core_rows::{column, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::postgres::PostgresBroker;
 use crate::db::{
     CheckoutClass, CorePool, ExplicitReadBound, NotSentCause, ParameterType, Row, StatementFailure,
     TypedStatement, WorkDeadline,
@@ -60,6 +58,14 @@ const RUN_CLAIM_STATES_READ_BOUND: ExplicitReadBound = ExplicitReadBound::checko
     RUN_CLAIM_STATES_CHECKOUT_WAIT,
     RUN_CLAIM_STATES_STATEMENT_BOUND,
 );
+
+/// One run of a task: the task id and the claim generation (`claimed_at`)
+/// of the claim that runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RunClaim {
+    pub task_id: Uuid,
+    pub claimed_at: DateTime<Utc>,
+}
 
 /// The stage of a run whose claim holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +97,11 @@ pub(crate) enum LostEvidence {
 pub(crate) enum RunClaimState {
     /// The claim holds.
     Held(HeldPhase),
+    /// The claim ended the task itself: the history row is an end that only
+    /// the claim writes (its success or failed attempt, or a stop of its
+    /// child before the body), at this worker and this claim generation. The
+    /// claim was not lost; the end of the run is on its way.
+    EndedByThisClaim,
     /// An operator cancelled the task while this claim ran it.
     CancelledByOperator,
     /// The claim is lost, for good.
@@ -134,6 +145,22 @@ pub(crate) enum RunClaimStatesReadError {
     Broker(#[from] BrokerError),
 }
 
+impl PostgresBroker {
+    /// [`read_run_claim_states`] on the main core pool of this broker.
+    ///
+    /// Errors: as [`read_run_claim_states`], and
+    /// [`RunClaimStatesReadError::Broker`] with [`BrokerError::PoolSettings`]
+    /// when the pools cannot open (nothing sent).
+    pub(crate) async fn read_run_claim_states(
+        &self,
+        worker_id: &str,
+        runs: &[RunClaim],
+    ) -> Result<Vec<ClaimStateOfRun>, RunClaimStatesReadError> {
+        let open = self.core_pools_for_read()?;
+        read_run_claim_states(open.main(), self.statement_log(), worker_id, runs).await
+    }
+}
+
 /// The claim state of each run of `runs` that the worker `worker_id` holds,
 /// in the order of `runs`, each distinct run once: one statement on `pool`,
 /// checked out as reserved work (the read decides whether running task code
@@ -147,8 +174,8 @@ pub(crate) enum RunClaimStatesReadError {
 /// A live row of the same owner and the same claim generation in another
 /// status (for example PENDING after a recovery) answers
 /// `LIVE_AT_OTHER_CLAIM`: the read fails closed, and only `CLAIM_LOST` means
-/// stop. `IN_HISTORY` includes the end of the run itself: a caller must not
-/// stop a run that already ended.
+/// stop. The end that the claim wrote itself is `ENDED_BY_THIS_CLAIM`, never
+/// `CLAIM_LOST`.
 ///
 /// Errors: [`RunClaimStatesReadError::EmptyWorkerId`] for an empty
 /// `worker_id`, with no run or with runs (nothing sent);
@@ -242,6 +269,7 @@ fn parse_claim_state(state: &str, evidence: &str) -> Result<RunClaimState, RowDe
         ("HELD", "NOT_STARTED") => Ok(RunClaimState::Held(HeldPhase::NotStarted)),
         ("HELD", "RUNNING") => Ok(RunClaimState::Held(HeldPhase::Running)),
         ("HELD", "FINALIZING") => Ok(RunClaimState::Held(HeldPhase::Finalizing)),
+        ("ENDED_BY_THIS_CLAIM", "IN_HISTORY") => Ok(RunClaimState::EndedByThisClaim),
         ("CANCELLED_BY_OPERATOR", "CANCEL_ADMIN") => Ok(RunClaimState::CancelledByOperator),
         ("CLAIM_LOST", "LIVE_AT_OTHER_CLAIM") => {
             Ok(RunClaimState::ClaimLost(LostEvidence::LiveAtOtherClaim))

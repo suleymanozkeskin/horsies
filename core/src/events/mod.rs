@@ -50,9 +50,9 @@ pub use schema::{
 };
 pub use values::{
     AttemptEnd, AttemptErrorCode, AttemptNumber, AttemptRecord, AttemptStart, ChildResult,
-    CustomCodeText, MaxRetries, OperatorCancelEnd, Priority, QueueName, RetriesLeft, RetryCount,
-    RunTrace, SlotDownCause, SlotIndex, TaskName, TraceCarrierText, WorkerDecision, WorkerIdText,
-    WorkflowPlace, BUILT_IN_TASK_CODES, MAX_ATTEMPT, MAX_EVENT_CUSTOM_CODE_CHARS,
+    CustomCodeText, LostClaimEnd, MaxRetries, OperatorCancelEnd, Priority, QueueName, RetriesLeft,
+    RetryCount, RunTrace, SlotDownCause, SlotIndex, TaskName, TraceCarrierText, WorkerDecision,
+    WorkerIdText, WorkflowPlace, BUILT_IN_TASK_CODES, MAX_ATTEMPT, MAX_EVENT_CUSTOM_CODE_CHARS,
     MAX_EVENT_QUEUE_NAME_CHARS, MAX_EVENT_TASK_NAME_CHARS, MAX_EVENT_TRACE_CARRIER_CHARS,
     MAX_EVENT_WORKER_ID_CHARS, MAX_RETRY_COUNT, MAX_SLOT_INDEX, MAX_TASK_RETRIES,
 };
@@ -66,7 +66,7 @@ pub use crate::worker::executor::protocol::StopReason;
 
 /// The version of the event contract: its event types, their fields and the
 /// closed types that the fields hold.
-pub const EVENT_CONTRACT_VERSION: u32 = 9;
+pub const EVENT_CONTRACT_VERSION: u32 = 10;
 
 /// The event contract, as `horsies-codegen` renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,7 @@ pub const EVENT_VALUE_TYPES: &[NamedType] = &[
     <WorkerDecision as EventNamedValue>::NAMED,
     <RunTrace as EventNamedValue>::NAMED,
     <WorkflowPlace as EventNamedValue>::NAMED,
+    <LostClaimEnd as EventNamedValue>::NAMED,
     <AttemptEnd as EventNamedValue>::NAMED,
     <AttemptRecord as EventNamedValue>::NAMED,
     <RecoveryAction as EventNamedValue>::NAMED,

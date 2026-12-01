@@ -37,6 +37,34 @@ describe("the runtime of a run", () => {
     assert.deepEqual(operator.runtime.signal.reason, { cause: "OPERATOR" });
   });
 
+  test("the signal fires with CLAIM_LOST, and the first cause stays", () => {
+    const lost = tableRun();
+
+    lost.table.cancel(lost.runKey, "CLAIM_LOST");
+    lost.table.cancel(lost.runKey, "DEADLINE");
+    assert.deepEqual(lost.runtime.signal.reason, { cause: "CLAIM_LOST" });
+
+    const deadlineFirst = tableRun();
+
+    deadlineFirst.table.cancel(deadlineFirst.runKey, "DEADLINE");
+    deadlineFirst.table.cancel(deadlineFirst.runKey, "CLAIM_LOST");
+    assert.deepEqual(deadlineFirst.runtime.signal.reason, { cause: "DEADLINE" });
+  });
+
+  test("a stop of spawned work with CLAIM_LOST fires its signal with that cause", () => {
+    const signals: AbortSignal[] = [];
+    const native = new FakeRunNative();
+    const { table, runtime } = tableRun(native);
+
+    native.registration = { kind: "registered", workKey: 11n };
+    void runtime.spawn("work", async (signal) => {
+      signals.push(signal);
+      await new Promise<never>(() => undefined);
+    });
+    table.stopWork(11n, "CLAIM_LOST");
+    assert.deepEqual(signals[0]?.reason, { cause: "CLAIM_LOST" });
+  });
+
   test("cancelState before and after a request; a sync read gives the cause before the post", () => {
     const native = new FakeRunNative();
     const { runtime } = tableRun(native);

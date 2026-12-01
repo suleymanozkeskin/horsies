@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 use crate::broker::attempt_writes::RetryPlacement;
 use crate::core::task::error::OperationalCode;
-use crate::events::{AttemptNumber, AttemptStart, MaxRetries, OperatorCancelEnd, RunTrace};
+use crate::events::{
+    AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
+};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelledBody, FailureDetail, ProcessId, ResultEnvelopeText, RunEnd, StopReason,
@@ -337,6 +339,10 @@ pub enum AttemptEnd {
     /// policy `INCLUDE_RUNNING`). The cancel statement wrote the `CANCELLED`
     /// attempt and moved the row; nothing is written.
     Cancelled(CancelledEnd),
+    /// The claim of the run was lost while it ran (recovery or another claim
+    /// took the task), and the worker stopped the run. Nothing is written:
+    /// the row belongs to recovery or to the later claim.
+    ClaimLost(LostClaimEnd),
 }
 
 /// How the worker learned that the deadline of a run ended it.

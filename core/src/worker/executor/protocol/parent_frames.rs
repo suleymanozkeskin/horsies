@@ -381,18 +381,41 @@ pub enum CancelTarget {
     Shared(RunRef),
 }
 
+/// Why the parent stops a run with `cancel_run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelRunCause {
+    /// An operator cancelled the task: the cancel statement moved its row to
+    /// history and recorded the attempt as `CANCELLED`.
+    Operator,
+    /// The claim of the run is lost: recovery or another claim took the
+    /// task. The writes of the run are refused by the fence.
+    ClaimLost,
+}
+
+impl CancelRunCause {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Operator => "operator",
+            Self::ClaimLost => "claim_lost",
+        }
+    }
+}
+
 /// A frame from the worker parent to a child.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParentFrame {
     Init(InitFrame),
     Run(RunFrame),
     SharedRun(SharedRunFrame),
-    /// An operator cancelled the task of a run: the cancel statement moved
-    /// its row to history and recorded the attempt as `CANCELLED`. The child
-    /// gives the cancel to the task code and reports the end of the run as
-    /// cancelled. A cancel of a run that the child does not run (it ended
-    /// while the frame was on its way) is ignored. No body.
-    CancelRun(CancelTarget),
+    /// Stop the run `target` for `cause`: an operator cancelled its task, or
+    /// its claim is lost. The child gives the cancel, with its cause, to the
+    /// task code and reports the end of the run as cancelled. A cancel of a
+    /// run that the child does not run (it ended while the frame was on its
+    /// way) is ignored. No body.
+    CancelRun {
+        target: CancelTarget,
+        cause: CancelRunCause,
+    },
     Events(EventsFrame),
     /// Exit normally. Sent only to a child with no task.
     Stop,
@@ -460,6 +483,7 @@ enum ParentWire<'a> {
     },
     CancelRun {
         target: CancelTargetWire,
+        cause: &'static str,
     },
     Events,
     Stop,
@@ -795,9 +819,10 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
             },
             run.input.as_str().as_bytes(),
         ),
-        ParentFrame::CancelRun(target) => pack(
+        ParentFrame::CancelRun { target, cause } => pack(
             &ParentWire::CancelRun {
                 target: cancel_target_wire(*target),
+                cause: cause.as_str(),
             },
             NO_BODY,
         ),
@@ -827,11 +852,12 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
         "run" => Ok(ParentFrame::Run(decode_run(&fields, body)?)),
         "shared_run" => Ok(ParentFrame::SharedRun(decode_shared_run(&fields, body)?)),
         "cancel_run" => {
-            fields.only(&["kind", "target"])?;
+            fields.only(&["kind", "target", "cause"])?;
             no_body("cancel_run", &body)?;
-            Ok(ParentFrame::CancelRun(decode_cancel_target(
-                &fields.object("target")?,
-            )?))
+            Ok(ParentFrame::CancelRun {
+                target: decode_cancel_target(&fields.object("target")?)?,
+                cause: decode_cancel_run_cause(&fields)?,
+            })
         }
         "events" => {
             fields.only(&["kind"])?;
@@ -866,6 +892,15 @@ fn decode_cancel_target(target: &Fields<'_>) -> Result<CancelTarget, MalformedFr
             }))
         }
         other => Err(target.unknown_kind(other)),
+    }
+}
+
+/// The `cause` of a `cancel_run` frame: `operator` or `claim_lost`.
+fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, MalformedFrame> {
+    match fields.text("cause")? {
+        "operator" => Ok(CancelRunCause::Operator),
+        "claim_lost" => Ok(CancelRunCause::ClaimLost),
+        _ => Err(fields.broken_rule("cause", "is not one of operator, claim_lost")),
     }
 }
 
