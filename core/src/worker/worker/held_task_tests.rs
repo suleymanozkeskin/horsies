@@ -496,6 +496,90 @@ async fn the_stop_waits_for_an_outcome_write_that_is_tried_again() {
     std::fs::remove_dir_all(&dir).expect("remove the test folder");
 }
 
+/// How long the claim statement of the cut-pass test holds its claim of the
+/// row before it commits: the test asks the stop in this time.
+const SLOW_CLAIM_SECS: u32 = 2;
+
+/// A stop asked while the claim statement of a pass runs cuts the pass after
+/// that statement: the row it claimed reaches no child, and the stop returns
+/// it to PENDING before the run of the worker ends, with no wait for its
+/// claim lease. A trigger holds the claim of the row for
+/// [`SLOW_CLAIM_SECS`] and counts it in a sequence (`nextval` is not rolled
+/// back), so the test asks the stop while the claim runs.
+#[tokio::test]
+async fn the_stop_returns_the_rows_of_a_claim_pass_that_it_cut() {
+    let (database, pool) = database().await;
+    sql::raw_sql(&format!(
+        "CREATE SEQUENCE test_claims_started;
+         CREATE FUNCTION test_slow_claim() RETURNS trigger LANGUAGE plpgsql AS $body$
+         BEGIN
+             PERFORM nextval('test_claims_started');
+             PERFORM pg_sleep({SLOW_CLAIM_SECS});
+             RETURN NEW;
+         END
+         $body$;
+         CREATE TRIGGER test_slow_claim BEFORE UPDATE ON horsies_tasks
+             FOR EACH ROW WHEN (OLD.status = 'PENDING' AND NEW.status = 'CLAIMED')
+             EXECUTE FUNCTION test_slow_claim();"
+    ))
+    .execute(&pool)
+    .await
+    .expect("install the slow claim");
+    let dir = test_dir("held-task-cut-pass");
+    let pid_file = dir.join("child.pid");
+    let worker = worker_holding_one_task(
+        AppConfig::from_database_url(
+            database.url(),
+            crate::OutageTolerance::none(),
+            crate::test_support::TEST_KEY_HORIZON,
+        ),
+        &pid_file,
+        SHORT_DRAIN_SECS,
+    )
+    .await;
+    let cancel = worker.cancel_token();
+    let run = tokio::spawn(async move { worker.run().await });
+    let task_id = insert_pending_task(&pool).await;
+    let claims_started = || {
+        let pool = pool.clone();
+        async move {
+            sql::query_scalar::<i64>(
+                "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM test_claims_started",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("read the started claims")
+        }
+    };
+    tokio::time::timeout(WAIT, async {
+        while claims_started().await < 1 {
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the claim of the row starts");
+
+    cancel.cancel();
+    let ended = tokio::time::timeout(STOP_BOUND, run)
+        .await
+        .expect("the worker stops within the bound")
+        .expect("the worker task joins");
+
+    assert!(ended.is_ok(), "the worker stopped with an error: {ended:?}");
+    let (status, claimed_by): (String, Option<String>) =
+        sql::query_as("SELECT status::text, claimed_by_worker_id FROM horsies_tasks WHERE id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the row");
+    assert_eq!((status.as_str(), claimed_by), ("PENDING", None));
+    assert_eq!(claims_started().await, 1, "the row was claimed once");
+    assert!(!pid_file.exists(), "no child took the run of the cut pass");
+    pool.close().await;
+    database.drop().await;
+    std::fs::remove_dir_all(&dir).expect("remove the test folder");
+}
+
 /// The poll interval of the worker of the liveness gate test: the least
 /// that the config takes, so a claim that the gate lets through happens
 /// within a short wait.

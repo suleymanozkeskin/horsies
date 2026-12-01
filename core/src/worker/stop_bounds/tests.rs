@@ -121,13 +121,13 @@ fn end_writes(profile: &Profile) -> EndWriteBounds {
 }
 
 /// The claim budget of the test workers: below the chunk size of the settle
-/// and of the return of a pass, so a pass has at most four statements.
+/// and of the return of a pass, so each step of a pass is one statement.
 const TEST_CLAIM_BUDGET: usize = 16;
 
-/// The claim pass bound of a worker of `profile`, as `Worker::run` derives
-/// it: units of parent work of one runner heartbeat interval (`I`).
-fn claim_pass(profile: &Profile) -> ClaimPassBound {
-    ClaimPassBound::of_worker(
+/// The claim work of a worker of `profile`, as `Worker::run` derives it:
+/// units of parent work of one runner heartbeat interval (`I`).
+fn stop_claims(profile: &Profile) -> StopClaims {
+    StopClaims::of_worker(
         NonZeroUsize::new(TEST_CLAIM_BUDGET).expect("a claim budget above zero"),
         seconds(profile.interval_s),
     )
@@ -135,7 +135,7 @@ fn claim_pass(profile: &Profile) -> ClaimPassBound {
 
 fn stop_bounds(profile: &Profile) -> StopBounds {
     StopBounds::of_worker(
-        claim_pass(profile),
+        stop_claims(profile),
         seconds(profile.drain_timeout_s),
         end_writes(profile),
     )
@@ -171,11 +171,11 @@ fn the_steps_after_the_batcher_close_are_bounded_by_each_step() {
     );
 }
 
-/// A claim pass of a budget up to the chunk size runs at most four
-/// statements, each within `I` + `E`; a larger budget adds one settle and
-/// one return statement per chunk.
+/// A cut claim pass ends with the step in flight: one statement within
+/// `I` + `E` for a claim budget up to the chunk size, one more per chunk
+/// above it.
 #[test]
-fn a_claim_pass_is_bounded_by_each_of_its_statements() {
+fn a_claim_pass_is_bounded_by_the_step_in_flight() {
     let bound = |budget: usize, interval_s: u64| {
         ClaimPassBound::of_worker(
             NonZeroUsize::new(budget).expect("a claim budget above zero"),
@@ -183,43 +183,67 @@ fn a_claim_pass_is_bounded_by_each_of_its_statements() {
         )
         .get()
     };
-    assert_eq!(bound(1, 1), seconds(44));
-    assert_eq!(bound(16, 30), seconds(160));
-    assert_eq!(bound(MAX_SETTLED_CLAIMS, 30), seconds(160));
-    assert_eq!(bound(MAX_SETTLED_CLAIMS + 1, 30), seconds(240));
+    assert_eq!(bound(1, 1), seconds(11));
+    assert_eq!(bound(16, 30), seconds(40));
+    assert_eq!(bound(MAX_SETTLED_CLAIMS, 30), seconds(40));
+    assert_eq!(bound(MAX_SETTLED_CLAIMS + 1, 30), seconds(80));
     assert_eq!(MAX_SETTLED_CLAIMS, MAX_RELEASED_CLAIMS);
 }
 
+/// The release of the rows still claimed is one statement of `B` + 1 rows
+/// below a budget of 10,000, so its batch comes back short; above, one
+/// statement per 10,000 rows.
+#[test]
+fn the_release_of_the_claimed_rows_reaches_a_short_batch_within_its_statements() {
+    let release = |budget: usize| {
+        OwnClaimsRelease::of_worker(
+            NonZeroUsize::new(budget).expect("a claim budget above zero"),
+            seconds(30),
+        )
+    };
+    let small = release(16);
+    assert_eq!(small.batch().get(), 17);
+    assert_eq!(small.statements().get(), 1);
+    assert_eq!(small.bound(), seconds(40));
+    let at_limit = release(9_999);
+    assert_eq!(at_limit.batch().get(), 10_000);
+    assert_eq!(at_limit.statements().get(), 1);
+    let above = release(25_000);
+    assert_eq!(above.batch().get(), 10_000);
+    assert_eq!(above.statements().get(), 3);
+    assert_eq!(above.bound(), seconds(120));
+}
+
 /// The fast profile (`T` = 8 s, `I` = 1 s, `F` = 30 s, a 10 s drain): the
-/// held span `min(RB, F)` = 25 s sets the drain, 35 s; the claim pass is
-/// 4 × (1 s + 10 s) = 44 s.
+/// held span `min(RB, F)` = 25 s sets the drain, 35 s; the claim pass and
+/// the release of the claimed rows are 1 s + 10 s each.
 #[test]
 fn the_fast_profile() {
     assert_row(
         &with_outage(FAST, tolerate(8)),
         25_000,
         35_000,
-        181_500,
-        211_500,
+        159_500,
+        189_500,
     );
 }
 
 /// With no outage tolerance no end is held: the drain is `I` + `E`.
 #[test]
 fn the_fast_profile_with_no_outage_tolerance() {
-    assert_row(&FAST, 17_000, 11_000, 157_500, 187_500);
+    assert_row(&FAST, 17_000, 11_000, 135_500, 165_500);
 }
 
 /// Default bounds, one host (`T` = 60 s): span 95 s, drain 105 s; the claim
-/// pass is 4 × (30 s + 10 s) = 160 s.
+/// pass and the release of the claimed rows are 30 s + 10 s each.
 #[test]
 fn default_bounds_with_one_host() {
     assert_row(
         &with_outage(DEFAULT_ONE_HOST, tolerate(60)),
         95_000,
         105_000,
-        657_500,
-        687_500,
+        577_500,
+        607_500,
     );
 }
 
@@ -231,23 +255,23 @@ fn default_bounds_with_two_hosts() {
         connect_bound_s: 20,
         ..with_outage(DEFAULT_ONE_HOST, tolerate(60))
     };
-    assert_row(&profile, 115_000, 125_000, 677_500, 707_500);
+    assert_row(&profile, 115_000, 125_000, 597_500, 627_500);
 }
 
 /// Default bounds with no outage tolerance: the drain is `I` + `E` = 40 s.
 #[test]
 fn default_bounds_with_no_outage_tolerance() {
-    assert_row(&DEFAULT_ONE_HOST, 35_000, 40_000, 592_500, 622_500);
+    assert_row(&DEFAULT_ONE_HOST, 35_000, 40_000, 512_500, 542_500);
 }
 
 /// While stale RUNNING recovery is on, a worker takes no tolerance whose
 /// held span exceeds half of the running stale threshold (150 s at default
-/// bounds). So with default bounds the worker stop bound is at most 742.5 s,
+/// bounds). So with default bounds the worker stop bound is at most 662.5 s,
 /// whatever the tolerance and the host count. The largest span is 140 s
 /// with one host (the beat window caps the tolerance at 105 s) and 150 s
 /// with two.
 #[test]
-fn the_worker_stop_bound_at_default_bounds_is_at_most_742_5_s_for_any_tolerance() {
+fn the_worker_stop_bound_at_default_bounds_is_at_most_662_5_s_for_any_tolerance() {
     let mut largest_spans = Vec::new();
     for connect_bound_s in [10, 20, 30] {
         let mut largest = Duration::ZERO;
@@ -261,7 +285,7 @@ fn the_worker_stop_bound_at_default_bounds_is_at_most_742_5_s_for_any_tolerance(
             };
             let span = end_writes(&profile).held_span.get();
             assert!(span <= seconds(150), "{connect_bound_s} s, {outage_s} s");
-            assert!(stop_bounds(&profile).worker_stop() <= millis(742_500));
+            assert!(stop_bounds(&profile).worker_stop() <= millis(662_500));
             largest = largest.max(span);
         }
         largest_spans.push(largest);
@@ -298,18 +322,26 @@ fn the_drain_is_the_longest_end_write_bound_plus_the_cancel_end() {
 }
 
 /// The lock release bound adds the claim pass, the pool drain, the outcome
-/// write drain, the batcher close and `K`; the worker stop bound adds the
-/// spawner stop.
+/// write drain, the batcher close, the release of the claimed rows and `K`;
+/// the worker stop bound adds the spawner stop.
 #[test]
 fn the_stop_bounds_add_the_steps_of_the_stop_in_order() {
     let drain = OutcomeWriteDrain::of_length(seconds(40));
-    let release = lock_release_bound(ClaimPassBound::of_length(seconds(7)), seconds(10), drain);
+    let claims = StopClaims {
+        claim_pass: ClaimPassBound::of_length(seconds(7)),
+        own_claims: OwnClaimsRelease::of_worker(
+            NonZeroUsize::new(16).expect("sixteen"),
+            seconds(2),
+        ),
+    };
+    let release = lock_release_bound(claims, seconds(10), drain);
     assert_eq!(
         release,
         seconds(7)
             + seconds(10)
             + seconds(40)
             + FINALIZE_BATCH_CLOSE_TIMEOUT
+            + seconds(12)
             + STOP_STEPS_AFTER_BATCHER_CLOSE
     );
     assert_eq!(worker_stop_bound(release), release + SPAWNER_STOP_WAIT);
@@ -319,9 +351,10 @@ fn the_stop_bounds_add_the_steps_of_the_stop_in_order() {
 #[test]
 fn the_boot_line_names_the_stop_grace() {
     let line = stop_bounds(&with_outage(DEFAULT_ONE_HOST, tolerate(60))).boot_line();
-    assert!(line.contains("ends within 687.50s"), "{line}");
-    assert!(line.contains("stop grace of at least 688s"), "{line}");
-    assert!(line.contains("claim pass 160s"), "{line}");
+    assert!(line.contains("ends within 607.50s"), "{line}");
+    assert!(line.contains("stop grace of at least 608s"), "{line}");
+    assert!(line.contains("claim pass 40s"), "{line}");
+    assert!(line.contains("release of claimed rows 40s"), "{line}");
     assert!(line.contains("outcome write drain 105s"), "{line}");
 }
 

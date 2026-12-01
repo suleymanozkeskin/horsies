@@ -4,7 +4,8 @@
 //!
 //! The stop runs in this order (`Worker::serve`):
 //! 1. The claim loop ends. A claim pass that runs when the stop is asked
-//!    ends first ([`ClaimPassBound`]).
+//!    ends after the step it is in ([`ClaimPassBound`]); its claimed rows
+//!    are not dispatched.
 //! 2. The pools stop within the `drain_timeout` of the profile. Every end
 //!    is read by then.
 //! 3. The outcome write drain ([`OutcomeWriteDrain`]) waits for the end
@@ -16,21 +17,25 @@
 //!    this bound.
 //! 4. The finalize batcher closes within
 //!    [`FINALIZE_BATCH_CLOSE_TIMEOUT`] (`E`).
-//! 5. The steps up to the release of the liveness lock
+//! 5. The rows still CLAIMED by the worker go back to their queue
+//!    ([`OwnClaimsRelease`]): the rows of a cut claim pass, a claim whose
+//!    commit was unknown, and any claim whose release failed.
+//! 6. The steps up to the release of the liveness lock
 //!    ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]).
-//! 6. The spawner thread reaps every child ([`SPAWNER_STOP_WAIT`]).
+//! 7. The spawner thread reaps every child ([`SPAWNER_STOP_WAIT`]).
 //!
-//! The lock release bound covers steps 1 to 5: the worker writes it into its
+//! The lock release bound covers steps 1 to 6: the worker writes it into its
 //! liveness row at each take, and the drain wait of a release line advance
-//! reads it there. The worker stop bound covers steps 1 to 6: a process
+//! reads it there. The worker stop bound covers steps 1 to 7: a process
 //! supervisor that gives the worker a shorter stop grace kills it with
 //! held ends, which then go to stale recovery.
 
 use std::time::Duration;
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use crate::broker::claims::MAX_RELEASED_CLAIMS;
+use crate::broker::stale_recovery::{RecoveryBatch, RECOVERY_BATCH_LIMIT};
 use crate::broker::workflow_claim_settle::MAX_SETTLED_CLAIMS;
 use crate::core::config::ResolvedHeldResults;
 use crate::db::{SESSION_LOCK_STATEMENT_BOUND, WORST_END_AFTER_DEADLINE};
@@ -66,14 +71,10 @@ pub(crate) const STOP_STEPS_AFTER_BATCHER_CLOSE: Duration = HandlerChildBounds::
     .saturating_add(LIVENESS_WATCH_INTERVAL)
     .saturating_add(SESSION_LOCK_STATEMENT_BOUND.saturating_mul(STOP_SESSION_STATEMENTS));
 
-/// The statements of a claim pass that run once in every pass that reaches
-/// them: the claim statement, and the start count of the rows held for
-/// their queue cap.
-const CLAIM_PASS_SINGLE_STATEMENTS: usize = 2;
-
 /// The longest time a claim pass that runs when the stop is asked takes to
-/// end: the claim loop reads the stop only between two passes. Built only
-/// by [`ClaimPassBound::of_worker`].
+/// end. The pass reads the stop after each step and runs no later step
+/// (`claim_for_dispatch`), so only the step in flight ends. Built only by
+/// [`ClaimPassBound::of_worker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClaimPassBound(Duration);
 
@@ -82,19 +83,19 @@ impl ClaimPassBound {
     /// `claim_budget` (`B`) and whose units of parent work have the deadline
     /// `work_bound` (one runner heartbeat interval on the worker pool). Pure.
     ///
-    /// A pass claims at most `B` rows and runs its statements one after the
-    /// other: the claim statement; the settle of the claimed workflow tasks,
-    /// one statement per [`MAX_SETTLED_CLAIMS`] rows; the return of the rows
-    /// of another class, one statement per [`MAX_RELEASED_CLAIMS`] rows; the
-    /// start count of the held rows. Each statement ends by its deadline
+    /// The longest step is one statement for a pass of up to 1,000 rows: the
+    /// claim, the start count, the settle of the claimed workflow tasks (one
+    /// statement per [`MAX_SETTLED_CLAIMS`] rows) or the return of the rows
+    /// of another class (one statement per [`MAX_RELEASED_CLAIMS`] rows). A
+    /// pass claims at most `B` rows. Each statement ends by its deadline
     /// plus `E` ([`WORST_END_AFTER_DEADLINE`]), a reply in the cancel grace
     /// included.
     pub(crate) fn of_worker(claim_budget: NonZeroUsize, work_bound: Duration) -> ClaimPassBound {
-        let statements = CLAIM_PASS_SINGLE_STATEMENTS
-            .saturating_add(claim_budget.get().div_ceil(MAX_SETTLED_CLAIMS))
-            .saturating_add(claim_budget.get().div_ceil(MAX_RELEASED_CLAIMS));
-        let per_statement = work_bound.saturating_add(WORST_END_AFTER_DEADLINE);
-        ClaimPassBound(per_statement.saturating_mul(u32::try_from(statements).unwrap_or(u32::MAX)))
+        let statements = claim_budget
+            .get()
+            .div_ceil(MAX_SETTLED_CLAIMS)
+            .max(claim_budget.get().div_ceil(MAX_RELEASED_CLAIMS));
+        ClaimPassBound(statements_bound(statements, work_bound))
     }
 
     /// A claim pass bound of `length`, for the tests of the stop.
@@ -106,6 +107,65 @@ impl ClaimPassBound {
     /// The length of the bound.
     pub(crate) const fn get(self) -> Duration {
         self.0
+    }
+}
+
+/// `statements` statements one after the other, each within `work_bound`
+/// plus `E`. Pure.
+fn statements_bound(statements: usize, work_bound: Duration) -> Duration {
+    work_bound
+        .saturating_add(WORST_END_AFTER_DEADLINE)
+        .saturating_mul(u32::try_from(statements).unwrap_or(u32::MAX))
+}
+
+/// The release of the rows still CLAIMED by the worker at its stop: up to
+/// `statements` requeue statements of `batch` rows each, each within the
+/// deadline of a unit of parent work plus `E`. Built only by
+/// [`OwnClaimsRelease::of_worker`].
+///
+/// The worker holds at most its claim budget `B` of claimed rows, so the
+/// statements of `batch` = `min(B + 1, 10,000)` rows reach a short batch,
+/// the sign that no row is left, within `ceil((B + 1) / batch)` statements:
+/// one for a budget below 10,000.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnClaimsRelease {
+    batch: RecoveryBatch,
+    statements: NonZeroU32,
+    bound: Duration,
+}
+
+impl OwnClaimsRelease {
+    /// The release of a worker whose claim budget is `claim_budget` and
+    /// whose units of parent work have the deadline `work_bound`. Pure.
+    pub(crate) fn of_worker(claim_budget: NonZeroUsize, work_bound: Duration) -> OwnClaimsRelease {
+        let rows = claim_budget.get().saturating_add(1);
+        let limit = usize::try_from(RECOVERY_BATCH_LIMIT).unwrap_or(usize::MAX);
+        let batch_rows = rows.min(limit);
+        let Some(batch) = RecoveryBatch::new(i32::try_from(batch_rows).unwrap_or(i32::MAX)) else {
+            unreachable!("1 to the recovery batch limit is a recovery batch")
+        };
+        let statements = rows.div_ceil(batch_rows);
+        OwnClaimsRelease {
+            batch,
+            statements: NonZeroU32::new(u32::try_from(statements).unwrap_or(u32::MAX))
+                .unwrap_or(NonZeroU32::MIN),
+            bound: statements_bound(statements, work_bound),
+        }
+    }
+
+    /// The rows of one requeue statement.
+    pub(crate) const fn batch(&self) -> RecoveryBatch {
+        self.batch
+    }
+
+    /// The most requeue statements of the release.
+    pub(crate) const fn statements(&self) -> NonZeroU32 {
+        self.statements
+    }
+
+    /// The longest time of the release.
+    pub(crate) const fn bound(&self) -> Duration {
+        self.bound
     }
 }
 
@@ -164,23 +224,44 @@ impl OutcomeWriteDrain {
     }
 }
 
-/// The lock release bound of a worker whose claim pass ends within
-/// `claim_pass`, whose pools drain for `drain_timeout` and whose outcome
-/// writes drain for `drain`: the longest time from its stop until its
-/// liveness lock is free. The rest of a claim pass, the drain of the running
-/// tasks, the outcome write drain, the batcher close
-/// ([`FINALIZE_BATCH_CLOSE_TIMEOUT`]) and the steps after it
+/// The claim work of a worker that its stop bounds: the rest of a claim
+/// pass, and the release of the rows still claimed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StopClaims {
+    pub(crate) claim_pass: ClaimPassBound,
+    pub(crate) own_claims: OwnClaimsRelease,
+}
+
+impl StopClaims {
+    /// The claim work of a worker whose claim budget is `claim_budget` and
+    /// whose units of parent work have the deadline `work_bound`. Pure.
+    pub(crate) fn of_worker(claim_budget: NonZeroUsize, work_bound: Duration) -> StopClaims {
+        StopClaims {
+            claim_pass: ClaimPassBound::of_worker(claim_budget, work_bound),
+            own_claims: OwnClaimsRelease::of_worker(claim_budget, work_bound),
+        }
+    }
+}
+
+/// The lock release bound of a worker whose claim work is `claims`, whose
+/// pools drain for `drain_timeout` and whose outcome writes drain for
+/// `drain`: the longest time from its stop until its liveness lock is free.
+/// The rest of a claim pass, the drain of the running tasks, the outcome
+/// write drain, the batcher close ([`FINALIZE_BATCH_CLOSE_TIMEOUT`]), the
+/// release of the rows still claimed and the steps after it
 /// ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]), in the order of the stop. Pure.
 pub(crate) const fn lock_release_bound(
-    claim_pass: ClaimPassBound,
+    claims: StopClaims,
     drain_timeout: Duration,
     drain: OutcomeWriteDrain,
 ) -> Duration {
-    claim_pass
+    claims
+        .claim_pass
         .get()
         .saturating_add(drain_timeout)
         .saturating_add(drain.get())
         .saturating_add(FINALIZE_BATCH_CLOSE_TIMEOUT)
+        .saturating_add(claims.own_claims.bound())
         .saturating_add(STOP_STEPS_AFTER_BATCHER_CLOSE)
 }
 
@@ -196,7 +277,7 @@ pub(crate) const fn worker_stop_bound(lock_release_bound: Duration) -> Duration 
 /// [`StopBounds::of_worker`]; frozen after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StopBounds {
-    claim_pass: ClaimPassBound,
+    claims: StopClaims,
     drain_timeout: Duration,
     outcome_write_drain: OutcomeWriteDrain,
     lock_release: Duration,
@@ -204,23 +285,27 @@ pub(crate) struct StopBounds {
 }
 
 impl StopBounds {
-    /// The bounds of a worker whose claim pass ends within `claim_pass`,
-    /// whose profile drains for `drain_timeout` and whose end writes have
-    /// `end_writes`. Pure.
+    /// The bounds of a worker whose claim work is `claims`, whose profile
+    /// drains for `drain_timeout` and whose end writes have `end_writes`.
+    /// Pure.
     pub(crate) fn of_worker(
-        claim_pass: ClaimPassBound,
+        claims: StopClaims,
         drain_timeout: Duration,
         end_writes: EndWriteBounds,
     ) -> StopBounds {
         let outcome_write_drain = OutcomeWriteDrain::of_end_writes(end_writes);
-        let lock_release = lock_release_bound(claim_pass, drain_timeout, outcome_write_drain);
+        let lock_release = lock_release_bound(claims, drain_timeout, outcome_write_drain);
         StopBounds {
-            claim_pass,
+            claims,
             drain_timeout,
             outcome_write_drain,
             lock_release,
             worker_stop: worker_stop_bound(lock_release),
         }
+    }
+
+    pub(crate) const fn own_claims(&self) -> OwnClaimsRelease {
+        self.claims.own_claims
     }
 
     pub(crate) const fn outcome_write_drain(&self) -> OutcomeWriteDrain {
@@ -239,15 +324,16 @@ impl StopBounds {
     pub(crate) fn boot_line(&self) -> String {
         format!(
             "the worker stop ends within {:.2}s (claim pass {:.0}s, drain_timeout {:.0}s, \
-             outcome write drain {:.0}s, finalize batcher close {:.0}s, liveness lock release by \
-             {:.2}s, children reaped within {:.0}s more): give the process supervisor a stop \
-             grace of at least {:.0}s, or a stop kills the worker with its held ends, which stale \
-             recovery then ends",
+             outcome write drain {:.0}s, finalize batcher close {:.0}s, release of claimed rows \
+             {:.0}s, liveness lock release by {:.2}s, children reaped within {:.0}s more): give \
+             the process supervisor a stop grace of at least {:.0}s, or a stop kills the worker \
+             with its held ends, which stale recovery then ends",
             self.worker_stop.as_secs_f64(),
-            self.claim_pass.get().as_secs_f64(),
+            self.claims.claim_pass.get().as_secs_f64(),
             self.drain_timeout.as_secs_f64(),
             self.outcome_write_drain.get().as_secs_f64(),
             FINALIZE_BATCH_CLOSE_TIMEOUT.as_secs_f64(),
+            self.claims.own_claims.bound().as_secs_f64(),
             self.lock_release.as_secs_f64(),
             SPAWNER_STOP_WAIT.as_secs_f64(),
             self.worker_stop.as_secs_f64().ceil(),

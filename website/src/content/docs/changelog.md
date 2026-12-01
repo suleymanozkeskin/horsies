@@ -30,21 +30,29 @@ there is no migration contract between pre-1.0 versions.
   the drain is cancelled, and each cancelled end write is logged with its
   task; when an end whose write did not settle is among them, the stop logs
   a defect at error level. The finalize batcher close keeps 10 s, the cancel
-  end of a statement. The lock release bound that each worker records in
-  its liveness row is the claim pass that runs at the stop (each of its
-  statements within `runner_heartbeat_interval_ms` + 10 s: four statements
-  for a claim budget up to 1,000 tasks) + `drain_timeout` + the outcome
-  write drain + 10 s + 82.5 s (the handler child stop with its two kill
+  end of a statement. A claim pass that runs at the stop now ends after the
+  statement it is in: the workflow filter, the class return and the start
+  count do not run, and no row of the pass is dispatched. After the outcome
+  write drain, the stop returns every row still claimed by the worker to
+  its queue (the rows of a cut claim pass, of a claim statement whose commit
+  was unknown, and of a release that failed), so these rows no longer wait
+  for their claim lease. The lock release bound that each worker records in
+  its liveness row is the claim statement in flight
+  (`runner_heartbeat_interval_ms` + 10 s for a claim budget up to 1,000
+  tasks) + `drain_timeout` + the outcome write drain + 10 s + the release of
+  the claimed rows (`runner_heartbeat_interval_ms` + 10 s for a claim budget
+  below 10,000 tasks) + 82.5 s (the handler child stop with its two kill
   waits, the stop of the two watchdogs and two lock statements); the worker
   stop bound adds 30 s for the reap of the children. The worker logs both
   at start. Set the stop grace of the process supervisor (for example
   Kubernetes `terminationGracePeriodSeconds`) to at least the worker stop
-  bound. With the default `drain_timeout` and recovery config it is 622.5 s
-  with no outage tolerance, 687.5 s with a 60 s tolerance on one host, and
-  at most 742.5 s for any tolerance. Breaking (Rust):
-  `worker::worker::OUTCOME_WRITE_DRAIN` is removed, and
+  bound. With the default `drain_timeout` and recovery config it is 542.5 s
+  with no outage tolerance, 607.5 s with a 60 s tolerance on one host, and
+  at most 662.5 s for any tolerance. Breaking (Rust):
+  `worker::worker::OUTCOME_WRITE_DRAIN` is removed;
   `finalize_batch::stop::drain_then_close` and `OutcomeWritesStopped` are no
-  longer public.
+  longer public; `worker::claim_pass::claim_for_dispatch` takes the stop
+  token and returns `ClaimPassEnd` (`Ran` or `CutAtStop`).
 
 - **TypeScript: the idempotency key horizon. Breaking: `idempotencyKeyHorizon`
   is required in `AppConfigInput`.** The horizon is a `Temporal.Duration` in

@@ -27,8 +27,9 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::expiry_and_orphans::expire_pending_pass;
 use crate::broker::pools::{core_pool_for_test_url, unpinged_single_connection_core_pool_for_url};
 use crate::broker::stale_recovery::{
-    finish_stale_attempt, requeue_stale_claims, scan_stale_running, FinishStaleAttempt,
-    RecoveryBatch, StaleEvidence, StaleRetry, StaleRunningThresholds, ThresholdMs,
+    finish_stale_attempt, requeue_own_claims_at_stop, requeue_stale_claims, scan_stale_running,
+    FinishStaleAttempt, RecoveryBatch, StaleEvidence, StaleRetry, StaleRunningThresholds,
+    ThresholdMs,
 };
 use crate::core::lifecycle::outcomes::GuardEvidence;
 use crate::core::lifecycle::{
@@ -1020,6 +1021,75 @@ mod requeue {
         core.close();
         cleanup_tasks(&pool, &[silent, beaten, fresh, orphan, linked]).await;
         cleanup_workflows(&pool, &[workflow_id]).await;
+    }
+}
+
+mod own_claims_at_stop {
+    use super::*;
+
+    /// A seeded row of `worker_id` with `status`, claimed at `generation()`.
+    async fn row_of(pool: &TestPool, worker_id: &str, status: LiveStatus) -> Uuid {
+        seed_task(
+            pool,
+            &TaskSeed {
+                status,
+                holder: Holder::Claim {
+                    worker_id: worker_id.to_owned(),
+                    claimed_at: generation(),
+                },
+                ..TaskSeed::running()
+            },
+        )
+        .await
+    }
+
+    /// At its stop a worker requeues every row it still claims: an old claim
+    /// and a claim of this moment (the rows of a claim pass that the stop
+    /// cut, or of a claim whose commit was unknown) go back to PENDING with
+    /// their claim fields cleared. Its RUNNING row and the claim of another
+    /// worker stay. A batch above the rows comes back short.
+    #[tokio::test]
+    async fn a_stopping_worker_requeues_every_row_it_still_claims() {
+        let pool = pool().await;
+        let core = core_pool_for_test_url(pool.url());
+        let worker_id = format!("stopping-worker-{}", Uuid::new_v4().simple());
+        let old_claim = row_of(&pool, &worker_id, LiveStatus::Claimed).await;
+        let cut_pass_claim = row_of(&pool, &worker_id, LiveStatus::Claimed).await;
+        sql::query("UPDATE horsies_tasks SET claimed_at = NOW() WHERE id = $1")
+            .bind(cut_pass_claim)
+            .execute(&pool)
+            .await
+            .expect("claim the row now");
+        let running = row_of(&pool, &worker_id, LiveStatus::Running).await;
+        let other_worker = row_of(&pool, OTHER_WORKER, LiveStatus::Claimed).await;
+
+        let requeued = requeue_own_claims_at_stop(
+            &core,
+            StatementLog::Off,
+            &worker_id,
+            RecoveryBatch::new(17).expect("17 rows is a recovery batch"),
+        )
+        .await
+        .expect("the requeue of the own claims");
+
+        let mut requeued_ids: Vec<Uuid> = requeued.iter().map(|row| row.task_id).collect();
+        requeued_ids.sort();
+        let mut expected = vec![old_claim, cut_pass_claim];
+        expected.sort();
+        assert_eq!(requeued_ids, expected);
+        let mut statuses = Vec::new();
+        for task_id in [old_claim, cut_pass_claim, running, other_worker] {
+            statuses.push(status_of(&pool, task_id).await);
+        }
+        assert_eq!(statuses, ["PENDING", "PENDING", "RUNNING", "CLAIMED"]);
+        let row = live_row(&pool, cut_pass_claim)
+            .await
+            .expect("the requeued row");
+        for cleared in ["claimed_at", "claimed_by_worker_id", "claim_expires_at"] {
+            assert!(row[cleared].is_null(), "the requeue clears {cleared}");
+        }
+        core.close();
+        cleanup_tasks(&pool, &[old_claim, cut_pass_claim, running, other_worker]).await;
     }
 }
 

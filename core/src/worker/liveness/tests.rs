@@ -142,17 +142,21 @@ fn rule(recovery: LivenessRecovery) -> LivenessRule {
 
 /// The values each take of a test worker writes: this build's line, the
 /// regain bound of [`rule`], no outage tolerance, and the lock release bound
-/// of the default recovery config with no held end: a claim pass of four
-/// statements of `I` = 30 s plus the cancel end, a 300 s drain, and the
-/// outcome write drain `I` plus the cancel end.
+/// of the default recovery config with no held end: a claim pass and a
+/// release of the claimed rows of one statement of `I` = 30 s plus the
+/// cancel end each, a 300 s drain, and the outcome write drain `I` plus the
+/// cancel end.
 fn test_record() -> LivenessRecord {
-    use crate::worker::stop_bounds::{lock_release_bound, ClaimPassBound, OutcomeWriteDrain};
+    use crate::worker::stop_bounds::{lock_release_bound, OutcomeWriteDrain, StopClaims};
     LivenessRecord {
         release_line: crate::broker::release_line::RELEASE_LINE,
         regain_bound: Duration::from_secs(60),
         outage_tolerance: Duration::ZERO,
         lock_release_bound: lock_release_bound(
-            ClaimPassBound::of_length(Duration::from_secs(160)),
+            StopClaims::of_worker(
+                std::num::NonZeroUsize::new(16).expect("sixteen"),
+                Duration::from_secs(30),
+            ),
             Duration::from_secs(300),
             OutcomeWriteDrain::of_length(Duration::from_secs(40)),
         ),
@@ -1155,9 +1159,10 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
             crate::broker::release_line::RELEASE_LINE.as_sql(),
             60_000,
             25_000,
-            // 160 s claim pass + 300 s drain + 40 s outcome write drain +
-            // 10 s batcher close + 82.5 s of the steps after it.
-            592_500,
+            // 40 s claim pass + 300 s drain + 40 s outcome write drain +
+            // 10 s batcher close + 40 s release of the claimed rows + 82.5 s
+            // of the steps after it.
+            512_500,
         )
     );
     started.running.stop().await;
