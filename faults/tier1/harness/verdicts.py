@@ -73,9 +73,15 @@ def execution_mode_matches_marker(
         case _ as unreachable:
             assert_never(unreachable)
 
-L2_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
-L4_FAIL_CLOSED_DOC_REF: Final = 'website/src/content/docs/workers/worker-architecture.md:416'
-L5_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:78'
+L2_DOC_LIMIT_REF: Final = (
+    'website/src/content/docs/workers/heartbeats-recovery.md#stale-running-recovery'
+)
+L4_FAIL_CLOSED_DOC_REF: Final = (
+    'website/src/content/docs/workers/worker-architecture.md#what-it-handles'
+)
+L5_DOC_LIMIT_REF: Final = (
+    'website/src/content/docs/workers/heartbeats-recovery.md#the-claim-lease-of-a-child'
+)
 
 FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77, 79})
 L17_ALLOWED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77})
@@ -1832,7 +1838,9 @@ def decide_l40_verdict(obs: L40Observation) -> VerdictDecision:
 # L44-net-cut & L44-silent-peer: Direct worker network disconnect
 # --------------------------------------------------------------------------- #
 
-L44_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:235'
+L44_DOC_LIMIT_REF: Final = (
+    'website/src/content/docs/workers/heartbeats-recovery.md#recovery-time-after-a-worker-stops'
+)
 L44_HARNESS_KILL_EXIT_CODE: Final = 137
 
 
@@ -2171,7 +2179,9 @@ def decide_l44_socket_verdict(obs: L44SocketObservation) -> VerdictDecision:
 # L45: Worker container CPU quota starvation with CPU-bound ISOLATED children
 # --------------------------------------------------------------------------- #
 
-L45_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:223'
+L45_DOC_LIMIT_REF: Final = (
+    'website/src/content/docs/workers/heartbeats-recovery.md#rule-thresholds-hold-the-heartbeats'
+)
 
 
 @dataclass(frozen=True, slots=True)
