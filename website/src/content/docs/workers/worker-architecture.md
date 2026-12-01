@@ -446,6 +446,73 @@ Children ignore SIGTERM and SIGINT. The worker decides when a child stops, so a 
 
 If the worker process dies, each child stops at once. A child that continues has no way to write its result, and a retry could overlap it. The reaper recovers these rows. See [Recovery Time After a Worker Stops](/horsies/workers/heartbeats-recovery/#recovery-time-after-a-worker-stops).
 
+## Supervisor
+
+A supervisor starts the worker and starts it again after it exits. Horsies has no restart loop of its own. A worker that exits is gone until its supervisor starts it again.
+
+Rules:
+
+- Start the worker again after every exit that you did not ask for. A worker exits with 1, 77, 79 or 82 to fail closed or to give way, and its supervisor starts it again. See [Exit Codes](/horsies/cli/#exit-codes).
+- Wait between restarts. A worker that cannot start exits at once, so a restart with no wait is a tight loop.
+- Never stop the restarts after a number of fast failures. A worker that exits 82 at its start, because an upgrade is in progress, must be started again when the upgrade ends.
+- Set the stop window of the supervisor to at least the worker stop bound. See [Stop Grace of the Supervisor](#stop-grace-of-the-supervisor).
+- Do not exclude exit code 82 from the restart. Exit 82 means that an advance of the release line superseded the worker. See [Exit Code 82](/horsies/cli/#exit-code-82).
+
+### systemd
+
+```ini
+[Unit]
+Description=Horsies Worker
+After=postgresql.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=app
+WorkingDirectory=/app
+ExecStart=/usr/bin/horsies worker myapp.instance:app --profile default
+Restart=always
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=720
+
+[Install]
+WantedBy=multi-user.target
+```
+
+| Setting | Effect |
+| ------- | ------ |
+| `Restart=always` | systemd starts the worker after every exit, whatever the exit code |
+| `RestartSec=5s` | The wait before each restart |
+| `StartLimitIntervalSec=0` in `[Unit]` | Turns off the start limit. The default limit is 5 starts in 10 seconds. Past it, systemd puts the unit in the `failed` state and does not start it again. A worker that exits 82 at its start while an upgrade runs reaches the limit |
+| `TimeoutStopSec` | At least the worker stop bound. The default, 90 seconds, is shorter, and systemd then kills a worker that still drains |
+| `KillMode=mixed` | The signal goes to the worker only. See above |
+
+`StartLimitIntervalSec` belongs in `[Unit]`. In `[Service]` systemd ignores it.
+
+To make the wait grow, set `RestartSteps=` and `RestartMaxDelaySec=` in `[Service]` (systemd 254 and later). For example, `RestartSec=5s`, `RestartSteps=5` and `RestartMaxDelaySec=60s` raise the wait from 5 seconds to 60 seconds in 5 steps.
+
+### Docker
+
+```bash
+docker run --restart unless-stopped --stop-timeout 720 myorg/myapp \
+    horsies worker myapp.instance:app --profile default
+```
+
+- `--restart unless-stopped` starts the container again after every exit, also after a reboot of the host. It does not start a container that you stopped. Docker waits longer between restarts after each fast failure.
+- `--stop-timeout` is the stop window. The default is 10 seconds. Set it to at least the worker stop bound. In Compose, set `stop_grace_period` and `restart: unless-stopped`.
+- Use the exec form of `CMD`, so that the worker gets `SIGTERM`. See [Docker](/horsies/cli/#docker).
+
+### Kubernetes
+
+- Run the workers in a Deployment (or StatefulSet). The pod restart policy of these is `Always`, so the kubelet starts a container again after every exit. It waits longer after each fast failure, up to 5 minutes (`CrashLoopBackOff`). A worker that exits 82 during an upgrade waits in this back-off and starts when the upgrade ends.
+- Set `terminationGracePeriodSeconds` to at least the worker stop bound. See [Observability Deployment](/horsies/observability/deployment/#workers).
+- Do not run a worker as a Job with `restartPolicy: Never`. A Job pod that exits is not replaced for ever. Use a Job only for `horsies upgrade`: see [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/#run-the-upgrade-as-a-kubernetes-job).
+
+### The Stop Bound at Start
+
+The worker logs its stop bound when it starts, for example `the worker stop ends within 662.50s (...): give the process supervisor a stop grace of at least 663s`. Read the number from the log of the deployed profile, and set the stop window of the supervisor from it. The bound changes with `drain_timeout`, the recovery config, the outage tolerance and the hosts in the session URL.
+
 ## Resilience
 
 Workers recover from transient infrastructure failures without operator intervention. Configure via `WorkerResilienceConfig` in `AppConfig`.
