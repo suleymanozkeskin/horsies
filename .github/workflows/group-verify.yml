@@ -1,0 +1,1200 @@
+name: Group Verify
+
+# The full verification of one integration branch: the static checks, the
+# suites of the three clients and the core, the cross-client runs, the docs
+# and the website build, and the revert checks of ci/revert-checks.toml in the
+# tested ref. Started by hand only (ci/README.md):
+#
+#   gh workflow run group-verify.yml --ref program/durable-execution -f ref=integration/group-N
+#
+# Every job checks out the commit that `resolve` reads from `ref` at the start
+# of the run, so a push to the branch during the run changes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to verify (for example integration/group-5)
+        type: string
+        required: true
+
+concurrency:
+  group: group-verify-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+# The Python project is clients/python/. A step that runs uv at the
+# repository root uses its pyproject.toml, uv.lock and .venv. The runtime
+# versions are those of tests.yml and tests-full.yml. website/bun.lock is
+# lockfileVersion 1, which Bun 1.3 reads and writes (the webui job of
+# tests.yml pins 1.3.14 for the same format).
+env:
+  UV_PROJECT: ${{ github.workspace }}/clients/python
+  UV_VERSION: "0.11.14"
+  TYPESCRIPT_NODE_VERSION: "26.13.1"
+  TYPESCRIPT_BUN_VERSION: "1.4.4"
+  WEBSITE_BUN_VERSION: "1.3.14"
+
+jobs:
+  # The commit of `ref`, read once. Every other job checks out this commit.
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Read the commit of the ref
+        id: sha
+        env:
+          TESTED_REF: ${{ inputs.ref }}
+        run: |
+          sha="$(git rev-parse --verify HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "$TESTED_REF is $sha"
+
+  # rustfmt, the workspace check, clippy with -D warnings, the Rust code
+  # blocks of the docs, the feature checks of the client (tests.yml `rust`),
+  # both codegen drift checks and the contract check with the tests of its
+  # tool. The runner is Linux, so the Linux-only code of the core is built.
+  static-checks:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: contract
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      # The contract check compares with the merge base on main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      # rustup is preinstalled on the runner. With no argument it installs the
+      # toolchain and components that rust-toolchain.toml names.
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
+      # needs a Python 3.13 interpreter.
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Point PyO3 at Python 3.13
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
+
+      # Restores the cache of the tests.yml `rust` job on main (same key);
+      # writes no cache.
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust
+          save-if: false
+
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Check formatting of every crate
+        id: fmt
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh fmt cargo fmt --all --check
+
+      - name: Check the workspace with its tests
+        id: workspace-check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh workspace-check cargo check --workspace --tests
+
+      - name: Lint the workspace with clippy
+        id: clippy
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh clippy cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      # Every `rust` block of website/src/content/docs/rust/ and of the Rust
+      # skill files, as a module of the crate.
+      - name: Build the Rust code blocks of the docs and the skill files
+        id: rust-docs-check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh rust-docs-check cargo check -p horsies-docs-check --all-targets
+
+      - name: Check the core without the web feature
+        id: core-no-web
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh core-no-web cargo check -p horsies-core --all-targets
+
+      - name: Check the client with each feature
+        id: client-features
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          group-verify-step.sh client-features bash -euo pipefail -c '
+            cargo check -p horsies --all-targets
+            cargo check -p horsies --all-targets --features web
+            cargo check -p horsies --all-targets --features tokio-postgres
+            cargo check -p horsies --all-targets --features sqlx
+            cargo check -p horsies --all-targets --no-default-features --features otel
+            cargo check -p horsies --all-targets --no-default-features
+          '
+
+      - name: Check the generated Python files
+        id: python-codegen
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh python-codegen cargo run -p horsies-codegen -- check clients/python/horsies
+
+      - name: Check the generated TypeScript files
+        id: typescript-codegen
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh typescript-codegen cargo run -p horsies-typescript-codegen -- check clients/typescript/horsies
+
+      # The base of a manual run is the merge base with origin/main, as in the
+      # contract-check job of tests.yml.
+      - name: Check the contract
+        id: contract-check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+        run: |
+          base="$(git merge-base origin/main HEAD)"
+          group-verify-step.sh contract-check .github/scripts/contract-check.sh "$base"
+
+      - name: Test the contract tool
+        id: contract-tool
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh contract-tool cargo test --locked -p horsies-contract-check
+
+      - name: Disk use
+        if: always()
+        run: df -h /
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The core, its derives, the extension module crate (the Python bridge) and
+  # both generators, on PostgreSQL 16.
+  rust-core:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      # `cargo test -p horsies-python` links libpython; this Python ships the
+      # shared library, and the action puts its folder on LD_LIBRARY_PATH.
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Point PyO3 at Python 3.13
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust
+          save-if: false
+
+      # One core test holds 66 sessions at once
+      # (core/src/sql_tests/baseline_key_reservation_claim.rs); the image's
+      # max_connections of 100 refuses some of them (SQLSTATE 53300).
+      - name: Raise max_connections of the test server to 300
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          for _ in $(seq 1 30); do
+            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
+              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the test server accepts no connection 30 s after its restart" >&2
+          exit 1
+
+      - name: Create the core test database
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres horsies-core
+
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Test the core derives
+        id: core-derive
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh core-derive cargo test -p horsies-core-derive
+
+      - name: Test the core
+        id: core
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
+        run: group-verify-step.sh core cargo test -p horsies-core --features web
+
+      - name: Test the extension module crate
+        id: python-bridge
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh python-bridge cargo test -p horsies-python
+
+      - name: Test the Python generator
+        id: python-generator
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh python-generator cargo test -p horsies-codegen
+
+      - name: Test the TypeScript generator
+        id: typescript-generator
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh typescript-generator cargo test -p horsies-typescript-codegen
+
+      - name: Disk use
+        if: always()
+        run: df -h /
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The Rust client: the examples, the macros with their compile tests
+  # (trybuild), and the client with default and with every feature.
+  rust-client:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust
+          save-if: false
+
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Build the examples
+        id: examples
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh examples cargo build -p horsies-examples --examples
+
+      # The compile-pass and compile-fail cases build a second dependency
+      # tree inside target/; the disk-use step below prints what is left.
+      - name: Test the macros and their compile tests
+        id: macros
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh macros cargo test -p horsies-macros
+
+      - name: Test the client with default features
+        id: client-default
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: group-verify-step.sh client-default cargo test -p horsies
+
+      - name: Test the client with every feature
+        id: client-all-features
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: group-verify-step.sh client-all-features cargo test -p horsies --features web,tokio-postgres,sqlx,otel
+
+      - name: Disk use
+        if: always()
+        run: df -h /
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The end-to-end crates of the Rust client (clients/rust/tests/worker,
+  # support and queue_mismatch), on PostgreSQL 16 (tests-full.yml rust-e2e).
+  rust-e2e:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust-e2e
+          save-if: false
+
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Test the end-to-end crates
+        id: rust-e2e
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: group-verify-step.sh rust-e2e cargo test -p horsies-test-worker -p horsies-test-support -p horsies-queue-mismatch-tests
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # One dev wheel of horsies with horsies._core for Linux x86_64. The python
+  # and crossclient jobs install it (tests.yml python-wheel).
+  python-wheel:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: python-wheel
+          save-if: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      # The dev profile compiles faster and keeps debug assertions and
+      # overflow checks on.
+      - name: Build the dev wheel
+        id: python-wheel
+        env:
+          MATURIN_PEP517_ARGS: --profile dev
+        run: group-verify-step.sh python-wheel uv build clients/python --wheel --python 3.13 --out-dir dist
+
+      - name: Upload the dev wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: horsies-dev-wheel
+          path: dist/horsies-*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The Python client from the dev wheel: strict pyright over the clean
+  # paths, the python blocks of the docs and the skill files, the unit, the
+  # integration (PostgreSQL 16) and the extension module tests. The public
+  # API comparison is left out: it compares with the owner-signed baseline,
+  # and an integration branch carries changes not yet signed.
+  python:
+    needs: [resolve, python-wheel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Download the dev wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: horsies-dev-wheel
+          path: dist
+
+      # The project itself comes from the wheel; every later `uv run` has
+      # --no-sync, so uv does not replace it with a build of the source.
+      - name: Install dependencies and the dev wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          # pytest puts clients/python/ first on sys.path, so `import horsies`
+          # loads the source folder; give it the compiled module of the wheel.
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Typecheck the clean paths
+        id: pyright-clean
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh pyright-clean uv run --no-sync pyright -p clients/python/pyrightconfig.clean.json
+
+      # The extractor writes one file per page; blocks marked "check: skip"
+      # are left out (clients/python/tests/docs_examples/extract.py).
+      - name: Typecheck the python blocks of the docs and the skill files
+        id: python-docs-check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          group-verify-step.sh python-docs-check bash -euo pipefail -c '
+            uv run --no-sync python clients/python/tests/docs_examples/extract.py clients/python/build/doc_examples
+            uv run --no-sync pyright -p clients/python/pyrightconfig.docs.json
+          '
+
+      - name: Run the unit tests
+        id: python-unit
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh python-unit uv run --no-sync pytest clients/python/tests/unit/ -v --tb=short
+
+      - name: Run the integration tests
+        id: python-integration
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: group-verify-step.sh python-integration uv run --no-sync pytest clients/python/tests/integration/ -v --tb=short
+
+      - name: Run the extension module tests
+        id: python-extension
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+        run: group-verify-step.sh python-extension uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The checks of the TypeScript client on Node 26 and Bun 1.4
+  # (clients/typescript/ci/unit.sh): bun check, the linters, the unit tests on
+  # Bun and on Node, the floor compiler, the public API and CLI reports, the
+  # type tests and the docs check of the TypeScript code blocks in every
+  # compiler lane.
+  typescript-unit:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      # No npm step runs, so the action caches no npm folder.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Run the checks of the TypeScript client
+        id: typescript-unit
+        run: group-verify-step.sh typescript-unit clients/typescript/ci/unit.sh
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The dev addon of the TypeScript client for linux-x64-gnu and the check of
+  # its generated declarations. typescript-native and crossclient download it.
+  typescript-addon:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: typescript-addon
+          save-if: false
+
+      # The napi CLI of clients/typescript/bridge/package.json.
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Build the dev addon
+        id: addon-build
+        run: group-verify-step.sh addon-build bun run --cwd clients/typescript/bridge build:dev
+
+      - name: Upload the dev addon
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: typescript-dev-addon
+          path: clients/typescript/bridge/horsies.linux-x64-gnu.node
+          if-no-files-found: error
+          retention-days: 7
+
+      # The generated index.d.ts, type-checked against the declarations of
+      # tests/native-declarations.
+      - name: Check the declarations of the dev addon
+        id: addon-declarations
+        run: group-verify-step.sh addon-declarations bun run --cwd clients/typescript/bridge check:declarations
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The native tests of the TypeScript client on Bun and on Node against
+  # PostgreSQL 18, each runtime on its own new database (tests.yml
+  # typescript-addon).
+  typescript-native:
+    needs: [resolve, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Download the dev addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: typescript-dev-addon
+          path: clients/typescript/bridge
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Create one empty database per runtime
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE horsies_native_bun'
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE horsies_native_node'
+
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Run the native tests on Bun
+        id: native-bun
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies_native_bun
+        run: group-verify-step.sh native-bun bun run --cwd clients/typescript/bridge test:native
+
+      - name: Run the native tests on Node
+        id: native-node
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies_native_node
+        run: group-verify-step.sh native-node bun run --cwd clients/typescript/bridge test:native:node
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # crossclient/: the unit tests of the harnesses, the dual-run snapshot
+  # tests (unit and PostgreSQL), and the parity runs of all three clients
+  # (Python from the dev wheel, Rust from horsies-parity-tests, TypeScript on
+  # Node and Bun with the dev addon), on PostgreSQL 16.
+  crossclient:
+    needs: [resolve, python-wheel, typescript-addon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      HORSIES_PARITY_RUST_BIN: ${{ github.workspace }}/target/debug/horsies-parity
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust-e2e
+          save-if: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Download the dev addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: typescript-dev-addon
+          path: clients/typescript/bridge
+
+      - name: Download the dev wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: horsies-dev-wheel
+          path: dist
+
+      - name: Install the workspace from bun.lock
+        working-directory: clients/typescript
+        run: bun install --frozen-lockfile
+
+      - name: Install the Python dependencies and the dev wheel
+        run: |
+          uv sync --dev --no-install-project
+          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
+          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+
+      - name: Build the Rust side of the parity runs
+        run: cargo build -p horsies-parity-tests
+
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Run the unit tests of the cross-client harnesses
+        id: crossclient-unit
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh crossclient-unit uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/perf/ crossclient/test_*.py -v --tb=short
+
+      - name: Run the dual-run snapshot tests
+        id: dualrun
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh dualrun uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity/snapshot/ -v --tb=short
+
+      # Every side: Python, Rust, TypeScript on Node and on Bun.
+      - name: Run the parity runs of all clients
+        id: parity
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: group-verify-step.sh parity uv run --no-sync pytest -c clients/python/pyproject.toml --rootdir . crossclient/parity --ignore=crossclient/parity/snapshot -v --tb=short
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The website: the contrast gate, the link-check tests and the build, which
+  # starts with `metric-reference.mjs --check` (deploy-docs.yml docs-build).
+  docs-website:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Put the step script on PATH
+        run: echo "$GITHUB_WORKSPACE/.github/scripts" >> "$GITHUB_PATH"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.WEBSITE_BUN_VERSION }}
+
+      - name: Install dependencies
+        working-directory: website
+        run: bun install --frozen-lockfile
+
+      - name: Setup complete
+        id: ready
+        run: echo "setup complete"
+
+      - name: Glass contrast gate
+        id: glass-check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: website
+        run: group-verify-step.sh glass-check bun run glass:check
+
+      - name: Link check tests
+        id: website-test
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: website
+        run: group-verify-step.sh website-test bun run test
+
+      - name: Build the site and check its links and the metric reference
+        id: website-build
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: website
+        run: group-verify-step.sh website-build bun run build
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-${{ github.job }}
+          path: ${{ runner.temp }}/group-verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Reads ci/revert-checks.toml of the tested commit and checks every entry
+  # (.github/scripts/group_verify.py plan). An invalid file fails this job
+  # and skips the revert checks; the suites do not wait for it.
+  revert-plan:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      ids: ${{ steps.plan.outputs.ids }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Plan the revert checks
+        id: plan
+        run: python .github/scripts/group_verify.py plan --file ci/revert-checks.toml
+
+  # One job per entry of ci/revert-checks.toml: the command on the unchanged
+  # tree must pass, the command on the mutated tree must fail
+  # (.github/scripts/group_verify.py run). The job has every toolchain of the
+  # suites and a PostgreSQL 16 server; the command builds what it needs.
+  # max-parallel 8 leaves room under the 20 concurrent jobs of the free plan
+  # for the suite jobs of the same run. An entry runs its command twice, each
+  # run bounded by its timeout_minutes (at most 60), inside the job timeout.
+  revert:
+    name: revert (${{ matrix.id }})
+    needs: [resolve, revert-plan]
+    if: ${{ needs.revert-plan.outputs.count != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        id: ${{ fromJSON(needs.revert-plan.outputs.ids) }}
+    env:
+      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+      MATURIN_PEP517_ARGS: --profile dev
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Install Python 3.13 for PyO3
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Point PyO3 at Python 3.13
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: echo "PYO3_PYTHON=$PYTHON_PATH" >> "$GITHUB_ENV"
+
+      - name: Restore Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: rust
+          save-if: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.TYPESCRIPT_NODE_VERSION }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Raise max_connections of the test server to 300
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          for _ in $(seq 1 30); do
+            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
+              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the test server accepts no connection 30 s after its restart" >&2
+          exit 1
+
+      - name: Run the revert check
+        env:
+          CHECK_ID: ${{ matrix.id }}
+        run: python .github/scripts/group_verify.py run --file ci/revert-checks.toml --id "$CHECK_ID" --out "$RUNNER_TEMP/revert-check"
+
+      - name: Upload the result and the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-revert-${{ matrix.id }}
+          path: ${{ runner.temp }}/revert-check
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # One table of every job and every revert check, in the run summary and
+  # in the artifact group-verify-summary.
+  summary:
+    needs:
+      - resolve
+      - static-checks
+      - rust-core
+      - rust-client
+      - rust-e2e
+      - python-wheel
+      - python
+      - typescript-unit
+      - typescript-addon
+      - typescript-native
+      - crossclient
+      - docs-website
+      - revert-plan
+      - revert
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha || inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Download the logs and the revert results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: group-verify-*
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Write the summary
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLANNED_IDS: ${{ needs.revert-plan.outputs.ids }}
+          TESTED_REF: ${{ inputs.ref }}
+          TESTED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/summary"
+          python .github/scripts/group_verify.py summary --artifacts "$RUNNER_TEMP/artifacts" --out "$RUNNER_TEMP/summary/summary.md"
+
+      - name: Upload the summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: group-verify-summary
+          path: ${{ runner.temp }}/summary/summary.md
+          if-no-files-found: error
+          retention-days: 14
