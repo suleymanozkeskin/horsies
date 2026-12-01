@@ -151,6 +151,8 @@ ends, and the setting that moves the end.
 | Guarantee | Record | Ends | Setting |
 |---|---|---|---|
 | A repeat of a keyed send returns the first task, or a conflict that names it | The key reservation | It holds while the task is live. It ends when the key horizon has passed after the end of the task. The horizon is the key's, else the task's, else the app's, at most 1825 days and at most the period of the retention class of the task | The key horizon ([The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon)); see [Make the Send Repeatable](/horsies/operations/atomic-enqueue-and-topology/#make-the-send-repeatable-with-an-idempotency-key) |
+| A read of the answer of a send or a rerun in the caller's transaction (`command_result`): a key replay, a key conflict or a rerun refusal | The row of `horsies_command_answers` | It expires at its `recorded_at` plus the period of the retention class of the send or rerun. The reaper deletes it. It never expires for the `forever` class. After it, `command_result` answers "not recorded" | The retention of the send or rerun; see [The Answer After the Commit](/horsies/operations/atomic-enqueue-and-topology/#the-answer-after-the-commit) |
+| A read of the answer of a send in the caller's transaction that created the task: `enqueued` | The task itself: its live row, then its history record | As the history record of the task, below | As the history record of the task, below |
 | A start with the same workflow id returns the first workflow | The workflow row | At least `terminal_record_retention_hours` after the end of the workflow: 720 hours (30 days) by default. The next retention sweep deletes it. A workflow that has a live task keeps its row | `terminal_record_retention_hours`; `None` keeps the rows |
 | A read of a finished task: its status, result, error and attempts. A rerun of the task | The task history record. The attempts are archived in it | At least the period of its retention class after the end of the task: 30 days by default. See [Retention classes](#retention-classes) | `queue_retention`, or the retention of the send; `None` keeps the record |
 | A read of the heartbeats of a task | The hourly heartbeat partition | At least `heartbeat_leaf_horizon_hours` after the end of its UTC hour: 6 hours by default, 2 to 48. The next maintenance pass drops it | `heartbeat_leaf_horizon_hours` |
@@ -160,7 +162,13 @@ record of the key or of the outcome.
 
 The key horizon of a task is at most the period of its retention class.
 A key reservation therefore ends no later than the history record of its
-task.
+task. The cap is checked when the app is built (the app and task horizons)
+and at the send (the key's horizon, and a send with a shorter retention
+than the horizon). For the `forever` class the cap is 1825 days.
+
+The rows of `horsies_command_answers` hold about (key replays + key
+conflicts per second) × the period of the class. For the `forever` class
+each replay and each conflict adds one row that never expires.
 
 ## Retention classes
 

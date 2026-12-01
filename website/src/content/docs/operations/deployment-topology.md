@@ -25,13 +25,18 @@ Run horsies on its own PostgreSQL instance, apart from the instance of the appli
 | Commit durability | Each claim pass, attempt start and task end is a commit | The settings of [Settings That Lose No Commit](#settings-that-lose-no-commit) apply to horsies only. They add no standby round trip to the commits of the application |
 | Access | Write access to `horsies_tasks` is the privilege to run tasks | The roles of the instance limit who can write the horsies tables. See [Trust Boundary](/horsies/internals/database-schema/#trust-boundary) |
 
-A send never joins the transaction of its caller, so a dedicated instance changes no send guarantee. See [The Transaction Boundary](#the-transaction-boundary).
+A dedicated instance has a cost for the send. A transaction runs in one database. A send or a rerun in the caller's transaction needs the horsies tables in the database of that transaction, so it is not available when the horsies database is apart from the application database. A plain send is the same on both topologies. See [The Transaction Boundary](#the-transaction-boundary).
 
 ## The Transaction Boundary
 
-A send and a workflow start take a connection from the broker pool and commit alone. The application write and the enqueue are two transactions on every topology. On a dedicated instance, they are also on two servers.
+Two topologies exist. [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/#the-two-topologies) lists what each gives and costs.
 
-Use the pattern of [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/):
+| Topology | Application write and enqueue |
+| -------- | ----------------------------- |
+| Horsies tables in the application database | One transaction, with `send_in` or `rerun_task_in`. See [What Joins a Caller Transaction](/horsies/operations/atomic-enqueue-and-topology/#what-joins-a-caller-transaction) |
+| Separate horsies database (a dedicated instance, or another database) | Two transactions on two databases. A plain send takes a connection from the broker pool and commits alone |
+
+For the second topology, use the pattern of [Atomic Enqueue and Topology](/horsies/operations/atomic-enqueue-and-topology/):
 
 1. Commit the application write. Then send. See [Send After Commit](/horsies/operations/atomic-enqueue-and-topology/#send-after-commit).
 2. Set `resend_on_transient_error`. A retryable enqueue failure is then sent again inside the send call. See [Resend Transient Failures](/horsies/operations/atomic-enqueue-and-topology/#resend-transient-failures).
@@ -81,7 +86,7 @@ With synchronous replication, each commit waits for one round trip to the standb
 
 Each guarantee of [Guarantees](/horsies/concepts/guarantees/) that names "no lost commit" holds only when the databases that it touches keep each acknowledged commit through a failover. The precondition depends on where your application tables are.
 
-**Application tables and horsies tables in one database.** One WAL holds both. A transaction that writes both, such as [a rerun in your transaction](/horsies/operations/rerun-in-your-transaction/), commits and rolls back as one unit. A failover keeps both writes or loses both. It never keeps one. To lose no commit, use the settings of [Settings That Lose No Commit](#settings-that-lose-no-commit) on that database.
+**Application tables and horsies tables in one database.** One WAL holds both. A transaction that writes both, such as [a send in your transaction](/horsies/operations/send-in-your-transaction/) or [a rerun in your transaction](/horsies/operations/rerun-in-your-transaction/), commits and rolls back as one unit. A failover keeps both writes or loses both. It never keeps one. To lose no commit, use the settings of [Settings That Lose No Commit](#settings-that-lose-no-commit) on that database.
 
 **Application tables in another database (a dedicated horsies instance).** Two WALs hold the two writes, and they fail over alone. The send after the commit of your write is a second transaction on the other server. Each case below shows what one lost commit does:
 

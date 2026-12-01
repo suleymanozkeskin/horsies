@@ -1,16 +1,24 @@
 ---
 title: Atomic Enqueue and Topology
 section: shared
-summary: Why a send cannot join the caller's database transaction, and the pattern that replaces it - send after commit, automatic resend, and an idempotency key.
-related: [deployment-topology, ../tasks/sending-tasks, ../rust/tasks/sending-tasks, ../tasks/errors, ../monitoring/action-semantics]
-tags: [operations, topology, enqueue, idempotency, idempotency_key, resend_on_transient_error, transaction]
+summary: The two topologies of the horsies database (horsies tables in the app database, or a separate database), what a send or a rerun in the caller's transaction needs from each, what joins a caller transaction and what does not, and the patterns for a send outside a transaction - send after commit, automatic resend, and an idempotency key.
+related: [deployment-topology, send-in-your-transaction, rerun-in-your-transaction, ../concepts/guarantees, ../configuration/retention-config, ../tasks/sending-tasks, ../rust/tasks/sending-tasks, ../tasks/errors, ../monitoring/action-semantics]
+tags: [operations, topology, enqueue, send_in, rerun_task_in, app_databases, command_result, idempotency, idempotency_key, resend_on_transient_error, transaction, isolation]
 ---
 
 # Atomic Enqueue and Topology
 
-No send and no workflow start takes the caller's database connection. A send opens its own connection from the broker pool and commits on its own. The application write and the enqueue are always two transactions, also when both use the same PostgreSQL database.
+A task can commit with the application write in one transaction. That needs the horsies tables in the database of the application transaction. A plain send does not join the transaction of its caller. It opens its own connection from the broker pool and commits on its own.
 
-The API is on the client pages: [Sending Tasks](/horsies/tasks/sending-tasks/#send-after-a-commit) (Python) and [Sending Tasks](/horsies/rust/tasks/sending-tasks/) (Rust), and [Sending Tasks](/horsies/typescript/tasks/sending-tasks/) (TypeScript).
+The API is on the client pages:
+
+| Client | Send in a transaction | Rerun in a transaction |
+| ------ | --------------------- | ---------------------- |
+| Python | [Send in Your Transaction](/horsies/operations/send-in-your-transaction/) | [Rerun in Your Transaction](/horsies/operations/rerun-in-your-transaction/) |
+| Rust | [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/) | [Rerun in Your Transaction](/horsies/rust/operations/rerun-in-your-transaction/) |
+| TypeScript | [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/) | [Rerun](/horsies/typescript/operations/rerun/) |
+
+The plain send is on [Sending Tasks](/horsies/tasks/sending-tasks/#send-after-a-commit) (Python), [Sending Tasks](/horsies/rust/tasks/sending-tasks/) (Rust) and [Sending Tasks](/horsies/typescript/tasks/sending-tasks/) (TypeScript).
 
 The recommended instance for the horsies database, its connections and its failover limits are on [Deployment Topology](/horsies/operations/deployment-topology/).
 
@@ -18,27 +26,143 @@ The recommended instance for the horsies database, its connections and its failo
 
 Read this page when a task must exist if, and only if, an application write is committed. Examples: a receipt after an order row, a sync job after a status change.
 
-Two failure windows exist:
+Two failure windows exist when the send and the application write are two transactions:
 
 | Order | Failure | Result |
 | ----- | ------- | ------ |
 | Send, then commit | The commit fails | A task exists for a write that did not happen |
 | Commit, then send | The send fails, or the process stops between the two | A write exists without its task |
 
-Horsies closes the first window by one rule: send after commit. Horsies narrows the second window with `resend_on_transient_error` and the idempotency key.
+Two ways close or narrow these windows:
+
+- The horsies tables are in the application database. Send in the caller's transaction. Both windows close: the task and the write commit together, or neither exists.
+- The horsies tables are in a separate database. Send after commit, with `resend_on_transient_error` and an idempotency key. The second window narrows. It does not close.
+
+## The Two Topologies
+
+A PostgreSQL transaction runs in one database. A task send in that transaction writes rows of the horsies tables. The topology decides if those tables are in the database of the application transaction.
+
+| Topology | Where the horsies tables are | Send and rerun in the caller's transaction | Plain send |
+| -------- | ---------------------------- | ------------------------------------------ | ---------- |
+| Horsies tables in the app database | In the database of the application, as `SameAsHorsiesDatabase` (Python), `AppDatabase::same_as_horsies_database()` (Rust) or `AppDatabase.sameAsHorsiesDatabase()` (TypeScript) | Available. The task commits or rolls back with the caller's writes | Available |
+| Separate horsies database | In a database that no application transaction uses. This holds also for a second database on the same PostgreSQL instance | Not available. The send in a transaction on the application database finds no horsies schema | Available. The application write and the enqueue are two transactions |
+
+What the first topology gives:
+
+- One commit for the application write and the task. After the commit, the task exists. After a rollback, or a connection lost before the commit, it does not exist.
+- No window between the write and the send, and no resend logic for that window.
+
+What the first topology costs:
+
+- The horsies write load shares the instance with the application. The claim, the heartbeats, the attempt and the move to history are writes with a high rate of change. See [Use a Dedicated Instance](/horsies/operations/deployment-topology/#use-a-dedicated-instance).
+- The commit durability settings of the horsies tables are the settings of the application database. See [Settings That Lose No Commit](/horsies/operations/deployment-topology/#settings-that-lose-no-commit).
+- A caller transaction that sends holds a read lock on `horsies_release_line` until it ends. A release-line change waits for it. Keep these transactions short. See [What Joins a Caller Transaction](#what-joins-a-caller-transaction).
+- The application role needs the privileges of the horsies functions and tables.
+
+What the separate database gives:
+
+- The connections, the WAL, the autovacuum workers and the commit settings of horsies are apart from the application.
+- The horsies database can have its own replication settings.
+
+What the separate database costs:
+
+- No send or rerun in the caller's transaction. The application write and the enqueue are two transactions, on two databases.
+- The patterns [Send After Commit](#send-after-commit), [Resend Transient Failures](#resend-transient-failures) and [Make the Send Repeatable](#make-the-send-repeatable-with-an-idempotency-key) apply.
+
+A transaction on a database without the horsies schema gets the outcome `HorsiesSchemaMissing` (Python `TaskSendInHorsiesSchemaMissing`, TypeScript `horsiesSchemaMissing`). A transaction on a horsies database of another installation than the app's handle uses gets `TransactionOnOtherDatabase`. Both outcomes write nothing.
+
+A path for the separate database that joins the caller's transaction (an outbox that horsies applies later) is not built. No constructor, no setting and no command for it exist.
 
 ## What Joins a Caller Transaction
 
-One operation takes the caller's connection: the rerun of a terminal task. It runs in the transaction that the caller owns, and it enqueues a rerun of a terminal task. See [Action Semantics](/horsies/monitoring/action-semantics/#task-rerun).
+Two operations take the connection of the caller, in each of the three clients:
 
-No other operation does this:
+| Operation | Python | Rust | TypeScript |
+| --------- | ------ | ---- | ---------- |
+| Send a task | `task.send_in(AppTransaction(connection, database="core"), **inputs)`; `send_in_async` | `send_receipt::send_in(&app, &mut transaction, order_id)` | `app.sendIn({ transaction, database: "core" }, contract, input, options?)` |
+| Rerun a terminal task | `app.rerun_task_in(AppTransaction(connection, database="core"), command, policy)`; `rerun_task_in_async` | `horsies::rerun::rerun_task_in(&app, &mut AppTransaction::new(&mut caller, &core), &command, &policy)` | `app.rerunTaskIn({ transaction, database: "core" }, command, policy)` |
+| Read the answer after the commit | `app.command_result(command_id)`; `command_result_async` | `app.command_result(&command_id)` | `app.commandResult(commandId)` |
 
-- A send and a delayed send take the task arguments only.
-- A workflow start takes an optional workflow id only.
+The app declares the database once, in `AppConfig.app_databases` (Python and Rust) or `appDatabases` (TypeScript). The call names the entry. An undeclared name gives `AppDatabaseNotDeclared` and no statement runs.
+
+No other operation takes the caller's connection:
+
+- A plain send and a delayed send take the task arguments only, and commit alone.
+- A workflow start takes an optional workflow id only, and commits alone.
+- A rerun outside a transaction (`rerun_task`) commits alone.
+
+### The Rules of a Call
+
+- The call commits nothing, rolls back nothing and changes no setting of the caller's transaction.
+- After the caller's `COMMIT`, the task (or the recorded answer) exists, exactly once.
+- After `ROLLBACK`, or a connection lost before `COMMIT`, neither exists. The key reservation of the send does not exist.
+- The statement proves the release line and the installation of the database before it writes. On a mismatch it writes nothing.
+- Every outcome that the statement knows is a returned row, not an SQL error. The caller's transaction stays usable after it.
+- The call never sends again. A retry is the caller's retry of the whole transaction.
+- A call that returns `Queued` has applied its command in the caller's transaction. A refusal that the statement knows never returns `Queued`.
+
+### The Outcomes
+
+| Outcome at the call | What it means | The caller's transaction after it |
+| ------------------- | ------------- | --------------------------------- |
+| `Queued(command_id)` | The task, or the replay of a key, is part of the caller's transaction. The command id is the id of the task | Usable. The commit keeps the task |
+| Refused: key conflict | The key holds another command's task | Usable. A commit records the refusal under `command_id`. A rollback removes it |
+| Refused: retention class not registered | The database has no class row for the retention of the send | Usable. Nothing is written. Send again in a new transaction after the class is registered |
+| Refused (rerun only): source live, source absent, source corrupt, not eligible, input unavailable, input corrupt | The source of the rerun cannot be rerun | Usable. A commit records the refusal under `command_id` |
+| Release line advanced, or not yet advanced | The database admits another release line than this build's | Usable. Nothing is written. Aborted when the function is missing |
+| Transaction on another database | The database of the transaction is a horsies installation that the app's handle did not read | Usable. Nothing is written |
+| App database not declared, transaction not usable, handle connect failed, validation failed, payload too large | The call stopped before any statement | Unchanged |
+| Horsies schema missing, release line not read, statement failed | The driver reported an error | Aborted. Roll back |
+| Row refused | The statement gave a row that does not fit the call | May have written. Roll back |
+
+The retry rule of each error (`NEVER`, `WHOLE_TRANSACTION`, `IN_NEW_TRANSACTION`, `AFTER_LINE_SETTLES`) is a field of the error. The full table is on the client pages. The classes of the `40` and `08` SQLSTATE, the server shutdown states and a lost connection are `WHOLE_TRANSACTION`: roll back and run the whole transaction again.
+
+### The Answer After the Commit
+
+`command_result` answers from the first source that holds the command id:
+
+| Answer | When |
+| ------ | ---- |
+| Applied: enqueued | The task of the command exists, live or in history |
+| Applied: key replayed | An answer row names the first task of the key |
+| Refused | An answer row holds the refusal |
+| Not recorded | The caller's transaction has not committed, it rolled back, the call wrote nothing, or the answer row is past its retention |
+| Pending | Never, for a send or rerun in the caller's transaction on the horsies database |
+
+`Not recorded` is final only after the session of the caller has ended on the server. After a lost reply to the `COMMIT`, `command_result` tells whether the transaction committed.
+
+### Isolation Level
+
+| Isolation level of the caller | Result |
+| ----------------------------- | ------ |
+| `READ COMMITTED` | The claim of a key reads committed state again, up to 3 rounds |
+| `REPEATABLE READ`, `SERIALIZABLE` | The statement reads the snapshot of the caller's transaction. A key that another transaction commits after the snapshot fails the statement with `40001`. The error is retryable with `WHOLE_TRANSACTION`. The retry answers with the key replay or the key conflict |
+| `SERIALIZABLE` | `40001` can also come at the caller's `COMMIT`, outside the call |
+
+One more rule follows from the snapshot. The statement reads the retention classes of the database in the snapshot of the caller. The schema install of the app's handle registers them, on its own connections. A class that the first install registers after the snapshot is not seen. The call is then refused with "retention class not registered".
+
+Install the schema on the app's handle before the first transaction that sends or reruns. The client pages give the call for each client. A first install inside a running caller transaction also waits for the locks that the transaction holds on horsies tables.
+
+### Locks, Time and Wake-up
+
+- A keyed send that claims a new key holds the reservation row until the caller's transaction ends. Another send of the key waits for that end.
+- A keyed send that replays the key, or is refused by it, holds the found reservation `FOR KEY SHARE`. The end of the key's task and other sends of the key do not wait for it.
+- The caller's own `lock_timeout` and `statement_timeout` bound the wait. Horsies sets none in the caller's transaction.
+- The call holds `ACCESS SHARE` on `horsies_release_line` until the transaction ends. A release-line transition waits for it. While it waits, every writer of the fleet queues behind it.
+- The due time of a delayed send counts from the statement, not from the commit. `good_until` is absolute.
+- A worker claims the task only after the commit. The queue wait of the task includes the rest of the caller's transaction.
+- The wake-up of the workers goes out at the commit. A transaction that ran `NOTIFY` cannot `PREPARE TRANSACTION`.
+- A transaction pooler in transaction mode serves the call when the driver runs the statement unnamed. See the client pages for the driver rules.
+
+### Inside a Task Body
+
+Send a follow-up task with an idempotency key made from the id of the running task. After a crash between the commit of the body and the end of the task, the retried body gets the key replay. It does not create a second follow-up.
 
 ## How To
 
 ### Send After Commit
+
+Use this when the horsies tables are not in the database of the application transaction, or when the send is not part of a transaction.
 
 Commit the application transaction. Then send. Handle the error result of the send: after a retryable enqueue failure, repeat the same send with the resend method of the client. The repeat has the same task id and payload.
 
@@ -58,7 +182,7 @@ A resend lives inside one send call. It does not survive a process stop. If the 
 
 ### Make the Send Repeatable with an Idempotency Key
 
-Pass an idempotency key in the send options. Derive the key from the application write, for example `receipt:{order_id}`. A repeat of the same send, from a job rerun or a second process, then returns the first task and does not enqueue a second one, while the key reservation exists. A key reservation can outlive the history record of its task, and then the repeat returns the id of a task whose record is gone: see [Retention](/horsies/configuration/retention-config/).
+Pass an idempotency key in the send options. Derive the key from the application write, for example `receipt:{order_id}`. A repeat of the same send, from a job rerun or a second process, then returns the first task and does not enqueue a second one, while the key reservation exists.
 
 Rules:
 
@@ -67,10 +191,26 @@ Rules:
 | Scope | The task name. Two task names can use the same key |
 | Content | An opaque string. Horsies does not trim, fold case or normalize it |
 | Size | 1 to 255 UTF-8 bytes. A key outside this range is an enqueue failure that is not retryable, and nothing is written |
-| Same key, same command | The handle of the first task. The handle does not show that it was a repeat |
+| Same key, same command | The handle of the first task. The handle does not show that it was a repeat. In a caller's transaction the answer is the key replay |
 | Same key, different command | An idempotency key conflict that names the first task |
+| Rollback of the caller's transaction | The key reservation of a send in that transaction does not exist |
 
-The key holds as long as its task is live (`PENDING`, `CLAIMED` or `RUNNING`). When the task reaches a terminal state, the key horizon starts. During the horizon, the key still returns the first task or a conflict. After the horizon, the key is free for a new request. The horizon is the key's, else the task's, else the app's ([The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon)). A TypeScript rerun takes its own window in `RerunEnqueuePolicy.reservationWindow`, more than 0 and at most 30 days ([Rerun](/horsies/typescript/operations/rerun/)).
+The key holds as long as its task is live (`PENDING`, `CLAIMED` or `RUNNING`). When the task reaches a terminal state, the key horizon starts. During the horizon, the key still returns the first task or a conflict. After the horizon, the key is free for a new request. A send with the key then starts a new task. This is not an error.
+
+The horizon is the key's, else the task's, else the app's ([The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon)).
+
+| Property of the horizon | Value |
+| ----------------------- | ----- |
+| Shortest | 1 microsecond |
+| Longest | 1825 days, and at most the period of the retention class of the task. For the `forever` class, 1825 days |
+| Over the retention of the task | The app does not build, or the send is refused as a validation failure. Nothing is written |
+| A repeat with another horizon | Still a replay. The horizon of the first reservation stays |
+| Judged on | The clock of the database, when the repeat claims the key |
+| Needs | The commit that reserved the key is not lost: synchronous replication, or no failover |
+
+Why the cap: after the history record of the task is gone, a replay names a task that cannot be read. The cap keeps the key from outliving the record. See [Retention](/horsies/configuration/retention-config/#guarantees-that-end-with-retention).
+
+A rerun does not use the key horizon. It takes its own reservation window in `RerunEnqueuePolicy` (`reservation_window`, or `reservationWindow` in TypeScript), more than 0 and at most 30 days. See the rerun page of the client.
 
 The command compared on a repeat includes the task name, queue, priority, kwargs, `good_until`, delay and task options. A repeat with changed kwargs is a conflict, not a replay.
 
@@ -78,8 +218,12 @@ A workflow start has no idempotency key. A start with a fixed workflow id compar
 
 ## Things to Avoid
 
-**Don't send before the commit.** A rollback leaves a task for a write that does not exist.
+**Don't send before the commit with a plain send.** A rollback leaves a task for a write that does not exist. Use a send in the caller's transaction, or send after the commit.
+
+**Don't commit after an error that leaves the transaction aborted.** Roll back, and run the transaction again by the retry rule of the error.
 
 **Don't use a random key.** A key from `uuid4()` differs on each attempt, so it never matches a repeat. Derive the key from data that the attempts share.
 
 **Don't retry an idempotency key conflict.** It is not retryable, and the retry methods refuse it. While the owner task is live, a repeat returns the same error. After the reservation ends, a repeat starts a second task under the key, with the other command. Send the same command as the owner task, or use another key.
+
+**Don't keep a caller transaction open longer than the write needs.** It holds a lock that a release-line transition waits for.
