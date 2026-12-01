@@ -346,6 +346,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Send in Your Transaction', slug: 'rust/operations/send-in-your-transaction' },
 								{ label: 'Rerun in Your Transaction', slug: 'rust/operations/rerun-in-your-transaction' },
 								{ label: 'Async Frameworks', slug: 'rust/guides/async-frameworks' },
 								{ label: 'Send from an HTTP Route', slug: 'rust/guides/send-from-http-route' },

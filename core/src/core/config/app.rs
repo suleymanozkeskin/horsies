@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::app_databases::AppDatabases;
 use super::broker::{PostgresConfig, PostgresConfigError};
 use super::no_member_after_the_tag;
 use super::outage_tolerance::OutageTolerance;
@@ -116,6 +117,15 @@ pub struct AppConfig {
     /// `PayloadMismatch`) are returned immediately.
     #[serde(default)]
     pub resend_on_transient_error: bool,
+
+    /// The app databases of the app, by name: the databases whose
+    /// transactions a send in the caller's transaction joins. The producer
+    /// manifest of the app's handle carries them, so the handle of a worker
+    /// child (a copy of that manifest) resolves the same names. Default:
+    /// none, and every send in a caller's transaction is refused. The JSON
+    /// form is the manifest map, `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}`.
+    #[serde(default)]
+    pub app_databases: AppDatabases,
 }
 
 /// The cluster-wide cap of RUNNING tasks (Python `ClusterCap`,
@@ -289,6 +299,7 @@ impl AppConfig {
             worker_profiles: BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: AppDatabases::none(),
         }
     }
 
@@ -752,6 +763,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         assert!(config.validate().is_empty());
     }
@@ -787,6 +799,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         assert!(config.validate().is_empty());
         config.recovery = RecoveryConfig::default();
@@ -833,6 +846,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
@@ -857,6 +871,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
@@ -881,6 +896,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
@@ -906,6 +922,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert_eq!(errors.len(), 1);
@@ -944,6 +961,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         // custom_queues missing + invalid database url + cluster_wide_cap=0
@@ -973,6 +991,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert!(
@@ -1005,6 +1024,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let errors = config.validate();
         assert!(
@@ -1082,6 +1102,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let output = config.format_for_logging();
         assert!(!output.contains("secret"), "password should be masked");
@@ -1112,6 +1133,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         }
     }
 
@@ -2555,5 +2577,31 @@ EXTRA
             ),
             "{text}"
         );
+    }
+    /// The JSON config reads the app databases as the manifest map, and an
+    /// app that names none declares none.
+    #[test]
+    fn the_json_config_reads_the_app_databases_and_defaults_to_none() {
+        let base = r#""database_outage_tolerance": {"kind": "none"}, "idempotency_key_horizon_micros": 1000000, "database": {"database_url": "postgresql://localhost/db"}"#;
+        let without = serde_json::from_str::<AppConfig>(&format!("{{{base}}}"))
+            .expect("the app databases have a default");
+        assert_eq!(without.app_databases, AppDatabases::none());
+        let declared = serde_json::from_str::<AppConfig>(&format!(
+            r#"{{{base}, "app_databases": {{"core": {{"kind": "SAME_AS_HORSIES_DATABASE"}}}}}}"#
+        ))
+        .expect("a declared set reads");
+        assert_eq!(
+            declared
+                .app_databases
+                .declared("core")
+                .expect("core is declared")
+                .name()
+                .as_str(),
+            "core"
+        );
+        let refused = serde_json::from_str::<AppConfig>(&format!(
+            r#"{{{base}, "app_databases": {{"Core": {{"kind": "SAME_AS_HORSIES_DATABASE"}}}}}}"#
+        ));
+        assert!(refused.is_err(), "a name outside the rule is refused");
     }
 }

@@ -126,6 +126,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         }
     }
 

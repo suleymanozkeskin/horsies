@@ -518,6 +518,10 @@ fn app_config_of(manifest: &WorkerManifest, database: PostgresConfig) -> AppConf
         worker_profiles: manifest.config_profiles(),
         schedule: None,
         resend_on_transient_error: false,
+        // The worker parent sends nothing in a caller's transaction; a task
+        // body sends through the producer manifest of its child, which
+        // carries the app's declared set.
+        app_databases: crate::core::config::app_databases::AppDatabases::none(),
     }
 }
 
