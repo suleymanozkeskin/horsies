@@ -474,8 +474,14 @@ fn child_exit_probe() {
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
     let _blocked_body = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(600)));
     let start_control = |socket| {
-        start_control_thread(socket, FrameReader::new(), 4, exit.clone())
-            .expect("the control thread starts")
+        start_control_thread(
+            socket,
+            FrameReader::new(),
+            4,
+            exit.clone(),
+            super::link::LeaseIntake::HandOnAll,
+        )
+        .expect("the control thread starts")
     };
     match case.to_str() {
         Some("eof") => {

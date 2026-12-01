@@ -313,18 +313,38 @@ def decide_l03_verdict(obs: L3Observation) -> VerdictDecision:
 
 @dataclass(frozen=True, slots=True)
 class L3StartReplyObservation:
+    """Observed public state of a lost ``horsies_start_attempt`` reply fault run."""
+
     total_tasks: int
     completed_tasks: int
     worker_running: bool
     reset_toxic_proven: bool
     dropped_backend_count: int
-    unstarted_running_observed_count: int
+    metrics_scraped: bool
+    unstarted_released_from_running_delta: int
+    unstarted_released_from_claimed_delta: int
+    multi_claim_completed_count: int
+    extra_claims_on_completed_tasks: int
+    single_attempt_completed_count: int
     unstarted_crashed_count: int
     double_body_run_count: int
+    setup_failed: bool = False
 
 
 def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecision:
-    """Decide lost-start-reply verdict (`horsies_start_attempt` reply reset after commit). Pure."""
+    """Decide lost-start-reply verdict (`horsies_start_attempt` reply reset after commit). Pure.
+
+    Proves the fault exercised from public data:
+    - ``horsies_finalize_unstarted_released_total{from="running"}`` delta >= 1
+      (scraped from ``--metrics-listen`` over the row);
+    - at least one completed task with public claim count >= 2, and total extra
+      claims across completed tasks >= ``unstarted_released_from_running_delta``;
+    - 0 unstarted ``WORKER_CRASHED`` tasks, 0 double body runs, all tasks
+      completed on a single attempt (no attempt charged), and worker alive.
+    A zero ``from="running"`` delta (with no crashes/double runs) stays ``NOT_EXERCISED``.
+    """
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
     if obs.total_tasks <= 0 or not obs.reset_toxic_proven:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
     if obs.dropped_backend_count < 1:
@@ -332,18 +352,26 @@ def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecisi
 
     proof = (
         f'reset_peer_verified=True,dropped_backends={obs.dropped_backend_count},'
-        f'unstarted_running_observed={obs.unstarted_running_observed_count},'
+        f'metrics_scraped={obs.metrics_scraped},'
+        f'unstarted_released_running_delta={obs.unstarted_released_from_running_delta},'
+        f'unstarted_released_claimed_delta={obs.unstarted_released_from_claimed_delta},'
+        f'multi_claim_completed={obs.multi_claim_completed_count},'
+        f'extra_claims_on_completed={obs.extra_claims_on_completed_tasks},'
+        f'single_attempt_completed={obs.single_attempt_completed_count}/{obs.total_tasks},'
         f'unstarted_crashed={obs.unstarted_crashed_count},'
         f'double_body_runs={obs.double_body_run_count}'
     )
-    if obs.unstarted_crashed_count > 0:
+    if obs.unstarted_crashed_count > 0 or obs.double_body_run_count > 0 or not obs.worker_running:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-    if obs.unstarted_running_observed_count <= 0:
+    if not obs.metrics_scraped:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if obs.unstarted_released_from_running_delta <= 0:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
     ok = (
         obs.completed_tasks == obs.total_tasks
-        and obs.double_body_run_count == 0
-        and obs.worker_running
+        and obs.single_attempt_completed_count == obs.total_tasks
+        and obs.multi_claim_completed_count >= 1
+        and obs.extra_claims_on_completed_tasks >= obs.unstarted_released_from_running_delta
     )
     return VerdictDecision(
         verdict=Verdict.GREEN if ok else Verdict.RED,

@@ -734,6 +734,7 @@ async fn run_one(
         spawner: shared.spawner.clone(),
         kill_mark: channel.kill_mark(),
         cancel_bell: bell.clone(),
+        claim_lease_line: channel.claim_lease_line(),
     };
     let held = match shared.live.hold(task_id, frame.claimed_at, log, child) {
         Ok(held) => held,
@@ -761,7 +762,12 @@ async fn run_one(
         IsolatedWork::Run => CancelWatch::Watching(&bell, &held),
         IsolatedWork::Refusal(_) => CancelWatch::NotWatching,
     };
-    let parent_frame = ParentFrame::Run(frame);
+    // The lease is computed right before the send, so the child's lease
+    // ends no later than the window of the beat watchdog.
+    let parent_frame = ParentFrame::Run {
+        run: frame,
+        claim_lease: held.claim_lease(),
+    };
     let sent = channel.send(&parent_frame).await;
     // The input is not kept once the frame is written.
     drop(parent_frame);

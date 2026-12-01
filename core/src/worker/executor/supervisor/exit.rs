@@ -4,6 +4,11 @@ use std::fmt;
 
 use crate::worker::executor::protocol::{ChildExitCode, ProcessId, CORE_STOPPED_EXIT_CODE};
 
+/// What the text of a reaped exit adds after the code of a child whose
+/// claim lease ended ([`ChildExitCode::ClaimLeaseEnded`]). The crash end of
+/// each run of that child carries it.
+pub(crate) const CLAIM_LEASE_ENDED_TEXT: &str = "the claim lease ended";
+
 /// The exit of a child that the spawner thread reaped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReapedExit {
@@ -45,7 +50,15 @@ impl ReapedExit {
 impl fmt::Display for ReapedExit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ExitedWith(code) => write!(f, "exit code {code}"),
+            Self::ExitedWith(code) => match self.meaning() {
+                ExitMeaning::Protocol(ChildExitCode::ClaimLeaseEnded) => {
+                    write!(f, "exit code {code} ({CLAIM_LEASE_ENDED_TEXT})")
+                }
+                ExitMeaning::Clean
+                | ExitMeaning::Protocol(_)
+                | ExitMeaning::OtherCode(_)
+                | ExitMeaning::Signal(_) => write!(f, "exit code {code}"),
+            },
             Self::KilledBySignal(signal) => match signal_name(*signal) {
                 Some(name) => write!(f, "signal {signal} ({name})"),
                 None => write!(f, "signal {signal}"),
@@ -122,6 +135,7 @@ impl EndWithoutTask {
                 | ChildExitCode::BootFailed
                 | ChildExitCode::ReparentFailed
                 | ChildExitCode::ProtocolMismatch
+                | ChildExitCode::ClaimLeaseEnded
                 | ChildExitCode::ChildHookFailed,
             )
             | ExitMeaning::Clean

@@ -982,7 +982,9 @@ class TestBootFailureFromException:
         monkeypatch.setattr(threading.Thread, 'start', refuse)
         left, right = socket.socketpair()
         try:
-            result = child_main.start_control_thread(ParentFrameReader(left), ParentFrameInbox())
+            result = child_main.start_control_thread(
+                ParentFrameReader(left), ParentFrameInbox()
+            )
         finally:
             left.close()
             right.close()
@@ -1420,7 +1422,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=2)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 2
-                assert expected == 5
+                assert expected == 6
             case other:
                 pytest.fail(f'a version-2 init frame is a mismatch, got {other!r}')
 
@@ -1430,7 +1432,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=3)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 3
-                assert expected == 5
+                assert expected == 6
             case other:
                 pytest.fail(f'a version-3 init frame is a mismatch, got {other!r}')
 

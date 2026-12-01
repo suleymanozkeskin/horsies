@@ -97,19 +97,22 @@ fn a_version_two_init_frame_is_a_protocol_mismatch() {
 #[test]
 fn the_run_frames_carry_the_stored_trace_carrier() {
     assert_parent_bytes(
-        &ParentFrame::Run(RunFrame {
-            task_id: task_id(T5),
-            task_name: "app.tasks.add".to_owned(),
-            queue_name: default_queue(),
-            attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: whole_second_claim_time(),
-            orphan_self_heal: OrphanSelfHeal::Off,
-            work: IsolatedWork::Run,
-            trace: carrier_trace(),
-            input: TaskInputText::new("{}".to_owned()),
-        }),
+        &ParentFrame::Run {
+            run: RunFrame {
+                task_id: task_id(T5),
+                task_name: "app.tasks.add".to_owned(),
+                queue_name: default_queue(),
+                attempt: AttemptNumber::SMALLEST,
+                max_retries: crate::events::MaxRetries::SMALLEST,
+                worker_id: "worker-1".to_owned(),
+                claimed_at: whole_second_claim_time(),
+                orphan_self_heal: OrphanSelfHeal::Off,
+                work: IsolatedWork::Run,
+                trace: carrier_trace(),
+                input: TaskInputText::new("{}".to_owned()),
+            },
+            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        },
         &framed(
             concat!(
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
@@ -118,28 +121,31 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
                 r#""work":{"kind":"run"},"#,
                 r#""trace":{"kind":"carrier","text":"#,
-                r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"}}"#,
+                r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"claim_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
     );
     assert_parent_bytes(
-        &ParentFrame::SharedRun(SharedRunFrame {
-            dispatch: DispatchNumber::new(4).unwrap(),
-            task_id: task_id(T5),
-            task_name: "app.tasks.fetch".to_owned(),
-            queue_name: default_queue(),
-            attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: whole_second_claim_time(),
-            orphan_self_heal: OrphanSelfHeal::On,
-            work: SharedWork::ThreadTask {
-                timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+        &ParentFrame::SharedRun {
+            run: SharedRunFrame {
+                dispatch: DispatchNumber::new(4).unwrap(),
+                task_id: task_id(T5),
+                task_name: "app.tasks.fetch".to_owned(),
+                queue_name: default_queue(),
+                attempt: AttemptNumber::SMALLEST,
+                max_retries: crate::events::MaxRetries::SMALLEST,
+                worker_id: "worker-1".to_owned(),
+                claimed_at: whole_second_claim_time(),
+                orphan_self_heal: OrphanSelfHeal::On,
+                work: SharedWork::ThreadTask {
+                    timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+                },
+                trace: carrier_trace(),
+                input: TaskInputText::new("{}".to_owned()),
             },
-            trace: carrier_trace(),
-            input: TaskInputText::new("{}".to_owned()),
-        }),
+            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        },
         &framed(
             concat!(
                 r#"{"kind":"shared_run","dispatch":4,"#,
@@ -149,14 +155,15 @@ fn the_run_frames_carry_the_stored_trace_carrier() {
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":true,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
                 r#""trace":{"kind":"carrier","text":"#,
-                r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"}}"#,
+                r#""{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"claim_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
     );
 }
 
-/// The metadata of an isolated run frame with no `trace`.
+/// The metadata of an isolated run frame with no `trace`, and every other
+/// field.
 fn run_meta_without_trace() -> Value {
     json!({
         "kind": "run",
@@ -169,6 +176,7 @@ fn run_meta_without_trace() -> Value {
         "claimed_at": "2026-11-16T09:30:00Z",
         "orphan_self_heal": false,
         "work": {"kind": "run"},
+        "claim_lease": {"kind": "not_enforced"},
     })
 }
 
@@ -289,47 +297,53 @@ fn a_shared_run_frame_without_its_trace_is_refused() {
 #[test]
 fn the_run_frames_carry_the_queue_and_the_attempt() {
     assert_parent_bytes(
-        &ParentFrame::Run(RunFrame {
-            task_id: task_id(T5),
-            task_name: "app.tasks.add".to_owned(),
-            queue_name: QueueName::new("emails".to_owned()).unwrap(),
-            attempt: AttemptNumber::try_from(3).unwrap(),
-            max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: whole_second_claim_time(),
-            orphan_self_heal: OrphanSelfHeal::Off,
-            work: IsolatedWork::Run,
-            trace: RunTrace::NoCarrier,
-            input: TaskInputText::new("{}".to_owned()),
-        }),
+        &ParentFrame::Run {
+            run: RunFrame {
+                task_id: task_id(T5),
+                task_name: "app.tasks.add".to_owned(),
+                queue_name: QueueName::new("emails".to_owned()).unwrap(),
+                attempt: AttemptNumber::try_from(3).unwrap(),
+                max_retries: crate::events::MaxRetries::SMALLEST,
+                worker_id: "worker-1".to_owned(),
+                claimed_at: whole_second_claim_time(),
+                orphan_self_heal: OrphanSelfHeal::Off,
+                work: IsolatedWork::Run,
+                trace: RunTrace::NoCarrier,
+                input: TaskInputText::new("{}".to_owned()),
+            },
+            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        },
         &framed(
             concat!(
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
                 r#""task_name":"app.tasks.add","queue_name":"emails","attempt":3,"max_retries":0,"#,
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
-                r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"}}"#,
+                r#""work":{"kind":"run"},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
     );
     assert_parent_bytes(
-        &ParentFrame::SharedRun(SharedRunFrame {
-            dispatch: DispatchNumber::new(4).unwrap(),
-            task_id: task_id(T5),
-            task_name: "app.tasks.fetch".to_owned(),
-            queue_name: QueueName::new("emails".to_owned()).unwrap(),
-            attempt: AttemptNumber::try_from(2).unwrap(),
-            max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: whole_second_claim_time(),
-            orphan_self_heal: OrphanSelfHeal::Off,
-            work: SharedWork::ThreadTask {
-                timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+        &ParentFrame::SharedRun {
+            run: SharedRunFrame {
+                dispatch: DispatchNumber::new(4).unwrap(),
+                task_id: task_id(T5),
+                task_name: "app.tasks.fetch".to_owned(),
+                queue_name: QueueName::new("emails".to_owned()).unwrap(),
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                max_retries: crate::events::MaxRetries::SMALLEST,
+                worker_id: "worker-1".to_owned(),
+                claimed_at: whole_second_claim_time(),
+                orphan_self_heal: OrphanSelfHeal::Off,
+                work: SharedWork::ThreadTask {
+                    timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+                },
+                trace: RunTrace::NoCarrier,
+                input: TaskInputText::new("{}".to_owned()),
             },
-            trace: RunTrace::NoCarrier,
-            input: TaskInputText::new("{}".to_owned()),
-        }),
+            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        },
         &framed(
             concat!(
                 r#"{"kind":"shared_run","dispatch":4,"#,
@@ -338,7 +352,7 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
                 r#""work":{"kind":"thread_task","timeout_ms":5000},"#,
-                r#""trace":{"kind":"no_carrier"}}"#,
+                r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
             ),
             b"{}",
         ),
@@ -350,35 +364,41 @@ fn the_run_frames_carry_the_queue_and_the_attempt() {
 #[test]
 fn the_largest_attempt_and_queue_name_round_trip_in_both_run_frames() {
     let queue_name = QueueName::new("q".repeat(crate::events::MAX_EVENT_QUEUE_NAME_CHARS)).unwrap();
-    let run = ParentFrame::Run(RunFrame {
-        task_id: task_id(T5),
-        task_name: "t".to_owned(),
-        queue_name: queue_name.clone(),
-        attempt: AttemptNumber::LARGEST,
-        max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: "w".to_owned(),
-        claimed_at: claim_time(),
-        orphan_self_heal: OrphanSelfHeal::Off,
-        work: IsolatedWork::Run,
-        trace: RunTrace::NoCarrier,
-        input: TaskInputText::new("{}".to_owned()),
-    });
-    let shared = ParentFrame::SharedRun(SharedRunFrame {
-        dispatch: DispatchNumber::new(3).unwrap(),
-        task_id: task_id(T5),
-        task_name: "t".to_owned(),
-        queue_name,
-        attempt: AttemptNumber::LARGEST,
-        max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: "w".to_owned(),
-        claimed_at: claim_time(),
-        orphan_self_heal: OrphanSelfHeal::Off,
-        work: SharedWork::ThreadTask {
-            timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+    let run = ParentFrame::Run {
+        run: RunFrame {
+            task_id: task_id(T5),
+            task_name: "t".to_owned(),
+            queue_name: queue_name.clone(),
+            attempt: AttemptNumber::LARGEST,
+            max_retries: crate::events::MaxRetries::SMALLEST,
+            worker_id: "w".to_owned(),
+            claimed_at: claim_time(),
+            orphan_self_heal: OrphanSelfHeal::Off,
+            work: IsolatedWork::Run,
+            trace: RunTrace::NoCarrier,
+            input: TaskInputText::new("{}".to_owned()),
         },
-        trace: RunTrace::NoCarrier,
-        input: TaskInputText::new("{}".to_owned()),
-    });
+        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+    };
+    let shared = ParentFrame::SharedRun {
+        run: SharedRunFrame {
+            dispatch: DispatchNumber::new(3).unwrap(),
+            task_id: task_id(T5),
+            task_name: "t".to_owned(),
+            queue_name,
+            attempt: AttemptNumber::LARGEST,
+            max_retries: crate::events::MaxRetries::SMALLEST,
+            worker_id: "w".to_owned(),
+            claimed_at: claim_time(),
+            orphan_self_heal: OrphanSelfHeal::Off,
+            work: SharedWork::ThreadTask {
+                timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+            },
+            trace: RunTrace::NoCarrier,
+            input: TaskInputText::new("{}".to_owned()),
+        },
+        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+    };
     for frame in [run, shared] {
         let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
         assert_eq!(decode_parent_bytes(&bytes).unwrap(), frame);
@@ -409,6 +429,7 @@ fn shared_run_meta() -> Value {
         "orphan_self_heal": false,
         "work": {"kind": "thread_task", "timeout_ms": 5000},
         "trace": {"kind": "no_carrier"},
+        "claim_lease": {"kind": "not_enforced"},
     })
 }
 
@@ -725,7 +746,7 @@ fn the_init_frame_of_a_handler_child() {
         &ParentFrame::Init(handler_init()),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":5,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":6,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,

@@ -109,7 +109,7 @@ from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     PARENT_GONE_EXIT_CODE,
     HandlerBootFn,
-    ParentFrameReader,
+    ParentFrames,
     _exit_bad_parent_frame,
     _read_rss,
     _send_child_frame,
@@ -754,15 +754,15 @@ def start_handlers(
 
 
 def _read_handler_frames(
-    reader: ParentFrameReader,
+    reader: ParentFrames,
     dispatch: EventDispatch,
     stopped: threading.Event,
 ) -> None:
     """Control thread body: route the events of each ``events`` frame, and
     set ``stopped`` at the stop frame, then end. A cancel frame is ignored:
     the handler child runs no task. A parent that is gone ends the process
-    with ``PARENT_GONE_EXIT_CODE``; a run frame, or a second init frame,
-    with ``BAD_PARENT_FRAME_EXIT_CODE``."""
+    with ``PARENT_GONE_EXIT_CODE``; a run frame, a claim lease frame, or a
+    second init frame, with ``BAD_PARENT_FRAME_EXIT_CODE``."""
     try:
         while True:
             match reader.next_frame():
@@ -775,9 +775,9 @@ def _read_handler_frames(
                     return
                 case core.InitFrame():
                     _exit_bad_parent_frame('Parent sent a second init frame')
-                case core.RunFrame() | core.SharedRunFrame():
+                case core.RunFrame() | core.SharedRunFrame() | core.ClaimLeaseFrame():
                     _exit_bad_parent_frame(
-                        'Parent sent a run frame to the handler child'
+                        'Parent sent a run frame or a claim lease frame to the handler child'
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
@@ -790,7 +790,7 @@ def _read_handler_frames(
 
 
 def start_handler_control_thread(
-    reader: ParentFrameReader,
+    reader: ParentFrames,
     dispatch: EventDispatch,
     stopped: threading.Event,
 ) -> Result[None, BootFailedFrame]:
@@ -847,7 +847,7 @@ def exit_after_handler_stop(
 
 def serve_handler_child(
     sock: socket.socket,
-    reader: ParentFrameReader,
+    reader: ParentFrames,
     init: core.InitFrame,
     kind: core.HandlerChildKind,
     boot: HandlerBootFn,

@@ -2,6 +2,10 @@
 //! that owns them, and the writer thread that sends every child frame in
 //! order.
 //!
+//! The control thread of a task child also records each claim lease when
+//! it reads its frame ([`LeaseIntake`]): the receipt is the start of the
+//! lease, whatever the serve loop does.
+//!
 //! The control thread owns the socket reads, so the end of the parent shows
 //! whatever the task code does: at EOF or a failed read the child exits at
 //! once with the parent-gone code; nothing can save its result, and a run
@@ -11,13 +15,15 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::thread;
+use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot};
 
+use super::claim_lease::ClaimLeaseClock;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, encode_child_frame, ChildFrame, FrameOverBound, FrameReader, ParentFrame,
-    RawFrame, BAD_PARENT_FRAME_EXIT_CODE, PARENT_GONE_EXIT_CODE,
+    decode_parent_frame, encode_child_frame, ChildFrame, ClaimLease, FrameOverBound, FrameReader,
+    ParentFrame, RawFrame, BAD_PARENT_FRAME_EXIT_CODE, PARENT_GONE_EXIT_CODE,
 };
 
 const CONTROL_THREAD_NAME: &str = "horsies-child-control";
@@ -70,15 +76,78 @@ pub(super) fn write_frame(mut socket: &UnixStream, frame: &ChildFrame) -> io::Re
     }
 }
 
-/// Start the control thread: it reads the parent's frames and hands each to
-/// the serve loop, at most `bound` ahead. At EOF or a failed read it ends
-/// the process through `exit` with the parent-gone code; at a bad frame with
-/// the bad-frame code.
+/// What the control thread does with the claim lease of a frame.
+#[derive(Clone)]
+pub(super) enum LeaseIntake {
+    /// A task child: the lease of each run frame is recorded in the clock
+    /// before the run is handed on; a `claim_lease` frame is recorded and
+    /// not handed on.
+    Record(ClaimLeaseClock),
+    /// The handler child: it holds no run, so every frame is handed on and
+    /// its serve loop refuses a lease frame.
+    HandOnAll,
+}
+
+/// The claim lease that a parent frame carries.
+pub(super) enum FrameLease {
+    /// The first lease of a run, in its run frame.
+    OfRun(ClaimLease),
+    /// A `claim_lease` frame: the renewed lease.
+    Renewal(ClaimLease),
+    NoLease,
+}
+
+/// The claim lease of `frame`. Pure.
+pub(super) fn frame_lease(frame: &ParentFrame) -> FrameLease {
+    match frame {
+        ParentFrame::Run { claim_lease, .. } | ParentFrame::SharedRun { claim_lease, .. } => {
+            FrameLease::OfRun(*claim_lease)
+        }
+        ParentFrame::ClaimLease(lease) => FrameLease::Renewal(*lease),
+        ParentFrame::Init(_)
+        | ParentFrame::CancelRun { .. }
+        | ParentFrame::Events(_)
+        | ParentFrame::Stop => FrameLease::NoLease,
+    }
+}
+
+/// Whether the serve loop gets a frame after its lease was taken.
+enum AfterLease {
+    /// Boxed: a parent frame is much larger than the other variant.
+    HandOn(Box<ParentFrame>),
+    /// A renewal that the clock recorded: the serve loop never sees it.
+    Recorded,
+}
+
+/// Record the claim lease of `frame`, received at `received_at`, per
+/// `intake`, and say whether the serve loop gets the frame.
+fn take_lease(intake: &LeaseIntake, frame: ParentFrame, received_at: Instant) -> AfterLease {
+    match (intake, frame_lease(&frame)) {
+        (LeaseIntake::Record(clock), FrameLease::Renewal(lease)) => {
+            clock.receive(lease, received_at);
+            AfterLease::Recorded
+        }
+        (LeaseIntake::Record(clock), FrameLease::OfRun(lease)) => {
+            clock.receive(lease, received_at);
+            AfterLease::HandOn(Box::new(frame))
+        }
+        (LeaseIntake::Record(_), FrameLease::NoLease) | (LeaseIntake::HandOnAll, _) => {
+            AfterLease::HandOn(Box::new(frame))
+        }
+    }
+}
+
+/// Start the control thread: it reads the parent's frames, takes their
+/// claim leases per `lease`, and hands each other frame to the serve loop,
+/// at most `bound` ahead. At EOF or a failed read it ends the process
+/// through `exit` with the parent-gone code; at a bad frame with the
+/// bad-frame code.
 pub(super) fn start_control_thread(
     socket: UnixStream,
     mut reader: FrameReader,
     bound: usize,
     exit: ProcessExit,
+    lease: LeaseIntake,
 ) -> io::Result<mpsc::Receiver<ParentFrame>> {
     let (frames, receiver) = mpsc::channel(bound);
     thread::Builder::new()
@@ -98,12 +167,15 @@ pub(super) fn start_control_thread(
                     }
                 };
                 match decode_parent_frame(&raw.meta, raw.body) {
-                    Ok(frame) => {
-                        if frames.blocking_send(frame).is_err() {
-                            // The serve loop ended; the process is exiting.
-                            return;
+                    Ok(frame) => match take_lease(&lease, frame, Instant::now()) {
+                        AfterLease::Recorded => {}
+                        AfterLease::HandOn(frame) => {
+                            if frames.blocking_send(*frame).is_err() {
+                                // The serve loop ended; the process is exiting.
+                                return;
+                            }
                         }
-                    }
+                    },
                     Err(refusal) => {
                         tracing::error!(error = %refusal, "Parent sent a bad frame: {refusal}");
                         exit.end(BAD_PARENT_FRAME_EXIT_CODE)

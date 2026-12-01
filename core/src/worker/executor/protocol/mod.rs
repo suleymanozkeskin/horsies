@@ -14,8 +14,18 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 5 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
-//! version 4, and gives `cancel_run` its `cause`: `operator` (an operator
+//! Version 6 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 5, and adds the claim lease of the child ([`ClaimLease`]):
+//!
+//! - The run frames (`run`, `shared_run`) carry `claim_lease`: `until` with
+//!   `remaining_ms` (0 to [`MAX_CLAIM_LEASE_MS`]), or `not_enforced`.
+//! - The parent frame `claim_lease` (`lease`, no body) renews the lease of
+//!   every run that the child holds. A child handles it on the thread that
+//!   reads the socket, so a busy serve loop does not delay it.
+//! - A child whose lease ends while it holds a run ends its process with
+//!   [`CLAIM_LEASE_ENDED_EXIT_CODE`]. A child with no run ignores the lease.
+//!
+//! Version 5 kept the framing and the content of version 4, and gave `cancel_run` its `cause`: `operator` (an operator
 //! cancelled the task) or `claim_lost` (the claim of the run is lost, and the
 //! worker stops it). The child gives the cause to the task code; every other
 //! rule of the cancel stays.
@@ -102,9 +112,9 @@ mod values;
 mod tests;
 
 pub use bounds::{
-    AsyncSeats, CancelGraceMs, ExecutorThreads, PoolMaxSize, PoolMinSize, TaskSendPool,
-    TaskTimeoutMs, ThreadSeats, MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS,
-    MAX_BOOT_ERROR_NAME_CHARS, MAX_CANCEL_GRACE_MS, MAX_CHILD_POOL_CONNECTIONS,
+    AsyncSeats, CancelGraceMs, ClaimLeaseMs, ExecutorThreads, PoolMaxSize, PoolMinSize,
+    TaskSendPool, TaskTimeoutMs, ThreadSeats, MAX_BLOCKED_WHERE_CHARS, MAX_BOOT_DETAIL_CHARS,
+    MAX_BOOT_ERROR_NAME_CHARS, MAX_CANCEL_GRACE_MS, MAX_CHILD_POOL_CONNECTIONS, MAX_CLAIM_LEASE_MS,
     MAX_EVENTS_PER_FRAME, MAX_EVENT_HANDLERS, MAX_EVENT_WIRE_BYTES, MAX_EXECUTOR_THREADS,
     MAX_FAILURE_DETAIL_CHARS, MAX_HANDLER_NAME_CHARS, MAX_LEFTOVER_NAME_CHARS,
     MAX_LEFTOVER_TASK_NAMES, MAX_PRELOAD_REASON_CHARS, MAX_REFUSAL_REASON_CHARS,
@@ -121,9 +131,9 @@ pub use child_frames::{
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
     ChildExitCode, BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
-    CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, MEMORY_LIMIT_EXIT_CODE,
-    PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, REPARENT_FAILED_EXIT_CODE,
-    STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
+    CHILD_HOOK_FAILED_EXIT_CODE, CLAIM_LEASE_ENDED_EXIT_CODE, CORE_STOPPED_EXIT_CODE,
+    MEMORY_LIMIT_EXIT_CODE, PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE,
+    REPARENT_FAILED_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 pub use header::{
     parse_header, EncodedFrame, FrameEncodeError, FrameOverBound, FrameSizes, HEADER_BYTES,
@@ -132,10 +142,10 @@ pub use header::{
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
 pub use parent_frames::{
     decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
-    ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame, HandlerChild,
-    InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram,
-    RunFrame, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild, SharedWork,
-    StoredOptionsRefusal, TaskKind,
+    ChildKind, ChildLogLevel, ChildPool, ChildProgram, ClaimLease, DatabaseUrl, EventsFrame,
+    HandlerChild, InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal,
+    PythonProgram, RunFrame, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild,
+    SharedWork, StoredOptionsRefusal, TaskKind,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,
@@ -155,4 +165,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;

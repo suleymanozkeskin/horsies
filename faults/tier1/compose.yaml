@@ -156,6 +156,8 @@ services:
       - worker
       - --profile
       - fault-worker
+      - --metrics-listen
+      - 0.0.0.0:9100
     networks:
       - fault_net
 
@@ -219,6 +221,8 @@ services:
       - worker
       - --profile
       - fault-worker
+      - --metrics-listen
+      - 0.0.0.0:9100
     networks:
       - fault_net
 

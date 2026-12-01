@@ -3585,7 +3585,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "RunFrame",
         doc: "Run one task in an isolated child. The parent holds the deadline.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("task_id", "uuid.UUID"), property("task_name", "str"), property("queue_name", "str"), property("attempt", "int"), property("max_retries", "int"), property("worker_id", "str"), property("claimed_at", "datetime.datetime"), property("orphan_self_heal", "bool"), property("work", "Literal['RUN'] | StoredOptionsRefused"), property("trace", "StoredTraceCarrier | Literal['NO_CARRIER']"), property("input", "str")],
+        properties: &[property("task_id", "uuid.UUID"), property("task_name", "str"), property("queue_name", "str"), property("attempt", "int"), property("max_retries", "int"), property("worker_id", "str"), property("claimed_at", "datetime.datetime"), property("orphan_self_heal", "bool"), property("work", "Literal['RUN'] | StoredOptionsRefused"), property("trace", "StoredTraceCarrier | Literal['NO_CARRIER']"), property("input", "str"), property("claim_lease", "ClaimLeaseUntil | Literal['NOT_ENFORCED']")],
         methods: &[],
     },
     StubClass {
@@ -3606,7 +3606,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "SharedRunFrame",
         doc: "Run one task on a free seat of a shared child.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("dispatch", "int"), property("task_id", "uuid.UUID"), property("task_name", "str"), property("queue_name", "str"), property("attempt", "int"), property("max_retries", "int"), property("worker_id", "str"), property("claimed_at", "datetime.datetime"), property("orphan_self_heal", "bool"), property("work", "AsyncTaskWork | ThreadTaskWork | StoredOptionsRefused"), property("trace", "StoredTraceCarrier | Literal['NO_CARRIER']"), property("input", "str")],
+        properties: &[property("dispatch", "int"), property("task_id", "uuid.UUID"), property("task_name", "str"), property("queue_name", "str"), property("attempt", "int"), property("max_retries", "int"), property("worker_id", "str"), property("claimed_at", "datetime.datetime"), property("orphan_self_heal", "bool"), property("work", "AsyncTaskWork | ThreadTaskWork | StoredOptionsRefused"), property("trace", "StoredTraceCarrier | Literal['NO_CARRIER']"), property("input", "str"), property("claim_lease", "ClaimLeaseUntil | Literal['NOT_ENFORCED']")],
         methods: &[],
     },
     StubClass {
@@ -3628,6 +3628,20 @@ const FRAME_CLASSES: &[StubClass] = &[
         doc: "The parent stops a run: an operator cancelled its task ('OPERATOR'), or its claim\nis lost ('CLAIM_LOST'). The cause is the value of the Python CancelCause. A cancel of\na run that the child does not run now is ignored.",
         constructor: Constructor::NoConstructor,
         properties: &[property("target", "IsolatedCancelTarget | SharedCancelTarget"), property("cause", "Literal['OPERATOR', 'CLAIM_LOST']")],
+        methods: &[],
+    },
+    StubClass {
+        name: "ClaimLeaseUntil",
+        doc: "A claim lease that ends remaining_ms after the child received its frame. When it\nends while the child holds a run, the child ends its process with\nCLAIM_LEASE_ENDED_EXIT_CODE; a child with no run ignores it.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("remaining_ms", "int")],
+        methods: &[],
+    },
+    StubClass {
+        name: "ClaimLeaseFrame",
+        doc: "The renewed claim lease of every run that the child holds. The control thread of a\ntask child records it and hands it to no serve loop.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("lease", "ClaimLeaseUntil | Literal['NOT_ENFORCED']")],
         methods: &[],
     },
     StubClass {
@@ -3676,7 +3690,7 @@ const FRAME_CLASSES: &[StubClass] = &[
         name: "ProtocolNumbers",
         doc: "The protocol version, the exit codes of a child, the spawn request byte, and the bounds\nthat a child applies before it builds a frame: the names of a report of left work, the\nbytes of a body, the handlers of a handler child and the characters of a handler name.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("protocol_version", "int"), property("parent_gone_exit_code", "int"), property("bad_parent_frame_exit_code", "int"), property("bad_arguments_exit_code", "int"), property("stopped_with_executor_threads_exit_code", "int"), property("boot_failed_exit_code", "int"), property("reparent_failed_exit_code", "int"), property("protocol_mismatch_exit_code", "int"), property("core_stopped_exit_code", "int"), property("child_hook_failed_exit_code", "int"), property("spawn_request_byte", "int"), property("max_leftover_task_names", "int"), property("max_body_bytes", "int"), property("max_event_handlers", "int"), property("max_handler_name_chars", "int")],
+        properties: &[property("protocol_version", "int"), property("parent_gone_exit_code", "int"), property("bad_parent_frame_exit_code", "int"), property("bad_arguments_exit_code", "int"), property("stopped_with_executor_threads_exit_code", "int"), property("boot_failed_exit_code", "int"), property("reparent_failed_exit_code", "int"), property("protocol_mismatch_exit_code", "int"), property("core_stopped_exit_code", "int"), property("claim_lease_ended_exit_code", "int"), property("child_hook_failed_exit_code", "int"), property("spawn_request_byte", "int"), property("max_leftover_task_names", "int"), property("max_body_bytes", "int"), property("max_event_handlers", "int"), property("max_handler_name_chars", "int")],
         methods: &[],
     },
     StubClass {
@@ -3688,8 +3702,46 @@ const FRAME_CLASSES: &[StubClass] = &[
             StubFunction {
                 name: "feed",
                 parameters: &[positional("data", "bytes")],
-                returns: TypeText::Plain("list[InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | EventsFrame | StopFrame] | FrameOverBound | FrameRefused | ParentProtocolMismatch"),
+                returns: TypeText::Plain("list[InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame] | FrameOverBound | FrameRefused | ParentProtocolMismatch"),
                 doc: "Take the bytes that arrived and give the whole parent frames they complete, in\norder. A refusal means the channel cannot be read on.",
+            },
+        ],
+    },
+    StubClass {
+        name: "ChildFrameLink",
+        doc: "The reader of the channel from the worker parent, on a native thread of the core,\nwith the claim lease of the child: the lease of each frame is recorded at its receipt,\nthe runs held are counted, and the lease watch runs, none of it under the GIL. The\nconstructor raises ValueError for a negative fd, and OSError when fd cannot be copied\nor the OS refuses the thread.",
+        constructor: Constructor::Parameters(&[positional("fd", "int")]),
+        properties: &[],
+        methods: &[
+            StubFunction {
+                name: "next_frame",
+                parameters: &[positional("timeout_s", "float | None")],
+                returns: TypeText::Plain("InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameOverBound | FrameRefused | ParentProtocolMismatch"),
+                doc: "The next parent frame, in the order of the channel, or the refusal of the next\nframe; waits with the GIL released, at most timeout_s seconds unless it is None. A\ntask child gets no ClaimLeaseFrame after its init frame. Raises EOFError at the end of\nthe channel, TimeoutError when no frame came in time, OSError when a read failed.",
+            },
+            StubFunction {
+                name: "begin_run",
+                parameters: &[],
+                returns: TypeText::Plain("None"),
+                doc: "A serve loop took a run: it counts for the claim lease until end_run.",
+            },
+            StubFunction {
+                name: "end_run",
+                parameters: &[],
+                returns: TypeText::Plain("None"),
+                doc: "The run of an earlier begin_run ended. Raises RuntimeError when no run is held.",
+            },
+            StubFunction {
+                name: "runs_held",
+                parameters: &[],
+                returns: TypeText::Plain("int"),
+                doc: "The runs that the serve loops hold now.",
+            },
+            StubFunction {
+                name: "start_lease_watch",
+                parameters: &[],
+                returns: TypeText::Plain("None"),
+                doc: "Start the lease watch on a native thread: it ends the process with\nCLAIM_LEASE_ENDED_EXIT_CODE once the lease ended while a run is held. Raises OSError\nwhen the OS refuses the thread.",
             },
         ],
     },
@@ -4112,7 +4164,7 @@ const FUNCTIONS: &[StubFunction] = &[
     StubFunction {
         name: "decode_parent_frame",
         parameters: &[positional("meta", "bytes"), positional("body", "bytes")],
-        returns: TypeText::Plain("InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | EventsFrame | StopFrame | FrameRefused | ParentProtocolMismatch"),
+        returns: TypeText::Plain("InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameRefused | ParentProtocolMismatch"),
         doc: "Decode one parent frame from its metadata and its body. Pure.",
     },
     StubFunction {
