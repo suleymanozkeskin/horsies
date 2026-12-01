@@ -1,4 +1,4 @@
-// The `CallerTransaction` adapter for `postgres.js`, the entry `horsies/rerun/postgres`. It imports
+// The `CallerTransaction` adapter for `postgres.js`, the entry `horsies/caller/postgres`. It imports
 // nothing of `postgres`: it calls the transaction `sql` that the caller passes.
 //
 // `postgres.js` types an untyped parameter by the server's answer and then serializes the value with
@@ -9,9 +9,17 @@
 
 import type { Result } from "../wire/result.ts";
 import { err, ok } from "../wire/result.ts";
+import { isFunction } from "../codec/values.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
-import { driverFailed, oneRowOf } from "./caller.ts";
-import type { CallerQueryFailure, CallerRow, CallerStatement, CallerTransaction, SqlText } from "./caller.ts";
+import { CONNECTION_GONE, CONNECTION_NOT_KNOWN_GONE, driverErrorCode, driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
+import type {
+  CallerQueryFailure,
+  CallerRow,
+  CallerStatement,
+  CallerTransaction,
+  DriverConnectionAfter,
+  SqlText,
+} from "./caller.ts";
 
 /** The types that the public declarations of this entry name: the same types as the `horsies` entry gives. */
 export type {
@@ -22,6 +30,7 @@ export type {
   CallerStatement,
   CallerTransaction,
   CallerType,
+  SqlStateOf,
   SqlText,
 } from "./caller.ts";
 
@@ -46,8 +55,10 @@ export interface PostgresTransactionSql<Parameter> {
   unsafe(query: string, parameters: (Parameter | null)[]): PostgresRawQuery;
   typed(value: string, oid: number): Parameter;
   /**
-   * A transaction `sql` has no `begin`; the root `sql` and a reserved `sql` have one, so this type
-   * refuses them: each of their queries can run outside the caller's transaction.
+   * A transaction `sql` has no `begin`; the types of the root `sql` and of a reserved `sql` have
+   * one, so this type refuses them: each of their queries can run outside the caller's transaction.
+   * At run time a `sql` with a `begin` function (the root `sql`, passed from JavaScript or through a
+   * cast) runs nothing and gives `noOpenTransaction` with `notATransaction`.
    */
   readonly begin?: never;
 }
@@ -67,11 +78,18 @@ export function postgresTransaction<Parameter>(sql: PostgresTransactionSql<Param
   };
 }
 
-/** Run `statement` on `sql` and give its one row in text form. */
+/**
+ * Run `statement` on `sql` and give its one row in text form. A `sql` with a `begin` function is the
+ * root `sql`, not a transaction: it runs nothing, since the statement would commit by itself.
+ */
 async function postgresQueryOne<Parameter>(
   sql: PostgresTransactionSql<Parameter>,
   statement: CallerStatement,
 ): Promise<Result<CallerRow, CallerQueryFailure>> {
+  if (hasBegin(sql)) {
+    return err({ kind: "noOpenTransaction", state: { kind: "notATransaction" } });
+  }
+
   let rows: PostgresRawRows;
 
   try {
@@ -79,12 +97,37 @@ async function postgresQueryOne<Parameter>(
 
     rows = await sql.unsafe(statement.sql, parameters).raw();
   } catch (cause) {
-    return err(driverFailed(cause));
+    return err(driverFailed(cause, (error) => driverSqlState(error, postgresConnectionAfter(error))));
   }
 
   const texts = rowTexts(statement, rows);
 
   return texts.ok ? oneRowOf(statement, texts.value) : texts;
+}
+
+/**
+ * The `code` of the errors after which the connection of a `postgres.js` transaction is gone: `CONNECTION_CLOSED` (the
+ * socket closed while the query waited), `CONNECTION_ENDED` (`sql.end()` ran before the query), `CONNECTION_DESTROYED`
+ * (`sql.end({ timeout })` destroyed the connection), and the socket errors `ECONNRESET` and `EPIPE`.
+ */
+const POSTGRES_CONNECTION_GONE_CODES: ReadonlySet<string> = new Set([
+  "CONNECTION_CLOSED",
+  "CONNECTION_ENDED",
+  "CONNECTION_DESTROYED",
+  "ECONNRESET",
+  "EPIPE",
+]);
+
+/** What `postgres.js` reports about its connection after `error`, by the error's `code`. Pure. */
+function postgresConnectionAfter(error: Error): DriverConnectionAfter {
+  const code = driverErrorCode(error);
+
+  return code !== undefined && POSTGRES_CONNECTION_GONE_CODES.has(code) ? CONNECTION_GONE : CONNECTION_NOT_KNOWN_GONE;
+}
+
+/** Whether `sql` has a `begin` function: the root `sql` of `postgres.js` has one, a transaction `sql` none. Pure. */
+function hasBegin(sql: object): boolean {
+  return isFunction(Reflect.get(sql, "begin"));
 }
 
 /** The text of each cell of `rows`, or the refusal of a cell that is not UTF-8. Pure. */

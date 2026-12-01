@@ -69,7 +69,12 @@ export type SeatMarker = {
 export type SeatArea = keyof SeatOperationMap;
 
 /** Each area by itself: the record names each member of `SeatArea` once, so a new area is a type change here. */
-const SEAT_AREA_SET: { readonly [Area in SeatArea]: Area } = { sends: "sends", facades: "facades", workflows: "workflows" };
+const SEAT_AREA_SET: { readonly [Area in SeatArea]: Area } = {
+  sends: "sends",
+  facades: "facades",
+  workflows: "workflows",
+  sendIn: "sendIn",
+};
 
 /** The areas of the seat operations. */
 export const SEAT_AREAS: readonly SeatArea[] = Object.values(SEAT_AREA_SET);
@@ -465,6 +470,9 @@ function requestOf(request: object): SeatRequest {
     case "workflows":
       // SAFETY: the relay of an isolate built the operation with the workflows area's own operation type.
       return { area, operation: operation as SeatOperationMap["workflows"]["operation"] };
+    case "sendIn":
+      // SAFETY: the relay of an isolate built the operation with the send-in area's own operation type.
+      return { area, operation: operation as SeatOperationMap["sendIn"]["operation"] };
     default:
       return unreachable(area, "requestOf");
   }
@@ -484,6 +492,9 @@ function replyOf(reply: object): SeatReply {
     case "workflows":
       // SAFETY: the main thread built the reply with the workflows area's own reply type.
       return { area, reply: value as SeatOperationMap["workflows"]["reply"] };
+    case "sendIn":
+      // SAFETY: the main thread built the reply with the send-in area's own reply type.
+      return { area, reply: value as SeatOperationMap["sendIn"]["reply"] };
     default:
       return unreachable(area, "replyOf");
   }

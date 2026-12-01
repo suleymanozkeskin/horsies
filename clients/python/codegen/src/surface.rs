@@ -8,7 +8,9 @@
 //! the type comes from the core catalog itself.
 
 use horsies_core::catalog::{CodeCatalog, CodeEnum};
-use horsies_core::{TaskAbsenceReason, TaskAttemptOutcome, TaskStatus};
+use horsies_core::{
+    CallerTransactionAfter, SendInRetry, TaskAbsenceReason, TaskAttemptOutcome, TaskStatus,
+};
 
 /// The type text of an annotation.
 #[derive(Clone, Copy, Debug)]
@@ -450,6 +452,16 @@ const INSTALL_OUTCOME: &str = "SchemaInstalled | SchemaInstallNotRun | DatabaseO
 /// A refused or failed send is a generated class of
 /// `horsies._catalog.broker_errors`, built in Rust.
 const SEND_OUTCOME: &str = "Enqueued | DatabaseCoreEnqueueError";
+const SEND_IN_PREPARE_OUTCOME: &str =
+    "SendInPrepared | DatabaseCoreEnqueueError | SendInHandleFailed";
+const SEND_IN_ANSWER: &str = "SendInQueued | SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegistered | SendInLineAdvanced | SendInLineNotYetAdvanced | SendInOtherInstallation | SendInSchemaMissing | SendInLineNotRead | SendInStatementFailed | SendInRowRefused";
+const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
+    positional("database", "DeclaredAppDatabase"),
+    positional("sql_state", "str | None"),
+    keyword("connection_lost", "bool"),
+];
+const COMMAND_RESULT_OUTCOME: &str = "CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const TASK_INFO_OUTCOME: &str =
     "TaskInfoRecord | TaskInfoNotFound | DatabaseOperationFailed | DatabaseInvalidJsonPayload";
 const TASK_WORKFLOW_NODE_OUTCOME: &str =
@@ -728,6 +740,48 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         name: "enqueue_async",
         parameters: ENQUEUE_PARAMETERS,
         returns: TypeText::FutureOf(SEND_OUTCOME),
+        doc: "The awaitable form of the method above.",
+    },
+    StubFunction {
+        name: "app_database",
+        parameters: &[positional("name", "str")],
+        returns: TypeText::Plain("DeclaredAppDatabase | AppDatabaseNotDeclaredRecord"),
+        doc: "The app database name that the handle's manifest declares. Pure: reads the manifest,\nstarts no runtime.",
+    },
+    StubFunction {
+        name: "prepare_send_in",
+        parameters: ENQUEUE_PARAMETERS,
+        returns: TypeText::Plain(SEND_IN_PREPARE_OUTCOME),
+        doc: "Check one send in the caller's transaction and build its statement. The handle installs\nthe schema once (by its schema mode) and reads the installation id; nothing is written in\nthe caller's transaction. A request whose send kind is REPEAT, or whose task id is not a\nUUIDv7, raises ValueError.",
+    },
+    StubFunction {
+        name: "prepare_send_in_async",
+        parameters: ENQUEUE_PARAMETERS,
+        returns: TypeText::FutureOf(SEND_IN_PREPARE_OUTCOME),
+        doc: "The awaitable form of the method above.",
+    },
+    StubFunction {
+        name: "send_in_failure",
+        parameters: SEND_IN_FAILURE_PARAMETERS,
+        returns: TypeText::Plain(SEND_IN_FAILURE_OUTCOME),
+        doc: "The send error of a send statement that the caller's driver failed on database, with the\nSQLSTATE that the driver gave (None: it gave none); connection_lost is true when the driver\nreports its connection gone after the error. A missing function or table reads the stored\nrelease line once on the handle. Reads only.",
+    },
+    StubFunction {
+        name: "send_in_failure_async",
+        parameters: SEND_IN_FAILURE_PARAMETERS,
+        returns: TypeText::FutureOf(SEND_IN_FAILURE_OUTCOME),
+        doc: "The awaitable form of the method above.",
+    },
+    StubFunction {
+        name: "task_send_command_result",
+        parameters: &[positional("command_id", "uuid.UUID")],
+        returns: TypeText::Plain(COMMAND_RESULT_OUTCOME),
+        doc: "The answer of the task send command_id (a UUIDv7): one read on the handle. Reads only;\ninstalls no schema. An id that is not a UUIDv7 raises ValueError.",
+    },
+    StubFunction {
+        name: "task_send_command_result_async",
+        parameters: &[positional("command_id", "uuid.UUID")],
+        returns: TypeText::FutureOf(COMMAND_RESULT_OUTCOME),
         doc: "The awaitable form of the method above.",
     },
     StubFunction {
@@ -3397,9 +3451,9 @@ const HISTORY_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "PreparedStatement",
-        doc: "One statement for the caller's connection: sql with a named bind and a cast for each\nparameter, parameters (one value per bind, p1 first), and the result columns as (name,\nSQL type) in row order.",
+        doc: "One statement for the caller's connection: sql with a named bind and a cast for each\nparameter, parameters (one value per bind, p1 first), and the result columns as (name,\nSQL type) in row order. A driver with positional binds (psycopg) runs positional_sql with\npositional_parameters.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("name", "str"), property("sql", "str"), property("parameters", "dict[str, object]"), property("columns", "list[tuple[str, str]]")],
+        properties: &[property("name", "str"), property("sql", "str"), property("parameters", "dict[str, object]"), property("positional_sql", "str"), property("positional_parameters", "list[object]"), property("columns", "list[tuple[str, str]]")],
         methods: &[],
     },
     StubClass {
@@ -3514,7 +3568,205 @@ const HISTORY_CLASSES: &[StubClass] = &[
         properties: &[property("task_id", "uuid.UUID"), property("owner_task_id", "uuid.UUID")],
         methods: &[],
     },
+    StubClass {
+        name: "DeclaredAppDatabase",
+        doc: "One app database that the handle's manifest declares. Built only by\nCoreHandle.app_database.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("name", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "AppDatabaseNotDeclaredRecord",
+        doc: "The manifest of the handle declares no app database of the name database; declared holds\nthe names that it declares, in name order.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("database", "str"), property("declared", "list[str]")],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInPrepared",
+        doc: "The statement of one checked send, for the caller's connection, with the command id that\nit carries (the id of the task that it creates).",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("statement", "PreparedStatement"), property("command_id", "uuid.UUID")],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInHandleFailed",
+        doc: "The app's handle could not give what the send needs: the schema install, the client\nfamily check or the installation id. Nothing was sent; the caller's transaction is\nunchanged. retry is the core's rule.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("message", "str"), RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInQueued",
+        doc: "The send is queued: its command id. The caller's commit makes it final.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("command_id", "uuid.UUID")],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInKeyConflict",
+        doc: "The statement refused the command command_id: the idempotency key holds holder_task_id\nwith another command. It wrote only its answer.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("command_id", "uuid.UUID"), property("holder_task_id", "uuid.UUID"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInClassNotRegistered",
+        doc: "The statement refused the command command_id: the database has no retention class\nclass_key. It wrote nothing.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("command_id", "uuid.UUID"), property("class_key", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInLineAdvanced",
+        doc: "The database admits a newer release line than this build's (own_line); stored is the\nstored line as text. missing_function_sql_state is None when the write fence of the\nstatement answered, else the SQLSTATE of the missing function or table.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("stored", "str"), property("own_line", "int"), property("missing_function_sql_state", "str | None"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInLineNotYetAdvanced",
+        doc: "The database does not admit this build's release line (own_line) yet; stored is the\nstored line as text. Nothing written.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("stored", "str"), property("own_line", "int"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInOtherInstallation",
+        doc: "The statement ran on a horsies database of another installation than the app's handle\n(expected); found is the id that the database holds, or None when it holds no row.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("database", "str"), property("expected", "uuid.UUID"), property("found", "uuid.UUID | None"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInSchemaMissing",
+        doc: "The database of the caller's transaction has no horsies schema, an older one, or\nsearch_path does not reach it (sql_state). The server aborted the transaction.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("database", "str"), property("sql_state", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInLineNotRead",
+        doc: "The statement met a missing function or table (sql_state), and the read of the stored\nline on the app's handle failed (message names the cause). The server aborted the\ntransaction.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("database", "str"), property("sql_state", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInStatementFailed",
+        doc: "The caller's driver failed the statement; sql_state_kind classifies the SQLSTATE that it\ngave.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("database", "str"), property("sql_state_kind", "Literal['DATABASE', 'DATABASE_CODE_ABSENT', 'DATABASE_CODE_MALFORMED', 'CONNECTION_LOST', 'NOT_A_DATABASE_ERROR']"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "SendInRowRefused",
+        doc: "The row does not fit the statement (detail). The statement may have written.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("database", "str"), property("detail", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandEnqueuedRecord",
+        doc: "The send created the task task_id (the command id).",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("task_id", "uuid.UUID")],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandKeyReplayedRecord",
+        doc: "The idempotency key held the task task_id with the same command; the send created no\ntask.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("task_id", "uuid.UUID")],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandKeyConflictRecord",
+        doc: "The send was refused: the idempotency key held holder_task_id with another command.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("holder_task_id", "uuid.UUID")],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandClassNotRegisteredRecord",
+        doc: "The send was refused: the database had no retention class class_key.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("class_key", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandPendingRecord",
+        doc: "The command is committed and not yet applied.",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandNotRecordedRecord",
+        doc: "No record of the command.",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandReadHandleFailedRecord",
+        doc: "The app's handle could not connect, or its pools could not be opened again, so the answer\nwas not read. retry is the core's rule.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("message", "str"), RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandReadFailedRecord",
+        doc: "The read of the answer failed. retry is the core's rule.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("message", "str"), RETRY_PROPERTY],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandAnswerUnreadableRecord",
+        doc: "The stored answer of the command does not decode (detail). Not retryable.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("detail", "str"), property("message", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "CommandIdRefused",
+        doc: "Why a text is not a command id: reason, the UUID version for NOT_VERSION_7 (else None),\nand the message that names the rule.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("reason", "Literal['NOT_A_UUID', 'NOT_CANONICAL', 'NOT_VERSION_7']"), property("version", "int | None"), property("message", "str")],
+        methods: &[],
+    },
+    StubClass {
+        name: "AppDatabasesAccepted",
+        doc: "The app databases are valid: each name follows the rule, and there are at most 64.",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "AppDatabasesRefusedRecord",
+        doc: "The app databases are refused; message names the entry and the rule, and code is the\ncore's catalog code of the refusal (HRS-235).",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("message", "str"), property("code", "str")],
+        methods: &[],
+    },
 ];
+
+/// The state of the caller's transaction after a failed send, a
+/// `CallerTransactionAfter` member.
+const TRANSACTION_AFTER_PROPERTY: StubProperty = StubProperty {
+    name: "transaction_after",
+    annotation: TypeText::WireValuesOf(<CallerTransactionAfter as CodeEnum>::CATALOG),
+};
+
+/// The core's text of a failed send.
+const MESSAGE_PROPERTY: StubProperty = property("message", "str");
+
+/// The retry rule of a failed send, a `SendInRetry` member.
+const RETRY_PROPERTY: StubProperty = StubProperty {
+    name: "retry",
+    annotation: TypeText::WireValuesOf(<SendInRetry as CodeEnum>::CATALOG),
+};
 
 /// The classes of the parent-child frame codec, for the Python child program
 /// and the preload process.
@@ -4275,6 +4527,24 @@ const FUNCTIONS: &[StubFunction] = &[
         parameters: KEY_HORIZON_TEXT_PARAMETERS,
         returns: TypeText::Plain("str"),
         doc: "The text of the key horizon of horizon_micros microseconds, as horsies check prints it in\nevery client: the count in the largest whole unit (d, h, min, s, else µs). A horizon\noutside 1 microsecond to 1825 days raises ValueError. Pure.",
+    },
+    StubFunction {
+        name: "decode_send_in",
+        parameters: &[positional("prepared", "SendInPrepared"), positional("row", "tuple[object, ...]"), positional("database", "DeclaredAppDatabase")],
+        returns: TypeText::Plain(SEND_IN_ANSWER),
+        doc: "The answer of the row of a send in the caller's transaction (a tuple in column order):\nSendInQueued, or the record of the refusal. Pure. A row that does not fit the statement's\ncolumns raises CoreDefect.",
+    },
+    StubFunction {
+        name: "parse_command_id",
+        parameters: &[positional("text", "str")],
+        returns: TypeText::Plain("uuid.UUID | CommandIdRefused"),
+        doc: "The command id of its text form, the canonical text of a UUIDv7. Pure: starts no\nruntime.",
+    },
+    StubFunction {
+        name: "check_app_databases",
+        parameters: &[positional("names", "list[str]")],
+        returns: TypeText::Plain("AppDatabasesAccepted | AppDatabasesRefusedRecord"),
+        doc: "The check of the app database names of an app config by the core's rule. Pure: starts no\nruntime.",
     },
 ];
 

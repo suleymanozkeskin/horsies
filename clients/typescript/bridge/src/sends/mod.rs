@@ -8,6 +8,8 @@
 //! - `send`: the rules of each send of an accepted config, and the enqueue.
 //! - `key_horizon`: the key horizon of a task and of a keyed send, its cap
 //!   check and its `check` text.
+//! - `send_in`: the send of a task in a transaction that the caller owns,
+//!   and the read of a command's answer.
 //! - `task_reads`: the result read and wait, the task info read, the role of
 //!   this process.
 //! - `producer_handle`: the handle that a send or a task read goes through:
@@ -24,6 +26,7 @@ pub mod key_horizon;
 pub mod producer_handle;
 pub mod refusals;
 pub mod send;
+pub mod send_in;
 pub mod task_error;
 pub mod task_options;
 pub mod task_reads;

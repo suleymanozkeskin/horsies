@@ -24,6 +24,7 @@ import {
   keyHorizonLines,
   parseDeclaredErrorCodes,
 } from "../native/sends/sends.ts";
+import { checkAppDatabases } from "../native/sends/send-in.ts";
 import type { LiveCheckOutcome } from "../native/worker/addon.ts";
 import { checkLive } from "../native/worker/worker.ts";
 import { ok, type Result } from "../wire/result.ts";
@@ -85,6 +86,7 @@ export interface CheckCommandDeps {
 /** The dependencies of `check` for the app of `context` in this process; `commandLogging` sets the log of the command. */
 export function processCheckCommandDeps(context: AppContext, commandLogging: CommandLogging = configureCommandLogging): CheckCommandDeps {
   const checks = {
+    checkAppDatabases,
     checkAppConfig,
     parseDeclaredErrorCodes,
     checkTaskOptions,

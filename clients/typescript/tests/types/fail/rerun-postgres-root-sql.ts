@@ -3,7 +3,7 @@
 // can run on another connection, outside the caller's transaction.
 
 import type { Sql } from "postgres";
-import { postgresTransaction } from "../../../horsies/src/rerun/postgres.ts";
+import { postgresTransaction } from "../../../horsies/src/caller/postgres.ts";
 
 declare const sql: Sql;
 export const transaction = postgresTransaction(sql);

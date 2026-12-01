@@ -14,6 +14,7 @@ from horsies.core.models.outcome import Succeeded, TaskOutcome
 from horsies.core.models.tasks import TaskError
 from horsies.core.models.task_send_types import TaskSendError, TaskSendResult
 from horsies.core.task_decorator import TaskHandle, TaskFunction, NodeFactory, TaskFunctionWithOptions, from_node
+from .task_function_fakes import NoSendInFake
 from horsies.core.types.result import Ok, Result
 from horsies.core.models.workflow import (
     NODE_ID_PATTERN,
@@ -83,7 +84,7 @@ def _params_target(
 
 
 @dataclass
-class MockTaskWrapper(TaskFunction[Any, Any]):
+class MockTaskWrapper(NoSendInFake, TaskFunction[Any, Any]):
     """Mock TaskWrapper for unit tests."""
 
     _original_function = staticmethod(_open_target)
@@ -141,7 +142,7 @@ class MockTaskWrapper(TaskFunction[Any, Any]):
 
 
 @dataclass
-class MockTaskWrapperWithCtx(TaskFunction[Any, Any]):
+class MockTaskWrapperWithCtx(NoSendInFake, TaskFunction[Any, Any]):
     """Mock TaskWrapper that accepts workflow_context."""
 
     _original_function = staticmethod(_ctx_target)
@@ -204,7 +205,7 @@ class MockTaskWrapperWithCtx(TaskFunction[Any, Any]):
 
 
 @dataclass
-class MockTaskWrapperWithParams(TaskFunction[Any, Any]):
+class MockTaskWrapperWithParams(NoSendInFake, TaskFunction[Any, Any]):
     """Mock TaskWrapper with required parameters for signature validation."""
 
     _original_function = staticmethod(_params_target)
@@ -267,7 +268,7 @@ class MockTaskWrapperWithParams(TaskFunction[Any, Any]):
 
 
 @dataclass
-class MockTaskWrapperWithOptionalParam(TaskFunction[Any, Any]):
+class MockTaskWrapperWithOptionalParam(NoSendInFake, TaskFunction[Any, Any]):
     """Mock TaskWrapper whose args_from target has a default value."""
 
     task_name: str
@@ -326,7 +327,7 @@ class MockTaskWrapperWithOptionalParam(TaskFunction[Any, Any]):
 
 
 @dataclass
-class MockTaskWrapperWithKwargs(TaskFunction[Any, Any]):
+class MockTaskWrapperWithKwargs(NoSendInFake, TaskFunction[Any, Any]):
     """Mock TaskWrapper that accepts **kwargs (validation should allow any key)."""
 
     task_name: str
@@ -383,7 +384,7 @@ class MockTaskWrapperWithKwargs(TaskFunction[Any, Any]):
 
 
 @dataclass
-class MockTaskWrapperWithRequiredMeta(TaskFunction[Any, Any]):
+class MockTaskWrapperWithRequiredMeta(NoSendInFake, TaskFunction[Any, Any]):
     """Mock TaskWrapper with required workflow_meta for signature validation."""
 
     task_name: str
@@ -443,7 +444,7 @@ class MockTaskWrapperWithRequiredMeta(TaskFunction[Any, Any]):
 
 
 @dataclass
-class MockTaskWrapperInt(TaskFunction[Any, int]):
+class MockTaskWrapperInt(NoSendInFake, TaskFunction[Any, int]):
     """Mock producer wrapper with concrete ok-type int."""
 
     task_name: str
@@ -501,7 +502,7 @@ class MockTaskWrapperInt(TaskFunction[Any, int]):
 
 
 @dataclass
-class MockTaskWrapperWithStringResultParam(TaskFunction[Any, Any]):
+class MockTaskWrapperWithStringResultParam(NoSendInFake, TaskFunction[Any, Any]):
     """Mock consumer expecting TaskOutcome[str, TaskError] for args_from."""
 
     task_name: str
@@ -564,7 +565,7 @@ class MockTaskWrapperWithStringResultParam(TaskFunction[Any, Any]):
 
 
 @dataclass
-class MockTaskWrapperWithRawParam(TaskFunction[Any, Any]):
+class MockTaskWrapperWithRawParam(NoSendInFake, TaskFunction[Any, Any]):
     """Mock consumer with non-TaskOutcome annotation for args_from validation."""
 
     task_name: str

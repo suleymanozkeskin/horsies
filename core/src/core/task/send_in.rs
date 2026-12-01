@@ -23,9 +23,11 @@
 //!   wrote nothing, or outlived its retention is
 //!   [`CommandResult::NotRecorded`].
 //!
-//! The catalogs of this module ([`TaskSendInError`], [`CommandResult`],
-//! [`TaskSendApplied`], [`TaskSendRefused`], [`CommandReadError`],
-//! [`TransactionNotUsableReason`]) are defined once here for every client.
+//! The catalogs of this module ([`TaskSendInError`] with
+//! [`TaskSendInErrorCode`], [`CommandResult`], [`TaskSendApplied`],
+//! [`TaskSendRefused`], [`CommandReadError`] with [`CommandReadHandleError`]
+//! and [`CommandReadErrorCode`], [`TransactionNotUsableReason`]) are defined
+//! once here for every client.
 
 use std::fmt;
 
@@ -208,7 +210,8 @@ pub enum LineAdvanceSeen {
 
 /// Why a caller's connection cannot hold the statement. Each client checks
 /// the reasons that its connection types can show, before any statement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
 pub enum TransactionNotUsableReason {
     /// The connection has no open transaction: a statement would start one
     /// that the caller may never commit.
@@ -249,6 +252,13 @@ impl TransactionNotUsableReason {
 /// the horsies database. Nothing was sent.
 #[derive(Debug, thiserror::Error)]
 pub enum SendInHandleError {
+    /// The app's handle could not be opened
+    /// ([`crate::handle::CoreConnection::broker`]): its connection settings
+    /// were refused. The open runs no statement; a server that does not
+    /// answer fails the first statement instead (`SchemaInstall`,
+    /// `ClientFamily`). Retry as [`BrokerError::is_retryable`] says.
+    #[error("the app's handle could not be opened: {0}")]
+    Connect(BrokerError),
     /// The client family check failed: another family, an unknown stored
     /// family, or a failed read ([`BrokerError::is_retryable`]).
     #[error("the client family check failed: {0}")]
@@ -275,10 +285,12 @@ impl SendInHandleError {
     /// Whether the cause may clear, so a repeat can succeed.
     pub fn transience(&self) -> Transience {
         match self {
-            Self::ClientFamily(error) | Self::SchemaInstall(error) => match error.is_retryable() {
-                true => Transience::Transient,
-                false => Transience::Permanent,
-            },
+            Self::Connect(error) | Self::ClientFamily(error) | Self::SchemaInstall(error) => {
+                match error.is_retryable() {
+                    true => Transience::Transient,
+                    false => Transience::Permanent,
+                }
+            }
             Self::InstallationRead(failure) => failure.transience(),
             Self::InstallationNotRecorded | Self::NoInstallationTable => Transience::Permanent,
         }
@@ -286,7 +298,8 @@ impl SendInHandleError {
 }
 
 /// What the caller's transaction is after a send in it failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
 pub enum CallerTransactionAfter {
     /// No statement ran: the transaction is as it was.
     Unchanged,
@@ -306,7 +319,8 @@ pub enum CallerTransactionAfter {
 
 /// Whether a send in the caller's transaction can succeed when it is tried
 /// again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
 pub enum SendInRetry {
     /// The same send meets the same refusal.
     Never,
@@ -319,21 +333,68 @@ pub enum SendInRetry {
     AfterLineSettles,
     /// The send can succeed in a new transaction once its cause is fixed:
     /// the retention class of the send is registered. The statement wrote
-    /// nothing, so the same command id can be sent again.
+    /// nothing; send again in a new transaction.
     InNewTransaction,
-    /// A serialization failure, a deadlock or a lost connection: roll back
-    /// and run the whole transaction again.
+    /// A serialization failure or a deadlock (SQLSTATE class `40`), a lost
+    /// connection (class `08`), a server shutdown (`57P01`, `57P02`,
+    /// `57P03`), or a driver that reports its connection gone with no
+    /// SQLSTATE: roll back and run the whole transaction again.
     WholeTransaction,
     /// The retry rule of the caller's driver for this SQLSTATE.
     DriverRule,
 }
 
+/// The code of each class of a failed send in the caller's transaction. The
+/// first four members have the text of the `TaskSendErrorCode` member of
+/// the same failure of a plain send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
+pub enum TaskSendInErrorCode {
+    /// Sends are suppressed in this process.
+    SendSuppressed,
+    /// The blocking form ran on a thread that runs an event loop or a tokio
+    /// runtime.
+    #[code_catalog(blocking_form_only)]
+    AsyncContext,
+    /// The arguments, the encoding, the options or the key were refused.
+    ValidationFailed,
+    /// The serialized input is over `payload.reject_bytes`.
+    PayloadTooLarge,
+    /// The app declares no app database of the given name.
+    AppDatabaseNotDeclared,
+    /// The caller's connection cannot hold the statement.
+    TransactionNotUsable,
+    /// The app's own handle could not give what the send needs.
+    HandleConnectFailed,
+    /// The database admits a newer release line than this build's.
+    ReleaseLineAdvanced,
+    /// The database does not admit this build's release line yet.
+    ReleaseLineNotYetAdvanced,
+    /// The statement ran on a horsies database of another installation.
+    TransactionOnOtherDatabase,
+    /// The statement refused the command: a key conflict, or a retention
+    /// class that is not registered.
+    Refused,
+    /// The database of the caller's transaction has no reachable horsies
+    /// schema.
+    HorsiesSchemaMissing,
+    /// The statement met a missing function or table, and the read of the
+    /// stored release line failed.
+    ReleaseLineNotRead,
+    /// The caller's driver failed the statement.
+    StatementFailed,
+    /// The row does not fit the statement.
+    RowRefused,
+}
+
 /// Why a send in the caller's transaction did not return `Queued`. `E` is
-/// the error type of the caller's driver. Each variant states the caller's
+/// the error type of the caller's driver; `I` is the type of the command id
+/// that a refusal carries (a client gives its own typed id through
+/// [`TaskSendInError::map_command_id`]). Each variant states the caller's
 /// transaction after it ([`TaskSendInError::transaction_after`]) and its
 /// retry rule ([`TaskSendInError::retry`]).
 #[derive(Debug, thiserror::Error)]
-pub enum TaskSendInError<E> {
+pub enum TaskSendInError<E, I = CommandId> {
     /// Sends are suppressed in this process (the import phase, `check`,
     /// `HORSIES_SUPPRESS_SENDS=1`).
     #[error("sends are suppressed in this process")]
@@ -387,10 +448,16 @@ pub enum TaskSendInError<E> {
         expected: InstallationId,
         found: FoundInstallation,
     },
-    /// The statement refused the send. A key conflict wrote only its
-    /// answer; a retention class that is not registered wrote nothing.
-    #[error("the send was refused: {0}")]
-    Refused(TaskSendRefused),
+    /// The statement refused the command `command_id`. A key conflict
+    /// wrote only its answer, which the caller's commit records and
+    /// [`crate::PostgresBroker::read_command`] reads by `command_id`; a
+    /// retention class that is not registered wrote nothing, so the id reads
+    /// [`CommandResult::NotRecorded`].
+    #[error("command {command_id} was refused: {refusal}")]
+    Refused {
+        command_id: I,
+        refusal: TaskSendRefused,
+    },
     /// The database of the caller's transaction has no horsies schema, its
     /// schema is older than this build, or `search_path` does not reach it.
     #[error("the database of app database {database} has no horsies schema ({sql_state})")]
@@ -432,7 +499,32 @@ pub enum TaskSendInError<E> {
     },
 }
 
-impl<E> TaskSendInError<E> {
+impl<E, I> TaskSendInError<E, I> {
+    /// The code of this error's class. Pure.
+    pub fn code(&self) -> TaskSendInErrorCode {
+        match self {
+            Self::Suppressed => TaskSendInErrorCode::SendSuppressed,
+            Self::AsyncContext => TaskSendInErrorCode::AsyncContext,
+            Self::ValidationFailed { .. } => TaskSendInErrorCode::ValidationFailed,
+            Self::PayloadTooLarge { .. } => TaskSendInErrorCode::PayloadTooLarge,
+            Self::AppDatabaseNotDeclared(_) => TaskSendInErrorCode::AppDatabaseNotDeclared,
+            Self::TransactionNotUsable { .. } => TaskSendInErrorCode::TransactionNotUsable,
+            Self::HandleConnectFailed(_) => TaskSendInErrorCode::HandleConnectFailed,
+            Self::ReleaseLineAdvanced { .. } => TaskSendInErrorCode::ReleaseLineAdvanced,
+            Self::ReleaseLineNotYetAdvanced { .. } => {
+                TaskSendInErrorCode::ReleaseLineNotYetAdvanced
+            }
+            Self::TransactionOnOtherDatabase { .. } => {
+                TaskSendInErrorCode::TransactionOnOtherDatabase
+            }
+            Self::Refused { .. } => TaskSendInErrorCode::Refused,
+            Self::HorsiesSchemaMissing { .. } => TaskSendInErrorCode::HorsiesSchemaMissing,
+            Self::ReleaseLineNotRead { .. } => TaskSendInErrorCode::ReleaseLineNotRead,
+            Self::StatementFailed { .. } => TaskSendInErrorCode::StatementFailed,
+            Self::RowRefused { .. } => TaskSendInErrorCode::RowRefused,
+        }
+    }
+
     /// The caller's transaction after this error. Pure.
     pub fn transaction_after(&self) -> CallerTransactionAfter {
         match self {
@@ -451,12 +543,14 @@ impl<E> TaskSendInError<E> {
             | Self::TransactionOnOtherDatabase { .. } => {
                 CallerTransactionAfter::UsableNothingWritten
             }
-            Self::Refused(TaskSendRefused::KeyConflict { .. }) => {
-                CallerTransactionAfter::UsableAnswerWritten
-            }
-            Self::Refused(TaskSendRefused::RetentionClassNotRegistered { .. }) => {
-                CallerTransactionAfter::UsableNothingWritten
-            }
+            Self::Refused {
+                refusal: TaskSendRefused::KeyConflict { .. },
+                ..
+            } => CallerTransactionAfter::UsableAnswerWritten,
+            Self::Refused {
+                refusal: TaskSendRefused::RetentionClassNotRegistered { .. },
+                ..
+            } => CallerTransactionAfter::UsableNothingWritten,
             Self::ReleaseLineAdvanced {
                 seen: LineAdvanceSeen::MissingFunction { .. },
                 ..
@@ -477,9 +571,10 @@ impl<E> TaskSendInError<E> {
                 Transience::Permanent => SendInRetry::Never,
             },
             Self::ReleaseLineNotYetAdvanced { .. } => SendInRetry::AfterLineSettles,
-            Self::Refused(TaskSendRefused::RetentionClassNotRegistered { .. }) => {
-                SendInRetry::InNewTransaction
-            }
+            Self::Refused {
+                refusal: TaskSendRefused::RetentionClassNotRegistered { .. },
+                ..
+            } => SendInRetry::InNewTransaction,
             Self::ReleaseLineNotRead { cause, .. } => match cause.transience() {
                 Transience::Transient => SendInRetry::WhenCauseClears,
                 Transience::Permanent => SendInRetry::Never,
@@ -492,9 +587,89 @@ impl<E> TaskSendInError<E> {
             | Self::TransactionNotUsable { .. }
             | Self::ReleaseLineAdvanced { .. }
             | Self::TransactionOnOtherDatabase { .. }
-            | Self::Refused(TaskSendRefused::KeyConflict { .. })
+            | Self::Refused {
+                refusal: TaskSendRefused::KeyConflict { .. },
+                ..
+            }
             | Self::HorsiesSchemaMissing { .. }
             | Self::RowRefused { .. } => SendInRetry::Never,
+        }
+    }
+
+    /// The same error with the command id of a refusal given as `typed`
+    /// returns it (a client's typed command id). Every other variant
+    /// carries no command id and is moved as it is. Pure.
+    pub fn map_command_id<J>(self, typed: impl FnOnce(I) -> J) -> TaskSendInError<E, J> {
+        match self {
+            Self::Refused {
+                command_id,
+                refusal,
+            } => TaskSendInError::Refused {
+                command_id: typed(command_id),
+                refusal,
+            },
+            Self::Suppressed => TaskSendInError::Suppressed,
+            Self::AsyncContext => TaskSendInError::AsyncContext,
+            Self::ValidationFailed { message, cause } => {
+                TaskSendInError::ValidationFailed { message, cause }
+            }
+            Self::PayloadTooLarge {
+                size_bytes,
+                limit_bytes,
+            } => TaskSendInError::PayloadTooLarge {
+                size_bytes,
+                limit_bytes,
+            },
+            Self::AppDatabaseNotDeclared(refused) => {
+                TaskSendInError::AppDatabaseNotDeclared(refused)
+            }
+            Self::TransactionNotUsable { database, reason } => {
+                TaskSendInError::TransactionNotUsable { database, reason }
+            }
+            Self::HandleConnectFailed(cause) => TaskSendInError::HandleConnectFailed(cause),
+            Self::ReleaseLineAdvanced { stored, own, seen } => {
+                TaskSendInError::ReleaseLineAdvanced { stored, own, seen }
+            }
+            Self::ReleaseLineNotYetAdvanced { stored, own } => {
+                TaskSendInError::ReleaseLineNotYetAdvanced { stored, own }
+            }
+            Self::TransactionOnOtherDatabase {
+                database,
+                expected,
+                found,
+            } => TaskSendInError::TransactionOnOtherDatabase {
+                database,
+                expected,
+                found,
+            },
+            Self::HorsiesSchemaMissing {
+                database,
+                sql_state,
+            } => TaskSendInError::HorsiesSchemaMissing {
+                database,
+                sql_state,
+            },
+            Self::ReleaseLineNotRead {
+                database,
+                sql_state,
+                cause,
+            } => TaskSendInError::ReleaseLineNotRead {
+                database,
+                sql_state,
+                cause,
+            },
+            Self::StatementFailed {
+                database,
+                sql_state,
+                driver_error,
+            } => TaskSendInError::StatementFailed {
+                database,
+                sql_state,
+                driver_error,
+            },
+            Self::RowRefused { database, detail } => {
+                TaskSendInError::RowRefused { database, detail }
+            }
         }
     }
 }
@@ -531,12 +706,30 @@ impl LineReadFailure {
 /// (a serialization failure or a deadlock) and `08` (the connection).
 const WHOLE_TRANSACTION_RETRY_CLASSES: [&str; 2] = ["40", "08"];
 
+/// The SQLSTATEs after which the session is gone because the server shuts
+/// down: `57P01` (admin_shutdown, also the answer to `pg_terminate_backend`),
+/// `57P02` (crash_shutdown) and `57P03` (cannot_connect_now). They have the
+/// rule of class `08`. Exact states, not class `57`: `57014`
+/// (query_canceled) keeps its rule.
+const SERVER_SHUTDOWN_SQLSTATES: [&str; 3] = ["57P01", "57P02", "57P03"];
+
 /// The retry rule of a driver error of the statement. Pure.
+///
+/// A lost connection is one rule on every driver: a SQLSTATE of class `08`,
+/// a server shutdown state (`57P01`, `57P02`, `57P03`) and
+/// [`SqlStateOf::ConnectionLost`] (no SQLSTATE, the driver reports its
+/// connection gone) all retry the whole transaction. The server rolled the
+/// transaction back. Any other state of class `57`, for example `57014`,
+/// follows the driver.
 pub fn statement_retry(sql_state: SqlStateOf) -> SendInRetry {
     match sql_state {
         SqlStateOf::Database(state) if WHOLE_TRANSACTION_RETRY_CLASSES.contains(&state.class()) => {
             SendInRetry::WholeTransaction
         }
+        SqlStateOf::Database(state) if SERVER_SHUTDOWN_SQLSTATES.contains(&state.as_str()) => {
+            SendInRetry::WholeTransaction
+        }
+        SqlStateOf::ConnectionLost => SendInRetry::WholeTransaction,
         SqlStateOf::Database(_)
         | SqlStateOf::DatabaseCodeAbsent
         | SqlStateOf::DatabaseCodeMalformed
@@ -569,6 +762,7 @@ pub fn classify_send_in_failure(sql_state: SqlStateOf) -> SendInFailure {
         SqlStateOf::Database(_)
         | SqlStateOf::DatabaseCodeAbsent
         | SqlStateOf::DatabaseCodeMalformed
+        | SqlStateOf::ConnectionLost
         | SqlStateOf::NotADatabaseError => SendInFailure::Statement { sql_state },
     }
 }
@@ -677,11 +871,18 @@ pub enum SendInRefusal {
 }
 
 impl SendInRefusal {
-    /// The send error of this answer, on the app database `database`.
-    /// Pure.
-    pub fn into_error<E>(self, database: AppDatabaseName) -> TaskSendInError<E> {
+    /// The send error of this answer to the command `command_id`, on the
+    /// app database `database`. Pure.
+    pub fn into_error<E>(
+        self,
+        database: AppDatabaseName,
+        command_id: CommandId,
+    ) -> TaskSendInError<E> {
         match self {
-            Self::Refused(refused) => TaskSendInError::Refused(refused),
+            Self::Refused(refusal) => TaskSendInError::Refused {
+                command_id,
+                refusal,
+            },
             Self::ReleaseLineAdvanced { stored } => TaskSendInError::ReleaseLineAdvanced {
                 stored,
                 own: RELEASE_LINE,
@@ -856,13 +1057,61 @@ fn other_installation(
     Err(SendInRefusal::OtherInstallation { expected, found })
 }
 
+/// Why the app's handle could not give the read of a command's answer a
+/// connection. Nothing was read.
+#[derive(Debug, thiserror::Error)]
+pub enum CommandReadHandleError {
+    /// The app's handle could not be opened
+    /// ([`crate::handle::CoreConnection::broker`]): its connection settings
+    /// were refused. The open runs no statement; a server that does not
+    /// answer fails the read instead ([`CommandReadError::ReadFailed`]).
+    /// Retry as [`BrokerError::is_retryable`] says.
+    #[error("the app's handle could not be opened: {0}")]
+    Open(BrokerError),
+    /// The app's handle was closed, and its pools could not be opened
+    /// again: the connection settings were refused. Not retryable.
+    #[error("the pools of the app's handle could not be opened again: {0}")]
+    PoolsNotReopened(PoolSettingsError),
+}
+
+impl CommandReadHandleError {
+    /// Whether the cause may clear, so a repeat of the read can answer.
+    pub fn transience(&self) -> Transience {
+        match self {
+            Self::Open(error) => match error.is_retryable() {
+                true => Transience::Transient,
+                false => Transience::Permanent,
+            },
+            Self::PoolsNotReopened(_) => Transience::Permanent,
+        }
+    }
+}
+
+/// The code of each class of a failed read of a command's answer. The
+/// first member is the refusal of a blocking read, which only a client
+/// gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
+pub enum CommandReadErrorCode {
+    /// The blocking read ran on a thread that runs an event loop. Nothing
+    /// was read.
+    #[code_catalog(blocking_form_only)]
+    AsyncContext,
+    /// The app's handle could not give the read a connection.
+    HandleConnectFailed,
+    /// The read failed.
+    ReadFailed,
+    /// The stored answer does not decode.
+    AnswerUnreadable,
+}
+
 /// Why the answer of a command could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum CommandReadError {
-    /// The app's handle was closed, and its pools could not be opened
-    /// again: the connection settings were refused. Not retryable.
+    /// The app's handle could not give the read a connection
+    /// ([`CommandReadHandleError::transience`]).
     #[error("the app's handle could not connect: {0}")]
-    HandleConnectFailed(PoolSettingsError),
+    HandleConnectFailed(CommandReadHandleError),
     /// The read failed ([`CommandReadError::transience`]).
     #[error("the command read failed: {0}")]
     ReadFailed(StatementFailure),
@@ -879,8 +1128,28 @@ impl CommandReadError {
     /// Whether the cause may clear, so a repeat of the read can answer.
     pub fn transience(&self) -> Transience {
         match self {
+            Self::HandleConnectFailed(cause) => cause.transience(),
             Self::ReadFailed(failure) => failure.transience(),
-            Self::HandleConnectFailed(_) | Self::AnswerUnreadable { .. } => Transience::Permanent,
+            Self::AnswerUnreadable { .. } => Transience::Permanent,
+        }
+    }
+
+    /// The retry rule of the read, in the catalog of a send's retry rules:
+    /// [`SendInRetry::WhenCauseClears`] when the cause may clear, else
+    /// [`SendInRetry::Never`]. Pure.
+    pub fn retry(&self) -> SendInRetry {
+        match self.transience() {
+            Transience::Transient => SendInRetry::WhenCauseClears,
+            Transience::Permanent => SendInRetry::Never,
+        }
+    }
+
+    /// The code of this error's class. Pure.
+    pub fn code(&self) -> CommandReadErrorCode {
+        match self {
+            Self::HandleConnectFailed(_) => CommandReadErrorCode::HandleConnectFailed,
+            Self::ReadFailed(_) => CommandReadErrorCode::ReadFailed,
+            Self::AnswerUnreadable { .. } => CommandReadErrorCode::AnswerUnreadable,
         }
     }
 }

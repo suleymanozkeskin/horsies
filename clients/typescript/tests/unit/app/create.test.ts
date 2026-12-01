@@ -15,6 +15,7 @@ import { ClientDefect } from "../../../horsies/src/thrown-errors.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
 import { catalogRefusal, DATABASE_URL, fakeChecks, fakeEnvironment, type FakeEnvironment } from "./support.ts";
 import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
+import { AppDatabase, type AppDatabase as AppDatabaseValue } from "../../../horsies/src/send-in/app-databases.ts";
 
 const ping = defineTask({ name: "ping", input: {}, output: h.string() });
 
@@ -88,6 +89,35 @@ describe("Horsies.create: the config", () => {
     };
 
     assert.throws(() => createHorsies(config([ping]), fakeEnvironment({ checks })), (thrown) => thrown === defect);
+  });
+
+  test("the core checks the app database names, in name order, before the config text", () => {
+    const environment = fakeEnvironment();
+
+    const input: HorsiesConfig = {
+      ...config([ping]),
+      appDatabases: { reporting: AppDatabase.sameAsHorsiesDatabase(), core: AppDatabase.sameAsHorsiesDatabase() },
+    };
+
+    assert.equal(createHorsies(input, environment).ok, true);
+    assert.deepEqual(environment.checks.databaseNames, [["core", "reporting"]]);
+    assert.equal(environment.checks.calls.configs, 1);
+  });
+
+  test("the core's refusal of the app database names keeps its code at appDatabases, and the config text is not checked", () => {
+    const refusal = catalogRefusal("HRS-235", "invalid app databases: app database entry 0: an app database name starts with a lowercase ASCII letter");
+    const environment = fakeEnvironment({ checks: fakeChecks({ databases: refusal }) });
+    const input: HorsiesConfig = { ...config([ping]), appDatabases: { Core: AppDatabase.sameAsHorsiesDatabase() } };
+
+    assert.deepEqual(refusalsOf(input, environment), [["HRS-235", "appDatabases"]]);
+    assert.equal(environment.checks.calls.configs, 0);
+  });
+
+  test("an app database value that no constructor made is a TypeError", () => {
+    // SAFETY: a JavaScript caller can pass any value; the test passes a plain object on purpose.
+    const forged = {} as AppDatabaseValue;
+
+    assert.throws(() => createHorsies({ ...config([ping]), appDatabases: { core: forged } }, fakeEnvironment()), TypeError);
   });
 
   test("a core refusal with a code that the catalog does not hold is a defect: TypeError", () => {
@@ -376,7 +406,7 @@ describe("Horsies.create: order and threads", () => {
 
     assert.equal(created.ok, true);
     assert.equal(environment.loads.checks, 1);
-    assert.deepEqual(environment.checks.calls, { configs: 1, codes: 0, options: 1 });
+    assert.deepEqual(environment.checks.calls, { databases: 1, configs: 1, codes: 0, options: 1 });
     assert.equal(environment.loads.producers, 1);
     assert.equal(created.ok ? appInternals(created.value).core.kind : "", "addon");
   });

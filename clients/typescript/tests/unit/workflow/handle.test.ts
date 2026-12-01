@@ -489,6 +489,7 @@ describe("the seat operations", () => {
 
         return { kind: "reply", reply };
       },
+      admit: () => assert.fail("a workflow call admits no send"),
     };
 
     const core = relayedWorkflowCore(relay);
@@ -532,6 +533,7 @@ describe("the seat operations", () => {
 
         throw new Error("no message is sent");
       },
+      admit: () => assert.fail("a workflow call admits no send"),
     };
 
     const core = relayedWorkflowCore(relay);

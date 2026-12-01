@@ -16,6 +16,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::error::HorsiesErrorCode;
 use crate::manifest_schema::{ItemType, ManifestValue, ValueType};
 
 /// The longest app database name in bytes: `NAMEDATALEN` − 1 of PostgreSQL.
@@ -143,9 +144,26 @@ pub enum AppDatabasesRefused {
     Duplicate { position: usize },
 }
 
+impl AppDatabasesRefused {
+    /// The catalog code of the refusal: `HRS-235`
+    /// ([`HorsiesErrorCode::ConfigInvalidAppDatabases`]) for every rule. A
+    /// client refuses an app config with this code. Pure.
+    pub fn code(&self) -> HorsiesErrorCode {
+        match self {
+            Self::Name { .. } | Self::TooMany { .. } | Self::Duplicate { .. } => {
+                HorsiesErrorCode::ConfigInvalidAppDatabases
+            }
+        }
+    }
+}
+
 /// The app databases that an app declares: at most [`MAX_APP_DATABASES`],
 /// each name once. Empty when the app declares none. Frozen.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+///
+/// The JSON form is the manifest form ([`AppDatabasesManifest`]): a map from
+/// the entry name to its entry, `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "AppDatabasesManifest", into = "AppDatabasesManifest")]
 pub struct AppDatabases {
     entries: BTreeMap<AppDatabaseName, AppDatabaseLocation>,
 }
@@ -157,14 +175,16 @@ impl AppDatabases {
         Self::default()
     }
 
-    /// The set of `entries`, by name.
+    /// The set of `entries`, by name. An entry's location is any value that
+    /// converts into an [`AppDatabaseLocation`]: a client passes its own
+    /// opaque location value, so its users never match on the core enum.
     ///
     /// Errors: [`AppDatabasesRefused`] for more than [`MAX_APP_DATABASES`]
     /// entries, a name outside the name rule, or a name given twice.
-    pub fn new<'a>(
-        entries: impl IntoIterator<Item = (&'a str, AppDatabaseLocation)>,
+    pub fn new<'a, L: Into<AppDatabaseLocation>>(
+        entries: impl IntoIterator<Item = (&'a str, L)>,
     ) -> Result<Self, AppDatabasesRefused> {
-        let given: Vec<(&str, AppDatabaseLocation)> = entries.into_iter().collect();
+        let given: Vec<(&str, L)> = entries.into_iter().collect();
         if given.len() > MAX_APP_DATABASES {
             return Err(AppDatabasesRefused::TooMany { given: given.len() });
         }
@@ -172,17 +192,20 @@ impl AppDatabases {
         for (position, (name, location)) in given.into_iter().enumerate() {
             let name = AppDatabaseName::parse(name)
                 .map_err(|cause| AppDatabasesRefused::Name { position, cause })?;
-            if parsed.insert(name, location).is_some() {
+            if parsed.insert(name, location.into()).is_some() {
                 return Err(AppDatabasesRefused::Duplicate { position });
             }
         }
         Ok(Self { entries: parsed })
     }
 
-    /// The declared database `name`.
+    /// The declared database `name`. Hidden from the docs: a client
+    /// resolves a name through its own handle and its own type
+    /// (`Horsies::app_database` in Rust).
     ///
     /// Errors: [`AppDatabaseNotDeclared`] when the app declares no entry of
     /// that name (also for a text that is not a name).
+    #[doc(hidden)]
     pub fn declared(&self, name: &str) -> Result<DeclaredAppDatabase, AppDatabaseNotDeclared> {
         let not_declared = || AppDatabaseNotDeclared {
             database: name.to_owned(),
@@ -198,14 +221,18 @@ impl AppDatabases {
         }
     }
 
-    /// The declared entries, in name order.
+    /// The declared entries, in name order. Hidden from the docs: a client
+    /// keeps the location opaque.
+    #[doc(hidden)]
     pub fn entries(&self) -> impl Iterator<Item = (&AppDatabaseName, AppDatabaseLocation)> {
         self.entries
             .iter()
             .map(|(name, location)| (name, *location))
     }
 
-    /// The manifest form of the set.
+    /// The manifest form of the set. Hidden from the docs: the manifest is
+    /// the form between a client and the core.
+    #[doc(hidden)]
     pub fn manifest(&self) -> AppDatabasesManifest {
         AppDatabasesManifest(
             self.entries
@@ -274,6 +301,18 @@ impl TryFrom<BTreeMap<String, AppDatabaseManifest>> for AppDatabasesManifest {
             (name.as_str(), location)
         }))?;
         Ok(manifest)
+    }
+}
+
+impl From<AppDatabasesManifest> for AppDatabases {
+    fn from(manifest: AppDatabasesManifest) -> Self {
+        manifest.app_databases()
+    }
+}
+
+impl From<AppDatabases> for AppDatabasesManifest {
+    fn from(databases: AppDatabases) -> Self {
+        databases.manifest()
     }
 }
 
@@ -398,6 +437,21 @@ mod tests {
         );
     }
 
+    /// Every refusal of a set of app databases has the code `HRS-235`.
+    #[test]
+    fn every_refusal_has_the_app_databases_config_code() {
+        for refused in [
+            AppDatabasesRefused::TooMany { given: 65 },
+            AppDatabasesRefused::Duplicate { position: 1 },
+            AppDatabasesRefused::Name {
+                position: 0,
+                cause: AppDatabaseNameRefused::FirstNotLowercaseLetter,
+            },
+        ] {
+            assert_eq!(refused.code().to_string(), "HRS-235", "{refused}");
+        }
+    }
+
     #[test]
     fn the_manifest_form_round_trips_and_its_parser_applies_the_rules() {
         let databases =
@@ -416,5 +470,27 @@ mod tests {
             serde_json::from_str::<AppDatabasesManifest>(r#"{"core":{"kind":"SEPARATE"}}"#)
                 .is_err()
         );
+    }
+
+    /// The JSON form of a declared set is its manifest form, and its parser
+    /// applies the same rules.
+    #[test]
+    fn a_declared_set_has_the_json_form_of_the_manifest() {
+        let databases =
+            AppDatabases::new([("core", AppDatabaseLocation::SameAsHorsiesDatabase)]).unwrap();
+        let text = serde_json::to_string(&databases).unwrap();
+        assert_eq!(text, r#"{"core":{"kind":"SAME_AS_HORSIES_DATABASE"}}"#);
+        assert_eq!(
+            serde_json::from_str::<AppDatabases>(&text).unwrap(),
+            databases
+        );
+        assert_eq!(
+            serde_json::from_str::<AppDatabases>("{}").unwrap(),
+            AppDatabases::none()
+        );
+        assert!(serde_json::from_str::<AppDatabases>(
+            r#"{"Core":{"kind":"SAME_AS_HORSIES_DATABASE"}}"#
+        )
+        .is_err());
     }
 }

@@ -38,10 +38,15 @@ import { createMonitoringArea, type Monitoring, type MonitoringArea } from "./mo
 import type { PingDatabaseError, PingWorkersError } from "./monitoring/errors.ts";
 import type { DatabasePing, PingWorkersOptions, WorkerPong } from "./monitoring/health-types.ts";
 import { type RerunArea, rerunAreaOfCore } from "./rerun/app-area.ts";
-import type { CallerTransaction } from "./rerun/caller.ts";
+import type { CallerTransaction } from "./caller/caller.ts";
 import { registeredCodesOf } from "./rerun/registered-codes.ts";
 import type { CallerRerunError, RerunError } from "./rerun/errors.ts";
 import type { RerunCommand, RerunOutcome, RerunEnqueuePolicy } from "./rerun/types.ts";
+import type { CommandIdInvalid } from "./send-in/command-id.ts";
+import { type SendInCore, sendInCoreOf } from "./send-in/core.ts";
+import type { CommandReadError, TaskSendInError } from "./send-in/errors.ts";
+import { parseCommandIdOf, readCommandResult, type SendInContext, sendTaskIn } from "./send-in/send-in.ts";
+import type { AppTransaction, CommandId, CommandResult, Queued, TaskSendApplied, TaskSendRefused } from "./send-in/types.ts";
 
 /** The constructor of an app, for `createHorsies` in this module. */
 let constructApp: (context: AppContext) => Horsies;
@@ -52,6 +57,7 @@ export class Horsies {
   readonly #workflows: WorkflowArea;
   readonly #monitoringArea: MonitoringArea;
   readonly #rerunArea: RerunArea;
+  readonly #sendIn: SendInContext;
 
   /**
    * The monitoring reads, the health reads and the operator cancel. A monitoring read installs no schema and writes
@@ -80,6 +86,7 @@ export class Horsies {
       () => context.observer.activeCarrier(),
       () => registeredCodesOf(context.listed),
     );
+    this.#sendIn = sendInContextOf(context, sendInCoreOf(context.core));
     recordAppContext(this, context);
   }
 
@@ -168,6 +175,42 @@ export class Horsies {
   }
 
   /**
+   * Send a task in `transaction`, a transaction that the caller owns on the app database `transaction.database`, so
+   * the send commits or rolls back with the caller's own writes. One statement runs in the transaction; nothing commits
+   * here. `Queued` names the command; `app.commandResult` reads its answer after the caller's commit. A refusal that the
+   * statement knows (a key conflict, a retention class that is not registered) is `refused`, and the transaction stays
+   * usable. Every error of the send-in catalog names the caller's transaction after it (`transactionAfter`) and its
+   * retry rule (`retry`); the errors of a plain send and `seatRelayFull` come before the statement, so the
+   * transaction is as it was. A throw (a `CoreError`, a defect) states no after-state: roll the transaction back.
+   * The new task stores the carrier of the active trace context; the call opens no span and never resends.
+   */
+  async sendIn<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution>(
+    transaction: AppTransaction,
+    contract: TaskContract<P, O, E, X>,
+    input: NoInfer<SendableInput<P>>,
+    options: TaskSendOptions = {},
+  ): Promise<Result<Queued<TaskSendApplied<SchemaValue<O>, E>, TaskSendRefused>, TaskSendInError>> {
+    return sendTaskIn<SchemaValue<O>, E>(this.#sendIn, transaction, contract, Object(input), options);
+  }
+
+  /**
+   * The answer of the command `commandId`: `commandApplied`, `commandRefused`, or `commandNotRecorded` (the caller's
+   * transaction has not committed, rolled back, wrote nothing, or the answer is past its retention). A send whose
+   * statement ran in the horsies database is never `commandPending`. Reads only.
+   */
+  async commandResult<A, R>(commandId: CommandId<A, R>): Promise<Result<CommandResult<A, R>, CommandReadError>> {
+    return readCommandResult(this.#sendIn.core, this.#context.core, commandId);
+  }
+
+  /** The typed command id of a stored `text` of a send of `contract`, or why the text is not a command id. Pure. */
+  parseCommandId<P extends ParameterSchemas, O extends OutputSchema, E extends string, X extends Execution>(
+    contract: TaskContract<P, O, E, X>,
+    text: string,
+  ): Result<CommandId<TaskSendApplied<SchemaValue<O>, E>, TaskSendRefused>, CommandIdInvalid> {
+    return parseCommandIdOf<SchemaValue<O>, E>(contract, text);
+  }
+
+  /**
    * Send again the payload of `ENQUEUE_FAILED`, under the same task id. Takes an error
    * of another app instance too, when this app lists its task.
    */
@@ -244,6 +287,16 @@ export class Horsies {
   ): Promise<Result<RerunOutcome, CallerRerunError>> {
     return this.#rerunArea.rerunTaskIn(transaction, command, policy);
   }
+}
+
+/** What a send in the caller's transaction reads from the app context `context`. Pure. */
+function sendInContextOf(context: AppContext, core: SendInCore): SendInContext {
+  return Object.freeze({
+    send: context.send,
+    appDatabases: context.config.appDatabases,
+    core,
+    activeCarrier: () => context.observer.activeCarrier(),
+  });
 }
 
 /** The app of `config` in the process facts `environment` (a test gives its own). Not exported from an entry point. */

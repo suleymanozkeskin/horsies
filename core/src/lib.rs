@@ -306,8 +306,9 @@ pub use crate::core::history::rerun::{
 };
 pub use crate::core::task::send_in::{
     classify_send_in_failure, statement_retry, CallerTransactionAfter, CommandId, CommandIdInvalid,
-    CommandReadError, CommandResult, FoundInstallation, LineAdvanceSeen, LineReadFailure,
-    SendInFailure, SendInHandleError, SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError,
+    CommandReadError, CommandReadErrorCode, CommandReadHandleError, CommandResult,
+    FoundInstallation, LineAdvanceSeen, LineReadFailure, SendInFailure, SendInHandleError,
+    SendInRefusal, SendInRetry, TaskSendApplied, TaskSendInError, TaskSendInErrorCode,
     TaskSendRefused, TransactionNotUsableReason,
 };
 // One core statement in a transaction that the caller owns: the Rust

@@ -19,6 +19,7 @@ import pytest
 import horsies._catalog.broker
 import horsies._catalog.history
 import horsies._catalog.monitoring
+import horsies._catalog.send_in
 import horsies._catalog.status
 import horsies._catalog.task_codes
 import horsies._catalog.task_send
@@ -204,6 +205,47 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
         horsies.TaskAbsenceReason,
         horsies._catalog.history.TaskAbsenceReason,
         ('PREDATES_RETAINED_HISTORY', 'WITHIN_RETAINED_HISTORY', 'NOT_CLASSIFIED'),
+    ),
+    (
+        # The rerun's reason before the send in the caller's transaction had
+        # the first, third, fourth and fifth members; the core added the rest.
+        horsies.TransactionNotUsableReason,
+        horsies._catalog.send_in.TransactionNotUsableReason,
+        (
+            'NO_OPEN_TRANSACTION',
+            'FAILED_TRANSACTION',
+            'AUTOCOMMIT',
+            'AUTOCOMMIT_NOT_READABLE',
+            'NOT_CONNECTED',
+            'NOT_POSTGRESQL',
+            'RESULT_NOT_TEXT',
+        ),
+    ),
+    (
+        horsies.TaskSendInErrorCode,
+        horsies._catalog.send_in.TaskSendInErrorCode,
+        (
+            'SEND_SUPPRESSED',
+            'ASYNC_CONTEXT',
+            'VALIDATION_FAILED',
+            'PAYLOAD_TOO_LARGE',
+            'APP_DATABASE_NOT_DECLARED',
+            'TRANSACTION_NOT_USABLE',
+            'HANDLE_CONNECT_FAILED',
+            'RELEASE_LINE_ADVANCED',
+            'RELEASE_LINE_NOT_YET_ADVANCED',
+            'TRANSACTION_ON_OTHER_DATABASE',
+            'REFUSED',
+            'HORSIES_SCHEMA_MISSING',
+            'RELEASE_LINE_NOT_READ',
+            'STATEMENT_FAILED',
+            'ROW_REFUSED',
+        ),
+    ),
+    (
+        horsies.CommandReadErrorCode,
+        horsies._catalog.send_in.CommandReadErrorCode,
+        ('ASYNC_CONTEXT', 'HANDLE_CONNECT_FAILED', 'READ_FAILED', 'ANSWER_UNREADABLE'),
     ),
 )
 

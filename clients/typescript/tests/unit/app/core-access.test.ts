@@ -19,6 +19,7 @@ const MAIN = { kind: "main" } as const;
 /** A relay that the tests never call. */
 const RELAY: SeatRelay = {
   request: async () => assert.fail("the relay is not called"),
+  admit: () => assert.fail("the relay is not called"),
 };
 
 describe("coreHandleOnThread", () => {

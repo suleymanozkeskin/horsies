@@ -11,8 +11,8 @@ import type { Result } from "../wire/result.ts";
 import { err, ok } from "../wire/result.ts";
 import { unreachable as unreachableInput } from "../wire/unreachable.ts";
 import type { BridgePreparation, BridgeWrite, RerunBridge } from "./bridge.ts";
-import type { CallerConnectionState, CallerQueryFailure, CallerRow, CallerTransaction } from "./caller.ts";
-import { driverFailed } from "./caller.ts";
+import type { CallerConnectionState, CallerQueryFailure, CallerRow, CallerTransaction } from "../caller/caller.ts";
+import { driverFailed, thrownSqlState } from "../caller/caller.ts";
 import { appRerunError, callerRowArg, callerStatement, rerunOutcome, stepRefused } from "./convert.ts";
 import { contractViolation } from "./errors.ts";
 import type {
@@ -160,7 +160,7 @@ async function queryOne(
   try {
     answer = await transaction.queryOne(statement);
   } catch (cause) {
-    answer = err(driverFailed(cause));
+    answer = err(driverFailed(cause, thrownSqlState));
   }
 
   return answer.ok ? answer : err(callerQueryError(statement.name, answer.error));
@@ -216,6 +216,8 @@ function noOpenTransactionCause(state: CallerConnectionState): string {
       return "the caller's client is not connected";
     case "unrecognized":
       return `the caller's driver gives the transaction status ${JSON.stringify(state.status)}, not an open transaction`;
+    case "notATransaction":
+      return "the caller's value is a pool or a root handle, not one transaction (postgres.js: the root sql, not the transaction sql of sql.begin)";
     default:
       return unreachableInput(state, "caller connection state");
   }

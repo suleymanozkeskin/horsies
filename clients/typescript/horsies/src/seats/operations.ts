@@ -5,6 +5,8 @@
 // - `facades`: one function of a facade part of the addon (the monitoring and health reads, the cancel, the rerun),
 //   or the database ping of the core handle, with the app's own core handle; the reply is the envelope that it gave.
 // - `workflows`: a workflow start, restart, read or handle change (`ProducerCore.workflows`).
+// - `sendIn`: the prepare, the row answer and the failure of a send in the caller's transaction, and the read of a
+//   command's answer, on the app's own core handle (`send-in/core.ts`).
 // - A core call that throws a `CoreError` (a process-state refusal) answers `refused` with the facts of the error; the
 //   relay of the isolate throws the same class. A defect of the package rejects: the pool gives it to the defect rule.
 
@@ -25,6 +27,7 @@ import {
 } from "../thrown-errors.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { serveWorkflowsSeatOperation } from "../workflow/core.ts";
+import { addonSendInCalls, serveSendInSeatOperation } from "../send-in/core.ts";
 import type { RelayedRefusal, SeatAnswer, SeatReply, SeatRequest } from "./protocol.ts";
 
 /** The facade parts of the addon that the main thread runs for the isolates, each loaded at its first use. */
@@ -83,6 +86,8 @@ async function areaReply(core: CoreAccess, facades: FacadeAddons, request: SeatR
       return { area, reply: await facadesReply(appCoreHandle(core).native, facades, request.operation) };
     case "workflows":
       return { area, reply: await serveWorkflowsSeatOperation(producerOf(core).workflows, request.operation) };
+    case "sendIn":
+      return { area, reply: await serveSendInSeatOperation(addonSendInCalls(appCoreHandle(core)), request.operation) };
     default:
       return unreachable(area, "areaReply");
   }

@@ -11,6 +11,8 @@ import type * as Source from "./source.ts";
 
 export * from "horsies";
 
+export { pgTransaction } from "horsies/caller/pg";
+
 const packageDir = dirname(createRequire(import.meta.url).resolve("horsies/package.json"));
 
 /** A module of the built `dist/` folder: the test code reaches the internals that the exports map hides by file URL. */

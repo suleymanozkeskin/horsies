@@ -1,17 +1,23 @@
-//! A `tokio_postgres::Transaction` as the caller's transaction of a rerun.
+//! A `tokio_postgres::Transaction` as the caller's transaction of a rerun
+//! or of a send.
 
 use horsies_core::{
     CallerColumn, CallerRow, CallerStatement, CallerTransaction, CallerType, SqlStateOf,
     StatementValue,
 };
-use tokio_postgres::types::{FromSql, ToSql};
+use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{Row, Transaction};
 
-/// The caller's `tokio_postgres` transaction, for [`super::rerun_task_in`].
+/// The caller's `tokio_postgres` transaction, for [`super::rerun_task_in`]
+/// and for `TaskFunction::send_in` (through `AppTransaction`).
 /// Each statement runs with its positional text, each value with its own
-/// Rust type (the text casts every parameter), and each column is read as
-/// its declared type. Nothing commits: the caller commits or rolls back
-/// `transaction`.
+/// Rust type and the PostgreSQL type of its declared type (the text casts
+/// every parameter), and each column is read as its declared type. The
+/// statement is unnamed and runs in one round trip
+/// (`Transaction::query_typed_one`: parse, bind, describe, execute, sync):
+/// no prepared statement outlives the call, so a PgBouncer transaction pool
+/// with `max_prepared_statements = 0` serves it. Nothing commits: the
+/// caller commits or rolls back `transaction`.
 pub struct TokioPostgresCaller<'a, 't> {
     transaction: &'a mut Transaction<'t>,
 }
@@ -31,11 +37,14 @@ impl CallerTransaction for TokioPostgresCaller<'_, '_> {
         &mut self,
         statement: &CallerStatement,
     ) -> Result<CallerRow, tokio_postgres::Error> {
-        let parameters: Vec<&(dyn ToSql + Sync)> =
-            statement.parameters().iter().map(sql_value).collect();
+        let parameters: Vec<(&(dyn ToSql + Sync), Type)> = statement
+            .parameters()
+            .iter()
+            .map(|value| (sql_value(value), sql_type(value.caller_type())))
+            .collect();
         let row = self
             .transaction
-            .query_one(statement.sql(), &parameters)
+            .query_typed_one(statement.sql(), &parameters)
             .await?;
         statement
             .columns()
@@ -47,16 +56,32 @@ impl CallerTransaction for TokioPostgresCaller<'_, '_> {
     }
 
     fn sql_state(error: &tokio_postgres::Error) -> SqlStateOf {
-        state_of_code(error.code())
+        let connection = match error.is_closed() {
+            true => ConnectionAfterError::Closed,
+            false => ConnectionAfterError::Open,
+        };
+        state_of_code(error.code(), connection)
     }
 }
 
+/// Whether `tokio_postgres` reports the connection of an error closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionAfterError {
+    Open,
+    Closed,
+}
+
 /// The classification of the code that `tokio_postgres` gives for an
-/// error: a code only when the server replied with an error. Pure.
-fn state_of_code(code: Option<&tokio_postgres::error::SqlState>) -> SqlStateOf {
-    match code {
-        Some(code) => SqlStateOf::of_database_error_code(Some(code.code())),
-        None => SqlStateOf::NotADatabaseError,
+/// error: a code only when the server replied with an error; with no code,
+/// a closed connection is a lost connection. Pure.
+fn state_of_code(
+    code: Option<&tokio_postgres::error::SqlState>,
+    connection: ConnectionAfterError,
+) -> SqlStateOf {
+    match (code, connection) {
+        (Some(code), _) => SqlStateOf::of_database_error_code(Some(code.code())),
+        (None, ConnectionAfterError::Closed) => SqlStateOf::ConnectionLost,
+        (None, ConnectionAfterError::Open) => SqlStateOf::NotADatabaseError,
     }
 }
 
@@ -81,6 +106,21 @@ fn sql_value(value: &StatementValue) -> &(dyn ToSql + Sync) {
         StatementValue::Uuid(value) => value,
         StatementValue::Timestamptz(value) => value,
         StatementValue::Null(value_type) => null_of(*value_type),
+    }
+}
+
+/// The PostgreSQL type of `value_type`, sent with the parameter so that
+/// the statement needs no prepare round trip. Pure.
+fn sql_type(value_type: CallerType) -> Type {
+    match value_type {
+        CallerType::Bool => Type::BOOL,
+        CallerType::Int2 => Type::INT2,
+        CallerType::Int4 => Type::INT4,
+        CallerType::Int8 => Type::INT8,
+        CallerType::Text => Type::TEXT,
+        CallerType::Bytea => Type::BYTEA,
+        CallerType::Uuid => Type::UUID,
+        CallerType::Timestamptz => Type::TIMESTAMPTZ,
     }
 }
 
@@ -140,7 +180,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use tokio_postgres::types::{IsNull, Type};
+    use tokio_postgres::types::IsNull;
 
     use super::*;
 
@@ -152,10 +192,29 @@ mod tests {
         use tokio_postgres::error::SqlState as DriverState;
 
         assert_eq!(
-            state_of_code(Some(&DriverState::UNDEFINED_TABLE)),
+            state_of_code(
+                Some(&DriverState::UNDEFINED_TABLE),
+                ConnectionAfterError::Open
+            ),
             SqlStateOf::Database(horsies_core::SqlStateCode::parse("42P01").unwrap())
         );
-        assert_eq!(state_of_code(None), SqlStateOf::NotADatabaseError);
+        // A server code wins over a closed connection: class 08 has its own
+        // rule.
+        assert_eq!(
+            state_of_code(
+                Some(&DriverState::CONNECTION_FAILURE),
+                ConnectionAfterError::Closed
+            ),
+            SqlStateOf::Database(horsies_core::SqlStateCode::parse("08006").unwrap())
+        );
+        assert_eq!(
+            state_of_code(None, ConnectionAfterError::Open),
+            SqlStateOf::NotADatabaseError
+        );
+        assert_eq!(
+            state_of_code(None, ConnectionAfterError::Closed),
+            SqlStateOf::ConnectionLost
+        );
         assert_eq!(
             // `__private_api_timeout` is doc-hidden: it exists in the
             // `=0.7.18` pin of this crate; a bump must re-check it.
@@ -174,8 +233,8 @@ mod tests {
         }
     }
 
-    /// Each value encodes as the type that its cast names; a null encodes
-    /// as SQL `NULL`.
+    /// Each value is sent as the type that its cast names, and encodes as
+    /// that type; a null encodes as SQL `NULL`.
     #[test]
     fn each_value_encodes_as_its_declared_type() {
         let values = [
@@ -192,6 +251,7 @@ mod tests {
             ),
         ];
         for (value, sql_type) in values {
+            assert_eq!(super::sql_type(value.caller_type()), sql_type, "{value:?}");
             let mut written = bytes::BytesMut::new();
             let encoded = sql_value(&value).to_sql_checked(&sql_type, &mut written);
             assert!(

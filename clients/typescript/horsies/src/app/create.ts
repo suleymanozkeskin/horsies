@@ -19,6 +19,7 @@ import type { EnvironmentRead } from "../config/secret.ts";
 import type { AnyTaskContract } from "../contract/define-task.ts";
 import { buildCoreHandle } from "../native/handle/core-handle.ts";
 import type { NativeTaskOptions } from "../native/sends/addon.ts";
+import { checkAppDatabases } from "../native/sends/send-in.ts";
 import {
   checkAppConfig,
   checkTaskOptions,
@@ -60,8 +61,10 @@ import {
 } from "./contract-list.ts";
 import {
   type AcceptedConfig,
+  appDatabasesRefusals,
   checkConfigWithCore,
   checkTaskWithCore,
+  type CoreChecked,
   type CoreChecks,
   keyHorizonRefusals,
 } from "./core-checks.ts";
@@ -120,6 +123,7 @@ export function processEnvironment(): CreateEnvironment {
     environment: (name) => process.env[name],
     processStart: processStart(),
     coreChecks: () => ({
+      checkAppDatabases,
       checkAppConfig,
       parseDeclaredErrorCodes,
       checkTaskOptions,
@@ -161,7 +165,13 @@ export function createApp(config: HorsiesConfig, environment: CreateEnvironment)
   }
 
   const checks = environment.coreChecks();
-  const accepted = checkConfigWithCore(checks, parsed.value.coreConfigJson, parsed.value.schemaMode);
+  const databases = appDatabasesRefusals(checks, parsed.value.appDatabases);
+
+  const accepted: CoreChecked<AcceptedConfig> =
+    databases.length === 0
+      ? checkConfigWithCore(checks, parsed.value.coreConfigJson, parsed.value.schemaMode)
+      : { kind: "refused", refusals: databases };
+
   const options = coreCheckedOptions(checks, list.entries);
   const horizons = accepted.kind === "accepted" ? keyHorizonCaps(checks, accepted.value, list.entries) : [];
 

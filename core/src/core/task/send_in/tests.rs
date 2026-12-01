@@ -407,7 +407,7 @@ fn each_refusal_becomes_its_send_error() {
     let error: TaskSendInError<std::io::Error> = SendInRefusal::ReleaseLineAdvanced {
         stored: LineStage::Settled { line: line(9) },
     }
-    .into_error(database());
+    .into_error(database(), command_id());
     assert!(matches!(
         error,
         TaskSendInError::ReleaseLineAdvanced {
@@ -420,17 +420,47 @@ fn each_refusal_becomes_its_send_error() {
         expected: INSTALLATION,
         found: FoundInstallation::NotRecorded,
     }
-    .into_error(database());
+    .into_error(database(), command_id());
     assert!(matches!(
         error,
         TaskSendInError::TransactionOnOtherDatabase { ref database, .. } if database.as_str() == "core"
     ));
+    let id = command_id();
     let error: TaskSendInError<std::io::Error> =
         SendInRefusal::Refused(TaskSendRefused::KeyConflict {
             holder_task_id: HOLDER,
         })
-        .into_error(database());
-    assert!(matches!(error, TaskSendInError::Refused(_)));
+        .into_error(database(), id);
+    assert!(matches!(
+        error,
+        TaskSendInError::Refused {
+            command_id,
+            refusal: TaskSendRefused::KeyConflict { holder_task_id },
+        } if command_id == id && holder_task_id == HOLDER
+    ));
+}
+
+/// A refusal keeps its command id through the map to a client's typed id;
+/// every other error moves unchanged.
+#[test]
+fn a_refusal_keeps_its_command_id_through_the_typed_map() {
+    let id = command_id();
+    let refused: TaskSendInError<std::io::Error> = TaskSendInError::Refused {
+        command_id: id,
+        refusal: TaskSendRefused::RetentionClassNotRegistered {
+            class_key: "standard_9d".to_owned(),
+        },
+    };
+    let typed: TaskSendInError<std::io::Error, Uuid> = refused.map_command_id(CommandId::as_uuid);
+    assert!(matches!(
+        typed,
+        TaskSendInError::Refused { command_id, .. } if command_id == id.as_uuid()
+    ));
+    let suppressed: TaskSendInError<std::io::Error> = TaskSendInError::Suppressed;
+    assert!(matches!(
+        suppressed.map_command_id(CommandId::as_uuid),
+        TaskSendInError::<std::io::Error, Uuid>::Suppressed
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -457,6 +487,7 @@ fn a_missing_function_or_table_is_a_missing_schema_object_and_the_rest_is_a_stat
         state("HR001"),
         SqlStateOf::DatabaseCodeAbsent,
         SqlStateOf::DatabaseCodeMalformed,
+        SqlStateOf::ConnectionLost,
         SqlStateOf::NotADatabaseError,
     ] {
         assert_eq!(
@@ -464,6 +495,35 @@ fn a_missing_function_or_table_is_a_missing_schema_object_and_the_rest_is_a_stat
             SendInFailure::Statement { sql_state }
         );
     }
+}
+
+#[test]
+fn admin_shutdown_retries_the_whole_transaction() {
+    assert_eq!(
+        statement_retry(state("57P01")),
+        SendInRetry::WholeTransaction
+    );
+}
+
+#[test]
+fn crash_shutdown_retries_the_whole_transaction() {
+    assert_eq!(
+        statement_retry(state("57P02")),
+        SendInRetry::WholeTransaction
+    );
+}
+
+#[test]
+fn cannot_connect_now_retries_the_whole_transaction() {
+    assert_eq!(
+        statement_retry(state("57P03")),
+        SendInRetry::WholeTransaction
+    );
+}
+
+#[test]
+fn query_canceled_keeps_the_driver_rule() {
+    assert_eq!(statement_retry(state("57014")), SendInRetry::DriverRule);
 }
 
 #[test]
@@ -475,6 +535,11 @@ fn classes_40_and_08_retry_the_whole_transaction_and_the_rest_follow_the_driver(
             "{code}"
         );
     }
+    // A lost connection with no SQLSTATE has the rule of class 08.
+    assert_eq!(
+        statement_retry(SqlStateOf::ConnectionLost),
+        SendInRetry::WholeTransaction
+    );
     for sql_state in [
         state("23505"),
         state("57014"),
@@ -537,6 +602,20 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
                 database: database(),
                 reason: TransactionNotUsableReason::Autocommit,
             },
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::Connect(
+                BrokerError::ConnectionFailed("connection refused".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::WhenCauseClears,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::Connect(
+                BrokerError::InvalidStatus("a refused connect".to_owned()),
+            )),
             Unchanged,
             SendInRetry::Never,
         ),
@@ -607,16 +686,22 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::Never,
         ),
         (
-            TaskSendInError::Refused(TaskSendRefused::KeyConflict {
-                holder_task_id: HOLDER,
-            }),
+            TaskSendInError::Refused {
+                command_id: command_id(),
+                refusal: TaskSendRefused::KeyConflict {
+                    holder_task_id: HOLDER,
+                },
+            },
             UsableAnswerWritten,
             SendInRetry::Never,
         ),
         (
-            TaskSendInError::Refused(TaskSendRefused::RetentionClassNotRegistered {
-                class_key: "standard_9d".to_owned(),
-            }),
+            TaskSendInError::Refused {
+                command_id: command_id(),
+                refusal: TaskSendRefused::RetentionClassNotRegistered {
+                    class_key: "standard_9d".to_owned(),
+                },
+            },
             UsableNothingWritten,
             SendInRetry::InNewTransaction,
         ),
@@ -670,6 +755,15 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::DriverRule,
         ),
         (
+            TaskSendInError::StatementFailed {
+                database: database(),
+                sql_state: SqlStateOf::ConnectionLost,
+                driver_error: std::io::Error::other("the connection is closed"),
+            },
+            Aborted,
+            SendInRetry::WholeTransaction,
+        ),
+        (
             TaskSendInError::RowRefused {
                 database: database(),
                 detail: "d".to_owned(),
@@ -681,7 +775,61 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
     for (error, after, retry) in cases {
         assert_eq!(error.transaction_after(), after, "{error}");
         assert_eq!(error.retry(), retry, "{error}");
+        assert_eq!(code_name(&error), variant_name(&error), "{error}");
     }
+}
+
+/// The member name of the code of `error`; `SendSuppressed` reads as the
+/// variant `Suppressed`, as the plain send's code of the same failure.
+fn code_name<E: std::fmt::Debug>(error: &TaskSendInError<E>) -> String {
+    match error.code() {
+        TaskSendInErrorCode::SendSuppressed => "Suppressed".to_owned(),
+        code => format!("{code:?}"),
+    }
+}
+
+/// The variant name of `error`: its Debug text up to the first field.
+fn variant_name<E: std::fmt::Debug>(error: &TaskSendInError<E>) -> String {
+    format!("{error:?}")
+        .split([' ', '(', '{'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// A read error has the code of its class, and its retry rule follows its
+/// cause: a cause that may clear is `WhenCauseClears`, any other `Never`.
+#[test]
+fn each_read_error_has_its_code_and_its_retry_rule() {
+    let refused_connect = CommandReadError::HandleConnectFailed(CommandReadHandleError::Open(
+        BrokerError::ConnectionFailed("refused".to_owned()),
+    ));
+    let closed_read = CommandReadError::ReadFailed(StatementFailure::NotSent {
+        statement: "command_result",
+        cause: crate::db::NotSentCause::ConnectionClosed,
+    });
+    let unreadable = CommandReadError::AnswerUnreadable {
+        command_id: command_id(),
+        detail: "d".to_owned(),
+    };
+    assert_eq!(
+        (refused_connect.code(), refused_connect.retry()),
+        (
+            CommandReadErrorCode::HandleConnectFailed,
+            SendInRetry::WhenCauseClears
+        )
+    );
+    assert_eq!(
+        (closed_read.code(), closed_read.retry()),
+        (
+            CommandReadErrorCode::ReadFailed,
+            SendInRetry::WhenCauseClears
+        )
+    );
+    assert_eq!(
+        (unreadable.code(), unreadable.retry()),
+        (CommandReadErrorCode::AnswerUnreadable, SendInRetry::Never)
+    );
 }
 
 #[test]
@@ -774,4 +922,22 @@ fn a_recorded_answer_outside_the_task_send_answers_is_unreadable() {
         );
         assert_eq!(refused.transience(), Transience::Permanent);
     }
+}
+
+/// A failed open of the app's handle before the read is transient by the
+/// broker's rule: a refused connection may clear, a refused setting does
+/// not. Pools that cannot be opened again never clear.
+#[test]
+fn a_failed_connect_before_the_read_follows_the_broker_retry_rule() {
+    let open = |error: BrokerError| {
+        CommandReadError::HandleConnectFailed(CommandReadHandleError::Open(error)).transience()
+    };
+    assert_eq!(
+        open(BrokerError::ConnectionFailed("refused".to_owned())),
+        Transience::Transient
+    );
+    assert_eq!(
+        open(BrokerError::InvalidStatus("refused".to_owned())),
+        Transience::Permanent
+    );
 }

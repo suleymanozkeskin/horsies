@@ -264,6 +264,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Send in Your Transaction', slug: 'operations/send-in-your-transaction' },
 								{ label: 'Rerun in Your Transaction', slug: 'operations/rerun-in-your-transaction' },
 								{ label: 'Code Change Examples', slug: 'operations/code-change-examples' },
 								{ label: 'Async Frameworks', slug: 'guides/async-frameworks' },
@@ -346,6 +347,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Send in Your Transaction', slug: 'rust/operations/send-in-your-transaction' },
 								{ label: 'Rerun in Your Transaction', slug: 'rust/operations/rerun-in-your-transaction' },
 								{ label: 'Async Frameworks', slug: 'rust/guides/async-frameworks' },
 								{ label: 'Send from an HTTP Route', slug: 'rust/guides/send-from-http-route' },
@@ -429,6 +431,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Send in Your Transaction', slug: 'typescript/operations/send-in-your-transaction' },
 								{ label: 'Rerun', slug: 'typescript/operations/rerun' },
 								{ label: 'Frameworks', slug: 'typescript/guides/frameworks' },
 								{ label: 'Testing', slug: 'typescript/operations/testing' },

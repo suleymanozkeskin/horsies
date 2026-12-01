@@ -454,7 +454,7 @@ const startReport = defineTask({
   name: "start_report",
   input: { region: h.string(), reportId: h.uuid() },
   output: h.uuid(),
-  errorCodes: ["START_REFUSED", "START_FAILED"],
+  errorCodes: ["REPORT_START_REFUSED", "REPORT_START_FAILED"],
 });
 
 const created = Horsies.create({
@@ -477,13 +477,13 @@ app.implement(startReport, async ({ region, reportId }, { ok, err }) => {
   const workflowId = WorkflowId.parse(reportId);
 
   if (!workflowId.ok) {
-    return err({ code: "START_REFUSED", message: "the report id is not a workflow id" });
+    return err({ code: "REPORT_START_REFUSED", message: "the report id is not a workflow id" });
   }
 
   const started = await app.start(regionReport, { region }, { workflowId: workflowId.value });
 
   if (!started.ok) {
-    const code = started.error.retryable ? "START_FAILED" : "START_REFUSED";
+    const code = started.error.retryable ? "REPORT_START_FAILED" : "REPORT_START_REFUSED";
 
     return err({ code, message: started.error.message });
   }

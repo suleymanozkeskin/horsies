@@ -568,8 +568,8 @@ pub enum EnqueueOutcome {
 /// One checked send: the task id, the payload of a resend, the send kind and
 /// the trace.
 #[derive(Clone, Debug)]
-struct EnqueueCommand {
-    task_id: Uuid,
+pub(crate) struct EnqueueCommand {
+    pub(crate) task_id: Uuid,
     payload: TaskSendPayload,
     send_kind: CoreSendKind,
     trace: SendTrace,
@@ -624,7 +624,7 @@ pub fn enqueue_on<'env>(
 
 /// The checked command of a request, or the refusal of its first value that
 /// breaks a boundary rule. Pure.
-fn command_of(
+pub(crate) fn command_of(
     request: EnqueueRequest,
     send_kind: SendKind,
     trace: TraceArgument,
@@ -700,7 +700,10 @@ fn enqueue_failed(command: &EnqueueCommand, error: &BrokerError) -> EnqueueOutco
 /// The raw record of the send error of a failed enqueue of `command`: the
 /// class and the typed cause by the core's one rule
 /// (`send_error_from_enqueue`). Pure.
-fn enqueue_failure_record(command: &EnqueueCommand, error: &BrokerError) -> RawCatalogError {
+pub(crate) fn enqueue_failure_record(
+    command: &EnqueueCommand,
+    error: &BrokerError,
+) -> RawCatalogError {
     let send_error = send_error_from_enqueue(command.task_id, command.payload.clone(), error);
     RawCatalogError::of(ENQUEUE_SUBJECT, &send_error)
 }
@@ -709,7 +712,7 @@ fn enqueue_failure_record(command: &EnqueueCommand, error: &BrokerError) -> RawC
 /// the rerun-input default of the handle's manifest. The check refuses a key
 /// horizon above the retention period of the send's class. Touches no
 /// database; reads the clock.
-fn checked_send(
+pub(crate) fn checked_send(
     retain_rerun_input_default: bool,
     command: &EnqueueCommand,
 ) -> Result<CheckedSend<'_>, BrokerError> {

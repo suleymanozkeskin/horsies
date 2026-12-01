@@ -1,23 +1,32 @@
 // How the relay of a seat isolate sends each operation, and the answer to an operation past a bound of the relay.
 //
-// - An operation that waits for I/O of the main thread (an enqueue, a task read, a workflow call, a facade call) takes
-//   a place of the in-flight bound and of the waiting bound (`opsWaiting`, the core's `MAX_RUN_WORK`).
-// - The prepare of a send does no I/O: the main thread computes the facts of a send at once. It goes at once and takes
-//   no place of the in-flight bound, but the prepares that wait for their answer have their own bound of the same
-//   value (`opsWaiting`).
-// - A bound that is hit is an expected failure, and a full relay is one state: the operation is not sent, so nothing is
-//   read or written, and it may run again. Every operation past a bound gets the one answer `SEAT_RELAY_FULL`,
-//   retryable, whose text names the bound and its value (`relay-full.ts`).
+// - An operation that waits for I/O of the main thread (an enqueue, a task read, a workflow call, a facade call, the
+//   prepare of a send in the caller's transaction) takes a place of the in-flight bound and of the waiting bound
+//   (`opsWaiting`, the core's `MAX_RUN_WORK`).
+// - The prepare of a plain send does no I/O: the main thread computes it at once. It goes at once and takes no place of
+//   the in-flight bound, but the prepares that wait for their answer have their own bound of the same value
+//   (`opsWaiting`).
+// - A send in the caller's transaction is admitted work: before its prepare goes, it takes a place of its own bound of
+//   the same value (`opsWaiting`), and it keeps that place until the send ends. The answer of its row and the
+//   classification of its driver failure come after the statement ran in the caller's transaction: they go at once,
+//   past every bound, on the place of their send. So a full relay never answers after the statement.
+// - A bound that is hit is an expected failure, and a full relay is one state: the operation is not sent, and no
+//   statement ran in the caller's transaction, so nothing is read or written, and it may run again. Every operation
+//   past a bound gets the one answer `SEAT_RELAY_FULL`, retryable, whose text names the bound and its value
+//   (`relay-full.ts`).
 
 import { unreachable } from "../wire/unreachable.ts";
 import type { SeatRequest } from "./protocol.ts";
 import { seatRelayFull, type SeatRelayFullOutcome } from "./relay-full.ts";
 
-/** How the relay sends one operation: at once (the main thread answers it with no I/O), or under the I/O bounds. */
-export type OperationLane = "answeredAtOnce" | "waitsForIo";
+/**
+ * How the relay sends one operation: at once (the main thread answers it with no I/O), under the I/O bounds, or on the
+ * place of an admitted send (the follow-up of a statement that ran in the caller's transaction).
+ */
+export type OperationLane = "answeredAtOnce" | "waitsForIo" | "followsAdmission";
 
-/** What waits at a bound: the operations that wait for I/O, or the prepares. */
-type WaitingOperations = "operations" | "prepares";
+/** A bound of the relay: the operations that wait for I/O, the prepares, or the admitted sends. */
+export type RelayBound = "operations" | "prepares" | "admittedSends";
 
 /** The lane of `request`. Pure. */
 export function operationLane(request: SeatRequest): OperationLane {
@@ -26,6 +35,8 @@ export function operationLane(request: SeatRequest): OperationLane {
   switch (area) {
     case "sends":
       return request.operation.kind === "prepareSend" ? "answeredAtOnce" : "waitsForIo";
+    case "sendIn":
+      return sendInLane(request.operation.kind);
     case "facades":
     case "workflows":
       return "waitsForIo";
@@ -34,26 +45,43 @@ export function operationLane(request: SeatRequest): OperationLane {
   }
 }
 
-/** The answer of an operation of `lane` past the bound `bound` of the relay: `SEAT_RELAY_FULL`. Pure. */
-export function relayFullAnswer(lane: OperationLane, bound: number): SeatRelayFullOutcome {
-  return Object.freeze({ kind: "seatRelayFull", error: seatRelayFull(boundMessage(waitingOf(lane), bound)) });
+/** The lane of an operation of a send in the caller's transaction, by its kind. Pure. */
+function sendInLane(kind: Extract<SeatRequest, { readonly area: "sendIn" }>["operation"]["kind"]): OperationLane {
+  switch (kind) {
+    case "prepare":
+    case "commandResult":
+      return "waitsForIo";
+    case "answer":
+    case "failure":
+      return "followsAdmission";
+    default:
+      return unreachable(kind, "sendInLane");
+  }
+}
+
+/** The answer of an operation past the bound `bound` of the relay, whose value is `value`: `SEAT_RELAY_FULL`. Pure. */
+export function relayFullAnswer(bound: RelayBound, value: number): SeatRelayFullOutcome {
+  return Object.freeze({ kind: "seatRelayFull", error: seatRelayFull(boundMessage(bound, value)) });
 }
 
 /**
- * The text of the answer past a bound: what waits, the bound and its value (the core's `MAX_RUN_WORK`), and that
- * nothing was sent. Pure.
+ * The text of the answer past a bound: what the relay holds, the bound and its value (the core's `MAX_RUN_WORK`), and
+ * that nothing was sent. Pure.
  */
-function boundMessage(waiting: WaitingOperations, bound: number): string {
-  return `the relay of this seat isolate holds ${String(bound)} ${waiting} that wait for the main thread of its child, its bound (MAX_RUN_WORK = ${String(bound)}); nothing was sent; retry`;
+function boundMessage(bound: RelayBound, value: number): string {
+  return `the relay of this seat isolate holds ${String(value)} ${heldOf(bound)}, its bound (MAX_RUN_WORK = ${String(value)}); nothing was sent; retry`;
 }
 
-function waitingOf(lane: OperationLane): WaitingOperations {
-  switch (lane) {
-    case "answeredAtOnce":
-      return "prepares";
-    case "waitsForIo":
-      return "operations";
+/** What the relay holds at `bound`. Pure. */
+function heldOf(bound: RelayBound): string {
+  switch (bound) {
+    case "operations":
+      return "operations that wait for the main thread of its child";
+    case "prepares":
+      return "prepares that wait for the main thread of its child";
+    case "admittedSends":
+      return "sends in a caller's transaction that have not ended";
     default:
-      return unreachable(lane, "waitingOf");
+      return unreachable(bound, "heldOf");
   }
 }

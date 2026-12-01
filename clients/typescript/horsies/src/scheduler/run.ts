@@ -33,6 +33,7 @@ import {
   keyHorizonLines,
   parseDeclaredErrorCodes,
 } from "../native/sends/sends.ts";
+import { checkAppDatabases } from "../native/sends/send-in.ts";
 import { type DeclaredScheduler, scheduleDeclaration } from "../schedules/app-member.ts";
 import { ClientDefect, CoreError } from "../thrown-errors.ts";
 import { err, ok, type Result } from "../wire/result.ts";
@@ -200,6 +201,7 @@ export function processSchedulerRunDeps(
   return {
     setLogLevel: (level) => commandLogging(level, context.config.logFormat),
     coreChecks: {
+    checkAppDatabases,
     checkAppConfig,
     parseDeclaredErrorCodes,
     checkTaskOptions,

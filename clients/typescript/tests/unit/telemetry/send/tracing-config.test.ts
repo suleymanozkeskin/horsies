@@ -178,7 +178,7 @@ describe("Horsies.create and the tracing step", () => {
     );
 
     assert.deepEqual(created.ok ? [] : created.error.refusals.map((refused) => refused.code), ["HRS-220", "HRS-101", "HRS-102"]);
-    assert.deepEqual(checks.calls, { configs: 1, codes: 0, options: 1 });
+    assert.deepEqual(checks.calls, { databases: 1, configs: 1, codes: 0, options: 1 });
   });
 
   test("an app with no tracing never loads the API", () => {

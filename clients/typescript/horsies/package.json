@@ -23,13 +23,13 @@
       "types": "./dist/zod.d.ts",
       "default": "./dist/zod.js"
     },
-    "./rerun/pg": {
-      "types": "./dist/rerun/pg.d.ts",
-      "default": "./dist/rerun/pg.js"
+    "./caller/pg": {
+      "types": "./dist/caller/pg.d.ts",
+      "default": "./dist/caller/pg.js"
     },
-    "./rerun/postgres": {
-      "types": "./dist/rerun/postgres.d.ts",
-      "default": "./dist/rerun/postgres.js"
+    "./caller/postgres": {
+      "types": "./dist/caller/postgres.d.ts",
+      "default": "./dist/caller/postgres.js"
     },
     "./package.json": "./package.json"
   },

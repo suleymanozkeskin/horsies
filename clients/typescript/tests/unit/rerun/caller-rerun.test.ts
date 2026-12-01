@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import type { CallerStepRefusal } from "../../../horsies/src/native/facades/rerun.ts";
 import { NO_ACTIVE_CARRIER, rerunAreaOn } from "../../../horsies/src/rerun/app-area.ts";
 import type { RerunHost } from "../../../horsies/src/rerun/app-area.ts";
-import type { CallerConnectionState } from "../../../horsies/src/rerun/caller.ts";
+import type { CallerConnectionState } from "../../../horsies/src/caller/caller.ts";
 import type { CallerRerunError } from "../../../horsies/src/rerun/errors.ts";
 import type { RerunOutcome } from "../../../horsies/src/rerun/types.ts";
 import type { Result } from "../../../horsies/src/wire/result.ts";
@@ -185,7 +185,10 @@ describe("app.rerunTaskIn errors", () => {
 
     const { answer } = await rerunIn(ENQUEUED_ANSWERS, [
       rowOf("t"),
-      { kind: "result", result: { ok: false, error: { kind: "driverFailed", driverError } } },
+      {
+        kind: "result",
+        result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "40001" } } },
+      },
     ]);
 
     assert.deepEqual(answer, {
@@ -232,6 +235,10 @@ describe("app.rerunTaskIn errors", () => {
       [{ kind: "failedTransaction" }, "a statement of the caller's transaction failed; roll it back"],
       [{ kind: "notConnected" }, "the caller's client is not connected"],
       [{ kind: "unrecognized", status: "X" }, `the caller's driver gives the transaction status "X", not an open transaction`],
+      [
+        { kind: "notATransaction" },
+        "the caller's value is a pool or a root handle, not one transaction (postgres.js: the root sql, not the transaction sql of sql.begin)",
+      ],
     ];
 
     for (const [state, cause] of causes) {

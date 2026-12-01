@@ -1,13 +1,13 @@
 // The `postgres.js` adapter with a fake transaction `sql`: each parameter goes typed as text, each
 // cell comes back raw as the server's text, one row is the answer, and a driver failure is a value.
-// It never commits.
+// It never commits. A root `sql` (one with a `begin` function) runs nothing.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { CallerStatement } from "../../../horsies/src/rerun/caller.ts";
-import { postgresTransaction } from "../../../horsies/src/rerun/postgres.ts";
-import type { PostgresRawRows, PostgresTransactionSql } from "../../../horsies/src/rerun/postgres.ts";
+import type { CallerStatement } from "../../../horsies/src/caller/caller.ts";
+import { postgresTransaction } from "../../../horsies/src/caller/postgres.ts";
+import type { PostgresRawRows, PostgresTransactionSql } from "../../../horsies/src/caller/postgres.ts";
 
 /** A parameter of the fake `sql`: its text and the type id that `typed` gave it. */
 interface FakeParameter {
@@ -108,11 +108,53 @@ describe("postgresTransaction", () => {
     assert.match(answer.error.detail, /^statement rerun_enqueue gave a cell that is not UTF-8 text: /u);
   });
 
-  test("gives a rejection of the driver as driverFailed with the same error", async () => {
-    const driverError = Object.assign(new Error("invalid input syntax for type integer"), { code: "22P02" });
+  test("gives a rejection of the driver as driverFailed with the same error and its SQLSTATE", async () => {
+    const driverError = Object.assign(new Error("invalid input syntax for type integer"), { severity: "ERROR", code: "22P02" });
     const { sql } = fakeSql(async () => Promise.reject(driverError));
 
-    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), { ok: false, error: { kind: "driverFailed", driverError } });
+    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "22P02" } },
+    });
+  });
+
+  test("refuses a root sql, which has a begin function, as noOpenTransaction notATransaction; nothing runs", async () => {
+    const { sql, queries } = fakeSql(async () => [[bytesOf("ENQUEUED")]]);
+    // SAFETY: a JavaScript caller, a cast or an `any` can pass the root `sql`; the type refuses it, so the test casts.
+    const root = Object.assign({ begin: async () => undefined }, sql) as PostgresTransactionSql<FakeParameter>;
+
+    assert.deepEqual(await postgresTransaction(root).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "noOpenTransaction", state: { kind: "notATransaction" } },
+    });
+    assert.deepEqual(queries, []);
+  });
+
+  test("postgres.js: each code of a connection that is gone is connectionLost", async () => {
+    for (const code of ["CONNECTION_CLOSED", "CONNECTION_ENDED", "CONNECTION_DESTROYED", "ECONNRESET", "EPIPE"]) {
+      const driverError = Object.assign(new Error(`write ${code} 127.0.0.1:5432`), { code });
+      const { sql } = fakeSql(async () => Promise.reject(driverError));
+
+      assert.deepEqual(
+        await postgresTransaction(sql).queryOne(STATEMENT),
+        { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "connectionLost" } } },
+        code,
+      );
+    }
+  });
+
+  test("postgres.js: a SQLSTATE wins over the code of the connection: 57P01 stays 57P01", async () => {
+    const driverError = Object.assign(new Error("terminating connection due to administrator command"), {
+      severity: "FATAL",
+      code: "57P01",
+    });
+
+    const { sql } = fakeSql(async () => Promise.reject(driverError));
+
+    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "57P01" } },
+    });
   });
 
   test("gives a throw of the driver before the query as driverFailed", async () => {
@@ -125,6 +167,9 @@ describe("postgresTransaction", () => {
       typed: (value, type) => ({ value, type }),
     };
 
-    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), { ok: false, error: { kind: "driverFailed", driverError } });
+    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "notADatabaseError" } },
+    });
   });
 });

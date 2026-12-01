@@ -3,7 +3,7 @@
 // another connection, outside the caller's transaction.
 
 import type { Pool } from "pg";
-import { pgTransaction } from "../../../horsies/src/rerun/pg.ts";
+import { pgTransaction } from "../../../horsies/src/caller/pg.ts";
 
 declare const pool: Pool;
 export const transaction = pgTransaction(pool);

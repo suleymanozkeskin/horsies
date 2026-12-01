@@ -82,7 +82,31 @@ from horsies.core.utils.loop_runner import (
     async_context_message,
     in_running_event_loop,
 )
-from horsies._core import IdMintRefused, mint_task_id as core_mint_task_id
+from horsies._core import (
+    CommandIdRefused,
+    IdMintRefused,
+    mint_task_id as core_mint_task_id,
+    parse_command_id as core_parse_command_id,
+)
+from horsies.core.send_in.flow import (
+    SendInPayload,
+    TaskSendAnswers,
+    TaskSendCommandId,
+    TaskSendQueued,
+    send_in_async as run_send_in_async,
+    send_in_blocking as run_send_in_blocking,
+)
+from horsies.core.send_in.types import (
+    AppTransaction,
+    AsyncCallerConnection,
+    BlockingCallerConnection,
+    CommandId,
+    CommandIdInvalid,
+    CommandIdNotAUuid,
+    CommandIdNotCanonical,
+    CommandIdNotVersion7,
+    TaskSendInError,
+)
 from horsies.core.models.key_horizon import (
     IdempotencyKey,
     SendKey,
@@ -167,6 +191,7 @@ from horsies.core.models.tasks import (
 from horsies.core.models.workflow import WorkflowContextMissingId
 from horsies.core.telemetry.send_telemetry import (
     NO_TRACE_CARRIER,
+    current_context_trace,
     NoSendTelemetry,
     OtelSendTelemetry,
     TaskSendSubject,
@@ -867,6 +892,39 @@ class _TaskFunctionMembers(Protocol[P, T, C]):
     ) -> TaskSendResult['TaskHandle[T, C]']: ...
 
     @abstractmethod
+    def send_in(
+        self,
+        transaction: AppTransaction[BlockingCallerConnection],
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+        """Send the task in the caller's open transaction on
+        `transaction.connection`: one statement, no commit. Returns
+        `Ok(Queued(command_id))`; the task exists once the caller commits,
+        and `app.command_result(command_id)` reads its answer then."""
+        ...
+
+    @abstractmethod
+    async def send_in_async(
+        self,
+        transaction: AppTransaction[AsyncCallerConnection],
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+        """Async variant of send_in() on an async connection of the caller."""
+        ...
+
+    @abstractmethod
+    def parse_command_id(
+        self, text: str,
+    ) -> Result[TaskSendCommandId[T, C], CommandIdInvalid]:
+        """The command id of a send of this task from its text form
+        (`str(command_id)`), to read its answer later."""
+        ...
+
+    @abstractmethod
     def with_options(
         self,
         *,
@@ -1099,6 +1157,28 @@ class TaskFunctionWithOptions(Protocol[P, T, C]):
         **kwargs: P.kwargs,
     ) -> TaskSendResult['TaskHandle[T, C]']:
         """Async variant of send() with the same per-send options."""
+        ...
+
+    @abstractmethod
+    def send_in(
+        self,
+        transaction: AppTransaction[BlockingCallerConnection],
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+        """send_in() with the options of with_options()."""
+        ...
+
+    @abstractmethod
+    async def send_in_async(
+        self,
+        transaction: AppTransaction[AsyncCallerConnection],
+        /,
+        *args: P.args,
+        **kwargs: P.kwargs,
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+        """send_in_async() with the options of with_options()."""
         ...
 
 
@@ -2111,7 +2191,7 @@ def create_task_wrapper(
 
     def _serialize_options_for_send(
         good_until_override: datetime | None | object,
-    ) -> TaskSendResult[tuple[datetime | None, str | None]]:
+    ) -> Result[tuple[datetime | None, str | None], TaskSendValidationFailed]:
         """Resolve good_until and task_options JSON for this concrete send."""
         if good_until_override is _UNSET:
             # app.task() rejects definition-time good_until, but direct wrapper
@@ -2346,7 +2426,10 @@ def create_task_wrapper(
         kwargs_dict: dict[str, Any],
         enqueue_delay_seconds: int | None = None,
         good_until_override: datetime | None | object = _UNSET,
-    ) -> TaskSendResult[tuple[UUID, TaskSendPayload]]:
+    ) -> Result[
+        tuple[UUID, TaskSendPayload],
+        TaskSendValidationFailed | TaskSendPayloadTooLarge,
+    ]:
         """Validate, serialize, and build a (task_id, TaskSendPayload) tuple.
 
         Returns Err(TaskSendError) on validation or serialization failure.
@@ -2475,6 +2558,135 @@ def create_task_wrapper(
         return Ok((task_id, payload))
 
     # ---- Public send methods ----
+
+    def _checked_payload(
+        args: tuple[Any, ...],
+        kwargs_dict: dict[str, Any],
+        good_until_override: datetime | None | object,
+        *,
+        idempotency_key: str | IdempotencyKey | None,
+        retention: SendRetention,
+        delay_seconds: int | None,
+    ) -> Result[
+        tuple[UUID, TaskSendPayload],
+        TaskSendSuppressed | TaskSendValidationFailed | TaskSendPayloadTooLarge,
+    ]:
+        """The task id and the payload of one first send with these options,
+        after the suppression and every client check of a send. Pure apart
+        from the id mint and the clock."""
+        if app.are_sends_suppressed():
+            return Err(TaskSendSuppressed(
+                message=f'Task send suppressed for {task_name} (import/check phase or HORSIES_SUPPRESS_SENDS=1)',
+            ))
+        delay_check = _validate_delay(delay_seconds)
+        if is_err(delay_check):
+            return delay_check
+        stamp_parse = _parse_retention_choice(retention)
+        if is_err(stamp_parse):
+            return stamp_parse
+        prep = _prepare_send(
+            args,
+            kwargs_dict,
+            enqueue_delay_seconds=delay_check.ok_value,
+            good_until_override=good_until_override,
+        )
+        if is_err(prep):
+            return prep
+        task_id, payload = prep.ok_value
+        payload = _keyed_payload(payload, idempotency_key)
+        payload = dataclasses.replace(
+            payload,
+            retention_class_key=_stamped_class(stamp_parse.ok_value, payload.queue),
+        )
+        return Ok((task_id, payload))
+
+    def _handle_of(task_id: UUID) -> TaskHandle[T, C]:
+        """The handle of the task `task_id` of this task function."""
+        return TaskHandle(task_id, app, broker_mode=True, ok_type=ok_type, code_type=code_type)
+
+    _answers: TaskSendAnswers[T, C] = TaskSendAnswers(handle_of=_handle_of)
+
+    def _send_in_payload(task_id: UUID, payload: TaskSendPayload) -> SendInPayload:
+        """The send in the caller's transaction of `payload`, with the carrier
+        of the caller's current context when the app traces."""
+        return SendInPayload(
+            task_id=task_id,
+            payload=payload,
+            idempotency_key=_keyed_send(payload),
+            trace=current_context_trace(app.send_telemetry()),
+        )
+
+    def _send_in_with_options(
+        transaction: AppTransaction[BlockingCallerConnection],
+        args: tuple[Any, ...],
+        kwargs_dict: dict[str, Any],
+        good_until_override: datetime | None | object,
+        *,
+        idempotency_key: str | IdempotencyKey | None = None,
+        retention: SendRetention = _UNSET_RETENTION,
+        delay_seconds: int | None = None,
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+        """One blocking send in the caller's transaction. On a thread that
+        runs an event loop it is `TaskSendAsyncContext`: the app's handle
+        would block the loop."""
+        checked = _checked_payload(
+            args, kwargs_dict, good_until_override,
+            idempotency_key=idempotency_key, retention=retention, delay_seconds=delay_seconds,
+        )
+        match checked:
+            case Err(err_value=refused):
+                return Err(refused)
+            case Ok(ok_value=(task_id, payload)):
+                pass
+        if in_running_event_loop():
+            return Err(TaskSendAsyncContext(
+                task_id=task_id,
+                payload=payload,
+                message=async_context_message(
+                    f'{task_name}.send_in()', f'{task_name}.send_in_async(...)',
+                ),
+            ))
+        return run_send_in_blocking(
+            app.get_broker(), transaction, _send_in_payload(task_id, payload), _answers,
+        )
+
+    async def _send_in_async_with_options(
+        transaction: AppTransaction[AsyncCallerConnection],
+        args: tuple[Any, ...],
+        kwargs_dict: dict[str, Any],
+        good_until_override: datetime | None | object,
+        *,
+        idempotency_key: str | IdempotencyKey | None = None,
+        retention: SendRetention = _UNSET_RETENTION,
+        delay_seconds: int | None = None,
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+        """One async send in the caller's transaction."""
+        checked = _checked_payload(
+            args, kwargs_dict, good_until_override,
+            idempotency_key=idempotency_key, retention=retention, delay_seconds=delay_seconds,
+        )
+        match checked:
+            case Err(err_value=refused):
+                return Err(refused)
+            case Ok(ok_value=(task_id, payload)):
+                pass
+        return await run_send_in_async(
+            app.get_broker(), transaction, _send_in_payload(task_id, payload), _answers,
+        )
+
+    def parse_command_id(text: str) -> Result[TaskSendCommandId[T, C], CommandIdInvalid]:
+        """The command id of a send of this task from its text form."""
+        match core_parse_command_id(text):
+            case UUID() as command_id:
+                return Ok(CommandId(command_id, _answers))
+            case CommandIdRefused(reason='NOT_A_UUID', message=message):
+                return Err(CommandIdNotAUuid(message=message))
+            case CommandIdRefused(reason='NOT_CANONICAL', message=message):
+                return Err(CommandIdNotCanonical(message=message))
+            case CommandIdRefused(reason='NOT_VERSION_7', version=int() as version, message=message):
+                return Err(CommandIdNotVersion7(version=version, message=message))
+            case refused:
+                raise AssertionError(f'the core refused a command id with {refused!r}')
 
     def _send_with_options(
         args: tuple[Any, ...],
@@ -2798,6 +3010,34 @@ def create_task_wrapper(
                 delay_seconds=self.delay_seconds,
             )
 
+        def send_in(
+            self,
+            transaction: AppTransaction[BlockingCallerConnection],
+            /,
+            *args: P.args,
+            **kwargs: P.kwargs,
+        ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+            return _send_in_with_options(
+                transaction, args, kwargs, self.good_until,
+                idempotency_key=self.idempotency_key,
+                retention=self.retention,
+                delay_seconds=self.delay_seconds,
+            )
+
+        async def send_in_async(
+            self,
+            transaction: AppTransaction[AsyncCallerConnection],
+            /,
+            *args: P.args,
+            **kwargs: P.kwargs,
+        ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+            return await _send_in_async_with_options(
+                transaction, args, kwargs, self.good_until,
+                idempotency_key=self.idempotency_key,
+                retention=self.retention,
+                delay_seconds=self.delay_seconds,
+            )
+
     def with_options(
         *,
         good_until: datetime | None = None,
@@ -2934,6 +3174,29 @@ def create_task_wrapper(
             **kwargs: P.kwargs,
         ) -> TaskSendResult[TaskHandle[T, C]]:
             return await send_async(*args, **kwargs)
+
+        def send_in(
+            self,
+            transaction: AppTransaction[BlockingCallerConnection],
+            /,
+            *args: P.args,
+            **kwargs: P.kwargs,
+        ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+            return _send_in_with_options(transaction, args, kwargs, _UNSET)
+
+        async def send_in_async(
+            self,
+            transaction: AppTransaction[AsyncCallerConnection],
+            /,
+            *args: P.args,
+            **kwargs: P.kwargs,
+        ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
+            return await _send_in_async_with_options(transaction, args, kwargs, _UNSET)
+
+        def parse_command_id(
+            self, text: str,
+        ) -> Result[TaskSendCommandId[T, C], CommandIdInvalid]:
+            return parse_command_id(text)
 
         def with_options(
             self,

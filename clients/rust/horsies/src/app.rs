@@ -18,7 +18,6 @@ use horsies_core::{
     RegisteredTask, TaskRegistry,
 };
 
-use horsies_core::core::config::app_databases::AppDatabases;
 pub use horsies_core::manifest::SchemaMode;
 use horsies_core::manifest::{producer_manifest, DatabaseSettingRefused};
 
@@ -115,8 +114,9 @@ impl Horsies {
     /// An app whose handle installs the schema at its first operation
     /// ([`SchemaMode::MigrateAndValidate`], Python's default).
     ///
-    /// Validates `config` and builds the producer manifest. No I/O: the
-    /// handle connects at the first operation.
+    /// Validates `config` and builds the producer manifest, with the app
+    /// databases of `config.app_databases`. No I/O: the handle connects at
+    /// the first operation.
     ///
     /// Errors: a [`ValidationReport`] of the phase `config` with every
     /// refusal of the validation. Nothing was built.
@@ -136,7 +136,7 @@ impl Horsies {
     /// [`Self::new`].
     pub fn with_schema_mode(config: AppConfig, mode: SchemaMode) -> Result<Self, ValidationReport> {
         validate_config(&config)?;
-        let manifest = producer_manifest(&config.database, mode, &AppDatabases::none())
+        let manifest = producer_manifest(&config.database, mode, &config.app_databases)
             .map_err(|refusals| broker_refusals_report(&refusals))?;
         let install_coverage =
             CoverageRequest::of_retention(&config.retention).map_err(|refused| {
@@ -150,8 +150,9 @@ impl Horsies {
     }
 
     /// An app that uses `connection`, a core connection that another app or
-    /// the caller shares. Validates `config`; the schema mode and the
-    /// connection settings are those that `connection` was built with.
+    /// the caller shares. Validates `config`; the schema mode, the
+    /// connection settings and the app databases
+    /// ([`Self::app_database`]) are those that `connection` was built with.
     ///
     /// Errors: a [`ValidationReport`] of the phase `config`, as
     /// [`Self::new`].

@@ -1,11 +1,12 @@
-// The `CallerTransaction` adapter for `pg` (node-postgres), the entry `horsies/rerun/pg`. It imports
+// The `CallerTransaction` adapter for `pg` (node-postgres), the entry `horsies/caller/pg`. It imports
 // nothing of `pg`: it calls the `query` method of the client that the caller passes.
 
 import type { Result } from "../wire/result.ts";
 import { err } from "../wire/result.ts";
-import { driverFailed, oneRowOf } from "./caller.ts";
+import { CONNECTION_GONE, CONNECTION_NOT_KNOWN_GONE, driverErrorCode, driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
 import type {
   CallerConnectionState,
+  DriverConnectionAfter,
   CallerQueryFailure,
   CallerRow,
   CallerStatement,
@@ -22,6 +23,7 @@ export type {
   CallerStatement,
   CallerTransaction,
   CallerType,
+  SqlStateOf,
   SqlText,
 } from "./caller.ts";
 
@@ -131,7 +133,7 @@ async function pgQueryOne(client: PgClient, statement: CallerStatement): Promise
       types: TEXT_PARSERS,
     });
   } catch (cause) {
-    return err(driverFailed(cause));
+    return err(driverFailed(cause, (error) => driverSqlState(error, pgConnectionAfter(error))));
   }
 
   const notText = result.fields.find((field) => field.format !== TEXT_FORMAT);
@@ -139,6 +141,28 @@ async function pgQueryOne(client: PgClient, statement: CallerStatement): Promise
   return notText === undefined
     ? oneRowOf(statement, result.rows)
     : err({ kind: "resultNotText", column: notText.name, format: notText.format });
+}
+
+/** The `code` of the socket errors after which the connection of a `pg` client is gone. */
+const PG_CONNECTION_GONE_CODES: ReadonlySet<string> = new Set(["ECONNRESET", "EPIPE"]);
+
+/**
+ * The start of the message of the error that `pg` gives each query of a client whose connection ended: "Connection
+ * terminated" after `end()`, "Connection terminated unexpectedly" when the server or the network closed it.
+ */
+const PG_CONNECTION_TERMINATED = "Connection terminated";
+
+/**
+ * What `pg` reports about the connection of `client` after `error`: gone for a socket error (`ECONNRESET`, `EPIPE`)
+ * and for its "Connection terminated" error. These are public signals; the adapter reads no private field of `pg`.
+ * Pure: reads only.
+ */
+function pgConnectionAfter(error: Error): DriverConnectionAfter {
+  const code = driverErrorCode(error);
+
+  return (code !== undefined && PG_CONNECTION_GONE_CODES.has(code)) || error.message.startsWith(PG_CONNECTION_TERMINATED)
+    ? CONNECTION_GONE
+    : CONNECTION_NOT_KNOWN_GONE;
 }
 
 /** The transaction of a connection whose `pg` transaction status is `status`. Pure. */
