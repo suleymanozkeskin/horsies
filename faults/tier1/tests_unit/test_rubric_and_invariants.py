@@ -20,6 +20,7 @@ from horsies.monitoring import (
 )
 
 from faults.tier1.harness import invariants as inv_mod
+from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.invariants import (
     CLEAN_STOP_EXIT_CODES,
@@ -273,6 +274,7 @@ def _l1_case(
     status: str = 'COMPLETED',
     error_code: str | None = None,
 ) -> L1SubcaseObservation:
+    eff_completed = batch_size if completed_count is None else completed_count
     return L1SubcaseObservation(
         case_id=case_id,
         fault_mode=fault_mode,
@@ -288,10 +290,13 @@ def _l1_case(
         outage_tolerance_s=0.25,
         returning_spread_ms=25.0 if batch_size > 1 else 0.0,
         max_returning_spread_ms=1_000.0,
-        pause_terminal_epoch_proven=True,
+        terminal_epoch_proven=True,
+        started_before_fault_proven=True,
         completed_during_outage=False,
         terminal_during_outage=False,
-        completed_count=batch_size if completed_count is None else completed_count,
+        completed_count=eff_completed,
+        verified_results_count=eff_completed if status == 'COMPLETED' else 0,
+        single_attempt_tasks_count=batch_size if status == 'COMPLETED' else 0,
         status=status,
         error_code=error_code,
     )
@@ -418,13 +423,42 @@ def test_decide_l01_verdict_all_outcomes() -> None:
         L1Observation(True, 150.0, (replace(bh_ok, outage_proven_before_restore=False),)),
     ).verdict is Verdict.INCONCLUSIVE
 
-    # Missing pause terminal epoch -> INCONCLUSIVE, never GREEN.
+    # Missing terminal epoch, missing pre-fault start proof, or non-timeout pause probe -> INCONCLUSIVE.
     assert decide_l01_verdict(
-        L1Observation(True, 150.0, (replace(pause_ok, pause_terminal_epoch_proven=False),)),
+        L1Observation(True, 150.0, (replace(pause_ok, terminal_epoch_proven=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, terminal_epoch_proven=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, started_before_fault_proven=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    for bad_probe in (
+        PostgresProbeResult.ANSWERED,
+        PostgresProbeResult.CONNECTION_REFUSED,
+        PostgresProbeResult.PROBE_ERROR,
+    ):
+        assert decide_l01_verdict(
+            L1Observation(True, 150.0, (replace(pause_ok, pause_probe_initial=bad_probe),)),
+        ).verdict is Verdict.INCONCLUSIVE
+        assert decide_l01_verdict(
+            L1Observation(
+                True,
+                150.0,
+                (replace(pause_ok, pause_probe_before_unpause=bad_probe),),
+            ),
+        ).verdict is Verdict.INCONCLUSIVE
+
+    # Missing held-ends gauge proof -> INCONCLUSIVE.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, metrics_scraped=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, held_ends_max_during_outage=0),)),
     ).verdict is Verdict.INCONCLUSIVE
 
-    # Missed outage window (COMPLETED during outage), short effective outage, bad batch spread,
-    # unverified mode, or mismatched marker IDs -> INCONCLUSIVE.
+    # Missed outage window (COMPLETED during outage), short/stalled/over-tolerance outage,
+    # bad batch spread, unverified mode, or mismatched marker IDs -> INCONCLUSIVE.
     assert decide_l01_verdict(
         L1Observation(True, 150.0, (replace(refuse_ok, completed_during_outage=True, terminal_during_outage=True),)),
     ).verdict is Verdict.INCONCLUSIVE
@@ -433,6 +467,29 @@ def test_decide_l01_verdict_all_outcomes() -> None:
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l01_verdict(
         L1Observation(True, 150.0, (replace(refuse_ok, effective_outage_after_last_return_s=None),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Runner stall past nominal upper bound (2.0 + 5.0 = 7.0) -> INCONCLUSIVE.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, effective_outage_after_last_return_s=8.5),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Effective outage + declared margin (59.5 + 1.0) > declared tolerance (60.0) -> INCONCLUSIVE.
+    refuse_30s_ok = _l1_case('refuse_30s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 30.0)
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (refuse_30s_ok,), outage_tolerance_s=60.0),
+    ).verdict is Verdict.GREEN
+    assert decide_l01_verdict(
+        L1Observation(
+            True,
+            150.0,
+            (
+                replace(
+                    refuse_30s_ok,
+                    outage_s=59.5,
+                    effective_outage_after_last_return_s=59.5,
+                ),
+            ),
+            outage_tolerance_s=60.0,
+        ),
     ).verdict is Verdict.INCONCLUSIVE
     assert decide_l01_verdict(
         L1Observation(True, 150.0, (replace(batch_ok, returning_spread_ms=1_500.0),)),
@@ -443,6 +500,110 @@ def test_decide_l01_verdict_all_outcomes() -> None:
     assert decide_l01_verdict(
         L1Observation(True, 150.0, (replace(batch_ok, marker_ids_match_sent=False),)),
     ).verdict is Verdict.INCONCLUSIVE
+
+    # REFUSE and BLACKHOLE source proofs -> INCONCLUSIVE if missing.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, pre_outage_backends_connected=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, refuse_backends_dropped_to_zero=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, refuse_backends_zero_before_restore=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(bh_ok, pre_outage_backends_connected=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(bh_ok, blackhole_backends_present_before_restore=False),)),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Zero-restart, stored-result, per-task attempt, flush bound, and never-terminal proofs -> RED.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, worker_running_after=False, worker_exit_code=79),)),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, worker_restart_count=1),)),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, worker_running_after=False, worker_exit_code=137),)),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, attempts_total=2),)),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(batch_ok, attempts_total=64, single_attempt_tasks_count=62),)),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, verified_results_count=0, result_mismatches_count=1),)),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, max_db_flush_after_restore_s=25.0),)),
+    ).verdict is Verdict.RED
+    nt_decision = decide_l01_verdict(
+        L1Observation(
+            True,
+            150.0,
+            (
+                replace(
+                    refuse_ok,
+                    completed_count=0,
+                    verified_results_count=0,
+                    single_attempt_tasks_count=0,
+                    never_terminal_count=1,
+                    status='NEVER_TERMINAL(RUNNING)',
+                    max_db_flush_after_restore_s=None,
+                ),
+            ),
+            outage_tolerance_s=60.0,
+        ),
+    )
+    assert nt_decision.verdict is Verdict.RED
+    assert nt_decision.fault_proof is not None
+    assert 'never_terminal=1' in nt_decision.fault_proof
+
+    # Subcase isolation and cleanup errors: cleanup errors are reported beside the verdict,
+    # never replacing GREEN or hiding RED.
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (replace(refuse_ok, setup_failed=True),)),
+    ).verdict is Verdict.SETUP_FAILED
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (refuse_ok,), cleanup_failed=True),
+    ).verdict is Verdict.GREEN
+    assert decide_l01_verdict(
+        L1Observation(True, 150.0, (refuse_2s_fail,), cleanup_failed=True),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(
+            True,
+            150.0,
+            (refuse_2s_fail, replace(refuse_ok, outage_proven_before_restore=False)),
+        ),
+    ).verdict is Verdict.RED
+    assert decide_l01_verdict(
+        L1Observation(
+            True,
+            150.0,
+            (refuse_2s_fail, replace(refuse_ok, setup_failed=True)),
+        ),
+    ).verdict is Verdict.RED
+    # Fast outage_tolerance_s (8s) confounds 30s refuse even when fail_closed_window_s=25s.
+    refuse_30s_fail = _l1_case(
+        'refuse_30s',
+        L1FaultMode.REFUSE,
+        TaskExecutionKind.ISOLATED,
+        1,
+        30.0,
+        completed_count=0,
+        status='FAILED',
+        error_code='WORKER_CRASHED',
+    )
+    assert decide_l01_verdict(
+        L1Observation(False, 25.0, (refuse_30s_fail,), outage_tolerance_s=8.0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l01_verdict(
+        L1Observation(False, 25.0, (refuse_5s_fail,), outage_tolerance_s=8.0),
+    ).verdict is Verdict.RED
 
 
 def test_decide_l02_verdict_all_outcomes() -> None:
@@ -3473,3 +3634,833 @@ def test_decide_l44_socket_verdict(overrides: dict[str, Any], expected: Verdict)
         assert 'write_detect_s=30.25' in decision.fault_proof
         assert 'write_conn_err=True' in decision.fault_proof
         assert 'write_sock_gone=True' in decision.fault_proof
+
+
+def test_parse_fleet_metrics_healthy_and_failed() -> None:
+    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES, parse_fleet_metrics
+
+    healthy_lines = [
+        '# HELP horsies_exporter_collect_failed 1 when the last read failed.',
+        '# TYPE horsies_exporter_collect_failed gauge',
+        *[f'horsies_exporter_collect_failed{{query="{q}"}} 0' for q in FLEET_QUERY_NAMES],
+        'horsies_schema_version 1016',
+    ]
+    healthy = parse_fleet_metrics('\n'.join(healthy_lines))
+    assert healthy.healthy_queries_count == 7
+    assert healthy.failed_queries_count == 0
+    assert healthy.total_errors == 0
+    assert healthy.schema_version_present is True
+    assert healthy.schema_version_value == 1016
+
+    failed_lines = [
+        *[f'horsies_exporter_collect_failed{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
+        *[f'horsies_exporter_collect_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
+    ]
+    failed = parse_fleet_metrics('\n'.join(failed_lines))
+    assert failed.failed_queries_count == 7
+    assert failed.healthy_queries_count == 0
+    assert failed.total_errors == 14
+    assert failed.schema_version_present is False
+    assert failed.schema_version_value is None
+
+
+def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faults.tier1.app.config import (
+        DEFAULT_BOUNDS_TIMING,
+        FAST_TIMING,
+        WEB_POOL_TIMEOUT_DEFAULT_S,
+        WEB_POOL_TIMEOUT_FAST_S,
+        _resolve_pool_timeout_override,
+    )
+    from faults.tier1.tests.test_l15_web_under_db_failure import (
+        CANCEL_GRACE_S,
+        CANCEL_REQUEST_BOUND_S,
+        FLEET_COLLECT_INTERVAL_S,
+        FLEET_QUERY_TIMEOUT_S,
+        PAUSE_LOWER_TOLERANCE_S,
+        derive_l15_bounds,
+    )
+
+    # Pin mirrored product constants directly against core/src/ so drift fails unit tests.
+    stmt_src = (REPO_ROOT / 'core' / 'src' / 'db' / 'statement.rs').read_text(encoding='utf-8')
+    coll_src = (REPO_ROOT / 'core' / 'src' / 'monitoring' / 'fleet' / 'collector.rs').read_text(
+        encoding='utf-8',
+    )
+    fleet_mod_src = (REPO_ROOT / 'core' / 'src' / 'monitoring' / 'fleet' / 'mod.rs').read_text(
+        encoding='utf-8',
+    )
+    assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({int(CANCEL_GRACE_S)});' in stmt_src
+    assert (
+        f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({int(CANCEL_REQUEST_BOUND_S)});'
+        in stmt_src
+    )
+    assert (
+        f'pub const FLEET_COLLECT_INTERVAL: Duration = Duration::from_secs({int(FLEET_COLLECT_INTERVAL_S)});'
+        in coll_src
+    )
+    assert (
+        f'pub const FLEET_QUERY_TIMEOUT: Duration = Duration::from_secs({int(FLEET_QUERY_TIMEOUT_S)});'
+        in fleet_mod_src
+    )
+
+    fast = derive_l15_bounds(FAST_TIMING)
+    assert fast.pool_timeout_s == WEB_POOL_TIMEOUT_FAST_S == 5
+    assert fast.connect_timeout_s == 1.0
+    assert fast.cancel_bound_s == 1.0
+    assert fast.refuse_request_upper_bound_s == pytest.approx(14.0)
+    assert fast.pause_request_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
+    assert fast.pause_request_upper_bound_s == pytest.approx(15.0)
+    assert fast.web_metrics_pause_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
+    assert fast.web_metrics_pause_upper_bound_s == pytest.approx(26.0)
+
+    default_b = derive_l15_bounds(DEFAULT_BOUNDS_TIMING)
+    assert default_b.pool_timeout_s == WEB_POOL_TIMEOUT_DEFAULT_S == 30
+    assert default_b.connect_timeout_s == 10.0
+    assert default_b.cancel_bound_s == 5.0
+    assert default_b.pause_request_lower_bound_s == pytest.approx(10.0 - PAUSE_LOWER_TOLERANCE_S)
+    assert default_b.pause_request_upper_bound_s == pytest.approx(44.0)
+    assert default_b.web_metrics_pause_lower_bound_s == pytest.approx(2.0 - PAUSE_LOWER_TOLERANCE_S)
+
+    # Guard web pool-timeout parity and observe-only schema mode across Python, Rust, and TS.
+    py_web_src = (TIER1_DIR / 'app' / 'web_mount.py').read_text(encoding='utf-8')
+    rust_src = (TIER1_DIR / 'clients' / 'rust' / 'src' / 'lib.rs').read_text(encoding='utf-8')
+    rust_main = (TIER1_DIR / 'clients' / 'rust' / 'src' / 'main.rs').read_text(encoding='utf-8')
+    ts_src = (TIER1_DIR / 'clients' / 'typescript' / 'app.ts').read_text(encoding='utf-8')
+    ts_main = (TIER1_DIR / 'clients' / 'typescript' / 'main.ts').read_text(encoding='utf-8')
+    assert 'SchemaMode.OBSERVE_ONLY' in py_web_src
+    assert 'SchemaMode::ObserveOnly' in rust_src
+    assert 'if first == "metrics"' in rust_main
+    assert 'schemaMode: "OBSERVE_ONLY"' in ts_src
+    assert 'argv[0] === "metrics"' in ts_main
+    assert f'WEB_POOL_TIMEOUT_FAST_S: u32 = {WEB_POOL_TIMEOUT_FAST_S};' in rust_src
+    assert f'WEB_POOL_TIMEOUT_DEFAULT_S: u32 = {WEB_POOL_TIMEOUT_DEFAULT_S};' in rust_src
+    assert f'WEB_POOL_TIMEOUT_FAST_S = {WEB_POOL_TIMEOUT_FAST_S};' in ts_src
+    assert f'WEB_POOL_TIMEOUT_DEFAULT_S = {WEB_POOL_TIMEOUT_DEFAULT_S};' in ts_src
+    # Guard that Rust rejects invalid FAULT_POOL_TIMEOUT_S rather than silently ignoring it.
+    assert 'bad FAULT_POOL_TIMEOUT_S' in rust_src
+
+    # Python rejects invalid or negative FAULT_POOL_TIMEOUT_S with ValueError.
+    for bad in ('abc', '-1'):
+        monkeypatch.setenv('FAULT_POOL_TIMEOUT_S', bad)
+        with pytest.raises(ValueError):
+            _resolve_pool_timeout_override(FAST_TIMING)
+    monkeypatch.delenv('FAULT_POOL_TIMEOUT_S', raising=False)
+
+
+def _sample_l15_cold_base() -> Any:
+    from faults.tier1.harness.verdicts import L15ColdBootObservation
+
+    return L15ColdBootObservation(
+        client='python',
+        proxy_disabled_proven=True,
+        ddl_trigger_installed=True,
+        ddl_events_count=0,
+        meta_status_code=200,
+        meta_schema_state='UNKNOWN',
+        meta_actions='DISABLED',
+        meta_disabled_reason='SCHEMA_UNKNOWN',
+        meta_base_path='/monitoring',
+        read_status_code=503,
+        read_elapsed_s=0.12,
+        read_upper_bound_s=14.0,
+        recovered_meta_status_code=200,
+        recovered_meta_schema_state='MATCH',
+        recovered_meta_actions='ENABLED',
+        recovered_read_status_code=200,
+        web_running_after=True,
+    )
+
+
+def _sample_l15_warm_bases() -> tuple[Any, Any]:
+    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES
+    from faults.tier1.harness.verdicts import (
+        L15FaultMechanism,
+        L15FaultSubcaseObservation,
+        L15HttpRequestObservation,
+    )
+
+    refuse_reqs = (
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=503, elapsed_s=0.01),
+        L15HttpRequestObservation(route='/monitoring/api/tasks/1', method='GET', status_code=503, elapsed_s=0.012),
+        L15HttpRequestObservation(route='/monitoring/api/workers', method='GET', status_code=503, elapsed_s=0.013),
+        L15HttpRequestObservation(route='/monitoring/api/tasks/1/cancel', method='POST', status_code=503, elapsed_s=0.014),
+    )
+    pause_reqs = (
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=503, elapsed_s=11.0),
+        L15HttpRequestObservation(route='/monitoring/api/tasks/1', method='GET', status_code=503, elapsed_s=11.01),
+        L15HttpRequestObservation(route='/monitoring/api/workers', method='GET', status_code=503, elapsed_s=11.01),
+        L15HttpRequestObservation(route='/monitoring/api/tasks/1/cancel', method='POST', status_code=503, elapsed_s=11.01),
+    )
+    per_query_ok = tuple((q, 1) for q in FLEET_QUERY_NAMES)
+    refuse = L15FaultSubcaseObservation(
+        client='python',
+        mechanism=L15FaultMechanism.REFUSE,
+        fault_proven_at_source=True,
+        pre_fault_backends_connected=True,
+        ddl_trigger_installed=True,
+        ddl_events_count=0,
+        web_requests=refuse_reqs,
+        request_lower_bound_s=0.0,
+        request_upper_bound_s=14.0,
+        meta_status_during_fault=200,
+        meta_schema_state_during_fault='MATCH',
+        web_metrics_status=200,
+        web_metrics_elapsed_s=0.015,
+        web_metrics_lower_bound_s=0.0,
+        web_metrics_upper_bound_s=20.0,
+        web_metrics_failed_queries_count=len(FLEET_QUERY_NAMES),
+        expected_fleet_queries=FLEET_QUERY_NAMES,
+        collector_running_during_fault=True,
+        collector_status_during_fault=200,
+        collector_failed_queries_during_fault=len(FLEET_QUERY_NAMES),
+        collector_per_query_errors_delta=per_query_ok,
+        collector_stale_gauge_absent=True,
+        web_running_after_fault=True,
+        collector_running_after_fault=True,
+        post_recovery_read_status=200,
+        post_recovery_meta_schema_state='MATCH',
+        post_recovery_collector_failed_queries=0,
+        post_recovery_collector_schema_gauge_present=True,
+    )
+    pause = replace(
+        refuse,
+        mechanism=L15FaultMechanism.PAUSE,
+        web_requests=pause_reqs,
+        request_lower_bound_s=0.75,
+        request_upper_bound_s=15.0,
+        web_metrics_elapsed_s=7.02,
+        web_metrics_lower_bound_s=0.75,
+        web_metrics_upper_bound_s=26.0,
+    )
+    return refuse, pause
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'patch', 'expected'),
+    [
+        ('green', {}, Verdict.GREEN),
+        ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
+        ('cleanup_failed_preserves_green', {'cleanup_failed': True}, Verdict.GREEN),
+        ('cleanup_failed_does_not_hide_red', {'meta_schema_state': 'ABSENT', 'cleanup_failed': True}, Verdict.RED),
+        ('proxy_not_disabled', {'proxy_disabled_proven': False}, Verdict.INCONCLUSIVE),
+        ('ddl_trigger_not_installed', {'ddl_trigger_installed': False}, Verdict.INCONCLUSIVE),
+        ('meta_missing', {'meta_status_code': None}, Verdict.INCONCLUSIVE),
+        ('fault_did_not_hold_match', {'meta_schema_state': 'MATCH'}, Verdict.INCONCLUSIVE),
+        ('fault_did_not_hold_read_200', {'read_status_code': 200}, Verdict.INCONCLUSIVE),
+        ('ddl_events_nonzero_red', {'ddl_events_count': 1}, Verdict.RED),
+        ('meta_wrong_status_500_red', {'meta_status_code': 500}, Verdict.RED),
+        ('meta_reports_absent_red', {'meta_schema_state': 'ABSENT'}, Verdict.RED),
+        ('meta_wrong_actions_enabled_red', {'meta_actions': 'ENABLED'}, Verdict.RED),
+        ('meta_wrong_reason_red', {'meta_disabled_reason': 'POLICY'}, Verdict.RED),
+        ('meta_wrong_base_path_red', {'meta_base_path': '/'}, Verdict.RED),
+        ('read_500_red', {'read_status_code': 500}, Verdict.RED),
+        ('read_timeout_none_red', {'read_status_code': None, 'read_elapsed_s': 24.0}, Verdict.RED),
+        ('read_over_bound_red', {'read_elapsed_s': 20.0}, Verdict.RED),
+        ('recovered_meta_not_200_red', {'recovered_meta_status_code': 503}, Verdict.RED),
+        ('recovered_meta_still_unknown_red', {'recovered_meta_schema_state': 'UNKNOWN'}, Verdict.RED),
+        ('recovered_meta_actions_disabled_red', {'recovered_meta_actions': 'DISABLED'}, Verdict.RED),
+        ('recovered_read_503_red', {'recovered_read_status_code': 503}, Verdict.RED),
+        ('web_not_running_after_red', {'web_running_after': False}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l15_cold_boot_verdict_cases(
+    case_id: str,
+    patch: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l15_cold_boot_verdict
+
+    dec = decide_l15_cold_boot_verdict(replace(_sample_l15_cold_base(), **patch))
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected is Verdict.GREEN:
+        assert dec.fault_proof is not None
+        assert 'client=python;cold_boot:' in dec.fault_proof
+        assert 'ddl_events=0' in dec.fault_proof
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'use_pause', 'patch', 'expected'),
+    [
+        ('refuse_green', False, {}, Verdict.GREEN),
+        ('pause_green', True, {}, Verdict.GREEN),
+        ('setup_failed', False, {'setup_failed': True}, Verdict.SETUP_FAILED),
+        ('cleanup_failed_preserves_green', False, {'cleanup_failed': True}, Verdict.GREEN),
+        ('cleanup_failed_does_not_hide_red', False, {'ddl_events_count': 1, 'cleanup_failed': True}, Verdict.RED),
+        ('fault_not_proven_refuse', False, {'fault_proven_at_source': False}, Verdict.INCONCLUSIVE),
+        ('fault_not_proven_pause', True, {'fault_proven_at_source': False}, Verdict.INCONCLUSIVE),
+        ('pre_fault_not_connected', False, {'pre_fault_backends_connected': False}, Verdict.INCONCLUSIVE),
+        ('ddl_trigger_not_installed', False, {'ddl_trigger_installed': False}, Verdict.INCONCLUSIVE),
+        ('empty_requests', False, {'web_requests': ()}, Verdict.INCONCLUSIVE),
+        ('pause_web_metrics_below_lower_bound', True, {'web_metrics_elapsed_s': 0.05}, Verdict.INCONCLUSIVE),
+        ('ddl_events_nonzero_red', False, {'ddl_events_count': 2}, Verdict.RED),
+        ('warm_meta_unknown_red', False, {'meta_schema_state_during_fault': 'UNKNOWN'}, Verdict.RED),
+        ('warm_meta_absent_red', False, {'meta_schema_state_during_fault': 'ABSENT'}, Verdict.RED),
+        ('warm_meta_500_red', False, {'meta_status_during_fault': 500}, Verdict.RED),
+        ('web_metrics_500_red', False, {'web_metrics_status': 500}, Verdict.RED),
+        ('web_metrics_over_bound_red', True, {'web_metrics_elapsed_s': 30.0}, Verdict.RED),
+        ('web_metrics_partial_failed_red', False, {'web_metrics_failed_queries_count': 5}, Verdict.RED),
+        ('collector_crashed_during_red', False, {'collector_running_during_fault': False}, Verdict.RED),
+        ('collector_status_500_red', False, {'collector_status_during_fault': 500}, Verdict.RED),
+        ('collector_partial_failed_red', False, {'collector_failed_queries_during_fault': 6}, Verdict.RED),
+        ('collector_stale_gauge_present_red', False, {'collector_stale_gauge_absent': False}, Verdict.RED),
+        ('web_dead_after_red', False, {'web_running_after_fault': False}, Verdict.RED),
+        ('collector_dead_after_red', False, {'collector_running_after_fault': False}, Verdict.RED),
+        ('post_recovery_read_503_red', False, {'post_recovery_read_status': 503}, Verdict.RED),
+        ('post_recovery_meta_unknown_red', False, {'post_recovery_meta_schema_state': 'UNKNOWN'}, Verdict.RED),
+        ('post_recovery_collector_failed_red', False, {'post_recovery_collector_failed_queries': 1}, Verdict.RED),
+        ('post_recovery_collector_missing_schema_gauge_red', False, {'post_recovery_collector_schema_gauge_present': False}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l15_fault_subcase_verdict_cases(
+    case_id: str,
+    use_pause: bool,
+    patch: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l15_fault_subcase_verdict
+
+    refuse_ok, pause_ok = _sample_l15_warm_bases()
+    base = pause_ok if use_pause else refuse_ok
+    dec = decide_l15_fault_subcase_verdict(replace(base, **patch))
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected is Verdict.GREEN:
+        assert dec.fault_proof is not None
+        assert 'ddl_events=0' in dec.fault_proof
+        assert 'collector_per_query_err_min=1' in dec.fault_proof
+
+
+def test_decide_l15_per_query_delta_and_request_edge_cases() -> None:
+    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES
+    from faults.tier1.harness.verdicts import (
+        L15HttpRequestObservation,
+        decide_l15_fault_subcase_verdict,
+    )
+
+    refuse_ok, pause_ok = _sample_l15_warm_bases()
+
+    # One query incrementing 10x while another query has delta=0 (sum=16 >= 7) MUST be RED.
+    skewed_deltas = tuple(
+        (q, 0 if i == 0 else (10 if i == 1 else 1))
+        for i, q in enumerate(FLEET_QUERY_NAMES)
+    )
+    assert decide_l15_fault_subcase_verdict(
+        replace(refuse_ok, collector_per_query_errors_delta=skewed_deltas),
+    ).verdict is Verdict.RED
+
+    # A 200 or 409 during fault means DB answered -> fault didn't hold -> INCONCLUSIVE.
+    for leak_status in (200, 409):
+        leaked = replace(
+            refuse_ok,
+            web_requests=(
+                L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=leak_status, elapsed_s=0.1),
+            ),
+        )
+        assert decide_l15_fault_subcase_verdict(leaked).verdict is Verdict.INCONCLUSIVE
+
+    # Under db.pause, a 503 finishing below the derived wait floor looks like instant refuse -> INCONCLUSIVE.
+    instant_503 = replace(
+        pause_ok,
+        web_requests=(
+            L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=503, elapsed_s=0.01),
+        ),
+    )
+    assert decide_l15_fault_subcase_verdict(instant_503).verdict is Verdict.INCONCLUSIVE
+
+    # HTTP 500 (even fast), timeout, transport error, or latency over bound during fault -> RED.
+    for bad_req in (
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=500, elapsed_s=0.01),
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=None, elapsed_s=25.0, timed_out=True, transport_error='timeout'),
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=None, elapsed_s=0.2, transport_error='connection reset'),
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=503, elapsed_s=20.0),
+    ):
+        assert decide_l15_fault_subcase_verdict(
+            replace(pause_ok, web_requests=(bad_req,)),
+        ).verdict is Verdict.RED
+
+
+# --------------------------------------------------------------------------- #
+# L1 probes, metrics gauge parser, outage verifiers, and exception mapping
+# --------------------------------------------------------------------------- #
+
+
+def test_parse_held_ends_gauge() -> None:
+    from faults.tier1.harness.metrics import parse_held_ends
+
+    assert parse_held_ends('') == 0
+    assert (
+        parse_held_ends(
+            '# HELP horsies_finalize_held_ends Attempt ends held\n'
+            '# TYPE horsies_finalize_held_ends gauge\n'
+            'horsies_finalize_held_ends 0\n'
+            'horsies_finalize_held_bytes 1024\n',
+        )
+        == 0
+    )
+    assert (
+        parse_held_ends(
+            'horsies_finalize_held_ends 1\n'
+            'horsies_worker_claim_passes_total{result="claimed"} 5\n',
+        )
+        == 1
+    )
+    assert parse_held_ends('horsies_finalize_held_ends 64.0 1700000000000\n') == 64
+
+
+def test_classify_and_probe_postgres_liveness(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psycopg
+
+    from faults.tier1.harness.db import (
+        classify_postgres_probe_error,
+        probe_postgres_liveness,
+    )
+
+    class _FakeQueryCanceled(Exception):
+        sqlstate = '57014'
+
+    assert classify_postgres_probe_error(TimeoutError('wall')) is PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    assert classify_postgres_probe_error(_FakeQueryCanceled('statement timeout')) is PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    assert (
+        classify_postgres_probe_error(psycopg.OperationalError('connection timeout expired'))
+        is PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    )
+    assert (
+        classify_postgres_probe_error(
+            psycopg.OperationalError('connection to server at "postgres", port 5432 failed: Connection refused'),
+        )
+        is PostgresProbeResult.CONNECTION_REFUSED
+    )
+    assert (
+        classify_postgres_probe_error(psycopg.OperationalError('password authentication failed for user "bad"'))
+        is PostgresProbeResult.PROBE_ERROR
+    )
+    assert (
+        classify_postgres_probe_error(psycopg.OperationalError('could not translate host name "missing"'))
+        is PostgresProbeResult.PROBE_ERROR
+    )
+    assert classify_postgres_probe_error(ValueError('bad url')) is PostgresProbeResult.PROBE_ERROR
+
+    captured_kwargs: dict[str, Any] = {}
+    closed_flags: list[bool] = []
+
+    class _FakeCursor:
+        def __init__(self, hang: bool) -> None:
+            self._hang = hang
+
+        async def __aenter__(self) -> _FakeCursor:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def execute(self, sql: str) -> None:
+            assert sql == 'SELECT 1'
+            if self._hang:
+                await asyncio.sleep(5.0)
+
+        async def fetchone(self) -> tuple[int]:
+            return (1,)
+
+    class _FakeAsyncConn:
+        def __init__(self, *, hang: bool = False) -> None:
+            self._hang = hang
+            self.closed = False
+
+        def cursor(self) -> _FakeCursor:
+            return _FakeCursor(self._hang)
+
+        async def close(self) -> None:
+            self.closed = True
+            closed_flags.append(True)
+
+    async def _connect_ok(url: str, **kwargs: Any) -> _FakeAsyncConn:
+        captured_kwargs.clear()
+        captured_kwargs.update(kwargs)
+        return _FakeAsyncConn(hang=False)
+
+    monkeypatch.setattr(psycopg.AsyncConnection, 'connect', _connect_ok)
+    assert (
+        asyncio.run(
+            probe_postgres_liveness(
+                'postgresql://example/db',
+                connect_timeout_s=1,
+                statement_timeout_ms=900,
+                wall_timeout_s=1.0,
+            ),
+        )
+        is PostgresProbeResult.ANSWERED
+    )
+    assert captured_kwargs['connect_timeout'] == 1
+    assert captured_kwargs['options'] == '-c statement_timeout=900'
+    assert captured_kwargs['autocommit'] is True
+    assert closed_flags == [True]
+
+    # Hung SELECT 1 hits wall_timeout_s -> NO_ANSWER_WITHIN_TIMEOUT and closes connection.
+    closed_flags.clear()
+
+    async def _connect_hang(url: str, **kwargs: Any) -> _FakeAsyncConn:
+        return _FakeAsyncConn(hang=True)
+
+    monkeypatch.setattr(psycopg.AsyncConnection, 'connect', _connect_hang)
+    assert (
+        asyncio.run(
+            probe_postgres_liveness(
+                'postgresql://example/db',
+                connect_timeout_s=1,
+                statement_timeout_ms=1_000,
+                wall_timeout_s=0.05,
+            ),
+        )
+        is PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    )
+    assert closed_flags == [True]
+
+    async def _connect_refused(url: str, **kwargs: Any) -> _FakeAsyncConn:
+        raise psycopg.OperationalError('connection to server failed: Connection refused')
+
+    monkeypatch.setattr(psycopg.AsyncConnection, 'connect', _connect_refused)
+    assert asyncio.run(probe_postgres_liveness('postgresql://example/db')) is PostgresProbeResult.CONNECTION_REFUSED
+
+    async def _connect_auth_err(url: str, **kwargs: Any) -> _FakeAsyncConn:
+        raise psycopg.OperationalError('FATAL: password authentication failed')
+
+    monkeypatch.setattr(psycopg.AsyncConnection, 'connect', _connect_auth_err)
+    assert asyncio.run(probe_postgres_liveness('postgresql://example/db')) is PostgresProbeResult.PROBE_ERROR
+
+
+def test_read_task_detail_raises_closed_monitoring_read_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from horsies.monitoring import MonitoringQueryHistoryContractViolation
+
+    from faults.tier1.harness import public_api
+
+    async def _db_fail(app: Any, task_id: UUID) -> Any:
+        return Err(
+            MonitoringQueryDatabaseOperationFailed(
+                message='db unreachable',
+                retryable=True,
+                cause=RuntimeError('db unreachable'),
+            ),
+        )
+
+    monkeypatch.setattr(public_api, 'get_task_detail', _db_fail)
+    with pytest.raises(public_api.MonitoringReadError) as exc_info:
+        asyncio.run(public_api.read_task_detail(None, uuid4()))  # type: ignore[arg-type]
+    assert exc_info.value.kind is public_api.MonitoringReadErrorKind.DATABASE_OPERATION_FAILED
+
+    async def _contract_fail(app: Any, task_id: UUID) -> Any:
+        return Err(
+            MonitoringQueryHistoryContractViolation(
+                message='corrupt history row',
+                cause=RuntimeError('corrupt history row'),
+            ),
+        )
+
+    monkeypatch.setattr(public_api, 'get_task_detail', _contract_fail)
+    with pytest.raises(public_api.MonitoringReadError) as exc_info2:
+        asyncio.run(public_api.read_task_detail(None, uuid4()))  # type: ignore[arg-type]
+    assert exc_info2.value.kind is public_api.MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION
+
+
+def test_l1_verify_outage_active_and_cleared() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.tests.test_l01_db_outage_at_finalize import (
+        _verify_outage_active,
+        _verify_outage_cleared,
+    )
+
+    class _FakeToxiproxy:
+        def __init__(self, proxies: dict[str, dict[str, Any]]) -> None:
+            self._proxies = proxies
+
+        def get_proxy(self, name: str) -> dict[str, Any]:
+            return self._proxies[name]
+
+    class _FakeDocker:
+        def __init__(self, paused: bool) -> None:
+            self._paused = paused
+
+        def inspect(self, service: str) -> Any:
+            assert service == 'postgres'
+            return SimpleNamespace(paused=self._paused)
+
+    # REFUSE: both proxies must be disabled to be active, and both enabled to be cleared.
+    env_refuse_active = SimpleNamespace(
+        toxiproxy=_FakeToxiproxy({'worker-pg': {'enabled': False}, 'worker-session-pg': {'enabled': False}}),
+        docker=_FakeDocker(False),
+    )
+    assert _verify_outage_active(env_refuse_active, fault_mode=L1FaultMode.REFUSE, case_id='refuse_5s')  # type: ignore[arg-type]
+    assert not _verify_outage_cleared(env_refuse_active, fault_mode=L1FaultMode.REFUSE)  # type: ignore[arg-type]
+
+    env_refuse_half = SimpleNamespace(
+        toxiproxy=_FakeToxiproxy({'worker-pg': {'enabled': False}, 'worker-session-pg': {'enabled': True}}),
+        docker=_FakeDocker(False),
+    )
+    assert not _verify_outage_active(env_refuse_half, fault_mode=L1FaultMode.REFUSE, case_id='refuse_5s')  # type: ignore[arg-type]
+    assert not _verify_outage_cleared(env_refuse_half, fault_mode=L1FaultMode.REFUSE)  # type: ignore[arg-type]
+
+    env_refuse_cleared = SimpleNamespace(
+        toxiproxy=_FakeToxiproxy({'worker-pg': {'enabled': True}, 'worker-session-pg': {'enabled': True}}),
+        docker=_FakeDocker(False),
+    )
+    assert not _verify_outage_active(env_refuse_cleared, fault_mode=L1FaultMode.REFUSE, case_id='refuse_5s')  # type: ignore[arg-type]
+    assert _verify_outage_cleared(env_refuse_cleared, fault_mode=L1FaultMode.REFUSE)  # type: ignore[arg-type]
+
+    # BLACKHOLE: both proxies must hold timeout=0 toxics with expected case prefixes.
+    env_bh_active = SimpleNamespace(
+        toxiproxy=_FakeToxiproxy(
+            {
+                'worker-pg': {
+                    'toxics': [{'name': 'l1_blackhole_5s_up', 'type': 'timeout', 'attributes': {'timeout': 0}}],
+                },
+                'worker-session-pg': {
+                    'toxics': [{'name': 'l1_sess_blackhole_5s_up', 'type': 'timeout', 'attributes': {'timeout': 0}}],
+                },
+            },
+        ),
+        docker=_FakeDocker(False),
+    )
+    assert _verify_outage_active(env_bh_active, fault_mode=L1FaultMode.BLACKHOLE, case_id='blackhole_5s')  # type: ignore[arg-type]
+    assert not _verify_outage_cleared(env_bh_active, fault_mode=L1FaultMode.BLACKHOLE)  # type: ignore[arg-type]
+
+    env_bh_wrong_timeout = SimpleNamespace(
+        toxiproxy=_FakeToxiproxy(
+            {
+                'worker-pg': {
+                    'toxics': [{'name': 'l1_blackhole_5s_up', 'type': 'timeout', 'attributes': {'timeout': 500}}],
+                },
+                'worker-session-pg': {
+                    'toxics': [{'name': 'l1_sess_blackhole_5s_up', 'type': 'timeout', 'attributes': {'timeout': 0}}],
+                },
+            },
+        ),
+        docker=_FakeDocker(False),
+    )
+    assert not _verify_outage_active(env_bh_wrong_timeout, fault_mode=L1FaultMode.BLACKHOLE, case_id='blackhole_5s')  # type: ignore[arg-type]
+
+    env_bh_cleared = SimpleNamespace(
+        toxiproxy=_FakeToxiproxy({'worker-pg': {'toxics': []}, 'worker-session-pg': {'toxics': []}}),
+        docker=_FakeDocker(False),
+    )
+    assert _verify_outage_cleared(env_bh_cleared, fault_mode=L1FaultMode.BLACKHOLE)  # type: ignore[arg-type]
+
+    # PAUSE: reflects postgres container paused state.
+    env_paused = SimpleNamespace(toxiproxy=_FakeToxiproxy({}), docker=_FakeDocker(True))
+    env_unpaused = SimpleNamespace(toxiproxy=_FakeToxiproxy({}), docker=_FakeDocker(False))
+    assert _verify_outage_active(env_paused, fault_mode=L1FaultMode.PAUSE, case_id='pause_5s')  # type: ignore[arg-type]
+    assert not _verify_outage_cleared(env_paused, fault_mode=L1FaultMode.PAUSE)  # type: ignore[arg-type]
+    assert not _verify_outage_active(env_unpaused, fault_mode=L1FaultMode.PAUSE, case_id='pause_5s')  # type: ignore[arg-type]
+    assert _verify_outage_cleared(env_unpaused, fault_mode=L1FaultMode.PAUSE)  # type: ignore[arg-type]
+
+
+def test_l1_execute_row_exception_mapping_and_cleanup_beside_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faults.tier1.app.config import DEFAULT_BOUNDS_TIMING
+    from faults.tier1.harness.public_api import MonitoringReadError, MonitoringReadErrorKind
+    from faults.tier1.tests import test_l01_db_outage_at_finalize as l1_mod
+
+    class _FakeEnv:
+        def __init__(self) -> None:
+            self.timing = DEFAULT_BOUNDS_TIMING
+            self.fault_injected = False
+            self.recorded: list[RowRecord] = []
+
+        async def verify_and_record(
+            self,
+            record: RowRecord,
+            *,
+            expected_task_ids: list[str] | None = None,
+        ) -> None:
+            self.recorded.append(record)
+
+    async def _noop_cleanup(
+        fault_env: Any,
+        *,
+        row_id: str,
+        cleanup_errors: list[str],
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(l1_mod, '_verify_row_cleanup', _noop_cleanup)
+
+    spec_a = l1_mod.L1SubcaseSpec('refuse_2s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 2.0)
+    spec_b = l1_mod.L1SubcaseSpec('refuse_5s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 5.0)
+
+    # 1. Pre-fault send error on spec_a becomes SETUP_FAILED for spec_a ONLY; spec_b still runs
+    #    and its RED (never_terminal=1) is never hidden by sibling SETUP_FAILED.
+    async def _run_send_err_then_never_terminal(
+        env: Any,
+        spec: l1_mod.L1SubcaseSpec,
+        *,
+        cleanup_errors: list[str],
+    ) -> tuple[dict[str, Any], L1SubcaseObservation, list[str]]:
+        if spec.case_id == 'refuse_2s':
+            env.fault_injected = False
+            raise l1_mod._PreFaultSendError('send refused pre-fault')
+        env.fault_injected = True
+        obs = replace(
+            _l1_case('refuse_5s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 5.0),
+            completed_count=0,
+            verified_results_count=0,
+            single_attempt_tasks_count=0,
+            never_terminal_count=1,
+            status='NEVER_TERMINAL(RUNNING)',
+            max_db_flush_after_restore_s=None,
+        )
+        metrics = {
+            'case_id': 'refuse_5s',
+            'batch_size': 1,
+            'status': 'NEVER_TERMINAL(RUNNING)',
+            'completed_count': 0,
+            'verified_results_count': 0,
+            'single_attempt_tasks_count': 0,
+            'held_ends_max_during_outage': 1,
+            'max_db_flush_after_restore_s': None,
+            'worker_running_after': True,
+            'worker_restart_count': 0,
+            'exceeds_old_retry_span': True,
+        }
+        return metrics, obs, ['task-b']
+
+    monkeypatch.setattr(l1_mod, '_run_outage_case', _run_send_err_then_never_terminal)
+    env1 = _FakeEnv()
+    asyncio.run(
+        l1_mod._execute_l1_row(
+            env1,  # type: ignore[arg-type]
+            row_id='L1-refuse',
+            specs=(spec_a, spec_b),
+            fault_label='refuse',
+            invariant_label='inv',
+        ),
+    )
+    assert len(env1.recorded) == 1
+    assert env1.recorded[0].verdict is Verdict.RED
+    assert env1.recorded[0].metrics['subcase_verdicts'] == {
+        'refuse_2s': 'SETUP_FAILED',
+        'refuse_5s': 'RED',
+    }
+
+    # 2. MonitoringReadError maps to SETUP_FAILED without swallowing sibling subcases.
+    async def _run_monitoring_err(
+        env: Any,
+        spec: l1_mod.L1SubcaseSpec,
+        *,
+        cleanup_errors: list[str],
+    ) -> tuple[dict[str, Any], L1SubcaseObservation, list[str]]:
+        env.fault_injected = True
+        raise MonitoringReadError(
+            MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+            'monitoring db lost',
+        )
+
+    monkeypatch.setattr(l1_mod, '_run_outage_case', _run_monitoring_err)
+    env2 = _FakeEnv()
+    asyncio.run(
+        l1_mod._execute_l1_row(
+            env2,  # type: ignore[arg-type]
+            row_id='L1-refuse',
+            specs=(spec_a,),
+            fault_label='refuse',
+            invariant_label='inv',
+        ),
+    )
+    assert env2.recorded[0].verdict is Verdict.SETUP_FAILED
+
+    # 3. AssertionError and unexpected post-fault exceptions propagate (never become SETUP_FAILED).
+    async def _run_post_fault_crash(
+        env: Any,
+        spec: l1_mod.L1SubcaseSpec,
+        *,
+        cleanup_errors: list[str],
+    ) -> tuple[dict[str, Any], L1SubcaseObservation, list[str]]:
+        env.fault_injected = True
+        raise RuntimeError('unexpected post-fault harness bug')
+
+    monkeypatch.setattr(l1_mod, '_run_outage_case', _run_post_fault_crash)
+    with pytest.raises(RuntimeError, match='unexpected post-fault'):
+        asyncio.run(
+            l1_mod._execute_l1_row(
+                _FakeEnv(),  # type: ignore[arg-type]
+                row_id='L1-refuse',
+                specs=(spec_a,),
+                fault_label='refuse',
+                invariant_label='inv',
+            ),
+        )
+
+    async def _run_assertion_err(
+        env: Any,
+        spec: l1_mod.L1SubcaseSpec,
+        *,
+        cleanup_errors: list[str],
+    ) -> tuple[dict[str, Any], L1SubcaseObservation, list[str]]:
+        env.fault_injected = False
+        raise AssertionError('internal bug')
+
+    monkeypatch.setattr(l1_mod, '_run_outage_case', _run_assertion_err)
+    with pytest.raises(AssertionError, match='internal bug'):
+        asyncio.run(
+            l1_mod._execute_l1_row(
+                _FakeEnv(),  # type: ignore[arg-type]
+                row_id='L1-refuse',
+                specs=(spec_a,),
+                fault_label='refuse',
+                invariant_label='inv',
+            ),
+        )
+
+    # 4. Cleanup errors are recorded beside GREEN verdict (never replacing GREEN with SETUP_FAILED).
+    async def _run_green(
+        env: Any,
+        spec: l1_mod.L1SubcaseSpec,
+        *,
+        cleanup_errors: list[str],
+    ) -> tuple[dict[str, Any], L1SubcaseObservation, list[str]]:
+        env.fault_injected = True
+        obs = _l1_case('refuse_5s', L1FaultMode.REFUSE, TaskExecutionKind.ISOLATED, 1, 5.0)
+        metrics = {
+            'case_id': 'refuse_5s',
+            'batch_size': 1,
+            'status': 'COMPLETED',
+            'completed_count': 1,
+            'verified_results_count': 1,
+            'single_attempt_tasks_count': 1,
+            'held_ends_max_during_outage': 1,
+            'max_db_flush_after_restore_s': 1.2,
+            'worker_running_after': True,
+            'worker_restart_count': 0,
+            'exceeds_old_retry_span': True,
+        }
+        return metrics, obs, ['task-ok']
+
+    async def _failing_cleanup(
+        fault_env: Any,
+        *,
+        row_id: str,
+        cleanup_errors: list[str],
+    ) -> None:
+        cleanup_errors.append('leftover backend pid=999')
+
+    monkeypatch.setattr(l1_mod, '_run_outage_case', _run_green)
+    monkeypatch.setattr(l1_mod, '_verify_row_cleanup', _failing_cleanup)
+    env4 = _FakeEnv()
+    with pytest.raises(pytest.fail.Exception, match='cleanup errors recorded beside verdict GREEN'):
+        asyncio.run(
+            l1_mod._execute_l1_row(
+                env4,  # type: ignore[arg-type]
+                row_id='L1-refuse',
+                specs=(spec_b,),
+                fault_label='refuse',
+                invariant_label='inv',
+            ),
+        )
+    assert len(env4.recorded) == 1
+    assert env4.recorded[0].verdict is Verdict.GREEN
+    assert env4.recorded[0].metrics['cleanup_errors'] == ['leftover backend pid=999']
+    assert 'cleanup_errors=' in env4.recorded[0].summary

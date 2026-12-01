@@ -18,10 +18,10 @@ use horsies::monitoring::{
     TaskDetail, TaskDetailRead,
 };
 use horsies::{
-    blocking_task, task, AppConfig, ByteSize, ChildPreload, CustomErrorCode, Horsies, HorsiesError,
-    IsolatedChildren, KeyHorizon, OutageTolerance, RecoveryConfig, RetryPolicy, SessionDatabase,
-    SharedAsyncChildren, SharedThreadChildren, TaskError, TaskFunction, TaskOutcome, TaskRuntime,
-    WaitLimit, WorkerProfile,
+    blocking_task, task, AppConfig, ByteSize, ChildPreload, CustomErrorCode, Horsies,
+    IsolatedChildren, KeyHorizon, OutageTolerance, RecoveryConfig, RetryPolicy, SchemaMode,
+    SessionDatabase, SharedAsyncChildren, SharedThreadChildren, TaskError, TaskFunction,
+    TaskOutcome, TaskRuntime, WaitLimit, WorkerProfile,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
@@ -725,7 +725,33 @@ pub struct FaultApp {
         TaskFunction<fault_l5_zombie_shared_thread::Input, AttemptOutcomePayload, FaultTaskCode>,
 }
 
-pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError> {
+const WEB_POOL_TIMEOUT_FAST_S: u32 = 5;
+const WEB_POOL_TIMEOUT_DEFAULT_S: u32 = 30;
+
+fn resolve_pool_timeout_override(is_default_bounds: bool) -> Result<Option<u32>, String> {
+    if let Ok(raw) = std::env::var("FAULT_POOL_TIMEOUT_S") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let parsed = trimmed
+                .parse::<u32>()
+                .map_err(|err| format!("bad FAULT_POOL_TIMEOUT_S {raw:?}: {err}"))?;
+            return Ok(Some(parsed));
+        }
+    }
+    if std::env::var("FAULT_WEB_MODE")
+        .ok()
+        .is_some_and(|v| v.trim() == "1")
+    {
+        return Ok(Some(if is_default_bounds {
+            WEB_POOL_TIMEOUT_DEFAULT_S
+        } else {
+            WEB_POOL_TIMEOUT_FAST_S
+        }));
+    }
+    Ok(None)
+}
+
+fn build_app_config(db_url_override: Option<&str>) -> Result<AppConfig, String> {
     let profile_raw = std::env::var("FAULT_PROFILE").unwrap_or_else(|_| "fast".to_owned());
     let is_default_bounds = profile_raw.trim().eq_ignore_ascii_case("default-bounds");
     let connect_timeout_s = if is_default_bounds { None } else { Some(1) };
@@ -760,6 +786,9 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
     config.database.pool_size = 5;
     config.database.max_overflow = 5;
     config.database.pool_pre_ping = true;
+    if let Some(pool_timeout) = resolve_pool_timeout_override(is_default_bounds)? {
+        config.database.pool_timeout_seconds = pool_timeout;
+    }
     config.database.session_database =
         if !resolved_session_url.is_empty() && resolved_session_url != resolved_db_url {
             SessionDatabase::Separate {
@@ -815,17 +844,27 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
             },
         ),
     ]);
+    Ok(config)
+}
 
-    let mut app = Horsies::new(config)?;
-    let healthcheck = fault_healthcheck::register(&mut app)?;
-    let echo = fault_echo::register(&mut app)?;
-    let l3_start_probe = fault_l3_start_probe::register(&mut app)?;
-    let l2_once = fault_l2_finalize_once::register(&mut app)?;
-    let l2_retryable = fault_l2_finalize_retryable::register(&mut app)?;
-    let l5_iso_retry = fault_l5_zombie::register(&mut app)?;
-    let l5_iso_default = fault_l5_zombie_default_policy::register(&mut app)?;
-    let l5_shared_async = fault_l5_zombie_shared_async::register(&mut app)?;
-    let l5_shared_thread = fault_l5_zombie_shared_thread::register(&mut app)?;
+pub fn build_observe_only_app(db_url_override: Option<&str>) -> Result<Horsies, String> {
+    let config = build_app_config(db_url_override)?;
+    Horsies::with_schema_mode(config, SchemaMode::ObserveOnly).map_err(|e| e.to_string())
+}
+
+pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, String> {
+    let config = build_app_config(db_url_override)?;
+
+    let mut app = Horsies::new(config).map_err(|e| e.to_string())?;
+    let healthcheck = fault_healthcheck::register(&mut app).map_err(|e| e.to_string())?;
+    let echo = fault_echo::register(&mut app).map_err(|e| e.to_string())?;
+    let l3_start_probe = fault_l3_start_probe::register(&mut app).map_err(|e| e.to_string())?;
+    let l2_once = fault_l2_finalize_once::register(&mut app).map_err(|e| e.to_string())?;
+    let l2_retryable = fault_l2_finalize_retryable::register(&mut app).map_err(|e| e.to_string())?;
+    let l5_iso_retry = fault_l5_zombie::register(&mut app).map_err(|e| e.to_string())?;
+    let l5_iso_default = fault_l5_zombie_default_policy::register(&mut app).map_err(|e| e.to_string())?;
+    let l5_shared_async = fault_l5_zombie_shared_async::register(&mut app).map_err(|e| e.to_string())?;
+    let l5_shared_thread = fault_l5_zombie_shared_thread::register(&mut app).map_err(|e| e.to_string())?;
 
     Ok(FaultApp {
         app,

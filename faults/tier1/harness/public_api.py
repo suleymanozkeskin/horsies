@@ -11,6 +11,7 @@ import asyncio
 import time
 from collections.abc import Sequence
 from datetime import datetime
+from enum import Enum
 from typing import Any, Final, assert_never
 from uuid import UUID
 
@@ -54,6 +55,31 @@ MIN_WAIT_SLICE_MS: Final = 250
 TASK_LIST_PAGE_LIMIT: Final = 200
 
 
+class MonitoringReadErrorKind(str, Enum):
+    """Closed error classification for ``horsies.monitoring`` read failures."""
+
+    DATABASE_OPERATION_FAILED = 'DATABASE_OPERATION_FAILED'
+    HISTORY_CONTRACT_VIOLATION = 'HISTORY_CONTRACT_VIOLATION'
+
+
+class MonitoringReadError(RuntimeError):
+    """Typed error raised when ``horsies.monitoring`` fails to read from PostgreSQL."""
+
+    def __init__(self, kind: MonitoringReadErrorKind, message: str) -> None:
+        self.kind = kind
+        super().__init__(message)
+
+
+def task_attempt_started_epoch(detail: TaskDetail, *, attempt: int = 1) -> float | None:
+    """Return the PostgreSQL UTC epoch when ``attempt`` started from public ``TaskDetail``."""
+    for att in detail.attempts:
+        if att.attempt == attempt and att.started_at is not None:
+            return att.started_at.timestamp()
+    if attempt == 1 and detail.task_row.started_at is not None:
+        return detail.task_row.started_at.timestamp()
+    return None
+
+
 def task_terminal_epoch(detail: TaskDetail) -> float | None:
     """Return the task's terminal UTC timestamp from public ``TaskDetail``, if known."""
     terminal_dt = detail.task_row.completed_at or detail.task_row.failed_at
@@ -78,11 +104,13 @@ async def read_task_detail(app: Horsies, task_id: UUID) -> TaskDetail | None:
         case Ok(ok_value=TaskDetailNotFound()):
             return None
         case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
-            raise RuntimeError(
+            raise MonitoringReadError(
+                MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
                 f'get_task_detail({task_id}) database failure: {err.message}',
             )
         case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
-            raise RuntimeError(
+            raise MonitoringReadError(
+                MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
                 f'get_task_detail({task_id}) history contract violation: {err.message}',
             )
         case _ as unreachable:
