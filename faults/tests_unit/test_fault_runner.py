@@ -16,6 +16,7 @@ from faults.runner.execute import (
     _classify_pytest_output,
     _classify_ts_e2e_output,
     _harness_row_pytest_targets,
+    _split_harness_entries_by_tier,
     missing_requirements_for,
     parse_harness_report_rows,
 )
@@ -520,6 +521,33 @@ def test_missing_requirements_names_all_unmet_capabilities() -> None:
         kind=CellKind.SUITE_GAP,
     )
     assert missing_requirements_for(missing_entry, caps) == ('unbuilt',)
+
+    tier2_entry = _sample_entry(
+        cell='sync-replication-no-loss/short-failover',
+        guarantee='sync-replication-no-loss',
+        runner=RunnerKind.HARNESS_ROW,
+        entry_id='L24',
+        requires=(Requirement.DOCKER_TIER2,),
+        kind=CellKind.ROW,
+    )
+    assert missing_requirements_for(tier2_entry, caps) == ('docker-tier2',)
+    caps_with_tier2 = HostCapabilities(
+        has_postgres_createdb=True,
+        has_pgbouncer=False,
+        has_docker_toxiproxy=True,
+        has_docker_tier2=True,
+        profile='fast',
+        has_virt=False,
+        has_scale=False,
+        has_native_addon=False,
+        has_parity_rust_bin=False,
+        has_bun=False,
+        has_cargo=True,
+    )
+    assert missing_requirements_for(tier2_entry, caps_with_tier2) == ()
+    tier1_split, tier2_split = _split_harness_entries_by_tier([cal_entry, tier2_entry])
+    assert [e.id for e in tier1_split] == ['L7']
+    assert [e.id for e in tier2_split] == ['L24']
 
 
 def test_rollup_priority_and_report_files(tmp_path: Path) -> None:

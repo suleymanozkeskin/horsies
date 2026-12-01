@@ -16,9 +16,24 @@ on:
         description: The branch, tag or commit to verify (for example integration/group-5)
         type: string
         required: true
+      fault_tier2_rows:
+        description: Optional Tier 2 fault pytest -k filter (e.g. "l24 or l25" or "all"); leave empty to skip Tier 2 faults
+        type: string
+        default: ''
+      fault_tier2_profile:
+        description: Timing profile for the optional Tier 2 fault job (fast or default-bounds)
+        type: choice
+        default: fast
+        options:
+          - fast
+          - default-bounds
+      fault_tier2_assert_all_green:
+        description: Fail the Tier 2 fault job if any row verdict is not GREEN
+        type: boolean
+        default: false
 
 concurrency:
-  group: group-verify-${{ inputs.ref }}
+  group: group-verify-${{ inputs.ref }}-${{ inputs.fault_tier2_rows != '' && inputs.fault_tier2_profile || 'std' }}
   cancel-in-progress: true
 
 permissions: {}
@@ -1142,6 +1157,106 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Optional multi-node Tier 2 fault suite (synchronous replication, failover,
+  # pooler). Runs only when `fault_tier2_rows` is non-empty so standard
+  # group-verify runs incur zero overhead. Uses the dev wheel from python-wheel.
+  fault-tier2:
+    needs: [resolve, python-wheel]
+    if: ${{ inputs.fault_tier2_rows != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the dev wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: horsies-dev-wheel
+          path: faults/tier1/dist
+
+      - name: Guard zero host port bindings in Tier 2 Compose
+        run: |
+          if grep -Eq '^\s*ports\s*:' faults/tier2/compose.yaml; then
+            echo "ERROR: faults/tier2/compose.yaml must not declare host port bindings"
+            exit 1
+          fi
+
+      - name: Prepare output directory and build Tier 2 harness image
+        env:
+          FAULT_PROFILE: ${{ inputs.fault_tier2_profile || 'fast' }}
+        run: |
+          mkdir -p faults/tier2/out/logs
+          chmod -R 0777 faults/tier2/out
+          docker compose -f faults/tier2/compose.yaml build worker
+          docker compose -f faults/tier2/compose.yaml up -d pg-primary toxiproxy pg-standby
+          docker compose -f faults/tier2/compose.yaml create worker reaper
+
+      - name: Run Tier 2 harness unit tests
+        run: |
+          docker compose -f faults/tier2/compose.yaml run --rm runner \
+            python -m pytest -c /workspace/faults/tier2/pytest.ini -v --tb=short /workspace/faults/tier2/tests_unit
+
+      - name: Run Tier 2 fault suite
+        env:
+          FAULT_PROFILE: ${{ inputs.fault_tier2_profile || 'fast' }}
+          FAULT_ASSERT_ALL_GREEN: ${{ inputs.fault_tier2_assert_all_green && '1' || '0' }}
+          FAULT_CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FAULT_GIT_SHA: ${{ needs.resolve.outputs.sha }}
+          ROWS_FILTER: ${{ inputs.fault_tier2_rows || '' }}
+        run: |
+          set -euo pipefail
+          cmd=(
+            python -m pytest
+            -c /workspace/faults/tier2/pytest.ini
+            -v --tb=short
+          )
+          if [ -n "${ROWS_FILTER}" ] && [ "${ROWS_FILTER}" != "all" ]; then
+            cmd+=(-k "${ROWS_FILTER}")
+          fi
+          cmd+=(/workspace/faults/tier2/tests)
+          docker compose -f faults/tier2/compose.yaml run --rm runner "${cmd[@]}"
+
+      - name: Publish Tier 2 matrix to job summary
+        if: always()
+        run: |
+          if [ -f faults/tier2/out/report.md ]; then
+            cat faults/tier2/out/report.md >> "$GITHUB_STEP_SUMMARY"
+            echo "--- report.md ---"
+            cat faults/tier2/out/report.md
+          fi
+          if [ -f faults/tier2/out/report.json ]; then
+            echo "--- report.json ---"
+            cat faults/tier2/out/report.json
+          fi
+
+      - name: Capture Tier 2 infrastructure logs on failure
+        if: failure()
+        run: |
+          mkdir -p faults/tier2/out/logs
+          for svc in pg-primary pg-standby toxiproxy worker reaper; do
+            docker compose -f faults/tier2/compose.yaml logs --tail=200 "${svc}" > "faults/tier2/out/logs/${svc}_final.log" 2>&1 || true
+            echo "=== ${svc} logs (tail 100) ==="
+            tail -n 100 "faults/tier2/out/logs/${svc}_final.log" || true
+          done
+
+      - name: Upload Tier 2 fault report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault-tier2-report-${{ inputs.fault_tier2_profile || 'fast' }}
+          path: faults/tier2/out/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Tear down Tier 2 Compose stack
+        if: always()
+        run: docker compose -f faults/tier2/compose.yaml down -v --remove-orphans
+
   # One table of every job and every revert check, in the run summary and
   # in the artifact group-verify-summary.
   summary:
@@ -1160,6 +1275,7 @@ jobs:
       - docs-website
       - revert-plan
       - revert
+      - fault-tier2
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

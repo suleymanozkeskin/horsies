@@ -1073,11 +1073,11 @@ kind = "LINK"
 cell = "owner-gone-rule/failover"
 guarantee = "owner-gone-rule"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L24"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Synchronous PostgreSQL 16 failover below tolerance (worker & reaper regain liveness locks with new generations; zero OWNER_GONE recovery)"
 
 [[entry]]
 cell = "owner-gone-rule/drain-session-loss"
@@ -2736,21 +2736,21 @@ note = "Add multi-tick drain test proving catch-up drains >100 missed slots acro
 cell = "sync-replication-no-loss/short-failover"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L24"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Synchronous PostgreSQL 16 failover below tolerance (fenced primary SIGKILL, standby promotion, zero lost commits, held ends & phase-2 stored once)"
 
 [[entry]]
 cell = "sync-replication-no-loss/long-failover"
 guarantee = "sync-replication-no-loss"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L25"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L25 (gha host) not built yet"
+note = "Synchronous PostgreSQL 16 failover past regain bound (fenced primary SIGKILL, standby promotion, exit 79, peer OWNER_GONE after RB+15s, zero lost pre-failover commits)"
 
 [[entry]]
 cell = "sync-replication-no-loss/frozen-old-primary"
@@ -2800,21 +2800,21 @@ note = "Planned fault row L46 (gha host) not built yet"
 cell = "liveness-after-failover/regain"
 guarantee = "liveness-after-failover"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L24"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L24 (gha host) not built yet"
+note = "Synchronous PostgreSQL 16 failover below tolerance (worker & reaper regain liveness locks with strictly greater generations within RB)"
 
 [[entry]]
 cell = "liveness-after-failover/past-bound"
 guarantee = "liveness-after-failover"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L25"
-requires = ["docker-toxiproxy"]
+requires = ["docker-tier2"]
 kind = "ROW"
-note = "Planned fault row L25 (gha host) not built yet"
+note = "Synchronous PostgreSQL 16 failover past regain bound (worker exits 79 within RB; peer recovers via OWNER_GONE strictly after exit 79 and RB+15s)"
 
 [[entry]]
 cell = "liveness-after-failover/no-claim-before-regain"

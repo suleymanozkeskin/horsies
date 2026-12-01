@@ -1,0 +1,245 @@
+# Tier 2 fault harness Compose topology (synchronous replication, failover, optional pooler).
+#
+# Rules:
+# - Private Compose bridge network only. ZERO host port bindings anywhere.
+# - Primary runs PostgreSQL 16 with fsync=on, synchronous_commit=on, and
+#   synchronous_standby_names='FIRST 1 (pg_standby)' (deployment-topology.md:68-76).
+# - Standby replicates through Toxiproxy (pg-repl -> pg-primary:5432) and runs
+#   with synchronous_standby_names='' so promotion accepts durable commits while
+#   the old primary stays killed and fenced.
+# - Worker and reaper connect exclusively through Toxiproxy and use restart: "no"
+#   so fail-closed exit codes (77, 79) remain inspectable by the test runner.
+
+name: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
+
+services:
+  pg-primary:
+    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    restart: "no"
+    entrypoint:
+      - bash
+      - /etc/tier2-postgres/primary-entrypoint.sh
+    environment:
+      POSTGRES_USER: horsies
+      POSTGRES_PASSWORD: horsies
+      POSTGRES_DB: horsies_faults
+      FAULT_SHARED_DIR: /fault-shared
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - synchronous_standby_names=FIRST 1 (pg_standby)
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - hot_standby=on
+      - -c
+      - wal_keep_size=128MB
+      - -c
+      - log_min_messages=warning
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pg_primary_data:/var/lib/postgresql/data
+      - fault_shared:/fault-shared
+      - ./postgres/primary-entrypoint.sh:/etc/tier2-postgres/primary-entrypoint.sh:ro
+      - ./postgres/primary-init.sh:/docker-entrypoint-initdb.d/01-replication.sh:ro
+    networks:
+      - fault_net
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    command:
+      - -host=0.0.0.0
+      - -port=8474
+      - -config=/etc/toxiproxy.json
+    volumes:
+      - ./toxiproxy.json:/etc/toxiproxy.json:ro
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+    networks:
+      - fault_net
+
+  pg-standby:
+    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    restart: "no"
+    entrypoint:
+      - bash
+      - /etc/tier2-postgres/standby-entrypoint.sh
+    environment:
+      POSTGRES_USER: horsies
+      POSTGRES_PASSWORD: horsies
+      POSTGRES_DB: horsies_faults
+      FAULT_SHARED_DIR: /fault-shared
+      TIER2_REPL_HOST: toxiproxy
+      TIER2_REPL_PORT: "15436"
+      TIER2_REPL_USER: replicator
+      TIER2_REPL_PASSWORD: replicator
+      TIER2_REPL_SLOT: standby_slot
+      TIER2_STANDBY_APP_NAME: pg_standby
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - synchronous_standby_names=
+      - -c
+      - hot_standby=on
+      - -c
+      - log_min_messages=warning
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+      toxiproxy:
+        condition: service_started
+    volumes:
+      - pg_standby_data:/var/lib/postgresql/data
+      - fault_shared:/fault-shared
+      - ./postgres/standby-entrypoint.sh:/etc/tier2-postgres/standby-entrypoint.sh:ro
+    networks:
+      - fault_net
+
+  pgbouncer:
+    profiles: ["pooler"]
+    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    restart: "no"
+    depends_on:
+      toxiproxy:
+        condition: service_started
+    volumes:
+      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      - fault_net
+
+  worker:
+    build:
+      context: ..
+      dockerfile: tier1/Dockerfile
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_writer
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier1.app.instance:app
+      - --profile
+      - fault-worker
+      - --metrics-listen
+      - 0.0.0.0:9100
+    networks:
+      - fault_net
+
+  reaper:
+    image: horsies-fault-tier1:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15437/horsies_faults?application_name=fault_reaper
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15438/horsies_faults?application_name=fault_reaper_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_reaper
+      FAULT_SHARED_DIR: /fault-shared
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - horsies
+      - worker
+      - faults.tier1.app.instance:app
+      - --profile
+      - fault-reaper
+      - --metrics-listen
+      - 0.0.0.0:9100
+    networks:
+      - fault_net
+
+  runner:
+    image: horsies-fault-tier1:local
+    restart: "no"
+    environment:
+      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_ASSERT_ALL_GREEN: ${FAULT_ASSERT_ALL_GREEN:-0}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner_direct
+      FAULT_PRIMARY_DIRECT_DB_URL: postgresql://horsies:horsies@pg-primary:5432/horsies_faults?application_name=fault_primary_admin
+      FAULT_STANDBY_DIRECT_DB_URL: postgresql://horsies:horsies@pg-standby:5432/horsies_faults?application_name=fault_standby_admin
+      FAULT_PRODUCER_PROXY_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_producer_proxy
+      FAULT_TOXIPROXY_URL: http://toxiproxy:8474
+      FAULT_WORKER_METRICS_URL: http://worker:9100
+      FAULT_REAPER_METRICS_URL: http://reaper:9100
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_REPORT_DIR: /fault-out
+      FAULT_CI_RUN_URL: ${FAULT_CI_RUN_URL:-}
+      FAULT_GIT_SHA: ${FAULT_GIT_SHA:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - fault_shared:/fault-shared
+      - ./out:/fault-out
+      - ../../website/src/content/docs:/workspace/website/src/content/docs:ro
+      - ../../core/src:/workspace/core/src:ro
+      - ../../core/migrations:/workspace/core/migrations:ro
+      - ../../.github/workflows/group-verify.yml:/workspace/.github/workflows/group-verify.yml:ro
+    depends_on:
+      pg-primary:
+        condition: service_healthy
+      pg-standby:
+        condition: service_healthy
+      toxiproxy:
+        condition: service_started
+    networks:
+      - fault_net
+    command:
+      - python
+      - -m
+      - pytest
+      - -c
+      - /workspace/faults/tier2/pytest.ini
+      - -v
+      - --tb=short
+      - /workspace/faults/tier2/tests
+
+volumes:
+  fault_shared:
+  pg_primary_data:
+  pg_standby_data:
+
+networks:
+  fault_net:
+    driver: bridge
