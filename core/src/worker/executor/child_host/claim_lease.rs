@@ -8,11 +8,15 @@
 //!   from the moment it takes a run frame until the end of the run is
 //!   queued (a shared seat), or until the run returned (an isolated run).
 //! - The watch thread reads both every [`LEASE_WATCH_TICK`]. When the lease
-//!   ended while the child holds a run, it logs the cause and ends the
-//!   process through the child's [`ProcessExit`] with
+//!   ended while the child holds a run, it ends the process with
 //!   [`CLAIM_LEASE_ENDED_EXIT_CODE`]: every run of the child ends with it.
 //!   A child with no run, a lease that is not enforced, and a child that has
 //!   received no lease yet never exit here.
+//! - The exit never waits on a stream: the cause is logged on a thread of
+//!   its own, at most [`LEASE_END_LOG_BOUND`], then `libc::_exit`. A log
+//!   that blocks (its stream is a full pipe that nobody reads) is left. The
+//!   exit runs no exit handler and flushes no buffered output, whatever the
+//!   child's [`crate::process_exit::ProcessExit`].
 //! - The watch does not depend on the child's runtime or on its serve loop:
 //!   a body that holds every runtime thread cannot keep it from acting.
 //! - Across a host suspend the monotonic clock stops with the child: the
@@ -23,7 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::process_exit::ProcessExit;
+use crate::process_exit::exit_after_within;
 use crate::worker::executor::protocol::{ClaimLease, CLAIM_LEASE_ENDED_EXIT_CODE};
 
 /// How often the watch thread reads the lease.
@@ -34,8 +38,12 @@ use crate::worker::executor::protocol::{ClaimLease, CLAIM_LEASE_ENDED_EXIT_CODE}
 /// about half of the stale threshold after that end. When the last beat
 /// write was slow, the window ends only `FAIL_CLOSED_KILL_MARGIN` (500 ms,
 /// `runner_beats`) before the reaper may act, so tick + delivery + exit must
-/// stay under 500 ms; this tick takes 100 ms of it.
+/// stay under 500 ms; this tick takes 100 ms of it, and the log of the
+/// cause at most [`LEASE_END_LOG_BOUND`].
 pub(super) const LEASE_WATCH_TICK: Duration = Duration::from_millis(100);
+/// The longest wait for the log of the cause before the lease exit: a part
+/// of the 500 ms budget of [`LEASE_WATCH_TICK`].
+pub(super) const LEASE_END_LOG_BOUND: Duration = Duration::from_millis(100);
 const LEASE_WATCH_THREAD_NAME: &str = "horsies-child-lease";
 
 /// The lease that the child last received.
@@ -144,25 +152,21 @@ impl Drop for HeldRun {
     }
 }
 
-/// Start the watch thread of `clock` and `held`: it ends the process
-/// through `exit` with [`CLAIM_LEASE_ENDED_EXIT_CODE`] when the lease ended
-/// while a run is held. The thread runs until the process ends.
+/// Start the watch thread of `clock` and `held`: it ends the process with
+/// [`CLAIM_LEASE_ENDED_EXIT_CODE`] when the lease ended while a run is held
+/// ([`end_at_lease_end`]). The thread runs until the process ends.
 ///
 /// Errors: the OS refused the thread.
-pub(super) fn start_lease_watch(
-    clock: ClaimLeaseClock,
-    held: HeldRuns,
-    exit: ProcessExit,
-) -> std::io::Result<()> {
+pub(super) fn start_lease_watch(clock: ClaimLeaseClock, held: HeldRuns) -> std::io::Result<()> {
     let _watch = thread::Builder::new()
         .name(LEASE_WATCH_THREAD_NAME.to_owned())
-        .spawn(move || watch_lease(&clock, &held, &exit))?;
+        .spawn(move || watch_lease(&clock, &held))?;
     Ok(())
 }
 
 /// The body of the watch thread: read the lease every tick; end the process
 /// once it ended while a run is held. Returns only through that exit.
-fn watch_lease(clock: &ClaimLeaseClock, held: &HeldRuns, exit: &ProcessExit) {
+fn watch_lease(clock: &ClaimLeaseClock, held: &HeldRuns) {
     loop {
         thread::sleep(LEASE_WATCH_TICK);
         match lease_verdict(clock.read(), held.count(), Instant::now()) {
@@ -170,18 +174,33 @@ fn watch_lease(clock: &ClaimLeaseClock, held: &HeldRuns, exit: &ProcessExit) {
             | LeaseVerdict::NoLeaseYet
             | LeaseVerdict::NotEnforced
             | LeaseVerdict::Holds { .. } => {}
-            LeaseVerdict::Ended { runs, overdue } => {
-                tracing::error!(
-                    runs,
-                    overdue_ms = u64::try_from(overdue.as_millis()).unwrap_or(u64::MAX),
-                    exit_code = CLAIM_LEASE_ENDED_EXIT_CODE,
-                    "the claim lease of the child ended while it holds {runs} run(s): the \
-                     worker confirmed none of their claims within its fail-closed window, so \
-                     the reaper may soon recover their rows; the child ends itself with exit \
-                     code {CLAIM_LEASE_ENDED_EXIT_CODE}",
-                );
-                exit.end(CLAIM_LEASE_ENDED_EXIT_CODE)
-            }
+            LeaseVerdict::Ended { runs, overdue } => end_at_lease_end(runs, overdue),
         }
     }
+}
+
+/// End the child whose lease ended `overdue` ago while it holds `runs`
+/// runs: log the cause on a thread of its own with the log dispatcher of
+/// the calling thread, wait for it at most [`LEASE_END_LOG_BOUND`], then
+/// `libc::_exit` with [`CLAIM_LEASE_ENDED_EXIT_CODE`]. Does not return.
+fn end_at_lease_end(runs: usize, overdue: Duration) -> ! {
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    exit_after_within(
+        move || tracing::dispatcher::with_default(&dispatch, || log_lease_end(runs, overdue)),
+        LEASE_END_LOG_BOUND,
+        CLAIM_LEASE_ENDED_EXIT_CODE,
+    )
+}
+
+/// Log the cause of the exit of a child whose lease ended `overdue` ago
+/// while it holds `runs` runs.
+fn log_lease_end(runs: usize, overdue: Duration) {
+    tracing::error!(
+        runs,
+        overdue_ms = u64::try_from(overdue.as_millis()).unwrap_or(u64::MAX),
+        exit_code = CLAIM_LEASE_ENDED_EXIT_CODE,
+        "the claim lease of the child ended while it holds {runs} run(s): the worker confirmed \
+         none of their claims within its fail-closed window, so the reaper may soon recover \
+         their rows; the child ends itself with exit code {CLAIM_LEASE_ENDED_EXIT_CODE}",
+    );
 }

@@ -1,6 +1,7 @@
 //! The claim lease of a task child: the verdict of the watch, the clock
 //! that the control thread fills, and, in probe processes, the exit with
-//! the claim-lease code at the end of a lease that no renewal moved.
+//! the claim-lease code at the end of a lease that no renewal moved, also
+//! when the log of the cause cannot be written.
 
 use std::future::Future;
 use std::io::{BufRead, Write};
@@ -17,7 +18,7 @@ use super::cancel_tests::{
 };
 use super::claim_lease::{
     lease_verdict, start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseState, LeaseVerdict,
-    LEASE_WATCH_TICK,
+    LEASE_END_LOG_BOUND, LEASE_WATCH_TICK,
 };
 use super::link::{start_control_thread, LeaseIntake};
 use super::seats::{serve_isolated, serve_shared_async, serve_shared_thread, PollWatch};
@@ -58,9 +59,11 @@ const MAX_PROBE_LINES: usize = 1_000;
 /// The exit code of a serve probe that the lease watch did not end within
 /// [`PROBE_WAIT`].
 const PROBE_TIMED_OUT_EXIT_CODE: i32 = 3;
-/// The watch ticks after the end of a lease within which the tests accept
-/// the exit of the child.
-const EXIT_SLACK_TICKS: u32 = 10;
+/// The chunk that fills the pipe of a probe's standard error, and the most
+/// chunks written: far past the largest pipe buffer of Linux (1 MiB) and
+/// macOS (64 KiB).
+const STDERR_FILL_CHUNK_BYTES: usize = 4_096;
+const STDERR_FILL_MAX_CHUNKS: usize = 1_024;
 /// The sleep of the bodies of the serve probes: past every bound here.
 const BODY_SLEEP: Duration = Duration::from_secs(600);
 /// The seats of the shared serve probes, the frames their control thread
@@ -293,7 +296,7 @@ fn start_probe_child(runs: usize) -> ProbeChild {
     let clock = ClaimLeaseClock::new();
     let held = HeldRuns::default();
     let runs = (0..runs).map(|_| held.hold_one()).collect();
-    start_lease_watch(clock.clone(), held, exit.clone()).expect("the lease watch starts");
+    start_lease_watch(clock.clone(), held).expect("the lease watch starts");
     let frames = start_control_thread(
         ours,
         FrameReader::new(),
@@ -432,7 +435,7 @@ fn serve_probe(kind: ServeKind) {
         let exit = ProcessExit::Immediate(ExitDrain::OutputOnly);
         let (ours, parent) = UnixStream::pair().unwrap();
         let clock = ClaimLeaseClock::new();
-        start_lease_watch(clock.clone(), context.held_runs.clone(), exit.clone())
+        start_lease_watch(clock.clone(), context.held_runs.clone())
             .expect("the lease watch starts");
         let mut frames = start_control_thread(
             ours,
@@ -462,6 +465,92 @@ fn serve_probe(kind: ServeKind) {
     });
 }
 
+/// A log that writes each error event to the standard error with one
+/// blocking write, as the Rust client's log does.
+struct BlockingStderrLog;
+
+impl tracing::Subscriber for BlockingStderrLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::ERROR
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let _written = writeln!(std::io::stderr(), "error: {}", event.metadata().name());
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// Set the `O_NONBLOCK` flag of the descriptor `fd` to `nonblocking`.
+fn set_nonblocking(fd: i32, nonblocking: bool) {
+    // SAFETY: fcntl on a descriptor number with integer arguments.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert_ne!(flags, -1, "the flags of descriptor {fd} read");
+    let flags = match nonblocking {
+        true => flags | libc::O_NONBLOCK,
+        false => flags & !libc::O_NONBLOCK,
+    };
+    // SAFETY: as above.
+    let set = unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+    assert_ne!(set, -1, "the flags of descriptor {fd} are set");
+}
+
+/// Fill the pipe of the standard error, so that a blocking write to it
+/// blocks until a reader drains it: write with the descriptor non-blocking
+/// until the pipe refuses a write, then make it blocking again. Panics when
+/// the standard error takes [`STDERR_FILL_MAX_CHUNKS`] chunks: it is no
+/// pipe.
+fn fill_stderr_pipe() {
+    let chunk = [b'x'; STDERR_FILL_CHUNK_BYTES];
+    set_nonblocking(libc::STDERR_FILENO, true);
+    let mut refused = false;
+    for _ in 0..STDERR_FILL_MAX_CHUNKS {
+        // SAFETY: `chunk` is valid for `chunk.len()` bytes for the call.
+        let written =
+            unsafe { libc::write(libc::STDERR_FILENO, chunk.as_ptr().cast(), chunk.len()) };
+        if written == -1 {
+            match std::io::Error::last_os_error().kind() {
+                std::io::ErrorKind::WouldBlock => {
+                    refused = true;
+                    break;
+                }
+                std::io::ErrorKind::Interrupted => {}
+                other => panic!("a write to the standard error failed: {other:?}"),
+            }
+        }
+    }
+    set_nonblocking(libc::STDERR_FILENO, false);
+    assert!(refused, "the standard error of the probe is no pipe");
+}
+
+/// The body of the `lease-ends-stderr-full` probe. It never writes to the
+/// standard error itself: when the watch does not end it within
+/// [`PROBE_WAIT`], it exits with [`PROBE_TIMED_OUT_EXIT_CODE`] at once.
+fn stderr_full_probe() {
+    tracing::subscriber::set_global_default(BlockingStderrLog).expect("the probe log installs");
+    fill_stderr_pipe();
+    let child = start_probe_child(1);
+    mark_lease_sent();
+    write_parent_frame(
+        &child.parent,
+        &ParentFrame::ClaimLease(lease_ms(SHORT_LEASE_MS)),
+    );
+    std::thread::sleep(PROBE_WAIT);
+    // SAFETY: `_exit` takes an int and ends the process; no stream is
+    // written, so a full standard error cannot hold it.
+    unsafe { libc::_exit(PROBE_TIMED_OUT_EXIT_CODE) }
+}
+
 /// The body of the probe processes. Without the variable it returns at
 /// once.
 ///
@@ -475,6 +564,9 @@ fn serve_probe(kind: ServeKind) {
 ///   [`NO_EXIT_WAIT`].
 /// - `not-enforced`: one run held; the lease is not enforced; the probe
 ///   exits 0 after [`NO_EXIT_WAIT`].
+/// - `lease-ends-stderr-full`: as `lease-ends`, with a log that writes each
+///   error to the standard error with a blocking write, and a standard
+///   error that is a full pipe ([`stderr_full_probe`]).
 /// - `serve-isolated`, `serve-shared-async`, `serve-shared-thread`: the
 ///   serve loop of that kind holds the run ([`serve_probe`]).
 #[test]
@@ -528,6 +620,7 @@ fn claim_lease_probe() {
             std::thread::sleep(NO_EXIT_WAIT);
             std::process::exit(PROBE_LIVED_EXIT_CODE);
         }
+        Some("lease-ends-stderr-full") => return stderr_full_probe(),
         Some("serve-isolated") => return serve_probe(ServeKind::Isolated),
         Some("serve-shared-async") => return serve_probe(ServeKind::SharedAsync),
         Some("serve-shared-thread") => return serve_probe(ServeKind::SharedThread),
@@ -544,18 +637,38 @@ struct ProbeRun {
     after_lease_sent: Duration,
 }
 
+/// The standard error of a probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeStderr {
+    /// Written to the null device.
+    Discarded,
+    /// A pipe that the test holds open and never reads.
+    UnreadPipe,
+}
+
 /// Run the probe `case` with the extra environment `env`.
 fn probe_with(case: &str, env: &[(&str, String)]) -> ProbeRun {
+    probe_with_stderr(case, env, ProbeStderr::Discarded)
+}
+
+/// Run the probe `case` with the extra environment `env` and the standard
+/// error `stderr`.
+fn probe_with_stderr(case: &str, env: &[(&str, String)], stderr: ProbeStderr) -> ProbeRun {
     let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
     let _command = command
         .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
         .env(PROBE_ENV, case)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+        .stderr(match stderr {
+            ProbeStderr::Discarded => std::process::Stdio::null(),
+            ProbeStderr::UnreadPipe => std::process::Stdio::piped(),
+        });
     for (name, value) in env {
         let _command = command.env(name, value);
     }
     let mut process = command.spawn().expect("the probe process runs");
+    // Held open, never read, until the probe ended.
+    let _unread_stderr = process.stderr.take();
     let stdout = process.stdout.take().expect("the probe's output is piped");
     let mut lines = std::io::BufReader::new(stdout).lines();
     let mut sent = None;
@@ -596,9 +709,10 @@ fn probe(case: &str) -> ProbeRun {
 }
 
 /// The longest time from the end of a lease to the exit of the child that
-/// the tests accept.
+/// the tests accept: the stated budget of the exit, the kill margin that
+/// separates the parent's fail-closed window from the reaper.
 fn exit_slack() -> Duration {
-    LEASE_WATCH_TICK * EXIT_SLACK_TICKS
+    crate::worker::runner_beats::FAIL_CLOSED_KILL_MARGIN
 }
 
 /// The probe ended with the claim-lease code, no earlier than `lease_end`
@@ -656,6 +770,17 @@ fn renewals_keep_the_child_running_until_they_stop() {
         run.after_lease_sent >= earliest && run.after_lease_sent <= latest,
         "the child ended {:?} after the first renewal, outside {earliest:?}..={latest:?}",
         run.after_lease_sent,
+    );
+}
+
+/// The log of the cause blocks (the log writes to a standard error that is
+/// a full pipe): the child still ends at its lease, within the budget.
+#[test]
+fn a_child_whose_log_blocks_still_exits_at_its_lease() {
+    assert_ended_at_lease(
+        "lease-ends-stderr-full",
+        &probe_with_stderr("lease-ends-stderr-full", &[], ProbeStderr::UnreadPipe),
+        Duration::from_millis(SHORT_LEASE_MS),
     );
 }
 
@@ -718,14 +843,15 @@ fn the_watch_tick_is_a_small_part_of_the_shortest_window() {
     );
 }
 
-/// The time budget of the exit: the watch tick takes at most a fifth of the
-/// kill margin that separates the parent's fail-closed window from the
-/// reaper, so the rest is left for the delivery of the lease frame and the
-/// exit of the child.
+/// The time budget of the exit: the watch tick and the wait for the log of
+/// the cause take at most half of the kill margin that separates the
+/// parent's fail-closed window from the reaper, so the rest is left for the
+/// delivery of the lease frame and the exit of the child.
 #[test]
-fn the_watch_tick_leaves_most_of_the_kill_margin_for_delivery_and_exit() {
+fn the_watch_tick_and_the_log_leave_half_of_the_kill_margin_for_delivery_and_exit() {
     assert!(
-        LEASE_WATCH_TICK * 5 <= crate::worker::runner_beats::FAIL_CLOSED_KILL_MARGIN,
-        "{LEASE_WATCH_TICK:?}",
+        (LEASE_WATCH_TICK + LEASE_END_LOG_BOUND) * 2
+            <= crate::worker::runner_beats::FAIL_CLOSED_KILL_MARGIN,
+        "{LEASE_WATCH_TICK:?} + {LEASE_END_LOG_BOUND:?}",
     );
 }

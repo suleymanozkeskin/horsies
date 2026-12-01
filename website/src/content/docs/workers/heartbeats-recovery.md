@@ -71,6 +71,7 @@ With `fail_stale_running=True`, each child that holds a task also has a claim le
 - The lease ends where the worker would fail closed: half of `running_stale_threshold_ms` after the start of the newest covered pass. The child counts it on its monotonic clock from the moment it received the frame.
 - When the lease ends while the child holds a task, the child ends itself with exit code 83, with every task it holds. Each of those tasks takes the [child crash](#child-process-crash) path when the worker runs again, or stale RUNNING recovery. A child with no task ignores its lease.
 - The child checks its lease every 100 ms. When the last heartbeat write took almost the whole half, the reaper may act 0.5 s after the end of the lease; the check, the delivery of the lease and the exit of the child fit in that time.
+- The exit waits at most 100 ms for its log line, then ends the child at once. It runs no exit handlers and does not flush buffered output, so a log stream that blocks (for example a full pipe that nobody reads) cannot delay it.
 - A host suspend stops the child's clock with the host, so a suspend alone never ends a child.
 
 With `fail_stale_running=False`, the worker gives its children no lease that ends. Recovery configs are per process: when another process on the same database runs a reaper with `fail_stale_running=True`, that reaper can recover the RUNNING rows of a stopped worker whose config has it off, while the bodies of those tasks still run. Give every process that shares a database the same `fail_stale_running`.

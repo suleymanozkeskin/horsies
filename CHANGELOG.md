@@ -18,7 +18,10 @@ and there is no migration contract between pre-1.0 versions.
   the rows. A child counts the lease on its monotonic clock from the receipt
   of its frame; when it ends while the child holds a run, the child ends
   itself with the new exit code 83 (`CLAIM_LEASE_ENDED_EXIT_CODE`) and every
-  run it holds. This covers a worker process that cannot act (stopped with
+  run it holds. That exit waits at most 100 ms for its log line, then ends
+  the process at once: it runs no exit handler and flushes no buffered
+  output, so a log stream that blocks (a full pipe) cannot delay it. This
+  covers a worker process that cannot act (stopped with
   SIGSTOP, or stalled), also before its first beat pass. The worker writes
   the crash end of each run of such a child, as for any lost child; its
   crash reason reads `exit code 83 (the claim lease ended)`, and the claim
