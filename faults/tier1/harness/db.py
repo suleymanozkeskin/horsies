@@ -352,8 +352,87 @@ def terminate_backends(db_url: str, pids: Sequence[int]) -> list[tuple[int, bool
 PG_TOO_MANY_CONNECTIONS_SQLSTATE: Final = '53300'
 HOG_CONNECT_TIMEOUT_S: Final = 2
 HOG_APP_NAME: Final = 'fault_l40_conn_hog'
+HOG_CONTROL_APP_NAME: Final = 'fault_l40_control'
+HOG_PROBE_APP_NAME: Final = 'fault_l40_probe'
+HOG_ALL_APP_NAMES: Final[tuple[str, ...]] = (
+    HOG_APP_NAME,
+    HOG_CONTROL_APP_NAME,
+    HOG_PROBE_APP_NAME,
+)
 HOG_EVICT_ROUNDS: Final = 4
 HOG_EVICT_SETTLE_S: Final = 0.05
+HOG_CAP_EXTRA_SLOTS: Final = 16
+HOG_CAP_MIN_SLOTS: Final = 256
+HOG_CLEANUP_WAIT_S: Final = 5.0
+HOG_CLEANUP_POLL_S: Final = 0.1
+
+
+class HogBackendsCleanupError(RuntimeError):
+    """Raised when L40 connection-exhaustion hog backends remain active after release."""
+
+
+def fetch_pg_clock_epoch(db_url: str) -> float:
+    """Read PostgreSQL server wall-clock epoch seconds via ``clock_timestamp()``."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())')
+            row = cur.fetchone()
+            if row is None or row[0] is None:
+                raise RuntimeError('PostgreSQL clock_timestamp() returned no row')
+            return float(row[0])
+
+
+def ensure_hog_backends_cleared(
+    db_url: str,
+    *,
+    phase: str,
+    app_names: Sequence[str] = HOG_ALL_APP_NAMES,
+    wait_timeout_s: float = HOG_CLEANUP_WAIT_S,
+) -> None:
+    """Verify no L40 hog/control/probe backends remain in ``pg_stat_activity``; terminate any leftovers."""
+    names = [name for name in app_names if name]
+    if not names:
+        return
+    try:
+        with psycopg.connect(db_url, autocommit=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT pid
+                    FROM pg_stat_activity
+                    WHERE application_name = ANY(%s)
+                      AND pid <> pg_backend_pid()
+                    """,
+                    (names,),
+                )
+                leftover = [int(r[0]) for r in cur.fetchall()]
+                if not leftover:
+                    return
+                for pid in leftover:
+                    cur.execute('SELECT pg_terminate_backend(%s)', (pid,))
+                deadline = time.monotonic() + wait_timeout_s
+                remaining = leftover
+                while time.monotonic() < deadline:
+                    cur.execute(
+                        """
+                        SELECT pid
+                        FROM pg_stat_activity
+                        WHERE application_name = ANY(%s)
+                          AND pid <> pg_backend_pid()
+                        """,
+                        (names,),
+                    )
+                    remaining = [int(r[0]) for r in cur.fetchall()]
+                    if not remaining:
+                        return
+                    time.sleep(HOG_CLEANUP_POLL_S)
+    except Exception as exc:
+        raise HogBackendsCleanupError(
+            f'Failed to verify/clear L40 hog backends during {phase}: {exc}',
+        ) from exc
+    raise HogBackendsCleanupError(
+        f'L40 hog backends remained in pg_stat_activity during {phase} after terminate: {sorted(remaining)}',
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,9 +440,11 @@ class ConnectionExhaustionSnapshot:
     """Observed PostgreSQL ``max_connections`` saturation state."""
 
     max_connections: int
+    reserved_connections: int
     active_connections: int
     hog_connections: int
     exhaustion_sqlstate: str | None
+    exhaustion_match_source: str
     worker_backends_remaining: int
 
 
@@ -378,14 +459,24 @@ def _with_application_name(db_url: str, app_name: str) -> str:
     return f'{base}?{"&".join(parts)}'
 
 
-def _extract_exhaustion_sqlstate(exc: BaseException) -> str | None:
+def _extract_exhaustion_sqlstate(exc: BaseException) -> tuple[str | None, str]:
+    """Classify a PostgreSQL 53300 connect error, returning ``(sqlstate, match_source)``. Pure.
+
+    Prefers structured ``exc.sqlstate`` and ``exc.diag.sqlstate``; falls back to
+    the PostgreSQL startup message ``'too many clients'`` (never matching bare
+    ``'53300'`` substrings) and labels the match source explicitly.
+    """
     sqlstate = getattr(exc, 'sqlstate', None)
     if isinstance(sqlstate, str) and sqlstate == PG_TOO_MANY_CONNECTIONS_SQLSTATE:
-        return sqlstate
+        return sqlstate, 'sqlstate'
+    diag = getattr(exc, 'diag', None)
+    diag_sqlstate = getattr(diag, 'sqlstate', None) if diag is not None else None
+    if isinstance(diag_sqlstate, str) and diag_sqlstate == PG_TOO_MANY_CONNECTIONS_SQLSTATE:
+        return diag_sqlstate, 'diag_sqlstate'
     msg = str(exc).lower()
-    if 'too many clients' in msg or '53300' in msg:
-        return PG_TOO_MANY_CONNECTIONS_SQLSTATE
-    return None
+    if 'too many clients' in msg:
+        return PG_TOO_MANY_CONNECTIONS_SQLSTATE, 'message_text'
+    return None, 'none'
 
 
 class ConnectionExhaustionHog:
@@ -397,11 +488,12 @@ class ConnectionExhaustionHog:
         self._control_conn: psycopg.Connection[Any] | None = None
         self._hog_conns: list[psycopg.Connection[Any]] = []
         self._max_connections: int = 0
+        self._reserved_connections: int = 0
 
     def _ensure_control(self) -> psycopg.Connection[Any]:
         if self._control_conn is None or self._control_conn.closed:
             self._control_conn = psycopg.connect(
-                _with_application_name(self._db_url, 'fault_l40_control'),
+                _with_application_name(self._db_url, HOG_CONTROL_APP_NAME),
                 connect_timeout=POSTGRES_CONNECT_TIMEOUT_S,
                 autocommit=True,
             )
@@ -409,10 +501,41 @@ class ConnectionExhaustionHog:
                 cur.execute('SHOW max_connections')
                 row = cur.fetchone()
                 self._max_connections = int(row[0]) if row is not None else 0
+                cur.execute('SHOW superuser_reserved_connections')
+                su_row = cur.fetchone()
+                su_reserved = int(su_row[0]) if su_row is not None else 0
+                cur.execute(
+                    """
+                    SELECT setting
+                    FROM pg_settings
+                    WHERE name = 'reserved_connections'
+                    """,
+                )
+                res_row = cur.fetchone()
+                extra_reserved = int(res_row[0]) if res_row is not None else 0
+                self._reserved_connections = su_reserved + extra_reserved
         return self._control_conn
 
-    def _fill_until_53300(self) -> str | None:
-        cap = max(self._max_connections + 16, 256)
+    @property
+    def max_connections(self) -> int:
+        return self._max_connections
+
+    @property
+    def reserved_connections(self) -> int:
+        return self._reserved_connections
+
+    def fetch_pg_clock_epoch(self) -> float:
+        """Read PostgreSQL ``clock_timestamp()`` over the held control connection."""
+        ctrl = self._ensure_control()
+        with ctrl.cursor() as cur:
+            cur.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())')
+            row = cur.fetchone()
+            if row is None or row[0] is None:
+                raise RuntimeError('PostgreSQL clock_timestamp() returned no row')
+            return float(row[0])
+
+    def _fill_until_53300(self) -> tuple[str | None, str]:
+        cap = max(self._max_connections + HOG_CAP_EXTRA_SLOTS, HOG_CAP_MIN_SLOTS)
         while len(self._hog_conns) < cap:
             try:
                 conn = psycopg.connect(
@@ -421,26 +544,26 @@ class ConnectionExhaustionHog:
                     autocommit=True,
                 )
             except psycopg.OperationalError as exc:
-                state = _extract_exhaustion_sqlstate(exc)
+                state, source = _extract_exhaustion_sqlstate(exc)
                 if state is not None:
-                    return state
+                    return state, source
                 raise
             self._hog_conns.append(conn)
-        return None
+        return None, 'none'
 
-    def probe_exhausted_sqlstate(self) -> str | None:
-        """Attempt one fresh connection; return ``'53300'`` if refused, else ``None``."""
+    def probe_exhausted_sqlstate(self) -> tuple[str | None, str]:
+        """Attempt one fresh connection; return ``('53300', source)`` if refused, else ``(None, 'none')``."""
         try:
             with psycopg.connect(
-                _with_application_name(self._db_url, 'fault_l40_probe'),
+                _with_application_name(self._db_url, HOG_PROBE_APP_NAME),
                 connect_timeout=HOG_CONNECT_TIMEOUT_S,
                 autocommit=True,
             ):
-                return None
+                return None, 'none'
         except psycopg.OperationalError as exc:
             return _extract_exhaustion_sqlstate(exc)
 
-    def top_up(self) -> str | None:
+    def top_up(self) -> tuple[str | None, str]:
         """Claim any slots freed by unrelated idle sessions to keep ``53300`` pinned."""
         self._ensure_control()
         return self._fill_until_53300()
@@ -465,7 +588,7 @@ class ConnectionExhaustionHog:
     ) -> ConnectionExhaustionSnapshot:
         """Fill all PostgreSQL slots, terminate existing worker backends, and claim their slots."""
         ctrl = self._ensure_control()
-        sqlstate = self._fill_until_53300()
+        sqlstate, match_source = self._fill_until_53300()
         names = list(worker_app_names)
         for _ in range(HOG_EVICT_ROUNDS):
             if names:
@@ -481,32 +604,51 @@ class ConnectionExhaustionHog:
                     )
                     cur.fetchall()
             time.sleep(HOG_EVICT_SETTLE_S)
-            sqlstate = self._fill_until_53300() or sqlstate
+            fill_state, fill_src = self._fill_until_53300()
+            if fill_state is not None:
+                sqlstate, match_source = fill_state, fill_src
             _, worker_rem = self.active_counts(names)
             if worker_rem == 0 and sqlstate == PG_TOO_MANY_CONNECTIONS_SQLSTATE:
                 break
-        probe_state = self.probe_exhausted_sqlstate()
+        probe_state, probe_src = self.probe_exhausted_sqlstate()
         total, worker_rem = self.active_counts(names)
+        if probe_state is not None:
+            final_state, final_src = probe_state, probe_src
+        else:
+            final_state, final_src = sqlstate, match_source
         return ConnectionExhaustionSnapshot(
             max_connections=self._max_connections,
+            reserved_connections=self._reserved_connections,
             active_connections=total,
             hog_connections=len(self._hog_conns),
-            exhaustion_sqlstate=probe_state or sqlstate,
+            exhaustion_sqlstate=final_state,
+            exhaustion_match_source=final_src,
             worker_backends_remaining=worker_rem,
         )
 
     def release_all(self) -> int:
-        """Close all hog connections and the control connection; returns count closed."""
+        """Close every hog connection and the control connection even if one close raises."""
         closed = 0
-        for conn in self._hog_conns:
-            if not conn.closed:
-                conn.close()
-                closed += 1
+        close_errors: list[str] = []
+        conns = list(self._hog_conns)
         self._hog_conns.clear()
-        if self._control_conn is not None:
-            if not self._control_conn.closed:
-                self._control_conn.close()
-            self._control_conn = None
+        for idx, conn in enumerate(conns):
+            try:
+                if not conn.closed:
+                    conn.close()
+                    closed += 1
+            except Exception as exc:
+                close_errors.append(f'hog[{idx}]: {exc}')
+        ctrl = self._control_conn
+        self._control_conn = None
+        if ctrl is not None:
+            try:
+                if not ctrl.closed:
+                    ctrl.close()
+            except Exception as exc:
+                close_errors.append(f'control: {exc}')
+        if close_errors:
+            raise RuntimeError(f'Errors while releasing hog connections: {"; ".join(close_errors)}')
         return closed
 
 

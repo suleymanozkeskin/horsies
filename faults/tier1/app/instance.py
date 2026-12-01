@@ -1416,13 +1416,19 @@ def fault_l45_cpu_burn(
     *,
     run_id: str,
     case_id: str,
-    burn_s: float = 18.0,
+    burn_s: float,
+    burn_gate_timeout_s: float = 60.0,
 ) -> Result[CpuBurnPayload, TaskError]:
-    """CPU-bound ISOLATED task burning 100% CPU for ``burn_s`` wall seconds (L45)."""
+    """CPU-bound ISOLATED task burning 100% CPU for ``burn_s`` wall seconds (L45).
+
+    Writes ``{case_id}_started.json`` and waits on gate ``burn_go`` before
+    starting the CPU loop so the harness can confirm all children are running on
+    the target worker and apply the container CPU quota before any CPU is burned.
+    Measures per-process CPU time via ``time.process_time()`` (excluding other
+    processes and sleep time) alongside wall duration via ``time.monotonic()``.
+    """
     task_id = str(runtime.task_id)
     attempt = runtime.attempt.value
-    wall_start = time.monotonic()
-    cpu_start = time.process_time()
     _write_marker(
         run_id,
         f'{case_id}_started.json',
@@ -1435,6 +1441,9 @@ def fault_l45_cpu_burn(
             'ts_wall': time.time(),
         },
     )
+    _wait_for_gate(run_id, 'burn_go', burn_gate_timeout_s)
+    wall_start = time.monotonic()
+    cpu_start = time.process_time()
     deadline = wall_start + max(1.0, burn_s)
     iterations = 0
     digest = b'horsies-l45-cpu-starve-seed'

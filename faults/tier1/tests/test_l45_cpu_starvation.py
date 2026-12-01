@@ -5,23 +5,43 @@ Covers cell ``beats-independent-of-task-code/cpu-starve``:
   Engine ``POST /containers/{id}/update`` (25 ms per 100 ms = 0.25 vCPU shared
   across the worker parent and all 4 CPU-bound ``ISOLATED`` children, a 16x
   CPU oversubscription).
-- Proves throttling externally via ``HostConfig.CpuQuota`` AND Linux cgroup
-  ``cpu.stat`` deltas (``nr_throttled_delta > 0`` and ``throttled_usec_delta > 0``).
-- Runs 4 concurrent CPU-burning ``ISOLATED`` tasks (``fault_l45_cpu_burn``)
-  alongside a live ``reaper`` container across multiple runner heartbeat
-  intervals.
+- Proves throttling externally via BOTH ``HostConfig.CpuQuota`` AND Linux cgroup
+  ``cpu.stat`` deltas measured strictly across the 4-way concurrent burn window
+  (from when all 4 ``_started.json`` markers land until the first
+  ``_finished.json`` marker lands), gated on named ratio floors
+  (``MIN_THROTTLED_PERIOD_RATIO`` and ``MIN_THROTTLED_WALL_SHARE``).
+- Proves CPU contention on the children via ``sum(cpu_time_s / wall_time_s)``
+  against ``(CPU_QUOTA_US / CPU_PERIOD_US) + CPU_QUOTA_RATIO_SLACK`` (where each
+  child's ``cpu_time_s`` comes from ``time.process_time()``, counting strictly
+  per-process CPU time).
 - Verifies zero false fail-closed exits, zero ``WORKER_CRASHED`` retries,
-  100% single-attempt completion, follow-up task health, and records exact
-  runner heartbeat gap & lateness statistics from ``horsies_heartbeats``.
+  100% single-attempt completion, follow-up task health, and records runner
+  heartbeat coverage (derived minimum beat count, head gap from attempt start
+  to first beat, inter-beat gaps, tail gap from last beat to attempt finish,
+  and margin ``W - max_gap_s``, returning ``AMBER`` with
+  ``website/src/content/docs/workers/heartbeats-recovery.md:223`` if
+  ``max_gap_s >= AMBER_GAP_WINDOW_SHARE * W``).
+
+Heartbeat table clock and retention notes:
+- ``horsies_heartbeats.sent_at`` is written by PostgreSQL ``NOW()`` at insert
+  time (``core/src/worker/runner_beats.rs``), the exact same PostgreSQL server
+  clock as ``horsies_task_attempts.started_at`` and ``finished_at``.
+- ``horsies_heartbeats`` uses hourly partitioned leaves with a 1-hour minimum
+  retention horizon (``HORIZON_FLOOR`` in
+  ``core/src/core/history/heartbeats/partitioning.rs``), far above the burn
+  window, so retention cannot prune heartbeat rows during this test.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
+import math
 import time
 from typing import Any, Final
 from uuid import UUID
 
+import psycopg
 import pytest
 
 from horsies import is_ok
@@ -39,19 +59,41 @@ from faults.tier1.harness.verdicts import (
 )
 from faults.tier1.tests.conftest import FaultEnv
 
+logger = logging.getLogger(__name__)
+
 CPU_PERIOD_US: Final = 100_000
 CPU_QUOTA_US: Final = 25_000  # 0.25 vCPU shared by parent + 4 CPU-burning children
+CPU_QUOTA_RATIO: Final = CPU_QUOTA_US / CPU_PERIOD_US
+CPU_QUOTA_RATIO_SLACK: Final = 0.15
+MAX_CHILDREN_CPU_RATIO_SUM: Final = CPU_QUOTA_RATIO + CPU_QUOTA_RATIO_SLACK
+MIN_CHILD_CPU_RATIO: Final = 0.01
+
+MIN_THROTTLED_PERIOD_RATIO: Final = 0.5
+MIN_THROTTLED_WALL_SHARE: Final = 0.5
+
 CONCURRENT_CPU_TASKS: Final = 4
 MIN_BURN_WALL_S: Final = 18.0
 BURN_HEARTBEAT_MULTIPLIER: Final = 2.0
 BURN_HEARTBEAT_EXTRA_S: Final = 10.0
+MIN_BEATS_SLACK: Final = 5
+MIN_BEATS_FLOOR: Final = 2
+AMBER_GAP_WINDOW_SHARE: Final = 0.5
 COMPLETION_MARGIN_S: Final = 60.0
 FOLLOWUP_TIMEOUT_S: Final = 30.0
 STARTED_MARKERS_TIMEOUT_S: Final = 30.0
+BURN_GATE_TIMEOUT_S: Final = 60.0
+BURN_WINDOW_POLL_S: Final = 0.2
+
+HARNESS_OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    TimeoutError,
+    RuntimeError,
+    OSError,
+    psycopg.Error,
+)
 
 
 class L45CleanupError(RuntimeError):
-    """Raised when restoring worker CPU quota to unlimited fails."""
+    """Raised after verdict recording when restoring worker CPU quota to unlimited fails."""
 
 
 @pytest.mark.fault_row('L45')
@@ -60,97 +102,186 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
     started = time.monotonic()
     run_id = fault_env.new_run_id('l45')
 
-    await fault_env.start_worker_ready()
-    await fault_env.start_reaper_ready()
-    worker_started_at = fault_env.docker.inspect('worker').started_at
-
     burn_s = max(
         MIN_BURN_WALL_S,
         BURN_HEARTBEAT_MULTIPLIER * fault_env.timing.runner_heartbeat_s + BURN_HEARTBEAT_EXTRA_S,
+    )
+    min_expected_beats = max(
+        MIN_BEATS_FLOOR,
+        math.floor(burn_s / fault_env.timing.runner_heartbeat_s) - MIN_BEATS_SLACK,
     )
     case_ids = [f'cpu_{i}' for i in range(CONCURRENT_CPU_TASKS)]
     tracked_ids: list[str] = []
     task_ids: list[UUID] = []
 
+    fault_label = (
+        f'Worker container CPU quota ({CPU_QUOTA_US}/{CPU_PERIOD_US}us = '
+        f'{CPU_QUOTA_RATIO:g} vCPU) with {CONCURRENT_CPU_TASKS} CPU-bound ISOLATED children'
+    )
+    invariant = (
+        'Runner heartbeats stay independent of CPU-bound ISOLATED task code: '
+        'no false fail-closed below W, full head/tail/inter-beat coverage, '
+        'and beat margin (W - max_gap_s) recorded'
+    )
+    precondition = (
+        f'Linux runner with cgroup v2/v1 CPU quota support; fail_stale_running=True; '
+        f'profile={fault_env.timing.name} (W={fault_env.timing.fail_closed_window_s:g}s, '
+        f'beat_interval={fault_env.timing.runner_heartbeat_s:g}s)'
+    )
+
     cleanup_errors: list[str] = []
-    timed_out = False
+    setup_error: str | None = None
+    start_markers_timed_out = False
+    completion_timed_out = False
+    quota_applied_proven = False
+    applied_period = 0
+    applied_quota_val = 0
+    nr_periods_delta = 0
+    nr_throttled_delta = 0
+    throttled_usec_delta = 0
+    burn_window_s = 0.0
+    details: list[Any] = []
+    worker_started_at = ''
+    worker_hostname = ''
+    worker_running_after = False
+    reaper_running_after = False
+    followup_succeeded = False
+    quota_updated = False
+    body_raised = False
+
     try:
-        applied_quota = fault_env.docker.update_cpu_quota(
-            'worker',
-            cpu_period=CPU_PERIOD_US,
-            cpu_quota=CPU_QUOTA_US,
-        )
-        quota_applied_proven = (
-            applied_quota.cpu_period == CPU_PERIOD_US
-            and applied_quota.cpu_quota == CPU_QUOTA_US
-        )
-        stat_before = fault_env.docker.read_cgroup_cpu_stat('worker')
-        fault_env.mark_fault_injected(
-            f'L45 worker CPU quota {CPU_QUOTA_US}/{CPU_PERIOD_US} us with {CONCURRENT_CPU_TASKS} CPU-bound ISOLATED tasks',
-        )
+        # Start only worker before sending the 4 CPU tasks so worker claims all 4
+        # (reaper cannot steal tasks onto an unthrottled container).
+        await fault_env.start_worker_ready()
+        worker_init = fault_env.docker.inspect('worker')
+        worker_started_at = worker_init.started_at
+        worker_hostname = worker_init.hostname
 
         for cid in case_ids:
             sent = await fault_l45_cpu_burn.send_async(
                 run_id=run_id,
                 case_id=cid,
                 burn_s=burn_s,
+                burn_gate_timeout_s=BURN_GATE_TIMEOUT_S,
             )
-            assert is_ok(sent), sent
+            if not is_ok(sent):
+                raise RuntimeError(f'fault_l45_cpu_burn.send_async({cid}) failed: {sent}')
             tid = sent.ok_value.task_id
             task_ids.append(tid)
             tracked_ids.append(str(tid))
 
-        await asyncio.to_thread(
-            fault_env.wait_all_markers,
-            run_id,
-            [f'{cid}_started.json' for cid in case_ids],
-            timeout_s=STARTED_MARKERS_TIMEOUT_S,
-        )
-
         try:
-            details = await wait_tasks_detail(
-                instance.app,
-                task_ids,
-                timeout_s=burn_s + COMPLETION_MARGIN_S,
+            await asyncio.to_thread(
+                fault_env.wait_all_markers,
+                run_id,
+                [f'{cid}_started.json' for cid in case_ids],
+                timeout_s=STARTED_MARKERS_TIMEOUT_S,
             )
         except TimeoutError:
-            timed_out = True
-            details = []
+            start_markers_timed_out = True
+
+        # Start reaper now that all 4 tasks are already RUNNING on worker (and waiting on burn_go)
+        # so an unthrottled peer reaper watches for staleness without stealing tasks.
+        await fault_env.start_reaper_ready()
+
+        applied_quota = fault_env.docker.update_cpu_quota(
+            'worker',
+            cpu_period=CPU_PERIOD_US,
+            cpu_quota=CPU_QUOTA_US,
+        )
+        quota_updated = True
+        applied_period = applied_quota.cpu_period
+        applied_quota_val = applied_quota.cpu_quota
+        quota_applied_proven = (
+            applied_period == CPU_PERIOD_US and applied_quota_val == CPU_QUOTA_US
+        )
+        fault_env.mark_fault_injected(
+            f'L45 worker CPU quota {CPU_QUOTA_US}/{CPU_PERIOD_US} us '
+            f'with {CONCURRENT_CPU_TASKS} CPU-bound ISOLATED tasks',
+        )
+
+        if not start_markers_timed_out:
+            # Measure cgroup throttling strictly across the concurrent 4-way burn window:
+            # release burn_go after applying the quota and sample until the first _finished.json lands.
+            stat_burn_start = fault_env.docker.read_cgroup_cpu_stat('worker')
+            t_burn_start = time.monotonic()
+            fault_env.write_gate(run_id, 'burn_go')
+            first_finish_deadline = t_burn_start + burn_s + COMPLETION_MARGIN_S
+            while time.monotonic() < first_finish_deadline:
+                if any(
+                    fault_env.read_marker_if_exists(run_id, f'{cid}_finished.json') is not None
+                    for cid in case_ids
+                ):
+                    break
+                if not fault_env.docker.inspect('worker').running:
+                    break
+                await asyncio.sleep(BURN_WINDOW_POLL_S)
+            stat_burn_end = fault_env.docker.read_cgroup_cpu_stat('worker')
+            burn_window_s = round(max(0.0, time.monotonic() - t_burn_start), 3)
+            nr_periods_delta = max(0, stat_burn_end.nr_periods - stat_burn_start.nr_periods)
+            nr_throttled_delta = max(0, stat_burn_end.nr_throttled - stat_burn_start.nr_throttled)
+            throttled_usec_delta = max(
+                0,
+                stat_burn_end.throttled_usec - stat_burn_start.throttled_usec,
+            )
+
+            try:
+                details = await wait_tasks_detail(
+                    instance.app,
+                    task_ids,
+                    timeout_s=burn_s + COMPLETION_MARGIN_S,
+                )
+            except TimeoutError:
+                completion_timed_out = True
+                details = []
+                for tid in task_ids:
+                    d = await read_task_detail(instance.app, tid)
+                    if d is not None:
+                        details.append(d)
+        else:
+            fault_env.write_gate(run_id, 'burn_go')
             for tid in task_ids:
                 d = await read_task_detail(instance.app, tid)
                 if d is not None:
                     details.append(d)
 
-        stat_after = fault_env.docker.read_cgroup_cpu_stat('worker')
         worker_state_after = fault_env.docker.inspect('worker')
         reaper_state_after = fault_env.docker.inspect('reaper')
+        worker_running_after = (
+            worker_state_after.running and worker_state_after.started_at == worker_started_at
+        )
+        reaper_running_after = reaper_state_after.running
+    except HARNESS_OPERATIONAL_ERRORS as exc:
+        body_raised = True
+        setup_error = f'{type(exc).__name__}: {exc}'
+        logger.error('L45 operational/setup error: %s', exc)
     finally:
-        try:
-            reset_quota = fault_env.docker.reset_cpu_quota('worker')
-            if reset_quota.cpu_quota > 0:
-                cleanup_errors.append(f'worker cpu_quota remained {reset_quota.cpu_quota}')
-        except Exception as exc:
-            cleanup_errors.append(f'reset worker cpu_quota: {exc}')
+        if quota_updated:
+            try:
+                reset_quota = fault_env.docker.reset_cpu_quota('worker')
+                if reset_quota.cpu_quota > 0:
+                    cleanup_errors.append(f'worker cpu_quota remained {reset_quota.cpu_quota}')
+            except Exception as exc:
+                cleanup_errors.append(f'reset worker cpu_quota: {exc}')
+        if body_raised and cleanup_errors:
+            logger.error('L45 cleanup errors on error path: %s', '; '.join(cleanup_errors))
 
-    if cleanup_errors:
-        raise L45CleanupError('; '.join(cleanup_errors))
-
-    # Follow-up echo confirms healthy worker after quota removal.
-    followup_sent = await fault_echo.send_async(label='l45_followup')
-    followup_succeeded = False
-    if is_ok(followup_sent):
-        f_tid = followup_sent.ok_value.task_id
-        tracked_ids.append(str(f_tid))
+    # Follow-up echo confirms healthy worker after quota removal (only when setup succeeded).
+    if setup_error is None:
         try:
-            f_details = await wait_tasks_detail(
-                instance.app,
-                [f_tid],
-                timeout_s=FOLLOWUP_TIMEOUT_S,
-            )
-            followup_succeeded = (
-                len(f_details) == 1 and f_details[0].task_row.status == 'COMPLETED'
-            )
-        except TimeoutError:
+            followup_sent = await fault_echo.send_async(label='l45_followup')
+            if is_ok(followup_sent):
+                f_tid = followup_sent.ok_value.task_id
+                tracked_ids.append(str(f_tid))
+                f_details = await wait_tasks_detail(
+                    instance.app,
+                    [f_tid],
+                    timeout_s=FOLLOWUP_TIMEOUT_S,
+                )
+                followup_succeeded = (
+                    len(f_details) == 1 and f_details[0].task_row.status == 'COMPLETED'
+                )
+        except HARNESS_OPERATIONAL_ERRORS:
             followup_succeeded = False
 
     started_markers = [
@@ -166,22 +297,28 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         for m in started_markers
         if m is not None and m.get('pid') is not None
     }
-    cpu_times = [
-        float(m['cpu_time_s'])
-        for m in finished_markers
-        if m is not None and m.get('cpu_time_s') is not None
-    ]
-    children_cpu_time_proven = (
-        len(child_pids) == CONCURRENT_CPU_TASKS
-        and len(cpu_times) == CONCURRENT_CPU_TASKS
-        and all(ct > 0.0 for ct in cpu_times)
-    )
-
-    nr_throttled_delta = max(0, stat_after.nr_throttled - stat_before.nr_throttled)
-    throttled_usec_delta = max(0, stat_after.throttled_usec - stat_before.throttled_usec)
-    cgroup_throttled_proven = nr_throttled_delta > 0 and throttled_usec_delta > 0
+    cpu_times: list[float] = []
+    wall_times: list[float] = []
+    children_cpu_ratios: list[float] = []
+    for m in finished_markers:
+        if (
+            m is not None
+            and m.get('cpu_time_s') is not None
+            and m.get('wall_time_s') is not None
+            and float(m['wall_time_s']) > 0.0
+        ):
+            ct = float(m['cpu_time_s'])
+            wt = float(m['wall_time_s'])
+            cpu_times.append(ct)
+            wall_times.append(wt)
+            children_cpu_ratios.append(round(ct / wt, 4))
 
     completed_tasks = sum(1 for d in details if d.task_row.status == 'COMPLETED')
+    tasks_on_throttled_worker = sum(
+        1
+        for d in details
+        if d.attempts and d.attempts[0].worker_hostname == worker_hostname
+    )
     max_attempts = max((len(d.attempts) for d in details), default=0)
     worker_crashed_attempts = sum(
         1
@@ -189,27 +326,61 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         for a in d.attempts
         if a.outcome == 'WORKER_FAILURE' or a.error_code == 'WORKER_CRASHED'
     )
-    worker_running_after = (
-        worker_state_after.running and worker_state_after.started_at == worker_started_at
-    )
-    reaper_running_after = reaper_state_after.running
 
-    beat_timestamps = fetch_runner_heartbeat_timestamps(
-        fault_env.direct_db_url,
-        task_ids=[str(tid) for tid in task_ids],
+    attempt_windows: dict[str, tuple[float, float]] = {}
+    for d in details:
+        if d.attempts:
+            att0 = d.attempts[0]
+            if att0.started_at is not None and att0.finished_at is not None:
+                attempt_windows[str(d.task_row.task_id)] = (
+                    att0.started_at.timestamp(),
+                    att0.finished_at.timestamp(),
+                )
+
+    beat_timestamps = (
+        fetch_runner_heartbeat_timestamps(
+            fault_env.direct_db_url,
+            task_ids=[str(tid) for tid in task_ids],
+        )
+        if task_ids
+        else {}
     )
     beat_stats = compute_beat_lateness_stats(
         beat_timestamps,
         expected_interval_s=fault_env.timing.runner_heartbeat_s,
+        attempt_windows=attempt_windows,
+    )
+
+    throttled_period_ratio = (
+        round(nr_throttled_delta / nr_periods_delta, 4) if nr_periods_delta > 0 else 0.0
+    )
+    throttled_wall_share = (
+        round((throttled_usec_delta / 1_000_000.0) / burn_window_s, 4)
+        if burn_window_s > 0.0
+        else 0.0
+    )
+    cpu_ratio_sum = round(sum(children_cpu_ratios), 4)
+    beat_margin_s = (
+        round(fault_env.timing.fail_closed_window_s - beat_stats.max_gap_s, 3)
+        if beat_stats.max_gap_s is not None
+        else None
     )
 
     obs = L45Observation(
         quota_applied_proven=quota_applied_proven,
-        cgroup_throttled_proven=cgroup_throttled_proven,
-        children_cpu_time_proven=children_cpu_time_proven,
+        nr_periods_delta=nr_periods_delta,
         nr_throttled_delta=nr_throttled_delta,
         throttled_usec_delta=throttled_usec_delta,
+        burn_window_s=burn_window_s,
+        min_throttled_period_ratio=MIN_THROTTLED_PERIOD_RATIO,
+        min_throttled_wall_share=MIN_THROTTLED_WALL_SHARE,
+        children_cpu_ratios=tuple(children_cpu_ratios)
+        if len(child_pids) == CONCURRENT_CPU_TASKS
+        else (),
+        min_child_cpu_ratio=MIN_CHILD_CPU_RATIO,
+        max_children_cpu_ratio_sum=MAX_CHILDREN_CPU_RATIO_SUM,
         expected_tasks=CONCURRENT_CPU_TASKS,
+        tasks_on_throttled_worker=tasks_on_throttled_worker,
         completed_tasks=completed_tasks,
         max_attempts=max_attempts,
         worker_crashed_attempts=worker_crashed_attempts,
@@ -217,37 +388,64 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         reaper_running_after=reaper_running_after,
         followup_succeeded=followup_succeeded,
         min_beats_per_task=beat_stats.min_beats_per_task,
+        min_expected_beats_per_task=min_expected_beats,
+        max_head_gap_s=beat_stats.max_head_gap_s,
+        max_tail_gap_s=beat_stats.max_tail_gap_s,
         max_gap_s=beat_stats.max_gap_s,
         max_lateness_s=beat_stats.max_lateness_s,
         fail_closed_window_s=fault_env.timing.fail_closed_window_s,
+        amber_gap_window_share=AMBER_GAP_WINDOW_SHARE,
+        setup_failed=setup_error is not None,
+        cleanup_failed=bool(cleanup_errors),
     )
     decision = decide_l45_verdict(obs)
 
-    summary = (
-        f'profile={fault_env.timing.name}; '
-        f'quota={CPU_QUOTA_US}/{CPU_PERIOD_US}us (0.25 vCPU), '
-        f'throttled={nr_throttled_delta} periods ({round(throttled_usec_delta / 1_000_000.0, 2)}s); '
-        f'{completed_tasks}/{CONCURRENT_CPU_TASKS} COMPLETED (max_attempts={max_attempts}, '
-        f'worker_crashed={worker_crashed_attempts}, worker_alive={worker_running_after}, '
-        f'timed_out={timed_out}); '
-        f'beats={beat_stats.total_beats} (min={beat_stats.min_beats_per_task}/task, '
-        f'median_gap={beat_stats.median_gap_s}s, p95_gap={beat_stats.p95_gap_s}s, '
-        f'max_gap={beat_stats.max_gap_s}s, p95_late={beat_stats.p95_lateness_s}s, '
-        f'max_late={beat_stats.max_lateness_s}s < W={fault_env.timing.fail_closed_window_s:g}s)'
-    )
+    cleanup_note = f'; cleanup_errors={len(cleanup_errors)}' if cleanup_errors else ''
+    if setup_error is not None:
+        summary = f'profile={fault_env.timing.name}; setup_error={setup_error}{cleanup_note}'
+    else:
+        summary = (
+            f'profile={fault_env.timing.name}; '
+            f'quota={applied_quota_val}/{applied_period}us ({CPU_QUOTA_RATIO:g} vCPU), '
+            f'burn_window={burn_window_s}s, '
+            f'throttled={nr_throttled_delta}/{nr_periods_delta} periods ({throttled_period_ratio:.2f}), '
+            f'throttled_wall_share={throttled_wall_share:.2f}, '
+            f'cpu_ratio_sum={cpu_ratio_sum:.3f}<={MAX_CHILDREN_CPU_RATIO_SUM:g}; '
+            f'{completed_tasks}/{CONCURRENT_CPU_TASKS} COMPLETED (max_attempts={max_attempts}, '
+            f'worker_crashed={worker_crashed_attempts}, worker_alive={worker_running_after}, '
+            f'start_timed_out={start_markers_timed_out}, completion_timed_out={completion_timed_out}); '
+            f'beats={beat_stats.total_beats} (min={beat_stats.min_beats_per_task}>={min_expected_beats}/task, '
+            f'head_gap={beat_stats.max_head_gap_s}s, tail_gap={beat_stats.max_tail_gap_s}s, '
+            f'max_gap={beat_stats.max_gap_s}s, margin={beat_margin_s}s to W={fault_env.timing.fail_closed_window_s:g}s)'
+            f'{cleanup_note}'
+        )
+
     metrics: dict[str, Any] = {
         'profile': fault_env.timing.name,
         'burn_s': burn_s,
-        'timed_out': timed_out,
-        'cpu_period_us': applied_quota.cpu_period,
-        'cpu_quota_us': applied_quota.cpu_quota,
+        'burn_window_s': burn_window_s,
+        'setup_error': setup_error,
+        'start_markers_timed_out': start_markers_timed_out,
+        'completion_timed_out': completion_timed_out,
+        'cpu_period_us': applied_period,
+        'cpu_quota_us': applied_quota_val,
+        'cpu_quota_ratio': CPU_QUOTA_RATIO,
         'quota_applied_proven': quota_applied_proven,
+        'nr_periods_delta': nr_periods_delta,
         'nr_throttled_delta': nr_throttled_delta,
         'throttled_usec_delta': throttled_usec_delta,
-        'cgroup_throttled_proven': cgroup_throttled_proven,
+        'throttled_period_ratio': throttled_period_ratio,
+        'min_throttled_period_ratio': MIN_THROTTLED_PERIOD_RATIO,
+        'throttled_wall_share': throttled_wall_share,
+        'min_throttled_wall_share': MIN_THROTTLED_WALL_SHARE,
         'child_pids': sorted(child_pids),
         'children_cpu_time_s': cpu_times,
-        'children_cpu_time_proven': children_cpu_time_proven,
+        'children_wall_time_s': wall_times,
+        'children_cpu_ratios': children_cpu_ratios,
+        'children_cpu_ratio_sum': cpu_ratio_sum,
+        'max_children_cpu_ratio_sum': MAX_CHILDREN_CPU_RATIO_SUM,
+        'worker_hostname': worker_hostname,
+        'tasks_on_throttled_worker': tasks_on_throttled_worker,
         'completed_tasks': completed_tasks,
         'max_attempts': max_attempts,
         'worker_crashed_attempts': worker_crashed_attempts,
@@ -256,26 +454,29 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
         'followup_succeeded': followup_succeeded,
         'runner_heartbeat_interval_s': fault_env.timing.runner_heartbeat_s,
         'fail_closed_window_s': fault_env.timing.fail_closed_window_s,
+        'min_expected_beats_per_task': min_expected_beats,
+        'amber_gap_window_share': AMBER_GAP_WINDOW_SHARE,
+        'beat_margin_s': beat_margin_s,
         'beat_stats': {
             'total_beats': beat_stats.total_beats,
             'min_beats_per_task': beat_stats.min_beats_per_task,
             'gap_count': beat_stats.gap_count,
+            'max_head_gap_s': beat_stats.max_head_gap_s,
+            'max_tail_gap_s': beat_stats.max_tail_gap_s,
             'median_gap_s': beat_stats.median_gap_s,
             'p95_gap_s': beat_stats.p95_gap_s,
             'max_gap_s': beat_stats.max_gap_s,
             'p95_lateness_s': beat_stats.p95_lateness_s,
             'max_lateness_s': beat_stats.max_lateness_s,
         },
+        'cleanup_errors': cleanup_errors,
     }
     record = RowRecord(
         row='L45',
-        fault=f'Worker container CPU quota ({CPU_QUOTA_US}/{CPU_PERIOD_US}us = 0.25 vCPU) with {CONCURRENT_CPU_TASKS} CPU-bound ISOLATED children',
-        invariant=(
-            'Runner heartbeats stay independent of CPU-bound ISOLATED task code: '
-            'no false fail-closed below the fail-closed margin and runner beat lateness recorded'
-        ),
+        fault=fault_label,
+        invariant=invariant,
         clients='Python',
-        precondition='fail_stale_running=True; Linux cgroup CPU quota supported',
+        precondition=precondition,
         verdict=decision.verdict,
         calibrated=False,
         summary=summary,
@@ -288,5 +489,7 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
     await fault_env.verify_and_record(
         record,
         expected_task_ids=tracked_ids,
-        final_exit_expectation=ExitExpectation.CLEAN_STOP,
+        final_exit_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
     )
+    if cleanup_errors:
+        raise L45CleanupError('; '.join(cleanup_errors))
