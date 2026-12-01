@@ -10,7 +10,9 @@
 //!   Nothing unlocks the lock: the server releases it when the session
 //!   ends.
 //! - [`LockSession::probe`] confirms that the session still lives
-//!   (`SELECT 1`); [`LockSession::take`] runs the lock statement again.
+//!   (`SELECT 1`); [`LockSession::take`] runs the lock statement again;
+//!   `LockSession::query_within` runs one more statement of the caller (a
+//!   probe that reads, or a last write before the session ends).
 //! - Each statement ends within [`SESSION_LOCK_STATEMENT_BOUND`], the
 //!   listener's statement bound.
 //! - [`LockSession::ended`] resolves when the connection ends.
@@ -209,6 +211,26 @@ impl<S: LockStatement> LockSession<S> {
             }),
             Ok(Err(error)) => Err(SessionLockFailure::Statement { statement, error }),
             Ok(Ok(())) => Ok(()),
+        }
+    }
+
+    /// Runs one more statement on the session, `sql` with `parameters`,
+    /// within `bound`, and returns its rows. `statement` names it in a
+    /// failure. The lock statement of the session does not change.
+    ///
+    /// Errors: [`SessionLockFailure::Statement`],
+    /// [`SessionLockFailure::TimedOut`].
+    pub(crate) async fn query_within(
+        &self,
+        statement: &'static str,
+        sql: &'static str,
+        parameters: &[&(dyn ToSql + Sync)],
+        bound: Duration,
+    ) -> Result<Vec<Row>, SessionLockFailure> {
+        match tokio::time::timeout(bound, self.client.query(sql, parameters)).await {
+            Err(_elapsed) => Err(SessionLockFailure::TimedOut { statement, bound }),
+            Ok(Err(error)) => Err(SessionLockFailure::Statement { statement, error }),
+            Ok(Ok(rows)) => Ok(rows),
         }
     }
 

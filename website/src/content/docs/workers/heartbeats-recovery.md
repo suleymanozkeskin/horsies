@@ -336,6 +336,12 @@ The [liveness lock](#worker-liveness-lock) does not recover the tasks of a pause
 
 The worker held a task, and its liveness lock was not held for its regain bound (the declared outage duration plus the regain overhead; see [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance)). The log names the last cause: a connection that ended, or a new connection or lock statement that failed. Check the connectivity of the worker host to the session URL.
 
+### Worker Exits With Code 82
+
+The worker's release line was superseded: an advance of the database to a newer release line was requested from the worker's line, so the worker stopped claiming, drained, and exited with code 82 ("superseded, do not restart"). A worker that read a database already past its line (it missed the request) kills every child that holds a task and exits with code 82 at once, with no drain. Replace the worker with a build of the newer line.
+
+With `RestartPreventExitStatus=82` (systemd) or any supervisor that does not restart after code 82, an abandoned advance request (the command that requested the advance was killed during its wait) stops every worker of the older line, and nothing withdraws the request until an operator starts a worker of the older line, which withdraws it at its start, or runs the advance again. A supervisor that restarts the worker (for example a Kubernetes pod) withdraws the abandoned request at the restart, and the worker claims again.
+
 ### Worker Exits With a Runner Heartbeat Error
 
 The log names the cause: the heartbeat thread died, or no heartbeat landed for half of `running_stale_threshold_ms`, with the last database error. Check the database connectivity of the worker host. Under a slow database, raise `running_stale_threshold_ms`: the worker stops after half of it, and a heartbeat may take that half less one `runner_heartbeat_interval_ms` to land.

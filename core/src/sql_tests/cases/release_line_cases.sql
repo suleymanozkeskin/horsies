@@ -63,6 +63,8 @@ SELECT rl_expect('table: the migration writes no line row',
     (SELECT count(*)::text FROM horsies_release_line), '0');
 SELECT rl_expect('state: no line row returns no row',
     (SELECT count(*)::text FROM horsies_release_line_state()), '0');
+SELECT rl_expect('stage: no line row returns no row',
+    (SELECT count(*)::text FROM horsies_release_line_stage()), '0');
 SELECT rl_expect('fence: no line settled: every line is not yet advanced',
     rl_fence(), 'LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED');
 SELECT rl_expect_sqlstate('admit write: no line settled is 55H02',
@@ -101,6 +103,10 @@ SELECT rl_expect('first settle: a recorded line changes nothing', horsies_settle
 
 SELECT rl_expect('state: the first settle records line 2 with no advance and no holder', rl_state(),
     'SETTLED:2:-:false:false:false:ABANDONED');
+SELECT rl_expect('stage: the stored state, settled line and target line, with no holder column',
+    (SELECT concat_ws(':', s.state, s.settled_line, COALESCE(s.target_line::text, '-'))
+     FROM horsies_release_line_stage() s),
+    'SETTLED:2:-');
 SELECT rl_expect('advance key: hashtextextended of the fixed text',
     (horsies_release_line_advance_key() = hashtextextended('horsies-release-line-advance', 0))::text, 'true');
 SELECT rl_expect('fence: settled at 2, an older line is advanced, 2 is admitted, a newer line is not yet advanced',
@@ -284,6 +290,32 @@ SELECT rl_expect('end liveness: another generation is not held',
 SELECT rl_expect('end liveness: a lock that this session does not hold is not held',
     horsies_end_worker_liveness('R-c', (SELECT r.generation FROM horsies_worker_liveness r WHERE r.worker_id = 'R-c')),
     'NOT_HELD');
+-- R-a owns a CLAIMED row, then a RUNNING row: its stop left work, and its liveness row stays for the owner-gone rule.
+INSERT INTO horsies_tasks (
+    id, task_name, queue_name, priority, input, task_options, execution, retention_class_key, sent_at,
+    created_at, command_fingerprint_version, command_fingerprint, idempotency_key_digest, status, enqueued_at,
+    claimed_at, claimed_by_worker_id, claim_expires_at, started_at, finalizing_at, finalizing_by_worker_id,
+    worker_pid, worker_hostname, worker_process_name, retry_count, max_retries, next_retry_at, good_until,
+    is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id, rerun_root_task_id
+) VALUES (
+    '00000000-0000-7000-8000-00000000f011', 'rl.task', 'q_rl', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', now(),
+    now(), 1::smallint, sha256('rl'::bytea), NULL, 'CLAIMED', now() - interval '1 minute',
+    now() - interval '1 second', 'R-a', now() + interval '1 minute', NULL, NULL, NULL,
+    NULL, NULL, NULL, 0, 3, NULL, NULL,
+    FALSE, now(), TRUE, NULL, NULL
+);
+SELECT rl_expect('end liveness: a worker that owns a CLAIMED row keeps its row',
+    horsies_end_worker_liveness('R-a', (SELECT r.generation FROM horsies_worker_liveness r WHERE r.worker_id = 'R-a')),
+    'OWNS_ROWS');
+UPDATE horsies_tasks SET status = 'RUNNING', claim_expires_at = NULL, started_at = now(), worker_pid = 7,
+    worker_hostname = 'host-a', worker_process_name = 'worker-7'
+WHERE id = '00000000-0000-7000-8000-00000000f011';
+SELECT rl_expect('end liveness: a worker that owns a RUNNING row keeps its row',
+    horsies_end_worker_liveness('R-a', (SELECT r.generation FROM horsies_worker_liveness r WHERE r.worker_id = 'R-a')),
+    'OWNS_ROWS');
+SELECT rl_expect('end liveness: the row of a worker that owns rows stays',
+    (SELECT count(*)::text FROM horsies_worker_liveness r WHERE r.worker_id = 'R-a'), '1');
+DELETE FROM horsies_tasks WHERE id = '00000000-0000-7000-8000-00000000f011';
 SELECT rl_expect('end liveness: the own lock and generation end the row',
     horsies_end_worker_liveness('R-a', (SELECT r.generation FROM horsies_worker_liveness r WHERE r.worker_id = 'R-a')),
     'ENDED');

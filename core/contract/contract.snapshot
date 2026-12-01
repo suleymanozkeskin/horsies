@@ -566,6 +566,7 @@ function horsies_release_line_advance_key() -> bigint
 function horsies_release_line_fence(p_line integer) -> text
 function horsies_release_line_fence_admitting(p_line integer) -> void
 function horsies_release_line_fence_answer(p_line integer) -> text
+function horsies_release_line_stage() -> TABLE(state text, settled_line integer, target_line integer)
 function horsies_release_line_state() -> TABLE(state text, settled_line integer, settled_at timestamp with time zone, target_line integer, requested_at timestamp with time zone, requested_by text, migrating_at timestamp with time zone, advance_holder text)
 function horsies_release_unstarted_attempt(p_task_id uuid, p_claimed_at timestamp with time zone, p_worker_id text, p_reclaim_delay_s double precision) -> TABLE(outcome text)
 function horsies_render_history_reader(p_reader text) -> text

@@ -660,3 +660,91 @@ async fn a_profile_budget_needs_a_tolerance_and_replaces_the_app_budget() {
         ),
     );
 }
+
+/// The stored line of the database of `pool`: state, settled line, target
+/// line.
+async fn stored_line(pool: &sql::TestPool) -> (String, i32, Option<i32>) {
+    sql::query_as("SELECT state, settled_line, target_line FROM horsies_release_line")
+        .fetch_one(pool)
+        .await
+        .expect("read the stored line")
+}
+
+/// A worker that starts during an abandoned advance request of its own line
+/// (the operator command died during the drain) withdraws the request and
+/// starts: the cluster stays on the settled line.
+#[tokio::test]
+async fn a_worker_start_withdraws_an_abandoned_request_of_its_line() {
+    let pool = crate::test_support::migrated_pool().await;
+    let _to = crate::test_support::request_advance_past_this_build(&pool).await;
+    let worker = worker_on(
+        Arc::new(PostgresBroker::from_test_url(
+            pool.url(),
+            crate::ClientFamily::Rust,
+        )),
+        resilience(60_000, 0),
+    );
+
+    let outcome = worker
+        .start_database_with_resilience()
+        .await
+        .expect("the worker withdraws the request and starts");
+
+    assert_eq!(outcome, StartOutcome::Started);
+    assert_eq!(
+        stored_line(&pool).await,
+        (
+            "SETTLED".to_owned(),
+            crate::broker::release_line::RELEASE_LINE.as_sql(),
+            None
+        )
+    );
+}
+
+/// A worker that starts while a running advance drains its line is refused
+/// at once, with no retry wait, and changes nothing.
+#[tokio::test]
+async fn a_worker_start_during_a_live_advance_of_its_line_is_refused_at_once() {
+    use crate::broker::release_line::{ReleaseLineRefusal, RELEASE_LINE};
+    use crate::broker::BrokerError;
+    use crate::worker::WorkerError;
+
+    let pool = crate::test_support::migrated_pool().await;
+    let to = crate::test_support::request_advance_past_this_build(&pool).await;
+    let _holder = crate::test_support::hold_the_advance(pool.url()).await;
+    let worker = worker_on(
+        Arc::new(PostgresBroker::from_test_url(
+            pool.url(),
+            crate::ClientFamily::Rust,
+        )),
+        resilience(60_000, 0),
+    );
+    let started = Instant::now();
+
+    let error = match worker.start_database_with_resilience().await {
+        Ok(outcome) => panic!("a worker of a draining line cannot start: {outcome:?}"),
+        Err(error) => error,
+    };
+
+    assert!(
+        matches!(
+            error,
+            WorkerError::Broker(BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
+                own,
+                to: target,
+            })) if own == RELEASE_LINE && target == to
+        ),
+        "{error}"
+    );
+    assert!(!error.is_retryable(), "{error}");
+    // A retry would wait at least 45 s (60 s less the jitter).
+    assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());
+    assert_eq!(
+        stored_line(&pool).await,
+        (
+            "ADVANCE_REQUESTED".to_owned(),
+            RELEASE_LINE.as_sql(),
+            Some(to.as_sql())
+        )
+    );
+}

@@ -26,7 +26,9 @@ use crate::broker::attempt_writes::ClaimHolder;
 use crate::broker::claims::{ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow};
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
-use crate::broker::release_line::RELEASE_LINE;
+use crate::broker::release_line::{
+    LineRole, ReleaseLine, ReleaseLineRefusal, StoredLine, RELEASE_LINE,
+};
 use crate::broker::stale_recovery::requeue_own_claims_at_stop;
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
@@ -72,13 +74,14 @@ use crate::worker::executor::supervisor::{
     CHILD_KILL_WAIT,
 };
 use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
-use crate::worker::finalize_batch::stop::drain_then_close;
-use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound};
+use crate::worker::finalize_batch::stop::{drain_then_close, DrainEnd, OutcomeWritesStopped};
+use crate::worker::finalize_batch::{CloseReport, FinalizeBatcher, FlusherBound};
 use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
-    liveness_connect_plan, start_liveness_lock, HeldWork, LivenessRecord, LivenessRule,
-    LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock,
+    liveness_connect_plan, start_liveness_lock, HeldWork, LeftWork, LivenessEnd, LivenessRecord,
+    LivenessRule, LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock, StopOutcome,
+    RELEASE_LINE_SUPERSEDED_EXIT_CODE,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -1051,6 +1054,79 @@ async fn release_own_claims(
     OwnClaimsReleased::StatementsSpent { requeued }
 }
 
+/// What the stop left, from the stop of the outcome writes, the release of
+/// the rows still claimed and the runner heartbeats. Pure.
+///
+/// [`StopOutcome::Clean`] only when the drain cancelled no write with an
+/// unsettled end, the batcher close drained its flushers, the release ended
+/// with no claimed row left, and the runner heartbeats did not fail closed.
+fn worker_stop_of(
+    writes: OutcomeWritesStopped,
+    claims: &OwnClaimsReleased,
+    beats: &FailClosedState,
+) -> StopOutcome {
+    match beats {
+        FailClosedState::FailedClosed { .. } => {
+            return StopOutcome::LeftWork(LeftWork::RunnerBeatsFailedClosed);
+        }
+        FailClosedState::Watching => {}
+    }
+    match writes.drain {
+        DrainEnd::UnsettledEndsCancelled { .. } => {
+            return StopOutcome::LeftWork(LeftWork::UnsettledEnds);
+        }
+        DrainEnd::EveryWriteEnded | DrainEnd::SettledWritesCancelled { .. } => {}
+    }
+    match writes.close {
+        CloseReport::FlushersCancelled { .. } => {
+            return StopOutcome::LeftWork(LeftWork::BatchRowsLeft);
+        }
+        CloseReport::FlushersDrained => {}
+    }
+    match claims {
+        OwnClaimsReleased::Drained { .. } => StopOutcome::Clean,
+        OwnClaimsReleased::StatementsSpent { .. } | OwnClaimsReleased::Failed { .. } => {
+            StopOutcome::LeftWork(LeftWork::ClaimsLeft)
+        }
+    }
+}
+
+/// How `serve` ends after its stop.
+#[derive(Debug)]
+enum ServeEnd {
+    /// `serve` returns this result.
+    Return(Result<(), WorkerError>),
+    /// The process ends with [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]: the
+    /// advance to `to` superseded the worker and its stop returned no error.
+    ExitSuperseded { to: ReleaseLine },
+}
+
+/// The end of `serve` for `liveness`, the end of its liveness lock, and
+/// `result`, the result of its stop. Pure.
+///
+/// - A stop error ends `serve` with that error, whatever the line watch saw.
+/// - A superseded worker with no stop error exits with
+///   [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
+/// - A worker whose line watch read a line that does not admit it ends with
+///   the refusal of that line ([`ReleaseLineRefusal::NotYetAdvanced`]), the
+///   refusal that its start would meet.
+/// - A released lock keeps the stop result.
+fn serve_end(liveness: LivenessEnd, result: Result<(), WorkerError>) -> ServeEnd {
+    match (liveness, result) {
+        (_, Err(error)) => ServeEnd::Return(Err(error)),
+        (LivenessEnd::Superseded { to }, Ok(())) => ServeEnd::ExitSuperseded { to },
+        (LivenessEnd::LineNotAdmitted { stored }, Ok(())) => {
+            ServeEnd::Return(Err(WorkerError::Broker(
+                crate::broker::BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                    stored: StoredLine::Stage(stored),
+                    own: RELEASE_LINE,
+                }),
+            )))
+        }
+        (LivenessEnd::Released, Ok(())) => ServeEnd::Return(Ok(())),
+    }
+}
+
 /// Log how the release of the rows still claimed at the stop ended.
 fn log_own_claims_released(released: &OwnClaimsReleased) {
     match released {
@@ -1628,7 +1704,12 @@ impl Worker {
     /// and coverage errors of the broker; [`WorkerError::Config`] for every
     /// other startup coverage refusal (not retryable).
     async fn start_database(&self) -> Result<DatabaseStart, WorkerError> {
-        self.broker.ensure_schema_initialized().await?;
+        // The release line is read once before any migration: a worker of a
+        // line that drains or migrates away is refused, and an abandoned
+        // advance request of its own line is withdrawn.
+        self.broker
+            .ensure_schema_initialized_as(LineRole::Worker)
+            .await?;
         // The startup coverage and the reaper's partition maintenance are the
         // worker's maintenance writes. The handle checks its client family
         // once, before the first of them; a database of the other family or
@@ -2332,7 +2413,12 @@ impl Worker {
                 }
                 .stop_after_failed_start()
                 .await;
-                liveness.stop().await;
+                // The start failed: the worker exits with this error, also
+                // when the line watch saw an advance meanwhile, and its
+                // liveness row stays.
+                let _ended = liveness
+                    .stop(StopOutcome::LeftWork(LeftWork::StartFailed))
+                    .await;
                 return Err(error);
             }
         };
@@ -2392,7 +2478,7 @@ impl Worker {
         // work left only, and each settles within the outcome write drain. A
         // write that the drain cancels leaves its row in the batcher, and
         // the close still writes it.
-        let _stopped = drain_then_close(
+        let writes_stopped = drain_then_close(
             &mut writes,
             stop_bounds.outcome_write_drain(),
             &held_ends,
@@ -2417,11 +2503,42 @@ impl Worker {
         // watchdog keeps the exit bound of a fail-closed stop until here.
         let services = services.stop_runner_beats().await;
         // Every task ended: the liveness lock is released, so a peer may
-        // recover a row that the stop left at its next passes.
-        liveness.stop().await;
+        // recover a row that the stop left at its next passes. A worker whose
+        // line an advance supersedes ends its liveness row first, only after a
+        // clean stop.
+        let worker_stop = worker_stop_of(
+            writes_stopped,
+            &own_claims,
+            &services.fail_closed_stop.state(),
+        );
+        let liveness_end = liveness.stop(worker_stop).await;
         RunningChildren::stop_spawner(spawner).await;
         tracing::info!("Worker stopped");
-        Self::stop_result(services, &stops, fatal_claim_error)
+        let result = Self::stop_result(services, &stops, fatal_claim_error);
+        match serve_end(liveness_end, result) {
+            ServeEnd::Return(result) => result,
+            ServeEnd::ExitSuperseded { to } => self.exit_superseded(to),
+        }
+    }
+
+    /// The end of a worker whose release line an advance superseded, after
+    /// a clean stop: every task ended, its liveness row was ended and its
+    /// lock released. The process ends with
+    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`] ("superseded, do not restart")
+    /// through the worker's [`ProcessExit`]: a build of release line `to`
+    /// replaces it. A stop that ended with an error returns that error
+    /// instead.
+    fn exit_superseded(&self, to: ReleaseLine) -> ! {
+        tracing::warn!(
+            worker_id = %self.worker_id,
+            release_line = %RELEASE_LINE,
+            target_line = %to,
+            exit_code = RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+            "the worker of release line {RELEASE_LINE} is superseded by the advance to {to}: it \
+             drained and exits with {RELEASE_LINE_SUPERSEDED_EXIT_CODE}; do not restart it with \
+             this build",
+        );
+        self.process_exit.end(RELEASE_LINE_SUPERSEDED_EXIT_CODE)
     }
 
     /// The result of a stopped worker, the first cause that holds: the
@@ -2761,6 +2878,7 @@ impl Worker {
                 rule,
                 held.clone(),
                 self.process_exit.clone(),
+                self.cancel.clone(),
             )
             .await;
             let error = match started {
@@ -4282,7 +4400,8 @@ mod tests {
         let own_claims = at("let own_claims = release_own_claims(");
         let handler = at("handler.stop().await");
         let beats = at("services.stop_runner_beats().await");
-        let release = at("liveness.stop().await;\n        RunningChildren::stop_spawner(spawner)");
+        let release =
+            at("liveness.stop(worker_stop).await;\n        RunningChildren::stop_spawner(spawner)");
         let spawner = at("RunningChildren::stop_spawner(spawner).await");
         let bounds = at("StopBounds::of_worker(claims, ");
         let take = at("stop_bounds.lock_release(),\n            )");
@@ -4299,6 +4418,158 @@ mod tests {
         assert!(beats < release);
         assert!(release < spawner);
         assert_eq!(serve.matches("StopBounds::of_worker(").count(), 1);
+    }
+
+    /// The stop of the outcome writes of a clean stop.
+    fn writes_stopped(drain: DrainEnd, close: CloseReport) -> OutcomeWritesStopped {
+        OutcomeWritesStopped { drain, close }
+    }
+
+    /// The stop is clean only when every end was written, no claimed row
+    /// was left and the runner heartbeats did not fail closed; each other
+    /// stop names what it left.
+    #[test]
+    fn the_stop_is_clean_only_when_it_left_no_work() {
+        let one = std::num::NonZeroUsize::MIN;
+        let drained = writes_stopped(DrainEnd::EveryWriteEnded, CloseReport::FlushersDrained);
+        let no_claim = OwnClaimsReleased::Drained { requeued: 0 };
+        let watching = FailClosedState::Watching;
+        assert_eq!(
+            worker_stop_of(drained, &no_claim, &watching),
+            StopOutcome::Clean
+        );
+        assert_eq!(
+            worker_stop_of(
+                writes_stopped(
+                    DrainEnd::SettledWritesCancelled { writes: one },
+                    CloseReport::FlushersDrained,
+                ),
+                &OwnClaimsReleased::Drained { requeued: 3 },
+                &watching,
+            ),
+            StopOutcome::Clean
+        );
+        let cases = [
+            (
+                writes_stopped(
+                    DrainEnd::UnsettledEndsCancelled {
+                        writes: one,
+                        ends: one,
+                    },
+                    CloseReport::FlushersDrained,
+                ),
+                OwnClaimsReleased::Drained { requeued: 0 },
+                FailClosedState::Watching,
+                LeftWork::UnsettledEnds,
+            ),
+            (
+                writes_stopped(
+                    DrainEnd::EveryWriteEnded,
+                    CloseReport::FlushersCancelled {
+                        rows_in_flight: 1,
+                        rows_unsent: 0,
+                    },
+                ),
+                OwnClaimsReleased::Drained { requeued: 0 },
+                FailClosedState::Watching,
+                LeftWork::BatchRowsLeft,
+            ),
+            (
+                drained,
+                OwnClaimsReleased::StatementsSpent { requeued: 10 },
+                FailClosedState::Watching,
+                LeftWork::ClaimsLeft,
+            ),
+            (
+                drained,
+                OwnClaimsReleased::Failed {
+                    requeued: 0,
+                    error: crate::broker::BrokerError::ListenerClosed,
+                },
+                FailClosedState::Watching,
+                LeftWork::ClaimsLeft,
+            ),
+            (
+                drained,
+                OwnClaimsReleased::Drained { requeued: 0 },
+                FailClosedState::FailedClosed {
+                    cause: "no beat landed".to_owned(),
+                },
+                LeftWork::RunnerBeatsFailedClosed,
+            ),
+        ];
+        for (writes, claims, beats, left) in cases {
+            assert_eq!(
+                worker_stop_of(writes, &claims, &beats),
+                StopOutcome::LeftWork(left),
+                "{left:?}"
+            );
+        }
+    }
+
+    /// A worker that the line watch superseded exits with 82 only when its
+    /// stop returned no error; a stop error ends it with that error.
+    #[test]
+    fn a_superseded_worker_exits_with_82_only_after_a_stop_with_no_error() {
+        let to = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line");
+        assert!(matches!(
+            serve_end(LivenessEnd::Superseded { to }, Ok(())),
+            ServeEnd::ExitSuperseded { to: target } if target == to
+        ));
+        let ended = serve_end(
+            LivenessEnd::Superseded { to },
+            Err(WorkerError::ServiceLoopDied {
+                service: "reaper",
+                reason: "panicked".to_owned(),
+            }),
+        );
+        assert!(
+            matches!(
+                ended,
+                ServeEnd::Return(Err(WorkerError::ServiceLoopDied {
+                    service: "reaper",
+                    ..
+                }))
+            ),
+            "{ended:?}"
+        );
+        assert!(matches!(
+            serve_end(LivenessEnd::Released, Ok(())),
+            ServeEnd::Return(Ok(()))
+        ));
+    }
+
+    /// A worker whose line watch read a line that does not admit it ends
+    /// with the refusal of that line, not retryable, and never with 82; a
+    /// stop error comes first.
+    #[test]
+    fn a_worker_whose_line_moved_back_ends_with_the_refusal_of_that_line() {
+        let older = crate::broker::release_line::LineStage::Settled {
+            line: ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1)
+                .expect("this build's line is above 1"),
+        };
+        let ended = serve_end(LivenessEnd::LineNotAdmitted { stored: older }, Ok(()));
+        match ended {
+            ServeEnd::Return(Err(
+                error @ WorkerError::Broker(crate::broker::BrokerError::ReleaseLine(
+                    ReleaseLineRefusal::NotYetAdvanced { stored, own },
+                )),
+            )) => {
+                assert_eq!(stored, StoredLine::Stage(older));
+                assert_eq!(own, RELEASE_LINE);
+                assert!(!error.is_retryable());
+            }
+            other => panic!("expected the refusal of the line, got {other:?}"),
+        }
+        assert!(matches!(
+            serve_end(
+                LivenessEnd::LineNotAdmitted { stored: older },
+                Err(WorkerError::RunnerHeartbeatLost {
+                    cause: "no beat landed".to_owned(),
+                }),
+            ),
+            ServeEnd::Return(Err(WorkerError::RunnerHeartbeatLost { .. }))
+        ));
     }
 
     /// Each turn of the claim loop reads the claim gate (the liveness lock,

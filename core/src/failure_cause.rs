@@ -243,6 +243,7 @@ impl BrokerError {
     /// - Refused settings, a database of another family or schema, a send
     ///   that another command holds, a retention class key that no class
     ///   derives, a claim argument out of range, a held install lock, a
+    ///   release line that refuses the process or changed during its check, a
     ///   process runtime that refused the call:
     ///   [`FailureCause::PreconditionFailed`].
     pub fn failure_cause(&self) -> FailureCause {
@@ -272,6 +273,8 @@ impl BrokerError {
             | Self::InvalidClaimArgument(_)
             | Self::PoolSettings(_)
             | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLine(_)
+            | Self::ReleaseLineChanged
             | Self::ProcessRuntime(_) => FailureCause::PreconditionFailed,
         }
     }

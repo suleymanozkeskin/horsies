@@ -1077,8 +1077,10 @@ class PostgresBroker:
         self.logger: logging.Logger = get_logger('broker')
         self._app: Horsies | None = None  # Set by Horsies.get_broker()
 
-        # An ASSUME_INITIALIZED broker never calls the core's schema step.
-        self._initialized = schema_mode is SchemaMode.ASSUME_INITIALIZED
+        # Every schema mode calls the core's schema step once: OBSERVE_ONLY
+        # and ASSUME_INITIALIZED run no schema statement there, but read the
+        # stored release line.
+        self._initialized = False
         # True once this broker saw the staged result function. Only a
         # positive answer is kept: until a worker publishes the readers,
         # each result probe checks again.
@@ -1196,10 +1198,11 @@ class PostgresBroker:
         readers. The install ends with the startup coverage pass that the
         worker start runs, so the history leaves of the current UTC day and
         of the lookahead exist before any terminal write, with or without a
-        worker. A handle of ``SchemaMode.OBSERVE_ONLY`` or
-        ``ASSUME_INITIALIZED`` runs no schema statement. After a success the
-        broker does not call the core again; a broker of
-        ``SchemaMode.ASSUME_INITIALIZED`` never calls it.
+        worker. Before any migration the core reads the stored release line
+        once and refuses a build that the line does not admit. A handle of
+        ``SchemaMode.OBSERVE_ONLY`` or ``ASSUME_INITIALIZED`` runs no schema
+        statement; it reads only the release line. After a success the
+        broker does not call the core again.
 
         Raises:
             CoreFailure: the core answered ``DatabaseOperationFailed`` with

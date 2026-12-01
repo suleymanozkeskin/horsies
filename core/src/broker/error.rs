@@ -289,6 +289,25 @@ pub enum BrokerError {
         cause: StatementFailure,
     },
 
+    /// The stored release line refused this process at the first operation
+    /// of its handle, before any migration: one read, no wait. Nothing was
+    /// written. Not retryable: the same build is refused until the stored
+    /// line changes.
+    #[error("{0}")]
+    ReleaseLine(crate::broker::release_line::ReleaseLineRefusal),
+
+    /// The stored release line changed while the release line check of the
+    /// first operation ran: each of its reads (at most two) found an
+    /// abandoned advance request that the withdraw then did not find, or the
+    /// read under the install lock found a request that the read before the
+    /// lock had not found. Nothing was written. Retryable: a later check
+    /// reads the line again.
+    #[error(
+        "the stored release line changed while the release line check ran; nothing was \
+         written; a later check reads the line again"
+    )]
+    ReleaseLineChanged,
+
     /// The client did not run the operation: the core's process runtime
     /// refused it. Nothing ran. Retryable when the OS refused the runtime's
     /// threads (a later use starts the runtime again); a fork of the
@@ -313,13 +332,13 @@ impl BrokerError {
     ///
     /// Retryable: `Statement` when its cause is transient (see
     /// [`is_retryable_statement_failure`]), `ConnectionFailed`,
-    /// `ListenerClosed`, and `ProcessRuntime`, `InstallLock` and
+    /// `ListenerClosed`, `ReleaseLineChanged`, and `ProcessRuntime`, `InstallLock` and
     /// `InstallCoverage` by their own rules. Every other variant is a refusal or a broken contract, which
     /// the same call meets again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::ConnectionFailed(_) | Self::ListenerClosed => true,
+            Self::ConnectionFailed(_) | Self::ListenerClosed | Self::ReleaseLineChanged => true,
             Self::ProcessRuntime(refusal) => match refusal {
                 crate::process_runtime::ProcessRuntimeRefusal::StartFailed { .. } => true,
                 crate::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart { .. } => false,
@@ -346,7 +365,8 @@ impl BrokerError {
             | Self::ClaimContract(_)
             | Self::PoolSettings(_)
             | Self::RowDecode(_)
-            | Self::ReleaseLineAdvanced { .. } => false,
+            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLine(_) => false,
         }
     }
 }

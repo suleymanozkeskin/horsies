@@ -48,8 +48,14 @@ impl MigrationTestDatabase {
         let open = handle
             .pools()
             .expect("the statement layer accepts the test URL");
-        let installed =
-            install_schema_on(open.pools().session_work(), own, lock, StatementLog::Off).await;
+        let installed = install_schema_on(
+            open.pools().session_work(),
+            own,
+            LineRole::Other,
+            lock,
+            StatementLog::Off,
+        )
+        .await;
         drop(open);
         let _closed = handle.close().await;
         installed
@@ -3363,13 +3369,14 @@ fn release_line_position() -> usize {
 /// The functions that migration 1012 creates: the functions of the release
 /// line, and the nine functions whose signature it changes after it dropped
 /// their earlier form.
-const RELEASE_LINE_CREATED_FUNCTIONS: [&str; 22] = [
+const RELEASE_LINE_CREATED_FUNCTIONS: [&str; 23] = [
     "horsies_release_line_advance_key",
     "horsies_release_line_fence_answer",
     "horsies_release_line_fence_admitting",
     "horsies_release_line_fence",
     "horsies_release_line_admit_write",
     "horsies_release_line_state",
+    "horsies_release_line_stage",
     "horsies_settle_first_line",
     "horsies_request_line_advance",
     "horsies_begin_line_migration",
@@ -3584,6 +3591,155 @@ fn a_chain_without_the_release_line_refuses_a_database_that_has_it() {
             own: chain[position - 1].version,
         })),
     );
+}
+
+// ---- The release line read of an installing broker ----
+
+/// The longest a test waits for an install that must end without a lock
+/// wait: far below [`INSTALL_LOCK_WAIT`].
+const LINE_REFUSAL_WAIT: Duration = Duration::from_secs(20);
+
+/// A database at the chain through migration 1012 whose line table holds
+/// no row: an install that stopped after migration 1012. A later install
+/// settles its own line there.
+async fn database_with_no_settled_line() -> MigrationTestDatabase {
+    let database = MigrationTestDatabase::create().await;
+    database
+        .install_first_migrations(ClientFamily::Rust, release_line_position() + 1)
+        .await;
+    database.execute("DELETE FROM horsies_release_line").await;
+    database
+}
+
+/// Settles `line` as the first line of `database` on `session`, as the last
+/// migration of another installer does.
+async fn settle_first_line_on(session: &Client, line: i32) {
+    let outcome: String = session
+        .query_one("SELECT horsies_settle_first_line($1)", &[&line])
+        .await
+        .expect("settle the first line")
+        .get(0);
+    assert_eq!(outcome, "SETTLED");
+}
+
+/// The backend id of `session`.
+async fn backend_of(session: &Client) -> i32 {
+    session
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the backend id")
+        .get(0)
+}
+
+/// Waits until a session of `database` other than this test's own and
+/// `holder` last ran the try of the install lock: an installer that passed
+/// its release line check before the lock and now polls for the lock.
+async fn wait_for_an_installer_at_the_lock(database: &MigrationTestDatabase, holder: i32) {
+    let until = tokio::time::Instant::now() + LINE_REFUSAL_WAIT;
+    loop {
+        let waiting: i64 = database
+            .client()
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database()
+                   AND pid <> pg_backend_pid()
+                   AND pid <> $1
+                   AND query = $2",
+                &[&holder, &TRY_INSTALL_LOCK.sql()],
+            )
+            .await
+            .expect("read the sessions")
+            .get(0);
+        if waiting > 0 {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "no installer reached the install lock"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Two installers. One of an older line holds the install lock. The broker
+/// of this build reads the line before the lock (no line settled: it may
+/// install), then waits for the lock. The other installer settles its own
+/// line and releases the lock. The broker reads the line again under the
+/// lock, before any migration, and is refused as not yet advanced: the
+/// version table and the stored line are unchanged.
+#[tokio::test]
+async fn an_install_that_waited_for_the_lock_is_refused_by_the_line_another_installer_settled() {
+    let database = database_with_no_settled_line().await;
+    let rows_before = bookkeeping_rows(&database).await;
+    let older = RELEASE_LINE.as_sql() - 1;
+    let older_line = ReleaseLine::from_stored(older).expect("this build's line is above 1");
+    let other_installer = database.hold_lock(install_lock_key()).await;
+    let other_backend = backend_of(&other_installer).await;
+    let broker = crate::broker::PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
+    let installing = tokio::spawn(async move { broker.migrate().await });
+
+    wait_for_an_installer_at_the_lock(&database, other_backend).await;
+    settle_first_line_on(&other_installer, older).await;
+    let _released = other_installer
+        .execute("SELECT pg_advisory_unlock($1)", &[&install_lock_key()])
+        .await
+        .expect("release the install lock");
+    let installed = tokio::time::timeout(LINE_REFUSAL_WAIT, installing)
+        .await
+        .expect("the install ends once the lock is free")
+        .expect("the install task joins");
+
+    match installed {
+        Err(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced { stored, own })) => {
+            assert_eq!(
+                stored,
+                crate::broker::release_line::StoredLine::Stage(LineStage::Settled {
+                    line: older_line,
+                })
+            );
+            assert_eq!(own, RELEASE_LINE);
+        }
+        other => panic!("expected the refusal of the line read under the lock, got {other:?}"),
+    }
+    assert_eq!(bookkeeping_rows(&database).await, rows_before);
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), older)
+    );
+    drop(other_installer);
+    database.drop().await;
+}
+
+/// The broker of this build reads the line before the install lock and
+/// before any migration: a database settled at a newer line refuses it at
+/// once, while another installer holds the install lock, and nothing
+/// changes.
+#[tokio::test]
+async fn an_installing_broker_is_refused_before_the_install_lock_and_any_migration() {
+    let database = database_with_no_settled_line().await;
+    let newer = RELEASE_LINE.as_sql() + 1;
+    settle_first_line_on(database.client(), newer).await;
+    let rows_before = bookkeeping_rows(&database).await;
+    let _other_installer = database.hold_lock(install_lock_key()).await;
+    let broker = crate::broker::PostgresBroker::from_test_url(database.url(), ClientFamily::Rust);
+
+    let installed = tokio::time::timeout(LINE_REFUSAL_WAIT, broker.ensure_schema_initialized())
+        .await
+        .expect("the refusal does not wait for the install lock");
+
+    match installed {
+        Err(error @ BrokerError::ReleaseLine(ReleaseLineRefusal::Newer { own, .. })) => {
+            assert_eq!(own, RELEASE_LINE);
+            assert!(!error.is_retryable());
+        }
+        other => panic!("expected the refusal of a newer line, got {other:?}"),
+    }
+    assert_eq!(bookkeeping_rows(&database).await, rows_before);
+    assert_eq!(
+        stored_release_line(&database).await,
+        ("SETTLED".to_owned(), newer)
+    );
+    database.drop().await;
 }
 
 /// The position of migration 1013 in the embedded chain: the number of
@@ -6725,6 +6881,7 @@ impl MigrationTestDatabase {
             open.pools().session_work(),
             chain,
             ClientFamily::Rust,
+            LineRole::Other,
             test_lock(),
             StatementLog::Off,
         )
@@ -6910,23 +7067,19 @@ async fn a_liveness_row_whose_lock_is_free_does_not_count() {
 }
 
 /// An Exclusive migration waits the installer's caller bound, whatever the
-/// live workers' tolerances, while the database migrates away from this
-/// build's line.
+/// live workers' tolerances. The database holds no settled line (an install
+/// that stopped after migration 1012), the stage at which the first
+/// operation of a handle admits an Exclusive migration: the read under the
+/// install lock refuses an install into a database that migrates away from
+/// this build's line.
 #[tokio::test]
 async fn an_exclusive_migration_waits_the_caller_bound_beside_a_live_worker() {
     let database = MigrationTestDatabase::create_installed().await;
-    let own = RELEASE_LINE.as_sql();
-    let _moved: u64 = database
+    let _removed: u64 = database
         .client()
-        .execute(
-            "UPDATE horsies_release_line
-             SET state = 'MIGRATING', target_line = $1 + 1, requested_at = now(),
-                 requested_by = 'migration locking test', migrating_at = now()
-             WHERE settled_line = $1",
-            &[&own],
-        )
+        .execute("DELETE FROM horsies_release_line", &[])
         .await
-        .expect("move the stored line to MIGRATING");
+        .expect("remove the line row, as an install that stopped after migration 1012");
     let _worker = database
         .live_worker("worker-none", RecordedTolerance::Millis(0))
         .await;
@@ -6952,6 +7105,7 @@ async fn an_exclusive_migration_at_the_own_settled_line_is_a_release_defect() {
             open.pools().session_work(),
             &chain,
             ClientFamily::Rust,
+            LineRole::Other,
             test_lock(),
             StatementLog::Off,
         )

@@ -16,6 +16,32 @@ fn line(value: i32) -> ReleaseLine {
 // Pure
 // ---------------------------------------------------------------------------
 
+/// The liveness probe of every worker reads `horsies_release_line_stage()`,
+/// whose body reads no `pg_locks` (the advance holder is read only by
+/// `horsies_release_line_state()`, which the probe does not call).
+#[test]
+fn the_probe_reads_the_stage_function_that_reads_no_lock_table() {
+    let migration = include_str!("../../../migrations/1012_release_line.sql");
+    assert_eq!(
+        RELEASE_LINE_PROBE.sql(),
+        "SELECT state, settled_line, target_line FROM horsies_release_line_stage()"
+    );
+    let start = migration
+        .find("\nCREATE FUNCTION horsies_release_line_stage()")
+        .expect("migration 1012 creates the stage function");
+    let body = &migration[start..];
+    let end = body.find("\n$$;").expect("the stage function body ends");
+    let body = &body[..end];
+    assert!(!body.contains("pg_locks"), "{body}");
+    assert!(
+        migration[migration
+            .find("\nCREATE FUNCTION horsies_release_line_state()")
+            .expect("migration 1012 creates the state function")..]
+            .contains("pg_locks"),
+        "the state function reads the holder"
+    );
+}
+
 #[test]
 fn the_build_line_is_the_committed_file() {
     let committed = include_str!("../../../contract/release_line");

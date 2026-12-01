@@ -107,6 +107,15 @@ pub enum LivenessLineRefusal {
     NotYetAdvanced { own: ReleaseLine, stored: LineStage },
 }
 
+impl LivenessLineRefusal {
+    /// The stored stage that the refused take read.
+    pub(crate) fn stored(&self) -> LineStage {
+        match self {
+            Self::Superseded { stored, .. } | Self::NotYetAdvanced { stored, .. } => *stored,
+        }
+    }
+}
+
 /// The lock part of a take that was not refused by the line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LockTake {
