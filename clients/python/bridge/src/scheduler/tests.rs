@@ -33,7 +33,8 @@ const PRODUCER_MANIFEST: &str = r#"{
     "schema": "MIGRATE_AND_VALIDATE",
     "send": {
         "retain_rerun_input_default": false
-    }
+    },
+    "app_databases": {}
 }"#;
 
 const SCHEDULER_MANIFEST: &str = r#"{

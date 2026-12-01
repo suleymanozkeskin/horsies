@@ -6169,5 +6169,8 @@ mod task_info_code_tests {
 mod connectivity;
 pub use connectivity::{ConnectivityRefusal, ListenProbeFailure};
 
+mod send_in;
+pub use send_in::SendInStatement;
+
 #[cfg(test)]
 mod ping_and_wait_tests;

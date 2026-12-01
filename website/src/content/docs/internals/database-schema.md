@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1016).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1018).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -29,6 +29,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1014 | `core/migrations/1014_key_horizon.sql` | The key horizon: `horsies_key_reservation_claim` and the CHECK `horsies_key_reservations_window_range` admit a reservation window up to 1825 days (the CHECK added `NOT VALID`) |
 | 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
 | 1016 | `core/migrations/1016_release_unstarted_attempt.sql` | The release of an attempt whose child ran no task code: `horsies_release_unstarted_attempt` returns the row to `PENDING` in its class from `CLAIMED` (`RELEASED_CLAIMED`) or from `RUNNING` with no finalizing marker (`RELEASED_STARTED`) at the caller's owner and claim generation, with no attempt row and the retry count kept; any other row is `NOT_HELD` |
+| 1018 | `core/migrations/1018_send_in.sql` | The send of a task in the caller's transaction: `horsies_send_in` (the release-line fence, then the installation id of the caller's handle, then the retention class, then the send, each answer a returned row), the table `horsies_command_answers` (the answer of a key replay, a key conflict or a class that is not registered; it expires after the retention period of the send's class), `horsies_command_result` (the answer of a command: its answer row, else its task, else `NOT_RECORDED`) and `horsies_command_answer_cleanup` |
 
 The files of migration 1000:
 
@@ -538,6 +539,26 @@ A handle reads the id once and keeps it; `check --live` prints it. `horsies_rese
 new id only when the stored id is `p_current` (`RESET`); it answers `CURRENT_DIFFERS` with the stored id, or
 `NOT_RECORDED` for a table with no row, and writes nothing. The command `installation reset` calls it. The row
 replicates, so a promoted standby keeps the id; a database restored from a dump keeps it too, until it is reset.
+
+## horsies_command_answers
+
+The answer of a command that a statement answered with something other than its own new row. One row per command.
+Migration 1018 adds it.
+
+| Column | Type | Description |
+| ------ | ---- | ----------- |
+| `command_id` | `uuid` PK | The id of the command; for a task send, the id of the task that the send would create |
+| `command_kind` | `varchar(16)` | `TASK_SEND` |
+| `answer` | `varchar(32)` | `KEY_REPLAYED` (the key holds the task `subject_task_id` with the same command), `KEY_CONFLICT` (with another command), `RETENTION_CLASS_NOT_REGISTERED` (the class `class_key` is not registered) |
+| `subject_task_id` | `uuid` | The task that holds the key; set exactly for the two key answers |
+| `class_key` | `varchar(64)` | The class that is not registered; set exactly for `RETENTION_CLASS_NOT_REGISTERED` |
+| `recorded_at` | `timestamptz` | The time of the answering statement |
+| `expires_at` | `timestamptz` | `recorded_at` plus the retention period of the send's class; `NULL` for `forever` |
+
+`horsies_send_in` writes a row in the caller's transaction, so a rollback removes it. A send that enqueued writes no
+row: its task is the answer. `horsies_command_result(p_command_id)` answers `ANSWER` (an unexpired row), else `TASK`
+(a live or history task holds the id), else `NOT_RECORDED`. An answer past `expires_at` reads as not recorded; the
+reaper's key reservation cleanup deletes it (`horsies_command_answer_cleanup`).
 
 ## horsies_schedule_state
 

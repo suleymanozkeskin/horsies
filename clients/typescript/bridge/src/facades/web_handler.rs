@@ -919,7 +919,8 @@ pub(crate) const TEST_MANIFEST: &str = r#"{
     "schema": "MIGRATE_AND_VALIDATE",
     "send": {
         "retain_rerun_input_default": false
-    }
+    },
+    "app_databases": {}
 }"#;
 
 #[cfg(test)]

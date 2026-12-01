@@ -63,6 +63,7 @@ const PRODUCER_SAMPLE: ProducerManifest = {
   },
   schema: "OBSERVE_ONLY",
   send: { retain_rerun_input_default: true },
+  app_databases: new Map(),
 };
 
 /** One pattern of each kind of the generated pattern union. */

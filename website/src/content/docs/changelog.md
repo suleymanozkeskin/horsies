@@ -13,6 +13,49 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: the send of a task in the caller's transaction (migration 1018).**
+  The new function `horsies_send_in` sends one task inside a transaction that
+  the caller owns, on the caller's connection: the task commits or rolls back
+  with the caller's own writes, and the call never commits, rolls back or
+  changes a setting. The statement calls the release-line fence first, then
+  checks that the database holds the installation id of the caller's handle,
+  then that the retention class is registered, and only then sends the task
+  as `horsies_enqueue_task` does, with the command id as the task id. Every
+  answer is a returned row, never an SQL error, so a refusal leaves the
+  caller's transaction usable: `ENQUEUED`, `KEY_REPLAYED`,
+  `REFUSED_KEY_CONFLICT`, `REFUSED_RETENTION_CLASS_NOT_REGISTERED`,
+  `RELEASE_LINE_ADVANCED`, `RELEASE_LINE_NOT_YET_ADVANCED` (both with the
+  stored line), and `OTHER_INSTALLATION` (with the stored id). A key replay,
+  a key conflict and a class that is not registered write one row of the new
+  table `horsies_command_answers`; a send that enqueued has its task row as
+  its answer. An answer row expires after the retention period of the send's
+  class (never for `forever`); the reaper's key reservation cleanup also
+  deletes expired answers (`horsies_command_answer_cleanup`, same batch
+  bounds), and the worker health of the pruning pass reports it under
+  `command_answers`. `horsies_command_result` reads the answer of a command
+  after the caller's commit: an unexpired answer row, else a live or history
+  task with the command id, else `NOT_RECORDED` (not committed, rolled back,
+  or past its retention). A command id that a task already holds is refused
+  with `23505`. The core builds the statement from a checked send
+  (`CheckedSend::send_in_statement`), maps its row
+  (`SendInStatement::answer`), classifies a driver error by its SQLSTATE
+  (`42883`/`42P01` read the stored line on the app's handle:
+  `ReleaseLineAdvanced` or `HorsiesSchemaMissing`; class `40` and `08` retry
+  the whole transaction), and reads answers
+  (`PostgresBroker::task_send_command_result`). The catalogs of the send are
+  defined once in the core: `TaskSendInError` (each variant states the
+  caller's transaction after it and its retry rule), `CommandResult`,
+  `TaskSendApplied`, `TaskSendRefused`, `CommandReadError`,
+  `TransactionNotUsableReason`, `CommandId` (a UUIDv7 in canonical text).
+  The producer manifest gains the required field `app_databases`, a map
+  from an app database name (1 to 63 bytes of `[a-z][a-z0-9_]*`, at most 64
+  entries) to its location (`SAME_AS_HORSIES_DATABASE`); every client sends
+  an empty map until its send in the caller's transaction exists. Breaking:
+  a hand-written producer manifest without `app_databases` is refused, and
+  `horsies_core::manifest::producer_manifest` takes the declared app
+  databases as a third argument. The migration adds one table and three
+  functions and changes no existing object: `Online`.
+
 - **Worker: the claim lease of a child.** With `fail_stale_running` on, each
   child that holds a run has a claim lease: the run frame carries the first
   one, computed when the frame is sent, and after each covered runner beat

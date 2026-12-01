@@ -13,6 +13,7 @@ use super::host::{
     kept_open_of, pool_of, OwnWritesPool, CHILD_POOL_CHECKOUT_WAIT_SECONDS, CHILD_POOL_MAX_AGE,
 };
 use crate::broker::PoolProfile;
+use crate::core::config::app_databases::AppDatabases;
 use crate::manifest::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
     SchemaMode, SendManifest, SessionDatabase, WholeSeconds,
@@ -81,6 +82,10 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, HandlerC
             send: SendManifest {
                 retain_rerun_input_default: false,
             },
+            // The child host's own handle declares no app database: a send in
+            // a caller's transaction goes through the producer handle of
+            // the client, which carries the app's declaration.
+            app_databases: AppDatabases::none().manifest(),
         },
         profile: PoolProfile::Child {
             kept_open: kept_open_of(pool),

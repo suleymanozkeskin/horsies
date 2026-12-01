@@ -84,7 +84,7 @@ pub use partition_maintenance::{CoveragePassError, PrunePassError};
 pub use pools::{PoolProfile, PoolSettingsError};
 pub use postgres::{
     CheckedSend, ConnectivityRefusal, ListenProbeFailure, PostgresBroker, PrestartExpiry,
-    SchemaInitializationMode,
+    SchemaInitializationMode, SendInStatement,
 };
 pub use process_listener::{
     CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,
