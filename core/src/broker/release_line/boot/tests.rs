@@ -886,6 +886,132 @@ async fn a_producer_never_finishes_an_advance() {
     assert_eq!(stored_line(&pool).await.0, "MIGRATING");
 }
 
+/// Two workers of this build's line start while the advance to it migrates
+/// with no holder; both checks admit the finish. Worker A finishes it.
+/// Worker B then takes the holder lock and reads the line settled: its own
+/// plain install runs after the finish all the same, so a worker of another
+/// client family is refused by the family check, and a worker of the
+/// database's family starts.
+#[tokio::test]
+async fn a_second_worker_that_finds_the_advance_settled_runs_its_own_install() {
+    let pool = migrated_pool().await;
+    migrating_to_this_build(&pool).await;
+    let from = ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1).expect("the line before");
+    let first = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    first
+        .install_after_admission(LineRole::Worker, LineAdmission::FinishAdvance { from })
+        .await
+        .expect("worker A finishes the advance");
+    assert_eq!(
+        stored_line(&pool).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql(), None)
+    );
+
+    let other_family = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Python);
+    let refused = other_family
+        .install_after_admission(LineRole::Worker, LineAdmission::FinishAdvance { from })
+        .await
+        .expect_err("the install after the finish checks the client family");
+    assert!(
+        matches!(refused, BrokerError::ClientFamilyMismatch { .. }),
+        "{refused:?}"
+    );
+    let same_family = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    same_family
+        .install_after_admission(LineRole::Worker, LineAdmission::FinishAdvance { from })
+        .await
+        .expect("worker B of the database's family starts");
+}
+
+/// The longest wait of a test for the server to end a dropped session and
+/// free its advisory lock.
+const SESSION_END_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The pause between two reads of that wait.
+const SESSION_END_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait until no session holds the advance holder lock of `pool`.
+///
+/// # Panics
+///
+/// Past [`SESSION_END_WAIT`]: the test cannot go on.
+async fn wait_until_no_advance_holder(pool: &sql::TestPool) {
+    let until = tokio::time::Instant::now() + SESSION_END_WAIT;
+    loop {
+        let holder: String =
+            sql::query_scalar("SELECT advance_holder FROM horsies_release_line_state()")
+                .fetch_one(pool)
+                .await
+                .expect("read the advance holder");
+        match (holder.as_str(), tokio::time::Instant::now() < until) {
+            ("ABANDONED", _) => return,
+            (_, true) => tokio::time::sleep(SESSION_END_POLL).await,
+            (_, false) => {
+                panic!("the advance holder lock is still held after {SESSION_END_WAIT:?}")
+            }
+        }
+    }
+}
+
+/// `horsies upgrade --withdraw` on a database: a live holder refuses it
+/// with `ADVANCE_IN_PROGRESS` and nothing changes; the run keeps no lock, so
+/// a new holder takes the advance holder lock after it; with no holder it
+/// withdraws the request, and a second run finds no request.
+#[tokio::test]
+async fn the_withdraw_command_refuses_a_held_request_and_withdraws_an_abandoned_one() {
+    let pool = migrated_pool().await;
+    let to = request_advance_past_this_build(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let holder = hold_the_advance(pool.url()).await;
+
+    let held = broker.withdraw_advance().await;
+
+    assert!(
+        matches!(
+            held,
+            Err(crate::broker::release_line::WithdrawError::AdvanceInProgress { .. })
+        ),
+        "{held:?}"
+    );
+    assert_eq!(
+        stored_line(&pool).await,
+        (
+            "ADVANCE_REQUESTED".to_owned(),
+            RELEASE_LINE.as_sql(),
+            Some(to.as_sql())
+        )
+    );
+    drop(holder);
+    wait_until_no_advance_holder(&pool).await;
+    let retaken = hold_the_advance(pool.url()).await;
+    drop(retaken);
+    wait_until_no_advance_holder(&pool).await;
+
+    let withdrawn = broker
+        .withdraw_advance()
+        .await
+        .expect("no holder: the request is withdrawn");
+
+    assert_eq!(
+        withdrawn,
+        crate::broker::release_line::AdvanceWithdrawn {
+            from: RELEASE_LINE,
+            to,
+        }
+    );
+    assert_eq!(
+        stored_line(&pool).await,
+        ("SETTLED".to_owned(), RELEASE_LINE.as_sql(), None)
+    );
+    let again = broker.withdraw_advance().await;
+    assert!(
+        matches!(
+            again,
+            Err(crate::broker::release_line::WithdrawError::NotRequested { .. })
+        ),
+        "{again:?}"
+    );
+}
+
 /// The database of `pool` (settled at this build's line, every migration
 /// applied) as an advance from the line before it to this line that
 /// migrates with no holder: the state that `horsies upgrade` leaves when it
