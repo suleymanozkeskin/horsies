@@ -53,7 +53,6 @@ from faults.tier1.app.config import (
     LIVENESS_LOCK_LOST_EXIT_CODE,
     LIVENESS_PROBE_INTERVAL_MS,
     LIVENESS_WATCH_INTERVAL_MS,
-    REAPER_OWNER_GONE_SPAN_S,
 )
 from faults.tier1.app.instance import fault_l20_sigterm_finalize, fault_l21_regain_finalize
 from faults.tier1.harness.db import (
@@ -1031,9 +1030,8 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
     precondition_label = (
         f'Linux Docker Compose stack; profile={timing.name} '
         f'(derived regain_bound={regain_bound_s:g}s, '
-        f'worker owner_gone_span={owner_gone_span_s:g}s, '
-        f'running_stale={timing.running_stale_s:g}s, '
-        f'reaper compiled OWNER_GONE_SPAN={REAPER_OWNER_GONE_SPAN_S:g}s)'
+        f'owner_gone_span={owner_gone_span_s:g}s, '
+        f'running_stale={timing.running_stale_s:g}s)'
     )
 
     cleanup_errors: list[str] = []
@@ -1304,7 +1302,7 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
 
                 # Wait for peer reaper recovery via public TaskHandle.get_async and horsies.monitoring.
                 recovery_wait_s = (
-                    max(owner_gone_span_s, REAPER_OWNER_GONE_SPAN_S, timing.running_stale_s)
+                    max(owner_gone_span_s, timing.running_stale_s)
                     + timing.check_interval_s
                     + L21_RECOVERY_EXTRA_S
                 )
@@ -1523,7 +1521,6 @@ async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
             'post_fault_error': post_fault_error,
             'regain_bound_s': regain_bound_s,
             'owner_gone_span_s': owner_gone_span_s,
-            'reaper_owner_gone_span_s': REAPER_OWNER_GONE_SPAN_S,
             'running_stale_s': timing.running_stale_s,
             'exit_lower_bound_s': exit_lower_bound_s,
             'exit_upper_bound_s': exit_upper_bound_s,

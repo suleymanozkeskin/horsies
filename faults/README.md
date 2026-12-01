@@ -62,7 +62,7 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | `harness/db.py` | `wait_postgres`, `probe_postgres_liveness`, `install_ddl_guard`, `read_ddl_events`, `remove_ddl_guard`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*`, `pg_event_trigger`, `SELECT 1` | Harness test-isolation setup, cleanup, closed-result paused-server protocol liveness probe (`L1-pause`, `L15-*-pause`), and `ddl_command_start` zero-DDL event trigger proof (`L15-*-{cold,refuse,pause}`) |
 | `harness/db.py` | `fetch_external_write_summary` | `fault_fenced_*`, `fault_unfenced_writes` | External harness side-effect tables (user-domain store under test) |
 | `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `terminate_app_backends`, `terminate_app_backends_and_wait`, `list_advisory_lock_backend_pids`, `fetch_pg_clock_epoch`, `has_waiting_lock_on_table`, `list_table_lock_waiters`, `list_online_ddl_lock_waiters`, `open_online_ddl_access_share_lock`, `has_granted_table_lock`, `ensure_hog_backends_cleared`, `ConnectionExhaustionHog` | `pg_stat_activity`, `pg_locks`, `pg_settings`, `clock_timestamp()`, `SHOW max_connections`, `SHOW superuser_reserved_connections`, `LOCK TABLE ... IN ACCESS SHARE MODE` | PostgreSQL system catalogs, lock acquisition (zero row reads), and server clock used as external observables for backend readiness, dropped-connection/backend proof (`L36`, `L39`, `L39B`, `L44-socket`), `LISTEN` disconnect proof (`L16`), lock contention and beat cancel-to-reply / DDL wait-episode proofs (`L17`, `L22`, `L23`), server-counted `max_connections` saturation and hog cleanup (`L40`), and server-keepalive advisory lock release and same-clock timestamps (`L44-net-cut`, `L44-silent-peer`) |
-| `harness/db.py` | `fetch_migration_max_version`, `rewind_migrations_from`, `verify_l23_restored_objects_present`, `fetch_live_worker_outage_tolerances_ms` | `horsies_migrations`, `horsies_worker_liveness`, `pg_locks`, `pg_class`, `pg_proc` | Harness setup/cleanup and live-worker tolerance readback for `L23` (`ddl-behind-reader`): rewinds bookkeeping rows from `1014` so the embedded `Online` migration runs through the real schema installer, verifies full chain and object restoration in cleanup, and confirms live worker recorded `outage_tolerance_ms` (including `0` for `OutageTolerance.none()`) |
+| `harness/db.py` | `fetch_migration_max_version`, `rewind_migrations_from`, `verify_l23_restored_objects_present`, `fetch_live_worker_outage_tolerances_ms` | `horsies_migrations`, `horsies_worker_liveness`, `pg_locks`, `pg_class`, `pg_attribute`, `pg_proc` | Harness setup/cleanup and live-worker tolerance readback for `L23` (`ddl-behind-reader`): rewinds bookkeeping rows from `1014` so the embedded `Online` migration runs through the real schema installer, verifies full chain and object restoration (tables, columns, indexes, functions, and zero stale stubs) in cleanup, and confirms live worker recorded `outage_tolerance_ms` (including `0` for `OutageTolerance.none()`) |
 | `harness/db.py` | `read_server_tcp_keepalives`, `configure_server_tcp_keepalives`, `reset_server_tcp_keepalives` | PostgreSQL server GUCs (`ALTER SYSTEM` / `SHOW tcp_*`) | Server-side TCP keepalive fault configuration and verification in `L44-net-cut` and `L44-silent-peer` (`server_keepalive_off` vs `server_keepalive_on`); `ALTER SYSTEM` modifies `postgresql.auto.conf` of the shared Compose PostgreSQL server and is reset and verified back to defaults in `finally` and between every row |
 | `harness/db.py` | `fetch_runner_heartbeat_timestamps` | `horsies_heartbeats` | Per-task `role = 'runner'` heartbeat `sent_at` timestamps (PostgreSQL `NOW()` clock, 1-hour leaf retention floor) used in `L22` and `L45` to prove zero beats during below-tolerance faults, prompt beat resumption, and beat gap/lateness under container CPU starvation, and recorded as a labelled non-exercised control metric in `L23` (no public monitoring API exposes raw heartbeat series) |
 | `harness/db.py` | `fetch_live_finalizing_at_set` | `horsies_tasks.finalizing_at` | Diagnostic metric in `L2` (public `TaskDetail` already drives the pre-commit `RUNNING` trigger check) |
@@ -106,10 +106,11 @@ Select with `FAULT_PROFILE`:
     flush in `1.15s`–`1.44s`).
   - **Calibrated `default-bounds` `L44-silent-peer` (`GREEN`):**
     `server_keepalive_off` holds the advisory lock past recovery and recovers
-    at `300.01s` (within `[270s, 330s]`); `server_keepalive_on` releases the
-    lock at `8.68s` (`<= 21.0s`) and recovers at `119.93s` (within
-    `[75s, 156s]`, `180.08s` faster than OFF), with `exit=79` and zero
-    overlapping attempts.
+    within `[270s, 330s]` (measured `300.01s`); `server_keepalive_on` releases
+    the lock within `<= 21.0s` (measured `8.68s`) and recovers faster than OFF
+    within the recorded-bound window `[110s, 191s]` (`owner_gone_span=110s`,
+    `server_lock_release_bound=21s`, `2*check_interval=60s`), with `exit=79`
+    and zero overlapping attempts.
   - **Calibrated `default-bounds` `L20` (`GREEN`):**
     `SIGTERM` at `1.03s` into a `15.09s` `db.refuse` outage with 4 `ISOLATED` held ends;
     worker entered stopping state (`live: the worker stops` / `not ready: the worker stops`),
@@ -129,8 +130,9 @@ Select with `FAULT_PROFILE`:
   - **Calibrated `default-bounds` `L23` (`GREEN`):**
     exercises embedded `Online` migration `1014` (`horsies_key_reservations`) behind an
     `AccessShareLock` reader (`default-bounds` selects `min(60s, 30s) = 30s` caller work bound;
-    `fast` selects `min(8s, 30s) = 8s` live-worker `T`; `NotRecorded` and `NoLiveWorker`
-    branches and `Exclusive` migrations touching `horsies_tasks` are not covered; runner beats
+    `fast` selects `min(8s, 30s) = 8s` live-worker `T`; `retry` exercises `NoLiveWorker`
+    `caller_work_bound=3s` and full chain restoration through migration `1020`; `NotRecorded`
+    branch and `Exclusive` migrations touching `horsies_tasks` are not covered; runner beats
     on `horsies_heartbeats`/`horsies_tasks` and worker fail-closed are not exercised by this
     fault and recorded only as non-exercised control metrics). Proves exact `5`
     `AccessExclusiveLock` wait episodes with per-episode PG-clock bounds, queued keyed-send
@@ -140,13 +142,18 @@ Select with `FAULT_PROFILE`:
     container) failing with `55P03` inside `[0.2s, 10s]` (above the 4-pause retry backoff
     floor and well below the 30s caller bound, proving the `1ms` floor rather than
     `lock_timeout=0`).
-  - **Known interim on `default-bounds` L7 and `L21`:** until the reaper reads each
-    owner's recorded bound from its liveness row, the reaper still uses compiled
-    `OWNER_GONE_SPAN = 75 s` (`core/src/worker/recovery.rs:1241`). On `fast` (`RB = 25 s`,
-    `running_stale_threshold_ms = 50 s < 75 s`), `L21` exits `79` at `22.18 s` with zero
-    recovery before exit, then records `RED` because `BEAT_AGE` (`50 s`) fires before compiled
-    `OWNER_GONE_SPAN` (`75 s`). On `default-bounds` (`RB = 95 s > 75 s`), `L21` records
-    `INCONCLUSIVE` because `lock_free_to_terminal_s` (~90s) is below the profile's `110s` span.
+  - **Calibrated `default-bounds` `L21` and `L7` (`GREEN`; recorded owner-gone span):**
+    the reaper judges each owner by its recorded `regain_bound + OWNER_GONE_MARGIN`
+    (`core/src/worker/recovery/owner_gone.rs`), matching `timing.owner_gone_span_s` (`40s` on
+    `fast`, `110s` on `default-bounds`). `L21` is `GREEN` on both profiles: on `fast`
+    (`RB=25s`, `owner_gone_span=40s < running_stale=50s`), worker exits `79` at `20.88s` and
+    both tasks recover as `OWNER_GONE` at `+20.85s/+20.87s` after exit (`40.70s/40.72s` after
+    `liveness_lock_free_since`, `0/2` `BEAT_AGE`); on `default-bounds` (`RB=95s`,
+    `owner_gone_span=110s`), worker exits `79` at `91.00s` and both tasks recover as
+    `OWNER_GONE` at `+59.03s/+59.05s` after exit (`120.14s/120.16s` after
+    `liveness_lock_free_since`, `0/2` `BEAT_AGE`). `L7` on `default-bounds` is `GREEN` with
+    zero overlap (`blackhole`: `exit=79@91.99s`, `gap=63.433s`; `frozen_server`:
+    `exit=79@91.88s`, `gap=155.986s`).
 
 Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
 children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;

@@ -55,9 +55,6 @@ DEFAULT_CONNECT_TIMEOUT_MS: Final = 10_000
 SESSION_LOCK_RECONNECT_LIMIT_MS: Final = 5_000
 SESSION_LOCK_STATEMENT_BOUND_MS: Final = 5_000
 OWNER_GONE_MARGIN_MS: Final = 15_000
-# Reaper-side compiled constant until the liveness row records each worker's regain bound
-# (core/src/worker/liveness.rs:71,80; core/src/worker/recovery.rs:1241).
-REAPER_OWNER_GONE_SPAN_S: Final = 75.0
 # Worker stop bounds mirroring core/src/worker/stop_bounds.rs and its referenced modules.
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
 CANCEL_REQUEST_BOUND_MS: Final = 5_000
@@ -306,7 +303,7 @@ class ProfileTiming:
         )
 
     def liveness_bounds_note(self) -> str:
-        """Human-readable summary of derived worker bounds and the reaper owner-gone constant."""
+        """Human-readable summary of derived worker and reaper owner-gone bounds."""
         isolation = (
             'isolated'
             if self.liveness_fail_closed_isolated
@@ -314,15 +311,11 @@ class ProfileTiming:
         )
         return (
             f'Profile {self.name}: derived worker regain_bound={self.liveness_regain_bound_s:g}s, '
-            f'worker owner_gone_span={self.owner_gone_span_s:g}s, '
+            f'owner_gone_span={self.owner_gone_span_s:g}s '
+            f'(recorded regain_bound + {OWNER_GONE_MARGIN_MS // 1_000}s OWNER_GONE_MARGIN), '
             f'fail_closed_window={self.fail_closed_window_s:g}s, '
             f'runner_heartbeat={self.runner_heartbeat_s:g}s '
-            f'(liveness exit-79 {isolation}); reaper compiled '
-            f'OWNER_GONE_SPAN={REAPER_OWNER_GONE_SPAN_S:g}s '
-            '(core/src/worker/liveness.rs:71,80; core/src/worker/recovery.rs:1241). '
-            'Until the reaper reads each owner\'s recorded bound, default-bounds L7 expects '
-            'reaper-before-worker overlap (worker RB=95s > reaper OWNER_GONE_SPAN=75s, a 20s '
-            'window), so a RED there reflects that known product interim rather than a harness bug.'
+            f'(liveness exit-79 {isolation}).'
         )
 
 
