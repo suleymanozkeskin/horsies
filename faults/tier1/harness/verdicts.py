@@ -8,8 +8,10 @@ directly unit-testable without Docker or PostgreSQL.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from typing import Final, assert_never
 
@@ -73,12 +75,19 @@ def execution_mode_matches_marker(
         case _ as unreachable:
             assert_never(unreachable)
 
-L2_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
-L4_FAIL_CLOSED_DOC_REF: Final = 'website/src/content/docs/workers/worker-architecture.md:416'
-L5_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:78'
+L2_DOC_LIMIT_REF: Final = (
+    'website/src/content/docs/workers/heartbeats-recovery.md#stale-running-recovery'
+)
+L4_FAIL_CLOSED_DOC_REF: Final = (
+    'website/src/content/docs/workers/worker-architecture.md#what-it-handles'
+)
+L5_DOC_LIMIT_REF: Final = (
+    'website/src/content/docs/workers/heartbeats-recovery.md#the-claim-lease-of-a-child'
+)
 
 FAIL_CLOSED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77, 79})
 L17_ALLOWED_EXIT_CODES: Final[frozenset[int]] = frozenset({1, 77})
+LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
 SIGKILL_EXIT_CODE: Final = 137
 
 
@@ -1831,7 +1840,9 @@ def decide_l40_verdict(obs: L40Observation) -> VerdictDecision:
 # L44-net-cut & L44-silent-peer: Direct worker network disconnect
 # --------------------------------------------------------------------------- #
 
-L44_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:235'
+L44_DOC_LIMIT_REF: Final = (
+    'website/src/content/docs/workers/heartbeats-recovery.md#recovery-time-after-a-worker-stops'
+)
 L44_HARNESS_KILL_EXIT_CODE: Final = 137
 
 
@@ -2170,7 +2181,9 @@ def decide_l44_socket_verdict(obs: L44SocketObservation) -> VerdictDecision:
 # L45: Worker container CPU quota starvation with CPU-bound ISOLATED children
 # --------------------------------------------------------------------------- #
 
-L45_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:223'
+L45_DOC_LIMIT_REF: Final = (
+    'website/src/content/docs/workers/heartbeats-recovery.md#rule-thresholds-hold-the-heartbeats'
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2654,4 +2667,1054 @@ def decide_l15_fault_subcase_verdict(obs: L15FaultSubcaseObservation) -> Verdict
     )
     if not ok:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L22: Lock and pause shorter than declared outage tolerance
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class CancelledBeatWaiter:
+    """One runner-heartbeat waiter observed entering and leaving ``pg_locks`` during a lock."""
+
+    pid: int
+    query_start_epoch: float
+    gone_epoch: float
+
+    @property
+    def lifetime_s(self) -> float:
+        return round(max(0.0, self.gone_epoch - self.query_start_epoch), 3)
+
+
+@dataclass(frozen=True, slots=True)
+class CancelledBeatStats:
+    """Summary of cancelled runner-beat waiters during a table lock."""
+
+    count: int
+    lifetimes_s: tuple[float, ...]
+    cancel_to_reply_samples_s: tuple[float, ...]
+    min_lifetime_s: float | None
+    max_lifetime_s: float | None
+    min_cancel_to_reply_s: float | None
+    max_cancel_to_reply_s: float | None
+
+
+def analyze_cancelled_beat_waiters(
+    waiters: Sequence[CancelledBeatWaiter],
+    *,
+    beat_interval_s: float,
+) -> CancelledBeatStats:
+    """Compute statement lifetimes and cancel-to-reply durations from ``pg_locks`` waiter samples. Pure.
+
+    ``cancel_to_reply`` is defined as ``max(0, (gone_epoch - query_start_epoch) - I)``, where
+    ``gone_epoch`` is the first ``pg_locks`` poll without the waiter (50 ms poll step); it
+    therefore includes up to one poll interval of detection lag and assumes the beat statement
+    deadline equals ``I``.
+    """
+    if not waiters:
+        return CancelledBeatStats(
+            count=0,
+            lifetimes_s=(),
+            cancel_to_reply_samples_s=(),
+            min_lifetime_s=None,
+            max_lifetime_s=None,
+            min_cancel_to_reply_s=None,
+            max_cancel_to_reply_s=None,
+        )
+    lifetimes = tuple(w.lifetime_s for w in waiters)
+    c2r = tuple(round(max(0.0, lt - beat_interval_s), 3) for lt in lifetimes)
+    return CancelledBeatStats(
+        count=len(waiters),
+        lifetimes_s=lifetimes,
+        cancel_to_reply_samples_s=c2r,
+        min_lifetime_s=min(lifetimes),
+        max_lifetime_s=max(lifetimes),
+        min_cancel_to_reply_s=min(c2r),
+        max_cancel_to_reply_s=max(c2r),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class L22LockSubcaseObservation:
+    """Observed facts for L22 ``db.lock`` sub-case (ACCESS EXCLUSIVE < tolerance)."""
+
+    lock_target_s: float
+    actual_lock_s: float
+    outage_tolerance_s: float
+    no_tolerance_regain_bound_s: float
+    regain_bound_s: float
+    lock_duration_tolerance_s: float
+    lock_overflow_max_s: float
+    declared_tolerance_margin_s: float
+    regain_bound_margin_s: float
+    lock_granted_proven: bool
+    worker_blocked_on_lock: bool
+    mode_proven: bool
+    pre_fault_beats_count: int
+    min_pre_fault_beats: int
+    beats_during_lock_count: int
+    post_unlock_beats_count: int
+    min_post_unlock_beats: int
+    cancelled_beats_count: int
+    min_cancelled_beats: int
+    min_cancelled_lifetime_s: float | None
+    max_cancelled_lifetime_s: float | None
+    cancelled_lifetime_lower_bound_s: float
+    cancelled_lifetime_upper_bound_s: float
+    max_cancel_to_reply_s: float | None
+    first_beat_after_unlock_s: float | None
+    beat_resume_upper_bound_s: float
+    worker_running_throughout: bool
+    worker_exit_code: int | None
+    worker_restart_count: int
+    reaper_running_after: bool
+    reaper_restart_count: int
+    task_status: str
+    task_result_matched: bool
+    task_attempts: int
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L22PauseSubcaseObservation:
+    """Observed facts for L22 ``db.pause`` sub-case (frozen PostgreSQL < tolerance)."""
+
+    pause_target_s: float
+    actual_pause_s: float
+    outage_tolerance_s: float
+    no_tolerance_regain_bound_s: float
+    regain_bound_s: float
+    pause_duration_tolerance_s: float
+    pause_overflow_max_s: float
+    declared_tolerance_margin_s: float
+    regain_bound_margin_s: float
+    paused_initial: bool
+    paused_before_unpause: bool
+    probe_initial: PostgresProbeResult
+    probe_before_unpause: PostgresProbeResult
+    mode_proven: bool
+    pre_fault_beats_count: int
+    min_pre_fault_beats: int
+    beats_during_pause_count: int
+    post_unpause_beats_count: int
+    min_post_unpause_beats: int
+    first_beat_after_unpause_s: float | None
+    beat_resume_upper_bound_s: float
+    worker_running_throughout: bool
+    worker_exit_code: int | None
+    worker_restart_count: int
+    reaper_running_after: bool
+    reaper_restart_count: int
+    task_status: str
+    task_result_matched: bool
+    task_attempts: int
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L22Observation:
+    """Combined L22 observation across ``db.lock`` and ``db.pause`` sub-cases."""
+
+    lock_case: L22LockSubcaseObservation | None
+    pause_case: L22PauseSubcaseObservation | None
+    lock_post_fault_error: str | None = None
+    pause_post_fault_error: str | None = None
+
+
+def evaluate_l22_lock_subcase(obs: L22LockSubcaseObservation) -> tuple[Verdict, str | None]:
+    """Evaluate L22 ``db.lock`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then RED or separation-gated GREEN. Pure.
+
+    A passing run requires ``O < actual_lock_s < T (< RB)`` to separate tolerance ride-through
+    from the no-tolerance regain overhead ``O``; when a profile has ``T <= O`` (such as ``fast``),
+    real fail-closed / cancel / resume defects still return ``RED``, while otherwise passing runs
+    return ``INCONCLUSIVE`` rather than claiming ``GREEN``.
+    """
+    if obs.setup_failed:
+        return Verdict.SETUP_FAILED, None
+
+    if (
+        not obs.lock_granted_proven
+        or not obs.worker_blocked_on_lock
+        or not obs.mode_proven
+        or obs.pre_fault_beats_count < obs.min_pre_fault_beats
+        or obs.beats_during_lock_count != 0
+        or obs.actual_lock_s < (obs.lock_target_s - obs.lock_duration_tolerance_s)
+        or obs.actual_lock_s > (obs.lock_target_s + obs.lock_overflow_max_s)
+        or (obs.actual_lock_s + obs.declared_tolerance_margin_s) > obs.outage_tolerance_s
+        or (obs.actual_lock_s + obs.regain_bound_margin_s) > obs.regain_bound_s
+        or (not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE)
+        or not obs.reaper_running_after
+        or obs.reaper_restart_count != 0
+    ):
+        return Verdict.INCONCLUSIVE, None
+
+    frag = (
+        f'db_lock({obs.actual_lock_s}s,O={obs.no_tolerance_regain_bound_s:g}s,'
+        f'T={obs.outage_tolerance_s:g}s,RB={obs.regain_bound_s:g}s,'
+        f'pre_beats={obs.pre_fault_beats_count},during_beats={obs.beats_during_lock_count},'
+        f'cancelled={obs.cancelled_beats_count},'
+        f'lifetime=[{obs.min_cancelled_lifetime_s},{obs.max_cancelled_lifetime_s}]s,'
+        f'c2r_max={obs.max_cancel_to_reply_s}s,'
+        f'resume={obs.first_beat_after_unlock_s}s<={obs.beat_resume_upper_bound_s:g}s,'
+        f'post_beats={obs.post_unlock_beats_count},'
+        f'worker_alive={obs.worker_running_throughout},restarts={obs.worker_restart_count},'
+        f'status={obs.task_status},att={obs.task_attempts})'
+    )
+
+    cancels_ok = (
+        obs.cancelled_beats_count >= obs.min_cancelled_beats
+        and obs.min_cancelled_lifetime_s is not None
+        and obs.max_cancelled_lifetime_s is not None
+        and obs.min_cancelled_lifetime_s >= obs.cancelled_lifetime_lower_bound_s
+        and obs.max_cancelled_lifetime_s <= obs.cancelled_lifetime_upper_bound_s
+    )
+    resume_ok = (
+        obs.post_unlock_beats_count >= obs.min_post_unlock_beats
+        and obs.first_beat_after_unlock_s is not None
+        and 0.0 <= obs.first_beat_after_unlock_s <= obs.beat_resume_upper_bound_s
+    )
+    ok = (
+        obs.worker_running_throughout
+        and obs.worker_restart_count == 0
+        and cancels_ok
+        and resume_ok
+        and obs.task_status == 'COMPLETED'
+        and obs.task_result_matched
+        and obs.task_attempts == 1
+    )
+    if not ok:
+        return Verdict.RED, frag
+    if obs.actual_lock_s <= obs.no_tolerance_regain_bound_s:
+        return Verdict.INCONCLUSIVE, None
+    return Verdict.GREEN, frag
+
+
+def evaluate_l22_pause_subcase(obs: L22PauseSubcaseObservation) -> tuple[Verdict, str | None]:
+    """Evaluate L22 ``db.pause`` sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then RED or separation-gated GREEN. Pure."""
+    if obs.setup_failed:
+        return Verdict.SETUP_FAILED, None
+
+    if (
+        not obs.paused_initial
+        or not obs.paused_before_unpause
+        or obs.probe_initial is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+        or obs.probe_before_unpause is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+        or not obs.mode_proven
+        or obs.pre_fault_beats_count < obs.min_pre_fault_beats
+        or obs.beats_during_pause_count != 0
+        or obs.actual_pause_s < (obs.pause_target_s - obs.pause_duration_tolerance_s)
+        or obs.actual_pause_s > (obs.pause_target_s + obs.pause_overflow_max_s)
+        or (obs.actual_pause_s + obs.declared_tolerance_margin_s) > obs.outage_tolerance_s
+        or (obs.actual_pause_s + obs.regain_bound_margin_s) > obs.regain_bound_s
+        or (not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE)
+        or not obs.reaper_running_after
+        or obs.reaper_restart_count != 0
+    ):
+        return Verdict.INCONCLUSIVE, None
+
+    frag = (
+        f'db_pause({obs.actual_pause_s}s,O={obs.no_tolerance_regain_bound_s:g}s,'
+        f'T={obs.outage_tolerance_s:g}s,RB={obs.regain_bound_s:g}s,'
+        f'probes={obs.probe_initial.value}+{obs.probe_before_unpause.value},'
+        f'pre_beats={obs.pre_fault_beats_count},during_beats={obs.beats_during_pause_count},'
+        f'resume={obs.first_beat_after_unpause_s}s<={obs.beat_resume_upper_bound_s:g}s,'
+        f'post_beats={obs.post_unpause_beats_count},'
+        f'worker_alive={obs.worker_running_throughout},restarts={obs.worker_restart_count},'
+        f'status={obs.task_status},att={obs.task_attempts})'
+    )
+
+    resume_ok = (
+        obs.post_unpause_beats_count >= obs.min_post_unpause_beats
+        and obs.first_beat_after_unpause_s is not None
+        and 0.0 <= obs.first_beat_after_unpause_s <= obs.beat_resume_upper_bound_s
+    )
+    ok = (
+        obs.worker_running_throughout
+        and obs.worker_restart_count == 0
+        and resume_ok
+        and obs.task_status == 'COMPLETED'
+        and obs.task_result_matched
+        and obs.task_attempts == 1
+    )
+    if not ok:
+        return Verdict.RED, frag
+    if obs.actual_pause_s <= obs.no_tolerance_regain_bound_s:
+        return Verdict.INCONCLUSIVE, None
+    return Verdict.GREEN, frag
+
+
+def decide_l22_verdict(obs: L22Observation) -> VerdictDecision:
+    """Decide L22 verdict across ``db.lock`` and ``db.pause`` below tolerance. Pure.
+
+    Evaluates each sub-case independently so a proven RED in one sub-case is never
+    hidden by INCONCLUSIVE or SETUP_FAILED in its sibling. Operational harness errors
+    after fault injection map to INCONCLUSIVE rather than SETUP_FAILED.
+    """
+    if (
+        obs.lock_case is None
+        and obs.pause_case is None
+        and obs.lock_post_fault_error is None
+        and obs.pause_post_fault_error is None
+    ):
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
+    verdicts: list[Verdict] = []
+    proof_parts: list[str] = []
+
+    if obs.lock_case is None:
+        verdicts.append(
+            Verdict.INCONCLUSIVE if obs.lock_post_fault_error is not None else Verdict.SETUP_FAILED,
+        )
+    else:
+        v, frag = evaluate_l22_lock_subcase(obs.lock_case)
+        verdicts.append(v)
+        if frag is not None:
+            proof_parts.append(frag)
+
+    if obs.pause_case is None:
+        verdicts.append(
+            Verdict.INCONCLUSIVE
+            if obs.pause_post_fault_error is not None
+            else Verdict.SETUP_FAILED,
+        )
+    else:
+        v, frag = evaluate_l22_pause_subcase(obs.pause_case)
+        verdicts.append(v)
+        if frag is not None:
+            proof_parts.append(frag)
+
+    proof = 'below_tolerance:' + ';'.join(proof_parts) if proof_parts else None
+    if Verdict.RED in verdicts:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    if Verdict.SETUP_FAILED in verdicts:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
+    if Verdict.INCONCLUSIVE in verdicts:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L23: Online migration DDL behind a long reader (55P03, LockWaitExhausted, 1ms floor)
+# --------------------------------------------------------------------------- #
+
+PG_LOCK_NOT_AVAILABLE_SQLSTATE: Final = '55P03'
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaInitFailureSummary:
+    """Structured classification of a ``DatabaseOperationFailed`` returned by schema init."""
+
+    is_schema_init_failed: bool
+    retryable: bool
+    sqlstate: str | None
+
+
+def extract_schema_init_failure(err: object) -> SchemaInitFailureSummary:
+    """Extract ``SCHEMA_INIT_FAILED`` code, ``retryable``, and structured ``CoreServerError.sqlstate``. Pure.
+
+    Matches structured ``sqlstate`` from ``err.failure_cause()`` only — never matches
+    error message text substrings.
+    """
+    code = getattr(err, 'code', None)
+    code_val = code.value if hasattr(code, 'value') else code
+    is_schema_init_failed = str(code_val) == 'SCHEMA_INIT_FAILED'
+    retryable = bool(getattr(err, 'retryable', False))
+    sqlstate: str | None = None
+    failure_cause_fn = getattr(err, 'failure_cause', None)
+    cause = failure_cause_fn() if callable(failure_cause_fn) else getattr(err, 'cause', None)
+    raw_sqlstate = getattr(cause, 'sqlstate', None)
+    if isinstance(raw_sqlstate, str) and raw_sqlstate:
+        sqlstate = raw_sqlstate
+    return SchemaInitFailureSummary(
+        is_schema_init_failed=is_schema_init_failed,
+        retryable=retryable,
+        sqlstate=sqlstate,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class DdlWaitEpisode:
+    """One ``AccessExclusiveLock`` wait episode of an Online migration observed on PostgreSQL's clock."""
+
+    pid: int
+    xact_start_epoch: float
+    query_start_epoch: float | None
+    first_seen_epoch: float
+    last_seen_epoch: float
+    gone_epoch: float
+
+    @property
+    def duration_s(self) -> float:
+        """Elapsed wait from ``query_start`` (or ``first_seen``) to first-seen-gone on PG clock."""
+        start = self.query_start_epoch if self.query_start_epoch is not None else self.first_seen_epoch
+        return round(max(0.0, self.gone_epoch - start), 3)
+
+    @property
+    def observed_span_s(self) -> float:
+        """Elapsed span from first to last ``pg_locks`` observation on PG clock."""
+        return round(max(0.0, self.last_seen_epoch - self.first_seen_epoch), 3)
+
+
+@dataclass(frozen=True, slots=True)
+class L23ExhaustedSubcaseObservation:
+    """Observed facts for L23 sub-case 1: persistent reader exhausts 5 runs of Online migration 1014.
+
+    Runner beats and worker fail-closed are not exercised by this fault (migration 1014 locks its
+    own table rather than ``horsies_tasks`` / ``horsies_heartbeats``) and are excluded from proven
+    verdict assertions.
+    """
+
+    expected_lock_wait_s: float
+    install_max_attempts: int
+    elapsed_lower_bound_s: float
+    elapsed_upper_bound_s: float
+    elapsed_s: float
+    rewound_to_version: int
+    expected_rewound_version: int
+    reader_lock_granted: bool
+    live_worker_tolerances_ms: tuple[int | None, ...]
+    expected_live_worker_tolerance_ms: int
+    ddl_wait_episodes_observed: int
+    ddl_episode_durations_s: tuple[float, ...]
+    episode_duration_lower_bound_s: float
+    episode_duration_upper_bound_s: float
+    queued_keyed_send_blocked_proven: bool
+    queued_keyed_send_succeeded: bool
+    queued_keyed_send_elapsed_s: float | None
+    queued_keyed_send_upper_bound_s: float
+    install_returned_err: bool
+    install_failure_is_schema_init: bool
+    install_failure_retryable: bool
+    install_failure_sqlstate: str | None
+    migrations_max_version_after: int
+    worker_running_throughout: bool
+    worker_exit_code: int | None
+    reaper_running_after: bool
+    reaper_restart_count: int
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L23RetrySubcaseObservation:
+    """Observed facts for L23 sub-case 2: reader ends after run 1's 55P03 wait -> retry succeeds."""
+
+    rewound_to_version: int
+    expected_rewound_version: int
+    reader_lock_granted: bool
+    first_wait_episode_completed_before_release: bool
+    install_succeeded: bool
+    migrations_max_version_after: int
+    expected_final_version: int
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L23ZeroToleranceSubcaseObservation:
+    """Observed facts for L23 sub-case 3: live worker with ``OutageTolerance.none()`` (T=0) -> 1ms floor."""
+
+    rewound_to_version: int
+    expected_rewound_version: int
+    reader_lock_granted: bool
+    zero_tol_worker_live_and_recorded_zero: bool
+    install_returned_err: bool
+    install_failure_is_schema_init: bool
+    install_failure_retryable: bool
+    install_failure_sqlstate: str | None
+    elapsed_s: float
+    floor_elapsed_lower_bound_s: float
+    floor_elapsed_upper_bound_s: float
+    migrations_max_version_after: int
+    zero_tol_worker_exit_code: int | None
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L23Observation:
+    """Combined L23 observation across persistent-reader exhaustion, retry recovery, and T=0 1ms floor."""
+
+    exhausted_case: L23ExhaustedSubcaseObservation | None
+    retry_case: L23RetrySubcaseObservation | None
+    zero_tol_case: L23ZeroToleranceSubcaseObservation | None
+    exhausted_post_fault_error: str | None = None
+    retry_post_fault_error: str | None = None
+    zero_tol_post_fault_error: str | None = None
+
+
+def evaluate_l23_exhausted_subcase(
+    obs: L23ExhaustedSubcaseObservation,
+) -> tuple[Verdict, str | None]:
+    """Evaluate L23 persistent-reader exhaustion sub-case independently. Pure."""
+    if obs.setup_failed:
+        return Verdict.SETUP_FAILED, None
+
+    tolerances_valid = bool(obs.live_worker_tolerances_ms) and all(
+        t == obs.expected_live_worker_tolerance_ms for t in obs.live_worker_tolerances_ms
+    )
+    if (
+        obs.rewound_to_version != obs.expected_rewound_version
+        or not obs.reader_lock_granted
+        or not tolerances_valid
+        or obs.ddl_wait_episodes_observed < 1
+        or not obs.queued_keyed_send_blocked_proven
+        or (not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE)
+        or not obs.reaper_running_after
+        or obs.reaper_restart_count != 0
+    ):
+        return Verdict.INCONCLUSIVE, None
+
+    frag = (
+        f'exhausted(wait={obs.expected_lock_wait_s:g}s,'
+        f'episodes={obs.ddl_wait_episodes_observed}/{obs.install_max_attempts},'
+        f'ep_dur={list(obs.ddl_episode_durations_s)}s'
+        f'in[{obs.episode_duration_lower_bound_s:g},{obs.episode_duration_upper_bound_s:g}],'
+        f'elapsed={obs.elapsed_s}sin[{obs.elapsed_lower_bound_s:g},{obs.elapsed_upper_bound_s:g}],'
+        f'sqlstate={obs.install_failure_sqlstate},retryable={obs.install_failure_retryable},'
+        f'queued_send_ok={obs.queued_keyed_send_succeeded}@{obs.queued_keyed_send_elapsed_s}s,'
+        f'max_ver={obs.migrations_max_version_after})'
+    )
+
+    elapsed_ok = obs.elapsed_lower_bound_s <= obs.elapsed_s <= obs.elapsed_upper_bound_s
+    episodes_durations_ok = (
+        len(obs.ddl_episode_durations_s) == obs.install_max_attempts
+        and all(
+            obs.episode_duration_lower_bound_s <= dur <= obs.episode_duration_upper_bound_s
+            for dur in obs.ddl_episode_durations_s
+        )
+    )
+    send_ok = (
+        obs.queued_keyed_send_succeeded
+        and obs.queued_keyed_send_elapsed_s is not None
+        and obs.queued_keyed_send_elapsed_s <= obs.queued_keyed_send_upper_bound_s
+    )
+    ok = (
+        obs.install_returned_err
+        and obs.install_failure_is_schema_init
+        and obs.install_failure_retryable
+        and obs.install_failure_sqlstate == PG_LOCK_NOT_AVAILABLE_SQLSTATE
+        and obs.ddl_wait_episodes_observed == obs.install_max_attempts
+        and episodes_durations_ok
+        and elapsed_ok
+        and obs.migrations_max_version_after == obs.expected_rewound_version
+        and send_ok
+    )
+    return (Verdict.GREEN if ok else Verdict.RED), frag
+
+
+def evaluate_l23_retry_subcase(obs: L23RetrySubcaseObservation) -> tuple[Verdict, str | None]:
+    """Evaluate L23 reader-releases-and-retry-succeeds sub-case independently. Pure."""
+    if obs.setup_failed:
+        return Verdict.SETUP_FAILED, None
+
+    if (
+        obs.rewound_to_version != obs.expected_rewound_version
+        or not obs.reader_lock_granted
+        or not obs.first_wait_episode_completed_before_release
+    ):
+        return Verdict.INCONCLUSIVE, None
+
+    frag = (
+        f'retry_ok(first_55P03_wait_done={obs.first_wait_episode_completed_before_release},'
+        f'installed={obs.install_succeeded},'
+        f'max_ver={obs.migrations_max_version_after}/{obs.expected_final_version})'
+    )
+    ok = (
+        obs.install_succeeded
+        and obs.migrations_max_version_after == obs.expected_final_version
+    )
+    return (Verdict.GREEN if ok else Verdict.RED), frag
+
+
+def evaluate_l23_zero_tolerance_subcase(
+    obs: L23ZeroToleranceSubcaseObservation,
+) -> tuple[Verdict, str | None]:
+    """Evaluate L23 ``T=0`` (``OutageTolerance.none()``) 1ms floor sub-case independently. Pure."""
+    if obs.setup_failed:
+        return Verdict.SETUP_FAILED, None
+
+    if (
+        obs.rewound_to_version != obs.expected_rewound_version
+        or not obs.reader_lock_granted
+        or not obs.zero_tol_worker_live_and_recorded_zero
+    ):
+        return Verdict.INCONCLUSIVE, None
+
+    frag = (
+        f't0_1ms_floor(sqlstate={obs.install_failure_sqlstate},'
+        f'retryable={obs.install_failure_retryable},'
+        f'elapsed={obs.elapsed_s}sin[{obs.floor_elapsed_lower_bound_s:g},'
+        f'{obs.floor_elapsed_upper_bound_s:g}],'
+        f'max_ver={obs.migrations_max_version_after},'
+        f'zero_worker_exit={obs.zero_tol_worker_exit_code})'
+    )
+    ok = (
+        obs.install_returned_err
+        and obs.install_failure_is_schema_init
+        and obs.install_failure_retryable
+        and obs.install_failure_sqlstate == PG_LOCK_NOT_AVAILABLE_SQLSTATE
+        and obs.floor_elapsed_lower_bound_s <= obs.elapsed_s <= obs.floor_elapsed_upper_bound_s
+        and obs.migrations_max_version_after == obs.expected_rewound_version
+        and obs.zero_tol_worker_exit_code == 0
+    )
+    return (Verdict.GREEN if ok else Verdict.RED), frag
+
+
+def decide_l23_verdict(obs: L23Observation) -> VerdictDecision:
+    """Decide L23 verdict across persistent-reader exhaustion, retry recovery, and T=0 1ms floor. Pure."""
+    if (
+        obs.exhausted_case is None
+        and obs.retry_case is None
+        and obs.zero_tol_case is None
+        and obs.exhausted_post_fault_error is None
+        and obs.retry_post_fault_error is None
+        and obs.zero_tol_post_fault_error is None
+    ):
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
+    verdicts: list[Verdict] = []
+    proof_parts: list[str] = []
+
+    for case, post_err, evaluator in (
+        (obs.exhausted_case, obs.exhausted_post_fault_error, evaluate_l23_exhausted_subcase),
+        (obs.retry_case, obs.retry_post_fault_error, evaluate_l23_retry_subcase),
+        (obs.zero_tol_case, obs.zero_tol_post_fault_error, evaluate_l23_zero_tolerance_subcase),
+    ):
+        if case is None:
+            verdicts.append(
+                Verdict.INCONCLUSIVE if post_err is not None else Verdict.SETUP_FAILED,
+            )
+        else:
+            v, frag = evaluator(case)  # type: ignore[operator]
+            verdicts.append(v)
+            if frag is not None:
+                proof_parts.append(frag)
+
+    proof = 'ddl_behind_reader:' + ';'.join(proof_parts) if proof_parts else None
+    if Verdict.RED in verdicts:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    if Verdict.SETUP_FAILED in verdicts:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
+    if Verdict.INCONCLUSIVE in verdicts:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L20 & L21: Graceful drain under SIGTERM in outage, and past-regain-bound
+# --------------------------------------------------------------------------- #
+
+
+class RecoveryEvidenceKind(str, Enum):
+    """Closed classification of stale-running recovery evidence from public ``TaskError.data``."""
+
+    OWNER_GONE = 'OWNER_GONE'
+    BEAT_AGE = 'BEAT_AGE'
+    UNKNOWN = 'UNKNOWN'
+    NOT_FAILED = 'NOT_FAILED'
+
+
+def classify_recovery_evidence(
+    error_code: str | None,
+    error_data: Mapping[str, object] | None,
+) -> RecoveryEvidenceKind:
+    """Classify public ``WORKER_CRASHED`` recovery evidence from ``TaskError.data``. Pure.
+
+    ``core/src/worker/recovery/owner_gone.rs`` records ``liveness_lock_free_since``;
+    ``core/src/worker/recovery.rs`` (beat-age) records ``stale_threshold_ms``.
+    """
+    if error_code != 'WORKER_CRASHED':
+        return RecoveryEvidenceKind.NOT_FAILED
+    if not isinstance(error_data, Mapping):
+        return RecoveryEvidenceKind.UNKNOWN
+    has_owner_gone = 'liveness_lock_free_since' in error_data
+    has_beat_age = 'stale_threshold_ms' in error_data
+    if has_owner_gone and not has_beat_age:
+        return RecoveryEvidenceKind.OWNER_GONE
+    if has_beat_age and not has_owner_gone:
+        return RecoveryEvidenceKind.BEAT_AGE
+    return RecoveryEvidenceKind.UNKNOWN
+
+
+_RFC3339_FRAC_RE: Final = re.compile(r'(\.\d{6})\d+(?=[Zz]|[+-]\d{2}:\d{2}$)')
+_MIN_VALID_EPOCH_YEAR: Final = 2000
+
+
+def parse_rfc3339_utc_epoch(raw: object) -> float | None:
+    """Parse a timezone-aware RFC3339 / ISO-8601 timestamp string into a UTC POSIX epoch float. Pure.
+
+    Truncates sub-microsecond fractional digits (e.g. Docker nanosecond timestamps) and rejects
+    naive timestamps or sentinel zero timestamps (e.g. Docker's ``0001-01-01T00:00:00Z``).
+    """
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    normalized = _RFC3339_FRAC_RE.sub(r'\1', text)
+    if normalized.endswith(('Z', 'z')):
+        normalized = normalized[:-1] + '+00:00'
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None or dt.year < _MIN_VALID_EPOCH_YEAR:
+        return None
+    return dt.timestamp()
+
+
+def parse_owner_gone_lock_free_epoch(error_data: Mapping[str, object] | None) -> float | None:
+    """Parse public ``TaskError.data['liveness_lock_free_since']`` as a UTC epoch float. Pure."""
+    if not isinstance(error_data, Mapping):
+        return None
+    return parse_rfc3339_utc_epoch(error_data.get('liveness_lock_free_since'))
+
+
+def parse_docker_rfc3339_epoch(raw: str | None) -> float | None:
+    """Parse a Docker Engine RFC3339 timestamp (e.g. ``ContainerState.finished_at``) into UTC epoch. Pure."""
+    return parse_rfc3339_utc_epoch(raw)
+
+
+def attempt_recorded_by_kind(phases: object) -> str | None:
+    """Extract ``recorded_by.kind`` (``'worker'``, ``'recovery'``, ``'cancel'``) from public ``AttemptPhasesInfo``. Pure."""
+    if getattr(phases, 'kind', None) != 'captured':
+        return None
+    recorded_by = getattr(phases, 'recorded_by', None)
+    kind = getattr(recorded_by, 'kind', None)
+    return str(kind) if isinstance(kind, str) and kind else None
+
+
+@dataclass(frozen=True, slots=True)
+class L20Observation:
+    """Observed external facts for L20 (``task-end-survives-outage/sigterm-in-outage``)."""
+
+    expected_tasks: int
+    nominal_outage_s: float
+    outage_tolerance_s: float
+    refuse_proxies_disabled_initial: bool
+    refuse_proxies_disabled_before_restore: bool
+    pre_outage_backends_connected: bool
+    refuse_backends_dropped_to_zero: bool
+    refuse_backends_zero_before_restore: bool
+    mode_proven: bool
+    marker_ids_match_sent: bool
+    started_before_fault_proven: bool
+    worker_running_before_sigterm: bool
+    metrics_scraped_before_sigterm: bool
+    held_ends_before_sigterm: int
+    metrics_scraped_at_sigterm: bool
+    held_ends_at_sigterm: int
+    sigterm_offset_s: float | None
+    sigterm_offset_lower_bound_s: float
+    sigterm_offset_upper_bound_s: float
+    post_sigterm_outage_s: float | None
+    post_sigterm_outage_min_s: float
+    actual_outage_s: float | None
+    outage_duration_tolerance_s: float
+    outage_overflow_max_s: float
+    declared_tolerance_margin_s: float
+    worker_stayed_running_until_restore: bool
+    worker_entered_stopping_during_outage: bool
+    metrics_scraped_after_sigterm: bool
+    held_ends_after_sigterm_max: int
+    metrics_scraped_before_restore: bool
+    held_ends_before_restore: int
+    worker_exited: bool
+    worker_exit_code: int | None
+    worker_restart_count: int
+    stop_duration_s: float | None
+    worker_stop_bound_s: float
+    exit_after_restore_s: float | None
+    reaper_running_after: bool
+    reaper_restart_count: int
+    terminal_epochs_proven: bool
+    completed_during_outage: bool
+    completed_before_worker_exit_proven: bool
+    never_terminal_count: int
+    completed_count: int
+    verified_results_count: int
+    result_mismatches_count: int
+    single_attempt_tasks_count: int
+    worker_recorded_tasks_count: int
+    setup_failed: bool = False
+    post_fault_error: str | None = None
+
+
+def decide_l20_verdict(obs: L20Observation) -> VerdictDecision:
+    """Decide L20 verdict (SIGTERM 1s into a short DB refusal with held ends). Pure.
+
+    Checks SETUP_FAILED, then INCONCLUSIVE (post-fault operational harness error, fault proof,
+    timing windows, held-ends precondition at SIGTERM instant, missed window, external SIGKILL 137)
+    before RED (early exit before restore, dropped held ends before restore, non-zero exit code,
+    exceeding derived worker stop bound, lost/mismatched/retried outcomes, or commit after worker exit).
+    """
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+    if obs.expected_tasks < 1:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    if obs.post_fault_error is not None:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    # INCONCLUSIVE checks before RED.
+    if (
+        not obs.refuse_proxies_disabled_initial
+        or not obs.refuse_proxies_disabled_before_restore
+        or not obs.pre_outage_backends_connected
+        or not obs.refuse_backends_dropped_to_zero
+        or not obs.refuse_backends_zero_before_restore
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        not obs.mode_proven
+        or not obs.marker_ids_match_sent
+        or not obs.started_before_fault_proven
+        or not obs.worker_running_before_sigterm
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        not obs.metrics_scraped_before_sigterm
+        or obs.held_ends_before_sigterm < obs.expected_tasks
+        or not obs.metrics_scraped_at_sigterm
+        or obs.held_ends_at_sigterm < obs.expected_tasks
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        obs.sigterm_offset_s is None
+        or obs.sigterm_offset_s < obs.sigterm_offset_lower_bound_s
+        or obs.sigterm_offset_s > obs.sigterm_offset_upper_bound_s
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        obs.post_sigterm_outage_s is None
+        or obs.post_sigterm_outage_s < obs.post_sigterm_outage_min_s
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        obs.actual_outage_s is None
+        or obs.actual_outage_s < (obs.nominal_outage_s - obs.outage_duration_tolerance_s)
+        or obs.actual_outage_s > (obs.nominal_outage_s + obs.outage_overflow_max_s)
+        or (obs.actual_outage_s + obs.declared_tolerance_margin_s) > obs.outage_tolerance_s
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if obs.worker_exited and obs.worker_exit_code == SIGKILL_EXIT_CODE:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if not obs.reaper_running_after or obs.reaper_restart_count != 0:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if obs.completed_count > 0 and not obs.terminal_epochs_proven:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if obs.completed_during_outage:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'db_refuse_sigterm:outage={obs.actual_outage_s}s(sigterm@{obs.sigterm_offset_s}s,'
+        f'post_sigterm={obs.post_sigterm_outage_s}s),'
+        f'pg_backends=0_start_and_pre_restore,'
+        f'held_ends={obs.held_ends_before_sigterm}@{obs.held_ends_at_sigterm}'
+        f'->max={obs.held_ends_after_sigterm_max}->pre_restore={obs.held_ends_before_restore}'
+        f'/{obs.expected_tasks},'
+        f'stopping_probe={obs.worker_entered_stopping_during_outage},'
+        f'stayed_until_restore={obs.worker_stayed_running_until_restore},'
+        f'exit={obs.worker_exit_code}@stop={obs.stop_duration_s}s<='
+        f'{obs.worker_stop_bound_s:g}s(after_restore={obs.exit_after_restore_s}s),'
+        f'completed={obs.completed_count}/{obs.expected_tasks},'
+        f'verified={obs.verified_results_count}/{obs.expected_tasks},'
+        f'single_att={obs.single_attempt_tasks_count}/{obs.expected_tasks},'
+        f'worker_rec={obs.worker_recorded_tasks_count}/{obs.expected_tasks},'
+        f'before_exit={obs.completed_before_worker_exit_proven},'
+        f'restarts={obs.worker_restart_count}'
+    )
+
+    ok = (
+        obs.worker_stayed_running_until_restore
+        and obs.worker_entered_stopping_during_outage
+        and obs.metrics_scraped_after_sigterm
+        and obs.held_ends_after_sigterm_max >= obs.expected_tasks
+        and obs.metrics_scraped_before_restore
+        and obs.held_ends_before_restore >= obs.expected_tasks
+        and obs.worker_exited
+        and obs.worker_exit_code == 0
+        and obs.worker_restart_count == 0
+        and obs.stop_duration_s is not None
+        and obs.stop_duration_s <= obs.worker_stop_bound_s
+        and obs.exit_after_restore_s is not None
+        and obs.exit_after_restore_s >= 0.0
+        and obs.never_terminal_count == 0
+        and obs.completed_count == obs.expected_tasks
+        and obs.verified_results_count == obs.expected_tasks
+        and obs.result_mismatches_count == 0
+        and obs.single_attempt_tasks_count == obs.expected_tasks
+        and obs.worker_recorded_tasks_count == obs.expected_tasks
+        and obs.completed_before_worker_exit_proven
+    )
+    if not ok:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+@dataclass(frozen=True, slots=True)
+class L21Observation:
+    """Observed external facts for L21 (``task-end-survives-outage/past-regain-bound``)."""
+
+    expected_tasks: int
+    regain_bound_s: float
+    owner_gone_span_s: float
+    exit_lower_bound_s: float
+    exit_upper_bound_s: float
+    outage_past_rb_min_extra_s: float
+    outage_duration_s: float
+    refuse_proxies_disabled_initial: bool
+    refuse_proxies_disabled_at_exit_or_cutoff: bool
+    pre_outage_backends_connected: bool
+    refuse_backends_dropped_to_zero: bool
+    refuse_backends_zero_while_alive: bool
+    mode_proven: bool
+    marker_ids_match_sent: bool
+    returning_markers_match_sent: bool
+    started_before_fault_proven: bool
+    metrics_scraped_before_exit: bool
+    held_ends_before_exit: int
+    ended_bodies_count_before_exit: int
+    live_tasks_at_fault: int
+    worker_exited_during_fault: bool
+    worker_exit_code: int | None
+    worker_restart_count: int
+    time_to_worker_exit_s: float | None
+    pg_worker_exit_epoch: float | None
+    peer_recovered_while_worker_alive: bool
+    recovered_before_exit_count: int
+    recovered_in_ambiguous_exit_slice_count: int
+    recovered_after_exit_count: int
+    terminal_epochs_proven: bool
+    never_recovered_count: int
+    recovered_count: int
+    worker_crashed_count: int
+    single_attempt_tasks_count: int
+    recovery_recorded_tasks_count: int
+    owner_gone_evidence_count: int
+    owner_gone_lock_free_epochs_parsed_count: int
+    owner_gone_not_eligible_before_exit_count: int
+    owner_gone_terminal_after_span_count: int
+    beat_age_evidence_count: int
+    evidence_kinds: tuple[RecoveryEvidenceKind, ...]
+    reaper_running_after: bool
+    reaper_restart_count: int
+    setup_failed: bool = False
+    post_fault_error: str | None = None
+
+
+def decide_l21_verdict(obs: L21Observation) -> VerdictDecision:
+    """Decide L21 verdict (db.refuse > RB with only held ends). Pure.
+
+    Strictly requires BOTH:
+    (a) worker exits 79 within ``[exit_lower_bound_s, exit_upper_bound_s]`` while holding only ends
+        (zero running child bodies proven via returning markers + ``horsies_task_run_duration_seconds_count``);
+    (b) peer recovery happens strictly AFTER worker exit 79, never before, with public
+        ``RecoveryEvidenceKind.OWNER_GONE`` and public ordering proof from
+        ``TaskError.data['liveness_lock_free_since']`` using the profile's ``owner_gone_span_s``:
+        ``liveness_lock_free_since + owner_gone_span_s > pg_worker_exit_epoch`` AND
+        ``terminal_epoch >= liveness_lock_free_since + owner_gone_span_s - tolerance``.
+
+    Terminal commits inside the ambiguous ``(pg_last_alive_epoch, pg_worker_exit_epoch]`` poll slice
+    or unproven OWNER_GONE ordering bounds return ``INCONCLUSIVE`` rather than false ``RED`` or false ``GREEN``.
+    """
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+    if obs.expected_tasks < 1:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    if obs.post_fault_error is not None:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    # INCONCLUSIVE checks before RED.
+    if (
+        not obs.refuse_proxies_disabled_initial
+        or not obs.refuse_proxies_disabled_at_exit_or_cutoff
+        or not obs.pre_outage_backends_connected
+        or not obs.refuse_backends_dropped_to_zero
+        or not obs.refuse_backends_zero_while_alive
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        not obs.mode_proven
+        or not obs.marker_ids_match_sent
+        or not obs.returning_markers_match_sent
+        or not obs.started_before_fault_proven
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        not obs.metrics_scraped_before_exit
+        or obs.held_ends_before_exit != obs.expected_tasks
+        or obs.ended_bodies_count_before_exit != obs.expected_tasks
+        or obs.live_tasks_at_fault != obs.expected_tasks
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if obs.worker_exited_during_fault and obs.worker_exit_code == SIGKILL_EXIT_CODE:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if obs.worker_exited_during_fault and (
+        obs.time_to_worker_exit_s is None or obs.pg_worker_exit_epoch is None
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if (
+        not obs.worker_exited_during_fault
+        and obs.outage_duration_s < (obs.regain_bound_s + obs.outage_past_rb_min_extra_s)
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if not obs.reaper_running_after or obs.reaper_restart_count != 0:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    if obs.recovered_count > 0 and not obs.terminal_epochs_proven:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    evidence_summary = ','.join(e.value for e in obs.evidence_kinds) or 'NONE'
+    proof = (
+        f'db_refuse_past_rb:held_only={obs.held_ends_before_exit}/{obs.live_tasks_at_fault}'
+        f'(ended_bodies={obs.ended_bodies_count_before_exit}),'
+        f'pg_backends=0_start_and_while_alive,'
+        f'exit={obs.worker_exit_code}@{obs.time_to_worker_exit_s}s'
+        f'in[{obs.exit_lower_bound_s:g},{obs.exit_upper_bound_s:g}](RB={obs.regain_bound_s:g}s),'
+        f'peer_before_exit={obs.peer_recovered_while_worker_alive or obs.recovered_before_exit_count > 0}'
+        f'(before={obs.recovered_before_exit_count},ambiguous={obs.recovered_in_ambiguous_exit_slice_count},'
+        f'after={obs.recovered_after_exit_count}),'
+        f'recovered={obs.recovered_count}/{obs.expected_tasks},'
+        f'crashed={obs.worker_crashed_count}/{obs.expected_tasks},'
+        f'owner_gone={obs.owner_gone_evidence_count}/{obs.expected_tasks}'
+        f'(span={obs.owner_gone_span_s:g}s,parsed={obs.owner_gone_lock_free_epochs_parsed_count},'
+        f'ineligible_before_exit={obs.owner_gone_not_eligible_before_exit_count},'
+        f'after_span={obs.owner_gone_terminal_after_span_count}),'
+        f'beat_age={obs.beat_age_evidence_count}/{obs.expected_tasks},'
+        f'evidence=[{evidence_summary}],'
+        f'single_att={obs.single_attempt_tasks_count}/{obs.expected_tasks},'
+        f'recovery_rec={obs.recovery_recorded_tasks_count}/{obs.expected_tasks},'
+        f'restarts={obs.worker_restart_count}'
+    )
+
+    exit_timing_ok = (
+        obs.time_to_worker_exit_s is not None
+        and obs.exit_lower_bound_s <= obs.time_to_worker_exit_s <= obs.exit_upper_bound_s
+    )
+    proven_product_failure = (
+        not obs.worker_exited_during_fault
+        or obs.worker_exit_code != LIVENESS_LOCK_LOST_EXIT_CODE
+        or obs.worker_restart_count != 0
+        or not exit_timing_ok
+        or obs.peer_recovered_while_worker_alive
+        or obs.recovered_before_exit_count > 0
+        or obs.never_recovered_count > 0
+        or obs.recovered_count != obs.expected_tasks
+        or obs.worker_crashed_count != obs.expected_tasks
+        or obs.single_attempt_tasks_count != obs.expected_tasks
+        or obs.recovery_recorded_tasks_count != obs.expected_tasks
+        or obs.owner_gone_evidence_count != obs.expected_tasks
+    )
+    if proven_product_failure:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    # Ambiguous poll-slice commit or unproven OWNER_GONE ordering under profile span -> INCONCLUSIVE.
+    if (
+        obs.recovered_in_ambiguous_exit_slice_count > 0
+        or obs.recovered_after_exit_count != obs.expected_tasks
+        or obs.owner_gone_lock_free_epochs_parsed_count != obs.expected_tasks
+        or obs.owner_gone_not_eligible_before_exit_count != obs.expected_tasks
+        or obs.owner_gone_terminal_after_span_count != obs.expected_tasks
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)

@@ -26,6 +26,10 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L15-{python,rust,ts}-{cold,refuse,pause} | Observe-only mounted monitoring web UI (`/monitoring`) and standalone `horsies metrics` fleet collector under cold-boot `db.refuse`, warm `db.refuse` (`web-pg` disabled + 0 backends), and warm `db.pause` (`docker pause postgres` + unresponsive `SELECT 1` probe) — proves HTTP 503 within lower/upper bounds, `schema_state != ABSENT` (`UNKNOWN` when cold, retained `MATCH` when warm), zero DDL via PostgreSQL `ddl_command_start` event trigger, per-query fleet error counter growth, and zero-restart recovery | Python, Rust, TypeScript | No |
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
+| L20 | `SIGTERM` 1s into a short `db.refuse` outage (fast 3s / default-bounds 15s) with 4 `ISOLATED` held ends (`task-end-survives-outage/sigterm-in-outage`) — proves worker enters stopping state without early exit, keeps held ends through outage, commits every result once with exact match, and exits `0` within derived `worker_stop_bound` | Python | Yes (`default-bounds`) |
+| L21 | `db.refuse` longer than derived `regain_bound` with only `ISOLATED` held ends (`task-end-survives-outage/past-regain-bound`) — strictly requires exit `79` within `RB` and peer `OWNER_GONE` recovery (`TaskError.data['liveness_lock_free_since']`) strictly after exit `79`, never before | Python | Yes (`default-bounds`) |
+| L22 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` and `docker pause postgres` shorter than declared tolerance (`O < fault < T < RB`; calibrated at `default-bounds` 45s vs `O=35s`, `T=60s`, `RB=95s`; `fast` runs 6s and reports `INCONCLUSIVE` when passing because `T=8s <= O=17s`) (`worker-fails-closed/below-tolerance`) — proves no fail-closed stop, blocked runner beats cancel within `[I - 0.25s, I + E]` with `cancel_to_reply = max(0, (gone_epoch - query_start_epoch) - I)` (includes 50ms poll lag), zero beats during fault, and resumption after lock/pause ends | Python | Yes (`default-bounds`) |
+| L23 | Open reader holding `AccessShareLock` on `horsies_key_reservations` while embedded `Online` migration `1014` waits for `AccessExclusiveLock` (`worker-fails-closed/ddl-behind-reader`) — proves `55P03` lock-timeout give-up, exact 5 wait episodes with per-episode PG-clock bounds, queued keyed-send unblock, automatic retry on reader end, `LockWaitExhausted` (`55P03`, `retryable=True`) after 5 runs, and `T=0` (`OutageTolerance.none()` inside Compose `runner` container) `1ms` floor (`[0.2s, 10s]`, never `lock_timeout=0`); runner beats (`horsies_heartbeats`/`horsies_tasks`) and worker fail-closed are not exercised (`Exclusive` migrations touching `horsies_tasks` not covered) | Python | Yes (`default-bounds`) |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
 | L37-rust-L2 / L37-ts-L2 | Rust and TypeScript worker images: `SIGKILL` during finalize commit (`task-end-survives-outage/kill-in-finalize`) | Rust, TypeScript | No |
 | L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/clients`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Rust, TypeScript | No |
@@ -57,9 +61,10 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | --- | --- | --- | --- |
 | `harness/db.py` | `wait_postgres`, `probe_postgres_liveness`, `install_ddl_guard`, `read_ddl_events`, `remove_ddl_guard`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*`, `pg_event_trigger`, `SELECT 1` | Harness test-isolation setup, cleanup, closed-result paused-server protocol liveness probe (`L1-pause`, `L15-*-pause`), and `ddl_command_start` zero-DDL event trigger proof (`L15-*-{cold,refuse,pause}`) |
 | `harness/db.py` | `fetch_external_write_summary` | `fault_fenced_*`, `fault_unfenced_writes` | External harness side-effect tables (user-domain store under test) |
-| `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `terminate_app_backends`, `terminate_app_backends_and_wait`, `list_advisory_lock_backend_pids`, `fetch_pg_clock_epoch`, `has_waiting_lock_on_table`, `ensure_hog_backends_cleared`, `ConnectionExhaustionHog` | `pg_stat_activity`, `pg_locks`, `pg_settings`, `clock_timestamp()`, `SHOW max_connections`, `SHOW superuser_reserved_connections` | PostgreSQL system catalogs and server clock used as external observables for backend readiness, dropped-connection/backend proof (`L36`, `L39`, `L39B`, `L44-socket`), `LISTEN` disconnect proof (`L16`), lock contention proof (`L17`), server-counted `max_connections` saturation and hog cleanup (`L40`), and server-keepalive advisory lock release and same-clock timestamps (`L44-net-cut`, `L44-silent-peer`) |
+| `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `terminate_app_backends`, `terminate_app_backends_and_wait`, `list_advisory_lock_backend_pids`, `fetch_pg_clock_epoch`, `has_waiting_lock_on_table`, `list_table_lock_waiters`, `list_online_ddl_lock_waiters`, `open_online_ddl_access_share_lock`, `has_granted_table_lock`, `ensure_hog_backends_cleared`, `ConnectionExhaustionHog` | `pg_stat_activity`, `pg_locks`, `pg_settings`, `clock_timestamp()`, `SHOW max_connections`, `SHOW superuser_reserved_connections`, `LOCK TABLE ... IN ACCESS SHARE MODE` | PostgreSQL system catalogs, lock acquisition (zero row reads), and server clock used as external observables for backend readiness, dropped-connection/backend proof (`L36`, `L39`, `L39B`, `L44-socket`), `LISTEN` disconnect proof (`L16`), lock contention and beat cancel-to-reply / DDL wait-episode proofs (`L17`, `L22`, `L23`), server-counted `max_connections` saturation and hog cleanup (`L40`), and server-keepalive advisory lock release and same-clock timestamps (`L44-net-cut`, `L44-silent-peer`) |
+| `harness/db.py` | `fetch_migration_max_version`, `rewind_migrations_from`, `verify_l23_restored_objects_present`, `fetch_live_worker_outage_tolerances_ms` | `horsies_migrations`, `horsies_worker_liveness`, `pg_locks`, `pg_class`, `pg_proc` | Harness setup/cleanup and live-worker tolerance readback for `L23` (`ddl-behind-reader`): rewinds bookkeeping rows from `1014` so the embedded `Online` migration runs through the real schema installer, verifies full chain and object restoration in cleanup, and confirms live worker recorded `outage_tolerance_ms` (including `0` for `OutageTolerance.none()`) |
 | `harness/db.py` | `read_server_tcp_keepalives`, `configure_server_tcp_keepalives`, `reset_server_tcp_keepalives` | PostgreSQL server GUCs (`ALTER SYSTEM` / `SHOW tcp_*`) | Server-side TCP keepalive fault configuration and verification in `L44-net-cut` and `L44-silent-peer` (`server_keepalive_off` vs `server_keepalive_on`); `ALTER SYSTEM` modifies `postgresql.auto.conf` of the shared Compose PostgreSQL server and is reset and verified back to defaults in `finally` and between every row |
-| `harness/db.py` | `fetch_runner_heartbeat_timestamps` | `horsies_heartbeats` | Per-task `role = 'runner'` heartbeat `sent_at` timestamps (PostgreSQL `NOW()` clock, 1-hour leaf retention floor) used in `L45` to measure head/inter-beat/tail gaps and lateness under container CPU starvation (no public monitoring API exposes raw heartbeat series) |
+| `harness/db.py` | `fetch_runner_heartbeat_timestamps` | `horsies_heartbeats` | Per-task `role = 'runner'` heartbeat `sent_at` timestamps (PostgreSQL `NOW()` clock, 1-hour leaf retention floor) used in `L22` and `L45` to prove zero beats during below-tolerance faults, prompt beat resumption, and beat gap/lateness under container CPU starvation, and recorded as a labelled non-exercised control metric in `L23` (no public monitoring API exposes raw heartbeat series) |
 | `harness/db.py` | `fetch_live_finalizing_at_set` | `horsies_tasks.finalizing_at` | Diagnostic metric in `L2` (public `TaskDetail` already drives the pre-commit `RUNNING` trigger check) |
 | `harness/db.py` | `fetch_phase2_pending_count` | `horsies_workflow_phase2_pending` | Trigger observation in `L4` and diagnostic metric only in `L36` and `L38` (`L36` and `L38` verdicts use public `horsies.monitoring` node/task states and timestamps; no public API exposes the internal pending queue) |
 | `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
@@ -105,12 +110,43 @@ Select with `FAULT_PROFILE`:
     lock at `8.68s` (`<= 21.0s`) and recovers at `119.93s` (within
     `[75s, 156s]`, `180.08s` faster than OFF), with `exit=79` and zero
     overlapping attempts.
-  - **Known interim on `default-bounds` L7:** until the reaper reads each
-    owner's recorded bound from its liveness row (a later product PR), the
-    reaper still uses compiled `OWNER_GONE_SPAN = 75 s`, which is shorter than
-    the worker's derived `regain_bound = 95 s` (a 20 s reaper-before-worker
-    overlap window). A `RED` on `default-bounds` L7 reflects that known product
-    interim rather than a harness defect.
+  - **Calibrated `default-bounds` `L20` (`GREEN`):**
+    `SIGTERM` at `1.03s` into a `15.09s` `db.refuse` outage with 4 `ISOLATED` held ends;
+    worker entered stopping state (`live: the worker stops` / `not ready: the worker stops`),
+    kept `horsies_finalize_held_ends=4` at SIGTERM and before restore, committed `4/4` exact
+    results (`1` attempt each, `recorded_by=worker`) after restore and before exit, and exited
+    `0` in `15.63s` (`<= 662.5s` derived `worker_stop_bound`, `1.58s` after restore, `0` restarts).
+  - **Calibrated `default-bounds` `L22` (`GREEN`; tolerance separation proven at `default-bounds` only):**
+    `O = 35s < 45s < T = 60s < RB = 95s` separates tolerance ride-through from the no-tolerance
+    regain overhead `O`. On `fast` (`T = 8s <= O = 17s`), no fault duration can lie strictly
+    between `O` and `T`, so `fast` runs `6s` (`> CANCEL_REQUEST_BOUND=5s`, `< T=8s`), reports
+    `RED` on any real fail-closed/cancel/resume defect, and reports `INCONCLUSIVE`
+    (`calibrated=False`) when otherwise passing. Note: `cancel_to_reply` is measured as
+    `max(0, (gone_epoch - query_start_epoch) - I)` from 50ms `pg_locks` polling (includes poll
+    latency and assumes statement deadline `= I`); `db.pause` uses
+    `expected_unpause_pg_epoch = pg_pre_pause_epoch + actual_pause_s` with clock inset and a
+    loose resume upper bound `E + min(5s, I) + margin` (`13s` fast, `18s` default-bounds).
+  - **Calibrated `default-bounds` `L23` (`GREEN`):**
+    exercises embedded `Online` migration `1014` (`horsies_key_reservations`) behind an
+    `AccessShareLock` reader (`default-bounds` selects `min(60s, 30s) = 30s` caller work bound;
+    `fast` selects `min(8s, 30s) = 8s` live-worker `T`; `NotRecorded` and `NoLiveWorker`
+    branches and `Exclusive` migrations touching `horsies_tasks` are not covered; runner beats
+    on `horsies_heartbeats`/`horsies_tasks` and worker fail-closed are not exercised by this
+    fault and recorded only as non-exercised control metrics). Proves exact `5`
+    `AccessExclusiveLock` wait episodes with per-episode PG-clock bounds, queued keyed-send
+    block & unblock, retryable `SCHEMA_INIT_FAILED` (`sqlstate=55P03`) with unchanged
+    `horsies_migrations`, automatic retry to full migration restoration on reader end, and
+    `T=0` (`OutageTolerance.none()` worker spawned inside the pinned Compose `runner`
+    container) failing with `55P03` inside `[0.2s, 10s]` (above the 4-pause retry backoff
+    floor and well below the 30s caller bound, proving the `1ms` floor rather than
+    `lock_timeout=0`).
+  - **Known interim on `default-bounds` L7 and `L21`:** until the reaper reads each
+    owner's recorded bound from its liveness row, the reaper still uses compiled
+    `OWNER_GONE_SPAN = 75 s` (`core/src/worker/recovery.rs:1241`). On `fast` (`RB = 25 s`,
+    `running_stale_threshold_ms = 50 s < 75 s`), `L21` exits `79` at `22.18 s` with zero
+    recovery before exit, then records `RED` because `BEAT_AGE` (`50 s`) fires before compiled
+    `OWNER_GONE_SPAN` (`75 s`). On `default-bounds` (`RB = 95 s > 75 s`), `L21` records
+    `INCONCLUSIVE` because `lock_free_to_terminal_s` (~90s) is below the profile's `110s` span.
 
 Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
 children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;
@@ -122,7 +158,7 @@ children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;
 Defined authoritatively by the closed `Verdict` enum in `faults/tier1/harness/report.py` and applied consistently across all rows:
 
 - **`GREEN`**: Fault trigger was empirically proven (`fault_proof` non-empty), shared invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
-- **`AMBER`**: Fault trigger was empirically proven (`fault_proof` non-empty) and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` (`path:line`). An undocumented limit or open defect is **`RED`**, never `AMBER`.
+- **`AMBER`**: Fault trigger was empirically proven (`fault_proof` non-empty) and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` (`path#heading-anchor`). An undocumented limit or open defect is **`RED`**, never `AMBER`.
 - **`RED`**: Fault trigger was proven (`fault_proof` non-empty) and a durability invariant, shared invariant, or uncaught post-injection recovery/completion check failed, or an undocumented limit was observed.
 - **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast`, where `fail_closed_window - runner_heartbeat` is `24s <= 25s` derived `regain_bound`, so liveness exit-79 cannot be deterministically isolated from the runner-heartbeat watchdog). Never reported as `GREEN`.
 - **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase, injection-tool error, or invariant-check DB failure). Post-injection product exceptions record `RED`.

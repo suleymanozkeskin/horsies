@@ -269,6 +269,74 @@ def ensure_external_tables(db_url: str) -> None:
             cur.execute(EXTERNAL_TABLES_DDL)
 
 
+ONLINE_DDL_LOCK_TARGET_TABLE: Final = 'horsies_key_reservations'
+ONLINE_DDL_READER_LOCK_TIMEOUT_MS: Final = 10_000
+
+
+def _with_application_name(db_url: str, application_name: str) -> str:
+    base, sep, qs = db_url.partition('?')
+    parts = [
+        p
+        for p in (qs.split('&') if sep and qs else [])
+        if p and not p.startswith('application_name=')
+    ]
+    parts.append(f'application_name={application_name}')
+    return f'{base}?{"&".join(parts)}'
+
+
+def open_online_ddl_access_share_lock(
+    db_url: str,
+    *,
+    application_name: str,
+    lock_timeout_ms: int = ONLINE_DDL_READER_LOCK_TIMEOUT_MS,
+) -> tuple[psycopg.Connection[Any], int, bool]:
+    """Open a reader transaction holding ``AccessShareLock`` on migration 1014's target table.
+
+    Uses bounded ``SET LOCAL lock_timeout`` and ``LOCK TABLE ... IN ACCESS SHARE MODE`` (zero row
+    reads) so L23 blocks migration 1014's ``ALTER TABLE ... DROP CONSTRAINT``
+    (``AccessExclusiveLock``) while remaining strictly black-box with respect to table rows and
+    columns and never hanging unboundedly if another session holds a conflicting lock.
+    """
+    if lock_timeout_ms < 1:
+        raise ValueError(f'lock_timeout_ms must be >= 1, got {lock_timeout_ms}')
+    conn = psycopg.connect(_with_application_name(db_url, application_name), autocommit=False)
+    try:
+        with conn.cursor() as cur:
+            cur.execute('SELECT pg_backend_pid()')
+            pid_row = cur.fetchone()
+            pid = int(pid_row[0]) if pid_row is not None else 0
+            cur.execute(f'SET LOCAL lock_timeout = {int(lock_timeout_ms)}')
+            cur.execute(f'LOCK TABLE {ONLINE_DDL_LOCK_TARGET_TABLE} IN ACCESS SHARE MODE')
+        granted = has_granted_table_lock(
+            db_url,
+            table_name=ONLINE_DDL_LOCK_TARGET_TABLE,
+            pid=pid,
+            lock_mode='AccessShareLock',
+        )
+        return conn, pid, granted
+    except BaseException:
+        try:
+            conn.rollback()
+        finally:
+            conn.close()
+        raise
+
+
+def list_online_ddl_lock_waiters(
+    db_url: str,
+    *,
+    application_name: str | None = None,
+    lock_mode: str | None = None,
+) -> tuple[float, list[TableLockWaiter]]:
+    """Return ungranted ``pg_locks`` waiters on migration 1014's target table."""
+    return list_table_lock_waiters(
+        db_url,
+        table_name=ONLINE_DDL_LOCK_TARGET_TABLE,
+        application_name=application_name,
+        lock_mode=lock_mode,
+    )
+
+
 def truncate_all(db_url: str) -> None:
     """Truncate Horsies runtime/history tables and external fault tables between tests."""
     with psycopg.connect(db_url, autocommit=False) as conn:
@@ -309,6 +377,259 @@ def fetch_live_finalizing_at_set(db_url: str, *, task_id: str) -> bool:
             )
             row = cur.fetchone()
             return bool(row[0]) if row is not None else False
+
+
+@dataclass(frozen=True, slots=True)
+class TableLockWaiter:
+    """One ungranted ``pg_locks`` waiter joined with ``pg_stat_activity`` on PostgreSQL's clock."""
+
+    pid: int
+    application_name: str
+    mode: str
+    query_start_epoch: float | None
+    xact_start_epoch: float | None
+    pg_clock_epoch: float
+
+
+def list_table_lock_waiters(
+    db_url: str,
+    *,
+    table_name: str,
+    application_name: str | None = None,
+    lock_mode: str | None = None,
+    query_contains: str | None = None,
+) -> tuple[float, list[TableLockWaiter]]:
+    """Return ``(pg_clock_epoch, waiters)`` for ungranted lock requests on ``table_name``."""
+    clauses = ['l.relation = to_regclass(%s)', 'NOT l.granted', 'a.pid <> pg_backend_pid()']
+    params: list[Any] = [table_name]
+    if application_name is not None:
+        clauses.append('a.application_name = %s')
+        params.append(application_name)
+    if lock_mode is not None:
+        clauses.append('l.mode = %s')
+        params.append(lock_mode)
+    if query_contains is not None:
+        clauses.append('a.query ILIKE %s')
+        params.append(f'%{query_contains}%')
+    where_sql = ' AND '.join(clauses)
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision')
+            clock_row = cur.fetchone()
+            if clock_row is None or clock_row[0] is None:
+                raise RuntimeError('PostgreSQL clock_timestamp() returned no row')
+            now_epoch = float(clock_row[0])
+            cur.execute(
+                f"""
+                SELECT
+                    a.pid,
+                    a.application_name,
+                    l.mode,
+                    EXTRACT(EPOCH FROM a.query_start)::double precision,
+                    EXTRACT(EPOCH FROM a.xact_start)::double precision
+                FROM pg_locks l
+                JOIN pg_stat_activity a ON a.pid = l.pid
+                WHERE {where_sql}
+                ORDER BY a.pid
+                """,
+                params,
+            )
+            waiters = [
+                TableLockWaiter(
+                    pid=int(r[0]),
+                    application_name=str(r[1] or ''),
+                    mode=str(r[2] or ''),
+                    query_start_epoch=float(r[3]) if r[3] is not None else None,
+                    xact_start_epoch=float(r[4]) if r[4] is not None else None,
+                    pg_clock_epoch=now_epoch,
+                )
+                for r in cur.fetchall()
+            ]
+    return now_epoch, waiters
+
+
+def has_granted_table_lock(
+    db_url: str,
+    *,
+    table_name: str,
+    pid: int,
+    lock_mode: str,
+) -> bool:
+    """Return whether backend ``pid`` holds a granted ``lock_mode`` lock on ``table_name``."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_locks
+                    WHERE relation = to_regclass(%s)
+                      AND pid = %s
+                      AND mode = %s
+                      AND granted IS TRUE
+                )
+                """,
+                (table_name, pid, lock_mode),
+            )
+            row = cur.fetchone()
+            return bool(row is not None and row[0])
+
+
+def fetch_migration_max_version(db_url: str) -> int:
+    """Return ``MAX(version)`` recorded in ``horsies_migrations`` (0 if empty)."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SELECT COALESCE(MAX(version), 0) FROM horsies_migrations')
+            row = cur.fetchone()
+            return int(row[0]) if row is not None and row[0] is not None else 0
+
+
+REWIND_DROP_TABLES: Final[tuple[tuple[int, str], ...]] = (
+    (1019, 'horsies_command_answers'),
+)
+REWIND_DROP_FUNCTIONS: Final[tuple[tuple[int, str], ...]] = (
+    (1016, 'horsies_release_unstarted_attempt'),
+    (1017, 'horsies_workflow_settle_ended_node'),
+    (1018, 'horsies_charge_refused_start'),
+    (1019, 'horsies_send_in'),
+    (1019, 'horsies_command_result'),
+    (1019, 'horsies_command_answer_cleanup'),
+)
+# Indexes introduced at version >= 1014 (verified back in PostgreSQL catalogs after restore).
+RESTORE_VERIFY_INDEXES: Final[tuple[tuple[int, str], ...]] = (
+    (1019, 'horsies_command_answers_expiry_idx'),
+)
+
+
+def verify_l23_restored_objects_present(db_url: str, *, min_version: int) -> list[str]:
+    """Read PostgreSQL catalogs to confirm every rewound table, index, and function was restored."""
+    missing: list[str] = []
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            for ver, table_name in REWIND_DROP_TABLES:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND c.relname = %s
+                      AND c.relkind IN ('r', 'p')
+                    """,
+                    (table_name,),
+                )
+                if cur.fetchone() is None:
+                    missing.append(f'table:{table_name}')
+
+            for ver, index_name in RESTORE_VERIFY_INDEXES:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND c.relname = %s
+                      AND c.relkind IN ('i', 'I')
+                    """,
+                    (index_name,),
+                )
+                if cur.fetchone() is None:
+                    missing.append(f'index:{index_name}')
+
+            for ver, func_name in REWIND_DROP_FUNCTIONS:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = current_schema()
+                      AND p.proname = %s
+                    """,
+                    (func_name,),
+                )
+                if cur.fetchone() is None:
+                    missing.append(f'function:{func_name}')
+    return missing
+
+
+def rewind_migrations_from(db_url: str, *, min_version: int) -> list[int]:
+    """Rewind ``horsies_migrations`` rows with ``version >= min_version`` for L23 setup.
+
+    Migrations 1016+ use non-idempotent ``CREATE FUNCTION`` / ``CREATE TABLE`` statements, so
+    every object introduced at ``version >= min_version`` is dropped in the same transaction
+    (resolving all function overloads via ``pg_proc``) so re-applying the embedded chain via
+    ``ensure_schema_initialized()`` succeeds cleanly. A unit test pins ``REWIND_DROP_TABLES``
+    and ``REWIND_DROP_FUNCTIONS`` against ``core/migrations/*.sql``.
+    """
+    with psycopg.connect(db_url, autocommit=False) as conn:
+        with conn.cursor() as cur:
+            for ver, func_name in REWIND_DROP_FUNCTIONS:
+                if ver < min_version:
+                    continue
+                cur.execute(
+                    """
+                    SELECT pg_get_function_identity_arguments(p.oid)
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = current_schema()
+                      AND p.proname = %s
+                    """,
+                    (func_name,),
+                )
+                for (identity_args,) in cur.fetchall():
+                    cur.execute(f'DROP FUNCTION IF EXISTS {func_name}({identity_args})')
+            for ver, table_name in REWIND_DROP_TABLES:
+                if ver < min_version:
+                    continue
+                cur.execute(f'DROP TABLE IF EXISTS {table_name} CASCADE')
+            cur.execute(
+                """
+                DELETE FROM horsies_migrations
+                WHERE version >= %s
+                RETURNING version
+                """,
+                (min_version,),
+            )
+            rewound = sorted(int(r[0]) for r in cur.fetchall())
+        conn.commit()
+    return rewound
+
+
+def fetch_live_worker_outage_tolerances_ms(
+    db_url: str,
+    *,
+    session_app_name: str | None = None,
+) -> list[int | None]:
+    """Return ``outage_tolerance_ms`` for every live worker whose liveness advisory lock is held."""
+    app_clause = 'AND a.application_name = %s' if session_app_name is not None else ''
+    params: list[Any] = [session_app_name] if session_app_name is not None else []
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT wl.outage_tolerance_ms
+                FROM horsies_worker_liveness wl
+                JOIN pg_locks l
+                  ON l.locktype = 'advisory'
+                 AND l.granted IS TRUE
+                 AND l.objsubid = 1
+                 AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
+                 AND ((l.classid::bigint << 32) | l.objid::bigint)
+                     = horsies_worker_liveness_key(wl.worker_id)
+                JOIN pg_stat_activity a ON a.pid = l.pid
+                WHERE a.pid <> pg_backend_pid()
+                  {app_clause}
+                ORDER BY wl.worker_id
+                """,
+                params,
+            )
+            return [int(r[0]) if r[0] is not None else None for r in cur.fetchall()]
 
 
 def has_waiting_lock_on_table(

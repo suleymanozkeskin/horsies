@@ -16,7 +16,7 @@ Row ``L44-net-cut`` (cell ``no-overlapping-attempts/net-cut``) and row
      session and advisory liveness lock stay held past recovery, so the reaper
      falls back to ``running_stale_threshold_ms`` (exact documented window
      ``[running_stale_s - runner_heartbeat_s, running_stale_s + check_interval_s]``,
-     ``website/src/content/docs/workers/heartbeats-recovery.md:235``).
+     ``website/src/content/docs/workers/heartbeats-recovery.md#recovery-time-after-a-worker-stops``).
   2. ``server_keepalive_on``: PostgreSQL server keepalives configured via
      ``ALTER SYSTEM`` + ``pg_reload_conf()`` (``SERVER_KA_ON_IDLE_S``,
      ``SERVER_KA_ON_INTERVAL_S``, ``SERVER_KA_ON_COUNT``,
@@ -372,7 +372,7 @@ def _compute_l44_bounds(
         else min(regain_bound_s, env.timing.fail_closed_window_s) + WORKER_EXIT_MARGIN_FAST_S
     )
 
-    # Exact documented stale-heartbeat window (heartbeats-recovery.md:235):
+    # Exact documented stale-heartbeat window (heartbeats-recovery.md#recovery-time-after-a-worker-stops):
     # [running_stale_s - runner_heartbeat_s, running_stale_s + check_interval_s].
     off_doc_lower_s = max(
         1.0,
@@ -1071,7 +1071,7 @@ async def test_l44_silent_peer(fault_env: FaultEnv) -> None:
         f'(running_stale={fault_env.timing.running_stale_s:g}s, '
         f'reaper_owner_gone_span={REAPER_OWNER_GONE_SPAN_S:g}s, '
         f'on_faster_exercised={expect_keepalive_on_faster_recovery}); '
-        'website/src/content/docs/workers/heartbeats-recovery.md:235'
+        'website/src/content/docs/workers/heartbeats-recovery.md#recovery-time-after-a-worker-stops'
     )
 
     if not fault_env.docker.has_service(DIRECT_WORKER_SERVICE):
