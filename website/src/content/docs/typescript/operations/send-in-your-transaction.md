@@ -17,30 +17,24 @@ A send in your transaction writes the task with one statement inside a transacti
 
 The id of the command is the id of the task that the send creates. Before your commit, and after a rollback, the answer is `commandNotRecorded`.
 
-The horsies tables must be in the database of your transaction: the app database is the horsies database itself (`AppDatabase.sameAsHorsiesDatabase()`). A transaction on a database without the horsies schema gets `HORSIES_SCHEMA_MISSING`; a transaction on another horsies database gets `TRANSACTION_ON_OTHER_DATABASE`. The costs of this topology are on [Deployment Topology](/horsies/operations/deployment-topology/).
+The horsies tables must be in the database of your transaction: the app database is the horsies database itself (`AppDatabase.sameAsHorsiesDatabase()`). A transaction on a database without the horsies schema gets `horsiesSchemaMissing`; a transaction on another horsies database gets `transactionOnOtherDatabase`. The costs of this topology are on [Deployment Topology](/horsies/operations/deployment-topology/).
 
 ## Declare the App Database
 
-`appDatabases` names each database whose transactions a send joins. `AppDatabases.parse` checks the entries: a name is 1 to 63 bytes of `[a-z][a-z0-9_]*`, and an app declares at most 64. Left out, the app declares none, and every `app.sendIn` is refused with `APP_DATABASE_NOT_DECLARED`.
+`appDatabases` in the config of `Horsies.create` names each database whose transactions a send joins. A name is 1 to 63 bytes of `[a-z][a-z0-9_]*`, and an app declares at most 64; `Horsies.create` refuses another set with `HRS-235` `CONFIG_INVALID_APP_DATABASES`, as it refuses a value that `AppDatabase.sameAsHorsiesDatabase()` did not make. Left out, the app declares none, and every `app.sendIn` is refused with `appDatabaseNotDeclared`. The config writes the set as the core's `app_databases`, so the producer manifest of the app's handle, and of each worker child, carries it.
 
 <!-- ts-check: alone -->
 ```ts
-import { AppDatabase, AppDatabases, defineTask, h, Horsies, OutageTolerance } from "horsies";
+import { AppDatabase, defineTask, h, Horsies, OutageTolerance } from "horsies";
 
 export const sendReceipt = defineTask({ name: "send_receipt", input: { orderId: h.int() }, output: h.null() });
 
 export function buildApp(url: string): Horsies {
-  const appDatabases = AppDatabases.parse({ core: AppDatabase.sameAsHorsiesDatabase() });
-
-  if (!appDatabases.ok) {
-    throw new Error(`app databases refused: ${appDatabases.error.kind}`);
-  }
-
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: url } },
     databaseOutageTolerance: OutageTolerance.none(),
     idempotencyKeyHorizon: Temporal.Duration.from({ days: 3 }),
-    appDatabases: appDatabases.value,
+    appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() },
     tasks: [sendReceipt],
   });
 
@@ -52,7 +46,7 @@ export function buildApp(url: string): Horsies {
 }
 ```
 
-`AppDatabases.parse` refuses an entry with `AppDatabasesRefused`: `name` (with the rule that the name breaks), `tooMany`, or `notAnAppDatabase` (a value that `AppDatabase.sameAsHorsiesDatabase()` did not make). `AppDatabase` is an opaque value: a later release adds a location as one more constructor, and no code matches on it.
+`AppDatabase` is an opaque value: a later release adds a location as one more constructor, and no code matches on it.
 
 The call checks `database` against the app's declared names. The handle that sends checks it a second time; in a worker child that handle is the child's producer handle, whose manifest carries the app's declared names.
 
@@ -79,7 +73,7 @@ export async function placeOrder(app: Horsies, client: PoolClient, orderId: numb
     if (!sent.ok) {
       // A key conflict is known at the call; the transaction is usable, and the order is not placed.
       await client.query("ROLLBACK");
-      console.error(sent.error.code, sent.error.message);
+      console.error(sent.error.kind, sent.error.message);
       return undefined;
     }
 
@@ -209,35 +203,35 @@ export function storedCommandId(app: Horsies, text: string): CommandId<TaskSendA
 
 `CommandReadError`:
 
-| `code` | When | `retryable` |
+| `kind` | When | `retryable` |
 |--------|------|-------------|
-| `HANDLE_CONNECT_FAILED` | The app's handle could not be opened, or its closed pools could not be opened again | By the cause |
-| `READ_FAILED` | The read failed | By the cause |
-| `ANSWER_UNREADABLE` | The stored answer does not decode | `false` |
-| `SEAT_RELAY_FULL` | In a `SHARED_THREAD` body: the seat relay held its bound and sent nothing | `true` |
+| `handleConnectFailed` | The app's handle could not be opened, or its closed pools could not be opened again | By the cause |
+| `readFailed` | The read failed | By the cause |
+| `answerUnreadable` | The stored answer does not decode | `false` |
+| `seatRelayFull` | In a `SHARED_THREAD` body: the seat relay held its bound and sent nothing | `true` |
 
 ## Errors
 
-`TaskSendInError` is told apart by `kind` and `code`. Each error of the send-in catalog states your transaction after it (`transactionAfter`) and its retry rule (`retry`).
+`TaskSendInError` is told apart by `kind`. Each error of the send-in catalog states your transaction after it (`transactionAfter`, the generated catalog `CallerTransactionAfter`) and its retry rule (`retry`, the generated catalog `SendInRetry`).
 
-| `code` | Cause | `transactionAfter` | `retry` |
+| `kind` | Cause | `transactionAfter` | `retry` |
 |--------|-------|--------------------|---------|
-| `SEND_SUPPRESSED`, `VALIDATION_FAILED`, `PAYLOAD_TOO_LARGE` | The errors of a plain send before any statement. A task that the app does not list is `VALIDATION_FAILED` | No statement ran: your transaction is as it was | `retryable: false` |
-| `SEAT_RELAY_FULL` | In a `SHARED_THREAD` body: the seat relay held its bound and sent nothing | No statement ran, or none after the statement | `retryable: true` |
-| `APP_DATABASE_NOT_DECLARED` | The app, or the handle that sends, does not declare `database`; `declared` lists the names | `unchanged` | `never` |
-| `TRANSACTION_NOT_USABLE` | `reason`: `NO_OPEN_TRANSACTION` (run `BEGIN` first), `FAILED_TRANSACTION` (roll back), `NOT_CONNECTED`; `RESULT_NOT_TEXT` (a `pg` client with `binary: true`) | `unchanged`; for `RESULT_NOT_TEXT` the statement ran: `mayHaveWritten` | `never` |
-| `HANDLE_CONNECT_FAILED` | The app's handle could not be opened, install the schema, check the client family or read the installation id | `unchanged` | `whenCauseClears` or `never`, by the cause |
-| `RELEASE_LINE_ADVANCED` | The database admits a newer release line (`stored`) than this build's (`own`) | `usableNothingWritten`; `aborted` when `seen.kind` is `missingFunction` | `never` for this build |
-| `RELEASE_LINE_NOT_YET_ADVANCED` | The database does not admit this build's line yet | `usableNothingWritten` | `afterLineSettles` |
-| `TRANSACTION_ON_OTHER_DATABASE` | Your transaction runs on a horsies database of another installation (`found`) | `usableNothingWritten` | `never` |
-| `REFUSED`, `refusal.kind: "taskKeyConflict"` | The idempotency key holds another command's task | `usableAnswerWritten`: a commit records the refusal | `never` |
-| `REFUSED`, `refusal.kind: "taskRetentionClassNotRegistered"` | The database has no class row for the send's retention | `usableNothingWritten` | `inNewTransaction`, once the class is registered |
-| `HORSIES_SCHEMA_MISSING` | `42883` or `42P01`: no horsies schema, a schema older than this build, or a `search_path` that does not reach it | `aborted`: roll back | `never` |
-| `RELEASE_LINE_NOT_READ` | `42883` or `42P01`, and the read of the stored line on the app's handle failed (`cause`) | `aborted` | `whenCauseClears` or `never`, by the cause |
-| `STATEMENT_FAILED` | Any other driver error; `driverError` is the driver's error and `sqlState` its SQLSTATE | `aborted` | `wholeTransaction` for class `40` and `08`; else `driverRule` |
-| `ROW_REFUSED` | The adapter returned a row that does not fit the statement | `mayHaveWritten`: roll back | `never` |
+| `suppressed`, `validationFailed`, `payloadTooLarge` | The errors of a plain send before any statement (`SEND_SUPPRESSED`, `VALIDATION_FAILED`, `PAYLOAD_TOO_LARGE`). A task that the app does not list is `validationFailed` | No statement ran: your transaction is as it was | `retryable: false` |
+| `seatRelayFull` | In a `SHARED_THREAD` body: the seat relay held its bound and sent nothing (`SEAT_RELAY_FULL`) | No statement ran, or none after the statement | `retryable: true` |
+| `appDatabaseNotDeclared` | The app, or the handle that sends, does not declare `database`; `declared` lists the names | `UNCHANGED` | `NEVER` |
+| `transactionNotUsable` | `reason`: `NO_OPEN_TRANSACTION` (run `BEGIN` first), `FAILED_TRANSACTION` (roll back), `NOT_CONNECTED`; `RESULT_NOT_TEXT` (a `pg` client with `binary: true`) | `UNCHANGED`; for `RESULT_NOT_TEXT` the statement ran: `MAY_HAVE_WRITTEN` | `NEVER` |
+| `handleConnectFailed` | The app's handle could not be opened, install the schema, check the client family or read the installation id | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
+| `releaseLineAdvanced` | The database admits a newer release line (`stored`) than this build's (`own`) | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen.kind` is `missingFunction` | `NEVER` for this build |
+| `releaseLineNotYetAdvanced` | The database does not admit this build's line yet | `USABLE_NOTHING_WRITTEN` | `AFTER_LINE_SETTLES` |
+| `transactionOnOtherDatabase` | Your transaction runs on a horsies database of another installation (`found`) | `USABLE_NOTHING_WRITTEN` | `NEVER` |
+| `refused`, `refusal.kind: "taskKeyConflict"` | The idempotency key holds another command's task. `commandId` names the refused command: after a commit, `app.commandResult(commandId)` reads the refusal | `USABLE_ANSWER_WRITTEN`: a commit records the refusal | `NEVER` |
+| `refused`, `refusal.kind: "taskRetentionClassNotRegistered"` | The database has no class row for the send's retention | `USABLE_NOTHING_WRITTEN` | `IN_NEW_TRANSACTION`, once the class is registered |
+| `horsiesSchemaMissing` | `42883` or `42P01`: no horsies schema, a schema older than this build, or a `search_path` that does not reach it | `ABORTED`: roll back | `NEVER` |
+| `releaseLineNotRead` | `42883` or `42P01`, and the read of the stored line on the app's handle failed (`cause`) | `ABORTED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
+| `statementFailed` | Any other driver error; `driverError` is the driver's error and `sqlState` its SQLSTATE | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`; else `DRIVER_RULE` |
+| `rowRefused` | The adapter returned a row that does not fit the statement | `MAY_HAVE_WRITTEN`: roll back | `NEVER` |
 
-A `pg` client reports a failed transaction only after the server's next ready message: a send in that window gives `STATEMENT_FAILED` with `25P02` instead of `FAILED_TRANSACTION`. A `postgres.js` transaction `sql` proves an open transaction; a transaction that already failed gives `STATEMENT_FAILED` with `25P02`.
+A `pg` client reports a failed transaction only after the server's next ready message: a send in that window gives `statementFailed` with `25P02` instead of `FAILED_TRANSACTION`. A `postgres.js` transaction `sql` proves an open transaction; a transaction that already failed gives `statementFailed` with `25P02`.
 
 Retry means: run your whole transaction again. The send never sends again inside the call.
 
@@ -245,7 +239,7 @@ Retry means: run your whole transaction again. The send never sends again inside
 
 In order, and nothing is written before the first two checks pass:
 
-1. The release-line fence. While the advance migrations away from this build's line run, the send is `RELEASE_LINE_ADVANCED`.
+1. The release-line fence. While the advance migrations away from this build's line run, the send is `releaseLineAdvanced`.
 2. The installation id of the database against the id that the app's handle read.
 3. The command id is new.
 4. The retention class of the send is registered.
@@ -255,7 +249,7 @@ Every answer is a returned row, never an SQL error, so a refusal leaves your tra
 
 ## Semantics
 
-**Isolation.** Under `READ COMMITTED` the claim of a key reads committed state again, up to 3 rounds. Under `REPEATABLE READ` and `SERIALIZABLE`, a key that another transaction commits after your snapshot fails the statement with `40001` (`STATEMENT_FAILED`, retry `wholeTransaction`); the retry answers the key replay or the key conflict. Under `SERIALIZABLE`, `40001` can also come at your `COMMIT`, outside the call.
+**Isolation.** Under `READ COMMITTED` the claim of a key reads committed state again, up to 3 rounds. Under `REPEATABLE READ` and `SERIALIZABLE`, a key that another transaction commits after your snapshot fails the statement with `40001` (`statementFailed`, retry `WHOLE_TRANSACTION`); the retry answers the key replay or the key conflict. Under `SERIALIZABLE`, `40001` can also come at your `COMMIT`, outside the call.
 
 **Locks.** A keyed send that claims a new key holds that reservation until your transaction ends: another send of the key waits for your commit or rollback. A send that replays a key or is refused by it holds the found reservation `FOR KEY SHARE`: the end of the key's task and other sends of the key do not wait for it. Your own `lock_timeout` and `statement_timeout` bound the wait; horsies sets none in your transaction.
 
@@ -267,7 +261,7 @@ Every answer is a returned row, never an SQL error, so a refusal leaves your tra
 
 **Database role.** The statement runs as the role of your connection. That role needs the same privileges on the horsies functions and tables as the role of the app's own database URL.
 
-**Installation id.** The app's handle reads the installation id of the horsies database once, and keeps it until the process restarts. After a reset of the installation id (the `installation reset` command of the Python or the Rust client, for a database restored from a dump of another one), restart every producer: until then its sends are `TRANSACTION_ON_OTHER_DATABASE`.
+**Installation id.** The app's handle reads the installation id of the horsies database once, and keeps it until the process restarts. After a reset of the installation id (the `installation reset` command of the Python or the Rust client, for a database restored from a dump of another one), restart every producer: until then its sends are `transactionOnOtherDatabase`.
 
 **Answer rows.** A key replay and a key conflict each write one row of `horsies_command_answers`; a send that enqueued has the task row as its answer. An answer row expires after the retention period of the send's class, and the reaper deletes it. It never expires for the `forever` class.
 
@@ -277,6 +271,6 @@ Every answer is a returned row, never an SQL error, so a refusal leaves your tra
 
 ## Things to Avoid
 
-**Do not commit after an error whose `transactionAfter` is `aborted` or `mayHaveWritten`.** Roll back, then run the transaction again by the retry rule.
+**Do not commit after an error whose `transactionAfter` is `ABORTED` or `MAY_HAVE_WRITTEN`.** Roll back, then run the transaction again by the retry rule.
 
 **Do not run `sendIn` on a `pg.Pool`.** Each query of a pool can run on another connection, outside your transaction; the adapter's type refuses it.

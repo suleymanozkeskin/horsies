@@ -74,8 +74,8 @@ const SEND_IN_SUBJECT: &str = "send_in";
 const COMMAND_RESULT_SUBJECT: &str = "command_result";
 
 /// What the caller's transaction is after a send in it failed (the core's
-/// `CallerTransactionAfter`).
-#[napi(string_enum = "camelCase")]
+/// `CallerTransactionAfter`, with the wire texts of its generated catalog).
+#[napi(string_enum = "UPPER_SNAKE")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransactionAfterName {
     Unchanged,
@@ -98,8 +98,8 @@ impl From<CallerTransactionAfter> for TransactionAfterName {
 }
 
 /// Whether a failed send can succeed when it is tried again (the core's
-/// `SendInRetry`).
-#[napi(string_enum = "camelCase")]
+/// `SendInRetry`, with the wire texts of its generated catalog).
+#[napi(string_enum = "UPPER_SNAKE")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendInRetryName {
     Never,

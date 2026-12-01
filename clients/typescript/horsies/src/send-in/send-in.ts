@@ -33,17 +33,24 @@ import { sendErrorOfRaw } from "../send/errors.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type AppDatabases, lookupAppDatabase } from "./app-databases.ts";
-import { type CommandIdInvalid, parseTaskSendCommandId, readFormOfCommand, taskSendCommandId } from "./command-id.ts";
+import {
+  type CommandIdInvalid,
+  parseTaskSendCommandId,
+  readFormOfCommand,
+  refusedCommandId,
+  taskSendCommandId,
+} from "./command-id.ts";
 import type { SendInCore } from "./core.ts";
 import {
   appDatabaseNotDeclared,
   type CommandReadError,
   commandReadErrorOf,
   sendInErrorOf,
+  type RefusedCommandId,
   type TaskSendInError,
-  TaskSendInErrorCode,
   taskSendRefused,
   transactionNotUsable,
+  type TypeScriptNotUsableReason,
 } from "./errors.ts";
 import type { AppTransaction, CommandId, CommandResult, Queued, TaskSendApplied, TaskSendRefused } from "./types.ts";
 
@@ -96,27 +103,38 @@ export async function sendTaskIn<O, E extends string>(
   }
 
   const readForm = readFormOfCompiled(listed.task.compiled);
-  const sent = await sendPrepared(context, transaction, request.value);
+  const commandId = taskSendCommandId<O, E>(request.value.taskId, readForm);
+  const sent = await sendPrepared(context, transaction, request.value, refusedCommandId(request.value.taskId, readForm));
 
-  return sent.ok ? ok(Object.freeze({ commandId: taskSendCommandId<O, E>(sent.value, readForm) })) : sent;
+  return sent.ok ? ok(Object.freeze({ commandId: sameCommand(commandId, sent.value) })) : sent;
 }
 
-/** The request of one send in `transaction`: the command id text, or the send error. */
+/** The command id of the send, which the core's answer names: another id is a defect of the core or the package. */
+function sameCommand<C extends { readonly text: string }>(commandId: C, answered: string): C {
+  if (commandId.text !== answered) {
+    throw new TypeError(`sendIn: the core answered the command ${answered}, not the sent command ${commandId.text}`);
+  }
+
+  return commandId;
+}
+
+/** The request of one send in `transaction`: the command id text that the core answered, or the send error. */
 async function sendPrepared(
   context: SendInContext,
   transaction: AppTransaction,
   request: EnqueueRequest,
+  commandId: RefusedCommandId,
 ): Promise<Result<string, TaskSendInError>> {
   const trace = context.activeCarrier();
   const prepared = await context.core.prepare(request, trace, transaction.database);
 
   switch (prepared.kind) {
     case "prepared":
-      return runStatement(context, transaction, { request, trace, installationId: prepared.installationId }, prepared.statement);
+      return runStatement(context, transaction, { request, trace, installationId: prepared.installationId, commandId }, prepared.statement);
     case "refused":
       return err(preparedRefusal(sendErrorOfRaw(prepared.error)));
     case "failed":
-      return err(sendInErrorOf(prepared.error, undefined));
+      return err(sendInErrorOf(prepared.error, undefined, commandId));
     case "seatRelayFull":
       return err(prepared.error);
     default:
@@ -125,7 +143,12 @@ async function sendPrepared(
 }
 
 /** The facts that the answer of the statement's row is built from again. */
-type PreparedStatement = { readonly request: EnqueueRequest; readonly trace: TraceArgument; readonly installationId: string };
+type PreparedStatement = {
+  readonly request: EnqueueRequest;
+  readonly trace: TraceArgument;
+  readonly installationId: string;
+  readonly commandId: RefusedCommandId;
+};
 
 /** Run the statement in `transaction` and give the core's answer of its row or of its failure. */
 async function runStatement(
@@ -138,7 +161,7 @@ async function runStatement(
 
   return row.ok
     ? answerOfRow(context, transaction.database, prepared, row.value)
-    : failureOf(context, transaction.database, row.error);
+    : failureOf(context, transaction.database, row.error, prepared.commandId);
 }
 
 /** The one row of `statement` from `transaction`. A throw of the transaction is the driver's failure. */
@@ -160,13 +183,19 @@ async function answerOfRow(
   prepared: PreparedStatement,
   row: CallerRow,
 ): Promise<Result<string, TaskSendInError>> {
-  const answer = await context.core.answer({ ...prepared, database, row: callerRowArg(row) });
+  const answer = await context.core.answer({
+    request: prepared.request,
+    trace: prepared.trace,
+    installationId: prepared.installationId,
+    database,
+    row: callerRowArg(row),
+  });
 
   switch (answer.kind) {
     case "queued":
       return ok(answer.commandId);
     case "failed":
-      return err(sendInErrorOf(answer.error, undefined));
+      return err(sendInErrorOf(answer.error, undefined, prepared.commandId));
     case "seatRelayFull":
       return err(answer.error);
     default:
@@ -179,10 +208,11 @@ async function failureOf(
   context: SendInContext,
   database: string,
   failure: CallerQueryFailure,
+  commandId: RefusedCommandId,
 ): Promise<Result<string, TaskSendInError>> {
   switch (failure.kind) {
     case "driverFailed":
-      return err(await driverFailure(context, database, failure.driverError, failure.sqlState));
+      return err(await driverFailure(context, database, failure.driverError, failure.sqlState, commandId));
     case "noOpenTransaction":
       return err(transactionNotUsable(database, stateReason(failure.state), stateDetail(failure.state)));
     case "resultNotText":
@@ -206,12 +236,13 @@ async function driverFailure(
   database: string,
   driverError: Error,
   sqlState: SqlStateOf,
+  commandId: RefusedCommandId,
 ): Promise<TaskSendInError> {
   const failed = await context.core.failure(database, sqlStateRecord(sqlState));
 
   switch (failed.kind) {
     case "failed":
-      return sendInErrorOf(failed.error, driverError);
+      return sendInErrorOf(failed.error, driverError, commandId);
     case "seatRelayFull":
       return failed.error;
     default:
@@ -225,7 +256,7 @@ function sqlStateRecord(sqlState: SqlStateOf): SqlStateRecord {
 }
 
 /** The reason of a connection with no open transaction. Pure. */
-function stateReason(state: CallerConnectionState): "NO_OPEN_TRANSACTION" | "FAILED_TRANSACTION" | "NOT_CONNECTED" {
+function stateReason(state: CallerConnectionState): Exclude<TypeScriptNotUsableReason, "RESULT_NOT_TEXT"> {
   switch (state.kind) {
     case "idle":
     case "unrecognized":
@@ -259,10 +290,9 @@ function stateDetail(state: CallerConnectionState): string {
 function rowRefused(database: string, detail: string): TaskSendInError {
   return Object.freeze({
     kind: "rowRefused",
-    code: TaskSendInErrorCode.ROW_REFUSED,
     message: `the send statement on app database ${database} returned a row it does not define: ${detail}`,
-    transactionAfter: "mayHaveWritten",
-    retry: "never",
+    transactionAfter: "MAY_HAVE_WRITTEN",
+    retry: "NEVER",
     database,
     detail,
   });

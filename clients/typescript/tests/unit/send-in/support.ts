@@ -19,7 +19,7 @@ import type {
   SqlStateRecord,
 } from "../../../horsies/src/native/sends/send-in.ts";
 import type { TraceArgument } from "../../../horsies/src/native/values/records.ts";
-import { AppDatabase, AppDatabases } from "../../../horsies/src/send-in/app-databases.ts";
+import { AppDatabase, type AppDatabases, parseAppDatabases } from "../../../horsies/src/send-in/app-databases.ts";
 import type { SendInCore, SendInFailureRead, SendInRow } from "../../../horsies/src/send-in/core.ts";
 import type { SendInContext } from "../../../horsies/src/send-in/send-in.ts";
 import type { SendContext } from "../../../horsies/src/send/send.ts";
@@ -104,7 +104,7 @@ export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendIn
     failure: async (database, sqlState) => {
       calls.failures.push({ database, sqlState });
 
-      return script.failure ?? { kind: "failed", error: errorRecord({ kind: "statementFailed", database, sqlState }, "aborted", "driverRule") };
+      return script.failure ?? { kind: "failed", error: errorRecord({ kind: "statementFailed", database, sqlState }, "ABORTED", "DRIVER_RULE") };
     },
     commandResult: async (commandId) => {
       calls.reads.push(commandId);
@@ -144,7 +144,7 @@ export function fakeTransaction(
 
 /** The app databases of the harness: `core`, in the horsies database. */
 export function coreDatabases(): AppDatabases {
-  const parsed = AppDatabases.parse({ core: AppDatabase.sameAsHorsiesDatabase() });
+  const parsed = parseAppDatabases({ core: AppDatabase.sameAsHorsiesDatabase() });
 
   assert.ok(parsed.ok, "core is an app database name");
 

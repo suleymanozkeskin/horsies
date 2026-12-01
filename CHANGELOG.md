@@ -10,24 +10,26 @@ and there is no migration contract between pre-1.0 versions.
 
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
-  send joins: `AppDatabases.parse({ core: AppDatabase.sameAsHorsiesDatabase()
-  })` checks each entry (1 to 63 bytes of `[a-z][a-z0-9_]*`, at most 64) and
-  gives `AppDatabasesRefused` for a refused one; the config writes the set as
-  the core's `app_databases`, so the producer manifest of the app's handle,
-  and of each worker child, carries it. `app.sendIn({ transaction, database
-  }, contract, input, options?)` runs one statement in a transaction that
-  the caller owns and returns `Queued` with the command id, the id of the
-  task that the send creates; it never commits, rolls back or changes a
-  setting. The call checks `database` against the app's names, and the
-  handle that sends checks it again (`APP_DATABASE_NOT_DECLARED`). A refusal
-  that the statement knows returns at the call (`REFUSED` with
-  `taskKeyConflict`, the transaction usable). Each error of the new
-  `TaskSendInError` catalog carries `transactionAfter` and `retry`; a
-  connection that cannot hold the statement is `TRANSACTION_NOT_USABLE`
-  (`NO_OPEN_TRANSACTION`, `FAILED_TRANSACTION`, `NOT_CONNECTED`,
-  `RESULT_NOT_TEXT`). `app.commandResult(commandId)` reads the answer after
-  the commit (`commandApplied` with `taskEnqueued` or `taskKeyReplayed` and a
-  typed task handle, `commandRefused`, `commandNotRecorded`), and
+  send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; a name outside
+  1 to 63 bytes of `[a-z][a-z0-9_]*`, more than 64 entries, or a value that
+  no `AppDatabase` constructor made is `HRS-235`
+  `CONFIG_INVALID_APP_DATABASES`); the config writes them as the core's
+  `app_databases`, so the producer manifest of the app's handle, and of each
+  worker child, carries them. `app.sendIn({ transaction, database },
+  contract, input, options?)` runs one statement in a transaction that the
+  caller owns and returns `Queued` with the command id, the id of the task
+  that the send creates; it never commits, rolls back or changes a setting.
+  The call checks `database` against the app's names, and the handle that
+  sends checks it again (`appDatabaseNotDeclared`). A refusal that the
+  statement knows returns at the call (`refused` with `taskKeyConflict`, the
+  transaction usable). Each error of the send-in catalog (`TaskSendInError`,
+  told apart by `kind`) carries `transactionAfter` and `retry` (the generated
+  catalogs `CallerTransactionAfter` and `SendInRetry`); a connection that
+  cannot hold the statement is `transactionNotUsable` (`NO_OPEN_TRANSACTION`,
+  `FAILED_TRANSACTION`, `NOT_CONNECTED`, `RESULT_NOT_TEXT`).
+  `app.commandResult(commandId)` reads the answer after the commit
+  (`commandApplied` with `taskEnqueued` or `taskKeyReplayed` and a typed task
+  handle, `commandRefused`, `commandNotRecorded`), and
   `app.parseCommandId(contract, text)` reads a stored command id back. In a
   `SHARED_THREAD` body the statement and its row cross the seat relay; the
   transaction object stays in the seat. Breaking: the adapter entries

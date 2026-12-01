@@ -1,5 +1,6 @@
 // The app databases of an app: the databases whose transactions `app.sendIn` joins, each by a name that the app
-// declares. `AppDatabases.parse` is the one boundary that checks the entries; the app config takes only its value.
+// declares in `appDatabases` of its config. `parseAppDatabases` is the one boundary that checks the entries; the parse
+// of the config refuses a set with `CONFIG_INVALID_APP_DATABASES` (`HRS-235`).
 //
 // - A name is 1 to `APP_DATABASE_NAME_MAX_BYTES` bytes of `[a-z][a-z0-9_]*`: the PostgreSQL identifier limit (the
 //   core's `AppDatabaseName`).
@@ -11,7 +12,6 @@
 // The rules are the core's (`core/src/core/config/app_databases.rs`). They are checked here in TypeScript because the
 // config of a seat isolate is parsed without the addon; the bridge checks the name again at each send.
 
-import { isObjectLike } from "../codec/values.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 
 /** The longest app database name in bytes: `NAMEDATALEN` - 1 of PostgreSQL. */
@@ -72,7 +72,7 @@ export type AppDatabasesRefused =
 
 declare const appDatabasesBrand: unique symbol;
 
-/** The app databases that an app declares: each name once, at most `MAX_APP_DATABASES`. Frozen. */
+/** The app databases that an app declares: each name once, at most `MAX_APP_DATABASES`. Only the parser makes it. */
 export type AppDatabases = {
   /** The declared names, in name order. */
   readonly names: readonly string[];
@@ -83,7 +83,7 @@ export type AppDatabases = {
 const DECLARED = new WeakMap<object, ReadonlyMap<string, AppDatabaseLocation>>();
 
 /** The set of `entries` by name, or the first refusal in name order. Pure. */
-function parseAppDatabases(entries: Readonly<Record<string, AppDatabase>>): Result<AppDatabases, AppDatabasesRefused> {
+export function parseAppDatabases(entries: Readonly<Record<string, AppDatabase>>): Result<AppDatabases, AppDatabasesRefused> {
   const names = Object.keys(entries).sort();
 
   if (names.length > MAX_APP_DATABASES) {
@@ -122,18 +122,7 @@ function appDatabasesOf(declared: ReadonlyMap<string, AppDatabaseLocation>): App
 }
 
 /** The set of an app that declares no app database. */
-const NO_APP_DATABASES: AppDatabases = appDatabasesOf(new Map());
-
-/** The parser of app database sets. */
-export const AppDatabases: {
-  /**
-   * The set of `entries`, by name, or why it is refused: a name outside 1 to 63 bytes of `[a-z][a-z0-9_]*`, more
-   * than 64 entries, or a value that no `AppDatabase` constructor made. Pure.
-   */
-  readonly parse: (entries: Readonly<Record<string, AppDatabase>>) => Result<AppDatabases, AppDatabasesRefused>;
-  /** The set of an app that declares no app database: every `app.sendIn` is refused with `APP_DATABASE_NOT_DECLARED`. */
-  readonly none: () => AppDatabases;
-} = Object.freeze({ parse: parseAppDatabases, none: () => NO_APP_DATABASES });
+export const NO_APP_DATABASES: AppDatabases = appDatabasesOf(new Map());
 
 /** Why `text` is not an app database name, or nothing for a name. Pure. */
 export function appDatabaseNameRefusal(text: string): AppDatabaseNameRefused | undefined {
@@ -211,15 +200,12 @@ export type AppDatabaseLookup =
   | { readonly kind: "declared"; readonly name: string }
   | { readonly kind: "notDeclared"; readonly declared: readonly string[] };
 
-/**
- * The entry `name` of `databases`. A set that `AppDatabases.parse` did not make is a defect of the caller's code:
- * `TypeError` (the config type takes only a parsed set). Pure.
- */
+/** The entry `name` of `databases`. A set that `parseAppDatabases` did not make is a defect of the package. Pure. */
 export function lookupAppDatabase(databases: AppDatabases, name: string): AppDatabaseLookup {
   const declared = DECLARED.get(databases);
 
   if (declared === undefined) {
-    throw new TypeError("appDatabases: the value is not made by AppDatabases.parse or AppDatabases.none");
+    throw new TypeError("appDatabases: a set that parseAppDatabases did not make");
   }
 
   return declared.has(name) ? { kind: "declared", name } : { kind: "notDeclared", declared: databases.names };
@@ -232,20 +218,15 @@ const LOCATION_KIND: { readonly [K in AppDatabaseLocation["kind"]]: string } = {
 
 /**
  * The core's JSON form of a set: the manifest map of the core's `AppConfig.app_databases`,
- * `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}`. A set that `AppDatabases.parse` did not make is a defect of the
- * caller's code: `TypeError`. Pure.
+ * `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}`. A set that `parseAppDatabases` did not make is a defect of the
+ * package. Pure.
  */
 export function appDatabasesManifest(databases: AppDatabases): { readonly [name: string]: { readonly kind: string } } {
   const declared = DECLARED.get(databases);
 
   if (declared === undefined) {
-    throw new TypeError("appDatabases: the value is not made by AppDatabases.parse or AppDatabases.none");
+    throw new TypeError("appDatabases: a set that parseAppDatabases did not make");
   }
 
   return Object.fromEntries([...declared].map(([name, location]) => [name, { kind: LOCATION_KIND[location.kind] }]));
-}
-
-/** Whether `value` is a set that `AppDatabases.parse` or `AppDatabases.none` made. Pure. */
-export function isAppDatabases(value: unknown): value is AppDatabases {
-  return isObjectLike(value) && DECLARED.has(value);
 }

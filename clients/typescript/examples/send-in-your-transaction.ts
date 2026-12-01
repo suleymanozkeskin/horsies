@@ -6,7 +6,6 @@
 
 import {
   AppDatabase,
-  AppDatabases,
   type CommandResult,
   defineTask,
   h,
@@ -26,17 +25,11 @@ export type OrderClient = PgClient & { query(text: string, values?: unknown[]): 
 
 /** The app of `databaseUrl`, whose database holds the order rows too. */
 export function orderApp(databaseUrl: string): Horsies {
-  const appDatabases = AppDatabases.parse({ core: AppDatabase.sameAsHorsiesDatabase() });
-
-  if (!appDatabases.ok) {
-    throw new Error(`the app databases are refused: ${appDatabases.error.kind}`);
-  }
-
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: databaseUrl } },
     databaseOutageTolerance: OutageTolerance.none(),
     idempotencyKeyHorizon: Temporal.Duration.from({ days: 3 }),
-    appDatabases: appDatabases.value,
+    appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() },
     tasks: [sendReceipt],
   });
 

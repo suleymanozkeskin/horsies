@@ -68,7 +68,7 @@ describe("a send in the caller's transaction from a seat isolate", () => {
     const outcome = await sendTaskIn({ ...context, core: sendInCoreOf({ kind: "seatRelay", relay }) }, { transaction, database: "core" }, receipt, { orderId: 1 }, {});
 
     assert.ok(!outcome.ok);
-    assert.equal(outcome.error.code, "SEAT_RELAY_FULL");
+    assert.equal(outcome.error.kind, "seatRelayFull");
     assert.equal(ran.length, 0);
   });
 

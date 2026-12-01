@@ -60,6 +60,11 @@ export function taskSendCommandId<O, E extends string>(
   return new TaskSendCommandId(text, readForm);
 }
 
+/** The command id of a refused send of a task of `readForm`: it is never applied. Pure. */
+export function refusedCommandId(text: string, readForm: ReadForm): CommandId<never, TaskSendRefused> {
+  return new TaskSendCommandId(text, readForm);
+}
+
 /** The typed command id of a stored `text` for a task of `readForm`, or why the text is not one. Pure. */
 export function parseTaskSendCommandId<O, E extends string>(
   text: string,

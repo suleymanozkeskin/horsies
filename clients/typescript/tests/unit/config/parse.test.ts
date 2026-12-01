@@ -9,7 +9,7 @@ import type { EnvironmentRead } from "../../../horsies/src/config/secret.ts";
 import type { LogFormat, SchemaMode } from "../../../horsies/src/config/process-settings.ts";
 import type { WorkerProfileInput } from "../../../horsies/src/config/worker-profiles.ts";
 import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
-import { AppDatabase, type AppDatabases, AppDatabases as AppDatabasesParser } from "../../../horsies/src/send-in/app-databases.ts";
+import { AppDatabase } from "../../../horsies/src/send-in/app-databases.ts";
 
 const DATABASE_URL = "postgresql://horsies:secret@127.0.0.1:55432/horsies";
 
@@ -354,16 +354,12 @@ describe("parseAppConfig", () => {
 });
 
 describe("the app databases of a config", () => {
-  test("a declared set is the core's app_databases manifest map, and the parsed config keeps the set", () => {
-    const declared = AppDatabasesParser.parse({ core: AppDatabase.sameAsHorsiesDatabase() });
-
-    assert.ok(declared.ok);
-
-    const parsed = parseAppConfig(configWith({ appDatabases: declared.value }), NO_ENVIRONMENT);
+  test("the declared entries are the core's app_databases manifest map, and the parsed config keeps the set", () => {
+    const parsed = parseAppConfig(configWith({ appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() } }), NO_ENVIRONMENT);
 
     assert.ok(parsed.ok);
     assert.deepEqual(JSON.parse(parsed.value.coreConfigJson).app_databases, { core: { kind: "SAME_AS_HORSIES_DATABASE" } });
-    assert.equal(parsed.value.appDatabases, declared.value);
+    assert.deepEqual(parsed.value.appDatabases.names, ["core"]);
   });
 
   test("a config that leaves them out declares none, and its text leaves the field to the core's default", () => {
@@ -374,10 +370,13 @@ describe("the app databases of a config", () => {
     assert.deepEqual(parsed.value.appDatabases.names, []);
   });
 
-  test("a value that AppDatabases.parse did not make is a TypeError", () => {
-    // SAFETY: a JavaScript caller can pass any value; the test passes a plain object on purpose.
-    const forged = { names: ["core"] } as unknown as AppDatabases;
+  test("a name outside the rule is CONFIG_INVALID_APP_DATABASES at appDatabases", () => {
+    const parsed = parseAppConfig(configWith({ appDatabases: { Core: AppDatabase.sameAsHorsiesDatabase() } }), NO_ENVIRONMENT);
 
-    assert.throws(() => parseAppConfig(configWith({ appDatabases: forged }), NO_ENVIRONMENT), TypeError);
+    assert.ok(!parsed.ok);
+    assert.deepEqual(
+      parsed.error.map((refused) => [refused.code, refused.path, refused.message]),
+      [["HRS-235", "appDatabases", 'appDatabases: app database "Core": an app database name starts with a lowercase ASCII letter']],
+    );
   });
 });

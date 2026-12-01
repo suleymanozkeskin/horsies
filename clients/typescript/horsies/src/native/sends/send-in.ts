@@ -17,24 +17,13 @@ import type { CoreHandle } from "../handle/core-handle.ts";
 import type { NativeCoreHandle } from "../handle/addon.ts";
 import type { CauseRecord, RawCatalogError, TraceArgument } from "../values/records.ts";
 import type { EnqueueRequest } from "./addon.ts";
+import type { CallerTransactionAfter, SendInRetry } from "../../_catalog/send_in.ts";
 
-/** What the caller's transaction is after a send in it failed. */
-export type TransactionAfterName =
-  | "unchanged"
-  | "usableNothingWritten"
-  | "usableAnswerWritten"
-  | "aborted"
-  | "mayHaveWritten";
+/** What the caller's transaction is after a send in it failed: the generated catalog. */
+export type TransactionAfterName = CallerTransactionAfter;
 
-/** Whether a failed send can succeed when it is tried again. */
-export type SendInRetryName =
-  | "never"
-  | "useAsyncForm"
-  | "whenCauseClears"
-  | "afterLineSettles"
-  | "inNewTransaction"
-  | "wholeTransaction"
-  | "driverRule";
+/** Whether a failed send can succeed when it is tried again: the generated catalog. */
+export type SendInRetryName = SendInRetry;
 
 /** A stored release line stage. */
 export type ReleaseLineStageRecord =

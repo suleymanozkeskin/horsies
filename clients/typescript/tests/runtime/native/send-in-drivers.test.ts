@@ -17,7 +17,7 @@ import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts
 import { defineTask } from "../../../horsies/src/contract/public.ts";
 import { Horsies } from "../../../horsies/src/index.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
-import { AppDatabase, AppDatabases } from "../../../horsies/src/send-in/app-databases.ts";
+import { AppDatabase } from "../../../horsies/src/send-in/app-databases.ts";
 import type { TaskSendInError } from "../../../horsies/src/send-in/errors.ts";
 import type { CommandId, Queued, TaskSendApplied, TaskSendRefused } from "../../../horsies/src/send-in/types.ts";
 import { h } from "../../../horsies/src/wire/public.ts";
@@ -91,15 +91,11 @@ async function postgres(): Promise<PostgresModule> {
 
 /** The app of `databaseUrl` that declares the app database `core` in the horsies database. */
 function sendInApp(databaseUrl: string): Horsies {
-  const appDatabases = AppDatabases.parse({ core: AppDatabase.sameAsHorsiesDatabase() });
-
-  assert.ok(appDatabases.ok);
-
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: databaseUrl } },
     databaseOutageTolerance: OutageTolerance.none(),
     idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
-    appDatabases: appDatabases.value,
+    appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() },
     tasks: [receipt],
   });
 
@@ -240,8 +236,13 @@ describe("app.sendIn with a database", () => {
 
       assert.ok(!refused.outcome.ok && refused.outcome.error.kind === "refused", JSON.stringify(refused.outcome));
       assert.deepEqual(refused.outcome.error.refusal, { kind: "taskKeyConflict", holderTaskId: holder.text });
-      assert.equal(refused.outcome.error.transactionAfter, "usableAnswerWritten");
+      assert.equal(refused.outcome.error.transactionAfter, "USABLE_ANSWER_WRITTEN");
       assert.equal(refused.usable, true);
+
+      const answer = await app.commandResult(refused.outcome.error.commandId);
+
+      assert.ok(answer.ok && answer.value.kind === "commandRefused", JSON.stringify(answer));
+      assert.deepEqual(answer.value.refusal, { kind: "taskKeyConflict", holderTaskId: holder.text });
     });
 
     test(`${driver.name}: a period that the app's retention config does not register is VALIDATION_FAILED before the statement`, async () => {
@@ -249,7 +250,7 @@ describe("app.sendIn with a database", () => {
         app.sendIn({ transaction, database: "core" }, receipt, { orderId: 6 }, { retention: { kind: "period", days: UNREGISTERED_DAYS } }),
       );
 
-      assert.ok(!outcome.ok && outcome.error.code === "VALIDATION_FAILED", JSON.stringify(outcome));
+      assert.ok(!outcome.ok && outcome.error.kind === "validationFailed", JSON.stringify(outcome));
     });
 
     test(`${driver.name}: an undeclared app database is APP_DATABASE_NOT_DECLARED, and nothing runs`, async () => {
@@ -326,7 +327,7 @@ describe("app.sendIn with a database", () => {
 
       assert.ok(!outcome.ok && outcome.error.kind === "transactionNotUsable", JSON.stringify(outcome));
       assert.equal(outcome.error.reason, "RESULT_NOT_TEXT");
-      assert.equal(outcome.error.transactionAfter, "mayHaveWritten");
+      assert.equal(outcome.error.transactionAfter, "MAY_HAVE_WRITTEN");
     } finally {
       await client.query("ROLLBACK");
       await client.end();
@@ -363,7 +364,7 @@ describe("app.sendIn on a database that is not the app's horsies database", () =
       );
 
       assert.ok(!outcome.ok && outcome.error.kind === "horsiesSchemaMissing", JSON.stringify(outcome));
-      assert.equal(outcome.error.transactionAfter, "aborted");
+      assert.equal(outcome.error.transactionAfter, "ABORTED");
     });
 
     test(`${driver.name}: another installation is TRANSACTION_ON_OTHER_DATABASE, and nothing is written`, async () => {
@@ -373,7 +374,7 @@ describe("app.sendIn on a database that is not the app's horsies database", () =
 
       assert.ok(!outcome.ok && outcome.error.kind === "transactionOnOtherDatabase", JSON.stringify(outcome));
       assert.equal(outcome.error.found.kind, "recorded");
-      assert.equal(outcome.error.transactionAfter, "usableNothingWritten");
+      assert.equal(outcome.error.transactionAfter, "USABLE_NOTHING_WRITTEN");
     });
   }
 });

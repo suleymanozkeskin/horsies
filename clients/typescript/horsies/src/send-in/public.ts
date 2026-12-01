@@ -2,14 +2,7 @@
 // exports this module. The driver adapters of the caller's transaction have their own entries: `horsies/caller/pg`
 // and `horsies/caller/postgres`.
 
-export {
-  APP_DATABASE_NAME_MAX_BYTES,
-  AppDatabase,
-  AppDatabases,
-  type AppDatabaseNameRefused,
-  type AppDatabasesRefused,
-  MAX_APP_DATABASES,
-} from "./app-databases.ts";
+export { AppDatabase } from "./app-databases.ts";
 
 export type { CommandIdInvalid } from "./command-id.ts";
 
@@ -17,16 +10,16 @@ export {
   type CallerTransactionAfter,
   type CommandAnswerUnreadable,
   type CommandReadError,
-  CommandReadErrorCode,
   type CommandReadFailed,
   type CommandReadHandleConnectFailed,
   type FoundInstallation,
   type LineAdvanceSeen,
   type LineStage,
+  type RefusedCommandId,
+  type SendInErrorFields,
   type SendInRetry,
   type TaskSendInAppDatabaseNotDeclared,
   type TaskSendInError,
-  TaskSendInErrorCode,
   type TaskSendInHandleConnectFailed,
   type TaskSendInHorsiesSchemaMissing,
   type TaskSendInRefused,
@@ -38,6 +31,7 @@ export {
   type TaskSendInTransactionNotUsable,
   type TaskSendInTransactionOnOtherDatabase,
   type TransactionNotUsableReason,
+  type TypeScriptNotUsableReason,
 } from "./errors.ts";
 
 export type {
