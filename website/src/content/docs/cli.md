@@ -281,6 +281,31 @@ horsies installation reset myapp.instance:app --current 0193c3f2-7a3b-4c1d-8e9f-
 | The statement was sent and its answer is lost or unreadable | stderr: `error: the installation id reset has an unknown outcome: <cause>`, then a line that says the reset may have been written: run `check --live`; an id other than `--current` means the reset happened. Do not repeat the reset: a repeat answers `nothing was changed` when the first reset wrote | 1 |
 | `--current` is missing or is not a UUID | stderr: the argparse error | 2 |
 
+### horsies upgrade
+
+Advance the release line of the app's database to the line of this build. Run it once for each release that changes the release line, before the workers of that build start. The workers of the older line drain and exit with code 82. The command waits for them, runs the migrations and settles the line. The steps, the outcomes and the deploy order are on [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
+
+```bash
+horsies upgrade <module> [OPTIONS]
+```
+
+**Arguments:**
+
+| Argument | Description |
+| -------- | ----------- |
+| `module` | Dotted module path or file path containing Horsies instance |
+
+**Options:**
+
+| Option | Default | Description |
+| ------ | ------- | ----------- |
+| `--log-level LEVEL` | INFO | DEBUG, INFO, WARNING, ERROR, CRITICAL |
+
+- The command uses a handle of its own and does its own schema install. It starts, stops and kills no other process.
+- The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names what stays in the database.
+- Exit code 0 with the report on stdout when the database is at the line of this build (`SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED`). Exit code 1 with the report on stderr for every other outcome. Exit code 2 when the arguments do not parse.
+- The first `SIGTERM` or `SIGINT` cancels the run at its next safe point. A second signal leaves the run. A rerun continues from the stored state.
+
 ### horsies get-docs
 
 Fetch the full documentation locally as markdown files. Useful for AI agents (Claude Code, Cursor, Copilot, etc.) that need to read docs without web requests.
@@ -436,7 +461,7 @@ Workers wait up to the `drain_timeout` of their profile for running tasks. See [
 | 2 | Invalid `horsies web` arguments, a removed worker flag, or an argparse error (for example, an `installation reset --current` that is not a UUID) |
 | 77 | `horsies worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `horsies worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
-| 82 | `horsies worker`: superseded, do not restart. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). A build of the newer line replaces it. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
+| 82 | `horsies worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
 
 A worker child exits with one of these codes; the worker reads it to name how the child ended.
 
@@ -457,19 +482,22 @@ A worker child exits with one of these codes; the worker reads it to name how th
 
 ### Exit Code 82
 
-Exit code 82 means "superseded, do not restart". `horsies worker` exits with it in two cases:
+Exit code 82 means "superseded". `horsies worker` exits with it in two cases:
 
 - A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks, ended its liveness row, and returned. The client wrote its logs and exited 82. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and exits 82 at once, with no drain; if its stop ends first, it exits 82 too, also after a failed stop.
 - A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from this build's line runs (`RELEASE_LINE_SUPERSEDED`).
 
-A build of the newer line replaces the worker. Do not restart the same build:
+Start the worker again with a wait, as after every other exit code. See [Supervisor](/horsies/workers/worker-architecture/#supervisor). A restart of the same build does no harm:
 
-- systemd: set `RestartPreventExitStatus=82`.
-- Kubernetes: the pod restarts and exits 82 again until the rollout replaces it. Such a restart takes no lock and does not delay the advance.
+- While `horsies upgrade` of the newer build runs, a restarted worker of the older line exits 82 again at once. It takes no lock and does not delay the advance.
+- After the advance settles, a restarted worker of the older build exits 82 (`RELEASE_LINE_NEWER`) until the rollout replaces its image. A worker of the newer build starts.
 
 A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
 
-An abandoned advance request stops the whole older fleet until an operator acts. When the `horsies upgrade` run dies during the drain, the request stays with no holder. Every worker of the older line has stopped with 82, and a supervisor that does not restart on 82 keeps them stopped. To resume, run `horsies upgrade` with the newer build again (it continues the drain), or start one worker of the older line: a worker that finds an abandoned request of its own line withdraws it, and the fleet resumes on the older line.
+When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
+
+- Run `horsies upgrade` with the newer build again. It continues the drain.
+- Let a worker of the older line start. A worker of the older line that finds an advance request that no run holds withdraws it, and the fleet runs on at the older line. A supervisor that restarts after 82 does this by itself.
 
 ## Environment Variables
 
@@ -500,6 +528,7 @@ config = AppConfig(
 [Unit]
 Description=Horsies Worker
 After=postgresql.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -507,6 +536,7 @@ User=app
 WorkingDirectory=/app
 ExecStart=/usr/bin/horsies worker myapp.instance:app --profile default
 Restart=always
+RestartSec=5s
 KillMode=mixed
 TimeoutStopSec=720
 
@@ -514,7 +544,7 @@ TimeoutStopSec=720
 WantedBy=multi-user.target
 ```
 
-`KillMode=mixed` sends SIGTERM to the worker only, so subprocesses of running tasks are not stopped by the signal. `TimeoutStopSec` must be at least the worker stop bound, which the worker logs at start: at most 717.5 seconds with the default `drain_timeout` and recovery config. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
+`Restart=always`, `RestartSec` and `StartLimitIntervalSec=0` keep the worker running after any exit, also after exit code 82. `TimeoutStopSec` must be at least the worker stop bound, which the worker logs at start: at most 717.5 seconds with the default `drain_timeout` and recovery config. `KillMode=mixed` sends SIGTERM to the worker only, so subprocesses of running tasks are not stopped by the signal. See [Supervisor](/horsies/workers/worker-architecture/#supervisor).
 
 ### Docker
 
@@ -528,7 +558,7 @@ RUN pip install horsies
 CMD ["horsies", "worker", "myapp.instance:app", "--profile", "default"]
 ```
 
-Use this exec form. With the shell form, `sh` receives SIGTERM and the worker does not. Docker waits 10 seconds by default, which is shorter than the worker stop bound, so raise `docker stop --time` to at least that bound. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor).
+Use this exec form. With the shell form, `sh` receives SIGTERM and the worker does not. Run the container with `--restart unless-stopped`. Docker waits 10 seconds by default, which is shorter than the worker stop bound, so raise `docker stop --time` to at least that bound. See [Supervisor](/horsies/workers/worker-architecture/#docker).
 
 ### Procfile
 

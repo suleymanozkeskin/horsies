@@ -62,6 +62,14 @@ CANCEL_GRACE_MS: Final = 5_000
 WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
 CHILD_KILL_WAIT_MS: Final = 30_000
 CHILD_STOP_TIMEOUT_MS: Final = 10_000
+# Child crash detection bounds mirroring core/src/worker/executor/supervisor/{exit_watch,channel}.rs.
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+CHILD_POLLED_EXIT_INTERVAL_MS: Final = 50
+CHILD_CHANNEL_LOST_GRACE_MS: Final = 200
+CHILD_DRAIN_DEADLINE_MS: Final = 5_000
+CHILD_CRASH_DETECT_BOUND_MS: Final = (
+    CHILD_POLLED_EXIT_INTERVAL_MS + CHILD_CHANNEL_LOST_GRACE_MS + CHILD_DRAIN_DEADLINE_MS
+)
 POOL_STOP_AFTER_DRAIN_DEADLINE_MS: Final = CHILD_KILL_WAIT_MS * 2
 FINALIZE_BATCH_CLOSE_TIMEOUT_MS: Final = WORST_END_AFTER_DEADLINE_MS
 HANDLER_STOP_FLUSH_MS: Final = 2_000
@@ -84,14 +92,23 @@ MAX_SETTLED_CLAIMS: Final = 1_000
 MAX_RELEASED_CLAIMS: Final = 1_000
 RECOVERY_BATCH_LIMIT: Final = 10_000
 LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
+CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
 WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
-# Runner-beat retry and migration-locking bounds mirroring core/src
-# (core/src/worker/runner_beats.rs, core/src/broker/migrations.rs).
+# Runner-beat retry, fail-closed divisor, and migration-locking bounds mirroring core/src
+# (core/src/core/config/recovery.rs, core/src/worker/runner_beats.rs,
+# core/src/worker/executor/protocol/exit_codes.rs, core/src/broker/migrations.rs).
 # Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+FAIL_CLOSED_WINDOW_DIVISOR: Final = 2
+RUNNER_BEAT_LANDING_ALLOWANCE_MS: Final = 2_000
 BEAT_RETRY_FIRST_DELAY_MS: Final = 250
 BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
+FAIL_CLOSED_KILL_MARGIN_MS: Final = 500
+# Child claim-lease watch bounds mirroring core/src/worker/executor/child_host/claim_lease.rs.
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+CLAIM_LEASE_WATCH_TICK_MS: Final = 100
+CLAIM_LEASE_END_LOG_BOUND_MS: Final = 100
 MIGRATION_INSTALL_MAX_ATTEMPTS: Final = 5
 MIGRATION_LOCK_WAIT_FLOOR_MS: Final = 1
 MIGRATION_ONLINE_LOCK_VERSION: Final = 1014
@@ -146,8 +163,8 @@ class ProfileTiming:
 
     @property
     def fail_closed_window_s(self) -> float:
-        """Half of ``running_stale_threshold_ms`` (runner_beats.rs)."""
-        return (self.running_stale_threshold_ms / 2.0) / 1000.0
+        """``running_stale_threshold_ms / FAIL_CLOSED_WINDOW_DIVISOR`` (``recovery.rs``)."""
+        return (self.running_stale_threshold_ms / FAIL_CLOSED_WINDOW_DIVISOR) / 1000.0
 
     @property
     def running_stale_s(self) -> float:

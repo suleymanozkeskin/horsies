@@ -161,6 +161,7 @@ node main.ts upgrade --log-level debug
 - The Python command finds the app by a module argument. The TypeScript command takes no argument: the entry file is the app.
 - The run uses a core handle of its own, with the schema mode `OBSERVE_ONLY`, and closes it at the end. The run does its own install, whatever the `schemaMode` of the app. The app's handle is not used. Sends stay suppressed in this command.
 - The command starts, stops and kills no other process.
+- The steps, the outcomes and the deploy order are on [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
 
 The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names what stays in the database. The outcome name is also in the last log record of the run (logger `horsies.cli`): `horsies upgrade ended: <OUTCOME>`.
 
@@ -266,7 +267,7 @@ The exit codes of `cli.run` in a process that runs a command. For `worker`, the 
 | 2 | Arguments that do not parse, no command, or an unknown command |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
-| 82 | `worker`: superseded, do not restart. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). A build of the newer line replaces it. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
+| 82 | `worker`: superseded. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). The supervisor starts the worker again with a wait. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
 
 A worker child ends with one of these codes. The worker reads the code to name how the child ended.
 
@@ -285,19 +286,26 @@ A worker child ends with one of these codes. The worker reads the code to name h
 
 ### Exit Code 82
 
-Exit code 82 means "superseded, do not restart". `<entry> worker` exits with it in two cases:
+Exit code 82 means "superseded". `<entry> worker` exits with it in two cases:
 
 - A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks and ended its liveness row. The run ends in order, not with an error: its result is `ok` with `{ kind: "superseded", toLine, reason, exitCode }` (`toLine`: the line that the advance moves to); `cli.run` waits at most 2,000 ms for the core log records, then ends the process with the `exitCode` of the run end, which is 82. The core gives that code: the command has no exit rule of its own. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and ends the run `superseded` with the reason `ADVANCED_WHILE_RUNNING` at once, with no drain, and the process exits 82; the fail-closed watchdog ends the process with 82 when the run does not end first. If the stop of the worker ends first, the exit is 82 too, also after a failed stop; the stop error is logged. An advance request together with a stop error ends the run with that error: the exit is 1.
 - A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from the line of this build runs (`RELEASE_LINE_SUPERSEDED`).
 
-A build of the newer line replaces the worker. Do not restart the same build:
+Start the worker again with a wait, as after every other exit code. See [Supervisor](/horsies/workers/worker-architecture/#supervisor). A restart of the same build does no harm:
 
-- systemd: set `RestartPreventExitStatus=82`.
-- Kubernetes: the pod restarts and exits 82 again until the rollout replaces it. Such a restart takes no lock and does not delay the advance.
+- While `horsies upgrade` of the newer build runs, a restarted worker of the older line exits 82 again at once. It takes no lock and does not delay the advance.
+- After the advance settles, a restarted worker of the older build exits 82 (`RELEASE_LINE_NEWER`) until the rollout replaces its image. A worker of the newer build starts.
 
 A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
 
-An abandoned advance request stops the whole older fleet until an operator acts. When the `horsies upgrade` run dies during the drain, the request stays with no holder. Every worker of the older line has stopped with 82, and a supervisor that does not restart on 82 keeps them stopped. To resume, run `horsies upgrade` with the newer build again (it continues the drain), or start one worker of the older line: a worker that finds an abandoned request of its own line withdraws it, and the fleet resumes on the older line.
+When the `horsies upgrade` run dies during the drain, the advance request stays and no session holds the advance. The older workers have exited with 82. Two ways out:
+
+- Run `upgrade` with the newer build again. It continues the drain.
+- Let a worker of the older line start. A worker of the older line that finds an advance request that no run holds withdraws it, and the fleet runs on at the older line. A supervisor that restarts after 82 does this by itself.
+
+## Supervisor
+
+Run the worker under a supervisor that starts it again after every exit that you did not ask for, with a wait between starts, and with a stop window of at least the worker stop bound. Do not exclude exit code 82. The unit files, the Docker flags and the Kubernetes settings are on [Supervisor](/horsies/workers/worker-architecture/#supervisor).
 
 ## The `horsies` Bin
 

@@ -67,6 +67,66 @@ class ChildProcState(str, Enum):
     PROBE_FAILED = 'PROBE_FAILED'
 
 
+_PROC_STAT_EXIT_CODE_FIELD_INDEX = 49
+
+
+@dataclass(frozen=True, slots=True)
+class ProcStatSample:
+    """Closed result of sampling Linux ``/proc/<pid>/stat``.
+
+    Unlike :func:`classify_proc_state_sample`, this distinguishes stopped
+    (``T``/``t`` -> ``STOPPED_OR_ZOMBIE``) from terminated/zombie
+    (``Z``/``X``/``x`` or absent ``/proc/<pid>/stat`` -> ``GONE``) and decodes
+    Linux field 52 (``waitpid(2)`` exit status) when present on a zombie/dead
+    entry so claim-lease exits can be attributed to exit code 83.
+    """
+
+    state: ChildProcState
+    raw_code: str | None = None
+    exit_code: int | None = None
+    term_signal: int | None = None
+
+
+def parse_proc_stat_sample(rc: int, stdout: str) -> ProcStatSample:
+    """Parse ``/proc/<pid>/stat`` probe ``(rc, stdout)`` into a closed ``ProcStatSample``. Pure."""
+    if rc != 0:
+        return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+    text = stdout.strip()
+    if not text or text == 'GONE':
+        return ProcStatSample(state=ChildProcState.GONE)
+    if ')' not in text:
+        return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+    fields = text.rsplit(')', 1)[1].split()
+    if not fields:
+        return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+    raw_code = fields[0]
+    if len(raw_code) != 1 or not raw_code.isalpha():
+        return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+    if raw_code in ('Z', 'X', 'x'):
+        exit_code: int | None = None
+        term_signal: int | None = None
+        if len(fields) > _PROC_STAT_EXIT_CODE_FIELD_INDEX:
+            try:
+                raw_wait = int(fields[_PROC_STAT_EXIT_CODE_FIELD_INDEX])
+            except ValueError:
+                raw_wait = None
+            if raw_wait is not None:
+                sig = raw_wait & 0x7F
+                if sig == 0:
+                    exit_code = (raw_wait >> 8) & 0xFF
+                elif sig != 0x7F:
+                    term_signal = sig
+        return ProcStatSample(
+            state=ChildProcState.GONE,
+            raw_code=raw_code,
+            exit_code=exit_code,
+            term_signal=term_signal,
+        )
+    if raw_code in ('T', 't'):
+        return ProcStatSample(state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code=raw_code)
+    return ProcStatSample(state=ChildProcState.RUNNING, raw_code=raw_code)
+
+
 def classify_proc_state_sample(rc: int, stdout: str) -> ChildProcState:
     """Classify ``proc_state`` shell probe ``(rc, stdout)`` into a closed ``ChildProcState``. Pure."""
     if rc != 0:
@@ -106,6 +166,89 @@ def parse_cgroup_cpu_stat(content: str) -> CgroupCpuStat:
         nr_periods=values.get('nr_periods', 0),
         nr_throttled=values.get('nr_throttled', 0),
         throttled_usec=throttled_usec or 0,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ContainerMemoryLimits:
+    """Docker ``HostConfig`` memory/swap limits and ``State.OOMKilled`` flag."""
+
+    memory_bytes: int
+    memory_swap_bytes: int
+    oom_killed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CgroupMemorySnapshot:
+    """Linux cgroup v2 memory limits and kernel OOM counters."""
+
+    memory_max_bytes: int | None
+    swap_max_bytes: int | None
+    oom_group: int | None
+    memory_current_bytes: int | None
+    oom_events: int
+    oom_kill_events: int
+    oom_group_kill_events: int
+
+
+@dataclass(frozen=True, slots=True)
+class CgroupV2Absent:
+    """Typed outcome when Linux cgroup v2 ``memory.events`` is absent (e.g., cgroup v1 host)."""
+
+    reason: str
+
+
+type CgroupMemoryRead = CgroupMemorySnapshot | CgroupV2Absent
+
+CGROUP_V2_ABSENT_EXIT_CODE = 2
+
+
+def _parse_cgroup_limit_int(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    val = raw.strip()
+    if not val or val == 'max':
+        return None
+    if val.isdigit():
+        return int(val)
+    return None
+
+
+def parse_cgroup_memory_snapshot(content: str) -> CgroupMemoryRead:
+    """Parse structured Linux cgroup v2 memory limits and ``memory.events`` output. Pure.
+
+    Returns ``CgroupV2Absent`` when the ``---EVENTS---`` section or required ``oom_kill``
+    counter is missing (for example a cgroup v1 host or empty ``memory.events``).
+    """
+    scalars: dict[str, str] = {}
+    events: dict[str, int] = {}
+    in_events = False
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line == '---EVENTS---':
+            in_events = True
+            continue
+        if in_events:
+            parts = line.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                events[parts[0]] = int(parts[1])
+        elif '=' in line:
+            key, val = line.split('=', 1)
+            scalars[key.strip()] = val.strip()
+    if not in_events or 'oom_kill' not in events:
+        return CgroupV2Absent(
+            reason='cgroup v2 memory.events missing required oom_kill counter',
+        )
+    return CgroupMemorySnapshot(
+        memory_max_bytes=_parse_cgroup_limit_int(scalars.get('memory.max')),
+        swap_max_bytes=_parse_cgroup_limit_int(scalars.get('memory.swap.max')),
+        oom_group=_parse_cgroup_limit_int(scalars.get('memory.oom.group')),
+        memory_current_bytes=_parse_cgroup_limit_int(scalars.get('memory.current')),
+        oom_events=events.get('oom', 0),
+        oom_kill_events=events['oom_kill'],
+        oom_group_kill_events=events.get('oom_group_kill', 0),
     )
 
 
@@ -466,6 +609,24 @@ class DockerCtl:
             return ChildProcState.PROBE_FAILED
         return classify_proc_state_sample(rc, out)
 
+    def sample_proc_stat(self, service: str, pid: int) -> ProcStatSample:
+        """Sample ``/proc/<pid>/stat``, distinguishing stopped, gone/zombie (+ exit code), and probe failure."""
+        script = (
+            'p="/proc/$1/stat"; '
+            'if [ ! -e "$p" ]; then echo GONE; exit 0; fi; '
+            'out=$(cat "$p" 2>/dev/null) || { '
+            'if [ ! -e "$p" ]; then echo GONE; exit 0; else exit 2; fi; }; '
+            'printf "%s\\n" "$out"'
+        )
+        try:
+            rc, out = self.exec_run(
+                service,
+                ['/bin/sh', '-c', script, '--', str(pid)],
+            )
+        except Exception:
+            return ProcStatSample(state=ChildProcState.PROBE_FAILED)
+        return parse_proc_stat_sample(rc, out)
+
     def inspect_cpu_quota(self, service: str) -> CpuQuotaInfo:
         """Return ``HostConfig.CpuPeriod`` and ``HostConfig.CpuQuota`` for ``service``."""
         cid = self.find_service(service)
@@ -515,6 +676,60 @@ class DockerCtl:
         if rc != 0:
             raise RuntimeError(f'Failed to read cgroup cpu.stat in {service!r} (rc={rc}): {out}')
         return parse_cgroup_cpu_stat(out)
+
+    def inspect_memory_limits(self, service: str) -> ContainerMemoryLimits:
+        """Return ``HostConfig.Memory``, ``HostConfig.MemorySwap``, and ``State.OOMKilled``."""
+        cid = self.find_service(service)
+        info = self._request_json('GET', f'/containers/{cid}/json')
+        host_cfg = info.get('HostConfig') or {}
+        state = info.get('State') or {}
+        return ContainerMemoryLimits(
+            memory_bytes=int(host_cfg.get('Memory', 0) or 0),
+            memory_swap_bytes=int(host_cfg.get('MemorySwap', 0) or 0),
+            oom_killed=bool(state.get('OOMKilled', False)),
+        )
+
+    def read_cgroup_memory(self, service: str) -> CgroupMemoryRead:
+        """Read cgroup v2 memory limits and kernel OOM counters inside a running container.
+
+        Returns ``CgroupV2Absent`` (never raises) when ``/sys/fs/cgroup/memory.events``
+        does not exist (e.g., Linux cgroup v1 host).
+        """
+        script = (
+            f'if [ ! -f /sys/fs/cgroup/memory.events ]; then exit {CGROUP_V2_ABSENT_EXIT_CODE}; fi; '
+            'printf "memory.max=%s\\n" "$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)"; '
+            'printf "memory.swap.max=%s\\n" "$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || true)"; '
+            'printf "memory.oom.group=%s\\n" "$(cat /sys/fs/cgroup/memory.oom.group 2>/dev/null || true)"; '
+            'printf "memory.current=%s\\n" "$(cat /sys/fs/cgroup/memory.current 2>/dev/null || true)"; '
+            'printf -- "---EVENTS---\\n"; '
+            'cat /sys/fs/cgroup/memory.events'
+        )
+        rc, out = self.exec_run(service, ['/bin/sh', '-c', script])
+        if rc == CGROUP_V2_ABSENT_EXIT_CODE:
+            return CgroupV2Absent(
+                reason=f'/sys/fs/cgroup/memory.events absent in {service!r} (cgroup v1 or unsupported)',
+            )
+        if rc != 0:
+            raise RuntimeError(f'Failed to read cgroup v2 memory state in {service!r} (rc={rc}): {out}')
+        return parse_cgroup_memory_snapshot(out)
+
+    def list_running_services(self) -> tuple[str, ...]:
+        """Return sorted Compose service names currently in ``running`` state in this project."""
+        filters = json.dumps(
+            {
+                'label': [f'com.docker.compose.project={self._project}'],
+                'status': ['running'],
+            }
+        )
+        qs = urllib.parse.urlencode({'filters': filters})
+        containers = self._request_json('GET', f'/containers/json?{qs}')
+        services: set[str] = set()
+        for entry in containers:
+            labels = entry.get('Labels') or {}
+            svc = labels.get('com.docker.compose.service')
+            if isinstance(svc, str) and svc:
+                services.add(svc)
+        return tuple(sorted(services))
 
     def find_network_info(self, network: str = 'fault_net') -> tuple[str, str]:
         """Return ``(network_id, network_name)`` for Compose ``network`` in this project."""

@@ -169,6 +169,7 @@ export default defineConfig({
 							items: [
 								{ label: 'Deployment Topology', slug: 'operations/deployment-topology' },
 								{ label: 'Atomic Enqueue & Topology', slug: 'operations/atomic-enqueue-and-topology' },
+								{ label: 'Upgrading the Release Line', slug: 'operations/upgrading-the-release-line' },
 								{ label: 'Deploying Code Changes', slug: 'operations/deploying-code-changes' },
 								{ label: 'Autovacuum Tuning', slug: 'operations/autovacuum-tuning' },
 								{ label: 'PgBouncer', slug: 'troubleshooting/pgbouncer' },
