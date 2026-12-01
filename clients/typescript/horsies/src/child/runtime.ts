@@ -5,8 +5,8 @@
 //   `retriesLeft` is `maxRetries - (attempt - 1)`, and 0 past the budget; it is not an `is_last` flag: a code that the
 //   retry policy does not retry, or `goodUntil`, can end the retries before it reaches 0.
 // - `signal` fires at an operator cancel in every class, and at the deadline in `SHARED_ASYNC` (in `ISOLATED` the
-//   worker kills the child at the deadline). Its reason is `{ cause: "DEADLINE" }` or `{ cause: "OPERATOR" }`; the
-//   first cause stays.
+//   worker kills the child at the deadline). Its reason is `{ cause: "DEADLINE" }`, `{ cause: "OPERATOR" }` or `{ cause: "CLAIM_LOST" }`; the
+//   first cause stays. `CLAIM_LOST` fires in every class when the worker lost its claim of the run.
 // - `cancelState()` reads the cause with no turn of the event loop, so a sync body that holds the thread reads it.
 // - `spawn(name, (signal) => work)` starts work that belongs to the run: the run's work set counts it until its
 //   Promise settles. Its own signal fires at the deadline, at an operator cancel, and at the stop of left work
@@ -31,8 +31,15 @@ import type { AttemptNumber } from "./attempt.ts";
 import { type MaxRetries, type RetriesLeft, retriesLeftOf } from "./retry-budget.ts";
 import type { AnyStateKey, StateKey } from "./state.ts";
 
-/** Why the cancel signal of a run fired. */
-export type CancelCause = "DEADLINE" | "OPERATOR";
+/**
+ * Why the cancel signal of a run fired.
+ *
+ * - `DEADLINE`: the run reached its deadline.
+ * - `OPERATOR`: an operator cancelled the running task.
+ * - `CLAIM_LOST`: the worker lost its claim of the run. Another attempt may run. The writes of this run are refused,
+ *   and what the body returns is dropped.
+ */
+export type CancelCause = "DEADLINE" | "OPERATOR" | "CLAIM_LOST";
 
 /** The reason of `runtime.signal`. */
 export type CancelReason = { readonly cause: CancelCause };

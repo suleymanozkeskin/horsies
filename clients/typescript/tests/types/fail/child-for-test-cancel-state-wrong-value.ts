@@ -1,6 +1,6 @@
 // expect: TS2322 at 14
 // The cancel state of `TaskRuntime.forTest` takes the values that `runtime.cancelState()` gives: the cause is
-// `"DEADLINE"` or `"OPERATOR"`.
+// `"DEADLINE"`, `"OPERATOR"` or `"CLAIM_LOST"`.
 
 import { type AttemptNumber, TaskRuntime } from "../../../horsies/src/child/public.ts";
 import type { TaskId } from "../../../horsies/src/contract/ids.ts";

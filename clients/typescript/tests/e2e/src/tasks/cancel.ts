@@ -46,6 +46,18 @@ export const cancelIsolatedAsync = defineTask({ name: "e2e_cancel_isolated_async
 /** An isolated sync body that reads its cancel state between holds of its thread. */
 export const cancelIsolatedSync = defineTask({ name: "e2e_cancel_isolated_sync", input: { token: h.string() }, output: h.string(), errorCodes: CANCEL_CODES });
 
+/**
+ * An isolated async body that waits for `runtime.signal`, with a grace: a stop at a lost claim kills the child after
+ * the grace, so the body can write what it saw first.
+ */
+export const cancelIsolatedAsyncWithGrace = defineTask({
+  name: "e2e_cancel_isolated_async_with_grace",
+  input: { token: h.string() },
+  output: h.string(),
+  errorCodes: CANCEL_CODES,
+  cancelGraceMs: KILL_GRACE_MS,
+});
+
 /** A shared async body that waits for `runtime.signal`. */
 export const cancelSharedAsync = defineTask({
   name: "e2e_cancel_shared_async",
@@ -82,6 +94,7 @@ export const cancelIgnoredNoGrace = defineTask({ name: "e2e_cancel_ignored_no_gr
 /** Every contract of this module. */
 export const CANCEL_CONTRACTS = [
   cancelIsolatedAsync,
+  cancelIsolatedAsyncWithGrace,
   cancelIsolatedSync,
   cancelSharedAsync,
   cancelSharedThread,
@@ -98,6 +111,11 @@ const RAN_TO_ITS_END = "ran to its end";
 /** The implementations of this module on `app`. */
 export function implementCancel(app: Horsies): void {
   app.implement(cancelIsolatedAsync, async ({ token }, { ok, err, signal }) => {
+    const waited = await awaitCancel(token, signal);
+
+    return waited.ok ? ok(RETURNED) : err({ code: "MARKER_FAILED", message: waited.error });
+  });
+  app.implement(cancelIsolatedAsyncWithGrace, async ({ token }, { ok, err, signal }) => {
     const waited = await awaitCancel(token, signal);
 
     return waited.ok ? ok(RETURNED) : err({ code: "MARKER_FAILED", message: waited.error });

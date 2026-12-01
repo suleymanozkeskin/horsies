@@ -105,6 +105,8 @@ const fn seats_bound() -> usize {
 pub enum CancelCauseName {
     Deadline,
     Operator,
+    /// The worker lost its claim of the run: another attempt may run.
+    ClaimLost,
 }
 
 impl CancelCauseName {
@@ -113,6 +115,7 @@ impl CancelCauseName {
         match cause {
             CancelCause::Deadline => Self::Deadline,
             CancelCause::Operator => Self::Operator,
+            CancelCause::ClaimLost => Self::ClaimLost,
         }
     }
 }
@@ -127,6 +130,9 @@ pub enum WorkStopCauseName {
     /// An operator cancelled the run, and the work was alive after the
     /// grace.
     Operator,
+    /// The worker lost its claim of the run, and the work was alive after
+    /// the grace.
+    ClaimLost,
     /// The body returned, and the work was alive after the grace for left
     /// work.
     LeftWork,
@@ -142,6 +148,9 @@ impl WorkStopCauseName {
             WorkStopCause::RunCancelled {
                 cause: CancelCause::Operator,
             } => Self::Operator,
+            WorkStopCause::RunCancelled {
+                cause: CancelCause::ClaimLost,
+            } => Self::ClaimLost,
             WorkStopCause::LeftWork => Self::LeftWork,
         }
     }
@@ -300,6 +309,7 @@ struct CancelSeen(AtomicU8);
 const SEEN_NOT_REQUESTED: u8 = 0;
 const SEEN_DEADLINE: u8 = 1;
 const SEEN_OPERATOR: u8 = 2;
+const SEEN_CLAIM_LOST: u8 = 3;
 
 impl CancelSeen {
     fn new() -> Self {
@@ -311,6 +321,7 @@ impl CancelSeen {
         let stored = match cause {
             CancelCauseName::Deadline => SEEN_DEADLINE,
             CancelCauseName::Operator => SEEN_OPERATOR,
+            CancelCauseName::ClaimLost => SEEN_CLAIM_LOST,
         };
         let _first_cause_stays = self.0.compare_exchange(
             SEEN_NOT_REQUESTED,
@@ -329,6 +340,9 @@ impl CancelSeen {
             },
             SEEN_OPERATOR => RunCancelStateRecord::Requested {
                 cause: CancelCauseName::Operator,
+            },
+            SEEN_CLAIM_LOST => RunCancelStateRecord::Requested {
+                cause: CancelCauseName::ClaimLost,
             },
             other => unreachable!("a kept cancel cause holds the unknown state {other}"),
         }
@@ -1053,6 +1067,41 @@ mod tests {
                 cause: CancelCause::Operator
             }),
             WorkStopCauseName::Operator
+        );
+        assert_eq!(
+            WorkStopCauseName::of(WorkStopCause::RunCancelled {
+                cause: CancelCause::ClaimLost
+            }),
+            WorkStopCauseName::ClaimLost
+        );
+    }
+
+    #[test]
+    fn each_cancel_cause_has_its_name() {
+        assert_eq!(
+            CancelCauseName::of(CancelCause::Deadline),
+            CancelCauseName::Deadline
+        );
+        assert_eq!(
+            CancelCauseName::of(CancelCause::Operator),
+            CancelCauseName::Operator
+        );
+        assert_eq!(
+            CancelCauseName::of(CancelCause::ClaimLost),
+            CancelCauseName::ClaimLost
+        );
+    }
+
+    #[test]
+    fn a_kept_claim_lost_cause_is_read_back() {
+        let seen = CancelSeen::new();
+        seen.record(CancelCauseName::ClaimLost);
+        seen.record(CancelCauseName::Deadline);
+        assert_eq!(
+            seen.state(),
+            RunCancelStateRecord::Requested {
+                cause: CancelCauseName::ClaimLost
+            }
         );
     }
 

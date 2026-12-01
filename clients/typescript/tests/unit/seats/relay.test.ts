@@ -277,6 +277,17 @@ describe("the cancel cells", () => {
     await settled();
   });
 
+  test("a cell holds CLAIM_LOST, and the first cause stays against it", () => {
+    const cells = newCancelCells(2);
+
+    requestCancel(cells, 0, "CLAIM_LOST");
+    requestCancel(cells, 0, "OPERATOR");
+    assert.deepEqual(cancelStateOf(cells, 0), { kind: "requested", cause: "CLAIM_LOST" });
+    requestCancel(cells, 1, "DEADLINE");
+    requestCancel(cells, 1, "CLAIM_LOST");
+    assert.deepEqual(cancelStateOf(cells, 1), { kind: "requested", cause: "DEADLINE" });
+  });
+
   test("a value that no writer writes is a defect", () => {
     const cells = newCancelCells(1);
 
