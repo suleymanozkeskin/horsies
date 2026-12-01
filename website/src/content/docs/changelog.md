@@ -41,6 +41,20 @@ there is no migration contract between pre-1.0 versions.
   held; a run with neither answer is a miss, and the pass counts only once
   the claim state of each miss was read. The SQL function
   `horsies_cancelled_runs` stays for a worker of an earlier build.
+
+- **Core: held ends count for liveness and gate the claims.** The worker
+  keeps a registry of the attempt ends whose writes wait, bounded by its seat
+  count and by its resolved `held_results_budget` (bytes). The liveness
+  watchdog counts a held end as a held task, so a worker that holds only ends
+  fails closed (exit 79) past its regain bound, as it does for a running task.
+  The runner heartbeats, the cancel routing and the fail-closed kill read
+  only the dispatches that children run. The claim loop claims nothing while
+  the held ends are at the seat count or the free part of the budget is below
+  one seat's share. New gauge `horsies.finalize.held_bytes` (Prometheus
+  `horsies_finalize_held_bytes`). A Prometheus name whose metric name ends
+  with its unit no longer repeats the unit. The outcome writer does not hold
+  its ends yet, so the gauge stays 0 and the gate stays open in this build.
+
 - **Core: the release line (migration 1012). Breaking: a cluster runs one
   release line.** The release line is the number of the cluster contract
   (`core/contract/release_line`, now 2). Migration 1012 adds the table

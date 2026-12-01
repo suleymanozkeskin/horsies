@@ -34,6 +34,7 @@ use crate::test_support::sql::{self, TestPool};
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::executor::slots::dispatch::AttemptLog;
 use crate::worker::executor::supervisor::Spawner;
+use crate::worker::held_ends::{HeldEndTicket, HeldEndsCapacity, Reservation};
 use crate::worker::recovery::owner_gone::OwnerGoneStep;
 use crate::worker::recovery::{owner_gone_step, UnheldOwners};
 use crate::worker::runner_beats::{end_child, sleeping_child};
@@ -65,6 +66,12 @@ const LOSS_TWO_BEFORE_READ: Duration = Duration::from_secs(2);
 const PROBE_URL_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_URL";
 const PROBE_WORKER_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_WORKER";
 const PROBE_BOUND_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_BOUND_MS";
+/// What the probe holds: [`PROBE_HOLDS_DISPATCH`] or [`PROBE_HOLDS_END`].
+const PROBE_HOLDS_ENV: &str = "HORSIES_TEST_LIVENESS_PROBE_HOLDS";
+/// The probe holds one dispatch, which a sleeping child runs.
+const PROBE_HOLDS_DISPATCH: &str = "dispatch";
+/// The probe holds one end whose write waits, and no dispatch.
+const PROBE_HOLDS_END: &str = "end";
 const PROBE_TEST: &str = "worker::liveness::tests::liveness_probe_process";
 
 /// The backend that holds the liveness lock of `$1` in this database.
@@ -143,6 +150,95 @@ fn test_record() -> LivenessRecord {
         outage_tolerance: Duration::ZERO,
         lock_release_bound: crate::worker::worker::lock_release_bound(Duration::from_secs(300)),
     }
+}
+
+/// Held ends of a test: 4 ends and a budget of 1 MiB, telemetry off.
+fn test_held_ends() -> HeldEnds {
+    HeldEnds::new(
+        HeldEndsCapacity::of_count(std::num::NonZeroUsize::new(4).expect("four")),
+        crate::core::config::ResolvedHeldResults::Budget(
+            crate::core::config::HeldResultsBudget::new(
+                crate::core::config::ByteSize::from_mebibytes(1),
+            )
+            .expect("a budget in its bound"),
+        ),
+        WorkerTelemetry::Off,
+    )
+}
+
+/// No dispatch and no end held.
+fn no_held_work() -> HeldWork {
+    HeldWork {
+        dispatches: LiveDispatches::default(),
+        ends: test_held_ends(),
+    }
+}
+
+/// Hold one end of `bytes` in `ends`.
+fn hold_end(ends: &HeldEnds, bytes: u64) -> HeldEndTicket {
+    match ends.reserve(crate::core::config::ByteSize::from_bytes(bytes)) {
+        Reservation::Held(ticket) => ticket,
+        other => panic!("the test end was not held: {other:?}"),
+    }
+}
+
+/// A held end alone is a task at risk: past the regain bound, with stale
+/// running recovery on, the watchdog fails closed for it as for a held
+/// dispatch. With neither held, nothing is at risk.
+#[test]
+fn a_held_end_alone_is_a_task_at_risk() {
+    let past = Duration::from_millis(60_001);
+    let held = no_held_work();
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
+
+    let ticket = hold_end(&held.ends, 512);
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::Held);
+    assert_eq!(
+        watch_verdict(
+            past,
+            rule(LivenessRecovery::FailClosed),
+            held.tasks_at_risk()
+        ),
+        WatchVerdict::FailClosed,
+    );
+
+    drop(ticket);
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
+}
+
+/// The end of a run that the slot read leaves the dispatch registry: the
+/// runner beats, the beat misses and the stop routing never see it, while
+/// the liveness watchdog still counts it until its ticket drops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finalizing_task_never_enters_the_beat_set() {
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (spawned, child) = sleeping_child(&spawner).await;
+    let held = no_held_work();
+    let task_id = Uuid::new_v4();
+    let claimed_at = Utc::now();
+    let dispatch = held
+        .dispatches
+        .hold(task_id, claimed_at, AttemptLog::FIRST_UNTRACED, child)
+        .expect("the registry is open");
+    assert_eq!(held.dispatches.held_task_ids(), vec![task_id]);
+
+    // The slot read the end: the end is held for its write, then the
+    // dispatch guard drops, as the slot drops it when it reads the end.
+    let end = hold_end(&held.ends, 2_048);
+    drop(dispatch);
+
+    assert_eq!(held.dispatches.held_task_ids(), Vec::<Uuid>::new());
+    assert!(held.dispatches.cancel_candidates().is_empty());
+    assert_eq!(held.dispatches.held_child_pids(), Vec::new());
+    assert!(matches!(
+        held.dispatches.request_cancel(task_id, claimed_at),
+        crate::worker::runner_beats::CancelRouting::NotHeld
+    ));
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::Held);
+
+    drop(end);
+    assert_eq!(held.tasks_at_risk(), TasksAtRisk::NoneHeld);
+    end_child(spawner, spawned).await;
 }
 
 /// The watchdog acts only past the regain bound, and fails closed only with
@@ -287,17 +383,26 @@ async fn liveness_probe_process() {
         .expect("the probe names its bound")
         .parse()
         .expect("the bound is whole milliseconds");
+    let holds = std::env::var(PROBE_HOLDS_ENV).expect("the probe names what it holds");
     let spawner = Spawner::start().expect("the spawner starts");
     let (spawned, child) = sleeping_child(&spawner).await;
-    let live = LiveDispatches::default();
-    let _held = live
-        .hold(
-            Uuid::new_v4(),
-            Utc::now(),
-            AttemptLog::FIRST_UNTRACED,
-            child,
-        )
-        .expect("the registry is open");
+    let held = no_held_work();
+    let (_dispatch, _end) = match holds.as_str() {
+        PROBE_HOLDS_DISPATCH => {
+            let dispatch = held
+                .dispatches
+                .hold(
+                    Uuid::new_v4(),
+                    Utc::now(),
+                    AttemptLog::FIRST_UNTRACED,
+                    child,
+                )
+                .expect("the registry is open");
+            (Some(dispatch), None)
+        }
+        PROBE_HOLDS_END => (None, Some(hold_end(&held.ends, 4_096))),
+        other => panic!("the probe does not know what to hold: {other}"),
+    };
     let probe_rule = LivenessRule {
         regain_bound: Duration::from_millis(bound_ms),
         probe_interval: PROBE_INTERVAL,
@@ -308,7 +413,7 @@ async fn liveness_probe_process() {
         &worker_id,
         test_record(),
         probe_rule,
-        live,
+        held,
         ProcessExit::Standard,
     )
     .await
@@ -324,11 +429,18 @@ async fn liveness_probe_process() {
 struct Probe(Child);
 
 impl Probe {
+    /// A probe that holds one dispatch.
     fn start(url: &str, worker_id: &str, bound: Duration) -> Probe {
+        Probe::start_holding(url, worker_id, bound, PROBE_HOLDS_DISPATCH)
+    }
+
+    /// A probe that holds what `holds` names ([`PROBE_HOLDS_ENV`]).
+    fn start_holding(url: &str, worker_id: &str, bound: Duration, holds: &str) -> Probe {
         let child = Command::new(std::env::current_exe().expect("the test binary"))
             .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
             .env(PROBE_URL_ENV, url)
             .env(PROBE_WORKER_ENV, worker_id)
+            .env(PROBE_HOLDS_ENV, holds)
             .env(PROBE_BOUND_ENV, bound.as_millis().to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -823,11 +935,26 @@ async fn a_lock_lost_and_regained_within_the_bound_causes_no_recovery() {
 #[tokio::test]
 #[serial(timing)]
 async fn a_lock_lost_past_the_bound_makes_the_worker_fail_closed() {
+    fails_closed_past_the_bound(PROBE_HOLDS_DISPATCH).await;
+}
+
+/// The same with only an end held, whose write waits: the worker fails
+/// closed for it, before a peer can judge it gone.
+#[tokio::test]
+#[serial(timing)]
+async fn a_lock_lost_past_the_bound_with_only_a_held_end_makes_the_worker_fail_closed() {
+    fails_closed_past_the_bound(PROBE_HOLDS_END).await;
+}
+
+/// A probe that holds what `holds` names loses its lock and can open no new
+/// connection: it ends with [`LIVENESS_LOCK_LOST_EXIT_CODE`], not before its
+/// bound.
+async fn fails_closed_past_the_bound(holds: &str) {
     let pool = migrated_pool().await;
     let url = migrated_database_url().await;
     let worker_id = Uuid::new_v4().to_string();
     let bound = Duration::from_secs(1);
-    let mut probe = Probe::start(&url, &worker_id, bound);
+    let mut probe = Probe::start_holding(&url, &worker_id, bound, holds);
     let holder = wait_for_holder(&pool, &worker_id, None).await;
     let database: String = sql::query_scalar("SELECT current_database()::text")
         .fetch_one(&pool)
@@ -875,7 +1002,7 @@ async fn a_stopped_liveness_lock_is_released() {
         &worker_id,
         test_record(),
         rule(LivenessRecovery::LogOnly),
-        LiveDispatches::default(),
+        no_held_work(),
         ProcessExit::Standard,
     )
     .await
@@ -908,7 +1035,7 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
         &worker_id,
         record,
         rule(LivenessRecovery::LogOnly),
-        LiveDispatches::default(),
+        no_held_work(),
         ProcessExit::Standard,
     )
     .await
@@ -960,7 +1087,7 @@ async fn a_start_on_a_database_of_another_line_tries_no_lock() {
         &worker_id,
         test_record(),
         rule(LivenessRecovery::LogOnly),
-        LiveDispatches::default(),
+        no_held_work(),
         ProcessExit::Standard,
     )
     .await
@@ -1368,7 +1495,7 @@ fn immediate_exit_probe() {
     let context = WatchContext {
         shared: SharedConfirmation::new(Instant::now()),
         rule: rule(LivenessRecovery::FailClosed),
-        live: LiveDispatches::default(),
+        held: no_held_work(),
         exit: ProcessExit::Immediate(crate::process_exit::ExitDrain::OutputOnly),
     };
     let _watch = std::thread::spawn(move || {

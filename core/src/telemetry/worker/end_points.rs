@@ -8,6 +8,7 @@
 //! | [`WorkerTelemetry::attempt_ended`], a run | `AttemptEnded` | `horsies.task.attempts`, `horsies.task.attempts.end_not_known`, `horsies.task.run.duration` |
 //! | [`WorkerTelemetry::attempt_recorded`] | `AttemptRecorded` | `horsies.task.record.duration`, `horsies.task.retries` |
 //! | [`WorkerTelemetry::finalize_retried`] | none | `horsies.finalize.retries` |
+//! | [`WorkerTelemetry::held_bytes_changed`] | none | `horsies.finalize.held_bytes` |
 //!
 //! A run whose task an operator cancelled counts with the outcome
 //! `CANCELLED` and the code `TASK_CANCELLED`, whether its child reported the
@@ -19,6 +20,7 @@ use chrono::Utc;
 use tokio::time::Instant;
 
 use super::{TelemetryOn, WorkerTelemetry};
+use crate::core::config::ByteSize;
 use crate::core::task::error::{error_code_label, OperationalCode, OutcomeCode, TaskErrorCode};
 use crate::events::{
     self, AttemptEnded, AttemptErrorCode, AttemptNotStarted, AttemptRecord, AttemptRecorded,
@@ -290,6 +292,21 @@ impl WorkerTelemetry {
             Self::Off => {}
             Self::On(on) => {
                 let _recorded = on.metrics.finalize_retries.add((stage,), 1);
+            }
+        }
+    }
+
+    /// The held ends of the worker now hold `held` bytes of results.
+    pub(crate) fn held_bytes_changed(&self, held: ByteSize) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                // A gauge holds an `f64`: exact up to 2^53 bytes, above every
+                // held results budget.
+                let _recorded = on
+                    .metrics
+                    .finalize_held_bytes
+                    .set((), held.size_bytes() as f64);
             }
         }
     }
