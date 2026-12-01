@@ -13,6 +13,33 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core, Python and Rust: the installation id (migration 1013).** Migration
+  1013 adds the table `horsies_installation` (one row) with an installation id
+  from `gen_random_uuid()`; no later migration changes it. A handle reads the
+  id once and keeps it. `check --live` prints the line `installation id:
+  <id>` (or `not recorded`, or `none` for a database with no installation
+  table) after the crash rules; Python prints it before the tracing line.
+  Breaking (Rust): `Horsies::check_live` and `blocking().check_live()` return
+  `LiveCheckPassed` (`check()` gives the `CheckPassed`, `installation()` the
+  `RecordedInstallation`). Python: `Horsies.check_live()` returns
+  `LiveCheckPassed` or the `ValidationReport`; `check(live=True)` is
+  unchanged. The new command `installation reset --current <id>` (Python
+  `horsies installation reset <module> --current <id>`, Rust `<binary>
+  installation reset --current <id>`) gives the database a new id when it
+  stores `<id>` (`horsies_reset_installation`); a database that stores another
+  id is not changed, so a repeat changes nothing. Run it on a database restored
+  from a dump of another horsies database, before any process of the copy
+  starts: the two databases share the id until one is reset. A running process
+  keeps the id it read until it restarts. The first start of this build applies
+  the migration; it adds one table and one function and changes no table.
+  A failed read of the installation id in the live check has its own error
+  code, `CHECK_INSTALLATION_READ_FAILED` (HRS-232). A reset whose statement was
+  sent and whose answer is lost or unreadable is reported as outcome unknown:
+  the new id may have been committed, and the text says to run `check --live`
+  (an id other than the one named means the reset happened). A reset that
+  fails before the statement runs, or that the server refuses, reports that
+  nothing was changed.
+
 - **A run whose claim is lost is stopped (breaking).** When the runner beat
   of a held run does not land, and after the cancel listener lost notices,
   the worker reads the claim state of each run (`horsies_run_claim_states`)

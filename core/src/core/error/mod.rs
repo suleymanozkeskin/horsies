@@ -356,6 +356,11 @@ pub enum HorsiesErrorCode {
     /// outage tolerance.
     #[code_catalog(value = "HRS-231")]
     HeldResultsBudgetWithoutTolerance,
+    /// The live check could not read the installation id of the database
+    /// after the connection check passed: the statement failed, or the row
+    /// does not decode.
+    #[code_catalog(value = "HRS-232")]
+    CheckInstallationReadFailed,
 
     // Registry (HRS-300-HRS-399)
     /// The task is not registered.
@@ -469,7 +474,8 @@ impl HorsiesErrorCode {
             | Self::OutageToleranceAboveMaximum
             | Self::WindowBelowRegainFloor
             | Self::OutageToleranceInvalid
-            | Self::HeldResultsBudgetWithoutTolerance => HorsiesErrorCategory::Config,
+            | Self::HeldResultsBudgetWithoutTolerance
+            | Self::CheckInstallationReadFailed => HorsiesErrorCategory::Config,
 
             Self::TaskNotRegistered | Self::TaskDuplicateName | Self::WorkflowUnregisteredTask => {
                 HorsiesErrorCategory::Registry
@@ -754,6 +760,11 @@ mod tests {
             "HRS-217"
         );
         assert!(HorsiesErrorCode::CheckLiveAsyncContext.is_config_error());
+        assert_eq!(
+            HorsiesErrorCode::CheckInstallationReadFailed.to_string(),
+            "HRS-232"
+        );
+        assert!(HorsiesErrorCode::CheckInstallationReadFailed.is_config_error());
     }
 
     #[test]

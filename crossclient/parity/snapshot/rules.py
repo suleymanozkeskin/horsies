@@ -25,6 +25,7 @@ class IdFamily(Enum):
     RECOVERY_PASS = 'recovery_pass'
     RECOVERY_CLAIM = 'recovery_claim'
     SCAN_POSITION = 'scan_position'
+    INSTALLATION = 'installation'
 
 
 @dataclass(frozen=True, slots=True)

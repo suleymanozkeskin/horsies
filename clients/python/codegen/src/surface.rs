@@ -430,6 +430,13 @@ const CORE_SCHEDULER_PARAMETERS: &[StubParameter] = &[
 ];
 
 const PING_OUTCOME: &str = "DatabasePingRecord | DatabaseOperationFailed";
+
+/// The outcome of `CoreHandle.read_installation`.
+const INSTALLATION_READ_OUTCOME: &str =
+    "InstallationRecorded | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed";
+
+/// The outcome of `CoreHandle.reset_installation`.
+const INSTALLATION_RESET_OUTCOME: &str = "InstallationReset | InstallationCurrentDiffers | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed | InstallationResetOutcomeUnknown";
 const INSTALL_OUTCOME: &str = "SchemaInstalled | SchemaInstallNotRun | DatabaseOperationFailed";
 /// A refused or failed send is a generated class of
 /// `horsies._catalog.broker_errors`, built in Rust.
@@ -653,6 +660,18 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         parameters: &[],
         returns: TypeText::Plain("ConnectivityPassed | ConnectivityRefused"),
         doc: "The connectivity step of the live check: SELECT 1 on the main URL, then on the session URL\nwhen it differs, then the LISTEN probe in PgBouncer transaction mode. Reads only.",
+    },
+    StubFunction {
+        name: "read_installation",
+        parameters: &[],
+        returns: TypeText::Plain(INSTALLATION_READ_OUTCOME),
+        doc: "The installation id of the database. The handle keeps a recorded id for its life. Reads\nonly; no schema step.",
+    },
+    StubFunction {
+        name: "reset_installation",
+        parameters: &[positional("current", "uuid.UUID")],
+        returns: TypeText::Plain(INSTALLATION_RESET_OUTCOME),
+        doc: "Give the database a new installation id when it stores current. Writes only the\ninstallation row; no schema step.",
     },
     StubFunction {
         name: "check_worker_connections",
@@ -1450,6 +1469,58 @@ const RECORD_CLASSES: &[StubClass] = &[
             ),
             property("message", "str"),
         ],
+        methods: &[],
+    },
+    StubClass {
+        name: "InstallationRecorded",
+        doc: "The database stores this installation id.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("installation_id", "uuid.UUID")],
+        methods: &[],
+    },
+    StubClass {
+        name: "InstallationNotRecorded",
+        doc: "The installation table holds no row (the row was deleted outside horsies).",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "NoInstallationTable",
+        doc: "The database has no installation table: the schema is not installed, or it is older\nthan this build.",
+        constructor: Constructor::NoConstructor,
+        properties: &[],
+        methods: &[],
+    },
+    StubClass {
+        name: "InstallationReset",
+        doc: "The reset wrote a new id: previous is the id the operator named, current the id the\ndatabase stores now.",
+        constructor: Constructor::NoConstructor,
+        properties: &[
+            property("previous", "uuid.UUID"),
+            property("current", "uuid.UUID"),
+        ],
+        methods: &[],
+    },
+    StubClass {
+        name: "InstallationCurrentDiffers",
+        doc: "The database stores another id than the one the operator named. Nothing was written.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("stored", "uuid.UUID")],
+        methods: &[],
+    },
+    StubClass {
+        name: "InstallationQueryFailed",
+        doc: "The handle did not connect, or the statement had no answer. For a reset: nothing was\nwritten.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("message", "str"), property("retryable", "bool")],
+        methods: &[],
+    },
+    StubClass {
+        name: "InstallationResetOutcomeUnknown",
+        doc: "The reset statement was sent and its answer is lost or unreadable: the new id may have\nbeen committed. A repeat of the same reset can answer InstallationCurrentDiffers although\nthe first reset wrote; read the id again.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("message", "str")],
         methods: &[],
     },
     StubClass {

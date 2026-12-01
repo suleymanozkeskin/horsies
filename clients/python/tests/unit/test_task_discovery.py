@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 import os
 import sys
 from collections.abc import Generator
@@ -473,6 +474,16 @@ class _Passed:
 
 
 @dataclass(frozen=True)
+class _Recorded:
+    """Stands for ``horsies._core.InstallationRecorded``."""
+
+    installation_id: uuid.UUID
+
+
+_INSTALLATION_ID = uuid.UUID('0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f')
+
+
+@dataclass(frozen=True)
 class _Refused:
     """Stands for ``horsies._core.ConnectivityRefused``."""
 
@@ -505,6 +516,9 @@ class _CheckHandle:
         _ = profiles_json
         return []
 
+    def read_installation(self) -> object:
+        return _Recorded(installation_id=_INSTALLATION_ID)
+
     def close(self) -> None:
         self.closes += 1
 
@@ -519,6 +533,7 @@ def _core_check(answer: object) -> Generator[list[_CheckHandle], None, None]:
         mock.patch('horsies.core.app.CoreHandle', _CheckHandle),
         mock.patch('horsies.core.app.ConnectivityPassed', _Passed),
         mock.patch('horsies.core.app.ConnectivityRefused', _Refused),
+        mock.patch('horsies.core.app.InstallationRecorded', _Recorded),
     ):
         yield _CheckHandle.built
 

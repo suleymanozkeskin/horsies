@@ -19,6 +19,7 @@ pub mod error;
 pub mod expiry_and_orphans;
 pub mod health;
 pub(crate) mod history_reads;
+pub mod installation;
 mod lifecycle_operations;
 #[cfg(test)]
 pub(crate) mod lifecycle_tests;
