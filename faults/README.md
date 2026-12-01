@@ -22,6 +22,10 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
+| L37-rust-L2 / L37-ts-L2 | Rust and TypeScript worker images: `SIGKILL` during finalize commit (`task-end-survives-outage/kill-in-finalize`) | Rust, TypeScript | No |
+| L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/clients`; expected RED until `horsies_release_unstarted_attempt` merges) | Rust, TypeScript | No |
+| L37-rust-L3-claim / L37-ts-L3-claim | Rust and TypeScript worker images: downstream `reset_peer` on `claim_pass` reply (`unstarted-is-not-a-crash/lost-claim-reply-clients`) | Rust, TypeScript | No |
+| L37-rust-L5 / L37-ts-L5 | Rust and TypeScript worker images: parent `SIGSTOP` with live children across all execution modes (`no-overlapping-attempts/clients`) | Rust, TypeScript | No |
 | L38 | Worker parent `SIGKILL` after workflow phase-1 commit, before phase-2 (held by upstream latency toxic); peer reaper recovers after grace | Python | No |
 | L39 | `db.refuse` on worker proxies longer than `workflow_recovery_failure_limit` reaper check intervals across 8 diamond workflows | Python | No |
 | L39B | No task claimed before the liveness lock is regained after a `db.refuse` outage longer than `liveness_regain_bound_s` (verified via public `/livez`, `/readyz`, and `/metrics`) | Python | No |
@@ -46,8 +50,8 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `has_waiting_lock_on_table` | `pg_stat_activity`, `pg_locks` | PostgreSQL system catalogs used as external observables for backend readiness, dropped-connection/backend proof (`L36`, `L39`, `L39B`), `LISTEN` disconnect proof (`L16`), and lock contention proof (`L17`) |
 | `harness/db.py` | `fetch_live_finalizing_at_set` | `horsies_tasks.finalizing_at` | Diagnostic metric in `L2` (public `TaskDetail` already drives the pre-commit `RUNNING` trigger check) |
 | `harness/db.py` | `fetch_phase2_pending_count` | `horsies_workflow_phase2_pending` | Trigger observation in `L4` and diagnostic metric only in `L36` and `L38` (`L36` and `L38` verdicts use public `horsies.monitoring` node/task states and timestamps; no public API exposes the internal pending queue) |
-| `harness/invariants.py` | `check_all_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
-| `harness/invariants.py` | `check_all_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
+| `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
+| `harness/invariants.py` | `check_all_invariants` / `check_client_db_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
 | `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
 
 Note: INV-2 (attempt bounds/density), INV-6 (keyed send replay and `ScheduleStateInfo`), `L3` reclaim counts, `L4` workflow task lists, and `L9` subcase task counts all run strictly through public `Horsies` and `horsies.monitoring` APIs.

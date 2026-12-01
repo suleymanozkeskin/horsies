@@ -15,6 +15,7 @@ from faults.runner.execute import (
     _classify_cargo_output,
     _classify_pytest_output,
     _classify_ts_e2e_output,
+    _harness_row_pytest_targets,
     missing_requirements_for,
     parse_harness_report_rows,
 )
@@ -109,13 +110,13 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert 'send-in' in manifest.guarantees
     assert 'type-contract' in manifest.guarantees
 
-    # Every cell in the matrix (172 distinct cells across 5.2-5.6 plus L39B),
+    # Every cell in the matrix (173 distinct cells across 5.2-5.6 plus L39B and L37 claim-reply),
     # deriving each cell's kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 172
+    assert len(cell_kind_by_cell) == 173
     kind_counts = Counter(cell_kind_by_cell.values())
-    assert kind_counts[CellKind.ROW] == 82
+    assert kind_counts[CellKind.ROW] == 83
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
     assert kind_counts[CellKind.LINK] == 49
     assert kind_counts[CellKind.SUITE_GAP] == 35
@@ -264,17 +265,18 @@ def test_manifest_schema_rejects_invalid_shapes(tmp_path: Path) -> None:
     assert isinstance(res3.error, ManifestSchemaError)
     assert 'LINK' in res3.error.message and 'missing' in res3.error.message
 
-    # Harness-row IDs allow optional single uppercase letter suffix (e.g. L39B), rejecting malformed IDs.
-    good_row_suffix = tmp_path / 'good_row_suffix.toml'
-    good_row_suffix.write_text(
-        'version = 1\nguarantees = ["g1"]\n\n'
-        '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\n'
-        'runner = "harness-row"\nid = "L39B"\nrequires = ["docker-toxiproxy"]\nkind = "ROW"\n',
-        encoding='utf-8',
-    )
-    assert isinstance(load_manifest(good_row_suffix), Ok)
+    # Harness-row IDs allow optional single uppercase letter or hyphen-separated client/case suffix.
+    for good_id in ('L39B', 'L37-rust-L2', 'L37-ts-L3-start'):
+        good_row = tmp_path / f'good_row_{good_id}.toml'
+        good_row.write_text(
+            'version = 1\nguarantees = ["g1"]\n\n'
+            '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "python"\n'
+            f'runner = "harness-row"\nid = "{good_id}"\nrequires = ["docker-toxiproxy"]\nkind = "ROW"\n',
+            encoding='utf-8',
+        )
+        assert isinstance(load_manifest(good_row), Ok), good_id
 
-    for bad_id in ('L', 'L39b', 'L39BC', 'B5'):
+    for bad_id in ('L', 'L39b', 'L39BC', 'B5', 'L37-', 'L37--rust'):
         bad_row = tmp_path / f'bad_row_{bad_id}.toml'
         bad_row.write_text(
             'version = 1\nguarantees = ["g1"]\n\n'
@@ -821,3 +823,13 @@ def test_ts_resolver_reads_the_title_of_a_seat_test_on_the_next_line(tmp_path: P
         'a title on its own line',
         'a title on the call line',
     }
+
+
+def test_harness_row_pytest_targets_preserve_node_ids_for_multi_row_files() -> None:
+    row_markers = {
+        'L37-rust-L2': {'faults/tier1/tests/test_l37_client_workers.py::test_l37_rust_l2'},
+        'L37-ts-L2': {'faults/tier1/tests/test_l37_client_workers.py::test_l37_ts_l2'},
+    }
+    nodes, missing = _harness_row_pytest_targets(row_markers, ['L37-rust-L2', 'L99'])
+    assert nodes == ['/workspace/faults/tier1/tests/test_l37_client_workers.py::test_l37_rust_l2']
+    assert missing == {'L99'}

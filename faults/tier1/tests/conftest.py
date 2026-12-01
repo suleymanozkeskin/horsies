@@ -68,6 +68,24 @@ READY_CLOCK_SKEW_S: Final = 1.0
 DIAGNOSTIC_LOG_TAIL_LINES: Final = 400
 SETUP_LOG_TAIL_LINES: Final = 120
 HOOK_REASON_MAX_CHARS: Final = 240
+OPTIONAL_CLIENT_SERVICES: Final[tuple[str, ...]] = (
+    'worker-rust',
+    'reaper-rust',
+    'client-rust',
+    'worker-ts',
+    'reaper-ts',
+    'client-ts',
+)
+
+
+def _stop_optional_client_services(docker: DockerCtl) -> None:
+    """Stop optional multi-client L37 containers when present in the Compose project."""
+    for svc in OPTIONAL_CLIENT_SERVICES:
+        try:
+            if docker.has_service(svc):
+                docker.ensure_stopped(svc)
+        except Exception:
+            pass
 
 
 class PostgresUnpauseError(RuntimeError):
@@ -329,15 +347,17 @@ class FaultEnv:
             await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
         raise TimeoutError(f'Worker did not complete healthcheck within {timeout_s}s: {last_err}')
 
-    def _wait_service_connected(
+    def wait_service_connected(
         self,
         service: str,
         *,
         application_name: str,
+        db_url: str | None = None,
         since_epoch: float | None = None,
         timeout_s: float = DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
     ) -> list[int]:
         """Wait for ``service`` to connect to Postgres, failing fast if the container exits."""
+        target_db_url = db_url or self.direct_db_url
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             state = self.docker.inspect(service)
@@ -349,7 +369,7 @@ class FaultEnv:
                 )
             try:
                 return wait_for_app_connection(
-                    self.direct_db_url,
+                    target_db_url,
                     application_name=application_name,
                     since_epoch=since_epoch,
                     timeout_s=SERVICE_CONNECT_SLICE_S,
@@ -360,6 +380,21 @@ class FaultEnv:
         raise RuntimeError(
             f'No PostgreSQL connection with application_name={application_name!r} '
             f'from {service!r} within {timeout_s}s.\nRecent {service} logs:\n{logs}',
+        )
+
+    def _wait_service_connected(
+        self,
+        service: str,
+        *,
+        application_name: str,
+        since_epoch: float | None = None,
+        timeout_s: float = DEFAULT_SERVICE_CONNECT_TIMEOUT_S,
+    ) -> list[int]:
+        return self.wait_service_connected(
+            service,
+            application_name=application_name,
+            since_epoch=since_epoch,
+            timeout_s=timeout_s,
         )
 
     async def start_worker_ready(
@@ -435,7 +470,8 @@ class FaultEnv:
 
     def capture_logs(self, row_id: str) -> None:
         """Save container logs as diagnostic artifacts only (never used for verdicts)."""
-        for svc in ('worker', 'reaper'):
+        services = list(dict.fromkeys(['worker', 'reaper', *sorted(self.started_services)]))
+        for svc in services:
             try:
                 text = self.docker.diagnostic_logs(svc, tail=DIAGNOSTIC_LOG_TAIL_LINES)
             except Exception as exc:
@@ -490,6 +526,7 @@ class FaultEnv:
         expected_workflow_ids: Sequence[str] | None = None,
         reaper_settle_s: float = 0.0,
         final_exit_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+        extra_violations: Sequence[str] = (),
     ) -> InvariantReport:
         """Run all shared invariants, record the row verdict, and enforce gates."""
         self._collect_final_worker_exits(default_expectation=final_exit_expectation)
@@ -511,6 +548,9 @@ class FaultEnv:
             self.capture_logs(record.row)
             self.reporter.record(record)
             raise
+
+        if extra_violations:
+            inv.violations.extend(extra_violations)
 
         record.invariants_ok = inv.ok
         record.invariant_violations = list(inv.violations)
@@ -699,6 +739,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
                 docker.ensure_stopped(svc)
             except Exception:
                 pass
+        _stop_optional_client_services(docker)
         try:
             toxiproxy.reset_all()
         except Exception:
@@ -737,6 +778,7 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
+    _stop_optional_client_services(fault_env.docker)
     wait_postgres(fault_env.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
     truncate_all(fault_env.direct_db_url)
     if fault_env.shared_dir.exists():
@@ -754,5 +796,6 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         fault_env.toxiproxy.reset_all()
         fault_env.docker.ensure_stopped('worker')
         fault_env.docker.ensure_stopped('reaper')
+        _stop_optional_client_services(fault_env.docker)
         if unpause_err is not None:
             raise unpause_err
