@@ -2,7 +2,7 @@
 //! of a worker whose release line an advance superseded, a failed start, or
 //! a failure after the start. The exit contract of `horsies worker` in each
 //! client: 0 on an operator stop; [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]
-//! ("superseded, do not restart") for [`WorkerRunEnd::Superseded`] and for
+//! ("superseded; restart with backoff") for [`WorkerRunEnd::Superseded`] and for
 //! the boot causes [`WorkerBootCause::ReleaseLineNewer`] and
 //! [`WorkerBootCause::ReleaseLineSuperseded`] ([`WorkerBootCause::exit`]);
 //! 1 for every other end.
@@ -102,7 +102,9 @@ pub enum WorkerExit {
     /// An operator stop: exit 0.
     Stopped,
     /// The release line moved past this build: exit
-    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`], "superseded, do not restart".
+    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`], "superseded; restart with
+    /// backoff". A restart of the same build is refused while the advance
+    /// runs, and starts again once the request is withdrawn.
     Superseded,
     /// Any other end: exit 1.
     Failed,
@@ -248,8 +250,9 @@ pub enum WorkerRunEnd {
     /// replacement child, which stops the worker gracefully).
     Stopped,
     /// An advance to the release line `to_line` superseded the worker's
-    /// line: the worker stopped. "Superseded, do not restart": a build of
-    /// `to_line` replaces it.
+    /// line: the worker stopped. "Superseded; restart with backoff": a build
+    /// of `to_line` replaces it, and a restart of this build starts again
+    /// only when the request is withdrawn.
     Superseded {
         to_line: ReleaseLine,
         reason: SupersededReason,
