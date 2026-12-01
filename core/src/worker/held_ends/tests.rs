@@ -291,19 +291,84 @@ fn reserves_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
-/// A hand-over counts the attempt for liveness only: it charges no count
-/// and no bytes, and the gate stays open.
+/// A hand-over whose slot holds the run counts the attempt for liveness
+/// only: it charges no count and no bytes, and the gate stays open, so a
+/// worker whose seats all run tasks still claims ahead.
 #[test]
-fn a_hand_over_counts_for_liveness_only() {
+fn a_hand_over_counts_for_liveness_only_while_the_slot_holds_the_run() {
     let ends = registry(1, 1_000);
-    let hand_over = ends.hand_over();
+    let (hand_over, slot_guard) = ends.hand_over();
     assert!(ends.holds_any());
     assert_eq!(ends.handed_over(), 1);
+    assert_eq!(ends.in_transit(), 0);
     assert_eq!(ends.held(), (0, bytes(0)));
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
     drop(hand_over);
+    drop(slot_guard);
     assert!(!ends.holds_any());
     assert_eq!(ends.handed_over(), 0);
+    assert_eq!(ends.in_transit(), 0);
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+}
+
+/// An end in transit counts in the claim gate as a held end: from the drop
+/// of the slot guard (the slot let go of the run) to the drop of the
+/// hand-over (after the read). With one seat, the gate is closed in that
+/// window, so no claim passes before the end is read and held.
+#[test]
+fn an_end_in_transit_counts_in_the_claim_gate_until_its_read() {
+    let ends = registry(1, 1_000);
+    let (hand_over, slot_guard) = ends.hand_over();
+    drop(slot_guard);
+    assert_eq!(ends.in_transit(), 1);
+    assert_eq!(
+        ends.claim_gate(),
+        ClaimGate::HeldEndsFull {
+            held: NonZeroUsize::MIN,
+        }
+    );
+    // The read: the end is held before its hand-over drops.
+    let ticket = held(ends.reserve(bytes(10)));
+    drop(hand_over);
+    assert_eq!(ends.in_transit(), 0);
+    assert_eq!(ends.handed_over(), 0);
+    assert_eq!(
+        ends.claim_gate(),
+        ClaimGate::HeldEndsFull {
+            held: NonZeroUsize::MIN,
+        }
+    );
+    drop(ticket);
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+}
+
+/// A hand-over that ends before its slot lets go (the submitter left) puts
+/// nothing in transit when the slot guard drops later.
+#[test]
+fn a_hand_over_that_ended_before_its_slot_let_go_puts_nothing_in_transit() {
+    let ends = registry(1, 1_000);
+    let (hand_over, slot_guard) = ends.hand_over();
+    drop(hand_over);
+    drop(slot_guard);
+    assert_eq!(ends.in_transit(), 0);
+    assert_eq!(ends.handed_over(), 0);
+    assert!(!ends.holds_any());
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+}
+
+/// An end that is not held counts for liveness while its one send runs; it
+/// charges no count and no bytes, and the gate does not read it.
+#[test]
+fn an_unheld_send_counts_for_liveness_only() {
+    let ends = registry(1, 1_000);
+    let send = ends.unheld_send();
+    assert!(ends.holds_any());
+    assert_eq!(ends.unheld_sends(), 1);
+    assert_eq!(ends.held(), (0, bytes(0)));
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+    drop(send);
+    assert!(!ends.holds_any());
+    assert_eq!(ends.unheld_sends(), 0);
 }
 
 /// The gauge of the held ends follows each reservation and each ticket

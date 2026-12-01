@@ -20,6 +20,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::value::RawValue;
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -655,8 +656,15 @@ pub(crate) async fn persist_ok_result(
         .map_err(|error| envelope_error(task_id, &error))?;
     match is_workflow_task {
         true => {
-            persist_workflow_success(broker, task_id, fence, &result_json, placement, deadline)
-                .await
+            persist_workflow_success(
+                broker,
+                task_id,
+                fence,
+                &Arc::from(result_json),
+                placement,
+                deadline,
+            )
+            .await
         }
         false => persist_plain_success(broker, task_id, fence, result_json, placement).await,
     }
@@ -705,19 +713,20 @@ async fn persist_plain_success(
 }
 
 /// The success of a workflow task whose stored envelope is `result_json`, in
-/// one statement within `deadline`. Phase 2 is owed after it applies.
+/// one statement within `deadline`. The command shares the envelope: it
+/// clones the pointer, not the text. Phase 2 is owed after it applies.
 pub(crate) async fn persist_workflow_success(
     broker: &PostgresBroker,
     task_id: Uuid,
     fence: OwnedClaim,
-    result_json: &str,
+    result_json: &Arc<str>,
     placement: AttemptPlacement,
     deadline: WorkDeadline,
 ) -> Result<FinalizeOutcome, FinalizeError> {
     let command = FinishWorkflowSuccess {
         task_id,
         fence,
-        result_json: result_json.to_owned(),
+        result_json: Arc::clone(result_json),
         placement,
     };
     let (open, _write) = broker

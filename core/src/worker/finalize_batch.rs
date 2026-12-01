@@ -28,10 +28,14 @@
 //! An answer resolves only after the statement of its batch returned: an
 //! `Applied` row is committed when its writer reads it.
 //!
-//! Each row comes with the end of the end-write span of its send. The
-//! statement of a batch has the end-write deadline of its earliest row: the
-//! runner heartbeat interval, or the time left to that row's span end when
-//! it is shorter. So no row's send runs past its own span.
+//! Each row comes with the end of the end-write span of its send. At each
+//! take, a flusher first answers each queued row whose span ended, with
+//! [`RowNotWritten::SpanEndedInQueue`] and no statement. Then a row with at
+//! least the statement bound `I` of its span left (the uncut end-write
+//! deadline) joins a batch of such rows, whose statement has the deadline
+//! `I`; a row with less left is written alone, with the time it has left.
+//! So no row's send runs past its own span, and no row cuts the deadline of
+//! a row with more time left.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -272,6 +276,10 @@ pub enum RowNotWritten {
     /// row stays RUNNING, and stale RUNNING recovery fails it.
     #[error("the worker stop cancelled the batch writes before the row was sent")]
     NotSentAtStop,
+    /// The end-write span of the row's send ended while the row waited in
+    /// the queue: the row was not sent and did not change.
+    #[error("the end-write span of the row ended before its batch was sent; the row was not sent")]
+    SpanEndedInQueue,
 }
 
 /// What [`FinalizeBatcher::close`] saw.
@@ -399,6 +407,26 @@ enum SubmitRefusal {
     QueueFull { held: usize },
 }
 
+/// How much of its span a queued row has left at a take, against the
+/// statement bound `I` of the batcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpanLeft {
+    /// At least `I`: its send has the uncut deadline, as every row of a
+    /// batch of such rows.
+    Full,
+    /// Less than `I`: its send has the time left, so it is written alone.
+    Short,
+}
+
+/// How much of its span a row whose span ends at `span_end` has left at
+/// `now`, against `statement_bound`. Pure.
+fn span_left_at(span_end: SpanEnd, now: Instant, statement_bound: Duration) -> SpanLeft {
+    match span_end.saturating_duration_since(now) >= statement_bound {
+        true => SpanLeft::Full,
+        false => SpanLeft::Short,
+    }
+}
+
 /// What a flusher takes from the queue.
 enum Taken {
     /// Rows for one statement.
@@ -462,13 +490,38 @@ impl State {
         Ok(role)
     }
 
-    /// Take the queued rows, oldest first, up to [`FUSED_BATCH_MAX_ROWS`].
+    /// Answer each queued row whose span ended by `now` with
+    /// [`RowNotWritten::SpanEndedInQueue`]: it is never sent. The rows left
+    /// keep their order.
+    fn answer_span_ended(&mut self, now: Instant) {
+        let (ended, waiting): (VecDeque<QueuedRow>, VecDeque<QueuedRow>) = self
+            .queue
+            .drain(..)
+            .partition(|queued| queued.span_end <= now);
+        self.queue = waiting;
+        for queued in ended {
+            // Every queued row keeps its answer channel until it is answered;
+            // a caller that left does not read the answer.
+            if let Some(sender) = self.answers.remove(&queued.key) {
+                let _unread = sender.send(Err(RowNotWritten::SpanEndedInQueue));
+            }
+        }
+    }
+
+    /// Take the queued rows for one statement at `now`, oldest first, up to
+    /// [`FUSED_BATCH_MAX_ROWS`], after the rows whose span ended are
+    /// answered ([`State::answer_span_ended`]).
     ///
-    /// A surge flusher takes nothing while less than a full batch waits. A
-    /// row whose task id the batch already holds stays queued, first in
-    /// line, for the next batch. Taking nothing ends the flusher: its count
-    /// is lowered here, so a submit never sees a flusher that ended.
-    fn take_batch(&mut self, role: FlusherRole) -> Taken {
+    /// The oldest row decides the batch: a row with less than
+    /// `statement_bound` of its span left ([`SpanLeft::Short`]) is taken
+    /// alone; else the batch takes the rows with at least that much left,
+    /// and the short rows stay queued, first in line. A surge flusher takes
+    /// nothing while less than a full batch waits. A row whose task id the
+    /// batch already holds stays queued, first in line, for the next batch.
+    /// Taking nothing ends the flusher: its count is lowered here, so a
+    /// submit never sees a flusher that ended.
+    fn take_batch(&mut self, role: FlusherRole, now: Instant, statement_bound: Duration) -> Taken {
+        self.answer_span_ended(now);
         let full_batch_waits = self.queue.len() >= FUSED_BATCH_MAX_ROWS;
         let mut taken: Vec<QueuedRow> = Vec::new();
         match (role, full_batch_waits) {
@@ -480,9 +533,23 @@ impl State {
                     let Some(queued) = self.queue.pop_front() else {
                         break;
                     };
-                    match task_ids.insert(queued.row.task_id) {
-                        true => taken.push(queued),
-                        false => skipped.push(queued),
+                    let left = span_left_at(queued.span_end, now, statement_bound);
+                    match (
+                        taken.is_empty(),
+                        left,
+                        task_ids.contains(&queued.row.task_id),
+                    ) {
+                        (true, SpanLeft::Short, _) => {
+                            taken.push(queued);
+                            break;
+                        }
+                        (false, SpanLeft::Short, _) | (_, SpanLeft::Full, true) => {
+                            skipped.push(queued);
+                        }
+                        (_, SpanLeft::Full, false) => {
+                            let _new = task_ids.insert(queued.row.task_id);
+                            taken.push(queued);
+                        }
                     }
                 }
                 for queued in skipped.into_iter().rev() {
@@ -527,6 +594,9 @@ impl State {
 /// What the flushers share.
 struct Shared<W: SuccessBatchWrite> {
     write: W,
+    /// `I`: the end-write deadline of a statement whose rows each have at
+    /// least this much of their span left.
+    statement_bound: Duration,
     max_queued_rows: NonZeroUsize,
     bounds: FlusherBounds,
     state: Mutex<State>,
@@ -628,7 +698,8 @@ fn after_failure(error: &BatchWriteError, rows: usize) -> AfterFailure {
 }
 
 /// The earliest span end of `rows`, which [`State::take_batch`] took: one
-/// row at least. Pure.
+/// row at least. For a batch of rows with the full statement bound left, it
+/// is at least that bound away; a short row is alone. Pure.
 fn earliest_span_end(rows: &[QueuedRow]) -> SpanEnd {
     rows.iter()
         .map(|queued| queued.span_end)
@@ -700,7 +771,9 @@ async fn flush<W: SuccessBatchWrite>(shared: Arc<Shared<W>>, role: FlusherRole) 
         ended: false,
     };
     loop {
-        let taken = shared.lock_state().take_batch(role);
+        let taken = shared
+            .lock_state()
+            .take_batch(role, Instant::now(), shared.statement_bound);
         let rows = match taken {
             Taken::Batch(rows) => rows,
             Taken::Ended => {
@@ -770,15 +843,20 @@ impl<W: SuccessBatchWrite> Clone for FinalizeBatcher<W> {
 }
 
 impl<W: SuccessBatchWrite> FinalizeBatcher<W> {
-    /// A batcher that writes with `write`. Starts no flusher.
+    /// A batcher that writes with `write`. `statement_bound` is the
+    /// end-write deadline of a statement with no span cut (`I`, the runner
+    /// heartbeat interval on a worker pool): a row with less of its span
+    /// left is written alone. Starts no flusher.
     pub fn new(
         write: W,
+        statement_bound: Duration,
         max_queued_rows: NonZeroUsize,
         flushers: FlusherBound,
     ) -> FinalizeBatcher<W> {
         FinalizeBatcher {
             shared: Arc::new(Shared {
                 write,
+                statement_bound,
                 max_queued_rows,
                 bounds: flushers.split(),
                 state: Mutex::new(State {

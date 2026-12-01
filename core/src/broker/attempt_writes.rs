@@ -24,6 +24,8 @@
 //! retry ended the claim generation), and a committed release as `LostClaim`
 //! or a new `Released` when the row was claimed again by this worker.
 
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
@@ -184,12 +186,13 @@ impl ClaimedRowRule {
 
 /// The success of a RUNNING workflow task, for one statement. `placement`
 /// is the placement of the attempt that the phase record of the attempt row
-/// keeps.
+/// keeps. The result envelope is shared: a send again clones the pointer,
+/// not the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinishWorkflowSuccess {
     pub task_id: Uuid,
     pub fence: OwnedClaim,
-    pub result_json: String,
+    pub result_json: Arc<str>,
     pub placement: AttemptPlacement,
 }
 
@@ -330,13 +333,14 @@ pub(crate) async fn finish_workflow_success(
 ) -> Result<WorkflowSuccessOutcome, BrokerError> {
     let placement_kind = command.placement.kind_sql();
     let slot_wait_us = command.placement.slot_wait_us();
+    let result_json: &str = &command.result_json;
     let statement = &FINISH_WORKFLOW_SUCCESS;
     let bound = statement
         .bind()
         .value(&command.task_id)
         .value(&command.fence.worker_id)
         .value(&command.fence.claimed_at)
-        .value(&command.result_json)
+        .value(&result_json)
         .value(&placement_kind)
         .value(&slot_wait_us)
         .finish();

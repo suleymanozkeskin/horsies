@@ -59,6 +59,10 @@ fn numbered(prefix: &str, count: usize) -> Vec<String> {
 /// The span of a row in these tests: longer than any test runs.
 const FAR_SPAN: Duration = Duration::from_secs(3_600);
 
+/// The statement bound `I` of the batchers in these tests: a row with less
+/// of its span left is written alone.
+const STATEMENT_BOUND: Duration = Duration::from_secs(30);
+
 /// A span end that no test reaches.
 fn far_span_end() -> SpanEnd {
     tokio::time::Instant::now() + FAR_SPAN
@@ -256,7 +260,7 @@ fn harness_with(
         script,
     };
     Harness {
-        batcher: FinalizeBatcher::new(write, max_queued_rows, flushers),
+        batcher: FinalizeBatcher::new(write, STATEMENT_BOUND, max_queued_rows, flushers),
         record,
         gate,
     }
@@ -952,7 +956,7 @@ async fn a_surge_flusher_leaves_a_partial_batch_to_the_steady_flushers() {
         record: Arc::clone(&record),
         gates: Arc::clone(&gates),
     };
-    let batcher = FinalizeBatcher::new(write, QUEUE_BOUND, bound(3));
+    let batcher = FinalizeBatcher::new(write, STATEMENT_BOUND, QUEUE_BOUND, bound(3));
     let mut handles = Vec::new();
     for name in ["a", "b"] {
         handles.push(tokio::spawn(
@@ -1253,60 +1257,137 @@ async fn stop_reports_the_rows_of_a_close_that_timed_out() {
     );
 }
 
-/// A batch write that notes the span end of each batch, waits at its gate,
-/// and applies every row.
-struct SpanEndWrite {
-    span_ends: Arc<Mutex<Vec<SpanEnd>>>,
+/// The rows and the span end of each statement of a [`DeadlineWrite`].
+type Statements = Arc<Mutex<Vec<(Vec<Uuid>, SpanEnd)>>>;
+
+/// A batch write as the worker pool's: a statement whose span end has
+/// passed at its start is not sent (its checkout has no time), as
+/// `checkout_before` answers at a deadline of 0. Every other statement waits
+/// at the gate and applies every row. It notes the rows and the span end of
+/// each statement.
+struct DeadlineWrite {
+    statements: Statements,
     gate: Arc<Gate>,
 }
 
-impl SuccessBatchWrite for SpanEndWrite {
+impl SuccessBatchWrite for DeadlineWrite {
     async fn write(
         &self,
         batch: &SuccessBatch,
         span_end: SpanEnd,
     ) -> Result<BatchOutcomes, BatchWriteError> {
-        self.span_ends
+        self.statements
             .lock()
-            .expect("the span ends lock is not poisoned")
-            .push(span_end);
+            .expect("the statements lock is not poisoned")
+            .push((
+                batch.rows().iter().map(|row| row.task_id).collect(),
+                span_end,
+            ));
+        if span_end <= tokio::time::Instant::now() {
+            return Err(not_sent());
+        }
         self.gate.pass().await;
         all_applied(batch)
     }
 }
 
-/// The statement of a batch ends by the earliest span end of its rows: no
-/// row's send runs past its own span. One flusher: the first row is written
-/// alone while the next two wait, then those two form one batch.
-#[tokio::test]
-async fn the_statement_of_a_batch_has_the_earliest_span_end_of_its_rows() {
-    let span_ends = Arc::new(Mutex::new(Vec::new()));
-    let gate = Gate::shut();
+/// A batcher of one flusher on a [`DeadlineWrite`] behind `gate`, and the
+/// statements of the write.
+fn deadline_batcher(gate: &Arc<Gate>) -> (FinalizeBatcher<DeadlineWrite>, Statements) {
+    let statements = Arc::new(Mutex::new(Vec::new()));
     let batcher = FinalizeBatcher::new(
-        SpanEndWrite {
-            span_ends: Arc::clone(&span_ends),
-            gate: Arc::clone(&gate),
+        DeadlineWrite {
+            statements: Arc::clone(&statements),
+            gate: Arc::clone(gate),
         },
+        STATEMENT_BOUND,
         QUEUE_BOUND,
         bound(1),
     );
+    (batcher, statements)
+}
+
+fn statements_of(statements: &Mutex<Vec<(Vec<Uuid>, SpanEnd)>>) -> Vec<(Vec<Uuid>, SpanEnd)> {
+    statements
+        .lock()
+        .expect("the statements lock is not poisoned")
+        .clone()
+}
+
+/// The reconnect burst: the one flusher is busy with a long statement. A
+/// held row with 3 s left in its span and a row that is not held (its one
+/// send, with the far span end of `F`) wait behind it, and the held row's
+/// span ends in the queue. The held row is answered `SpanEndedInQueue` with
+/// no statement; the row that is not held is written by a statement of its
+/// own span end, so its one send is not lost.
+#[tokio::test(start_paused = true)]
+async fn a_row_whose_span_ended_in_the_queue_does_not_cut_the_send_of_another_row() {
+    let gate = Gate::shut();
+    let (batcher, statements) = deadline_batcher(&gate);
     let now = tokio::time::Instant::now();
-    let first = tokio::spawn(batcher.submit(row("a"), now + FAR_SPAN).answer());
+    let busy = tokio::spawn(batcher.submit(row("busy"), now + FAR_SPAN).answer());
     settle().await;
-    let later = now + FAR_SPAN / 2;
-    let earliest = now + FAR_SPAN / 4;
-    let second = tokio::spawn(batcher.submit(row("b"), later).answer());
-    let third = tokio::spawn(batcher.submit(row("c"), earliest).answer());
+    let held_end = now + Duration::from_secs(3);
+    let held = tokio::spawn(batcher.submit(row("held"), held_end).answer());
+    let single_send_end = now + FAR_SPAN;
+    let single_send = tokio::spawn(batcher.submit(row("single-send"), single_send_end).answer());
+    settle().await;
+
+    tokio::time::advance(Duration::from_secs(4)).await;
+    gate.open();
+
+    assert!(busy.await.expect("the answer task ends").is_ok());
+    assert_eq!(
+        held.await.expect("the answer task ends"),
+        Err(RowNotWritten::SpanEndedInQueue)
+    );
+    let written = single_send.await.expect("the answer task ends");
+    assert!(
+        matches!(written, Ok(TerminalizationOutcome::Applied { .. })),
+        "{written:?}"
+    );
+    assert_eq!(
+        statements_of(&statements),
+        vec![
+            (tasks(&["busy"]), now + FAR_SPAN),
+            (tasks(&["single-send"]), single_send_end),
+        ]
+    );
+}
+
+/// A row with less than the statement bound of its span left is written
+/// alone, with its own span end; the rows with at least that much left form
+/// one batch whose statement has the full bound. So the short row cuts the
+/// deadline of no other row.
+#[tokio::test(start_paused = true)]
+async fn a_row_with_less_than_the_statement_bound_left_is_written_alone() {
+    let gate = Gate::shut();
+    let (batcher, statements) = deadline_batcher(&gate);
+    let now = tokio::time::Instant::now();
+    let busy = tokio::spawn(batcher.submit(row("busy"), now + FAR_SPAN).answer());
+    settle().await;
+    let first_end = now + FAR_SPAN / 2;
+    let short_end = now + STATEMENT_BOUND / 3;
+    let last_end = now + FAR_SPAN / 4;
+    let answers = [
+        tokio::spawn(batcher.submit(row("first"), first_end).answer()),
+        tokio::spawn(batcher.submit(row("short"), short_end).answer()),
+        tokio::spawn(batcher.submit(row("last"), last_end).answer()),
+    ];
     settle().await;
     gate.open();
-    for answer in [first, second, third] {
+
+    assert!(busy.await.expect("the answer task ends").is_ok());
+    for answer in answers {
         let answered = answer.await.expect("the answer task ends");
         assert!(answered.is_ok(), "{answered:?}");
     }
-
-    let span_ends = span_ends
-        .lock()
-        .expect("the span ends lock is not poisoned")
-        .clone();
-    assert_eq!(span_ends, vec![now + FAR_SPAN, earliest]);
+    assert_eq!(
+        statements_of(&statements),
+        vec![
+            (tasks(&["busy"]), now + FAR_SPAN),
+            (tasks(&["first", "last"]), last_end),
+            (tasks(&["short"]), short_end),
+        ]
+    );
 }

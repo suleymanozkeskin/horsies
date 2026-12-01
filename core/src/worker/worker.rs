@@ -1659,7 +1659,8 @@ impl Worker {
 
     /// The finalize batcher of the plain successes, on the worker pool of
     /// the broker: as many flushers as its batch connections leave after the
-    /// claim pass, and a queue bound of the pending limit.
+    /// claim pass, a queue bound of the pending limit, and the uncut
+    /// end-write deadline of the pool as its statement bound.
     ///
     /// Errors: [`WorkerError::Broker`] when the broker's core pools cannot
     /// be built; [`WorkerError::Config`] when its main pool keeps no reserve
@@ -1686,6 +1687,7 @@ impl Worker {
             .map_err(|refused| WorkerError::Config(refused.to_string()))?;
         Ok(FinalizeBatcher::new(
             WorkerPoolSuccessWrite::new(Arc::clone(&self.broker), self.worker_id.clone()),
+            open.main().end_write_bound(),
             pending_task_limit(&self.profile.profile, self.app_config.prefetch_buffer),
             flushers,
         ))

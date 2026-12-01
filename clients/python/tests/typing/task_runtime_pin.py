@@ -184,6 +184,8 @@ def the_cancel_state_is_closed(task_id: uuid.UUID, runtime: TaskRuntime) -> None
                     pass
                 case CancelCause.DEADLINE:
                     pass
+                case CancelCause.CLAIM_LOST:
+                    pass
                 case _ as unreachable:
                     assert_never(unreachable)
         case _ as unreachable:

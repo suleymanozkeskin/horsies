@@ -354,7 +354,7 @@ async fn a_stale_claim_generation_writes_no_workflow_success() {
                 worker_id: WORKER.to_owned(),
                 claimed_at: seeded.claimed_at - Duration::seconds(1),
             },
-            result_json: r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+            result_json: r#"{"__h_task_result__":true,"ok":1,"err":null}"#.into(),
             placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
         },
     )
@@ -383,7 +383,7 @@ async fn a_plain_task_success_through_the_workflow_writer_is_refused() {
                 worker_id: WORKER.to_owned(),
                 claimed_at: seeded.claimed_at,
             },
-            result_json: r#"{"__h_task_result__":true,"ok":1,"err":null}"#.to_owned(),
+            result_json: r#"{"__h_task_result__":true,"ok":1,"err":null}"#.into(),
             placement: crate::core::lifecycle::AttemptPlacement::NotObserved,
         },
     )

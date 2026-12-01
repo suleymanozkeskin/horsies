@@ -72,9 +72,20 @@ impl Sends {
     }
 }
 
-/// Run one stage whose sends answer `answer(send number)`.
+/// Run one first stage whose sends answer `answer(send number)`.
 async fn run_stage(
     hold: &EndHold,
+    wake: &HeldEnds,
+    stage: StageSends,
+    answer: impl Fn(u32) -> Result<u32, FinalizeError>,
+) -> (StageOutcome<u32>, Vec<(Duration, Duration)>) {
+    run_stage_from(hold, StageStart::First, wake, stage, answer).await
+}
+
+/// Run one stage at `start` whose sends answer `answer(send number)`.
+async fn run_stage_from(
+    hold: &EndHold,
+    start: StageStart,
     wake: &HeldEnds,
     stage: StageSends,
     answer: impl Fn(u32) -> Result<u32, FinalizeError>,
@@ -83,7 +94,7 @@ async fn run_stage(
     let sends = Sends::default();
     let outcome = send_within_span(
         hold,
-        0,
+        start,
         stage,
         wake,
         |send: EndSend| {
@@ -145,6 +156,7 @@ async fn an_end_that_is_not_held_gets_one_send_and_is_counted() {
         EndHold::NotHeld {
             cause: NotHeldCause::NoBudget,
             single_send_bound: SINGLE_SEND_BOUND,
+            ..
         }
     ));
     assert_eq!(hold.span(), EndWriteSpan::SingleSend);
@@ -176,6 +188,41 @@ async fn an_end_that_is_not_held_gets_one_send_and_is_counted() {
     assert_eq!(large.span(), EndWriteSpan::SingleSend);
     assert_eq!(small.held(), (0, ByteSize::from_bytes(0)));
     assert_eq!(unheld(), 3);
+}
+
+/// An end that is not held counts for liveness from its read until its
+/// hold drops, that is, while its one send runs; it charges no count and no
+/// bytes, and the claim gate does not read it.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_is_not_held_counts_for_liveness_until_its_send_ends() {
+    let no_budget = HeldEnds::new(
+        capacity(1),
+        ResolvedHeldResults::NotHeld,
+        WorkerTelemetry::Off,
+    );
+    assert!(!no_budget.holds_any());
+    let hold = holding(&no_budget).hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off);
+    assert_eq!(hold.span(), EndWriteSpan::SingleSend);
+    assert!(no_budget.holds_any(), "the one send is not counted");
+    assert_eq!(no_budget.unheld_sends(), 1);
+    assert_eq!(no_budget.held(), (0, ByteSize::from_bytes(0)));
+    assert_eq!(
+        no_budget.claim_gate(),
+        crate::worker::held_ends::ClaimGate::Open
+    );
+
+    let (outcome, _sends) = run_stage(&hold, &no_budget, StageSends::WithinSpan, |_| {
+        Err(error(WriteFailure::RowUnchanged))
+    })
+    .await;
+    assert!(matches!(outcome, StageOutcome::SpanEnded(_)));
+    assert!(
+        no_budget.holds_any(),
+        "the count ends before the hold drops"
+    );
+    drop(hold);
+    assert!(!no_budget.holds_any());
+    assert_eq!(no_budget.unheld_sends(), 0);
 }
 
 /// The wait between two sends starts at 0.5 s, doubles, and stops at one
@@ -220,10 +267,8 @@ async fn sends_are_bounded_by_the_span_and_end_with_the_row_unchanged() {
     })
     .await;
     match outcome {
-        StageOutcome::SpanEnded {
-            last_send, sends, ..
-        } => {
-            assert_eq!(last_send, SpanEndState::RowUnchanged);
+        StageOutcome::SpanEnded(FailedSends { left, sends, .. }) => {
+            assert_eq!(left, SpanEndState::RowUnchanged);
             assert_eq!(sends, 4);
         }
         other => panic!("the span did not end: {other:?}"),
@@ -261,11 +306,132 @@ async fn a_span_whose_last_send_lost_its_answer_ends_with_the_commit_unknown() {
     .await;
     assert!(matches!(
         outcome,
-        StageOutcome::SpanEnded {
-            last_send: SpanEndState::CommitUnknown,
+        StageOutcome::SpanEnded(FailedSends {
+            left: SpanEndState::CommitUnknown,
             ..
-        }
+        })
     ));
+}
+
+/// A send that may have committed keeps the commit unknown to the span end:
+/// send 1 loses its answer, the sends after it are not sent, and the span
+/// ends with the commit unknown, not with the row unchanged.
+#[tokio::test(start_paused = true)]
+async fn a_send_that_may_have_committed_keeps_the_commit_unknown_to_the_span_end() {
+    let ends = ends_of(2, 1_000, WorkerTelemetry::Off);
+    let hold = holding(&ends).hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off);
+    let (outcome, sends) = run_stage(
+        &hold,
+        &ends,
+        StageSends::WithinSpan,
+        |number| match number {
+            0 => Err(error(WriteFailure::CommitUnknown)),
+            _ => Err(error(WriteFailure::RowUnchanged)),
+        },
+    )
+    .await;
+    assert_eq!(sends.len(), 4);
+    assert!(
+        matches!(
+            outcome,
+            StageOutcome::SpanEnded(FailedSends {
+                left: SpanEndState::CommitUnknown,
+                sends: 4,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// A stage spent with a send that may have committed hands that state to
+/// the next stage: the next stage's sends are not sent, and its span end
+/// keeps the commit unknown, with the sends of both stages counted.
+#[tokio::test(start_paused = true)]
+async fn the_commit_unknown_of_a_spent_stage_carries_to_the_next_stage() {
+    let ends = ends_of(2, 1_000, WorkerTelemetry::Off);
+    let hold = holding(&ends).hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off);
+    let two = NonZeroU32::new(2).expect("2 is not zero");
+    let (spent, _sends) = run_stage(
+        &hold,
+        &ends,
+        StageSends::AtMost(two),
+        |number| match number {
+            0 => Err(error(WriteFailure::RowUnchanged)),
+            _ => Err(error(WriteFailure::CommitUnknown)),
+        },
+    )
+    .await;
+    let spent = match spent {
+        StageOutcome::StageSendsSpent(spent) => spent,
+        other => panic!("the stage did not hand over: {other:?}"),
+    };
+    assert_eq!((spent.sends, spent.left), (2, SpanEndState::CommitUnknown));
+    let (outcome, sends) = run_stage_from(
+        &hold,
+        StageStart::After(spent),
+        &ends,
+        StageSends::WithinSpan,
+        |_| Err(error(WriteFailure::RowUnchanged)),
+    )
+    .await;
+    assert!(!sends.is_empty());
+    let next_stage_sends = u32::try_from(sends.len()).expect("a few sends fit u32");
+    match outcome {
+        StageOutcome::SpanEnded(FailedSends { left, sends, .. }) => {
+            assert_eq!(left, SpanEndState::CommitUnknown);
+            assert_eq!(sends, 2 + next_stage_sends);
+        }
+        other => panic!("the span did not end: {other:?}"),
+    }
+}
+
+/// A stage after an earlier stage of the same end sends nothing when the
+/// span ended before it starts: the earlier sends' state (the commit
+/// unknown) is the span end, not a send with no time that would read as
+/// the row unchanged.
+#[tokio::test(start_paused = true)]
+async fn a_stage_after_the_span_ended_sends_nothing_and_keeps_the_earlier_state() {
+    let ends = ends_of(2, 1_000, WorkerTelemetry::Off);
+    let hold = holding(&ends).hold(ByteSize::from_bytes(1), &WorkerTelemetry::Off);
+    tokio::time::advance(SPAN).await;
+    let earlier = FailedSends {
+        sends: 4,
+        left: SpanEndState::CommitUnknown,
+        error: error(WriteFailure::CommitUnknown),
+    };
+    let (outcome, sends) = run_stage_from(
+        &hold,
+        StageStart::After(earlier),
+        &ends,
+        StageSends::WithinSpan,
+        |_| Err(error(WriteFailure::RowUnchanged)),
+    )
+    .await;
+    assert_eq!(sends, Vec::new(), "a send started after the span ended");
+    assert!(
+        matches!(
+            outcome,
+            StageOutcome::SpanEnded(FailedSends {
+                left: SpanEndState::CommitUnknown,
+                sends: 4,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// The state of the sends of an end: the commit stays unknown once a send
+/// may have committed; only sends that left the row unchanged leave it
+/// unchanged.
+#[test]
+fn the_state_of_the_sends_keeps_a_commit_unknown() {
+    use SpanEndState::{CommitUnknown, RowUnchanged};
+    assert_eq!(left_after(RowUnchanged, RowUnchanged), RowUnchanged);
+    assert_eq!(left_after(RowUnchanged, CommitUnknown), CommitUnknown);
+    assert_eq!(left_after(CommitUnknown, RowUnchanged), CommitUnknown);
+    assert_eq!(left_after(CommitUnknown, CommitUnknown), CommitUnknown);
 }
 
 /// A failure that no send can clear ends the stage at its first send.
@@ -300,11 +466,11 @@ async fn an_end_that_is_not_held_takes_one_send() {
     .await;
     assert!(matches!(
         outcome,
-        StageOutcome::SpanEnded {
-            last_send: SpanEndState::CommitUnknown,
+        StageOutcome::SpanEnded(FailedSends {
+            left: SpanEndState::CommitUnknown,
             sends: 1,
             ..
-        }
+        })
     ));
     assert_eq!(sends, vec![(Duration::ZERO, SINGLE_SEND_BOUND)]);
     assert_eq!(started.elapsed(), Duration::ZERO);
@@ -321,7 +487,7 @@ async fn a_stage_with_a_send_bound_hands_over_after_its_sends() {
         Err(error(WriteFailure::RowUnchanged))
     })
     .await;
-    assert!(matches!(outcome, StageOutcome::StageSendsSpent { .. }));
+    assert!(matches!(outcome, StageOutcome::StageSendsSpent(_)));
     assert_eq!(sends.len(), 2);
 }
 
@@ -363,7 +529,7 @@ async fn every_send_of_an_end_gets_the_one_envelope_of_its_read() {
     let pointers = Mutex::new(Vec::new());
     let outcome = send_within_span(
         &hold,
-        0,
+        StageStart::First,
         StageSends::WithinSpan,
         &ends,
         |send: EndSend| {

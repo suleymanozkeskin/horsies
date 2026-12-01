@@ -34,7 +34,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildCommand, ChildSource, SpawnerHandle, CHILD_KILL_WAIT,
 };
-use crate::worker::held_ends::{EndHandOver, HeldEnds};
+use crate::worker::held_ends::{EndHandOver, HandOverSlotGuard, HeldEnds};
 use crate::worker::runner_beats::LiveDispatches;
 
 /// After the drain deadline kills the busy children, the slot tasks get
@@ -214,6 +214,13 @@ enum PlacementNotice {
         watch: PlacementWatch,
         child_execution: ExecutionClass,
     },
+    /// A child took the task and the placement went out with its hand-over.
+    /// The answer keeps the slot guard of the hand-over: when the answer
+    /// drops (after its end was sent, or with its fallback), the end is in
+    /// transit to its writer.
+    Placed {
+        _slot_guard: HandOverSlotGuard,
+    },
 }
 
 /// The answer to one submitted task. Exactly one end reaches the caller:
@@ -259,11 +266,16 @@ impl Answer {
         self.fallback = AttemptEnd::EndUnknown { pid };
         match std::mem::replace(&mut self.placement, PlacementNotice::Unwatched) {
             PlacementNotice::Unwatched => {}
+            // A child takes a task once.
+            placed @ PlacementNotice::Placed { .. } => self.placement = placed,
             PlacementNotice::Watched {
                 watch,
                 child_execution,
             } => {
-                let hand_over = watch.ends.hand_over();
+                let (hand_over, slot_guard) = watch.ends.hand_over();
+                self.placement = PlacementNotice::Placed {
+                    _slot_guard: slot_guard,
+                };
                 // The submitter may have gone away; the placement and its
                 // hand-over then drop at once.
                 let _unread = watch.to.send(PlacedHandOver {
