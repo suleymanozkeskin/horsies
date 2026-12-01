@@ -525,7 +525,7 @@ async fn liveness_probe_process() {
     .expect("the probe takes its lock");
     tokio::time::sleep(PROBE_LIFETIME).await;
     // Reached only when no test ended the process.
-    started.running.stop(WorkerStop::Clean).await;
+    started.running.stop(StopOutcome::Clean).await;
     drop(started.holder);
     end_child(spawner, spawned).await;
 }
@@ -1115,7 +1115,7 @@ async fn a_stopped_liveness_lock_is_released() {
     .expect("the lock is taken");
     let _holder = wait_for_holder(&pool, &worker_id, None).await;
 
-    started.running.stop(WorkerStop::Clean).await;
+    started.running.stop(StopOutcome::Clean).await;
 
     let until = Instant::now() + WAIT;
     while holder_backend(&pool, &worker_id).await.is_some() {
@@ -1168,7 +1168,7 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
             567_500,
         )
     );
-    started.running.stop(WorkerStop::Clean).await;
+    started.running.stop(StopOutcome::Clean).await;
     drop(started.holder);
 }
 
@@ -1755,7 +1755,7 @@ async fn a_probe_that_reads_a_request_from_the_worker_line_asks_for_the_stop() {
     assert_eq!(started.running.line.seen(), LineSeen::Draining { to });
     assert_eq!(holder_backend(&pool, &worker_id).await, Some(holder));
     assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
-    let _ended = started.running.stop(WorkerStop::Clean).await;
+    let _ended = started.running.stop(StopOutcome::Clean).await;
     drop(started.holder);
 }
 
@@ -1776,7 +1776,7 @@ async fn the_stop_of_a_superseded_worker_ends_its_row_before_the_lock_is_release
         .await
         .expect("a probe reads the request and asks for the stop");
 
-    let ended = started.running.stop(WorkerStop::Clean).await;
+    let ended = started.running.stop(StopOutcome::Clean).await;
 
     assert_eq!(ended, LivenessEnd::Superseded { to });
     assert_eq!(liveness_rows(&pool, &worker_id).await, 0);
@@ -1798,7 +1798,7 @@ async fn the_stop_of_a_worker_at_its_line_keeps_its_row() {
     // Several probes read the settled line.
     tokio::time::sleep(PROBE_INTERVAL * 5).await;
 
-    let ended = started.running.stop(WorkerStop::Clean).await;
+    let ended = started.running.stop(StopOutcome::Clean).await;
 
     assert_eq!(ended, LivenessEnd::Released);
     assert!(!stop.is_cancelled());
@@ -1852,7 +1852,7 @@ async fn the_stop_of_a_superseded_worker_that_left_work_keeps_its_row() {
 
     let ended = started
         .running
-        .stop(WorkerStop::LeftWork(LeftWork::ClaimsLeft))
+        .stop(StopOutcome::LeftWork(LeftWork::ClaimsLeft))
         .await;
 
     assert_eq!(ended, LivenessEnd::Superseded { to });
@@ -1879,7 +1879,7 @@ async fn the_row_end_of_a_superseded_worker_that_owns_rows_keeps_its_row() {
         .await
         .expect("a probe reads the request and asks for the stop");
 
-    let ended = started.running.stop(WorkerStop::Clean).await;
+    let ended = started.running.stop(StopOutcome::Clean).await;
 
     assert_eq!(ended, LivenessEnd::Superseded { to });
     assert_eq!(liveness_rows(&pool, &worker_id).await, 1);
@@ -1925,7 +1925,7 @@ async fn a_server_refusal_of_the_line_read_keeps_the_lock_confirmed() {
     .execute(&pool)
     .await
     .expect("restore the probe's function");
-    let ended = started.running.stop(WorkerStop::Clean).await;
+    let ended = started.running.stop(StopOutcome::Clean).await;
     assert_eq!(ended, LivenessEnd::Released);
     drop(started.holder);
 }
@@ -1959,7 +1959,7 @@ async fn a_probe_that_reads_a_line_below_the_worker_stops_it_and_keeps_its_row()
         started.running.line.seen(),
         LineSeen::NotAdmitted { stored }
     );
-    let ended = started.running.stop(WorkerStop::Clean).await;
+    let ended = started.running.stop(StopOutcome::Clean).await;
 
     assert_eq!(ended, LivenessEnd::LineNotAdmitted { stored });
     assert_eq!(liveness_rows(&pool, &worker_id).await, 1);

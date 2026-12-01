@@ -79,7 +79,7 @@ use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
     liveness_connect_plan, start_liveness_lock, HeldWork, LeftWork, LivenessEnd, LivenessRecord,
-    LivenessRule, LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock, WorkerStop,
+    LivenessRule, LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock, StopOutcome,
     RELEASE_LINE_SUPERSEDED_EXIT_CODE,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
@@ -1056,36 +1056,36 @@ async fn release_own_claims(
 /// What the stop left, from the stop of the outcome writes, the release of
 /// the rows still claimed and the runner heartbeats. Pure.
 ///
-/// [`WorkerStop::Clean`] only when the drain cancelled no write with an
+/// [`StopOutcome::Clean`] only when the drain cancelled no write with an
 /// unsettled end, the batcher close drained its flushers, the release ended
 /// with no claimed row left, and the runner heartbeats did not fail closed.
 fn worker_stop_of(
     writes: OutcomeWritesStopped,
     claims: &OwnClaimsReleased,
     beats: &FailClosedState,
-) -> WorkerStop {
+) -> StopOutcome {
     match beats {
         FailClosedState::FailedClosed { .. } => {
-            return WorkerStop::LeftWork(LeftWork::RunnerBeatsFailedClosed);
+            return StopOutcome::LeftWork(LeftWork::RunnerBeatsFailedClosed);
         }
         FailClosedState::Watching => {}
     }
     match writes.drain {
         DrainEnd::UnsettledEndsCancelled { .. } => {
-            return WorkerStop::LeftWork(LeftWork::UnsettledEnds);
+            return StopOutcome::LeftWork(LeftWork::UnsettledEnds);
         }
         DrainEnd::EveryWriteEnded | DrainEnd::SettledWritesCancelled { .. } => {}
     }
     match writes.close {
         CloseReport::FlushersCancelled { .. } => {
-            return WorkerStop::LeftWork(LeftWork::BatchRowsLeft);
+            return StopOutcome::LeftWork(LeftWork::BatchRowsLeft);
         }
         CloseReport::FlushersDrained => {}
     }
     match claims {
-        OwnClaimsReleased::Drained { .. } => WorkerStop::Clean,
+        OwnClaimsReleased::Drained { .. } => StopOutcome::Clean,
         OwnClaimsReleased::StatementsSpent { .. } | OwnClaimsReleased::Failed { .. } => {
-            WorkerStop::LeftWork(LeftWork::ClaimsLeft)
+            StopOutcome::LeftWork(LeftWork::ClaimsLeft)
         }
     }
 }
@@ -2410,7 +2410,7 @@ impl Worker {
                 // when the line watch saw an advance meanwhile, and its
                 // liveness row stays.
                 let _ended = liveness
-                    .stop(WorkerStop::LeftWork(LeftWork::StartFailed))
+                    .stop(StopOutcome::LeftWork(LeftWork::StartFailed))
                     .await;
                 return Err(error);
             }
@@ -4429,7 +4429,7 @@ mod tests {
         let watching = FailClosedState::Watching;
         assert_eq!(
             worker_stop_of(drained, &no_claim, &watching),
-            WorkerStop::Clean
+            StopOutcome::Clean
         );
         assert_eq!(
             worker_stop_of(
@@ -4440,7 +4440,7 @@ mod tests {
                 &OwnClaimsReleased::Drained { requeued: 3 },
                 &watching,
             ),
-            WorkerStop::Clean
+            StopOutcome::Clean
         );
         let cases = [
             (
@@ -4494,7 +4494,7 @@ mod tests {
         for (writes, claims, beats, left) in cases {
             assert_eq!(
                 worker_stop_of(writes, &claims, &beats),
-                WorkerStop::LeftWork(left),
+                StopOutcome::LeftWork(left),
                 "{left:?}"
             );
         }

@@ -26,7 +26,7 @@
 //!   session and is logged; a connection failure or a timeout is a loss. An
 //!   advance requested from the worker's line stops the worker: it drains,
 //!   deletes its own liveness row while it holds the lock when its stop was
-//!   clean ([`WorkerStop`]), and exits with
+//!   clean ([`StopOutcome`]), and exits with
 //!   [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]. A database at no settled line or
 //!   at a line below the worker's stops it the same way, keeps its row, and
 //!   ends it with the refusal of that line ([`LivenessEnd::LineNotAdmitted`]).
@@ -596,7 +596,7 @@ pub(crate) enum LivenessEnd {
 /// stop, so the owner-gone rule still recovers the rows that an unclean
 /// stop left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WorkerStop {
+pub(crate) enum StopOutcome {
     /// Every end was written, no claimed row was left, and the runner
     /// heartbeats did not fail closed.
     Clean,
@@ -626,7 +626,7 @@ pub(crate) enum LeftWork {
 #[derive(Debug, Clone, Copy)]
 struct StopRequest {
     deadline: tokio::time::Instant,
-    worker: WorkerStop,
+    worker: StopOutcome,
 }
 
 /// A started liveness lock, and the holder task that the worker supervises
@@ -748,10 +748,10 @@ impl RunningLivenessLock {
     /// Stop the watchdog, then the holder, and wait at most the statement
     /// bound for its connection to close: the server then releases the lock.
     /// When the line watch saw an advance requested from the worker's line
-    /// and `worker` is [`WorkerStop::Clean`], the holder first ends the
+    /// and `worker` is [`StopOutcome::Clean`], the holder first ends the
     /// liveness row, within the same bound. Call it after every task of the
     /// worker ended.
-    pub(crate) async fn stop(self, worker: WorkerStop) -> LivenessEnd {
+    pub(crate) async fn stop(self, worker: StopOutcome) -> LivenessEnd {
         // A send error means the watchdog already ended.
         let _sent = self.watch_stop.send(());
         let watch = self.watch;
@@ -1134,7 +1134,7 @@ fn row_end_of(rows: &[Row]) -> Result<RowEnd, String> {
 /// At the stop of a worker whose line watch saw an advance requested from
 /// its line: delete its liveness row on `session` while the session holds
 /// the lock (`take` is [`LockTake::Taken`]), within the deadline of the
-/// stop, when the stop was clean ([`WorkerStop::Clean`]). The drain wait of
+/// stop, when the stop was clean ([`StopOutcome::Clean`]). The drain wait of
 /// the advance then waits for no owner-gone span of this worker. A row that
 /// stays (an unclean stop, a holder cancelled with no stop request, another
 /// session of this worker holds the lock, the worker owns rows, the
@@ -1154,10 +1154,10 @@ async fn end_row_of_superseded(
     let deadline = match holder.stop_request.get().copied() {
         Some(StopRequest {
             deadline,
-            worker: WorkerStop::Clean,
+            worker: StopOutcome::Clean,
         }) => deadline,
         Some(StopRequest {
-            worker: WorkerStop::LeftWork(left),
+            worker: StopOutcome::LeftWork(left),
             ..
         }) => {
             tracing::warn!(
