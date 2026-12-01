@@ -5711,3 +5711,216 @@ def test_l23_rewind_drop_lists_cover_all_non_idempotent_migrations_from_1014() -
                     f'{path.name} adds column {alter_table}.{col_name} without IF NOT EXISTS; '
                     'add it to REWIND_DROP_COLUMNS in faults/tier1/harness/db.py'
                 )
+
+
+def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
+    from faults.tier1.harness.metrics import parse_finalize_span_ended_total
+
+    assert parse_finalize_span_ended_total('') == 0
+    sample = (
+        '# TYPE horsies_finalize_span_ended_total counter\n'
+        'horsies_finalize_span_ended_total 3\n'
+        'horsies_finalize_held_ends 1\n'
+    )
+    assert parse_finalize_span_ended_total(sample) == 3
+
+    catalog_path = REPO_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+    assert catalog_path.is_file()
+    assert 'horsies_finalize_span_ended_total' in catalog_path.read_text(encoding='utf-8')
+
+
+def _sample_l1_lock_ok() -> Any:
+    from faults.tier1.harness.verdicts import L1LockObservation
+
+    return L1LockObservation(
+        held_span_s=95.0,
+        span_duration_lower_bound_s=94.5,
+        span_duration_upper_bound_s=108.0,
+        lock_granted_initial=True,
+        lock_still_held_before_unlock=True,
+        worker_blocked_on_lock_seen=True,
+        mode_proven=True,
+        marker_id_matches_sent=True,
+        returning_marker_matches_sent=True,
+        started_before_lock_proven=True,
+        held_ends_seen_during_lock=True,
+        held_ends_after_span_ended=0,
+        span_ended_metric_delta=1,
+        span_ended_event_seen=True,
+        span_ended_event_last_send='ROW_UNCHANGED',
+        span_ended_event_record_duration_s=95.2,
+        lock_held_s=106.1,
+        worker_running_throughout=True,
+        worker_running_after=True,
+        worker_exit_code=None,
+        worker_restart_count=0,
+        worker_livez_ok_after=True,
+        reaper_running_after=True,
+        reaper_restart_count=0,
+        recovered=True,
+        recovered_status='FAILED',
+        recovered_error_code='WORKER_CRASHED',
+        attempts_count=1,
+        recorded_by='recovery',
+        recovered_after_unlock=True,
+        followup_task_succeeded=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'patch', 'expected'),
+    [
+        ('green', {}, Verdict.GREEN),
+        ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
+        ('post_fault_error', {'post_fault_error': 'RuntimeError: pg'}, Verdict.INCONCLUSIVE),
+        (
+            'external_sigkill_137',
+            {'worker_running_throughout': False, 'worker_exit_code': 137},
+            Verdict.INCONCLUSIVE,
+        ),
+        ('lock_not_granted', {'lock_granted_initial': False}, Verdict.INCONCLUSIVE),
+        ('mode_not_proven', {'mode_proven': False}, Verdict.INCONCLUSIVE),
+        ('marker_mismatch', {'marker_id_matches_sent': False}, Verdict.INCONCLUSIVE),
+        ('returning_mismatch', {'returning_marker_matches_sent': False}, Verdict.INCONCLUSIVE),
+        ('started_before_unproven', {'started_before_lock_proven': False}, Verdict.INCONCLUSIVE),
+        (
+            'premature_exit_79_beats_unseen_held_ends',
+            {
+                'worker_running_throughout': False,
+                'worker_exit_code': 79,
+                'held_ends_seen_during_lock': False,
+                'lock_still_held_before_unlock': False,
+            },
+            Verdict.RED,
+        ),
+        (
+            'premature_exit_77',
+            {'worker_running_throughout': False, 'worker_exit_code': 77},
+            Verdict.RED,
+        ),
+        ('lock_dropped_early', {'lock_still_held_before_unlock': False}, Verdict.INCONCLUSIVE),
+        ('blocked_not_seen', {'worker_blocked_on_lock_seen': False}, Verdict.INCONCLUSIVE),
+        ('held_ends_not_seen', {'held_ends_seen_during_lock': False}, Verdict.INCONCLUSIVE),
+        ('reaper_down', {'reaper_running_after': False}, Verdict.INCONCLUSIVE),
+        ('reaper_restarted', {'reaper_restart_count': 1}, Verdict.INCONCLUSIVE),
+        ('worker_exited_after', {'worker_running_after': False}, Verdict.RED),
+        ('worker_restarted', {'worker_restart_count': 1}, Verdict.RED),
+        ('worker_livez_unhealthy', {'worker_livez_ok_after': False}, Verdict.RED),
+        ('span_ended_metric_zero', {'span_ended_metric_delta': 0}, Verdict.RED),
+        ('held_ends_not_cleared', {'held_ends_after_span_ended': 1}, Verdict.RED),
+        ('span_ended_event_missing', {'span_ended_event_seen': False}, Verdict.RED),
+        ('span_ended_commit_unknown', {'span_ended_event_last_send': 'COMMIT_UNKNOWN'}, Verdict.RED),
+        ('span_duration_below_lower', {'span_ended_event_record_duration_s': 80.0}, Verdict.RED),
+        ('span_duration_above_upper', {'span_ended_event_record_duration_s': 130.0}, Verdict.RED),
+        ('not_recovered', {'recovered': False}, Verdict.RED),
+        ('wrong_status_completed', {'recovered_status': 'COMPLETED'}, Verdict.RED),
+        ('wrong_error_code', {'recovered_error_code': 'TASK_TIMEOUT'}, Verdict.RED),
+        ('two_attempts', {'attempts_count': 2}, Verdict.RED),
+        ('recorded_by_worker', {'recorded_by': 'worker'}, Verdict.RED),
+        ('recovered_before_unlock', {'recovered_after_unlock': False}, Verdict.RED),
+        ('followup_failed', {'followup_task_succeeded': False}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l01_lock_verdict_all_paths(
+    case_id: str,
+    patch: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l01_lock_verdict
+
+    dec = decide_l01_lock_verdict(replace(_sample_l1_lock_ok(), **patch))
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert dec.fault_proof is not None
+        assert dec.fault_proof.startswith('db_lock_past_span:')
+
+
+def test_l1_lock_event_handler_registered_and_filters_only_span_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import timedelta
+
+    from horsies.telemetry import (
+        AttemptRecordCompleted,
+        AttemptRecorded,
+        AttemptRecordEndWriteSpanEnded,
+    )
+
+    from faults.tier1.app import instance
+
+    monkeypatch.setattr(instance, 'SHARED_DIR', tmp_path)
+    handlers = instance.app.get_event_handlers()
+    assert any(h.event_type.event_class is AttemptRecorded for h in handlers)
+
+    tid_ignored = uuid4()
+    instance._record_end_write_span_ended(
+        AttemptRecorded(
+            at=datetime.now(timezone.utc),
+            task_id=tid_ignored,
+            task_name='fault_l1_finalize',
+            queue='default',
+            attempt=1,
+            record=AttemptRecordCompleted(),
+            record_duration=timedelta(seconds=0.5),
+        ),
+    )
+    events_path = tmp_path / instance.EVENTS_DIR_NAME / instance.END_WRITE_SPAN_ENDED_EVENTS_FILE
+    assert not events_path.exists()
+
+    tid_span = uuid4()
+    instance._record_end_write_span_ended(
+        AttemptRecorded(
+            at=datetime.now(timezone.utc),
+            task_id=tid_span,
+            task_name='fault_l1_finalize',
+            queue='default',
+            attempt=1,
+            record=AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'),
+            record_duration=timedelta(seconds=25.125),
+        ),
+    )
+    assert events_path.is_file()
+    rows = [json.loads(line) for line in events_path.read_text(encoding='utf-8').splitlines() if line]
+    assert len(rows) == 1
+    assert rows[0]['task_id'] == str(tid_span)
+    assert rows[0]['last_send'] == 'ROW_UNCHANGED'
+    assert rows[0]['record_duration_s'] == 25.125
+
+
+def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
+    import tomllib
+
+    manifest_path = Path(__file__).resolve().parents[2] / 'manifest.toml'
+    entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
+    by_cell_id = {(str(e['cell']), str(e['id'])): e for e in entries}
+
+    l1_lock = by_cell_id[('task-end-survives-outage/lock', 'L1-lock')]
+    assert l1_lock['runner'] == 'harness-row'
+    assert l1_lock['client'] == 'python'
+    assert l1_lock['kind'] == 'ROW'
+
+    l5_crash = by_cell_id[('crash-at-most-once/stalled-parent', 'L5')]
+    assert l5_crash['runner'] == 'harness-row'
+    assert l5_crash['client'] == 'python'
+
+    l5_modes = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', 'L5')]
+    assert l5_modes['runner'] == 'harness-row'
+    assert l5_modes['client'] == 'python'
+
+    l7_frozen = by_cell_id[('worker-fails-closed/frozen-server', 'L7')]
+    assert l7_frozen['runner'] == 'harness-row'
+    assert l7_frozen['client'] == 'python'
+    assert l7_frozen['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
+
+
+def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
+    from horsies import OperationalCode, TaskError
+
+    from faults.tier1.tests.test_l01_db_outage_at_finalize import _extract_error_code_str
+
+    err_enum = TaskError(code=OperationalCode.WORKER_CRASHED, message='crashed')
+    assert _extract_error_code_str(err_enum) == 'WORKER_CRASHED'
+    err_str = TaskError(code='CUSTOM_CODE', message='custom')
+    assert _extract_error_code_str(err_str) == 'CUSTOM_CODE'

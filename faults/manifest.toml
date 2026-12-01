@@ -184,11 +184,11 @@ note = "Downstream reset_peer on finalize bursts across ISOLATED, SHARED_ASYNC, 
 cell = "task-end-survives-outage/lock"
 guarantee = "task-end-survives-outage"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L1-lock"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L1-lock (gha host) not built yet"
+note = "LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE at ISOLATED finalize held past derived EndWriteSpan min(RB, F): proves AttemptRecordEndWriteSpanEnded + horsies_finalize_span_ended_total, zero worker exit/restarts, follow-up task completion, and WORKER_CRASHED recovery after unlock; calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/sigterm-in-outage"
@@ -359,11 +359,11 @@ note = "Planned fault row L6 (gha host) not built yet"
 cell = "crash-at-most-once/stalled-parent"
 guarantee = "crash-at-most-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L5 (gha host) not built yet"
+note = "SIGSTOP worker parent past stale threshold with default no-retry ISOLATED policy: reaper ends FAILED (WORKER_CRASHED) with 1 attempt only while attempt 1 body runs on (documented limit)"
 
 [[entry]]
 cell = "crash-at-most-once/at-drain"
@@ -614,12 +614,12 @@ kind = "ROW"
 [[entry]]
 cell = "no-overlapping-attempts/stalled-parent-modes"
 guarantee = "no-overlapping-attempts"
-client = "core"
-runner = "missing"
+client = "python"
+runner = "harness-row"
 id = "L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L5 (gha host) not built yet"
+note = "SIGSTOP worker parent past stale threshold across SHARED_ASYNC and SHARED_THREAD children with fenced store verification"
 
 [[entry]]
 cell = "no-overlapping-attempts/blackhole"
@@ -926,11 +926,11 @@ note = "Missing suite proof planned in core:worker/runner_beats/"
 cell = "worker-fails-closed/frozen-server"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L7"
-requires = ["docker-toxiproxy"]
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
-note = "Planned fault row L7 (gha host) not built yet"
+note = "Frozen PostgreSQL server (docker pause postgres) past fail-closed / regain bound: worker exits 79 within derived RB, idle reaper survives and recovers with zero overlap"
 
 [[entry]]
 cell = "worker-fails-closed/conn-exhaust"

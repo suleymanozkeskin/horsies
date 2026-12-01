@@ -3718,3 +3718,148 @@ def decide_l21_verdict(obs: L21Observation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L1-lock: ACCESS EXCLUSIVE lock on horsies_tasks past EndWriteSpan min(RB, F)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L1LockObservation:
+    """External observables for ``L1-lock`` (``task-end-survives-outage/lock``).
+
+    Measures an ``ISOLATED`` task whose finalize write is blocked by
+    ``LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE`` held past the
+    worker's derived end-write span ``min(RB, F)``.
+    """
+
+    held_span_s: float
+    span_duration_lower_bound_s: float
+    span_duration_upper_bound_s: float
+    lock_granted_initial: bool
+    lock_still_held_before_unlock: bool
+    worker_blocked_on_lock_seen: bool
+    mode_proven: bool
+    marker_id_matches_sent: bool
+    returning_marker_matches_sent: bool
+    started_before_lock_proven: bool
+    held_ends_seen_during_lock: bool
+    held_ends_after_span_ended: int
+    span_ended_metric_delta: int
+    span_ended_event_seen: bool
+    span_ended_event_last_send: str | None
+    span_ended_event_record_duration_s: float | None
+    lock_held_s: float
+    worker_running_throughout: bool
+    worker_running_after: bool
+    worker_exit_code: int | None
+    worker_restart_count: int
+    worker_livez_ok_after: bool
+    reaper_running_after: bool
+    reaper_restart_count: int
+    recovered: bool
+    recovered_status: str | None
+    recovered_error_code: str | None
+    attempts_count: int
+    recorded_by: str | None
+    recovered_after_unlock: bool
+    followup_task_succeeded: bool
+    setup_failed: bool = False
+    post_fault_error: str | None = None
+
+
+def decide_l01_lock_verdict(obs: L1LockObservation) -> VerdictDecision:
+    """Decide ``L1-lock`` (``task-end-survives-outage/lock``). Pure.
+
+    Invariant: holding ``ACCESS EXCLUSIVE`` on ``horsies_tasks`` past the worker's
+    end-write span ``min(RB, F)`` while an ``ISOLATED`` end is held emits the
+    public ``AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))``
+    event and increments ``horsies_finalize_span_ended_total`` while dropping
+    ``horsies_finalize_held_ends`` back to 0; the worker stays alive (no exit,
+    zero restarts, healthy probes, completes a follow-up task); after the lock
+    releases, peer recovery marks the abandoned attempt ``FAILED (WORKER_CRASHED)``
+    with 1 attempt recorded by recovery.
+    """
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+    if obs.post_fault_error is not None:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    # External SIGKILL of the worker container -> INCONCLUSIVE (not a product defect).
+    if not obs.worker_running_throughout and obs.worker_exit_code == SIGKILL_EXIT_CODE:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    # Pre-fault & lock-injection proofs must hold before judging product behavior.
+    if (
+        not obs.lock_granted_initial
+        or not obs.mode_proven
+        or not obs.marker_id_matches_sent
+        or not obs.returning_marker_matches_sent
+        or not obs.started_before_lock_proven
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'db_lock_past_span:held_span={obs.held_span_s:g}s,'
+        f'lock_held={obs.lock_held_s}s,'
+        f'blocked={obs.worker_blocked_on_lock_seen},'
+        f'held_seen={obs.held_ends_seen_during_lock}->after={obs.held_ends_after_span_ended},'
+        f'span_ended_metric_delta={obs.span_ended_metric_delta},'
+        f'event={obs.span_ended_event_seen}'
+        f'(last_send={obs.span_ended_event_last_send},'
+        f'dur={obs.span_ended_event_record_duration_s}s'
+        f'in[{obs.span_duration_lower_bound_s:g},{obs.span_duration_upper_bound_s:g}]),'
+        f'worker_alive={obs.worker_running_throughout}/{obs.worker_running_after}'
+        f'(exit={obs.worker_exit_code},restarts={obs.worker_restart_count},'
+        f'livez={obs.worker_livez_ok_after}),'
+        f'recovered={obs.recovered}'
+        f'({obs.recovered_status}/{obs.recovered_error_code},'
+        f'att={obs.attempts_count},by={obs.recorded_by},'
+        f'after_unlock={obs.recovered_after_unlock}),'
+        f'followup={obs.followup_task_succeeded}'
+    )
+
+    # Premature worker exit (e.g. false fail-closed exit 1/77/79) during the table lock
+    # violates the "no exit" invariant directly -> RED before checking later span signals.
+    if not obs.worker_running_throughout:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    # Remaining harness-side proof checks -> INCONCLUSIVE if lock dropped early, lock wait
+    # or held-end metric was never observed, or reaper was externally unavailable.
+    if (
+        not obs.lock_still_held_before_unlock
+        or not obs.worker_blocked_on_lock_seen
+        or not obs.held_ends_seen_during_lock
+        or not obs.reaper_running_after
+        or obs.reaper_restart_count != 0
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    duration_in_bounds = (
+        obs.span_ended_event_record_duration_s is not None
+        and obs.span_duration_lower_bound_s
+        <= obs.span_ended_event_record_duration_s
+        <= obs.span_duration_upper_bound_s
+    )
+    proven_product_failure = (
+        not obs.worker_running_after
+        or obs.worker_restart_count != 0
+        or not obs.worker_livez_ok_after
+        or obs.span_ended_metric_delta != 1
+        or obs.held_ends_after_span_ended != 0
+        or not obs.span_ended_event_seen
+        or obs.span_ended_event_last_send != 'ROW_UNCHANGED'
+        or not duration_in_bounds
+        or not obs.recovered
+        or obs.recovered_status != 'FAILED'
+        or obs.recovered_error_code != 'WORKER_CRASHED'
+        or obs.attempts_count != 1
+        or obs.recorded_by != 'recovery'
+        or not obs.recovered_after_unlock
+        or not obs.followup_task_succeeded
+    )
+    if proven_product_failure:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)

@@ -1,4 +1,4 @@
-"""Fault Rows L1-refuse, L1-blackhole, L1-pause, L1-modes: DB outage during task finalize.
+"""Fault Rows L1-refuse, L1-blackhole, L1-pause, L1-modes, L1-lock: DB outage/lock during task finalize.
 
 Calibrated under ``default-bounds`` (``database_outage_tolerance=tolerate(60s, 256 MiB)``,
 ``fail_closed_window=150s``, ``regain_bound=95s``). One independent verdict per matrix cell
@@ -52,10 +52,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, assert_never
 
+import psycopg
 import pytest
 
 from horsies import (
     Err,
+    Failed,
     Ok,
     ReadDatabaseError,
     ReadResult,
@@ -68,8 +70,11 @@ from horsies import (
 from horsies.monitoring import TaskDetail
 
 from faults.tier1.app import instance
-from faults.tier1.app.config import LIVENESS_PROBE_INTERVAL_MS
+from faults.tier1.app.config import LIVENESS_PROBE_INTERVAL_MS, WORST_END_AFTER_DEADLINE_MS
 from faults.tier1.app.instance import (
+    END_WRITE_SPAN_ENDED_EVENTS_FILE,
+    EVENTS_DIR_NAME,
+    fault_echo,
     fault_l1_batch_finalize,
     fault_l1_finalize,
     fault_l1_finalize_shared_async,
@@ -78,13 +83,19 @@ from faults.tier1.app.instance import (
 from faults.tier1.harness.db import (
     PostgresProbeResult,
     fetch_pg_clock_epoch,
+    has_granted_table_lock,
+    has_waiting_lock_on_table,
     list_app_backend_pids,
     probe_postgres_liveness,
     terminate_app_backends_and_wait,
     wait_postgres,
 )
 from faults.tier1.harness.invariants import ExitExpectation
-from faults.tier1.harness.metrics import WorkerMetricsClient, parse_held_ends
+from faults.tier1.harness.metrics import (
+    WorkerMetricsClient,
+    parse_finalize_span_ended_total,
+    parse_held_ends,
+)
 from faults.tier1.harness.public_api import (
     MIN_WAIT_SLICE_MS,
     TERMINAL_TASK_STATUSES,
@@ -98,10 +109,13 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord
 from faults.tier1.harness.verdicts import (
     L1FaultMode,
+    L1LockObservation,
     L1Observation,
     L1SubcaseObservation,
     TaskExecutionKind,
     _evaluate_l01_subcase,
+    attempt_recorded_by_kind,
+    decide_l01_lock_verdict,
     decide_l01_verdict,
     execution_mode_matches_marker,
 )
@@ -158,7 +172,17 @@ ROW_CLEANUP_APP_NAMES: Final[tuple[str, ...]] = (
     'fault_worker_session',
     'fault_reaper',
     'fault_reaper_session',
+    'fault_l1_lock_holder',
 )
+L1_LOCK_HOLDER_APP_NAME: Final = 'fault_l1_lock_holder'
+L1_LOCK_ACQUIRE_TIMEOUT_MS: Final = 10_000
+L1_LOCK_SPAN_LOWER_SLACK_S: Final = 0.5
+L1_LOCK_SPAN_UPPER_SLACK_S: Final = 3.0
+L1_LOCK_EVENT_WAIT_MARGIN_S: Final = 15.0
+L1_LOCK_RECOVERY_EXTRA_S: Final = 45.0
+L1_LOCK_FOLLOWUP_TIMEOUT_S: Final = 30.0
+WORST_END_AFTER_DEADLINE_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
+HTTP_OK_STATUS: Final = 200
 
 
 class _PreFaultSetupError(RuntimeError):
@@ -1432,3 +1456,522 @@ async def test_l01_modes_and_batch_at_finalize(fault_env: FaultEnv) -> None:
             '2s and 5s DB refusal with zero worker restarts, 1 attempt per task, and 1 terminal history row per task'
         ),
     )
+
+
+def _with_app_name(db_url: str, app_name: str) -> str:
+    base, sep, qs = db_url.partition('?')
+    parts = [
+        p
+        for p in (qs.split('&') if sep and qs else [])
+        if p and not p.startswith('application_name=')
+    ]
+    parts.append(f'application_name={app_name}')
+    return f'{base}?{"&".join(parts)}'
+
+
+def _extract_error_code_str(task_err: TaskError[Any]) -> str | None:
+    code = task_err.code
+    if code is None:
+        return None
+    if hasattr(code, 'value'):
+        return str(code.value)
+    return str(code)
+
+
+async def _wait_single_task_read_bounded(
+    handle: TaskHandle[Any, Any],
+    *,
+    timeout_s: float,
+) -> tuple[ReadResult[Any, TaskError[Any]] | None, TaskDetail | None, bool]:
+    deadline = time.monotonic() + timeout_s
+    last_read: ReadResult[Any, TaskError[Any]] | None = None
+    while True:
+        remaining_s = deadline - time.monotonic()
+        if remaining_s <= 0.0:
+            detail = await read_task_detail(instance.app, handle.task_id)
+            if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
+                return last_read, detail, False
+            return last_read, detail, True
+        wait_ms = min(RESULT_WAIT_SLICE_MAX_MS, max(MIN_WAIT_SLICE_MS, int(remaining_s * 1_000)))
+        read = await handle.get_async(wait_ms=wait_ms)
+        last_read = read
+        match read:
+            case Ok():
+                detail = await read_task_detail(instance.app, handle.task_id)
+                return read, detail, False
+            case Err(err_value=ReadWaitTimeout()):
+                detail = await read_task_detail(instance.app, handle.task_id)
+                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
+                    return read, detail, False
+            case Err(err_value=ReadDatabaseError()):
+                await asyncio.sleep(
+                    min(TRANSIENT_READ_RETRY_S, max(0.0, deadline - time.monotonic())),
+                )
+            case Err():
+                detail = await read_task_detail(instance.app, handle.task_id)
+                if detail is not None and detail.task_row.status in TERMINAL_TASK_STATUSES:
+                    return read, detail, False
+                return read, detail, True
+
+
+@pytest.mark.fault_row('L1-lock')
+@pytest.mark.asyncio(loop_scope='session')
+async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
+    """Fault Row L1-lock (``task-end-survives-outage/lock``): table lock past EndWriteSpan."""
+    started = time.monotonic()
+    timing = fault_env.timing
+    is_default_bounds = timing.name == 'default-bounds'
+    held_span_s = timing.held_span_s
+    span_lower_s = round(max(0.0, held_span_s - L1_LOCK_SPAN_LOWER_SLACK_S), 3)
+    span_upper_s = round(
+        held_span_s + WORST_END_AFTER_DEADLINE_S + L1_LOCK_SPAN_UPPER_SLACK_S,
+        3,
+    )
+    lock_poll_ceiling_s = (
+        FINALIZING_MARKER_END_S
+        + held_span_s
+        + WORST_END_AFTER_DEADLINE_S
+        + L1_LOCK_EVENT_WAIT_MARGIN_S
+    )
+
+    fault_label = (
+        f'LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE at ISOLATED finalize '
+        f'held past derived EndWriteSpan min(RB, F)={held_span_s:g}s'
+    )
+    invariant_label = (
+        f'Public AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send=ROW_UNCHANGED)) '
+        f'and horsies_finalize_span_ended_total=+1 fire inside [{span_lower_s:g}s, {span_upper_s:g}s]; '
+        'worker stays alive (no exit, 0 restarts, serves follow-up task); peer recovery marks '
+        'abandoned attempt FAILED (WORKER_CRASHED) after unlock'
+    )
+    precondition_label = (
+        f'Linux Docker Compose stack; profile={timing.name} '
+        f'(held_span=min(RB={timing.liveness_regain_bound_s:g}s, '
+        f'F={timing.finalizing_stale_threshold_ms / 1000.0:g}s)={held_span_s:g}s, '
+        f'running_stale={timing.running_stale_s:g}s, '
+        f'E={WORST_END_AFTER_DEADLINE_S:g}s)'
+    )
+
+    cleanup_errors: list[str] = []
+    cleanup_done = False
+    expected_task_ids: list[str] = []
+    metrics_client = WorkerMetricsClient(
+        fault_env.worker_metrics_url,
+        timeout_s=METRICS_SCRAPE_TIMEOUT_S,
+    )
+    run_id = fault_env.new_run_id('l1_lock')
+    case_id = 'lock_past_span'
+    hold_timeout_s = max(HOLD_TIMEOUT_MIN_S, lock_poll_ceiling_s + HOLD_TIMEOUT_MARGIN_S)
+
+    fault_env.clear_fault_injected()
+    setup_error: str | None = None
+    post_fault_error: str | None = None
+    handle: TaskHandle[Any, Any] | None = None
+    task_id = ''
+    mode_proven = False
+    marker_id_matches_sent = False
+    returning_marker_matches_sent = False
+    started_before_lock_proven = False
+    worker_restart_base = 0
+    reaper_restart_base = 0
+    span_ended_before = 0
+
+    lock_granted_initial = False
+    lock_still_held_before_unlock = False
+    worker_blocked_on_lock_seen = False
+    held_ends_seen_during_lock = False
+    held_ends_max_during_lock = 0
+    held_ends_after_span_ended = -1
+    span_ended_metric_delta = 0
+    span_ended_event_seen = False
+    span_ended_event_last_send: str | None = None
+    span_ended_event_record_duration_s: float | None = None
+    lock_held_s = 0.0
+    worker_running_throughout = True
+    worker_running_after = False
+    worker_exit_code: int | None = None
+    worker_restart_delta = 0
+    worker_livez_ok_after = False
+    reaper_running_after = False
+    reaper_restart_delta = 0
+    recovered = False
+    recovered_status: str | None = None
+    recovered_error_code: str | None = None
+    attempts_count = 0
+    recorded_by: str | None = None
+    recovered_after_unlock = False
+    followup_task_succeeded = False
+
+    try:
+        try:
+            # Start worker alone first so reaper cannot steal the ISOLATED task during setup.
+            if fault_env.docker.inspect('reaper').running:
+                fault_env.stop_service_recorded(
+                    'reaper',
+                    running_expectation=ExitExpectation.CLEAN_STOP,
+                    spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+                )
+            await fault_env.start_worker_ready()
+            worker_restart_base = fault_env.docker.inspect('worker').restart_count
+
+            sent = await fault_l1_finalize.send_async(
+                run_id=run_id,
+                case_id=case_id,
+                hold_timeout_s=hold_timeout_s,
+            )
+            if not is_ok(sent):
+                raise _PreFaultSendError(f'send_async failed: {sent}')
+            handle = sent.ok_value
+            task_id = str(handle.task_id)
+            expected_task_ids.append(task_id)
+
+            try:
+                ready_marker = fault_env.wait_marker(
+                    run_id,
+                    f'{case_id}_ready.json',
+                    timeout_s=MARKER_READY_TIMEOUT_S,
+                )
+            except TimeoutError as exc:
+                raise _PreFaultSetupError(f'ready marker timeout: {exc}') from exc
+
+            mode_proven = execution_mode_matches_marker(TaskExecutionKind.ISOLATED, ready_marker)
+            marker_id_matches_sent = str(ready_marker.get('task_id')) == task_id
+
+            detail_pre = await read_task_detail(instance.app, handle.task_id)
+            att_start = task_attempt_started_epoch(detail_pre) if detail_pre is not None else None
+            if att_start is None:
+                raise _PreFaultSetupError(
+                    f'task {task_id} had no public attempt.started_at before lock',
+                )
+
+            await fault_env.start_reaper_ready()
+            reaper_restart_base = fault_env.docker.inspect('reaper').restart_count
+
+            pre_metrics = metrics_client.get_metrics_text()
+            span_ended_before = parse_finalize_span_ended_total(pre_metrics)
+
+            pg_pre_lock_epoch = fetch_pg_clock_epoch(fault_env.direct_db_url)
+            started_before_lock_proven = att_start < pg_pre_lock_epoch
+        except AssertionError:
+            raise
+        except (_PreFaultSetupError, MonitoringReadError, Exception) as exc:
+            setup_error = f'{type(exc).__name__}: {exc}'
+
+        if setup_error is None and handle is not None:
+            locker_conn: psycopg.Connection[Any] | None = None
+            pg_unlock_epoch: float | None = None
+            try:
+                try:
+                    locker_conn = psycopg.connect(
+                        _with_app_name(fault_env.direct_db_url, L1_LOCK_HOLDER_APP_NAME),
+                        autocommit=False,
+                    )
+                    with locker_conn.cursor() as cur:
+                        cur.execute('SELECT pg_backend_pid()')
+                        pid_row = cur.fetchone()
+                        locker_pid = int(pid_row[0]) if pid_row is not None else 0
+                        cur.execute(f'SET LOCAL lock_timeout = {L1_LOCK_ACQUIRE_TIMEOUT_MS}')
+                        cur.execute('LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE')
+                    lock_granted_initial = has_granted_table_lock(
+                        fault_env.direct_db_url,
+                        table_name='horsies_tasks',
+                        pid=locker_pid,
+                        lock_mode='AccessExclusiveLock',
+                    )
+                except psycopg.errors.LockNotAvailable as exc:
+                    setup_error = f'LockNotAvailable acquiring ACCESS EXCLUSIVE: {exc}'
+                    locker_pid = 0
+
+                if setup_error is None:
+                    t_lock_start = time.monotonic()
+                    fault_env.mark_fault_injected(
+                        f'L1-lock ACCESS EXCLUSIVE on horsies_tasks past span={held_span_s:g}s',
+                    )
+                    try:
+                        # Release body gate immediately while horsies_tasks is locked.
+                        fault_env.write_gate(run_id, f'{case_id}_go')
+                        ret_marker = fault_env.wait_marker(
+                            run_id,
+                            f'{case_id}_returning.json',
+                            timeout_s=MARKER_RETURNING_TIMEOUT_S,
+                        )
+                        returning_marker_matches_sent = str(ret_marker.get('task_id')) == task_id
+
+                        poll_deadline = t_lock_start + lock_poll_ceiling_s
+                        while time.monotonic() < poll_deadline:
+                            st = fault_env.docker.inspect('worker')
+                            if not st.running:
+                                worker_running_throughout = False
+                                worker_exit_code = st.exit_code
+                                break
+
+                            if not worker_blocked_on_lock_seen and has_waiting_lock_on_table(
+                                fault_env.direct_db_url,
+                                table_name='horsies_tasks',
+                                application_name='fault_worker',
+                            ):
+                                worker_blocked_on_lock_seen = True
+
+                            try:
+                                mtext = metrics_client.get_metrics_text()
+                                cur_held = parse_held_ends(mtext)
+                                cur_span_ended = parse_finalize_span_ended_total(mtext)
+                                if cur_held >= 1:
+                                    held_ends_seen_during_lock = True
+                                    held_ends_max_during_lock = max(
+                                        held_ends_max_during_lock,
+                                        cur_held,
+                                    )
+                                span_ended_metric_delta = cur_span_ended - span_ended_before
+                                held_ends_after_span_ended = cur_held
+                            except Exception:
+                                pass
+
+                            if not span_ended_event_seen:
+                                events = fault_env.read_jsonl(
+                                    EVENTS_DIR_NAME,
+                                    END_WRITE_SPAN_ENDED_EVENTS_FILE,
+                                )
+                                for ev in events:
+                                    if str(ev.get('task_id')) == task_id:
+                                        span_ended_event_seen = True
+                                        span_ended_event_last_send = str(ev.get('last_send'))
+                                        raw_dur = ev.get('record_duration_s')
+                                        if isinstance(raw_dur, (int, float)):
+                                            span_ended_event_record_duration_s = round(
+                                                float(raw_dur),
+                                                3,
+                                            )
+                                        break
+
+                            if (
+                                span_ended_metric_delta >= 1
+                                and held_ends_after_span_ended == 0
+                                and span_ended_event_seen
+                            ):
+                                break
+
+                            await asyncio.sleep(OUTAGE_POLL_INTERVAL_S)
+
+                        lock_still_held_before_unlock = has_granted_table_lock(
+                            fault_env.direct_db_url,
+                            table_name='horsies_tasks',
+                            pid=locker_pid,
+                            lock_mode='AccessExclusiveLock',
+                        )
+                        lock_held_s = round(time.monotonic() - t_lock_start, 3)
+                    finally:
+                        if locker_conn is not None and not locker_conn.closed:
+                            try:
+                                locker_conn.rollback()
+                            finally:
+                                locker_conn.close()
+                        pg_unlock_epoch = fetch_pg_clock_epoch(fault_env.direct_db_url)
+
+                    # Wait for peer reaper recovery after unlock.
+                    recovery_wait_s = (
+                        timing.running_stale_s
+                        + timing.check_interval_s
+                        + L1_LOCK_RECOVERY_EXTRA_S
+                    )
+                    read, detail, timed_out = await _wait_single_task_read_bounded(
+                        handle,
+                        timeout_s=recovery_wait_s,
+                    )
+                    if not timed_out and detail is not None:
+                        recovered_status = detail.task_row.status
+                        recovered = recovered_status in TERMINAL_TASK_STATUSES
+                        attempts_count = len(detail.attempts)
+                        if detail.attempts:
+                            recorded_by = attempt_recorded_by_kind(detail.attempts[0].phases)
+                        recovered_error_code = detail.task_row.error_code
+                        if isinstance(read, Ok) and isinstance(read.ok_value, Failed):
+                            recovered_error_code = _extract_error_code_str(read.ok_value.error)
+                        term_epoch = task_terminal_epoch(detail)
+                        if term_epoch is not None and pg_unlock_epoch is not None:
+                            recovered_after_unlock = term_epoch >= (
+                                pg_unlock_epoch - DB_CLOCK_SKEW_S
+                            )
+
+                    worker_after = fault_env.docker.inspect('worker')
+                    worker_running_after = worker_after.running
+                    if not worker_running_after and worker_exit_code is None:
+                        worker_exit_code = worker_after.exit_code
+                    worker_restart_delta = worker_after.restart_count - worker_restart_base
+
+                    reaper_after = fault_env.docker.inspect('reaper')
+                    reaper_running_after = reaper_after.running
+                    reaper_restart_delta = reaper_after.restart_count - reaper_restart_base
+
+                    if worker_running_after:
+                        try:
+                            livez = metrics_client.get_livez()
+                            readyz = metrics_client.get_readyz()
+                            worker_livez_ok_after = (
+                                livez.status == HTTP_OK_STATUS and readyz.status == HTTP_OK_STATUS
+                            )
+                        except Exception:
+                            worker_livez_ok_after = False
+
+                    # Stop reaper so ONLY the surviving worker can claim & finish the follow-up task.
+                    if worker_running_after:
+                        fault_env.stop_service_recorded(
+                            'reaper',
+                            running_expectation=ExitExpectation.CLEAN_STOP,
+                            spontaneous_expectation=ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+                        )
+                        followup_label = f'l1_lock_followup:{run_id}'
+                        sent_followup = await fault_echo.send_async(label=followup_label)
+                        if is_ok(sent_followup):
+                            followup_handle = sent_followup.ok_value
+                            expected_task_ids.append(str(followup_handle.task_id))
+                            f_read, f_detail, f_timed_out = await _wait_single_task_read_bounded(
+                                followup_handle,
+                                timeout_s=L1_LOCK_FOLLOWUP_TIMEOUT_S,
+                            )
+                            followup_task_succeeded = (
+                                not f_timed_out
+                                and f_detail is not None
+                                and f_detail.task_row.status == 'COMPLETED'
+                                and isinstance(f_read, Ok)
+                                and isinstance(f_read.ok_value, Succeeded)
+                                and f_read.ok_value.value == followup_label
+                            )
+            except AssertionError:
+                raise
+            except Exception as exc:
+                if locker_conn is not None and not locker_conn.closed:
+                    try:
+                        locker_conn.rollback()
+                    finally:
+                        locker_conn.close()
+                if not fault_env.fault_injected:
+                    setup_error = f'{type(exc).__name__}: {exc}'
+                else:
+                    post_fault_error = f'{type(exc).__name__}: {exc}'
+
+        await _verify_row_cleanup(
+            fault_env,
+            row_id='L1-lock',
+            cleanup_errors=cleanup_errors,
+        )
+        cleanup_done = True
+    finally:
+        if not cleanup_done:
+            await _verify_row_cleanup(
+                fault_env,
+                row_id='L1-lock',
+                cleanup_errors=cleanup_errors,
+            )
+
+    obs = L1LockObservation(
+        held_span_s=held_span_s,
+        span_duration_lower_bound_s=span_lower_s,
+        span_duration_upper_bound_s=span_upper_s,
+        lock_granted_initial=lock_granted_initial,
+        lock_still_held_before_unlock=lock_still_held_before_unlock,
+        worker_blocked_on_lock_seen=worker_blocked_on_lock_seen,
+        mode_proven=mode_proven,
+        marker_id_matches_sent=marker_id_matches_sent,
+        returning_marker_matches_sent=returning_marker_matches_sent,
+        started_before_lock_proven=started_before_lock_proven,
+        held_ends_seen_during_lock=held_ends_seen_during_lock,
+        held_ends_after_span_ended=held_ends_after_span_ended,
+        span_ended_metric_delta=span_ended_metric_delta,
+        span_ended_event_seen=span_ended_event_seen,
+        span_ended_event_last_send=span_ended_event_last_send,
+        span_ended_event_record_duration_s=span_ended_event_record_duration_s,
+        lock_held_s=lock_held_s,
+        worker_running_throughout=worker_running_throughout,
+        worker_running_after=worker_running_after,
+        worker_exit_code=worker_exit_code,
+        worker_restart_count=worker_restart_delta,
+        worker_livez_ok_after=worker_livez_ok_after,
+        reaper_running_after=reaper_running_after,
+        reaper_restart_count=reaper_restart_delta,
+        recovered=recovered,
+        recovered_status=recovered_status,
+        recovered_error_code=recovered_error_code,
+        attempts_count=attempts_count,
+        recorded_by=recorded_by,
+        recovered_after_unlock=recovered_after_unlock,
+        followup_task_succeeded=followup_task_succeeded,
+        setup_failed=setup_error is not None,
+        post_fault_error=post_fault_error,
+    )
+    decision = decide_l01_lock_verdict(obs)
+
+    if setup_error is not None:
+        summary = f'SETUP_FAILED: {setup_error}'
+    elif post_fault_error is not None:
+        summary = f'INCONCLUSIVE (post-fault harness error): {post_fault_error}'
+    else:
+        summary = (
+            f'lock={lock_held_s}s (span={held_span_s:g}s), '
+            f'held_max={held_ends_max_during_lock}->after={held_ends_after_span_ended}, '
+            f'span_ended_metric=+{span_ended_metric_delta}, '
+            f'event={span_ended_event_seen}({span_ended_event_last_send}@{span_ended_event_record_duration_s}s), '
+            f'worker_alive={worker_running_throughout}/{worker_running_after} '
+            f'(restarts={worker_restart_delta}, livez={worker_livez_ok_after}, '
+            f'followup={followup_task_succeeded}), '
+            f'recovered={recovered_status}/{recovered_error_code} '
+            f'(att={attempts_count}, by={recorded_by}, after_unlock={recovered_after_unlock})'
+        )
+    if cleanup_errors:
+        summary = f'{summary}; cleanup_errors={cleanup_errors}'
+
+    record = RowRecord(
+        row='L1-lock',
+        fault=fault_label,
+        invariant=invariant_label,
+        clients='Python',
+        precondition=precondition_label,
+        verdict=decision.verdict,
+        calibrated=is_default_bounds,
+        summary=summary,
+        duration_s=round(time.monotonic() - started, 2),
+        invariants_ok=True,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
+        metrics={
+            'profile': timing.name,
+            'held_span_s': held_span_s,
+            'span_duration_lower_bound_s': span_lower_s,
+            'span_duration_upper_bound_s': span_upper_s,
+            'lock_held_s': lock_held_s,
+            'lock_granted_initial': lock_granted_initial,
+            'lock_still_held_before_unlock': lock_still_held_before_unlock,
+            'worker_blocked_on_lock_seen': worker_blocked_on_lock_seen,
+            'held_ends_max_during_lock': held_ends_max_during_lock,
+            'held_ends_after_span_ended': held_ends_after_span_ended,
+            'span_ended_metric_delta': span_ended_metric_delta,
+            'span_ended_event_seen': span_ended_event_seen,
+            'span_ended_event_last_send': span_ended_event_last_send,
+            'span_ended_event_record_duration_s': span_ended_event_record_duration_s,
+            'worker_running_throughout': worker_running_throughout,
+            'worker_running_after': worker_running_after,
+            'worker_exit_code': worker_exit_code,
+            'worker_restart_count': worker_restart_delta,
+            'worker_livez_ok_after': worker_livez_ok_after,
+            'reaper_running_after': reaper_running_after,
+            'reaper_restart_count': reaper_restart_delta,
+            'recovered': recovered,
+            'recovered_status': recovered_status,
+            'recovered_error_code': recovered_error_code,
+            'attempts_count': attempts_count,
+            'recorded_by': recorded_by,
+            'recovered_after_unlock': recovered_after_unlock,
+            'followup_task_succeeded': followup_task_succeeded,
+            'cleanup_errors': cleanup_errors,
+        },
+    )
+    await fault_env.verify_and_record(
+        record,
+        expected_task_ids=expected_task_ids,
+        final_exit_expectation=ExitExpectation.CLEAN_STOP,
+    )
+    if cleanup_errors:
+        pytest.fail(
+            f'L1-lock: cleanup errors recorded beside verdict {record.verdict.value}: '
+            f'{cleanup_errors}',
+        )
