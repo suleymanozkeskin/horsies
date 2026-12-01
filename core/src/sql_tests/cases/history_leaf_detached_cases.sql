@@ -6,7 +6,7 @@
 -- A move to history whose leaf is detached from its class partition is refused with 55H01 (retryable) before its
 -- insert, by the single move and by the batch move, and the live rows stay. A plain DETACH PARTITION runs in this
 -- transaction; a pending detach (DETACH ... CONCURRENTLY) cannot run in a transaction block, so the Rust test
--- core::history::partitions::tests::a_leaf_whose_detach_is_pending_takes_no_move_and_answers_55h01 covers it.
+-- core::history::partitions::tests::the_leaf_check_refuses_a_leaf_whose_detach_is_pending_with_55h01 covers it.
 
 SET TimeZone = 'UTC';
 SET client_min_messages = notice;

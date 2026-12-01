@@ -30,8 +30,10 @@
 //!   are read-only, as an old primary that a failover fenced) is a loss: its
 //!   lock says nothing about the primary where the peers look for it, and
 //!   every write of the session meets `read_only_sql_transaction`. A server
-//!   refusal of the read (an SQLSTATE of a statement error) confirms the
-//!   session and is logged; a connection failure or a timeout is a loss. An
+//!   refusal of the read (an SQLSTATE of a statement error), and an answer
+//!   that does not decode, confirm the session and are logged: the server
+//!   answered, so the session lives. A connection failure or a timeout is a
+//!   loss. An
 //!   advance requested from the worker's line stops the worker: it drains,
 //!   deletes its own liveness row while it holds the lock when its stop was
 //!   clean ([`StopOutcome`]), and its run completes superseded
@@ -103,8 +105,8 @@ use crate::core::config::recovery::RecoveryConfig;
 use crate::core::PostgresConfig;
 use crate::db::{
     error_scope, parse_connection_url, server_writes_of, ConnectPlan, ConnectPlanError,
-    ConnectionEnvironment, EnvironmentError, ErrorScope, LockSession, LockStatement, Row,
-    ServerWrites, SessionLockFailure, Transience, TypedStatement, UrlError,
+    ConnectPurpose, ConnectionEnvironment, EnvironmentError, ErrorScope, LockSession,
+    LockStatement, Row, ServerWrites, SessionLockFailure, Transience, TypedStatement, UrlError,
     SESSION_LOCK_RECONNECT_FIRST, SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 use crate::process_exit::ProcessExit;
@@ -222,8 +224,13 @@ pub fn liveness_connect_plan(config: &PostgresConfig) -> Result<ConnectPlan, Liv
     let environment = ConnectionEnvironment::capture().map_err(LivenessPlanError::Environment)?;
     let settings = parse_connection_url(config.effective_session_database_url(), &environment)
         .map_err(LivenessPlanError::Url)?;
-    ConnectPlan::load(&settings, &environment, &config.socket_settings())
-        .map_err(LivenessPlanError::Plan)
+    ConnectPlan::load(
+        &settings,
+        &environment,
+        &config.socket_settings(),
+        ConnectPurpose::Writes,
+    )
+    .map_err(LivenessPlanError::Plan)
 }
 
 /// The liveness lock of a worker did not start. No lock is held, and no
@@ -992,6 +999,17 @@ async fn hold_session(
                     holder.confirm(started);
                     note_line_read(holder, read);
                 }
+                ProbeStep::AnswerUnreadable(error) => {
+                    // The server answered: the session lives and holds the
+                    // lock. The watch keeps what it saw.
+                    holder.confirm(started);
+                    tracing::error!(
+                        worker_id = %holder.worker_id,
+                        %error,
+                        "the answer of the liveness probe does not decode: {error}; the session \
+                         answered, so the lock stays confirmed",
+                    );
+                }
                 ProbeStep::LineNotRead(failure) => {
                     // The server answered: the session lives and holds the
                     // lock. The watch keeps what it saw.
@@ -1097,9 +1115,9 @@ fn probe_read_of_rows(rows: &[Row]) -> Result<ProbeRead, RowDecodeError> {
     let in_recovery: String = column(row, statement, "in_recovery")?;
     let read_only: String = column(row, statement, "transaction_read_only")?;
     let server =
-        server_writes_of(&in_recovery, &read_only).map_err(|reason| RowDecodeError::Shape {
+        server_writes_of(&in_recovery, &read_only).map_err(|unknown| RowDecodeError::Shape {
             statement: statement.name(),
-            reason,
+            reason: unknown.to_string(),
         })?;
     Ok(ProbeRead {
         server,
@@ -1131,6 +1149,11 @@ enum ProbeStep {
     /// The server answered and takes writes: the lock is confirmed. The
     /// line read goes to the watch; a read that does not decode is logged.
     Confirmed(Result<LineStage, RowDecodeError>),
+    /// The server answered, and its answer does not decode (not one row, or
+    /// a server column outside its values): whether the server takes writes
+    /// is not known. The session lives, so the lock stays confirmed; the
+    /// probe logs an error, and the watch keeps what it saw.
+    AnswerUnreadable(RowDecodeError),
     /// The server refused the read and the session lives: the lock is
     /// confirmed, and the watch keeps what it saw.
     LineNotRead(SessionLockFailure),
@@ -1146,8 +1169,8 @@ enum ProbeStep {
 /// - Rows of a server that takes no writes: [`ProbeStep::Lost`]. The lock
 ///   of a standby or of a fenced old primary says nothing about the primary
 ///   where the peers look for it.
-/// - Rows that do not decode: [`ProbeStep::Confirmed`] with the decode
-///   error; the server answered.
+/// - Rows that do not decode: [`ProbeStep::AnswerUnreadable`]; the server
+///   answered.
 /// - A failed read: by [`probe_failure`].
 fn probe_step(read: Result<Vec<Row>, SessionLockFailure>) -> ProbeStep {
     match read.map(|rows| probe_read_of_rows(&rows)) {
@@ -1159,7 +1182,7 @@ fn probe_step(read: Result<Vec<Row>, SessionLockFailure>) -> ProbeStep {
             server: ServerWrites::Refused(reason),
             ..
         })) => ProbeStep::Lost(format!("the session takes no writes: {reason}")),
-        Ok(Err(unreadable)) => ProbeStep::Confirmed(Err(unreadable)),
+        Ok(Err(unreadable)) => ProbeStep::AnswerUnreadable(unreadable),
         Err(failure) => match probe_failure(&failure) {
             ProbeFailure::LineNotRead => ProbeStep::LineNotRead(failure),
             ProbeFailure::SessionLost => ProbeStep::Lost(failure.to_string()),

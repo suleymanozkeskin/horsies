@@ -1789,12 +1789,8 @@ timeout_minutes = 45
 [[check]]
 id = "recovery-a-no-read-write-default"
 file = "core/src/db/connect.rs"
-find = '''        TargetSessionParameter::NotGiven
-        | TargetSessionParameter::Given(TargetSession::ReadWrite) => TargetSessionAttrs::ReadWrite,
-        TargetSessionParameter::Given(TargetSession::Any) => TargetSessionAttrs::Any,'''
-replace = '''        TargetSessionParameter::Given(TargetSession::ReadWrite) => TargetSessionAttrs::ReadWrite,
-        TargetSessionParameter::NotGiven
-        | TargetSessionParameter::Given(TargetSession::Any) => TargetSessionAttrs::Any,'''
+find = "target_session_attrs(settings.target_session(), purpose)"
+replace = "target_session_attrs(settings.target_session(), ConnectPurpose::MonitoringReads)"
 command = "cargo test -p horsies-core --test db_statement_layer -- a_url_without_a_target_refuses_a_server_that_takes_no_writes"
 expect = "fail"
 timeout_minutes = 45
@@ -1811,8 +1807,8 @@ timeout_minutes = 45
 [[check]]
 id = "recovery-a-listener-read-only-stays-up"
 file = "core/src/db/listener.rs"
-find = "            Ok(ServerWrites::Accepted) => {"
-replace = "            Ok(ServerWrites::Accepted | ServerWrites::Refused(_)) => {"
+find = "            Ok(ProbeVerdict::Keep) => {"
+replace = "            Ok(ProbeVerdict::Keep | ProbeVerdict::ConnectAgain(_)) => {"
 command = "cargo test -p horsies-core --test db_statement_layer -- the_listener_connects_again_when_its_server_takes_no_writes"
 expect = "fail"
 timeout_minutes = 45
@@ -1842,6 +1838,97 @@ id = "recovery-a-pending-detach-passes-the-check"
 file = "core/migrations/1023_history_leaf_detached.sql"
 find = "ELSIF v_detach_pending THEN"
 replace = "ELSIF FALSE THEN"
-command = "cargo test -p horsies-core --lib -- core::history::partitions::tests::a_leaf_whose_detach_is_pending_takes_no_move_and_answers_55h01"
+command = "cargo test -p horsies-core --lib -- core::history::partitions::tests::the_leaf_check_refuses_a_leaf_whose_detach_is_pending_with_55h01"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-reads-ask-for-read-write"
+file = "core/src/db/connect.rs"
+find = "target_session_attrs(settings.target_session(), purpose)"
+replace = "target_session_attrs(settings.target_session(), ConnectPurpose::Writes)"
+command = "cargo test -p horsies-core --test db_statement_layer -- a_monitoring_plan_without_a_target_reads_from_a_server_that_takes_no_writes"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-read-only-target-for-writes-kept"
+file = "core/src/db/connect.rs"
+find = "            Err(ReadOnlyTargetForWrites)"
+replace = "            Ok(TargetSessionAttrs::ReadOnly)"
+command = "cargo test -p horsies-core --lib -- db::connect::tests::a_plan_that_writes_refuses_a_read_only_target"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-profile-writes"
+file = "core/src/broker/pools.rs"
+find = "            Self::Monitoring => ConnectPurpose::MonitoringReads,"
+replace = "            Self::Monitoring => ConnectPurpose::Writes,"
+command = "cargo test -p horsies-core --lib -- broker::pools::tests::a_monitoring_handle_has_producer_pools_whose_plans_are_monitoring_reads"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-listener-read-only-loss"
+file = "core/src/db/listener.rs"
+find = '''        (_, ServerWrites::Accepted)
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions),
+        ) => ProbeVerdict::Keep,
+        (ConnectPurpose::Writes, ServerWrites::Refused(reason))
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(reason @ ReadOnlyServer::InRecovery),
+        ) => ProbeVerdict::ConnectAgain(reason),'''
+replace = '''        (_, ServerWrites::Accepted) => ProbeVerdict::Keep,
+        (_, ServerWrites::Refused(reason)) => ProbeVerdict::ConnectAgain(reason),'''
+command = "cargo test -p horsies-core --test db_statement_layer -- a_monitoring_listener_keeps_its_connection_on_a_read_only_session"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-rust-monitoring-command-producer-pools"
+file = "clients/rust/horsies/src/app.rs"
+find = "        Self::with_schema_mode_and_profile(config, mode, PoolProfile::Monitoring)"
+replace = "        Self::with_schema_mode_and_profile(config, mode, PoolProfile::Producer)"
+command = "cargo test -p horsies --lib -- app::tests::only_the_app_of_a_monitoring_command_has_monitoring_pools"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-ts-web-command-app-connections"
+file = "clients/typescript/bridge/src/facades/web_handler.rs"
+find = "        HandlerConnections::MonitoringReads => connection.for_monitoring_command(),"
+replace = "        HandlerConnections::MonitoringReads => connection,"
+command = "cargo test -p horsies-typescript --lib -- facades::web_handler::tests::the_web_command_reads_through_monitoring_connections"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-ts-metrics-app-profile"
+file = "clients/typescript/bridge/src/facades/fleet_metrics.rs"
+find = "            PoolProfile::Monitoring,"
+replace = "            lazy.pool_profile(),"
+command = "cargo test -p horsies-typescript --lib -- facades::fleet_metrics::tests::a_server_reads_through_its_own_handle_with_no_schema_step"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-python-monitoring-command-library-broker"
+file = "clients/python/horsies/core/app.py"
+find = "                                broker_class = MonitoringCommandBroker"
+replace = "                                broker_class = PostgresBroker"
+command = "cd clients/python && uv run pytest tests/unit/test_monitoring_connections.py::TestMonitoringConnections::test_a_monitoring_command_app_builds_a_monitoring_broker -q"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "recovery-a-liveness-unreadable-answer-lost"
+file = "core/src/worker/liveness.rs"
+find = "        Ok(Err(unreadable)) => ProbeStep::AnswerUnreadable(unreadable),"
+replace = "        Ok(Err(unreadable)) => ProbeStep::Lost(unreadable.to_string()),"
+command = "cargo test -p horsies-core --lib -- worker::liveness::tests::a_probe_answer_that_does_not_decode_keeps_the_lock_confirmed"
 expect = "fail"
 timeout_minutes = 45

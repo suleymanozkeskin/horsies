@@ -8,7 +8,8 @@
 -- horsies_task_history_forever_open for the forever class, else the daily leaf
 -- horsies_history_leaf_name(<class key>, <UTC day of p_terminal_at>) (as in migration 1000).
 -- The check reads the two relation names (to_regclass, the system catalog cache) and the attachment of the leaf
--- (pg_inherits by inhrelid): no table, no lock.
+-- (the catalog pg_inherits by inhrelid, with the AccessShareLock of a catalog read): no table of horsies, and no lock
+-- of its own.
 -- Refusals, each 55H01. The message names the class and the missing range, the UTC day of p_terminal_at as
 -- [lower, upper) in ISO 8601 UTC; DETAIL names the cause; HINT names what ends it.
 -- - The class partition or the leaf does not exist: the next coverage pass (the schema install, the worker start, the
@@ -21,8 +22,8 @@
 --   statement of horsies_complete_tasks_fused).
 -- Race: each caller holds the shared leaf lock of the row's leaf (horsies_task_history_leaf_lock_key) before this
 -- check, and retention takes that lock exclusively, with a try-lock, for a detach and for its finalize. So the
--- attachment that the check reads holds until the insert. A detach out of band takes no leaf lock: its 23514 stays
--- possible.
+-- attachment that the check reads holds until the insert. A DETACH ... CONCURRENTLY out of band takes no leaf lock:
+-- its 23514 stays possible. A plain DETACH out of band waits for the move's lock on the class partition.
 -- Callers: horsies_move_task_to_history and horsies_move_tasks_to_history (migration 1001), after their other
 -- refusals and right before their insert.
 -- Returns: nothing.

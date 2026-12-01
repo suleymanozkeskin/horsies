@@ -102,7 +102,7 @@ Set these on each worker and producer of a deployment that fails over:
 | ------- | ----- | ------ |
 | `tcp_keepalives` | `TcpKeepalivesOn` with the defaults: 30 s idle, 10 s interval, 3 probes. Do not turn it off | A dropped idle socket is found within about 40 s (60 s if `tcp_user_timeout` is off) |
 | `tcp_user_timeout` | `TcpUserTimeoutAfter(milliseconds=30000)` (the default). Linux only | A write that stays unacknowledged fails within 30 s, not after the kernel limit of about 15 minutes |
-| `target_session_attrs` in the URL | Leave it out (horsies then asks for `read-write`), or set `read-write`. List each candidate host in the URL | A new connection goes only to a host that accepts writes. A standby that is not yet promoted, and a primary whose transactions are read-only, are skipped |
+| `target_session_attrs` in the URL | Leave it out (a process that writes then asks for `read-write`), or set `read-write`. List each candidate host in the URL | A new connection goes only to a host that accepts writes. A standby that is not yet promoted, and a primary whose transactions are read-only, are skipped |
 
 Example of a URL with two hosts:
 
@@ -114,7 +114,8 @@ Rules:
 
 - Set the keepalive and user timeout values in `PostgresConfig` (or the config of your client). A URL that carries a keepalive or `tcp_user_timeout` parameter is refused.
 - A connection pool and a liveness lock take their connections again after a failover, so the URL must lead to the new primary. A URL with one host works when a virtual address or a DNS name follows the primary.
-- Every horsies connection writes or runs `LISTEN`, so a URL with no `target_session_attrs` asks for `read-write`: the driver reads `SHOW transaction_read_only` once per new connection. A value in the URL is kept. `any` connects to the first host that answers, also through a proxy that does not answer that `SHOW`; `read-only` connects only to a server that takes no writes, and each write there is retried until the URL changes.
+- A process that writes asks for `read-write` when its URL has no `target_session_attrs`: every app handle (whatever its schema mode: an observe-only handle still sends), every worker, scheduler and worker child, and the tools that write (`horsies upgrade`, `horsies installation reset`, `check --live`). The driver reads `SHOW transaction_read_only` once per new connection. The monitoring commands `horsies web` and `horsies metrics` connect to the first host that answers, a read replica included (see [Web UI Deployment](/horsies/monitoring/web-ui-deployment/#connection-footprint)).
+- A value in the URL is kept. `any` connects to the first host that answers, also through a proxy that does not answer that `SHOW`. A process that writes refuses `read-only` when it loads its URL, with a permanent error (`ConnectPlanError::ReadOnlyTargetForWrites` in Rust): each of its writes would be refused, and the process reads its URL only at its start.
 - `target_session_attrs=read-write` selects a host. It does not fence the old primary. Fence it as described in [Settings That Lose No Commit](#settings-that-lose-no-commit).
 - The values of the two socket settings and their effects are on [Remote PostgreSQL](/horsies/configuration/remote-postgres/#tcp-keepalives-for-idle-pooled-connections). No test measures these times today: see `connection-bounds` on [Guarantees](/horsies/concepts/guarantees/).
 
@@ -124,8 +125,9 @@ During a failover, a pooler, a DNS name or a URL of several hosts can lead a con
 
 - A write that such a server refuses (`read_only_sql_transaction`, `25006`) is retryable, as are `25P03` (a session ended for an idle transaction) and `58030` (a storage I/O error). The worker sends the end of a task again within its end-write span, the claim loop backs off, a schedule stays due, workflow recovery does not count the failure, and a send in your transaction answers `WHOLE_TRANSACTION`.
 - A pooled connection that answered `25006` is closed, not handed out again. The next connection asks for a server that takes writes.
-- The probe of the worker liveness lock and the probe of the listener read whether the server of their session takes writes. A server that takes none counts as a lost connection: the worker takes its lock again on a new connection, and the listener connects again.
-- A refused login (`28000`, `28P01`) stays permanent. The process reads the password and the TLS files once, at its start, so it ends, and its supervisor starts it again with the rotated secret.
+- A send in your transaction that meets `25006` answers `WHOLE_TRANSACTION`. Close that connection before the retry: your pool keeps it, and the retry must reach the horsies primary. A transaction that you opened `READ ONLY`, or one on a replica, meets `25006` at every retry.
+- The probe of the worker liveness lock and the probe of the listener read whether the server of their session takes writes. A server that takes none counts as a lost connection: the worker takes its lock again on a new connection, and the listener connects again. The listener of `horsies web` follows its pools: only a standby counts as lost for it, so a read-only role on the primary keeps its event stream.
+- A refused login (`28000`, `28P01`) stays permanent. A process reads the password and the TLS files once, at its start. A worker and a scheduler end, and their supervisor starts them again with the rotated secret. A producer in an application server returns the permanent error to its callers and runs on until its own restart.
 
 ### What an Asynchronous Failover Can Lose
 

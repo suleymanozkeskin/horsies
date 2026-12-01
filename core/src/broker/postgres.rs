@@ -1095,7 +1095,11 @@ impl PostgresBroker {
         Self::from_test_url_with_schema_initialization_mode(
             url,
             SchemaInitializationMode::MigrateAndValidate,
-            ProcessListener::on_session_url(session_url, DEFAULT_SOCKET_SETTINGS),
+            ProcessListener::on_session_url(
+                session_url,
+                DEFAULT_SOCKET_SETTINGS,
+                crate::db::ConnectPurpose::Writes,
+            ),
             family,
         )
     }
@@ -1293,6 +1297,7 @@ impl PostgresBroker {
             listener: ProcessListener::on_session_url(
                 config.effective_session_database_url(),
                 config.socket_settings(),
+                profile.connect_purpose(),
             ),
             schema_initialized: tokio::sync::OnceCell::new(),
             schema_initialization_mode,

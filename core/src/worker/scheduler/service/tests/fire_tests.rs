@@ -4,8 +4,9 @@
 
 use super::*;
 use crate::db::{
-    parse_connection_url, CheckoutClass, ConnectPlan, ConnectionAge, ConnectionEnvironment,
-    IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol, DEFAULT_SOCKET_SETTINGS,
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
+    DEFAULT_SOCKET_SETTINGS,
 };
 use crate::test_support::sql::{self, TestPool, TestTransaction};
 use crate::test_support::LogCapture;
@@ -25,8 +26,13 @@ fn one_connection_pool(pool: &TestPool, checkout_wait: Duration) -> CorePool {
     let environment = ConnectionEnvironment::isolated();
     let settings =
         parse_connection_url(&url, &environment).expect("the statement layer accepts a test URL");
-    let connect = ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-        .expect("the connection plan of a test URL loads");
+    let connect = ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("the connection plan of a test URL loads");
     CorePool::new(
         PoolPlan {
             role: PoolRole::Main,

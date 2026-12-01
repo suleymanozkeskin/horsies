@@ -28,7 +28,7 @@ import { unreachable } from "../native/call/never.ts";
 import { allowAll, trustedHeader, trustedHeaderRefusalText, viewOnly } from "../web/auth.ts";
 import type { ActionsSwitch, MonitoringAuthorizationPolicy } from "../web/auth.ts";
 import { monitoringAppOf } from "../web/app-facts.ts";
-import { monitoringHandlerOf } from "../web/handler.ts";
+import { webCommandHandlerOf } from "../web/handler.ts";
 import type { MonitoringHandler, MonitoringHandlerApp, MonitoringHandlerOptions } from "../web/handler.ts";
 import { serveHandler, serverRuntime } from "../web/serve.ts";
 import { addressText } from "../web/server.ts";
@@ -158,7 +158,7 @@ export function webCommandDeps(app: MonitoringHandlerApp, checkStatic: () => Pro
     },
     checkStatic,
     parseTraceLink,
-    createHandler: (options) => monitoringHandlerOf(app, options),
+    createHandler: (options) => webCommandHandlerOf(app, options),
     serve: async (handler, address) =>
       serveHandler(serverRuntime(), handler, address, (failure) => {
         output.writeError(`horsies web: ${failure.method} ${failure.path} failed: ${failure.name}: ${failure.message}`);

@@ -2028,13 +2028,15 @@ async fn pruning_finalizes_a_timeout_interrupted_detach_before_sweeping_it() {
     database.drop().await;
 }
 
-/// A leaf whose concurrent detach was cut (its detach is pending) takes no
-/// row of a move: the leaf check of the move refuses it with 55H01 (history
-/// leaf missing, retryable) before the insert, in place of the 23514 of
-/// partition routing (migration 1023). The DETAIL names the leaf and its
-/// class partition.
+/// A leaf whose concurrent detach was cut (its detach is pending): the leaf
+/// check that both moves call right before their insert
+/// (`horsies_require_history_leaf`) refuses it with 55H01 (history leaf
+/// missing, retryable), in place of the 23514 of partition routing
+/// (migration 1023). The DETAIL names the leaf and its class partition. The
+/// moves themselves run against a detached leaf in
+/// `history_leaf_detached_cases.sql`: both states reach the same call.
 #[tokio::test]
-async fn a_leaf_whose_detach_is_pending_takes_no_move_and_answers_55h01() {
+async fn the_leaf_check_refuses_a_leaf_whose_detach_is_pending_with_55h01() {
     let database = TestDatabase::create_with_connections(4).await;
     let class_key = "standard_1d";
     let parent = register_class(&database.pool, class_key, 1).await;

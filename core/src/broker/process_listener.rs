@@ -32,10 +32,10 @@ use crate::broker::pools::PoolSettingsError;
 use crate::process_runtime::process_runtime;
 
 use crate::db::{
-    parse_connection_url, ChannelName, ConnectPlan, ConnectPlanError, ConnectionEnvironment,
-    EnvironmentError, Listener, MaskedUrl, PayloadFilter, PayloadSubscription, QueueCapacity,
-    SocketSettings, StatementFailure, SubscribeError, Transience, UrlError, WakeSubscription,
-    DEFAULT_PAYLOAD_QUEUE_CAPACITY,
+    parse_connection_url, ChannelName, ConnectPlan, ConnectPlanError, ConnectPurpose,
+    ConnectionEnvironment, EnvironmentError, Listener, MaskedUrl, PayloadFilter,
+    PayloadSubscription, QueueCapacity, SocketSettings, StatementFailure, SubscribeError,
+    Transience, UrlError, WakeSubscription, DEFAULT_PAYLOAD_QUEUE_CAPACITY,
 };
 
 /// The channel of task completions; the payload is the task id.
@@ -217,6 +217,7 @@ enum ListenerSource {
     SessionUrl {
         session_url: SessionUrl,
         socket: SocketSettings,
+        purpose: ConnectPurpose,
     },
     /// A broker built from a pool with no session URL.
     NoSessionUrl,
@@ -291,13 +292,20 @@ impl fmt::Debug for ProcessListener {
 }
 
 impl ProcessListener {
-    /// A listener on `session_url` whose connection uses `socket`. Nothing is
+    /// A listener on `session_url` whose connection uses `socket`, for
+    /// connections of `purpose`: the purpose of the pools of the broker, so
+    /// the events come from the server that its pools reach. Nothing is
     /// parsed or read here.
-    pub(crate) fn on_session_url(session_url: &str, socket: SocketSettings) -> ProcessListener {
+    pub(crate) fn on_session_url(
+        session_url: &str,
+        socket: SocketSettings,
+        purpose: ConnectPurpose,
+    ) -> ProcessListener {
         ProcessListener {
             source: ListenerSource::SessionUrl {
                 session_url: SessionUrl(session_url.to_owned()),
                 socket,
+                purpose,
             },
             started: OnceCell::new(),
         }
@@ -322,12 +330,14 @@ impl ProcessListener {
             ListenerSource::SessionUrl {
                 session_url,
                 socket,
+                purpose,
             } => self
                 .started
                 .get_or_try_init(|| {
                     process_listener(ListenerKey {
                         session_url: session_url.clone(),
                         socket: *socket,
+                        purpose: *purpose,
                     })
                 })
                 .await
@@ -358,17 +368,20 @@ impl ProcessListener {
     }
 }
 
-/// What makes two brokers share one listener: the same session URL text and
-/// the same socket settings.
+/// What makes two brokers share one listener: the same session URL text,
+/// the same socket settings and the same connect purpose.
 #[derive(Clone)]
 struct ListenerKey {
     session_url: SessionUrl,
     socket: SocketSettings,
+    purpose: ConnectPurpose,
 }
 
 impl ListenerKey {
     fn matches(&self, other: &ListenerKey) -> bool {
-        self.session_url.0 == other.session_url.0 && self.socket == other.socket
+        self.session_url.0 == other.session_url.0
+            && self.socket == other.socket
+            && self.purpose == other.purpose
     }
 }
 
@@ -479,7 +492,8 @@ fn read_plan(key: &ListenerKey) -> Result<ConnectPlan, ListenerPlanError> {
     let environment = ConnectionEnvironment::capture().map_err(ListenerPlanError::Environment)?;
     let settings =
         parse_connection_url(&key.session_url.0, &environment).map_err(ListenerPlanError::Url)?;
-    ConnectPlan::load(&settings, &environment, &key.socket).map_err(ListenerPlanError::Plan)
+    ConnectPlan::load(&settings, &environment, &key.socket, key.purpose)
+        .map_err(ListenerPlanError::Plan)
 }
 
 #[cfg(test)]
@@ -532,6 +546,7 @@ mod tests {
         let listener = ProcessListener::on_session_url(
             "mysql://horsies@127.0.0.1:1/horsies",
             DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         );
 
         let Err(refused) = listener
@@ -553,11 +568,20 @@ mod tests {
     /// another URL gets its own. Starting connects to nothing.
     #[tokio::test]
     async fn brokers_on_one_session_url_share_one_listener() {
-        let first = ProcessListener::on_session_url(PLAN_ONLY_URL, DEFAULT_SOCKET_SETTINGS);
-        let second = ProcessListener::on_session_url(PLAN_ONLY_URL, DEFAULT_SOCKET_SETTINGS);
+        let first = ProcessListener::on_session_url(
+            PLAN_ONLY_URL,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let second = ProcessListener::on_session_url(
+            PLAN_ONLY_URL,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
         let other = ProcessListener::on_session_url(
             &format!("{PLAN_ONLY_URL}?application_name=other"),
             DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         );
 
         let first_started = first.start().await.expect("the plan loads");
@@ -584,8 +608,10 @@ mod tests {
     #[test]
     fn every_runtime_of_the_process_shares_one_listener() {
         let url = format!("{PLAN_ONLY_URL}?application_name=two_runtimes");
-        let in_first = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
-        let in_second = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
+        let in_first =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
+        let in_second =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
         let first = caller_runtime();
         let first_started = first.block_on(in_first.start()).expect("the plan loads");
         drop(first);
@@ -614,8 +640,16 @@ mod tests {
             false => '?',
         };
         let session_url = format!("{url}{separator}application_name={application_name}");
-        let in_first = ProcessListener::on_session_url(&session_url, DEFAULT_SOCKET_SETTINGS);
-        let in_second = ProcessListener::on_session_url(&session_url, DEFAULT_SOCKET_SETTINGS);
+        let in_first = ProcessListener::on_session_url(
+            &session_url,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
+        let in_second = ProcessListener::on_session_url(
+            &session_url,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
         let channel = fixed_channel("horsies_listener_two_runtimes");
 
         let from_first = first
@@ -665,12 +699,14 @@ mod tests {
         let ListenerSource::SessionUrl {
             session_url: listened,
             socket,
+            purpose,
         } = &broker.listener().source
         else {
             panic!("a broker built from a config has a listener on its session URL");
         };
         assert_eq!(listened.0, session_url);
         assert_eq!(*socket, config.socket_settings());
+        assert_eq!(*purpose, ConnectPurpose::Writes);
         assert_eq!(
             socket.tcp_user_timeout,
             crate::db::TcpUserTimeout::After(Duration::from_millis(12_345))
@@ -682,13 +718,15 @@ mod tests {
     #[tokio::test]
     async fn other_socket_settings_get_their_own_listener() {
         let url = format!("{PLAN_ONLY_URL}?application_name=socket_settings");
-        let default = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
+        let default =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
         let no_keepalives = ProcessListener::on_session_url(
             &url,
             SocketSettings {
                 keepalives: Keepalives::Off,
                 ..DEFAULT_SOCKET_SETTINGS
             },
+            ConnectPurpose::Writes,
         );
 
         let default_started = default.start().await.expect("the plan loads");
@@ -697,13 +735,34 @@ mod tests {
         assert!(!std::ptr::eq(default_started, no_keepalives_started));
     }
 
+    /// The other connect purpose on the same URL gets its own listener: the
+    /// listener of a monitoring command reaches the server of its pools.
+    #[tokio::test]
+    async fn another_connect_purpose_gets_its_own_listener() {
+        let url = format!("{PLAN_ONLY_URL}?application_name=connect_purpose");
+        let writes =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
+        let reads = ProcessListener::on_session_url(
+            &url,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::MonitoringReads,
+        );
+
+        let writes_started = writes.start().await.expect("the plan loads");
+        let reads_started = reads.start().await.expect("the plan loads");
+
+        assert!(!std::ptr::eq(writes_started, reads_started));
+    }
+
     /// The listener stops when the last broker that uses it drops; the
     /// process keeps no reference to it.
     #[tokio::test]
     async fn the_last_broker_drop_stops_the_shared_listener() {
         let url = format!("{PLAN_ONLY_URL}?application_name=last_drop");
-        let first = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
-        let second = ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS);
+        let first =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
+        let second =
+            ProcessListener::on_session_url(&url, DEFAULT_SOCKET_SETTINGS, ConnectPurpose::Writes);
         let shared = Arc::downgrade(first.started_for_test().await);
         assert!(second.start().await.is_ok(), "the plan loads");
 
@@ -722,6 +781,7 @@ mod tests {
         let listener = ProcessListener::on_session_url(
             "postgresql://horsies:secret@db/horsies",
             DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
         );
 
         let shown = format!("{listener:?}");
@@ -831,7 +891,11 @@ mod tests {
     /// channel.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_listener_that_cannot_connect_refuses_its_first_subscriptions_with_the_cause() {
-        let listener = ProcessListener::on_session_url(REFUSED_URL, DEFAULT_SOCKET_SETTINGS);
+        let listener = ProcessListener::on_session_url(
+            REFUSED_URL,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
 
         let Err(refused) = listener
             .subscribe_wake(any_channel(), PayloadFilter::AnyPayload)
@@ -864,7 +928,11 @@ mod tests {
         let proxy = WireProxy::start(url.as_str()).await;
         let proxied_url = proxy.url(&url);
         proxy.drop_reply_to_request_carrying(b"LISTEN");
-        let listener = ProcessListener::on_session_url(&proxied_url, DEFAULT_SOCKET_SETTINGS);
+        let listener = ProcessListener::on_session_url(
+            &proxied_url,
+            DEFAULT_SOCKET_SETTINGS,
+            ConnectPurpose::Writes,
+        );
 
         let Err(refused) = listener
             .subscribe_wake(any_channel(), PayloadFilter::AnyPayload)
@@ -910,8 +978,11 @@ mod tests {
                 .url()
                 .to_owned();
             let proxy = WireProxy::start(url.as_str()).await;
-            let listener =
-                ProcessListener::on_session_url(&proxy.url(&url), DEFAULT_SOCKET_SETTINGS);
+            let listener = ProcessListener::on_session_url(
+                &proxy.url(&url),
+                DEFAULT_SOCKET_SETTINGS,
+                ConnectPurpose::Writes,
+            );
             let first = listener
                 .subscribe_wake(fixed_channel(FIRST_CHANNEL), PayloadFilter::AnyPayload)
                 .await

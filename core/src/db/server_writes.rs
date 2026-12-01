@@ -53,25 +53,37 @@ impl fmt::Display for ReadOnlyServer {
     }
 }
 
+/// Two column values that are not an answer of a server: a text outside
+/// `true`/`false` and `on`/`off`, or a server in recovery whose transactions
+/// are not read-only (PostgreSQL makes every transaction of a standby
+/// read-only).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "in_recovery {in_recovery:?} with transaction_read_only {transaction_read_only:?} is not an \
+     answer of a server"
+)]
+pub(crate) struct ServerWritesUnknown {
+    in_recovery: String,
+    transaction_read_only: String,
+}
+
 /// The answer of the two columns: `in_recovery` is the text of
 /// `pg_is_in_recovery()`, `transaction_read_only` the text of the setting.
 /// Pure.
 ///
-/// Errors: a text outside `true`/`false` and `on`/`off`, or a server in
-/// recovery whose transactions are not read-only (PostgreSQL makes every
-/// transaction of a standby read-only); the text names both values.
+/// Errors: [`ServerWritesUnknown`].
 pub(crate) fn server_writes_of(
     in_recovery: &str,
     transaction_read_only: &str,
-) -> Result<ServerWrites, String> {
+) -> Result<ServerWrites, ServerWritesUnknown> {
     match (in_recovery, transaction_read_only) {
         ("false", "off") => Ok(ServerWrites::Accepted),
         ("true", "on") => Ok(ServerWrites::Refused(ReadOnlyServer::InRecovery)),
         ("false", "on") => Ok(ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions)),
-        (recovery, read_only) => Err(format!(
-            "in_recovery {recovery:?} with transaction_read_only {read_only:?} is not an answer \
-             of a server"
-        )),
+        (recovery, read_only) => Err(ServerWritesUnknown {
+            in_recovery: recovery.to_owned(),
+            transaction_read_only: read_only.to_owned(),
+        }),
     }
 }
 
@@ -99,8 +111,12 @@ mod tests {
     #[test]
     fn an_answer_outside_the_contract_does_not_decode() {
         for (recovery, read_only) in [("true", "off"), ("t", "off"), ("false", "true"), ("", "")] {
-            assert!(
-                server_writes_of(recovery, read_only).is_err(),
+            assert_eq!(
+                server_writes_of(recovery, read_only),
+                Err(ServerWritesUnknown {
+                    in_recovery: recovery.to_owned(),
+                    transaction_read_only: read_only.to_owned(),
+                }),
                 "{recovery:?} {read_only:?}"
             );
         }

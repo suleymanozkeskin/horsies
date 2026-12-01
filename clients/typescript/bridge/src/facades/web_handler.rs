@@ -280,11 +280,27 @@ pub enum MonitoringEventStep {
     Ended,
 }
 
+/// The connections that a handler reads and acts through.
+#[napi(string_enum = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandlerConnections {
+    /// The broker of the handle: the connections of the library mount
+    /// (`createMonitoringHandler`), which write as every library handle.
+    AppHandle,
+    /// A connection of the handle's manifest with the pools of a monitoring
+    /// command (`PoolProfile::Monitoring`): the `web` command only. A URL
+    /// with no `target_session_attrs` connects to the first host that
+    /// answers, a read replica included.
+    MonitoringReads,
+}
+
 /// The settings of a handler.
 #[napi(object, object_to_js = false)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonitoringHandlerSettings {
     pub actions: ActionsSwitch,
+    /// The connections of the handler.
+    pub connections: HandlerConnections,
     /// The stylesheet that the page loads after its own; absent for none.
     pub custom_css_url: Option<String>,
     /// The trace link template of the task detail, which the package
@@ -459,6 +475,10 @@ fn handler_of(
     let trace_link = trace_link_of(settings.trace_link_template.as_deref())?;
     let children =
         children.ok_or_else(|| BoundaryRefusal::new("handle", CHILD_SPEC_SOURCE_RULE))?;
+    let connection = match settings.connections {
+        HandlerConnections::AppHandle => connection,
+        HandlerConnections::MonitoringReads => connection.for_monitoring_command(),
+    };
     let Folded {
         declared: fleet_labels,
         folded,
@@ -926,12 +946,26 @@ pub(crate) const TEST_MANIFEST: &str = r#"{
 #[cfg(test)]
 mod tests {
     use horsies_core::web::{HeaderName, HeaderValue, StatusCode};
+    use horsies_core::{ChildSpecFuture, ChildSpecRequest, ChildSpecUnavailable};
 
     use super::*;
+
+    /// A source that builds no child: the build of a handler needs one.
+    struct NoChildSpecs;
+
+    impl ChildSpecSource for NoChildSpecs {
+        fn child_spec(&self, _request: ChildSpecRequest) -> ChildSpecFuture<'_> {
+            Box::pin(std::future::ready(Err(ChildSpecUnavailable::NotRun {
+                subject: "the web handler tests".to_owned(),
+                cause: "the tests build no sub-workflow child".to_owned(),
+            })))
+        }
+    }
 
     fn settings() -> MonitoringHandlerSettings {
         MonitoringHandlerSettings {
             actions: ActionsSwitch::Enabled,
+            connections: HandlerConnections::AppHandle,
             custom_css_url: None,
             trace_link_template: None,
             client_version: "0.1.0".to_owned(),
@@ -1171,6 +1205,42 @@ mod tests {
         assert!(body["detail"]
             .as_str()
             .is_some_and(|detail| detail.contains("refused URL")));
+    }
+
+    /// The library mount reads through the handle's broker; the `web`
+    /// command through a connection of the same manifest with the pools of
+    /// a monitoring command.
+    #[test]
+    fn the_web_command_reads_through_monitoring_connections() {
+        let manifest = horsies_core::manifest::parse_producer_manifest(TEST_MANIFEST)
+            .expect("a complete manifest");
+        let connection = BrokerConnection::new(manifest, horsies_core::PoolProfile::Producer);
+        let children: Arc<dyn ChildSpecSource> = Arc::new(NoChildSpecs);
+        for (connections, profile) in [
+            (
+                HandlerConnections::AppHandle,
+                horsies_core::PoolProfile::Producer,
+            ),
+            (
+                HandlerConnections::MonitoringReads,
+                horsies_core::PoolProfile::Monitoring,
+            ),
+        ] {
+            let handler = handler_of(
+                connection.clone(),
+                Some(Arc::clone(&children)),
+                MonitoringHandlerSettings {
+                    connections,
+                    ..settings()
+                },
+            )
+            .unwrap_or_else(|refused| panic!("{connections:?}: {refused:?}"));
+            assert_eq!(
+                handler.state.connection.lazy_handle().pool_profile(),
+                profile,
+                "{connections:?}"
+            );
+        }
     }
 
     #[test]

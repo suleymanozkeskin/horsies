@@ -8,44 +8,66 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
-- **Core: a database failover heals itself (Python, Rust, TypeScript).
-  Breaking: a URL with no `target_session_attrs` connects only to a server
-  that takes writes.**
-  - `read_only_sql_transaction` (25006, a standby or a demoted primary
-    during a failover), `idle_in_transaction_session_timeout` (25P03) and
-    `io_error` (58030) are transient in every catalog, from one table in the
-    core: `retryable` is true on the error types of each client, the worker
-    sends the end of a task again within its end-write span, the claim loop
-    backs off, a schedule fire keeps the schedule due, workflow recovery
-    does not count the failure, the start of a claimed task is unconfirmed
-    and not charged, a send or a rerun in the caller's transaction answers
-    `WHOLE_TRANSACTION`, and the monitoring routes answer 503. Before, only
-    the start of a claimed task read 25006 as transient: every other path
-    read the three codes as permanent, so an end write stopped its sends,
-    the claim loop stopped the worker, a schedule fire skipped its slot and
-    workflow recovery counted the failure.
+- **Breaking: a database failover heals itself (Python, Rust,
+  TypeScript).** Breaking in each client: a URL with no
+  `target_session_attrs` connects only to a server that takes writes; three
+  SQLSTATEs become retryable, with the changes of behaviour below; a move
+  into a detached history leaf answers `55H01`.
+  - Breaking: `read_only_sql_transaction` (25006, a standby or a demoted
+    primary during a failover), `idle_in_transaction_session_timeout`
+    (25P03) and `io_error` (58030) are transient in every catalog, from one
+    table in the core. Before, only the start of a claimed task read 25006
+    as transient, and every other path read the three codes as permanent.
+    - Breaking: `retryable` (Python, TypeScript) and `is_retryable()`
+      (Rust) are true for them.
+    - Breaking: the `retry` of a statement failure of a send or a rerun in
+      the caller's transaction is `WHOLE_TRANSACTION` for them (it was
+      `DRIVER_RULE`). After 25006, close that connection before the retry:
+      the caller's pool keeps it, and the retry must reach the horsies
+      primary. A transaction that the caller opened `READ ONLY`, or one on a
+      replica, meets 25006 at every retry.
+    - Breaking: the monitoring routes answer 503 for them (it was 500).
+    - Breaking: a claim pass that meets one of them backs off; before, the
+      worker stopped and exited.
+    - The worker sends the end of a task again within its end-write span
+      (before, the end stopped its sends), a schedule fire keeps the
+      schedule due (before, it skipped its slot), workflow recovery does not
+      count the failure, and the start of a claimed task is unconfirmed and
+      not charged.
   - A pooled connection that answers 25006 is closed, not handed out again.
-  - A URL with no `target_session_attrs` asks for `read-write`: the driver
-    reads `SHOW transaction_read_only` once per new connection, refuses a
-    standby or a primary whose transactions are read-only with a transient
-    connect failure, and tries the next host of the URL. A value in the URL
-    is kept; `target_session_attrs=any` connects to the first host that
-    answers, as before. Rust: `ConnectionSettings::target_session` returns
-    the new `TargetSessionParameter` (`NotGiven` or
-    `Given(TargetSession)`).
+  - Breaking: a process that writes asks for `read-write` when its URL has
+    no `target_session_attrs`: every app handle whatever its schema mode,
+    every worker, scheduler and worker child, and `horsies upgrade`,
+    `horsies installation reset` and `check --live`. The driver reads
+    `SHOW transaction_read_only` once per new connection, refuses a standby
+    or a primary whose transactions are read-only with a transient connect
+    failure, and tries the next host of the URL. The `horsies web` and
+    `horsies metrics` commands of the three clients connect to the first
+    host that answers, as before, so a read replica still serves them. A
+    value in the URL is kept; `target_session_attrs=any` connects to the
+    first host that answers. A process that writes refuses
+    `target_session_attrs=read-only` when it loads its URL, with a permanent
+    error. Rust: `ConnectionSettings::target_session` returns the new
+    `TargetSessionParameter` (`NotGiven` or `Given(TargetSession)`),
+    `ConnectPlan::load` takes the new `ConnectPurpose` (`Writes` or
+    `MonitoringReads`), `PoolProfile` has the new variant `Monitoring`, and
+    `ConnectPlanError` has the new variant `ReadOnlyTargetForWrites`.
   - The probe of the worker liveness lock and the probe of the listener read
     whether the server of their session takes writes
     (`pg_is_in_recovery()` and `transaction_read_only`). A server that takes
     none is a lost session: the worker takes its lock again on a new
     connection, and the listener connects again (each subscriber reads a
-    gap).
-  - Migration 1023: `horsies_require_history_leaf` refuses a move to history
-    whose leaf is detached, or whose detach is pending, with `55H01`
-    (history leaf missing, retryable) before the insert. Partition routing
-    refused such a row with `23514` (permanent).
+    gap). The listener of `horsies web` follows its pools: only a standby
+    makes it connect again.
+  - Breaking: migration 1023: `horsies_require_history_leaf` refuses a move
+    to history whose leaf is detached, or whose detach is pending, with
+    `55H01` (history leaf missing, retryable) before the insert. Partition
+    routing refused such a row with `23514` (permanent).
   - A refused login (`28000`, `28P01`) stays permanent: a process reads its
-    password and TLS files once, at its start, so it ends, and its
-    supervisor starts it again with the rotated secret.
+    password and TLS files once, at its start. A worker and a scheduler end,
+    and their supervisor starts them again with the rotated secret; a
+    producer in an application server returns the permanent error to its
+    callers and runs on until its own restart.
 
 - **Breaking (TypeScript): a superseded worker run is an orderly end, not
   an error.** The run of `<entry> worker` returns `ok` with

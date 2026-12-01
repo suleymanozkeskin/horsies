@@ -47,8 +47,8 @@ mod transaction;
 mod url;
 
 pub use connect::{
-    open_connection, ConnectPlan, ConnectPlanError, DriverConnection, Keepalives, SocketSettings,
-    TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE, DEFAULT_KEEPALIVES_INTERVAL,
+    open_connection, ConnectPlan, ConnectPlanError, ConnectPurpose, DriverConnection, Keepalives,
+    SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE, DEFAULT_KEEPALIVES_INTERVAL,
     DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS, DEFAULT_TCP_USER_TIMEOUT,
 };
 pub use ddl::{PartitionDdl, SqlIdentifier, SqlIdentifierError, MAX_IDENTIFIER_BYTES};

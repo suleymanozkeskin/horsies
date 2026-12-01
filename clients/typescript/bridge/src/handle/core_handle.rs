@@ -35,7 +35,9 @@ use crate::values::records::Outcome;
 #[napi(string_enum = "UPPERCASE")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleProfile {
-    /// A producer or a monitoring process: the main pool keeps no reserve.
+    /// A producer, or any other handle of the app: the main pool keeps no
+    /// reserve. The `web` and `metrics` commands read through connections
+    /// of their own (`PoolProfile::Monitoring`).
     Producer,
     /// A worker parent: the main pool keeps connections free from batch
     /// checkouts for the per-task writes.
@@ -81,6 +83,23 @@ impl BrokerConnection {
                     ClientFamily::TypeScript,
                 )
                 .with_install_coverage(request),
+            ),
+        }
+    }
+
+    /// A new connection of the same manifest and install coverage, with
+    /// the pools of a monitoring command (`PoolProfile::Monitoring`): the
+    /// connection of the `web` command. It shares no broker with this one.
+    /// Starts nothing.
+    pub fn for_monitoring_command(&self) -> Self {
+        Self {
+            handle: Arc::new(
+                LazyHandle::new(
+                    self.handle.manifest().clone(),
+                    PoolProfile::Monitoring,
+                    ClientFamily::TypeScript,
+                )
+                .with_install_coverage(self.handle.install_coverage().clone()),
             ),
         }
     }

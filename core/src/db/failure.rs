@@ -234,7 +234,10 @@ pub enum ConnectFailure {
     /// authentication, or too many connections).
     #[error("the server refused the connection: {}", DbErrorText(.0))]
     ServerRefused(Box<DbError>),
-    /// The socket, the TLS handshake or the protocol failed.
+    /// The socket, the TLS handshake or the protocol failed, or the driver
+    /// refused a server that takes no writes for a connection that asks for
+    /// one (`target_session_attrs=read-write`: "database does not allow
+    /// writes").
     #[error("the connection could not be made: {}", DriverErrorText(.0))]
     TransportFailed(tokio_postgres::Error),
     /// The connection opened, and its session setting statement failed. The

@@ -135,6 +135,36 @@ impl Horsies {
     /// Errors: a [`ValidationReport`] of the phase `config`, as
     /// [`Self::new`].
     pub fn with_schema_mode(config: AppConfig, mode: SchemaMode) -> Result<Self, ValidationReport> {
+        Self::with_schema_mode_and_profile(config, mode, PoolProfile::Producer)
+    }
+
+    /// The app of a monitoring command (`web`, `metrics`): a handle of
+    /// schema mode `mode` with the pools of [`PoolProfile::Monitoring`],
+    /// whose connections are monitoring reads: a URL with no
+    /// `target_session_attrs` connects to the first host that answers, a
+    /// read replica included. Only those commands build it; every library
+    /// handle writes.
+    ///
+    /// Errors: a [`ValidationReport`] of the phase `config`, as
+    /// [`Self::new`].
+    #[cfg(feature = "cli")]
+    pub(crate) fn for_monitoring_command(
+        config: AppConfig,
+        mode: SchemaMode,
+    ) -> Result<Self, ValidationReport> {
+        Self::with_schema_mode_and_profile(config, mode, PoolProfile::Monitoring)
+    }
+
+    /// An app whose handle has the schema mode `mode` and the pools of
+    /// `profile`.
+    ///
+    /// Errors: a [`ValidationReport`] of the phase `config`, as
+    /// [`Self::new`].
+    fn with_schema_mode_and_profile(
+        config: AppConfig,
+        mode: SchemaMode,
+        profile: PoolProfile,
+    ) -> Result<Self, ValidationReport> {
         validate_config(&config)?;
         let manifest = producer_manifest(&config.database, mode, &config.app_databases)
             .map_err(|refusals| broker_refusals_report(&refusals))?;
@@ -144,7 +174,7 @@ impl Horsies {
                     "invalid retention config: {refused}"
                 )))
             })?;
-        let connection = CoreConnection::new(manifest, PoolProfile::Producer, ClientFamily::Rust)
+        let connection = CoreConnection::new(manifest, profile, ClientFamily::Rust)
             .with_install_coverage(install_coverage);
         Ok(Self::from_parts(config, Arc::new(connection)))
     }
@@ -638,6 +668,20 @@ mod tests {
             app.handle().install_coverage(),
             &CoverageRequest::of_retention(&config().retention).unwrap()
         );
+    }
+
+    /// A library app writes; the app of a monitoring command has the pools
+    /// of the monitoring profile.
+    #[cfg(feature = "cli")]
+    #[test]
+    fn only_the_app_of_a_monitoring_command_has_monitoring_pools() {
+        let library = Horsies::with_schema_mode(config(), SchemaMode::ObserveOnly).unwrap();
+        assert_eq!(library.handle().pool_profile(), PoolProfile::Producer);
+        for mode in [SchemaMode::ObserveOnly, SchemaMode::AssumeInitialized] {
+            let monitoring = Horsies::for_monitoring_command(config(), mode).unwrap();
+            assert_eq!(monitoring.handle().pool_profile(), PoolProfile::Monitoring);
+            assert_eq!(monitoring.handle().schema_mode(), mode);
+        }
     }
 
     #[test]

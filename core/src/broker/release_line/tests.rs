@@ -16,10 +16,11 @@ fn line(value: i32) -> ReleaseLine {
 // Pure
 // ---------------------------------------------------------------------------
 
-/// The stage read of a producer write, like the liveness probe of every
-/// worker, reads `horsies_release_line_stage()`, whose body reads no
-/// `pg_locks` (the advance holder is read only by
-/// `horsies_release_line_state()`, which neither calls).
+/// The stage read of a producer write reads `horsies_release_line_stage()`,
+/// whose body reads no `pg_locks` (the advance holder is read only by
+/// `horsies_release_line_state()`, which it does not call). The statement
+/// of the liveness probe has its own pin
+/// (`worker::liveness::tests::the_liveness_probe_reads_no_lock_table`).
 #[test]
 fn the_probe_reads_the_stage_function_that_reads_no_lock_table() {
     let migration = include_str!("../../../migrations/1012_release_line.sql");

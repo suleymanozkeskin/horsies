@@ -176,6 +176,7 @@ impl PostgresBroker {
                 let probe = ProcessListener::on_session_url(
                     config.effective_session_database_url(),
                     config.socket_settings(),
+                    self.core.profile().connect_purpose(),
                 );
                 self.probe_listen_delivery(&probe, &open)
                     .await

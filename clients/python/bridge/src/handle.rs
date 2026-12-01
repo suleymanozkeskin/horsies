@@ -182,14 +182,15 @@ impl BrokerConnection {
     }
 }
 
-/// The pool profile of a `CoreHandle`'s process: `PRODUCER` or `WORKER`.
-/// Pure.
+/// The pool profile of a `CoreHandle`'s process: `PRODUCER`, `WORKER`, or
+/// `MONITORING` (the `web` and `metrics` commands). Pure.
 fn handle_profile(text: &str) -> Result<PoolProfile, String> {
     match text {
         "PRODUCER" => Ok(PoolProfile::Producer),
         "WORKER" => Ok(PoolProfile::Worker),
+        "MONITORING" => Ok(PoolProfile::Monitoring),
         other => Err(format!(
-            "pool_profile must be 'PRODUCER' or 'WORKER', not {other:?}"
+            "pool_profile must be 'PRODUCER', 'WORKER' or 'MONITORING', not {other:?}"
         )),
     }
 }
@@ -2286,9 +2287,10 @@ mod tests {
     }"#;
 
     #[test]
-    fn the_two_pool_profiles_are_read_and_any_other_text_is_refused() {
+    fn the_three_pool_profiles_are_read_and_any_other_text_is_refused() {
         assert_eq!(handle_profile("PRODUCER"), Ok(PoolProfile::Producer));
         assert_eq!(handle_profile("WORKER"), Ok(PoolProfile::Worker));
+        assert_eq!(handle_profile("MONITORING"), Ok(PoolProfile::Monitoring));
         let refused = handle_profile("CHILD").expect_err("a child has a handle of its own");
         assert!(refused.contains("\"CHILD\""), "{refused}");
     }

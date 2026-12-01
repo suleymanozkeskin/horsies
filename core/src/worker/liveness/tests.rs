@@ -486,8 +486,13 @@ fn a_lock_held_elsewhere_confirms_only_while_every_acquisition_is_recorded() {
 fn test_plan(url: &str) -> ConnectPlan {
     let environment = ConnectionEnvironment::isolated();
     let settings = parse_connection_url(url, &environment).expect("the test URL parses");
-    ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-        .expect("the test connection plan loads")
+    ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("the test connection plan loads")
 }
 
 /// The body of a probe process: the liveness lock of the worker id that the
@@ -2108,6 +2113,72 @@ async fn a_probe_of_a_session_whose_server_takes_no_writes_is_a_loss() {
             ProbeStep::Lost(cause) if cause.contains("transaction_read_only is on")
         ),
         "{lost:?}"
+    );
+}
+
+/// The statement of the liveness probe reads the stage function, whose body
+/// reads no lock table, and names neither the state function (which reads
+/// the advance holder in `pg_locks`) nor `pg_locks`: the probe of every
+/// worker every 5 s scans no lock table.
+#[test]
+fn the_liveness_probe_reads_no_lock_table() {
+    let sql = LIVENESS_PROBE.sql();
+    assert!(sql.contains("horsies_release_line_stage()"), "{sql}");
+    assert!(!sql.contains("horsies_release_line_state"), "{sql}");
+    assert!(!sql.contains("pg_locks"), "{sql}");
+}
+
+/// An answer whose server columns do not decode: whether the server takes
+/// writes is not known, and the server answered, so the lock stays
+/// confirmed and the probe logs an error (`ProbeStep::AnswerUnreadable`);
+/// it is not a loss.
+#[tokio::test]
+async fn a_probe_answer_that_does_not_decode_keeps_the_lock_confirmed() {
+    let url = migrated_database_url().await;
+    let (session, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+    let rows = session
+        .query_within(
+            "unreadable_probe",
+            "SELECT 'maybe'::text AS in_recovery, 'off'::text AS transaction_read_only, \
+             NULL::text AS state, NULL::integer AS settled_line, NULL::integer AS target_line",
+            &[],
+            SESSION_LOCK_STATEMENT_BOUND,
+        )
+        .await;
+
+    let step = probe_step(rows);
+
+    assert!(
+        matches!(
+            &step,
+            ProbeStep::AnswerUnreadable(RowDecodeError::Shape { .. })
+        ),
+        "{step:?}"
+    );
+}
+
+/// A database with no stored release line: the stage function answers no
+/// row, and the probe's all-NULL line columns read as no settled line. The
+/// lock is confirmed.
+#[tokio::test]
+async fn a_probe_of_a_database_with_no_stored_line_reads_no_settled_line() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let _deleted = sql::query("DELETE FROM horsies_release_line")
+        .execute(&pool)
+        .await
+        .expect("delete the stored line of the test database");
+    let (session, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+
+    let step = probe_step(read_probe(&session).await);
+
+    assert!(
+        matches!(&step, ProbeStep::Confirmed(Ok(LineStage::NotSettled))),
+        "{step:?}"
     );
 }
 

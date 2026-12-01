@@ -431,7 +431,10 @@ class TaskSendInStatementFailed:
     gone: roll it back. `retry` is `WHOLE_TRANSACTION` for SQLSTATE class
     `40` (a serialization failure, a deadlock), class `08`, the server shutdown states `57P01`, `57P02` and `57P03`,
     the answers of the server for its own state (`25006`, a server that takes no writes during a failover; `25P03`;
-    `58030`), and `ConnectionLostSqlState` (a lost connection), else `DRIVER_RULE`."""
+    `58030`), and `ConnectionLostSqlState` (a lost connection), else `DRIVER_RULE`. After `25006`, close that
+    connection before the retry (SQLAlchemy `Connection.invalidate()`, psycopg `connection.close()`): a pool keeps it,
+    and the retry must reach the horsies primary. A transaction that you opened `READ ONLY`, or one on a replica,
+    meets `25006` at every retry."""
 
     code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.STATEMENT_FAILED
     database: str

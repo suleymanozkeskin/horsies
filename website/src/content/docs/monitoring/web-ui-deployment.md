@@ -122,6 +122,16 @@ themselves: oauth2-proxy, Cloudflare Access, Tailscale Serve.
 The web app uses the broker's existing pool for queries and the process
 listener of the broker for the event stream and the worker ping.
 
+The standalone `horsies web` and `horsies metrics` commands connect to the
+first host that answers when their URL sets no `target_session_attrs`: a read
+replica, or a primary that a role with `default_transaction_read_only` reaches,
+serves their reads. An action on a read replica answers 503
+(`read_only_sql_transaction`). PostgreSQL refuses `LISTEN` on a standby, so on
+a read replica the event stream gets no event. Their listener keeps its
+connection on a primary that a read-only role reaches. A monitoring app that you mount in your own server uses the
+broker of your app, which asks for a server that takes writes, as every app
+handle does.
+
 | Source | Cost |
 |---|---|
 | API requests | One pooled connection per concurrent request, released on response |
