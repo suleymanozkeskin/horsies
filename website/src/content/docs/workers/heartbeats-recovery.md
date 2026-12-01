@@ -106,6 +106,103 @@ The reaper then recovers the rows that the gone worker claimed before the first 
 
 Each statement checks again, under the row lock, that the row still belongs to the gone worker: at the claim generation that the reaper read for a RUNNING row, and claimed before the first of the two passes for a CLAIMED row. The lock takes one connection per worker; see [Connections](/horsies/workers/worker-profiles/#connections).
 
+## The End of an Attempt
+
+When the body of a task returns, the worker writes the end of the attempt. Until that write commits, the result exists only in the memory of the worker.
+
+The worker handles an end in these steps:
+
+1. The child sets `finalizing_at` on the row before it reports the result. The runner heartbeats of the task end here.
+2. The worker reads the end once and builds the stored result once.
+3. The worker sends the write. A send that fails with an error that can clear is sent again.
+
+### Held Ends
+
+With `OutageTolerance.tolerate(...)`, the worker holds the end in memory and sends its write again until the end-write span ends:
+
+- The end-write span is the smaller of the regain bound of the worker and `finalizing_stale_threshold_ms`. It starts when the worker reads the end. See [Database Outage Tolerance](/horsies/configuration/app-config/#database-outage-tolerance).
+- The wait between two sends is 0.5 s after the first failed send. It doubles after each failed send, up to 5 s. When the worker confirms its liveness lock again after a loss, the wait ends at once.
+- Each send has a deadline: the smaller of `runner_heartbeat_interval_ms` and the time left in the span.
+- A held end counts as a held task for the [liveness lock](#worker-liveness-lock). With `fail_stale_running=True`, a worker that holds only ends and cannot confirm its lock for its regain bound exits with code 79, so no send comes after the span of an end.
+- The runner heartbeats, the stop of a lost claim and the fail-closed kill of children do not read held ends.
+
+The worker holds at most one end for each seat of its profile, and at most `held_results_budget` bytes. While held ends are at the seat count, or the free part of the budget is below one seat's share, the worker claims nothing. The gauges `horsies.finalize.held_ends` and `horsies.finalize.held_bytes` show both counts. See [When the Worker Records](/horsies/observability/metrics/#when-the-worker-records).
+
+### Ends That Are Not Held
+
+An end gets one send, at once, and no later send, in these cases:
+
+- The app declares `OutageTolerance.none()`.
+- Held ends are at the seat count.
+- The result is larger than the free part of `held_results_budget`.
+
+The deadline of that send is the smaller of `runner_heartbeat_interval_ms` and `finalizing_stale_threshold_ms`. The worker does not drop the result before this send.
+
+### When the Span Ends
+
+When the span of a held end ends before a send applied, or the one send of an end that is not held fails:
+
+- The row stays RUNNING. The worker writes nothing more for it.
+- The worker records the event value `EndWriteSpanEnded` with `last_send`: `ROW_UNCHANGED` when no send reached the row, `COMMIT_UNKNOWN` when a send may have committed. It adds 1 to the counter `horsies.finalize.span_ended`.
+- The reaper ends the attempt as [Stale RUNNING Recovery](#stale-running-recovery) states: `WORKER_CRASHED`, or a retry by policy. The attempt records `recorded_by` `RECOVERY`, and `finalizing_at` when the mark landed.
+- A `COMMIT_UNKNOWN` end may already be in history. The reaper then finds no RUNNING row.
+
+A database outage shorter than the span loses nothing: the result is stored once, and the task ends as the body returned it.
+
+### What a Process Death Loses
+
+No copy of a held end exists outside the worker process. These events lose the held ends of the worker:
+
+- The worker process is killed: `SIGKILL`, a kernel out-of-memory kill, or a supervisor kill after its stop grace.
+- The worker exits with code 79.
+
+Result:
+
+- Each row stays RUNNING with its finalizing mark. After the lock of the worker is free for its owner-gone span, or when the heartbeat thresholds pass, the reaper ends the attempt `WORKER_CRASHED`, or retries it by policy. See [Recovery Time After a Worker Stops](#recovery-time-after-a-worker-stops).
+- The body ran, and its result is lost. Its effects outside horsies happened.
+- With `WORKER_CRASHED` in `retry_for`, the body runs again. A write to another system that is not keyed or fenced then happens twice. Key each external write, or use the [fencing token](/horsies/concepts/fencing-token/).
+
+To keep held ends through a stop, give the supervisor a stop grace of at least the worker stop bound. See [Stop Grace of the Supervisor](/horsies/workers/worker-architecture/#stop-grace-of-the-supervisor). A `SIGTERM` during an outage waits for each held end to be written or to reach its span end.
+
+## A Lost Claim Stops Its Run
+
+A claim is lost when the row of a run is no longer CLAIMED or RUNNING at this worker and this claim generation. Stale recovery moved the row, or another worker claimed it. A lost claim stays lost.
+
+The worker finds a lost claim in these cases:
+
+- A runner heartbeat of a held run does not land, and the heartbeat statement does not answer that the run is held. The worker reads the claim state of each such run.
+- The listener of the worker lost cancel notices (a reconnect, or a full queue). The worker reads the claim state of every held run.
+- The child asks for the start of its attempt, and the database answers a lost claim. The child stops before it runs the body.
+
+The claim state of a run is one of these:
+
+| State | Meaning | Action |
+| ----- | ------- | ------ |
+| Held | The row is CLAIMED, or RUNNING, at this worker and claim generation. A set finalizing mark does not change this | None |
+| Ended by this claim | The attempt of this claim is in history | None |
+| Cancelled by an operator | An operator cancelled the task while this claim ran it | The operator cancel |
+| Lost | Any other state of the row, or no row | The stop of a lost claim |
+
+The read waits at most 2 s for a connection and 5 s for its statement. A read that fails is tried again at the next heartbeat miss or listener gap.
+
+The stop of a lost claim sends the cancel with the cause `CLAIM_LOST` to the run:
+
+| Mode | The stop |
+| ---- | -------- |
+| `ISOLATED` | The worker kills the child `cancel_grace_ms` after the cancel when the task declares a grace (100 to 10,000 ms). Without a declared grace, it kills the child at once |
+| `SHARED_ASYNC` | The task gets the cancel at its next `await`. After `cancel_grace_ms`: a second cancel and the cancel rounds. The child then takes no new task |
+| `SHARED_THREAD` | The task reads the cause. A thread cannot be stopped. The child takes no new task, and the worker kills it when no task in it has time left: at the latest at the `timeout_ms` of its tasks |
+
+Result:
+
+- The worker writes nothing for the stopped attempt. Its record is `NotHeld`.
+- The writes of the stopped body to horsies tables are refused by the fence.
+- Effects of the body outside horsies that no [fencing token](/horsies/concepts/fencing-token/) guards go on until the stop ends the body. For an `ISOLATED` task with a declared grace, that is up to `cancel_grace_ms` after the cancel, next to the new attempt. For a `SHARED_THREAD` task, it is up to its `timeout_ms`.
+- Between the loss and the cancel, the body runs on until the worker finds the loss: at the next heartbeat pass that misses the run, plus the claim-state read.
+- A run whose result reached the worker before the stop reached the body is written as without a stop. The fence answers that the claim is not held, and nothing is stored.
+
+The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child). A host suspend stops the clocks of the worker and its children, and the worker does not detect a suspend. After the resume, the worker finds a lost claim at its next heartbeat pass.
+
 ## Heartbeat Flow
 
 <!-- todo:diagram-needed - Heartbeat sequence diagram -->
@@ -176,13 +273,7 @@ When a RUNNING task has no recent runner heartbeat:
 duration. A task can run longer than the threshold while its child holds it and
 the worker writes its runner heartbeats.
 
-A worker that stops after a task returned and before the outcome of the task
-committed loses that outcome. This is the case for an outcome that waits for a
-connection or for its batch, and for a batch statement that did not commit.
-The row stays RUNNING with its finalizing mark, and the reaper treats it as a
-crashed attempt after `finalizing_stale_threshold_ms`: `WORKER_CRASHED`, with a
-retry when the retry policy allows it. The body of the task ran, so its side
-effects happened.
+A task that returned and whose end did not commit stays RUNNING with its finalizing mark. The reaper treats it as a crashed attempt when the mark is older than `finalizing_stale_threshold_ms` and no runner heartbeat is newer than `running_stale_threshold_ms`: `WORKER_CRASHED`, with a retry when the retry policy allows it. The body of the task ran, so its side effects happened. See [The End of an Attempt](#the-end-of-an-attempt) for how long the worker sends the end again and what loses it.
 
 ### Child Process Crash
 
