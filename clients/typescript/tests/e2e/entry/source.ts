@@ -8,6 +8,8 @@ import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 
 export * from "../../../horsies/src/index.ts";
 
+export { pgTransaction } from "../../../horsies/src/caller/pg.ts";
+
 export { appInternals };
 
 /**

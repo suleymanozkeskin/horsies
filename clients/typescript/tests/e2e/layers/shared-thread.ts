@@ -399,6 +399,51 @@ describe("SHARED_THREAD children", () => {
     assert.equal(await succeeded(suite.app.taskHandle(basic.simple, sentId.value), RESULT_WAIT_MS), 14);
   });
 
+  seatTest(
+    "a seat body sends in its own transaction through the relay: a commit writes the task, a rollback writes none, a refusal names its command",
+    "thread_profiles",
+    async (suite) => {
+      await suite.worker("split-isolated-1-thread-1x4");
+
+      const key = `e2e-send-in-${randomUUID()}`;
+
+      const send = async (x: number, sendKey: string, end: "commit" | "rollback"): Promise<threads.SendInAnswer> =>
+        succeeded(await sentHandle("e2e_thread_sends_in", suite.app.send(threads.threadSendsIn, { x, key: sendKey, end })), RESULT_WAIT_MS);
+
+      const commandOf = (text: string) => {
+        const parsed = suite.app.parseCommandId(basic.simple, text);
+
+        assert.ok(parsed.ok, `the body gave the command id ${text}`);
+
+        return parsed.value;
+      };
+
+      const committed = await send(5, key, "commit");
+
+      assert.deepEqual([committed.place.thread, committed.outcome], ["seatIsolate", "queued"]);
+
+      const committedTask = TaskId.parse(committed.commandId);
+
+      assert.ok(committedTask.ok);
+      assert.equal(await succeeded(suite.app.taskHandle(basic.simple, committedTask.value), RESULT_WAIT_MS), 10);
+
+      const rolledBack = await send(6, `${key}-rolled-back`, "rollback");
+
+      assert.equal(rolledBack.outcome, "queued");
+      assert.deepEqual(await suite.app.commandResult(commandOf(rolledBack.commandId)), { ok: true, value: { kind: "commandNotRecorded" } });
+
+      const refused = await send(7, key, "commit");
+
+      assert.equal(refused.outcome, "refused");
+      assert.notEqual(refused.commandId, committed.commandId);
+
+      const answer = await suite.app.commandResult(commandOf(refused.commandId));
+
+      assert.ok(answer.ok && answer.value.kind === "commandRefused", JSON.stringify(answer));
+      assert.deepEqual(answer.value.refusal, { kind: "taskKeyConflict", holderTaskId: committed.commandId });
+    },
+  );
+
   seatTest("two CPU-heavy thread bodies run at once past the block limit of the main thread; the child lives", "thread_profiles", async (suite) => {
     const worker = await suite.worker("thread-only-1x4");
 

@@ -1,7 +1,7 @@
 // `SHARED_THREAD` tasks (Rust `clients/rust/tests/worker/src/tasks/classes.rs`, Python
 // `clients/python/tests/e2e/tasks/shared_thread_tasks.py`), and the cases of the seat isolates of a TypeScript thread
 // child: a sync and an async body, the cancel cell of a sync body and the signal of an async body, a send through the
-// relay with no addon in the isolate, CPU work, a block of the child's main thread, and memory past the bound of the
+// relay with no addon in the isolate, a send in the body's own database transaction through the relay, CPU work, a block of the child's main thread, and memory past the bound of the
 // child.
 //
 // Every body runs in a seat isolate of a thread child, or on the main thread of an isolated child when the worker
@@ -11,7 +11,10 @@
 import { randomFillSync } from "node:crypto";
 import { BroadcastChannel, isMainThread, threadId } from "node:worker_threads";
 
-import { defineTask, h, type Horsies } from "#horsies";
+import pg from "pg";
+
+import { defineTask, h, type Horsies, pgTransaction } from "#horsies";
+import { connectionFromEnv } from "../connection.ts";
 import { addonLoads } from "../addon-loads.ts";
 import { entryThread } from "../entry-thread.ts";
 import { appendLine, createOnce, markerErrorText, nextAttempt, unixMillis } from "../markers.ts";
@@ -62,7 +65,7 @@ const HELD_MEMORY_HOLD_MS = 20_000;
 
 const BYTES_PER_MIB = 1024 * 1024;
 
-const THREAD_CODES = ["INTERRUPTED", "MARKER_FAILED", "SEND_FAILED", "NOT_IN_SEAT"] as const;
+const THREAD_CODES = ["INTERRUPTED", "MARKER_FAILED", "SEND_FAILED", "NOT_IN_SEAT", "CONNECT_FAILED"] as const;
 
 /** Where a body ran: its process, its thread, and whether the thread is a seat isolate. */
 const place = h.object({ pid: h.int(), threadId: h.int(), thread: h.enum(["main", "seatIsolate"]) });
@@ -75,6 +78,13 @@ const stamp = h.object({
   startMs: h.int(),
   endMs: h.int(),
 });
+
+/** The answer of `e2e_thread_sends_in`, as a test reads it. */
+export type SendInAnswer = {
+  readonly place: Place;
+  readonly outcome: "queued" | "refused";
+  readonly commandId: string;
+};
 
 /** Where a body ran, as a test reads it. */
 export type Place = { readonly pid: number; readonly threadId: number; readonly thread: "main" | "seatIsolate" };
@@ -195,6 +205,20 @@ export const threadSendsFromSeat = defineTask({
 });
 
 /**
+ * Opens its own `pg` connection, sends `e2e_simple` with `x` and the idempotency key `key` in a transaction of it
+ * (`app.sendIn`, the statement and its row through the seat relay), then commits or rolls back as `end` says. Gives the
+ * command id of a queued send, or of a send that the statement refused.
+ */
+export const threadSendsIn = defineTask({
+  name: "e2e_thread_sends_in",
+  input: { x: h.int(), key: h.string(), end: h.enum(["commit", "rollback"]) },
+  output: h.object({ place, outcome: h.enum(["queued", "refused"]), commandId: h.string() }),
+  errorCodes: THREAD_CODES,
+  execution: "SHARED_THREAD",
+  timeoutMs: THREAD_TIMEOUT_MS,
+});
+
+/**
  * The first run of `token` writes its process id to `<token>-blocked`, asks the main thread of its child to block
  * (`MAIN_BLOCK_CHANNEL`), and holds its isolate; a retry returns its process id. The policy retries the crash path.
  */
@@ -235,6 +259,7 @@ export const THREAD_CONTRACTS = [
   threadAsyncCooperative,
   threadCpuWork,
   threadSendsFromSeat,
+  threadSendsIn,
   threadBlocksMain,
   threadHoldsMemory,
 ] as const;
@@ -370,7 +395,25 @@ function implementCancels(app: Horsies): void {
   });
 }
 
+/** The URL of the database of the worker entry: the body's own `pg` connection opens it. */
+function ownDatabaseUrl(): string | undefined {
+  const connection = connectionFromEnv((name) => process.env[name]);
+
+  if (!connection.ok) {
+    return undefined;
+  }
+
+  switch (connection.value.kind) {
+    case "direct":
+      return connection.value.databaseUrl;
+    case "transactionPool":
+      return connection.value.poolUrl;
+  }
+}
+
 function implementSeatCalls(app: Horsies): void {
+  implementSendIn(app);
+
   app.implement(threadSendsFromSeat, async ({ x }, { ok, err }) => {
     const sent = await app.send(simple, { x });
 
@@ -420,5 +463,41 @@ function implementSeatCalls(app: Horsies): void {
     }
 
     return ok(process.pid);
+  });
+}
+
+function implementSendIn(app: Horsies): void {
+  app.implement(threadSendsIn, async ({ x, key, end }, { ok, err }) => {
+    const url = ownDatabaseUrl();
+
+    if (url === undefined) {
+      return err({ code: "CONNECT_FAILED", message: "the worker entry has no database URL" });
+    }
+
+    const client = new pg.Client({ connectionString: url });
+
+    try {
+      await client.connect();
+    } catch (cause) {
+      return err({ code: "CONNECT_FAILED", message: String(cause) });
+    }
+
+    try {
+      await client.query("BEGIN");
+
+      const sent = await app.sendIn({ transaction: pgTransaction(client), database: "core" }, simple, { x }, { idempotencyKey: key });
+
+      await client.query(end === "commit" ? "COMMIT" : "ROLLBACK");
+
+      if (sent.ok) {
+        return ok({ place: placeHere(), outcome: "queued", commandId: sent.value.commandId.text });
+      }
+
+      return sent.error.kind === "refused"
+        ? ok({ place: placeHere(), outcome: "refused", commandId: sent.error.commandId.text })
+        : err({ code: "SEND_FAILED", message: `${sent.error.kind}: ${sent.error.message}` });
+    } finally {
+      await client.end();
+    }
   });
 }
