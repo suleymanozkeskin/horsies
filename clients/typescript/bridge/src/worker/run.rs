@@ -416,6 +416,7 @@ pub enum WorkerFailCauseName {
     PoolFailed,
     BaselineOverLimit,
     ClaimFailed,
+    ReleaseLineNotYetAdvanced,
 }
 
 /// Why a running worker was superseded, as the core names it.
@@ -445,6 +446,7 @@ impl WorkerFailCauseName {
             WorkerFailCause::PoolFailed => Self::PoolFailed,
             WorkerFailCause::BaselineOverLimit => Self::BaselineOverLimit,
             WorkerFailCause::ClaimFailed => Self::ClaimFailed,
+            WorkerFailCause::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
         }
     }
 }
@@ -470,11 +472,11 @@ pub enum WorkerRunEnded {
         cause: WorkerFailCauseName,
         message: String,
     },
-    /// An advance superseded the release line of the worker (`line`, this
-    /// build's line); it stopped claiming and drained. The CLI exits 82
+    /// An advance to the release line `to_line` superseded the worker's
+    /// line; it stopped. The CLI exits 82
     /// ("superseded, do not restart") after its log flush.
     Superseded {
-        line: u32,
+        to_line: u32,
         reason: SupersededReasonName,
     },
 }
@@ -492,8 +494,8 @@ impl WorkerRunEnded {
                 cause: WorkerFailCauseName::of(cause),
                 message,
             },
-            WorkerRunEnd::Superseded { line, reason } => Self::Superseded {
-                line: u32::from(line.get()),
+            WorkerRunEnd::Superseded { to_line, reason } => Self::Superseded {
+                to_line: u32::from(to_line.get()),
                 reason: SupersededReasonName::of(reason),
             },
         }

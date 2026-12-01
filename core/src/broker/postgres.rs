@@ -1641,22 +1641,48 @@ impl PostgresBroker {
         self.statement_log
     }
 
-    /// One read of the stored release line on the main core pool, within
-    /// the caller deadline of the pool: the reading of the monitoring app.
-    /// Reads only; withdraws nothing.
+    /// The caller deadline of one unit of work on the main core pool, from
+    /// now: the deadline that the statements of one monitoring probe share.
+    ///
+    /// Errors: [`BrokerError::PoolSettings`] when a closed handle cannot open
+    /// its pools again.
+    #[cfg(feature = "web")]
+    pub(crate) fn main_caller_deadline(&self) -> Result<crate::db::WorkDeadline, BrokerError> {
+        Ok(self.core.pools()?.main().caller_work_deadline())
+    }
+
+    /// Runs one statement on the main core pool before `deadline` and reads
+    /// every row, as [`Self::query_main`] with a deadline that the caller
+    /// shares across the statements of one unit.
+    ///
+    /// Errors: as [`Self::query_main`].
+    #[cfg(feature = "web")]
+    pub(crate) async fn query_main_within(
+        &self,
+        statement: &BoundStatement<'_>,
+        deadline: crate::db::WorkDeadline,
+    ) -> Result<Vec<Row>, BrokerError> {
+        let open = self.core.pools()?;
+        self.log_statement(statement.statement());
+        Ok(open
+            .main()
+            .query(CheckoutClass::Batch, statement, deadline)
+            .await?)
+    }
+
+    /// One read of the stored release line on the main core pool before
+    /// `deadline`: the reading of the monitoring app. Reads only; withdraws
+    /// nothing.
     ///
     /// Errors: the broker errors of a failed read ([`BrokerError::Statement`],
     /// [`BrokerError::RowDecode`]), or of pools that cannot be built.
     #[cfg(feature = "web")]
-    pub(crate) async fn read_release_line(
+    pub(crate) async fn read_release_line_within(
         &self,
+        deadline: crate::db::WorkDeadline,
     ) -> Result<crate::broker::release_line::LineReading, BrokerError> {
         let open = self.core.pools()?;
-        crate::broker::release_line::read_line_reading(
-            open.main(),
-            open.main().caller_work_deadline(),
-        )
-        .await
+        crate::broker::release_line::read_line_reading(open.main(), deadline).await
     }
 
     /// Runs one statement on the main core pool and reads every row.
@@ -1790,7 +1816,7 @@ impl PostgresBroker {
                 return Err(
                     match classify_missing_function(open.main(), failure, deadline).await {
                         ProducerFailure::Statement(failure) => RerunError::Statement(failure),
-                        ProducerFailure::LineAdvanced { stored, cause } => {
+                        ProducerFailure::LineAdvanced { stored, cause, .. } => {
                             RerunError::ReleaseLineAdvanced {
                                 stored,
                                 own: RELEASE_LINE,

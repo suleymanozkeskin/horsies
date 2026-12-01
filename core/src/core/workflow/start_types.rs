@@ -4,7 +4,7 @@
 use uuid::Uuid;
 
 use crate::broker::release_line::{
-    write_line_refusal, RefusedWriteLine, ReleaseLine, WriteLineRefusal,
+    write_line_refusal, RefusedWriteLine, ReleaseLine, StoredLine, WriteLineRefusal,
 };
 use crate::broker::workflow_start::{ClientStartError, IdHolder};
 use crate::broker::BrokerError;
@@ -204,8 +204,8 @@ pub enum WorkflowStartError {
         workflow_name: String,
         #[error_slot(slot_type = "UuidText")]
         workflow_id: Uuid,
-        #[error_slot(slot_type = "Str")]
-        stored: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
     },
@@ -228,8 +228,8 @@ pub enum WorkflowStartError {
         workflow_name: String,
         #[error_slot(slot_type = "UuidText")]
         workflow_id: Uuid,
-        #[error_slot(slot_type = "Str")]
-        stored: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
     },
@@ -370,20 +370,22 @@ impl WorkflowStartError {
     ) -> Self {
         let workflow_name = workflow_name.to_owned();
         match refused {
-            RefusedWriteLine::Advanced { stored, own } => Self::ReleaseLineAdvanced {
+            RefusedWriteLine::Advanced { stored, own_line } => Self::ReleaseLineAdvanced {
                 message,
                 workflow_name,
                 workflow_id,
                 stored,
-                own_line: own,
+                own_line,
             },
-            RefusedWriteLine::NotYetAdvanced { stored, own } => Self::ReleaseLineNotYetAdvanced {
-                message,
-                workflow_name,
-                workflow_id,
-                stored,
-                own_line: own,
-            },
+            RefusedWriteLine::NotYetAdvanced { stored, own_line } => {
+                Self::ReleaseLineNotYetAdvanced {
+                    message,
+                    workflow_name,
+                    workflow_id,
+                    stored,
+                    own_line,
+                }
+            }
         }
     }
 
@@ -1089,7 +1091,10 @@ mod tests {
                 WorkflowStartError::ReleaseLineAdvanced {
                     stored, own_line, ..
                 } => {
-                    assert_eq!(stored, "release line 4, settled");
+                    assert_eq!(
+                        *stored,
+                        StoredLine::Stage(LineStage::Settled { line: line(4) })
+                    );
                     assert_eq!(*own_line, line(3));
                 }
                 other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
@@ -1111,8 +1116,8 @@ mod tests {
             id,
             ClientStartError::Start(WorkflowError::Broker(
                 BrokerError::ReleaseLineNotYetAdvanced {
-                    stored: LineStage::Settled { line: line(2) },
-                    own: line(3),
+                    stored: StoredLine::Stage(LineStage::Settled { line: line(2) }),
+                    own_line: line(3),
                     cause: crate::db::StatementFailure::NotSent {
                         statement: "workflow_start",
                         cause: crate::db::NotSentCause::TransactionAborted {
@@ -1131,7 +1136,10 @@ mod tests {
             WorkflowStartError::ReleaseLineNotYetAdvanced {
                 stored, own_line, ..
             } => {
-                assert_eq!(stored, "release line 2, settled");
+                assert_eq!(
+                    *stored,
+                    StoredLine::Stage(LineStage::Settled { line: line(2) })
+                );
                 assert_eq!(*own_line, line(3));
             }
             other => panic!("expected ReleaseLineNotYetAdvanced, got {other:?}"),

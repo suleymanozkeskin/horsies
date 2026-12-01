@@ -459,7 +459,7 @@ A worker child exits with one of these codes; the worker reads it to name how th
 
 Exit code 82 means "superseded, do not restart". `horsies worker` exits with it in two cases:
 
-- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks, ended its liveness row, and returned. The client wrote its logs and exited 82. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and exits 82 at once, with no drain.
+- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks, ended its liveness row, and returned. The client wrote its logs and exited 82. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and exits 82 at once, with no drain; if its stop ends first, it exits 82 too, also after a failed stop.
 - A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from this build's line runs (`RELEASE_LINE_SUPERSEDED`).
 
 A build of the newer line replaces the worker. Do not restart the same build:

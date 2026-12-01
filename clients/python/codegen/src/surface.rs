@@ -4211,7 +4211,7 @@ const WORKER_BOOT_CAUSE: &str = "Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSE
      'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', \
      'RELEASE_LINE_NOT_YET_ADVANCED']";
 const WORKER_FAIL_CAUSE: &str = "Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', \
-     'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED']";
+     'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']";
 const SUPERSEDED_REASON: &str = "Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']";
 const WORKER_RUN_OUTCOME: &str =
     "WorkerStopped | WorkerBootFailed | WorkerFailed | WorkerSuperseded";
@@ -4249,38 +4249,41 @@ const WORKER_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "WorkerStopped",
-        doc: "The run ended at a stop request.",
+        doc: "The run ended at a stop request. exit_code is the core's exit code of the end: horsies\nworker exits with it.",
         constructor: Constructor::NoConstructor,
-        properties: &[],
+        properties: &[property("exit_code", "int")],
         methods: &[],
     },
     StubClass {
         name: "WorkerBootFailed",
-        doc: "The start of the worker failed; it claimed nothing. message names the subject and the\ncause.",
+        doc: "The start of the worker failed; it claimed nothing. message names the subject and the\ncause; exit_code is the core's exit code of the end.",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("cause", WORKER_BOOT_CAUSE),
             property("message", "str"),
+            property("exit_code", "int"),
         ],
         methods: &[],
     },
     StubClass {
         name: "WorkerFailed",
-        doc: "The worker was ready, then failed; its running tasks drained first. message names the\nsubject and the cause.",
+        doc: "The worker was ready, then failed; its running tasks drained first. message names the\nsubject and the cause; exit_code is the core's exit code of the end.",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("cause", WORKER_FAIL_CAUSE),
             property("message", "str"),
+            property("exit_code", "int"),
         ],
         methods: &[],
     },
     StubClass {
         name: "WorkerSuperseded",
-        doc: "An advance superseded the release line of the worker: it stopped claiming and drained.\nline is the release line of this build. horsies worker exits 82 (superseded, do not\nrestart).",
+        doc: "An advance to the release line to_line superseded the worker's line: it stopped.\nexit_code is 82: horsies worker exits with it (superseded, do not restart).",
         constructor: Constructor::NoConstructor,
         properties: &[
-            property("line", "int"),
+            property("to_line", "int"),
             property("reason", SUPERSEDED_REASON),
+            property("exit_code", "int"),
         ],
         methods: &[],
     },

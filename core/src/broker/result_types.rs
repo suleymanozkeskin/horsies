@@ -7,7 +7,9 @@ use uuid::Uuid;
 use crate::broker::class_coverage::ClassReadRefused;
 use crate::broker::health::WorkerStateUnreadable;
 use crate::broker::process_listener::ListenError;
-use crate::broker::release_line::{write_line_refusal, RefusedWriteLine, WriteLineRefusal};
+use crate::broker::release_line::{
+    write_line_refusal, RefusedWriteLine, ReleaseLine, StoredLine, WriteLineRefusal,
+};
 use crate::broker::{BrokerError, EnqueueRefusal, EnqueueRefusalCause};
 use crate::core::codec::{check_json_text, StrictJsonError};
 use crate::core::history::enqueue::SendPart;
@@ -330,10 +332,10 @@ pub enum DatabaseOperationError {
     ReleaseLineAdvanced {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
-        #[error_slot(slot_type = "Str")]
-        stored: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
         #[error_slot(slot_type = "Int")]
-        own_line: crate::broker::release_line::ReleaseLine,
+        own_line: ReleaseLine,
     },
     /// The database does not admit this build's release line yet. Nothing was written.
     ///
@@ -349,10 +351,10 @@ pub enum DatabaseOperationError {
     ReleaseLineNotYetAdvanced {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
-        #[error_slot(slot_type = "Str")]
-        stored: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
         #[error_slot(slot_type = "Int")]
-        own_line: crate::broker::release_line::ReleaseLine,
+        own_line: ReleaseLine,
     },
 }
 
@@ -662,18 +664,18 @@ impl DatabaseOperationError {
     pub fn release_line_refused(task_name: &str, error: BrokerError) -> Self {
         let message = error.to_string();
         match write_line_refusal(&error) {
-            WriteLineRefusal::Refused(RefusedWriteLine::Advanced { stored, own }) => {
+            WriteLineRefusal::Refused(RefusedWriteLine::Advanced { stored, own_line }) => {
                 Self::ReleaseLineAdvanced {
                     message,
                     stored,
-                    own_line: own,
+                    own_line,
                 }
             }
-            WriteLineRefusal::Refused(RefusedWriteLine::NotYetAdvanced { stored, own }) => {
+            WriteLineRefusal::Refused(RefusedWriteLine::NotYetAdvanced { stored, own_line }) => {
                 Self::ReleaseLineNotYetAdvanced {
                     message,
                     stored,
-                    own_line: own,
+                    own_line,
                 }
             }
             WriteLineRefusal::NotLineRefusal => Self::enqueue_failed(task_name, error),
@@ -1268,7 +1270,7 @@ mod tests {
     /// maps each to its send class.
     #[test]
     fn a_release_line_refusal_of_an_enqueue_is_its_own_class() {
-        use crate::broker::release_line::{LineStage, ReleaseLine, ReleaseLineRefusal, StoredLine};
+        use crate::broker::release_line::{LineStage, ReleaseLineRefusal};
         let line = |value: i32| ReleaseLine::from_stored(value).expect("a line");
         let advanced = DatabaseOperationError::enqueue_error(
             "task",
@@ -1282,7 +1284,8 @@ mod tests {
         assert!(matches!(
             &advanced,
             DatabaseOperationError::ReleaseLineAdvanced { stored, own_line, .. }
-                if stored == "release line 4, settled" && *own_line == line(3)
+                if *stored == StoredLine::Stage(LineStage::Settled { line: line(4) })
+                    && *own_line == line(3)
         ));
         let not_yet = DatabaseOperationError::enqueue_error(
             "task",

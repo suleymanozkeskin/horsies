@@ -311,14 +311,18 @@ fn worker_exit(end: Result<crate::WorkerStopped, WorkerRunError>) -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+        Err(error @ WorkerRunError::Superseded { .. }) => {
+            // An orderly stop at a contract upgrade, not a failure.
+            tracing::warn!("{error}");
+            ExitCode::from(worker_error_exit_byte(&error))
+        }
         Err(
             error @ (WorkerRunError::ManifestBound { .. }
             | WorkerRunError::ChildCommandRefused { .. }
             | WorkerRunError::ConnectionSettingsRefused { .. }
             | WorkerRunError::RuntimeStartFailed(_)
             | WorkerRunError::BootFailed { .. }
-            | WorkerRunError::Failed { .. }
-            | WorkerRunError::Superseded { .. }),
+            | WorkerRunError::Failed { .. }),
         ) => {
             tracing::error!("{error}");
             ExitCode::from(worker_error_exit_byte(&error))
@@ -415,14 +419,14 @@ mod tests {
         let cases = [
             (
                 WorkerRunError::Superseded {
-                    line: horsies_core::RELEASE_LINE,
+                    to_line: horsies_core::RELEASE_LINE,
                     reason: SupersededReason::AdvanceRequested,
                 },
                 82,
             ),
             (
                 WorkerRunError::Superseded {
-                    line: horsies_core::RELEASE_LINE,
+                    to_line: horsies_core::RELEASE_LINE,
                     reason: SupersededReason::AdvancedWhileRunning,
                 },
                 82,

@@ -96,7 +96,8 @@ fn run_worker(app: Horsies) -> ExitCode {
             eprintln!("{error}");
             // 82 for a worker that an advance of the release line superseded
             // ("do not restart"), 1 for every other end.
-            ExitCode::from(u8::try_from(error.exit().code()).unwrap_or(u8::MAX))
+            let code = error.exit().code();
+            ExitCode::from(u8::try_from(code).expect("a worker exit code is 0, 1 or 82"))
         }
     }
 }

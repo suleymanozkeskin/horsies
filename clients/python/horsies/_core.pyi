@@ -3879,41 +3879,50 @@ class WorkerProfileRefused:
 
 @final
 class WorkerStopped:
-    """The run ended at a stop request."""
+    """The run ended at a stop request. exit_code is the core's exit code of the end: horsies
+    worker exits with it.
+    """
+    @property
+    def exit_code(self) -> int: ...
 
 
 @final
 class WorkerBootFailed:
     """The start of the worker failed; it claimed nothing. message names the subject and the
-    cause.
+    cause; exit_code is the core's exit code of the end.
     """
     @property
     def cause(self) -> Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSED', 'STATEMENT_POOLED_URL', 'SESSION_NOT_CAPABLE', 'START_TIMED_OUT', 'DATABASE_UNAVAILABLE', 'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', 'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', 'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', 'RELEASE_LINE_NOT_YET_ADVANCED']: ...
     @property
     def message(self) -> str: ...
+    @property
+    def exit_code(self) -> int: ...
 
 
 @final
 class WorkerFailed:
     """The worker was ready, then failed; its running tasks drained first. message names the
-    subject and the cause.
+    subject and the cause; exit_code is the core's exit code of the end.
     """
     @property
-    def cause(self) -> Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', 'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED']: ...
+    def cause(self) -> Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', 'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED', 'RELEASE_LINE_NOT_YET_ADVANCED']: ...
     @property
     def message(self) -> str: ...
+    @property
+    def exit_code(self) -> int: ...
 
 
 @final
 class WorkerSuperseded:
-    """An advance superseded the release line of the worker: it stopped claiming and drained.
-    line is the release line of this build. horsies worker exits 82 (superseded, do not
-    restart).
+    """An advance to the release line to_line superseded the worker's line: it stopped.
+    exit_code is 82: horsies worker exits with it (superseded, do not restart).
     """
     @property
-    def line(self) -> int: ...
+    def to_line(self) -> int: ...
     @property
     def reason(self) -> Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']: ...
+    @property
+    def exit_code(self) -> int: ...
 
 
 @final

@@ -943,8 +943,46 @@ async fn a_start_that_meets_a_dropped_function_after_the_advance_is_release_line
         assert!(
             matches!(
                 &refused,
-                WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineAdvanced { own, .. })
-                    if *own == RELEASE_LINE
+                WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineAdvanced { own_line, .. })
+                    if *own_line == RELEASE_LINE
+            ),
+            "{form}: {refused:?}"
+        );
+        assert!(!refused.is_retryable(), "{form}");
+    }
+}
+
+/// A start in either form while the advance migrates away from this
+/// build's line: the write fence refuses it (`HR001`), and the read after
+/// the refusal names the stored stage, `MIGRATING`. Not retryable; nothing
+/// was written.
+#[tokio::test]
+async fn a_start_while_the_advance_migrates_is_release_line_advanced_with_the_stored_stage() {
+    use crate::broker::release_line::{LineStage, StoredLine};
+
+    let pool = crate::test_support::migrated_pool().await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    broker
+        .ensure_schema_initialized()
+        .await
+        .expect("the line admits the handle before the advance");
+    crate::test_support::begin_advance_past_this_build(&pool).await;
+    let migrating = StoredLine::Stage(LineStage::Migrating {
+        from: RELEASE_LINE,
+        to: crate::broker::release_line::ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
+            .expect("the next line"),
+    });
+
+    for (form, spec) in start_forms() {
+        let refused = refused_start(&broker, &spec).await;
+        assert!(
+            matches!(
+                &refused,
+                WorkflowError::Broker(crate::broker::BrokerError::ReleaseLineAdvanced {
+                    stored,
+                    own_line,
+                    ..
+                }) if *stored == migrating && *own_line == RELEASE_LINE
             ),
             "{form}: {refused:?}"
         );

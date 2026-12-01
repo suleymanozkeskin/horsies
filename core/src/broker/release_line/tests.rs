@@ -221,11 +221,15 @@ async fn a_send_while_the_advance_migrates_away_from_this_line_is_release_line_a
     let refused = send(&broker).await.expect_err("the fence refuses the send");
 
     let next = line(RELEASE_LINE.as_sql() + 1);
+    let migrating = StoredLine::Stage(LineStage::Migrating {
+        from: RELEASE_LINE,
+        to: next,
+    });
     assert!(
         matches!(
             &refused,
-            BrokerError::ReleaseLineAdvanced { stored, own, .. }
-                if *stored == next && *own == RELEASE_LINE
+            BrokerError::ReleaseLineAdvanced { stored, own_line, .. }
+                if *stored == migrating && *own_line == RELEASE_LINE
         ),
         "{refused:?}"
     );
@@ -269,10 +273,10 @@ async fn a_send_into_a_database_of_an_older_line_is_release_line_not_yet_advance
         matches!(
             &refused,
             BrokerError::ReleaseLineNotYetAdvanced {
-                stored: LineStage::Settled { line: settled },
-                own,
+                stored: StoredLine::Stage(LineStage::Settled { line: settled }),
+                own_line,
                 ..
-            } if *settled == line(older) && *own == RELEASE_LINE
+            } if *settled == line(older) && *own_line == RELEASE_LINE
         ),
         "{refused:?}"
     );
@@ -293,9 +297,19 @@ async fn a_send_that_meets_a_dropped_function_after_the_advance_is_release_line_
     let refused = send(&broker).await.expect_err("the function is gone");
 
     match &refused {
-        BrokerError::ReleaseLineAdvanced { stored, own, cause } => {
-            assert_eq!(*own, RELEASE_LINE);
-            assert_eq!(stored.as_sql(), RELEASE_LINE.as_sql() + 1);
+        BrokerError::ReleaseLineAdvanced {
+            stored,
+            own_line,
+            cause,
+        } => {
+            assert_eq!(*own_line, RELEASE_LINE);
+            assert_eq!(
+                *stored,
+                StoredLine::Stage(LineStage::Migrating {
+                    from: RELEASE_LINE,
+                    to: line(RELEASE_LINE.as_sql() + 1),
+                })
+            );
             assert!(names_a_missing_object(cause), "{cause}");
         }
         other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
@@ -360,7 +374,7 @@ async fn a_cancel_that_meets_a_dropped_function_after_the_advance_is_release_lin
     assert!(
         matches!(
             refused,
-            CancelTaskError::Broker(BrokerError::ReleaseLineAdvanced { own, .. }) if own == RELEASE_LINE
+            CancelTaskError::Broker(BrokerError::ReleaseLineAdvanced { own_line, .. }) if own_line == RELEASE_LINE
         ),
         "{refused:?}"
     );
@@ -444,7 +458,7 @@ async fn a_workflow_pause_resume_or_cancel_while_the_advance_migrates_is_release
             panic!("{operation}: expected a refused statement, got {error:?}");
         };
         assert!(
-            matches!(cause, BrokerError::ReleaseLineAdvanced { own, .. } if *own == RELEASE_LINE),
+            matches!(cause, BrokerError::ReleaseLineAdvanced { own_line, .. } if *own_line == RELEASE_LINE),
             "{operation}: {cause:?}"
         );
         assert_eq!(fence_code(cause).as_deref(), Some("HR001"), "{operation}");
@@ -487,10 +501,10 @@ async fn a_workflow_pause_resume_or_cancel_that_meets_a_dropped_function_is_rele
                 crate::WorkflowHandleError::DatabaseOperationFailed {
                     retryable: false,
                     cause: crate::workflow_engine::WorkflowError::Broker(
-                        BrokerError::ReleaseLineAdvanced { own, .. }
+                        BrokerError::ReleaseLineAdvanced { own_line, .. }
                     ),
                     ..
-                } if *own == RELEASE_LINE
+                } if *own_line == RELEASE_LINE
             ),
             "{operation}: {error:?}"
         );
@@ -526,10 +540,10 @@ fn a_statement_that_was_not_sent_names_no_missing_object() {
     assert!(!names_a_missing_object(&failure));
 }
 
-/// The fence part of a failure: only a server refusal with `HR001` or
-/// `55H02` is a fence refusal.
+/// A statement that never reached the server is not a refusal of the write
+/// fence.
 #[test]
-fn only_a_server_refusal_with_a_fence_sqlstate_is_a_fence_refusal() {
+fn a_statement_that_was_not_sent_is_not_a_fence_refusal() {
     let failure = StatementFailure::NotSent {
         statement: "enqueue_task",
         cause: crate::db::NotSentCause::TransactionAborted {
@@ -540,31 +554,24 @@ fn only_a_server_refusal_with_a_fence_sqlstate_is_a_fence_refusal() {
 }
 
 /// Each fence refusal after the stage read: `HR001` with a stage past this
-/// build's line is `LineAdvanced` with that line; `HR001` with a stage that
-/// is not past it keeps the refusal; `55H02` is `LineNotYetAdvanced` with
-/// the stage read, whatever the stage.
+/// build's line is `LineAdvanced`; `HR001` with a stage that is not past it
+/// keeps the refusal; `55H02` is `LineNotYetAdvanced`, whatever the stage.
 #[test]
 fn each_fence_refusal_names_the_stage_read_after_it() {
     let own = line(5);
-    assert_eq!(
-        fence_verdict(
-            FenceRefusal::LineAdvanced,
-            LineStage::Settled { line: line(6) },
-            own
-        ),
-        FenceVerdict::LineAdvanced { stored: line(6) }
-    );
-    assert_eq!(
-        fence_verdict(
-            FenceRefusal::LineAdvanced,
-            LineStage::Migrating {
-                from: own,
-                to: line(7)
-            },
-            own
-        ),
-        FenceVerdict::LineAdvanced { stored: line(7) }
-    );
+    for advanced in [
+        LineStage::Settled { line: line(6) },
+        LineStage::Migrating {
+            from: own,
+            to: line(7),
+        },
+    ] {
+        assert_eq!(
+            fence_verdict(FenceRefusal::LineAdvanced, advanced, own),
+            FenceVerdict::LineAdvanced,
+            "{advanced}"
+        );
+    }
     for disagrees in [
         LineStage::Settled { line: own },
         LineStage::Settled { line: line(4) },
@@ -590,8 +597,104 @@ fn each_fence_refusal_names_the_stage_read_after_it() {
     ] {
         assert_eq!(
             fence_verdict(FenceRefusal::LineNotYetAdvanced, stage, own),
-            FenceVerdict::LineNotYetAdvanced { stored: stage },
+            FenceVerdict::LineNotYetAdvanced,
             "{stage}"
         );
+    }
+}
+
+/// Settles the database of `pool` at the line before this build's, with a
+/// fence that admits that line only. Returns the older line.
+async fn settle_at_the_older_line(pool: &sql::TestPool) -> i32 {
+    let older = RELEASE_LINE.as_sql() - 1;
+    assert!(older >= 1, "this build's line is 1; no older line exists");
+    sql::raw_sql(&format!(
+        "UPDATE horsies_release_line SET settled_line = {older};
+         CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
+         LANGUAGE plpgsql VOLATILE AS $$
+         BEGIN
+             IF p_line = {older} THEN RETURN 'ADMITTED';
+             ELSIF p_line < {older} THEN RETURN 'LINE_ADVANCED';
+             ELSE RETURN 'LINE_NOT_YET_ADVANCED';
+             END IF;
+         END $$;"
+    ))
+    .execute(pool)
+    .await
+    .expect("settle the database at the older line");
+    older
+}
+
+/// An `HR001` of the fence whose line read fails (the deadline of the
+/// write is spent, so the read is not sent) keeps the server's refusal:
+/// a statement failure with `HR001`, not retryable.
+#[tokio::test]
+async fn an_hr001_whose_line_read_fails_keeps_the_server_refusal() {
+    let pool = migrated_pool().await;
+    begin_advance_past_this_build(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let refused = send(&broker).await.expect_err("the fence refuses the send");
+    let BrokerError::ReleaseLineAdvanced { cause, .. } = refused else {
+        panic!("expected ReleaseLineAdvanced, got {refused:?}");
+    };
+    let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+
+    let spent = WorkDeadline::caller_work(std::time::Duration::ZERO);
+    let kept = classify_producer_failure(&core, cause, spent).await;
+
+    assert_eq!(refused_code(&kept).as_deref(), Some("HR001"), "{kept}");
+    assert!(!kept.is_retryable());
+}
+
+/// A `55H02` of the fence whose line read fails keeps the server's refusal:
+/// a statement failure with `55H02`, retryable by its class.
+#[tokio::test]
+async fn a_55h02_whose_line_read_fails_keeps_the_server_refusal() {
+    let pool = migrated_pool().await;
+    let _older = settle_at_the_older_line(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let refused = send(&broker).await.expect_err("the fence refuses the send");
+    let BrokerError::ReleaseLineNotYetAdvanced { cause, .. } = refused else {
+        panic!("expected ReleaseLineNotYetAdvanced, got {refused:?}");
+    };
+    let core = crate::broker::pools::core_pool_for_test_url(pool.url());
+
+    let spent = WorkDeadline::caller_work(std::time::Duration::ZERO);
+    let kept = classify_producer_failure(&core, cause, spent).await;
+
+    assert_eq!(refused_code(&kept).as_deref(), Some("55H02"), "{kept}");
+    assert!(kept.is_retryable());
+}
+
+/// A task cancel of this build while the advance migrates away from its
+/// line: the fence refuses it (`HR001`), and the cancel's own wiring reads
+/// the line: `CancelTaskError::Broker(ReleaseLineAdvanced)` with the stored
+/// stage.
+#[tokio::test]
+async fn a_task_cancel_while_the_advance_migrates_is_release_line_advanced() {
+    let pool = migrated_pool().await;
+    begin_advance_past_this_build(&pool).await;
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let migrating = StoredLine::Stage(LineStage::Migrating {
+        from: RELEASE_LINE,
+        to: line(RELEASE_LINE.as_sql() + 1),
+    });
+
+    let refused = broker
+        .cancel_task(Uuid::from_u128(0x5e3), true)
+        .await
+        .expect_err("the fence refuses the cancel");
+
+    match &refused {
+        CancelTaskError::Broker(
+            error @ BrokerError::ReleaseLineAdvanced {
+                stored, own_line, ..
+            },
+        ) => {
+            assert_eq!(*stored, migrating);
+            assert_eq!(*own_line, RELEASE_LINE);
+            assert_eq!(fence_code(error).as_deref(), Some("HR001"), "{error}");
+        }
+        other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
     }
 }

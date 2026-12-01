@@ -109,6 +109,7 @@ fn slot_object<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     match value {
         SlotData::Str(text) => text.into_bound_py_any(py),
+        SlotData::Text(text) => text.into_bound_py_any(py),
         SlotData::Bool(flag) => flag.into_bound_py_any(py),
         SlotData::Int(number) => number.into_bound_py_any(py),
         SlotData::TaskSendPayload(payload) => payload_object(py, payload),
