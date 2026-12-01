@@ -797,7 +797,7 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
             duration_s=4.2,
             invariants_ok=True,
             fault_proof='live_running_at_kill=True',
-            doc_limit_ref='website/src/content/docs/workers/heartbeats-recovery.md:162-168',
+            doc_limit_ref='website/src/content/docs/workers/heartbeats-recovery.md#stale-running-recovery',
         ),
     )
     payload = json.loads((tmp_path / 'report.json').read_text(encoding='utf-8'))
@@ -807,7 +807,7 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
     assert verdict is Verdict.AMBER
     assert dur == 4.2
     assert summary == 'kill observed'
-    assert doc_ref == 'website/src/content/docs/workers/heartbeats-recovery.md:162-168'
+    assert doc_ref == 'website/src/content/docs/workers/heartbeats-recovery.md#stale-running-recovery'
 
 
 def test_ts_resolver_reads_the_title_of_a_seat_test_on_the_next_line(tmp_path: Path) -> None:
