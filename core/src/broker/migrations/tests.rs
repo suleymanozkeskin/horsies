@@ -3353,14 +3353,16 @@ fn release_line_position() -> usize {
 }
 
 /// The functions that migration 1012 creates: the functions of the release
-/// line, and the six functions whose signature it changes after it dropped
+/// line, and the nine functions whose signature it changes after it dropped
 /// their earlier form.
-const RELEASE_LINE_CREATED_FUNCTIONS: [&str; 17] = [
+const RELEASE_LINE_CREATED_FUNCTIONS: [&str; 22] = [
     "horsies_release_line_advance_key",
     "horsies_release_line_fence_answer",
+    "horsies_release_line_fence_admitting",
     "horsies_release_line_fence",
     "horsies_release_line_admit_write",
     "horsies_release_line_state",
+    "horsies_settle_first_line",
     "horsies_request_line_advance",
     "horsies_begin_line_migration",
     "horsies_settle_line_advance",
@@ -3373,26 +3375,33 @@ const RELEASE_LINE_CREATED_FUNCTIONS: [&str; 17] = [
     "horsies_fire_schedule",
     "horsies_workflow_start",
     "horsies_cancel_task",
+    "horsies_workflow_pause",
+    "horsies_workflow_resume",
+    "horsies_workflow_cancel",
 ];
 
 /// The functions whose earlier form migration 1012 drops.
-const RELEASE_LINE_DROPPED_FUNCTIONS: [&str; 6] = [
+const RELEASE_LINE_DROPPED_FUNCTIONS: [&str; 9] = [
     "horsies_take_worker_liveness",
     "horsies_unheld_worker_owners",
     "horsies_enqueue_task",
     "horsies_fire_schedule",
     "horsies_workflow_start",
     "horsies_cancel_task",
+    "horsies_workflow_pause",
+    "horsies_workflow_resume",
+    "horsies_workflow_cancel",
 ];
 
 /// Migration 1012 is the thirteenth link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, and its checksum is
 /// SHA-384 of its file. Its text names no schema and holds no transaction
-/// control. It creates one table (`horsies_release_line`) and writes its one
-/// row, alters only `horsies_worker_liveness`, drops the earlier form of
-/// each function whose signature it changes, and replaces no function in
-/// place at the top level (the two transitions replace the answer function
-/// of the fence at run time). The file list of the harnesses holds this file
+/// control. It creates one table (`horsies_release_line`) and writes no row
+/// (the install writes it: `line_settle_at`), alters only
+/// `horsies_worker_liveness`, drops the earlier form of each function whose
+/// signature it changes, and replaces no function in place at the top level
+/// (the first settle and the two transitions replace the answer function of
+/// the fence at run time). The file list of the harnesses holds this file
 /// after the file of 1011, and migration 1013 follows it.
 #[test]
 fn the_release_line_is_the_thirteenth_migration() {
@@ -3472,7 +3481,7 @@ fn the_release_line_is_the_thirteenth_migration() {
             .count(),
         1
     );
-    assert_eq!(text.matches("\nINSERT INTO ").count(), 1);
+    assert_eq!(text.matches("\nINSERT INTO ").count(), 0);
     let files = migration_sql_file_texts();
     assert_eq!(
         files.get(BASELINE_SQL_FILE_TEXTS.len() + 11),
@@ -3480,25 +3489,76 @@ fn the_release_line_is_the_thirteenth_migration() {
     );
 }
 
-/// The line that migration 1012 settles is the line of this build: a fresh
-/// install admits the writes of this build. The next contract change moves
-/// the build's line past the line that the chain settles, and this test
-/// fails until the install settles the build's own line on a fresh
-/// database.
+/// The transaction of the last migration of the chain writes the first
+/// release line row, and only when migration 1012 is at or before it: every
+/// chain that the install applies, cut at each length.
 #[test]
-fn the_line_that_the_chain_settles_is_the_line_of_this_build() {
-    let text = LATER_MIGRATION_FILES[11].2;
-    let seed = format!(
-        "INSERT INTO horsies_release_line (only_row, state, settled_line, settled_at)\n\
-         VALUES (true, 'SETTLED', {}, statement_timestamp());",
-        crate::broker::release_line::RELEASE_LINE.get()
-    );
-    assert_eq!(text.matches(&seed).count(), 1, "{seed}");
-    let admitted = format!(
-        "    IF p_line = {} THEN\n        RETURN 'ADMITTED';",
-        crate::broker::release_line::RELEASE_LINE.get()
-    );
-    assert_eq!(text.matches(&admitted).count(), 1, "{admitted}");
+fn only_the_last_migration_of_a_chain_from_1012_on_settles_the_line() {
+    let chain = embedded_migrations();
+    let creating = release_line_position();
+    let own = crate::broker::release_line::RELEASE_LINE;
+    for end in 1..=chain.len() {
+        let written: Vec<usize> = (0..end)
+            .filter(|position| {
+                line_settle_at(&chain[..end], *position, own) == LineSettle::Written(own)
+            })
+            .collect();
+        let expected: Vec<usize> = match end > creating {
+            true => vec![end - 1],
+            false => vec![],
+        };
+        assert_eq!(written, expected, "a chain of {end}");
+    }
+}
+
+/// The stored release line: state and settled line.
+async fn stored_release_line(database: &MigrationTestDatabase) -> (String, i32) {
+    let row = database
+        .client()
+        .query_one(
+            "SELECT state, settled_line FROM horsies_release_line_state()",
+            &[],
+        )
+        .await
+        .expect("read the stored release line");
+    (row.get(0), row.get(1))
+}
+
+/// A fresh install, and an install over a database before migration 1012,
+/// settle the line of this build: the database admits the writes of this
+/// build, whatever line the committed contract file holds.
+#[tokio::test]
+async fn an_install_that_creates_the_line_table_settles_the_line_of_this_build() {
+    let own = crate::broker::release_line::RELEASE_LINE;
+    let fresh = MigrationTestDatabase::create().await;
+    fresh
+        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .await
+        .expect("a fresh install");
+    let before_1012 = MigrationTestDatabase::create().await;
+    before_1012
+        .install_first_migrations(ClientFamily::Rust, release_line_position())
+        .await;
+    before_1012
+        .install(ClientFamily::Rust, InstallLockPlan::fleet())
+        .await
+        .expect("apply migration 1012");
+
+    for database in [&fresh, &before_1012] {
+        assert_eq!(
+            stored_release_line(database).await,
+            ("SETTLED".to_owned(), own.as_sql())
+        );
+        let admitted: String = database
+            .client()
+            .query_one("SELECT horsies_release_line_fence($1)", &[&own.as_sql()])
+            .await
+            .expect("call the fence")
+            .get(0);
+        assert_eq!(admitted, "ADMITTED");
+    }
+    fresh.drop().await;
+    before_1012.drop().await;
 }
 
 /// A build whose chain ends before migration 1012 meets a database that
@@ -4046,7 +4106,10 @@ async fn a_0_8_0_database_with_workflows_gets_the_event_table_with_no_event() {
     );
 
     database
-        .execute("SELECT * FROM horsies_workflow_pause('00000000-0000-4000-8000-00000000b001')")
+        .execute(&format!(
+            "SELECT * FROM horsies_workflow_pause('00000000-0000-4000-8000-00000000b001', {})",
+            crate::broker::release_line::RELEASE_LINE.get()
+        ))
         .await;
     let paused: Vec<(String, String)> = database
         .client()

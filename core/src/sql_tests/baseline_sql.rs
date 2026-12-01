@@ -49,7 +49,7 @@ const EXPECTED_TABLES: [&str; 25] = [
     "horsies_release_line",
 ];
 
-const EXPECTED_FUNCTIONS: [&str; 181] = [
+const EXPECTED_FUNCTIONS: [&str; 183] = [
     // 0001_tables.sql: the UUIDv7 helper and the trigger functions.
     "horsies_uuidv7",
     "horsies_notify_task_changes",
@@ -238,9 +238,11 @@ const EXPECTED_FUNCTIONS: [&str; 181] = [
     // fence and its transitions, and the clean end of a worker's liveness row.
     "horsies_release_line_advance_key",
     "horsies_release_line_fence_answer",
+    "horsies_release_line_fence_admitting",
     "horsies_release_line_fence",
     "horsies_release_line_admit_write",
     "horsies_release_line_state",
+    "horsies_settle_first_line",
     "horsies_request_line_advance",
     "horsies_live_workers_below_line",
     "horsies_begin_line_migration",

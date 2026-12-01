@@ -234,6 +234,59 @@
    },
    "type_params": []
   },
+  "horsies.core.models.outage_tolerance:OutageTolerance": {
+   "abstract": false,
+   "bases": [
+    "object"
+   ],
+   "constructor": {
+    "async": "sync",
+    "parameters": [],
+    "returns": "None"
+   },
+   "defined_as": "horsies.core.models.outage_tolerance.OutageTolerance",
+   "kind": "class",
+   "members": {
+    "none": {
+     "kind": "staticmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [],
+      "returns": "horsies.NoOutageTolerance"
+     }
+    },
+    "tolerate": {
+     "kind": "staticmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [
+       {
+        "annotation": "datetime.timedelta",
+        "default": "required",
+        "kind": "KEYWORD_ONLY",
+        "name": "duration"
+       },
+       {
+        "annotation": "horsies.ByteSize",
+        "default": "required",
+        "kind": "KEYWORD_ONLY",
+        "name": "held_results_budget"
+       }
+      ],
+      "returns": "horsies.ToleratedOutage"
+     }
+    }
+   },
+   "mro": [
+    "object"
+   ],
+   "protocol": false,
+   "shape": {
+    "attributes": {},
+    "kind": "plain"
+   },
+   "type_params": []
+  },
   "horsies.core.models.queues:CustomQueueConfig": {
    "abstract": false,
    "bases": [
@@ -13024,6 +13077,12 @@
       "name": "database"
      },
      {
+      "annotation": "Annotated[horsies.NoOutageTolerance | horsies.ToleratedOutage, FieldInfo(annotation=NoneType, required=True, discriminator='kind')]",
+      "default": "required",
+      "kind": "KEYWORD_ONLY",
+      "name": "database_outage_tolerance"
+     },
+     {
       "annotation": "Annotated[horsies.ClusterCap | horsies.NoClusterCap, FieldInfo(annotation=NoneType, required=True, discriminator='kind')]",
       "default": "<factory>",
       "kind": "KEYWORD_ONLY",
@@ -13190,6 +13249,13 @@
       "metadata": [],
       "name": "database",
       "type": "horsies.PostgresConfig"
+     },
+     {
+      "alias": null,
+      "default": "required",
+      "metadata": [],
+      "name": "database_outage_tolerance",
+      "type": "horsies.NoOutageTolerance | horsies.ToleratedOutage"
      },
      {
       "alias": null,
@@ -13848,6 +13914,111 @@
       ],
       "name": "day_of_week",
       "type": "list[Annotated[horsies.CronEvery | horsies.core.models.schedule.CronEnumRange[Weekday] | horsies.core.models.schedule.CronEnumStep[Weekday] | horsies.core.models.schedule.CronEnumValues[Weekday], FieldInfo(annotation=NoneType, required=True, discriminator='kind')]]"
+     }
+    ],
+    "kind": "pydantic"
+   },
+   "type_params": []
+  },
+  "horsies:ByteSize": {
+   "abstract": false,
+   "bases": [
+    "pydantic.main.BaseModel"
+   ],
+   "constructor": {
+    "async": "sync",
+    "parameters": [
+     {
+      "annotation": "int",
+      "default": "required",
+      "kind": "KEYWORD_ONLY",
+      "name": "size_bytes"
+     }
+    ],
+    "returns": "None"
+   },
+   "defined_as": "horsies.core.models.outage_tolerance.ByteSize",
+   "kind": "class",
+   "members": {
+    "bytes": {
+     "kind": "classmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [
+       {
+        "annotation": "int",
+        "default": "required",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "count"
+       }
+      ],
+      "returns": "horsies.ByteSize"
+     }
+    },
+    "gibibytes": {
+     "kind": "classmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [
+       {
+        "annotation": "int",
+        "default": "required",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "count"
+       }
+      ],
+      "returns": "horsies.ByteSize"
+     }
+    },
+    "kibibytes": {
+     "kind": "classmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [
+       {
+        "annotation": "int",
+        "default": "required",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "count"
+       }
+      ],
+      "returns": "horsies.ByteSize"
+     }
+    },
+    "mebibytes": {
+     "kind": "classmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [
+       {
+        "annotation": "int",
+        "default": "required",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "count"
+       }
+      ],
+      "returns": "horsies.ByteSize"
+     }
+    }
+   },
+   "mro": [
+    "pydantic.main.BaseModel",
+    "object"
+   ],
+   "protocol": false,
+   "shape": {
+    "config": {
+     "extra": "'forbid'",
+     "frozen": "True",
+     "strict": "unset"
+    },
+    "fields": [
+     {
+      "alias": null,
+      "default": "required",
+      "metadata": [],
+      "name": "size_bytes",
+      "type": "int"
      }
     ],
     "kind": "pydantic"
@@ -19676,7 +19847,10 @@
      "EVENT_HANDLER_INVALID_SIGNATURE": "'HRS-223'",
      "EVENT_HANDLER_LIMIT": "'HRS-226'",
      "EVENT_HANDLER_UNKNOWN_EVENT_TYPE": "'HRS-222'",
+     "HELD_RESULTS_BUDGET_WITHOUT_TOLERANCE": "'HRS-231'",
      "MODULE_IMPORT_ERROR": "'HRS-210'",
+     "OUTAGE_TOLERANCE_ABOVE_MAXIMUM": "'HRS-228'",
+     "OUTAGE_TOLERANCE_INVALID": "'HRS-230'",
      "TASK_CANCEL_GRACE_OUT_OF_RANGE": "'HRS-111'",
      "TASK_CANCEL_GRACE_REQUIRES_SHARED_ASYNC": "'HRS-110'",
      "TASK_DUPLICATE_ERROR_CODE": "'HRS-113'",
@@ -19692,6 +19866,7 @@
      "TASK_SHARED_EXECUTION_REQUIRES_TIMEOUT": "'HRS-109'",
      "TASK_SHARED_THREAD_REQUIRES_DEF": "'HRS-108'",
      "TASK_STRICT_SIGNATURE_VIOLATION": "'HRS-105'",
+     "WINDOW_BELOW_REGAIN_FLOOR": "'HRS-229'",
      "WORKER_INVALID_LOCATOR": "'HRS-207'",
      "WORKFLOW_ARGS_FROM_TYPE_MISMATCH": "'HRS-024'",
      "WORKFLOW_CHECK_BUILDER_EXCEPTION": "'HRS-029'",
@@ -21328,6 +21503,50 @@
    },
    "type_params": []
   },
+  "horsies:NoOutageTolerance": {
+   "abstract": false,
+   "bases": [
+    "pydantic.main.BaseModel"
+   ],
+   "constructor": {
+    "async": "sync",
+    "parameters": [
+     {
+      "annotation": "Literal['none']",
+      "default": "'none'",
+      "kind": "KEYWORD_ONLY",
+      "name": "kind"
+     }
+    ],
+    "returns": "None"
+   },
+   "defined_as": "horsies.core.models.outage_tolerance.NoOutageTolerance",
+   "kind": "class",
+   "members": {},
+   "mro": [
+    "pydantic.main.BaseModel",
+    "object"
+   ],
+   "protocol": false,
+   "shape": {
+    "config": {
+     "extra": "'forbid'",
+     "frozen": "True",
+     "strict": "unset"
+    },
+    "fields": [
+     {
+      "alias": null,
+      "default": "'none'",
+      "metadata": [],
+      "name": "kind",
+      "type": "Literal['none']"
+     }
+    ],
+    "kind": "pydantic"
+   },
+   "type_params": []
+  },
   "horsies:NoSharedAsyncChildren": {
    "abstract": false,
    "bases": [
@@ -22298,6 +22517,63 @@
     "kind": "pydantic"
    },
    "type_params": []
+  },
+  "horsies:OutageTolerance": {
+   "abstract": false,
+   "bases": [
+    "object"
+   ],
+   "constructor": {
+    "async": "sync",
+    "parameters": [],
+    "returns": "None"
+   },
+   "defined_as": "horsies.core.models.outage_tolerance.OutageTolerance",
+   "kind": "class",
+   "members": {
+    "none": {
+     "kind": "staticmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [],
+      "returns": "horsies.NoOutageTolerance"
+     }
+    },
+    "tolerate": {
+     "kind": "staticmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [
+       {
+        "annotation": "datetime.timedelta",
+        "default": "required",
+        "kind": "KEYWORD_ONLY",
+        "name": "duration"
+       },
+       {
+        "annotation": "horsies.ByteSize",
+        "default": "required",
+        "kind": "KEYWORD_ONLY",
+        "name": "held_results_budget"
+       }
+      ],
+      "returns": "horsies.ToleratedOutage"
+     }
+    }
+   },
+   "mro": [
+    "object"
+   ],
+   "protocol": false,
+   "shape": {
+    "attributes": {},
+    "kind": "plain"
+   },
+   "type_params": []
+  },
+  "horsies:OutageToleranceSetting": {
+   "kind": "type form",
+   "text": "Annotated[horsies.NoOutageTolerance | horsies.ToleratedOutage, FieldInfo(annotation=NoneType, required=True, discriminator='kind')]"
   },
   "horsies:OutcomeCode": {
    "abstract": false,
@@ -30750,6 +31026,93 @@
    },
    "type_params": []
   },
+  "horsies:ToleratedOutage": {
+   "abstract": false,
+   "bases": [
+    "pydantic.main.BaseModel"
+   ],
+   "constructor": {
+    "async": "sync",
+    "parameters": [
+     {
+      "annotation": "Literal['tolerate']",
+      "default": "'tolerate'",
+      "kind": "KEYWORD_ONLY",
+      "name": "kind"
+     },
+     {
+      "annotation": "int",
+      "default": "required",
+      "kind": "KEYWORD_ONLY",
+      "name": "duration_ms"
+     },
+     {
+      "annotation": "int",
+      "default": "required",
+      "kind": "KEYWORD_ONLY",
+      "name": "held_results_budget_bytes"
+     }
+    ],
+    "returns": "None"
+   },
+   "defined_as": "horsies.core.models.outage_tolerance.ToleratedOutage",
+   "kind": "class",
+   "members": {
+    "check_values": {
+     "kind": "method",
+     "overloads": [],
+     "signature": {
+      "async": "sync",
+      "parameters": [
+       {
+        "annotation": "unannotated",
+        "default": "required",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "self"
+       }
+      ],
+      "returns": "horsies.ToleratedOutage"
+     }
+    }
+   },
+   "mro": [
+    "pydantic.main.BaseModel",
+    "object"
+   ],
+   "protocol": false,
+   "shape": {
+    "config": {
+     "extra": "'forbid'",
+     "frozen": "True",
+     "strict": "unset"
+    },
+    "fields": [
+     {
+      "alias": null,
+      "default": "'tolerate'",
+      "metadata": [],
+      "name": "kind",
+      "type": "Literal['tolerate']"
+     },
+     {
+      "alias": null,
+      "default": "required",
+      "metadata": [],
+      "name": "duration_ms",
+      "type": "int"
+     },
+     {
+      "alias": null,
+      "default": "required",
+      "metadata": [],
+      "name": "held_results_budget_bytes",
+      "type": "int"
+     }
+    ],
+    "kind": "pydantic"
+   },
+   "type_params": []
+  },
   "horsies:TooManyPendingCalls": {
    "abstract": false,
    "bases": [
@@ -31437,6 +31800,12 @@
       "default": "horsies.ParentCpu.SHARED",
       "kind": "KEYWORD_ONLY",
       "name": "parent_cpu"
+     },
+     {
+      "annotation": "None | horsies.ByteSize",
+      "default": "None",
+      "kind": "KEYWORD_ONLY",
+      "name": "held_results_budget"
      }
     ],
     "returns": "None"
@@ -31444,6 +31813,21 @@
    "defined_as": "horsies.core.models.worker_profile.WorkerProfile",
    "kind": "class",
    "members": {
+    "check_held_results_budget_bound": {
+     "kind": "classmethod",
+     "signature": {
+      "async": "sync",
+      "parameters": [
+       {
+        "annotation": "None | horsies.ByteSize",
+        "default": "required",
+        "kind": "POSITIONAL_OR_KEYWORD",
+        "name": "budget"
+       }
+      ],
+      "returns": "None | horsies.ByteSize"
+     }
+    },
     "child_count": {
      "kind": "method",
      "overloads": [],
@@ -31563,6 +31947,13 @@
       "metadata": [],
       "name": "parent_cpu",
       "type": "horsies.ParentCpu"
+     },
+     {
+      "alias": null,
+      "default": "None",
+      "metadata": [],
+      "name": "held_results_budget",
+      "type": "None | horsies.ByteSize"
      }
     ],
     "kind": "pydantic"
@@ -41848,6 +42239,7 @@
   "imported_names": [
    "horsies.core.codec.typed:encode_task_result",
    "horsies.core.errors:HorsiesError",
+   "horsies.core.models.outage_tolerance:OutageTolerance",
    "horsies.core.models.queues:CustomQueueConfig",
    "horsies.core.models.recovery:RecoveryConfig",
    "horsies.core.models.schedule:BothDays",
@@ -42114,6 +42506,7 @@
    "horsies:BuiltInTaskCode",
    "horsies:ByMonthDay",
    "horsies:ByWeekday",
+   "horsies:ByteSize",
    "horsies:CancelCause",
    "horsies:CancelNotRequested",
    "horsies:CancelRequested",
@@ -42190,6 +42583,7 @@
    "horsies:OperationalCode",
    "horsies:OperationalErrorCode",
    "horsies:OtelTracing",
+   "horsies:OutageTolerance",
    "horsies:OutcomeCode",
    "horsies:ParentCpu",
    "horsies:ParentPool",

@@ -10,33 +10,40 @@
 -- and a settle.
 --
 -- Changes:
--- - horsies_release_line: new table, one row: the settled line, and the advance in progress (requested or migrating).
---   This migration writes the row SETTLED at line 2, the line of the build that introduces it.
+-- - horsies_release_line: new table, at most one row: the settled line, and the advance in progress (requested or
+--   migrating). This migration writes no row: the install writes the first row, SETTLED at the line of its own
+--   build, in the transaction of the last migration that it applies (horsies_settle_first_line). Until then the fence
+--   admits no line.
 -- - horsies_release_line_advance_key, horsies_release_line_fence_answer, horsies_release_line_fence,
---   horsies_release_line_admit_write, horsies_release_line_state, horsies_request_line_advance,
---   horsies_live_workers_below_line, horsies_begin_line_migration, horsies_settle_line_advance,
---   horsies_withdraw_line_advance, horsies_end_worker_liveness: new.
+--   horsies_release_line_fence_admitting, horsies_release_line_admit_write, horsies_release_line_state,
+--   horsies_settle_first_line, horsies_request_line_advance, horsies_live_workers_below_line,
+--   horsies_begin_line_migration, horsies_settle_line_advance, horsies_withdraw_line_advance,
+--   horsies_end_worker_liveness: new.
 -- - horsies_worker_liveness: four nullable columns (release_line, regain_bound_ms, outage_tolerance_ms,
 --   lock_release_bound_ms), written together at each take. A row of a build before this change holds none of them.
 -- - horsies_take_worker_liveness: takes the worker's release line and its three bounds, checks the line before it
 --   tries the lock, and answers a closed text in place of a boolean. The one-argument form is dropped.
 -- - horsies_unheld_worker_owners: also returns each owner's recorded regain bound (NULL when not recorded).
--- - horsies_enqueue_task, horsies_fire_schedule, horsies_workflow_start, horsies_cancel_task: the writer's release line
---   as the last argument, checked first (horsies_release_line_admit_write). The forms without the line are dropped,
---   so a build of an earlier line that calls them gets 42883.
+-- - horsies_enqueue_task, horsies_fire_schedule, horsies_workflow_start, horsies_cancel_task, horsies_workflow_pause,
+--   horsies_workflow_resume, horsies_workflow_cancel: the writer's release line as the last argument, checked first
+--   (horsies_release_line_admit_write). The forms without the line are dropped, so a build of an earlier line that
+--   calls them gets 42883.
 --
 -- Rules of the file, as migration 1000: objects in the current schema, no transaction control. The comment above each
 -- function is its contract.
 --
--- Locks: ACCESS EXCLUSIVE on horsies_worker_liveness for the added columns and constraints (a catalog change; the
--- constraints are added NOT VALID and validated under SHARE UPDATE EXCLUSIVE, and the new columns hold only NULL). The
--- function replacements lock only the function rows of the catalog. The migration writes one row (the line).
+-- Locks: ACCESS EXCLUSIVE on horsies_worker_liveness from the ADD COLUMN until the commit. The constraints are added
+-- NOT VALID and then validated in the same transaction, so the validation scans the rows under that ACCESS EXCLUSIVE
+-- lock (the new columns hold only NULL, so every row passes); the NOT VALID form does not lower the lock here. The
+-- function replacements lock only the function rows of the catalog. The migration writes no row.
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The release line
 ------------------------------------------------------------------------------------------------------------------------
 
--- The release line of the database: one row (the horsies_client_family pattern).
+-- The release line of the database: at most one row (the horsies_client_family pattern). The table holds no row
+-- between this migration and the end of the install that applies it (horsies_settle_first_line); a database whose
+-- install stopped in between holds no row until the next install ends.
 -- - state SETTLED: settled_line is admitted; target_line, requested_at, requested_by and migrating_at are NULL.
 -- - state ADVANCE_REQUESTED: an operator asked to advance to target_line (> settled_line); the workers of
 --   settled_line drain; writers of settled_line are still admitted. requested_at and requested_by are set,
@@ -74,9 +81,6 @@ CREATE TABLE horsies_release_line (
     )
 );
 
-INSERT INTO horsies_release_line (only_row, state, settled_line, settled_at)
-VALUES (true, 'SETTLED', 2, statement_timestamp());
-
 -- horsies_release_line_advance_key: the key of the session advisory lock that a running advance (the operator
 -- command) holds for its whole run.
 --
@@ -90,25 +94,53 @@ CREATE FUNCTION horsies_release_line_advance_key() RETURNS bigint
 -- horsies_release_line_fence_answer: internal. The answer of the write fence for p_line; only
 -- horsies_release_line_fence calls it.
 --
--- Guarantee: the body holds the admitted line as a constant. Only two transitions replace the body, each in the
--- transaction that writes its state: horsies_begin_line_migration (no line admitted) and horsies_settle_line_advance
--- (the new line admitted). This text is the body of the state SETTLED at line 2:
--- - p_line = 2: ADMITTED;
--- - p_line < 2: LINE_ADVANCED (the writer's line is older than the admitted line);
--- - p_line > 2: LINE_NOT_YET_ADVANCED (the writer's line is newer).
+-- Guarantee: the body holds the admitted line as a constant. Only three functions replace the body, each in the
+-- transaction that writes its state and under ACCESS EXCLUSIVE on horsies_release_line: horsies_settle_first_line and
+-- horsies_settle_line_advance (one line admitted, through horsies_release_line_fence_admitting) and
+-- horsies_begin_line_migration (no line admitted). This text is the body before the first settle, when the table
+-- holds no row: no line is admitted, and every line answers LINE_NOT_YET_ADVANCED (no line has settled, so every
+-- writer's line is newer than the database).
 -- Arguments: p_line, checked by horsies_release_line_fence.
 -- Locks: none.
 CREATE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
     LANGUAGE plpgsql VOLATILE
     AS $$
 BEGIN
-    IF p_line = 2 THEN
+    RETURN 'LINE_NOT_YET_ADVANCED';
+END
+$$;
+
+-- horsies_release_line_fence_admitting: internal. Replaces the body of horsies_release_line_fence_answer so that it
+-- admits p_line: p_line answers ADMITTED, a lower line LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED. Only
+-- horsies_settle_first_line and horsies_settle_line_advance call it, after they took ACCESS EXCLUSIVE on
+-- horsies_release_line and in the transaction that writes the settled line.
+-- Arguments: p_line 1..65535 (else 22023).
+-- Locks: the function row of horsies_release_line_fence_answer in the catalog. It does not commit.
+CREATE FUNCTION horsies_release_line_fence_admitting(p_line integer) RETURNS void
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF p_line IS NULL OR p_line < 1 OR p_line > 65535 THEN
+        RAISE EXCEPTION 'horsies_release_line_fence_admitting: the release line must be 1 to 65535, got %', p_line
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    EXECUTE format(
+        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
+    LANGUAGE plpgsql VOLATILE
+    AS $answer$
+BEGIN
+    IF p_line = %1$s THEN
         RETURN 'ADMITTED';
-    ELSIF p_line < 2 THEN
+    ELSIF p_line < %1$s THEN
         RETURN 'LINE_ADVANCED';
     ELSE
         RETURN 'LINE_NOT_YET_ADVANCED';
     END IF;
+END
+$answer$
+$body$,
+        p_line
+    );
 END
 $$;
 
@@ -122,12 +154,13 @@ $$;
 --   relation lock for the first time reads the catalog changes that committed before (the invalidation messages),
 --   so the call reads the body that the last transition committed, also in a REPEATABLE READ or SERIALIZABLE
 --   transaction whose snapshot is older and with a prepared statement. A transaction that already holds the lock
---   keeps it until it ends, and both transitions take ACCESS EXCLUSIVE on horsies_release_line first, so no
---   transition commits while a transaction that called the fence is open: no transaction reads two answers.
+--   keeps it until it ends, and every function that replaces the answer (horsies_settle_first_line,
+--   horsies_begin_line_migration, horsies_settle_line_advance) takes ACCESS EXCLUSIVE on horsies_release_line first,
+--   so no replacement commits while a transaction that called the fence is open: no transaction reads two answers.
 -- - It reads no row: the line row is read from the snapshot of the caller, which can be older than a transition.
 -- Arguments: p_line 1..65535 (else 22023).
--- Locks: ACCESS SHARE on horsies_release_line until the caller's transaction ends. It waits behind a transition that
---   holds or waits for ACCESS EXCLUSIVE.
+-- Locks: ACCESS SHARE on horsies_release_line until the caller's transaction ends. It waits behind a replacement of
+--   the answer that holds or waits for ACCESS EXCLUSIVE, at most the lock_timeout of that replacement.
 CREATE FUNCTION horsies_release_line_fence(p_line integer) RETURNS text
     LANGUAGE plpgsql VOLATILE
     AS $$
@@ -187,8 +220,12 @@ $$;
 -- LIVE when a session of this database holds the advisory lock of horsies_release_line_advance_key() (one read of
 -- pg_locks), else ABANDONED. A function of every line from this one on: a build reads it after a write that met a
 -- missing function (42883 or 42P01).
--- Locks: none. It takes no lock and waits for none.
--- Raises XX001 (data_corrupted) when the table holds no row.
+-- Locks: ACCESS SHARE on horsies_release_line (its SELECT) until the caller's transaction ends. It waits behind a
+--   transition (horsies_begin_line_migration, horsies_settle_line_advance, horsies_settle_first_line) that holds or
+--   waits for ACCESS EXCLUSIVE, at most the lock_timeout of that transition. A reader whose statement bound is
+--   shorter than that lock_timeout (a periodic probe of the line) can meet its own bound while a transition waits.
+-- Returns no row when the table holds no row: no line has settled (an install stopped after this migration and before
+-- the last migration of its chain; the next install settles it).
 CREATE FUNCTION horsies_release_line_state()
 RETURNS TABLE(
     state text,
@@ -208,8 +245,7 @@ DECLARE
 BEGIN
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_release_line_state: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN;
     END IF;
     RETURN QUERY
     SELECT
@@ -236,14 +272,51 @@ BEGIN
 END
 $$;
 
+-- horsies_settle_first_line: the first row of the table: SETTLED at p_line, the line of the installing build.
+--
+-- Guarantee:
+-- - The table holds no row: writes SETTLED at p_line (settled_at = statement_timestamp()) and replaces the body of
+--   horsies_release_line_fence_answer so that it admits p_line (horsies_release_line_fence_admitting). Answers
+--   SETTLED. The install calls it in the transaction of the last migration that it applies, so the first line, the
+--   fence and the schema commit together.
+-- - The table holds a row (any state): writes nothing; answers LINE_RECORDED. A later install of the same database
+--   meets this answer; a line already recorded changes only through an advance.
+-- Arguments: p_line 1..65535 (else 22023).
+-- Locks: none when the table holds a row. Else ACCESS EXCLUSIVE on horsies_release_line until the transaction ends
+--   (it waits until every transaction that called the fence ended). Only the install calls it, under the install
+--   lock, so no second session inserts the row meanwhile. It does not commit.
+CREATE FUNCTION horsies_settle_first_line(p_line integer) RETURNS text
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF p_line IS NULL OR p_line < 1 OR p_line > 65535 THEN
+        RAISE EXCEPTION 'horsies_settle_first_line: the release line must be 1 to 65535, got %', p_line
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF EXISTS (SELECT 1 FROM horsies_release_line r WHERE r.only_row) THEN
+        RETURN 'LINE_RECORDED';
+    END IF;
+    LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
+    IF EXISTS (SELECT 1 FROM horsies_release_line r WHERE r.only_row) THEN
+        RETURN 'LINE_RECORDED';
+    END IF;
+    INSERT INTO horsies_release_line (only_row, state, settled_line, settled_at)
+    VALUES (true, 'SETTLED', p_line, statement_timestamp());
+    PERFORM horsies_release_line_fence_admitting(p_line);
+    RETURN 'SETTLED';
+END
+$$;
+
 -- horsies_request_line_advance: request the advance from p_from_line to p_to_line.
 --
 -- Guarantee:
 -- - SETTLED at p_from_line: writes ADVANCE_REQUESTED with target p_to_line, requested_at = statement_timestamp() and
 --   requested_by; answers REQUESTED. The fence does not change: writers of p_from_line stay admitted.
 -- - ADVANCE_REQUESTED from p_from_line to p_to_line: writes nothing; answers ALREADY_REQUESTED.
--- - Any other state (another settled line, another target, MIGRATING): writes nothing; answers NOT_SETTLED_AT_FROM.
--- - Every answer returns the stored state after the call: state, settled_line, target_line.
+-- - Any other state (another settled line, another target, MIGRATING), or no row (no line has settled): writes
+--   nothing; answers NOT_SETTLED_AT_FROM.
+-- - Every answer returns the stored state after the call: state, settled_line, target_line (all NULL when the table
+--   holds no row).
 -- Arguments: p_from_line and p_to_line 1..65535 with p_to_line > p_from_line; p_requested_by 1..512 characters (else
 --   22023).
 -- Locks: the line row (FOR UPDATE), until the transaction ends. It does not commit.
@@ -266,8 +339,8 @@ BEGIN
     END IF;
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row FOR UPDATE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_request_line_advance: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN QUERY SELECT 'NOT_SETTLED_AT_FROM'::text, NULL::text, NULL::integer, NULL::integer;
+        RETURN;
     END IF;
     IF v_line.state = 'SETTLED' AND v_line.settled_line = p_from_line THEN
         UPDATE horsies_release_line r
@@ -289,15 +362,27 @@ $$;
 -- horsies_begin_line_migration: start the advance migrations to p_to_line.
 --
 -- Guarantee:
--- - ADVANCE_REQUESTED to p_to_line: writes MIGRATING (migrating_at = statement_timestamp()) and replaces the body of
---   horsies_release_line_fence_answer so that it admits no line: a line up to the settled line answers
---   LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED. Answers MIGRATING. State and body commit together.
+-- - ADVANCE_REQUESTED to p_to_line, and no session of this database holds the liveness lock of a worker whose
+--   recorded line is below p_to_line or not recorded: writes MIGRATING (migrating_at = statement_timestamp()) and
+--   replaces the body of horsies_release_line_fence_answer so that it admits no line: a line up to the settled line
+--   answers LINE_ADVANCED, a higher line LINE_NOT_YET_ADVANCED. Answers MIGRATING. State and body commit together.
+-- - ADVANCE_REQUESTED to p_to_line, and such a worker holds its lock: answers WORKERS_LIVE; changes nothing. The
+--   check runs after the ACCESS EXCLUSIVE lock below is granted, on a snapshot taken after it: a take
+--   (horsies_take_worker_liveness) holds ACCESS SHARE on horsies_release_line until its transaction ends, so every
+--   take that read the line before this lock has committed its row by then, and every later take waits for this
+--   transaction and then reads MIGRATING. A drain read that ran before a take committed therefore cannot let the
+--   migrations start while that worker holds its lock.
 -- - ADVANCE_REQUESTED to another line: answers OTHER_TARGET; changes nothing.
--- - SETTLED or MIGRATING: answers NOT_REQUESTED; changes nothing.
+-- - SETTLED, MIGRATING, or no row (no line has settled): answers NOT_REQUESTED; changes nothing.
+-- Preconditions (else 25000, invalid_transaction_state; nothing changes):
+-- - The transaction is READ COMMITTED, so the check above reads a snapshot taken after the lock.
+-- - lock_timeout is not 0: the caller bounds its wait for the lock (the operator command sets lock_timeout to its
+--   caller deadline, and runs the step again after a lock timeout, 55P03).
 -- Arguments: p_to_line 1..65535 (else 22023).
 -- Locks: ACCESS EXCLUSIVE on horsies_release_line first, until the transaction ends: it waits until every transaction
---   that called the fence ended, and later fence calls wait for this transaction. The caller bounds the wait with
---   its lock_timeout. It does not commit.
+--   that called the fence or took a liveness lock ended, and later fence calls and takes wait for this transaction.
+--   While it waits in the lock queue, every later fence call waits behind it: a producer write waits at most this
+--   lock_timeout. It does not commit.
 CREATE FUNCTION horsies_begin_line_migration(p_to_line integer) RETURNS text
     LANGUAGE plpgsql
     AS $$
@@ -308,17 +393,42 @@ BEGIN
         RAISE EXCEPTION 'horsies_begin_line_migration: the target line must be 1 to 65535'
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'horsies_begin_line_migration: the transaction must be READ COMMITTED, it is %',
+            current_setting('transaction_isolation')
+            USING ERRCODE = 'invalid_transaction_state';
+    END IF;
+    IF current_setting('lock_timeout') = '0' THEN
+        RAISE EXCEPTION 'horsies_begin_line_migration: lock_timeout is 0; set it to bound the wait for the lock'
+            USING ERRCODE = 'invalid_transaction_state';
+    END IF;
     LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_begin_line_migration: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN 'NOT_REQUESTED';
     END IF;
     IF v_line.state <> 'ADVANCE_REQUESTED' THEN
         RETURN 'NOT_REQUESTED';
     END IF;
     IF v_line.target_line <> p_to_line THEN
         RETURN 'OTHER_TARGET';
+    END IF;
+    IF EXISTS (
+        WITH held AS MATERIALIZED (
+            -- A bigint advisory key is (classid << 32) | objid, with objsubid 1.
+            SELECT (l.classid::bigint << 32) | l.objid::bigint AS lock_key
+            FROM pg_locks l
+            WHERE l.locktype = 'advisory'
+              AND l.objsubid = 1
+              AND l.granted
+              AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
+        )
+        SELECT 1
+        FROM horsies_worker_liveness w
+        WHERE (w.release_line IS NULL OR w.release_line < p_to_line)
+          AND EXISTS (SELECT 1 FROM held h WHERE h.lock_key = horsies_worker_liveness_key(w.worker_id))
+    ) THEN
+        RETURN 'WORKERS_LIVE';
     END IF;
     UPDATE horsies_release_line r SET state = 'MIGRATING', migrating_at = statement_timestamp() WHERE r.only_row;
     EXECUTE format(
@@ -345,10 +455,13 @@ $$;
 -- Guarantee:
 -- - MIGRATING to p_to_line: writes SETTLED at p_to_line (settled_at = statement_timestamp(); target_line,
 --   requested_at, requested_by and migrating_at NULL) and replaces the body of horsies_release_line_fence_answer so
---   that it admits p_to_line. Answers SETTLED. The caller runs it in the transaction of the last advance migration,
---   so the settled line, the fence and the schema of the line commit together.
+--   that it admits p_to_line (horsies_release_line_fence_admitting). Answers SETTLED. The caller runs it in the
+--   transaction of the last advance migration, so the settled line, the fence and the schema of the line commit
+--   together.
 -- - MIGRATING to another line: answers OTHER_TARGET; changes nothing.
--- - SETTLED or ADVANCE_REQUESTED: answers NOT_MIGRATING; changes nothing.
+-- - SETTLED, ADVANCE_REQUESTED, or no row (no line has settled): answers NOT_MIGRATING; changes nothing.
+-- Precondition (else 25000, invalid_transaction_state; nothing changes): lock_timeout is not 0, as
+--   horsies_begin_line_migration.
 -- Arguments: p_to_line 1..65535 (else 22023).
 -- Locks: ACCESS EXCLUSIVE on horsies_release_line first, until the transaction ends (as horsies_begin_line_migration).
 --   It does not commit.
@@ -362,11 +475,14 @@ BEGIN
         RAISE EXCEPTION 'horsies_settle_line_advance: the target line must be 1 to 65535'
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
+    IF current_setting('lock_timeout') = '0' THEN
+        RAISE EXCEPTION 'horsies_settle_line_advance: lock_timeout is 0; set it to bound the wait for the lock'
+            USING ERRCODE = 'invalid_transaction_state';
+    END IF;
     LOCK TABLE horsies_release_line IN ACCESS EXCLUSIVE MODE;
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_settle_line_advance: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN 'NOT_MIGRATING';
     END IF;
     IF v_line.state <> 'MIGRATING' THEN
         RETURN 'NOT_MIGRATING';
@@ -383,23 +499,7 @@ BEGIN
         requested_by = NULL,
         migrating_at = NULL
     WHERE r.only_row;
-    EXECUTE format(
-        $body$CREATE OR REPLACE FUNCTION horsies_release_line_fence_answer(p_line integer) RETURNS text
-    LANGUAGE plpgsql VOLATILE
-    AS $answer$
-BEGIN
-    IF p_line = %1$s THEN
-        RETURN 'ADMITTED';
-    ELSIF p_line < %1$s THEN
-        RETURN 'LINE_ADVANCED';
-    ELSE
-        RETURN 'LINE_NOT_YET_ADVANCED';
-    END IF;
-END
-$answer$
-$body$,
-        p_to_line
-    );
+    PERFORM horsies_release_line_fence_admitting(p_to_line);
     RETURN 'SETTLED';
 END
 $$;
@@ -412,7 +512,8 @@ $$;
 --   WITHDRAWN. The fence does not change: the settled line stayed admitted.
 -- - ADVANCE_REQUESTED to p_expected_to_line with a live holder: answers HOLDER_LIVE; changes nothing.
 -- - MIGRATING: answers MIGRATION_STARTED; changes nothing (a migrating advance is never withdrawn).
--- - SETTLED, or ADVANCE_REQUESTED to another line: answers NOT_REQUESTED; changes nothing.
+-- - SETTLED, ADVANCE_REQUESTED to another line, or no row (no line has settled): answers NOT_REQUESTED; changes
+--   nothing.
 -- Arguments: p_expected_to_line 1..65535 (else 22023).
 -- Locks: the line row (FOR UPDATE), until the transaction ends. It does not commit.
 CREATE FUNCTION horsies_withdraw_line_advance(p_expected_to_line integer) RETURNS text
@@ -427,8 +528,7 @@ BEGIN
     END IF;
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row FOR UPDATE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_withdraw_line_advance: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN 'NOT_REQUESTED';
     END IF;
     IF v_line.state = 'MIGRATING' THEN
         RETURN 'MIGRATION_STARTED';
@@ -495,11 +595,17 @@ DROP FUNCTION horsies_take_worker_liveness(text);
 -- generation, its release line and its bounds.
 --
 -- Guarantee:
--- - It reads the line row first, before it tries the lock. The take is admitted only in state SETTLED at
---   p_release_line. Otherwise it writes nothing, tries no lock and answers:
---   - LINE_SUPERSEDED: p_release_line is below the settled line, or an advance from p_release_line (or from a line
---     above it) is requested or migrating;
---   - LINE_NOT_YET_ADVANCED: p_release_line is above the settled line (an advance to it, if any, has not settled).
+-- - It reads the line first, before it tries the lock: the fence answer for p_release_line
+--   (horsies_release_line_fence, from the current catalog, which takes ACCESS SHARE on horsies_release_line until the
+--   transaction ends), then the line row. The take is admitted only when the fence answers ADMITTED and the row is
+--   SETTLED at p_release_line. Otherwise it writes nothing, tries no lock and answers:
+--   - LINE_SUPERSEDED: the fence answers LINE_ADVANCED, or p_release_line is below the settled line, or an advance
+--     from p_release_line (or from a line above it) is requested or migrating;
+--   - LINE_NOT_YET_ADVANCED: the fence answers LINE_NOT_YET_ADVANCED, or p_release_line is above the settled line
+--     (an advance to it, if any, has not settled).
+--   The fence reads a transition that committed after the snapshot of a REPEATABLE READ caller; the ACCESS SHARE
+--   lock makes horsies_begin_line_migration wait until this transaction ended, so it sees the row of a take that
+--   read SETTLED before a request committed (horsies_begin_line_migration answers WORKERS_LIVE then).
 -- - Admitted: it tries the session advisory lock on horsies_worker_liveness_key(p_worker_id), with no wait. Taken: it
 --   writes a new generation for p_worker_id (the next value of horsies_worker_liveness_generation) with p_release_line,
 --   p_regain_bound_ms, p_outage_tolerance_ms and p_lock_release_bound_ms into horsies_worker_liveness and answers
@@ -513,11 +619,13 @@ DROP FUNCTION horsies_take_worker_liveness(text);
 -- Arguments: p_worker_id not NULL; p_release_line 1..65535; p_regain_bound_ms above 0; p_outage_tolerance_ms 0 to
 --   3600000; p_lock_release_bound_ms above 0 (else 22023).
 -- Locks: the session advisory lock of the key, until the session ends; the row of p_worker_id in
---   horsies_worker_liveness, until the transaction ends. It waits for a concurrent write of that row, and behind a
---   line transition that holds ACCESS EXCLUSIVE on horsies_release_line.
--- Raises XX001 (data_corrupted) when horsies_release_line holds no row. It does not commit.
+--   horsies_worker_liveness, until the transaction ends; ACCESS SHARE on horsies_release_line until the transaction
+--   ends. It waits for a concurrent write of that row, and behind a line transition that holds or waits for ACCESS
+--   EXCLUSIVE on horsies_release_line.
+-- It does not commit.
 -- Returns one row: outcome (TAKEN, HELD_ELSEWHERE, LINE_SUPERSEDED, LINE_NOT_YET_ADVANCED), and the stored line
---   state that the take read: state, settled_line, target_line (NULL in state SETTLED).
+--   state that the take read: state, settled_line, target_line (target_line NULL in state SETTLED; all three NULL
+--   when the table holds no row: no line has settled, the outcome is LINE_NOT_YET_ADVANCED).
 -- Python: none (a core addition).
 CREATE FUNCTION horsies_take_worker_liveness(
     p_worker_id text,
@@ -532,6 +640,7 @@ RETURNS TABLE(outcome text, state text, settled_line integer, target_line intege
 #variable_conflict use_column
 DECLARE
     v_line horsies_release_line;
+    v_admission text;
 BEGIN
     IF p_worker_id IS NULL THEN
         RAISE EXCEPTION 'horsies_take_worker_liveness: the worker id must not be NULL'
@@ -547,14 +656,20 @@ BEGIN
         RAISE EXCEPTION 'horsies_take_worker_liveness: the bounds must be above 0, the outage tolerance 0 to 3600000 ms'
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
+    v_admission := horsies_release_line_fence(p_release_line);
     SELECT r.* INTO v_line FROM horsies_release_line r WHERE r.only_row;
     IF NOT FOUND THEN
-        RAISE EXCEPTION 'horsies_take_worker_liveness: horsies_release_line holds no row'
-            USING ERRCODE = 'data_corrupted';
+        RETURN QUERY SELECT 'LINE_NOT_YET_ADVANCED'::text, NULL::text, NULL::integer, NULL::integer;
+        RETURN;
     END IF;
-    IF v_line.state <> 'SETTLED' OR p_release_line <> v_line.settled_line THEN
+    IF v_admission <> 'ADMITTED' OR v_line.state <> 'SETTLED' OR p_release_line <> v_line.settled_line THEN
         RETURN QUERY SELECT
-            CASE WHEN p_release_line <= v_line.settled_line THEN 'LINE_SUPERSEDED' ELSE 'LINE_NOT_YET_ADVANCED' END,
+            CASE
+                WHEN v_admission = 'LINE_ADVANCED' THEN 'LINE_SUPERSEDED'
+                WHEN v_admission = 'LINE_NOT_YET_ADVANCED' THEN 'LINE_NOT_YET_ADVANCED'
+                WHEN p_release_line <= v_line.settled_line THEN 'LINE_SUPERSEDED'
+                ELSE 'LINE_NOT_YET_ADVANCED'
+            END,
             v_line.state,
             v_line.settled_line,
             v_line.target_line;
@@ -1552,4 +1667,249 @@ BEGIN
         p_task_id, NULL::bigint, 'APPLIED'::text, v_terminal_at, 'CANCEL_ADMIN'::text,
         v_task.status::text, v_task.claimed_by_worker_id::text, v_task.claimed_at, NULL::text, NULL::jsonb;
 END
+$$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Workflow pause, resume and cancel
+------------------------------------------------------------------------------------------------------------------------
+
+DROP FUNCTION horsies_workflow_pause(uuid);
+
+-- Pauses a RUNNING workflow and its RUNNING descendants, in one statement in autocommit. Steps: RUNNING to PAUSED
+-- for the workflow (its row lock); the RUNNING descendants, level by level, locked in (depth, id) order and paused
+-- (horsies_workflow_move_descendants); every CLAIMED task behind an ENQUEUED or RUNNING node of the paused tree is
+-- abandoned (horsies_abandon_nodes_of_paused_workflows: PAUSE_ABANDON_WORKFLOW, task rows with SKIP LOCKED); the
+-- nodes of the abandoned tasks go back to READY with no task. The status trigger sends one workflow_done per paused
+-- workflow at commit; this function sends none.
+-- Events (horsies_workflow_events, at now()): one WORKFLOW_PAUSED per paused workflow, the root first, then the
+-- TASK_MOVED of each abandoned task (written by the move), then one NODE_READY per node that went back to READY.
+-- NOT_RUNNING and NOT_FOUND write none.
+-- Outcomes: PAUSED (paused_workflow_ids, the root first; abandoned_task_ids); NOT_RUNNING (observed_status; nothing
+-- written); NOT_FOUND.
+-- Lock order: root row, descendant rows in (depth, id) order, task rows (SKIP LOCKED), node rows, event rows.
+-- Python: pause_workflow (core/workflows/lifecycle.py:886-994) with cascade_pause_to_children (:996-1030).
+-- Returns: one row (outcome, observed_status, paused_workflow_ids, abandoned_task_ids).
+-- Release line (migration 1012): p_release_line, the writer's release line, is the last argument. The function calls
+-- horsies_release_line_admit_write first, before any other check or lock: a line older than the line this database
+-- admits raises HR001; a newer line, or any line while the advance migrations run, raises 55H02. Nothing is written
+-- then. The rest of the contract above is unchanged.
+CREATE FUNCTION horsies_workflow_pause(p_workflow_id uuid, p_release_line integer)
+    RETURNS TABLE (outcome text, observed_status text, paused_workflow_ids uuid[], abandoned_task_ids uuid[])
+    LANGUAGE plpgsql
+    SET plan_cache_mode TO 'force_generic_plan'
+AS $$
+DECLARE
+    v_paused uuid[];
+    v_abandoned uuid[];
+    v_status text;
+BEGIN
+    PERFORM horsies_release_line_admit_write(p_release_line, 'horsies_workflow_pause');
+    PERFORM horsies_workflow_require(p_workflow_id IS NOT NULL, 'workflow id must not be NULL');
+    UPDATE horsies_workflows w SET status = 'PAUSED', updated_at = now()
+    WHERE w.id = p_workflow_id AND w.status = 'RUNNING';
+    IF NOT FOUND THEN
+        SELECT w.status INTO v_status FROM horsies_workflows w WHERE w.id = p_workflow_id;
+        RETURN QUERY SELECT CASE WHEN v_status IS NULL THEN 'NOT_FOUND' ELSE 'NOT_RUNNING' END,
+            v_status, NULL::uuid[], NULL::uuid[];
+        RETURN;
+    END IF;
+    v_paused := ARRAY[p_workflow_id] || horsies_workflow_move_descendants(p_workflow_id, 'RUNNING', 'PAUSED');
+    INSERT INTO horsies_workflow_events (
+        workflow_id, event_id, event_kind, occurred_at, workflow_node_row_id, task_id, history_class,
+        terminalization_kind
+    )
+    SELECT p.id, nextval('horsies_workflow_event_id'), 'WORKFLOW_PAUSED', now(), NULL, NULL, NULL, NULL
+    FROM unnest(v_paused) WITH ORDINALITY AS p(id, position)
+    ORDER BY p.position;
+    SELECT coalesce(array_agg(o.task_id ORDER BY o.task_id), ARRAY[]::uuid[]) INTO v_abandoned
+    FROM horsies_abandon_nodes_of_paused_workflows(v_paused) AS o
+    WHERE o.outcome = 'APPLIED';
+    WITH back_to_ready AS (
+        UPDATE horsies_workflow_tasks n
+        SET status = 'READY', task_id = NULL, started_at = NULL
+        WHERE n.task_id = ANY(v_abandoned) AND n.status IN ('ENQUEUED', 'RUNNING')
+        RETURNING n.id, n.workflow_id
+    )
+    INSERT INTO horsies_workflow_events (
+        workflow_id, event_id, event_kind, occurred_at, workflow_node_row_id, task_id, history_class,
+        terminalization_kind
+    )
+    SELECT back_to_ready.workflow_id, nextval('horsies_workflow_event_id'), 'NODE_READY', now(), back_to_ready.id,
+           NULL, NULL, NULL
+    FROM back_to_ready
+    ORDER BY back_to_ready.id;
+    RETURN QUERY SELECT 'PAUSED'::text, 'PAUSED'::text, v_paused, v_abandoned;
+END;
+$$;
+
+DROP FUNCTION horsies_workflow_resume(uuid);
+
+-- Resumes a PAUSED workflow and its PAUSED descendants, in the caller's transaction (BEGIN; this; owed child
+-- starts; COMMIT). Steps: PAUSED to RUNNING for the workflow and, level by level in (depth, id) order, its PAUSED
+-- descendants; for each resumed workflow, in (depth, id) order, promotion with its PENDING nodes as candidates and
+-- its READY nodes enqueued as they are (task rows minted; child starts owed for sub-workflow nodes); then the
+-- completion check of each resumed workflow, deepest first; a resumed workflow that ends advances its parent node
+-- in this statement when the parent is resumed too (horsies_workflow_child_finish), else the OUTCOME row names it.
+-- Events (horsies_workflow_events, at now()): one WORKFLOW_RESUMED per resumed workflow, the root first, then the
+-- events of the promotions (horsies_workflow_promote). NOT_PAUSED and NOT_FOUND write none.
+-- Dispositions: RESUMED; NOT_PAUSED (detail: the observed status; nothing written); NOT_FOUND.
+-- The tree recovery pass after the commit is the caller's (RESUME_RECOVERY_FAILED is reported there).
+-- Lock order: root row, descendant rows in (depth, id) order, event rows, node rows, new task rows.
+-- Python: resume_workflow (core/workflows/lifecycle.py:1084-1263) with cascade_resume_to_children (:1265-1358).
+-- Returns: the OUTCOME row (advance_child_workflow_id when the resumed workflow ended and has a parent) and the
+-- owed CHILD_START and SOURCE rows.
+-- Release line (migration 1012): p_release_line, the writer's release line, is the last argument. The function calls
+-- horsies_release_line_admit_write first, before any other check or lock: a line older than the line this database
+-- admits raises HR001; a newer line, or any line while the advance migrations run, raises 55H02. Nothing is written
+-- then. The rest of the contract above is unchanged.
+CREATE FUNCTION horsies_workflow_resume(p_workflow_id uuid, p_release_line integer) RETURNS SETOF horsies_workflow_step_row
+    LANGUAGE plpgsql
+    SET plan_cache_mode TO 'force_generic_plan'
+AS $$
+DECLARE
+    v_resumed uuid[];
+    v_status text;
+    v_workflow record;
+BEGIN
+    PERFORM horsies_release_line_admit_write(p_release_line, 'horsies_workflow_resume');
+    PERFORM horsies_workflow_require(p_workflow_id IS NOT NULL, 'workflow id must not be NULL');
+    UPDATE horsies_workflows w SET status = 'RUNNING', updated_at = now()
+    WHERE w.id = p_workflow_id AND w.status = 'PAUSED';
+    IF NOT FOUND THEN
+        SELECT w.status INTO v_status FROM horsies_workflows w WHERE w.id = p_workflow_id;
+        RETURN NEXT horsies_workflow_outcome_row(
+            CASE WHEN v_status IS NULL THEN 'NOT_FOUND' ELSE 'NOT_PAUSED' END, p_workflow_id, FALSE, v_status
+        );
+        RETURN;
+    END IF;
+    v_resumed := ARRAY[p_workflow_id] || horsies_workflow_move_descendants(p_workflow_id, 'PAUSED', 'RUNNING');
+    INSERT INTO horsies_workflow_events (
+        workflow_id, event_id, event_kind, occurred_at, workflow_node_row_id, task_id, history_class,
+        terminalization_kind
+    )
+    SELECT p.id, nextval('horsies_workflow_event_id'), 'WORKFLOW_RESUMED', now(), NULL, NULL, NULL, NULL
+    FROM unnest(v_resumed) WITH ORDINALITY AS p(id, position)
+    ORDER BY p.position;
+
+    FOR v_workflow IN
+        SELECT w.id FROM horsies_workflows w WHERE w.id = ANY(v_resumed) ORDER BY w.depth, w.id
+    LOOP
+        RETURN QUERY SELECT * FROM horsies_workflow_promote(
+            v_workflow.id,
+            NULL,
+            ARRAY(SELECT n.task_index FROM horsies_workflow_tasks n
+                  WHERE n.workflow_id = v_workflow.id AND n.status = 'PENDING' ORDER BY n.task_index),
+            ARRAY(SELECT n.task_index FROM horsies_workflow_tasks n
+                  WHERE n.workflow_id = v_workflow.id AND n.status = 'READY' ORDER BY n.task_index)
+        );
+    END LOOP;
+
+    -- Deepest first. A workflow of the set that is COMPLETED or FAILED here ended in this statement (each was PAUSED
+    -- before it), by its own check or by a deeper child's advance: its parent node is advanced.
+    FOR v_workflow IN
+        SELECT w.id FROM horsies_workflows w
+        WHERE w.id = ANY(v_resumed) AND w.id <> p_workflow_id
+        ORDER BY w.depth DESC, w.id
+    LOOP
+        PERFORM horsies_workflow_try_complete(v_workflow.id);
+        IF EXISTS (
+            SELECT 1 FROM horsies_workflows w WHERE w.id = v_workflow.id AND w.status IN ('COMPLETED', 'FAILED')
+        ) THEN
+            RETURN QUERY SELECT * FROM horsies_workflow_child_finish(v_workflow.id) AS r WHERE r.row_kind <> 'OUTCOME';
+        END IF;
+    END LOOP;
+    PERFORM horsies_workflow_try_complete(p_workflow_id);
+    RETURN NEXT horsies_workflow_outcome_row('RESUMED', p_workflow_id, TRUE, NULL);
+END;
+$$;
+
+DROP FUNCTION horsies_workflow_cancel(uuid);
+
+-- Cancels a workflow tree, in one statement in autocommit. Steps: lock the root row FOR UPDATE; lock its
+-- cancellable descendants (PENDING, RUNNING, PAUSED), level by level in (depth, id) order (the walk passes through
+-- descendants of any status, as Python's recursive read); lock the live backing task rows of every locked workflow
+-- in id order; lock their live node rows in id order; set every locked workflow CANCELLED with completed_at; cancel
+-- the tasks behind ENQUEUED nodes (horsies_cancel_nodes_of_cancelled_workflow: WORKFLOW_CANCEL_WORKFLOW, moved to
+-- history); SKIPPED (with completed_at) for PENDING and READY nodes, for the ENQUEUED nodes of the cancelled tasks,
+-- and for ENQUEUED sub-workflow nodes with no child. A node whose task already started stays RUNNING until the task
+-- ends. With the workflow rows locked first, no task can be linked to a node of the tree meanwhile, and no worker can
+-- claim one of its tasks between the lock and the status change.
+-- Outcomes: CANCELLED (cancelled_workflow_ids, the root first; cancelled_task_ids); NOT_CANCELLABLE
+-- (observed_status: the root is terminal; nothing written); NOT_FOUND.
+-- Lock order: root row, descendant rows in (depth, id) order, task rows in id order, node rows in id order.
+-- Python: WorkflowHandle.cancel_async (core/models/workflow/handle.py:1588-1765), which locks each descendant in its
+-- own sequence and takes the task locks in no order.
+-- Returns: one row (outcome, observed_status, cancelled_workflow_ids, cancelled_task_ids).
+-- Release line (migration 1012): p_release_line, the writer's release line, is the last argument. The function calls
+-- horsies_release_line_admit_write first, before any other check or lock: a line older than the line this database
+-- admits raises HR001; a newer line, or any line while the advance migrations run, raises 55H02. Nothing is written
+-- then. The rest of the contract above is unchanged.
+CREATE FUNCTION horsies_workflow_cancel(p_workflow_id uuid, p_release_line integer)
+    RETURNS TABLE (outcome text, observed_status text, cancelled_workflow_ids uuid[], cancelled_task_ids uuid[])
+    LANGUAGE plpgsql
+    SET plan_cache_mode TO 'force_generic_plan'
+AS $$
+DECLARE
+    c_max_levels CONSTANT integer := 33;
+    v_status text;
+    v_level uuid[] := ARRAY[p_workflow_id];
+    v_tree uuid[] := ARRAY[p_workflow_id];
+    v_locked uuid[];
+    v_cancelled_tasks uuid[];
+    v_levels integer := 0;
+BEGIN
+    PERFORM horsies_release_line_admit_write(p_release_line, 'horsies_workflow_cancel');
+    PERFORM horsies_workflow_require(p_workflow_id IS NOT NULL, 'workflow id must not be NULL');
+    SELECT w.status INTO v_status FROM horsies_workflows w WHERE w.id = p_workflow_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'NOT_FOUND'::text, NULL::text, NULL::uuid[], NULL::uuid[];
+        RETURN;
+    END IF;
+    IF v_status NOT IN ('PENDING', 'RUNNING', 'PAUSED') THEN
+        RETURN QUERY SELECT 'NOT_CANCELLABLE'::text, v_status, NULL::uuid[], NULL::uuid[];
+        RETURN;
+    END IF;
+    LOOP
+        v_levels := v_levels + 1;
+        IF v_levels > c_max_levels THEN
+            RAISE EXCEPTION 'workflow % has descendants deeper than the depth limit', p_workflow_id
+                USING ERRCODE = 'data_corrupted';
+        END IF;
+        v_level := ARRAY(SELECT w.id FROM horsies_workflows w WHERE w.parent_workflow_id = ANY(v_level) ORDER BY w.id);
+        EXIT WHEN cardinality(v_level) = 0;
+        v_locked := ARRAY(
+            SELECT w.id FROM horsies_workflows w
+            WHERE w.id = ANY(v_level) AND w.status IN ('PENDING', 'RUNNING', 'PAUSED')
+            ORDER BY w.id
+            FOR UPDATE
+        );
+        v_tree := v_tree || v_locked;
+    END LOOP;
+
+    PERFORM 1 FROM horsies_tasks t
+    JOIN horsies_workflow_tasks n ON n.task_id = t.id
+    WHERE n.workflow_id = ANY(v_tree) AND n.status IN ('ENQUEUED', 'RUNNING')
+    ORDER BY t.id
+    FOR UPDATE OF t;
+    PERFORM 1 FROM horsies_workflow_tasks n
+    WHERE n.workflow_id = ANY(v_tree) AND n.status IN ('PENDING', 'READY', 'ENQUEUED', 'RUNNING')
+    ORDER BY n.id
+    FOR UPDATE;
+
+    UPDATE horsies_workflows w
+    SET status = 'CANCELLED', completed_at = now(), updated_at = now()
+    WHERE w.id = ANY(v_tree) AND w.status IN ('PENDING', 'RUNNING', 'PAUSED');
+    SELECT coalesce(array_agg(o.task_id ORDER BY o.task_id), ARRAY[]::uuid[]) INTO v_cancelled_tasks
+    FROM horsies_cancel_nodes_of_cancelled_workflow(v_tree) AS o
+    WHERE o.outcome = 'APPLIED';
+    UPDATE horsies_workflow_tasks n
+    SET status = 'SKIPPED', completed_at = now()
+    WHERE n.workflow_id = ANY(v_tree)
+      AND (
+          n.status IN ('PENDING', 'READY')
+          OR (n.status = 'ENQUEUED' AND n.task_id = ANY(v_cancelled_tasks))
+          OR (n.status = 'ENQUEUED' AND n.is_subworkflow AND n.sub_workflow_id IS NULL)
+      );
+    RETURN QUERY SELECT 'CANCELLED'::text, 'CANCELLED'::text, v_tree, v_cancelled_tasks;
+END;
 $$;

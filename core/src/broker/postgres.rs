@@ -38,7 +38,9 @@ use crate::broker::health::{
     WorkerPongPayload, WorkerStateSnapshot, WORKER_PING_CHANNEL,
 };
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
-use crate::broker::release_line::{classify_producer_failure, RELEASE_LINE};
+use crate::broker::release_line::{
+    classify_missing_function, classify_producer_failure, ProducerFailure, RELEASE_LINE,
+};
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
     RawResultRecord, StoredEnvelopeText, TaskInfoRead, WorkerPingStep,
@@ -1601,7 +1603,10 @@ impl PostgresBroker {
     /// calling app's tasks: the stored retry list of the source is checked
     /// against them before the write.
     ///
-    /// Errors: as the rerun in its transaction, and
+    /// Errors: as the rerun in its transaction,
+    /// [`RerunError::ReleaseLineAdvanced`] when a statement met a missing
+    /// function or table and the stored release line moved past this build's
+    /// line (one read of the line, before the deadline of the rerun), and
     /// [`RerunError::PoolSettings`] when a closed handle cannot open its
     /// pools again. After an error nothing committed, except after
     /// `OutcomeUnknown` at `COMMIT`.
@@ -1629,7 +1634,7 @@ impl PostgresBroker {
         let mut transaction = connection
             .begin(IsolationLevel::ServerDefault, deadline)
             .await?;
-        let outcome = rerun_task_in_transaction(
+        let ran = rerun_task_in_transaction(
             &mut transaction,
             deadline,
             self.statement_log,
@@ -1638,7 +1643,31 @@ impl PostgresBroker {
             codes,
             self.client_family,
         )
-        .await?;
+        .await;
+        let outcome = match ran {
+            Ok(outcome) => outcome,
+            Err(RerunError::Statement(failure)) => {
+                // The transaction holds the failed statement: dropping it
+                // discards the connection, and nothing commits. The line read
+                // checks out a connection of its own, before the same
+                // deadline.
+                drop(transaction);
+                drop(connection);
+                return Err(
+                    match classify_missing_function(open.main(), failure, deadline).await {
+                        ProducerFailure::Statement(failure) => RerunError::Statement(failure),
+                        ProducerFailure::LineAdvanced { stored, cause } => {
+                            RerunError::ReleaseLineAdvanced {
+                                stored,
+                                own: RELEASE_LINE,
+                                cause,
+                            }
+                        }
+                    },
+                );
+            }
+            Err(other) => return Err(other),
+        };
         transaction.commit(deadline).await?;
         Ok(outcome)
     }
@@ -1791,17 +1820,18 @@ impl PostgresBroker {
             .value(&release_line)
             .finish();
         self.log_statement(statement);
+        // One deadline for the unit: the send, and the line read after a
+        // send that met a missing function.
+        let deadline = open.main().caller_work_deadline();
         let sent = open
             .main()
-            .query(
-                CheckoutClass::Batch,
-                &bound,
-                open.main().caller_work_deadline(),
-            )
+            .query(CheckoutClass::Batch, &bound, deadline)
             .await;
         let rows = match sent {
             Ok(rows) => rows,
-            Err(failure) => return Err(classify_producer_failure(open.main(), failure).await),
+            Err(failure) => {
+                return Err(classify_producer_failure(open.main(), failure, deadline).await)
+            }
         };
         let [row] = rows.as_slice() else {
             panic!(

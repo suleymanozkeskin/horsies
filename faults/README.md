@@ -21,6 +21,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
+| L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
 
 ## Black-Box Rules
 
@@ -38,9 +39,9 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | --- | --- | --- | --- |
 | `harness/db.py` | `wait_postgres`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*` | Harness test-isolation setup and cleanup between rows |
 | `harness/db.py` | `fetch_external_write_summary` | `fault_fenced_*`, `fault_unfenced_writes` | External harness side-effect tables (user-domain store under test) |
-| `harness/db.py` | `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `has_waiting_lock_on_table` | `pg_stat_activity`, `pg_locks` | PostgreSQL system catalogs used as external observables for backend readiness, `LISTEN` disconnect proof (`L16`), and lock contention proof (`L17`) |
+| `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `has_waiting_lock_on_table` | `pg_stat_activity`, `pg_locks` | PostgreSQL system catalogs used as external observables for backend readiness, dropped-connection proof (`L36`), `LISTEN` disconnect proof (`L16`), and lock contention proof (`L17`) |
 | `harness/db.py` | `fetch_live_finalizing_at_set` | `horsies_tasks.finalizing_at` | Diagnostic metric in `L2` (public `TaskDetail` already drives the pre-commit `RUNNING` trigger check) |
-| `harness/db.py` | `fetch_phase2_pending_count` | `horsies_workflow_phase2_pending` | Trigger observation in `L4` (whether a phase-2 handoff row is in flight right before PostgreSQL restart; no public API exposes the internal pending queue) |
+| `harness/db.py` | `fetch_phase2_pending_count` | `horsies_workflow_phase2_pending` | Trigger observation in `L4` and diagnostic metric only in `L36` (`L36` overlap verdicts use public `horsies.monitoring` node/task timestamps; no public API exposes the internal pending queue) |
 | `harness/invariants.py` | `check_all_invariants` (INV-1) | `horsies_tasks`, `horsies_task_history` | Persisted task outcome uniqueness check (the database's own terminal record is the outcome users rely on) |
 | `harness/invariants.py` | `check_all_invariants` (INV-3) | `fault_fenced_committed`, `fault_fenced_state` | External fenced-store double-write check |
 | `harness/invariants.py` | `check_all_invariants` (INV-4) | `horsies_workflows`, `horsies_workflow_tasks`, `horsies_workflow_phase2_pending`, `horsies_workflow_recovery_failures` | Persisted workflow terminalization and pending/failure cleanup check |
@@ -67,6 +68,12 @@ Select with `FAULT_PROFILE`:
   `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`,
   and `database_outage_tolerance=tolerate(60 s, 256 MiB)`. The regain bound is
   95 s and the owner-gone span 110 s.
+  - **Known interim on `default-bounds` L7:** until the reaper reads each
+    owner's recorded bound from its liveness row (a later product PR), the
+    reaper still uses compiled `OWNER_GONE_SPAN = 75 s`, which is shorter than
+    the worker's derived `regain_bound = 95 s` (a 20 s reaper-before-worker
+    overlap window). A `RED` on `default-bounds` L7 reflects that known product
+    interim rather than a harness defect.
 
 Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
 children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;
@@ -80,7 +87,7 @@ Defined authoritatively by the closed `Verdict` enum in `faults/tier1/harness/re
 - **`GREEN`**: Fault trigger was empirically proven (`fault_proof` non-empty), shared invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
 - **`AMBER`**: Fault trigger was empirically proven (`fault_proof` non-empty) and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` (`path:line`). An undocumented limit or open defect is **`RED`**, never `AMBER`.
 - **`RED`**: Fault trigger was proven (`fault_proof` non-empty) and a durability invariant, shared invariant, or uncaught post-injection recovery/completion check failed, or an undocumented limit was observed.
-- **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast` due to compiled `LIVENESS_REGAIN_BOUND=60s`). Never reported as `GREEN`.
+- **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast`, where `fail_closed_window - runner_heartbeat` is `24s <= 25s` derived `regain_bound`, so liveness exit-79 cannot be deterministically isolated from the runner-heartbeat watchdog). Never reported as `GREEN`.
 - **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase, injection-tool error, or invariant-check DB failure). Post-injection product exceptions record `RED`.
 - **`NOT_EXERCISED`**: No run reached the fault (row not built, skipped due to an unmet host requirement, or a row precondition/retry budget did not reach fault injection).
 

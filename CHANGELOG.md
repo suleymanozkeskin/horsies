@@ -31,29 +31,48 @@ and there is no migration contract between pre-1.0 versions.
 - **Core: the release line (migration 1012). Breaking: a cluster runs one
   release line.** The release line is the number of the cluster contract
   (`core/contract/release_line`, now 2). Migration 1012 adds the table
-  `horsies_release_line` (one row, settled at line 2) and a write fence: the
+  `horsies_release_line` (one row) and a write fence. The migration writes no
+  row: the install writes the first row, settled at the line of the installing
+  build, in the transaction of the last migration it applies
+  (`horsies_settle_first_line`); until then the fence admits no line. The
   producer functions `horsies_enqueue_task`, `horsies_fire_schedule`,
-  `horsies_workflow_start` and `horsies_cancel_task` take the writer's line as
-  their last argument and refuse a line that the database does not admit,
-  with SQLSTATE `HR001` (the writer's line is older; not retryable) or `55H02`
-  (it is newer, or an advance migrates; retryable). Nothing of a refused write
-  commits. The functions of the advance are added (`horsies_request_line_advance`,
-  `horsies_begin_line_migration`, `horsies_settle_line_advance`,
-  `horsies_withdraw_line_advance`, `horsies_release_line_state`,
-  `horsies_live_workers_below_line`, `horsies_end_worker_liveness`); no command
-  calls them yet. Each worker records its release line, regain bound, outage
-  tolerance and lock release bound in its liveness row
-  (`horsies_take_worker_liveness` takes them and answers `TAKEN`,
-  `HELD_ELSEWHERE`, `LINE_SUPERSEDED` or `LINE_NOT_YET_ADVANCED`); a worker
-  whose line is not the settled line does not start. The reaper's owner read
-  (`horsies_unheld_worker_owners`) also returns each owner's recorded regain
-  bound. A send, workflow start or cancel that meets a function that an advance
+  `horsies_workflow_start`, `horsies_cancel_task`, `horsies_workflow_pause`,
+  `horsies_workflow_resume` and `horsies_workflow_cancel` take the writer's
+  line as their last argument and refuse a line that the database does not
+  admit, with SQLSTATE `HR001` (the writer's line is older; not retryable) or
+  `55H02` (it is newer, or an advance migrates; retryable). Nothing of a
+  refused write commits. The functions of the advance are added
+  (`horsies_request_line_advance`, `horsies_begin_line_migration`,
+  `horsies_settle_line_advance`, `horsies_withdraw_line_advance`,
+  `horsies_release_line_state`, `horsies_live_workers_below_line`,
+  `horsies_end_worker_liveness`); no command calls them yet.
+  `horsies_begin_line_migration` answers `WORKERS_LIVE` and changes nothing
+  while a worker of a line below the target holds its liveness lock, and it
+  refuses a transaction that is not `READ COMMITTED`; it and
+  `horsies_settle_line_advance` refuse `lock_timeout = 0` (SQLSTATE `25000`).
+  Each worker records its release line, regain bound, outage tolerance and
+  lock release bound in its liveness row (`horsies_take_worker_liveness`
+  takes them and answers `TAKEN`, `HELD_ELSEWHERE`, `LINE_SUPERSEDED` or
+  `LINE_NOT_YET_ADVANCED`); a worker whose line is not the settled line does
+  not start. The reaper's owner read (`horsies_unheld_worker_owners`) also
+  returns each owner's recorded regain bound. A send, workflow start, cancel,
+  workflow pause, resume or cancel that meets a function that an advance
   dropped (SQLSTATE `42883` or `42P01`) is the error
   `BrokerError::ReleaseLineAdvanced` when the stored line moved past the
-  build's line. The earlier signatures are dropped: stop every worker, scheduler
-  and producer of an earlier build before the first start of this build.
+  build's line (`RerunError::ReleaseLineAdvanced` for a rerun in the handle's
+  own transaction). The earlier signatures are dropped: stop every worker,
+  scheduler and producer of an earlier build before the first start of this
+  build.
 
-- **Python and Rust: `check` prints the crash rule of each task.** After the
+- **Rust: `CallerTransaction` has a second required method, `sql_state`
+  (breaking for a user-written adapter).** `fn sql_state(error: &Self::Error)
+  -> SqlStateOf` classifies a driver error by SQLSTATE: `Database(SqlStateCode)`,
+  `DatabaseCodeAbsent`, `DatabaseCodeMalformed` or `NotADatabaseError`.
+  `SqlStateCode` is a validated five-character code with `as_str()` and `class()`. `SqlxCaller` and
+  `TokioPostgresCaller` implement it. An adapter of your own must add the
+  method; there is no default.
+
+- **Python, Rust and TypeScript: `check` prints the crash rule of each task.** After the
   declared error codes, the success text has the section `after a worker crash
   (WORKER_CRASHED):` with one line per task in name order: `ends FAILED on a crash; a crash is
   never retried` (no retry policy, or `WORKER_CRASHED` not in `retry_for`) or
@@ -63,7 +82,8 @@ and there is no migration contract between pre-1.0 versions.
   does. The check
   adds no refusal and no warning. Rust: `CheckPassed::crash_rules()`, the types
   `CrashRule` and `AttemptCount`. Python: `Horsies.crash_rules()`, which
-  returns `EndsFailed` or `RetriedUpTo` of `horsies._core`.
+  returns `EndsFailed` or `RetriedUpTo` of `horsies._core`. TypeScript: the
+  check text of the `horsies` CLI.
 
 - **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
   a worker holds (task id and claim generation), the function returns one

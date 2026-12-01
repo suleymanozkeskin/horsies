@@ -30,11 +30,14 @@ from tests.integration.task_history_harness import (
     HistorySchema,
     create_workflow,
     frozen_history_row,
-    insert_live_task as insert_live_task_for,
     link_workflow_node,
     prepare_move_storage,
     terminalization_schema_fixture,
 )
+from tests.integration.task_history_harness import (
+    insert_live_task as insert_live_task_for,
+)
+from tests.release_line import RELEASE_LINE
 
 pytestmark = [pytest.mark.integration]
 
@@ -165,12 +168,15 @@ async def complete_locked(
 
 async def cancel_admin(connection: AsyncConnection, task_id: str) -> Any:
     """A member of a different class — CANCEL_ADMIN stands alone
-    (``horsies_cancel_task``, a RUNNING row included). The writer's release
-    line is 2, the line that migration 1012 settles."""
+    (``horsies_cancel_task``, a RUNNING row included), as a writer of the
+    release line of this build (``RELEASE_LINE``)."""
     return (
         await connection.execute(
-            text('SELECT * FROM horsies_cancel_task(CAST(:task_id AS uuid), TRUE, 2)'),
-            {'task_id': task_id},
+            text(
+                'SELECT * FROM horsies_cancel_task('
+                'CAST(:task_id AS uuid), TRUE, CAST(:release_line AS INTEGER))'
+            ),
+            {'task_id': task_id, 'release_line': RELEASE_LINE},
         )
     ).one()
 

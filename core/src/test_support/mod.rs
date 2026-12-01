@@ -52,6 +52,48 @@ pub(crate) fn test_deadline() -> WorkDeadline {
     WorkDeadline::caller_work(TEST_WORK_BOUND)
 }
 
+/// The lock wait of a release line transition in a test, as the operator
+/// command bounds it: the transition waits for no other session in these
+/// tests, and a wait past it fails the test.
+const TRANSITION_LOCK_WAIT_SQL: &str = "SET LOCAL lock_timeout = '10s'";
+
+/// Moves the database of `pool` from this build's release line to the next
+/// line, through `MIGRATING`: a request, then the start of the advance
+/// migrations in a transaction with a bounded lock wait. From then on the
+/// fence refuses every write of this build with `HR001`.
+///
+/// # Panics
+///
+/// When a statement fails or answers another outcome: the test cannot run.
+pub(crate) async fn begin_advance_past_this_build(pool: &sql::TestPool) {
+    let own = crate::broker::release_line::RELEASE_LINE.as_sql();
+    let next = own + 1;
+    let requested: String = sql::query_scalar(
+        "SELECT outcome FROM horsies_request_line_advance($1, $2, 'release line test')",
+    )
+    .bind(own)
+    .bind(next)
+    .fetch_one(pool)
+    .await
+    .expect("request the advance past this build's line");
+    assert_eq!(requested, "REQUESTED");
+    let mut transaction = pool.begin().await.expect("begin the transition");
+    let _bounded = sql::query(TRANSITION_LOCK_WAIT_SQL)
+        .execute(&mut transaction)
+        .await
+        .expect("bound the lock wait of the transition");
+    let began: String = sql::query_scalar("SELECT horsies_begin_line_migration($1)")
+        .bind(next)
+        .fetch_one(&mut transaction)
+        .await
+        .expect("start the advance migrations");
+    assert_eq!(began, "MIGRATING");
+    transaction
+        .commit()
+        .await
+        .expect("commit the start of the advance migrations");
+}
+
 /// The sessions of the pool that [`migrated_pool`] returns.
 const MIGRATED_POOL_CONNECTIONS: u32 = 5;
 

@@ -24,7 +24,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1009 | `core/migrations/1009_outputless_plain_result.sql` | The stored result of a `COMPLETED` workflow with no output node: the plain envelope `{"__h_task_result__":true,"ok":null,"err":null}` (`horsies_workflow_try_complete`). The function `horsies_workflow_outputless_result` is dropped, and the result kind `OUTPUTLESS` is removed from `horsies_workflow_result_kind`, `horsies_workflow_err_slot` and `horsies_workflow_child_node_result` |
 | 1010 | `core/migrations/1010_terminalization_miss_claim_generation.sql` | The miss classification of a terminal write fenced on its claim generation: `horsies_terminalization_miss` answers `LOST_CLAIM` when history holds an end of the same class from another claim generation or another worker. The function is replaced in place; no row is written |
 | 1011 | `core/migrations/1011_run_claim_states.sql` | The claim state of each run that a worker holds: `horsies_run_claim_states` returns `HELD` (`NOT_STARTED`, `RUNNING` or `FINALIZING`), `CANCELLED_BY_OPERATOR` (`CANCEL_ADMIN`) or `CLAIM_LOST` (`LIVE_AT_OTHER_CLAIM`, `IN_HISTORY` or `NOT_FOUND`) for each task id and claim generation. It writes nothing |
-| 1012 | `core/migrations/1012_release_line.sql` | The release line: the table `horsies_release_line` (one row, `SETTLED` at line 2), its write fence (`horsies_release_line_fence`) and its transitions (`horsies_request_line_advance`, `horsies_begin_line_migration`, `horsies_settle_line_advance`, `horsies_withdraw_line_advance`). Four nullable columns on `horsies_worker_liveness` (the worker's release line and bounds), written by `horsies_take_worker_liveness`, which now takes them and answers a closed text. `horsies_unheld_worker_owners` returns each owner's recorded regain bound. The producer functions `horsies_enqueue_task`, `horsies_fire_schedule`, `horsies_workflow_start` and `horsies_cancel_task` take the writer's release line as their last argument and refuse a line that the database does not admit (SQLSTATE `HR001` or `55H02`) |
+| 1012 | `core/migrations/1012_release_line.sql` | The release line: the table `horsies_release_line` (one row; the install writes it, settled at the line of the installing build, with the last migration it applies: `horsies_settle_first_line`), its write fence (`horsies_release_line_fence`) and its transitions (`horsies_request_line_advance`, `horsies_begin_line_migration`, `horsies_settle_line_advance`, `horsies_withdraw_line_advance`). Four nullable columns on `horsies_worker_liveness` (the worker's release line and bounds), written by `horsies_take_worker_liveness`, which now takes them and answers a closed text. `horsies_unheld_worker_owners` returns each owner's recorded regain bound. The producer functions `horsies_enqueue_task`, `horsies_fire_schedule`, `horsies_workflow_start`, `horsies_cancel_task`, `horsies_workflow_pause`, `horsies_workflow_resume` and `horsies_workflow_cancel` take the writer's release line as their last argument and refuse a line that the database does not admit (SQLSTATE `HR001` or `55H02`) |
 | 1013 | `core/migrations/1013_installation.sql` | The installation id: the table `horsies_installation` (one row, an id from `gen_random_uuid()`) and its reset (`horsies_reset_installation`) |
 
 The files of migration 1000:
@@ -496,7 +496,10 @@ earlier build wrote holds none of them.
 
 ## horsies_release_line
 
-The release line of the database: the number of the cluster contract that it admits. One row.
+The release line of the database: the number of the cluster contract that it admits. One row. Migration 1012 writes
+no row: the install writes it, settled at the line of the installing build, in the transaction of the last migration
+that it applies. A database whose install stopped between migration 1012 and the end of the chain holds no row, and
+the fence admits no line, until the next install ends the chain.
 
 | Column | Type | Description |
 | ------ | ---- | ----------- |
@@ -512,7 +515,11 @@ The release line of the database: the number of the cluster contract that it adm
 A producer write calls `horsies_release_line_fence` first: the writer's line is admitted only when it is the settled
 line and no advance migrates. An older line is refused with SQLSTATE `HR001`, a newer one (or any line while the
 advance migrates) with `55H02`; nothing of the write commits. The fence reads the admitted line from the body of
-`horsies_release_line_fence_answer`, which only the two transitions replace, under ACCESS EXCLUSIVE on this table.
+`horsies_release_line_fence_answer`, which only the first settle and the two transitions replace, under ACCESS
+EXCLUSIVE on this table. `horsies_begin_line_migration` answers `WORKERS_LIVE` and changes nothing while a worker
+whose recorded line is below the target (or not recorded) holds its liveness lock; it runs only in a `READ COMMITTED`
+transaction, and it and `horsies_settle_line_advance` refuse `lock_timeout = 0` (SQLSTATE `25000`): while a
+transition waits for its lock, every fence call waits behind it.
 
 ## horsies_installation
 

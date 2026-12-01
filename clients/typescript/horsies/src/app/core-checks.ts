@@ -26,6 +26,8 @@ export interface CoreChecks {
   checkAppConfig(appConfigJson: string, schemaMode: SchemaMode): AppConfigCheck;
   parseDeclaredErrorCodes(codes: readonly string[]): DeclaredCodesCheck;
   checkTaskOptions(facts: TaskOptionsFacts): TaskOptionsCheck;
+  /** The `check` line of the crash rule of each stored options text, in list order. */
+  crashRuleLines(storedOptions: readonly string[]): readonly string[];
 }
 
 /** The facts of an accepted config that the app keeps. */

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, assert_never
@@ -10,6 +11,7 @@ from typing import Any, Final, assert_never
 from faults.runner.model import (
     CellKind,
     ClientKind,
+    EntryResult,
     EntrySelector,
     Err,
     Manifest,
@@ -317,6 +319,54 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
             entries=tuple(entries),
         ),
     )
+
+
+def derive_cell_kind(entries: Sequence[ManifestEntry | EntryResult]) -> CellKind:
+    """Derive a matrix cell's ``CellKind`` from every entry in that cell. Pure.
+
+    Per-client rule (``fault-matrix/README.md``):
+    - ``LINK`` only when every entry is a runnable link (``kind=LINK``, ``runner!=missing``).
+    - If any entry has ``runner=missing`` with a gap kind (``SUITE-GAP`` or ``UNMAPPED``),
+      the cell takes that gap kind (``UNMAPPED`` takes precedence over ``SUITE-GAP``).
+    - ``ROW`` / ``ROW (CALIBRATION)`` cells keep their row kind when every entry is a row
+      entry (``ROW`` / ``ROW (CALIBRATION)``, built or planned).
+    """
+    if not entries:
+        raise ValueError('cannot derive CellKind from an empty entry sequence')
+
+    missing_gap_kinds = {
+        e.kind
+        for e in entries
+        if e.runner is RunnerKind.MISSING and e.kind in (CellKind.UNMAPPED, CellKind.SUITE_GAP)
+    }
+    if missing_gap_kinds:
+        if CellKind.UNMAPPED in missing_gap_kinds:
+            return CellKind.UNMAPPED
+        return CellKind.SUITE_GAP
+
+    row_kinds = {CellKind.ROW, CellKind.ROW_CALIBRATION}
+    if all(e.kind in row_kinds for e in entries):
+        if any(e.kind is CellKind.ROW_CALIBRATION for e in entries):
+            return CellKind.ROW_CALIBRATION
+        return CellKind.ROW
+
+    if all(e.kind is CellKind.LINK and e.runner is not RunnerKind.MISSING for e in entries):
+        return CellKind.LINK
+
+    shapes = sorted({(e.runner.value, e.kind.value) for e in entries})
+    raise ValueError(
+        f'cannot derive CellKind for cell {entries[0].cell!r} from entries with shapes {shapes}',
+    )
+
+
+def cell_kinds_by_cell(
+    entries: Sequence[ManifestEntry | EntryResult],
+) -> dict[str, CellKind]:
+    """Group ``entries`` by cell and derive each cell's ``CellKind`` from all its entries. Pure."""
+    grouped: dict[str, list[ManifestEntry | EntryResult]] = {}
+    for entry in entries:
+        grouped.setdefault(entry.cell, []).append(entry)
+    return {cell: derive_cell_kind(cell_entries) for cell, cell_entries in grouped.items()}
 
 
 def select_entries(

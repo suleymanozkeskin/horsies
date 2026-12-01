@@ -87,7 +87,7 @@ pub use crate::broker::{
 };
 pub use crate::broker::{PoolProfile, PoolSettingsError, RowDecodeError};
 // The release line of a build and of a database (`BrokerError::ReleaseLineAdvanced`).
-pub use crate::broker::release_line::ReleaseLine;
+pub use crate::broker::release_line::{LineStage, ReleaseLine};
 // The node read of a task by its id: the workflow facts of the span of an
 // attempt that the worker ended, read in the handler child.
 pub use crate::broker::{
@@ -282,7 +282,7 @@ pub use crate::core::history::rerun::{
 pub use crate::core::history::rerun::{
     named_bind, named_bind_sql, positional_sql, CallerColumn, CallerRow, CallerRowRefused,
     CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,
-    StatementValue,
+    SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
 };
 // The rerun as three pure steps for a transaction that the caller owns
 // (the Python bridge's `rerun_read`, `prepare_rerun_write`,

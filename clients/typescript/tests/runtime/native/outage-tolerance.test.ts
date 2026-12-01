@@ -18,7 +18,7 @@ import { type AppConfigInput, parseAppConfig } from "../../../horsies/src/config
 import { ByteSize, OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
 import { requireDevAddon } from "../../../horsies/src/native/dev-addon.ts";
 import { coreState } from "../../../horsies/src/native/process-core/process-core.ts";
-import { checkAppConfig, checkTaskOptions, parseDeclaredErrorCodes } from "../../../horsies/src/native/sends/sends.ts";
+import { checkAppConfig, checkTaskOptions, crashRuleLines, parseDeclaredErrorCodes } from "../../../horsies/src/native/sends/sends.ts";
 import { prepareWorker } from "../../../horsies/src/native/worker/worker.ts";
 
 // The addon of these tests is the dev build that HORSIES_NATIVE_ADDON_PATH names.
@@ -26,7 +26,7 @@ void requireDevAddon();
 
 const DATABASE_URL = "postgresql://horsies@127.0.0.1:55432/horsies";
 
-const CHECKS = { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions };
+const CHECKS = { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines };
 
 /** A tolerance of 60 s with a budget of 256 MiB. */
 const TOLERATED = OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) });

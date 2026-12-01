@@ -427,9 +427,10 @@ async fn seed_running(pool: &crate::test_support::sql::TestPool, finalizing: boo
 /// `include_running`.
 async fn cancel_running(pool: &crate::test_support::sql::TestPool, task_id: Uuid) {
     let outcome: String = crate::test_support::sql::query_scalar(
-        "SELECT outcome FROM horsies_cancel_task($1, TRUE, 2)",
+        "SELECT outcome FROM horsies_cancel_task($1, TRUE, $2)",
     )
     .bind(task_id)
+    .bind(crate::broker::release_line::RELEASE_LINE.as_sql())
     .fetch_one(pool)
     .await
     .expect("cancel the running task");
