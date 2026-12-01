@@ -641,10 +641,10 @@ cell = "no-overlapping-attempts/net-cut"
 guarantee = "no-overlapping-attempts"
 client = "python"
 runner = "harness-row"
-id = "L44"
+id = "L44-net-cut"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Direct worker docker network disconnect with server keepalive off/on"
+note = "Direct worker docker network disconnect with server keepalive off/on; proves child stop before attempt 2 start and fail-closed exit"
 
 [[entry]]
 cell = "no-overlapping-attempts/peer-threshold"
@@ -864,10 +864,10 @@ cell = "crash-detected/silent-peer"
 guarantee = "crash-detected"
 client = "python"
 runner = "harness-row"
-id = "L44"
-requires = ["docker-toxiproxy"]
+id = "L44-silent-peer"
+requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
-note = "Direct worker docker network disconnect; server keepalive off (stale fallback) vs on (earlier lock release/recovery)"
+note = "Direct worker docker network disconnect; server keepalive off (4.5-5.5 min stale fallback) vs on (earlier lock release and recovery)"
 
 [[entry]]
 cell = "crash-detected/power-off"

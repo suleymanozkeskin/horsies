@@ -374,6 +374,40 @@ def terminate_app_backends(db_url: str, *, application_names: Sequence[str]) -> 
             return int(row[0]) if row is not None else 0
 
 
+def terminate_app_backends_and_wait(
+    db_url: str,
+    *,
+    application_names: Sequence[str],
+    timeout_s: float = 5.0,
+    poll_s: float = 0.1,
+) -> set[int]:
+    """Terminate matching backends and wait until they exit ``pg_stat_activity``; returns remaining PIDs."""
+    names = [name for name in application_names if name]
+    if not names:
+        return set()
+    terminate_app_backends(db_url, application_names=names)
+    deadline = time.monotonic() + timeout_s
+    remaining: set[int] = set()
+    while True:
+        remaining = set()
+        for app_name in names:
+            remaining |= list_app_backend_pids(db_url, application_name=app_name)
+        if not remaining or time.monotonic() >= deadline:
+            return remaining
+        time.sleep(poll_s)
+
+
+def fetch_pg_clock_epoch(db_url: str) -> float:
+    """Read PostgreSQL server wall-clock epoch seconds via ``clock_timestamp()``."""
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SELECT EXTRACT(EPOCH FROM clock_timestamp())')
+            row = cur.fetchone()
+            if row is None or row[0] is None:
+                raise RuntimeError('PostgreSQL clock_timestamp() returned no row')
+            return float(row[0])
+
+
 def list_advisory_lock_backend_pids(
     db_url: str,
     *,
@@ -397,22 +431,28 @@ def list_advisory_lock_backend_pids(
             return {int(r[0]) for r in cur.fetchall()}
 
 
-_PG_DURATION_RE: Final = re.compile(r'^\s*(\d+)\s*(ms|s|min|h|d)?\s*$')
-_PG_DURATION_UNIT_TO_MS: Final[dict[str, int]] = {
-    'ms': 1,
-    's': 1_000,
-    'min': 60_000,
-    'h': 3_600_000,
-    'd': 86_400_000,
+_PG_DURATION_RE: Final = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?\s*$')
+_PG_DURATION_UNIT_TO_MS: Final[dict[str, float]] = {
+    'us': 0.001,
+    'ms': 1.0,
+    's': 1_000.0,
+    'min': 60_000.0,
+    'h': 3_600_000.0,
+    'd': 86_400_000.0,
 }
+DEFAULT_OS_TCP_KEEPALIVE_MIN_IDLE_MS: Final = 3_600_000.0
 
 
-def parse_pg_duration_ms(raw: str, *, default_unit: str = 'ms') -> int:
-    """Parse PostgreSQL ``SHOW`` duration strings (e.g. ``'0'``, ``'10s'``, ``'10000ms'``) to ms. Pure."""
+class ServerKeepaliveResetError(RuntimeError):
+    """Raised when resetting PostgreSQL server TCP keepalive GUCs fails or does not take effect."""
+
+
+def parse_pg_duration_ms(raw: str, *, default_unit: str = 'ms') -> float:
+    """Parse PostgreSQL ``SHOW`` duration strings (e.g. ``'0'``, ``'500us'``, ``'1.5s'``) to ms. Pure."""
     match = _PG_DURATION_RE.match(raw)
     if match is None:
         raise ValueError(f'Unparseable PostgreSQL duration value: {raw!r}')
-    value = int(match.group(1))
+    value = float(match.group(1))
     unit = match.group(2) or default_unit
     factor = _PG_DURATION_UNIT_TO_MS.get(unit)
     if factor is None:
@@ -422,16 +462,21 @@ def parse_pg_duration_ms(raw: str, *, default_unit: str = 'ms') -> int:
 
 @dataclass(frozen=True, slots=True)
 class ServerTcpKeepaliveSettings:
-    """Effective server-side TCP keepalive / user-timeout values reported on a TCP session."""
+    """Effective server-side TCP keepalive / user-timeout values in milliseconds."""
 
-    idle_s: int
-    interval_s: int
+    idle_ms: float
+    interval_ms: float
     count: int
-    user_timeout_ms: int
+    user_timeout_ms: float
 
 
 def read_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
-    """Open a fresh TCP connection to PostgreSQL and read effective TCP keepalive settings."""
+    """Open a fresh harness TCP connection to PostgreSQL and read effective TCP keepalives.
+
+    This proves the reloaded server GUC values on a fresh harness TCP session;
+    application to the worker's own backend is confirmed separately by the
+    measured advisory-lock release during the disconnect.
+    """
     with psycopg.connect(db_url, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute('SHOW tcp_keepalives_idle')
@@ -443,8 +488,8 @@ def read_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
             cur.execute('SHOW tcp_user_timeout')
             user_timeout_raw = str((cur.fetchone() or ('0',))[0])
     return ServerTcpKeepaliveSettings(
-        idle_s=parse_pg_duration_ms(idle_raw, default_unit='s') // 1_000,
-        interval_s=parse_pg_duration_ms(interval_raw, default_unit='s') // 1_000,
+        idle_ms=parse_pg_duration_ms(idle_raw, default_unit='s'),
+        interval_ms=parse_pg_duration_ms(interval_raw, default_unit='s'),
         count=int(count_raw.strip()),
         user_timeout_ms=parse_pg_duration_ms(user_timeout_raw, default_unit='ms'),
     )
@@ -458,7 +503,11 @@ def configure_server_tcp_keepalives(
     count: int,
     user_timeout_ms: int,
 ) -> ServerTcpKeepaliveSettings:
-    """Apply server-side PostgreSQL TCP keepalive settings via ``ALTER SYSTEM`` + reload."""
+    """Apply server-side PostgreSQL TCP keepalive settings via ``ALTER SYSTEM`` + reload.
+
+    Writes ``postgresql.auto.conf`` on the shared server, reloads configuration,
+    and reads back the effective settings on a fresh harness TCP session.
+    """
     if idle_s < 0 or interval_s < 0 or count < 0 or user_timeout_ms < 0:
         raise ValueError(
             f'TCP keepalive values must be non-negative: '
@@ -479,15 +528,33 @@ def configure_server_tcp_keepalives(
 
 
 def reset_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
-    """Reset PostgreSQL server-side TCP keepalive settings to defaults and reload."""
-    with psycopg.connect(db_url, autocommit=True) as conn:
-        with conn.cursor() as cur:
-            cur.execute('ALTER SYSTEM RESET tcp_keepalives_idle')
-            cur.execute('ALTER SYSTEM RESET tcp_keepalives_interval')
-            cur.execute('ALTER SYSTEM RESET tcp_keepalives_count')
-            cur.execute('ALTER SYSTEM RESET tcp_user_timeout')
-            cur.execute('SELECT pg_reload_conf()')
-            row = cur.fetchone()
-            if not (row and row[0] is True):
-                raise RuntimeError(f'pg_reload_conf() returned {row!r} after ALTER SYSTEM RESET')
-    return read_server_tcp_keepalives(db_url)
+    """Reset PostgreSQL server-side TCP keepalive GUCs to defaults, reload, and verify."""
+    try:
+        with psycopg.connect(db_url, autocommit=True) as conn:
+            with conn.cursor() as cur:
+                cur.execute('ALTER SYSTEM RESET tcp_keepalives_idle')
+                cur.execute('ALTER SYSTEM RESET tcp_keepalives_interval')
+                cur.execute('ALTER SYSTEM RESET tcp_keepalives_count')
+                cur.execute('ALTER SYSTEM RESET tcp_user_timeout')
+                cur.execute('SELECT pg_reload_conf()')
+                row = cur.fetchone()
+                if not (row and row[0] is True):
+                    raise RuntimeError(
+                        f'pg_reload_conf() returned {row!r} after ALTER SYSTEM RESET',
+                    )
+        effective = read_server_tcp_keepalives(db_url)
+    except Exception as exc:
+        raise ServerKeepaliveResetError(
+            f'Failed to reset PostgreSQL server TCP keepalive settings: {exc}',
+        ) from exc
+
+    if (
+        effective.idle_ms < DEFAULT_OS_TCP_KEEPALIVE_MIN_IDLE_MS
+        or effective.user_timeout_ms != 0.0
+    ):
+        raise ServerKeepaliveResetError(
+            'PostgreSQL server TCP keepalive reset did not restore defaults: '
+            f'effective={effective!r} '
+            f'(expected idle_ms >= {DEFAULT_OS_TCP_KEEPALIVE_MIN_IDLE_MS} and user_timeout_ms == 0)',
+        )
+    return effective

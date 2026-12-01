@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final, assert_never
 
+from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.report import Verdict
 
 
@@ -1416,39 +1417,60 @@ def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L44: Direct worker network disconnect (server keepalive on/off)
+# L44-net-cut & L44-silent-peer: Direct worker network disconnect
 # --------------------------------------------------------------------------- #
+
+L44_DOC_LIMIT_REF: Final = 'website/src/content/docs/workers/heartbeats-recovery.md:235'
+L44_HARNESS_KILL_EXIT_CODE: Final = 137
 
 
 @dataclass(frozen=True, slots=True)
 class L44SubcaseObservation:
-    """One subcase of Row L44 (server keepalive OFF or ON under network disconnect)."""
+    """One subcase of L44 (PostgreSQL server keepalive OFF or ON under network disconnect).
+
+    Clocks:
+    - ``child_gone_db_s`` and ``attempt2_start_db_s`` are both PostgreSQL server
+      wall-clock epoch seconds (``clock_timestamp()`` / ``horsies_task_attempts.started_at``).
+    - ``time_to_recovery_s`` is PostgreSQL server clock delta
+      (``attempt1.finished_at - t_fault_db_s``).
+    - ``child_stopped_after_fault_s``, ``time_to_worker_exit_s``, and
+      ``server_lock_release_s`` are runner host ``time.monotonic()`` deltas from
+      fault injection.
+    """
 
     case_id: str
     server_keepalive_enabled: bool
     network_disconnected_proven: bool
     server_keepalive_config_proven: bool
+    client_tcp_config_proven: bool
     advisory_lock_held_before_cut: bool
     liveness_path_reachable: bool
     worker_exited_during_fault: bool
     worker_exit_code: int | None
     time_to_worker_exit_s: float | None
     worker_exit_upper_bound_s: float
-    child_process_gone_during_fault: bool
-    attempt1_finished_normally: bool
+    child_state_during_fault: ChildProcState
+    child_gone_before_reconnect: bool
+    child_gone_db_s: float | None
+    attempt2_start_db_s: float | None
+    stop_before_start_min_margin_s: float
+    attempt1_recovered_as_crashed: bool
     child_stopped_after_fault_s: float | None
     child_kill_upper_bound_s: float
     reaper_running_after_fault: bool
-    recovered_status: str
+    recovered: bool
+    recovered_status: str | None
     attempts: tuple[int, ...]
-    zero_overlap: bool
     fenced_commits: tuple[int, ...]
     server_lock_released_before_recovery: bool
     server_lock_release_s: float | None
     server_lock_release_bound_s: float
-    time_to_recovery_s: float
-    recovery_lower_bound_s: float
-    recovery_upper_bound_s: float
+    time_to_recovery_s: float | None
+    doc_recovery_lower_bound_s: float
+    doc_recovery_upper_bound_s: float
+    recovery_slack_lower_s: float
+    recovery_slack_upper_s: float
+    setup_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1459,59 +1481,89 @@ class L44Observation:
     expect_keepalive_on_faster_recovery: bool
 
 
+def _l44_stop_before_start_gap_s(sub: L44SubcaseObservation) -> float | None:
+    if sub.child_gone_db_s is None or sub.attempt2_start_db_s is None:
+        return None
+    return round(sub.attempt2_start_db_s - sub.child_gone_db_s, 3)
+
+
 def _l44_subcase_proof_label(sub: L44SubcaseObservation) -> str:
     lock_part = (
         f'lock_released@{sub.server_lock_release_s}s'
         if sub.server_lock_released_before_recovery
         else 'lock_held_past_recovery=True'
     )
+    stop_gap = _l44_stop_before_start_gap_s(sub)
     return (
         f'{sub.case_id}:disconnected={sub.network_disconnected_proven},'
         f'ka_cfg={sub.server_keepalive_config_proven},'
+        f'client_tcp_cfg={sub.client_tcp_config_proven},'
         f'{lock_part},'
+        f'child_state={sub.child_state_during_fault.value},'
+        f'gone_before_reconnect={sub.child_gone_before_reconnect},'
+        f'stop_to_a2_start={stop_gap}s,'
         f'exit={sub.worker_exit_code}@{sub.time_to_worker_exit_s}s,'
         f'child_stop=+{sub.child_stopped_after_fault_s}s,'
         f'recovery={sub.time_to_recovery_s}s'
     )
 
 
-def decide_l44_verdict(obs: L44Observation) -> VerdictDecision:
-    """Decide L44 verdict across server-keepalive OFF and ON direct-worker disconnects. Pure."""
+def decide_l44_net_cut_verdict(obs: L44Observation) -> VerdictDecision:
+    """Decide ``L44-net-cut`` (``no-overlapping-attempts/net-cut``). Pure.
+
+    Proves strictly from public observables (real ``/proc/<pid>/status`` samples,
+    container exit status, PostgreSQL server timestamps, public ``TaskDetail``,
+    and the external fenced store) that the disconnected direct worker kills its
+    held child before network reconnect and before attempt 2 starts
+    (``attempt2.started_at - child_gone_db_s >= stop_before_start_min_margin_s``),
+    exits fail-closed within bound, and commits at most once to the fenced store
+    across both server-keepalive OFF and ON subcases.
+    """
     if not obs.subcases:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    if any(sub.setup_failed for sub in obs.subcases):
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
 
     off_cases = [sub for sub in obs.subcases if not sub.server_keepalive_enabled]
     on_cases = [sub for sub in obs.subcases if sub.server_keepalive_enabled]
     if len(off_cases) != 1 or len(on_cases) != 1:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
-    # Fault proof checked BEFORE RED so environment/setup faults stay INCONCLUSIVE.
     for sub in obs.subcases:
         if not (
             sub.network_disconnected_proven
             and sub.server_keepalive_config_proven
+            and sub.client_tcp_config_proven
             and sub.advisory_lock_held_before_cut
+            and sub.reaper_running_after_fault
         ):
             return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if not sub.server_keepalive_enabled and sub.server_lock_released_before_recovery:
-            # Server dropped the lock even with keepalives OFF -> not a silent cut.
+        if sub.worker_exit_code == L44_HARNESS_KILL_EXIT_CODE:
             return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if sub.server_keepalive_enabled and (
-            not sub.server_lock_released_before_recovery
-            or sub.server_lock_release_s is None
-            or sub.server_lock_release_s > sub.server_lock_release_bound_s
+        if sub.child_state_during_fault in (
+            ChildProcState.NOT_SAMPLED,
+            ChildProcState.PROBE_FAILED,
         ):
-            # PostgreSQL server keepalives did not reap the dead backend within bound.
             return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     proof = ';'.join(_l44_subcase_proof_label(sub) for sub in obs.subcases)
 
     for sub in obs.subcases:
+        child_gone_proven = sub.child_state_during_fault in (
+            ChildProcState.GONE,
+            ChildProcState.STOPPED_OR_ZOMBIE,
+        )
         child_killed_in_bounds = (
-            sub.child_process_gone_during_fault
-            and not sub.attempt1_finished_normally
+            child_gone_proven
+            and sub.child_gone_before_reconnect
+            and sub.attempt1_recovered_as_crashed
             and sub.child_stopped_after_fault_s is not None
             and 0.0 <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
+        )
+        stop_gap_s = _l44_stop_before_start_gap_s(sub)
+        stop_before_start_ok = (
+            stop_gap_s is not None
+            and stop_gap_s >= sub.stop_before_start_min_margin_s
         )
         allowed_codes = {79} if sub.liveness_path_reachable else FAIL_CLOSED_EXIT_CODES
         worker_exit_ok = (
@@ -1521,23 +1573,97 @@ def decide_l44_verdict(obs: L44Observation) -> VerdictDecision:
             and 0.0 <= sub.time_to_worker_exit_s <= sub.worker_exit_upper_bound_s
         )
         recovered_ok = (
-            sub.recovered_status == 'COMPLETED'
+            sub.recovered
+            and sub.recovered_status == 'COMPLETED'
             and sub.attempts == (1, 2)
-            and sub.reaper_running_after_fault
             and sub.fenced_commits == (2,)
-            and sub.recovery_lower_bound_s <= sub.time_to_recovery_s <= sub.recovery_upper_bound_s
         )
-        if not (child_killed_in_bounds and worker_exit_ok and recovered_ok and sub.zero_overlap):
+        if not (child_killed_in_bounds and stop_before_start_ok and worker_exit_ok and recovered_ok):
             return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+def decide_l44_silent_peer_verdict(obs: L44Observation) -> VerdictDecision:
+    """Decide ``L44-silent-peer`` (``crash-detected/silent-peer``). Pure.
+
+    Evaluates server advisory-lock retention (OFF) vs release (ON), recovery
+    time against the exact documented window (``AMBER`` with ``L44_DOC_LIMIT_REF``
+    if within the separate operational slack band, ``RED`` outside it), and
+    ON < OFF ordering when the profile allows liveness-gone recovery to beat
+    ``running_stale_threshold_ms``. When the profile cannot exercise ON < OFF
+    ordering (e.g. ``fast`` where compiled ``OWNER_GONE_SPAN = 75 s > 50 s``),
+    real recovery/window failures still return ``RED`` while otherwise passing
+    runs return ``INCONCLUSIVE`` (never claiming ``GREEN`` for an unexercised
+    clause).
+    """
+    if not obs.subcases:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    if any(sub.setup_failed for sub in obs.subcases):
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
+
+    off_cases = [sub for sub in obs.subcases if not sub.server_keepalive_enabled]
+    on_cases = [sub for sub in obs.subcases if sub.server_keepalive_enabled]
+    if len(off_cases) != 1 or len(on_cases) != 1:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    for sub in obs.subcases:
+        if not (
+            sub.network_disconnected_proven
+            and sub.server_keepalive_config_proven
+            and sub.client_tcp_config_proven
+            and sub.advisory_lock_held_before_cut
+            and sub.reaper_running_after_fault
+        ):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if not sub.server_keepalive_enabled and sub.server_lock_released_before_recovery:
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        if sub.server_keepalive_enabled and (
+            not sub.server_lock_released_before_recovery
+            or sub.server_lock_release_s is None
+            or sub.server_lock_release_s > sub.server_lock_release_bound_s
+        ):
+            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = ';'.join(_l44_subcase_proof_label(sub) for sub in obs.subcases)
+    used_slack = False
+
+    for sub in obs.subcases:
+        if not (
+            sub.recovered
+            and sub.recovered_status == 'COMPLETED'
+            and sub.attempts == (1, 2)
+            and sub.attempt1_recovered_as_crashed
+            and sub.time_to_recovery_s is not None
+        ):
+            return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        t_rec = sub.time_to_recovery_s
+        slack_lo = max(0.0, sub.doc_recovery_lower_bound_s - sub.recovery_slack_lower_s)
+        slack_hi = sub.doc_recovery_upper_bound_s + sub.recovery_slack_upper_s
+        if not (slack_lo <= t_rec <= slack_hi):
+            return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+        if not (sub.doc_recovery_lower_bound_s <= t_rec <= sub.doc_recovery_upper_bound_s):
+            used_slack = True
 
     keepalive_off = off_cases[0]
     keepalive_on = on_cases[0]
-    if (
-        obs.expect_keepalive_on_faster_recovery
-        and keepalive_on.time_to_recovery_s >= keepalive_off.time_to_recovery_s
-    ):
+    if not obs.expect_keepalive_on_faster_recovery:
+        # Profile cannot exercise the ON-faster-than-OFF recovery clause because
+        # compiled OWNER_GONE_SPAN exceeds running_stale_s -> INCONCLUSIVE.
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
+
+    assert keepalive_on.time_to_recovery_s is not None
+    assert keepalive_off.time_to_recovery_s is not None
+    if keepalive_on.time_to_recovery_s >= keepalive_off.time_to_recovery_s:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
 
+    if used_slack:
+        return VerdictDecision(
+            verdict=Verdict.AMBER,
+            fault_proof=proof,
+            doc_limit_ref=L44_DOC_LIMIT_REF,
+            all_doc_limit_refs=(L44_DOC_LIMIT_REF,),
+        )
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 
@@ -1551,10 +1677,15 @@ class L44SocketObservation:
     """Client-side dead-socket detection bounds under direct network disconnect."""
 
     network_disconnected_proven: bool
+    server_keepalive_off_proven: bool
+    client_tcp_config_proven: bool
     backends_connected_before_cut: bool
     established_sockets_before_cut: int
+    active_write_succeeded_after_cut: bool
     active_write_failed: bool
     active_write_retryable: bool | None
+    active_write_is_connection_error: bool
+    write_socket_gone_on_error: bool
     write_detect_s: float | None
     write_min_s: float
     write_max_s: float
@@ -1563,19 +1694,28 @@ class L44SocketObservation:
     idle_detect_since_cut_s: float | None
     idle_min_s: float
     idle_max_s: float
+    setup_failed: bool = False
 
 
 def decide_l44_socket_verdict(obs: L44SocketObservation) -> VerdictDecision:
     """Decide L44-socket verdict against the stated 30-40 s client detection window. Pure."""
+    if obs.setup_failed:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED)
     if not (
         obs.network_disconnected_proven
+        and obs.server_keepalive_off_proven
+        and obs.client_tcp_config_proven
         and obs.backends_connected_before_cut
         and obs.established_sockets_before_cut >= 2
     ):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
-    # An immediate error/drop below the silent-cut floors means the peer or kernel
-    # reset the socket instead of dropping packets silently -> INCONCLUSIVE.
+    # A query succeeding after disconnect proves the network cut did not hold -> INCONCLUSIVE.
+    if obs.active_write_succeeded_after_cut:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    # An error/drop below the silent-cut floors means an immediate reset or early
+    # pool-checkout timeout occurred rather than a silent socket timeout -> INCONCLUSIVE.
     if obs.write_detect_s is not None and obs.write_detect_s < obs.write_min_s:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
     if (
@@ -1586,8 +1726,12 @@ def decide_l44_socket_verdict(obs: L44SocketObservation) -> VerdictDecision:
 
     proof = (
         f'network_disconnected={obs.network_disconnected_proven},'
+        f'server_ka_off={obs.server_keepalive_off_proven},'
+        f'client_tcp_cfg={obs.client_tcp_config_proven},'
         f'established_sockets={obs.established_sockets_before_cut},'
         f'write_detect_s={obs.write_detect_s},'
+        f'write_conn_err={obs.active_write_is_connection_error},'
+        f'write_sock_gone={obs.write_socket_gone_on_error},'
         f'idle_detect_last_pkt_s={obs.idle_detect_since_last_pkt_s},'
         f'idle_detect_cut_s={obs.idle_detect_since_cut_s}'
     )
@@ -1595,6 +1739,8 @@ def decide_l44_socket_verdict(obs: L44SocketObservation) -> VerdictDecision:
     write_ok = (
         obs.active_write_failed
         and obs.active_write_retryable is True
+        and obs.active_write_is_connection_error
+        and obs.write_socket_gone_on_error
         and obs.write_detect_s is not None
         and obs.write_min_s <= obs.write_detect_s <= obs.write_max_s
     )

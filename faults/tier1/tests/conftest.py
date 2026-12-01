@@ -28,6 +28,7 @@ from faults.tier1.app.config import (
     validate_session_url_for_profile,
 )
 from faults.tier1.harness.db import (
+    ServerKeepaliveResetError,
     ensure_external_tables,
     reset_server_tcp_keepalives,
     truncate_all,
@@ -85,14 +86,30 @@ DIRECT_NETWORK_SERVICES: Final[tuple[str, ...]] = (
 )
 
 
-def _stop_optional_client_services(docker: DockerCtl) -> None:
-    """Reconnect detached direct services and stop optional containers when present."""
+class DirectNetworkCleanupError(RuntimeError):
+    """Raised when reconnecting detached direct-network services fails."""
+
+
+def _ensure_direct_services_connected(docker: DockerCtl, *, phase: str) -> None:
+    """Reconnect any detached direct-network containers; fail closed with cause."""
+    errors: list[tuple[str, Exception]] = []
     for svc in DIRECT_NETWORK_SERVICES:
         try:
             if docker.has_service(svc):
                 docker.ensure_connected_to_network(svc)
-        except Exception:
-            pass
+        except Exception as exc:
+            errors.append((svc, exc))
+    if errors:
+        first_svc, first_exc = errors[0]
+        summary = '; '.join(f'{svc}: {exc}' for svc, exc in errors)
+        raise DirectNetworkCleanupError(
+            f'Failed to reconnect direct-network services during {phase} '
+            f'(first={first_svc!r}): {summary}',
+        ) from first_exc
+
+
+def _stop_optional_client_services(docker: DockerCtl) -> None:
+    """Stop optional multi-client / direct containers when present in the Compose project."""
     for svc in OPTIONAL_CLIENT_SERVICES:
         try:
             if docker.has_service(svc):
@@ -743,10 +760,16 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     finally:
         _ACTIVE_ENV = None
         unpause_err: PostgresUnpauseError | None = None
+        net_err: DirectNetworkCleanupError | None = None
+        ka_err: ServerKeepaliveResetError | None = None
         try:
             _ensure_postgres_unpaused(docker, phase='session_teardown')
         except PostgresUnpauseError as exc:
             unpause_err = exc
+        try:
+            _ensure_direct_services_connected(docker, phase='session_teardown')
+        except DirectNetworkCleanupError as exc:
+            net_err = exc
         for svc in ('worker', 'reaper'):
             try:
                 docker.ensure_stopped(svc)
@@ -755,8 +778,8 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         _stop_optional_client_services(docker)
         try:
             reset_server_tcp_keepalives(direct_db_url)
-        except Exception:
-            pass
+        except ServerKeepaliveResetError as exc:
+            ka_err = exc
         try:
             toxiproxy.reset_all()
         except Exception:
@@ -768,6 +791,10 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
         reporter.flush()
         if unpause_err is not None:
             raise unpause_err
+        if net_err is not None:
+            raise net_err
+        if ka_err is not None:
+            raise ka_err
 
 
 @pytest_asyncio.fixture(autouse=True, loop_scope='session')
@@ -792,11 +819,13 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         source='worker session URL',
     )
     _ensure_postgres_unpaused(fault_env.docker, phase='test_setup')
+    _ensure_direct_services_connected(fault_env.docker, phase='test_setup')
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
     fault_env.docker.ensure_stopped('reaper')
     _stop_optional_client_services(fault_env.docker)
     wait_postgres(fault_env.direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
+    reset_server_tcp_keepalives(fault_env.direct_db_url)
     truncate_all(fault_env.direct_db_url)
     if fault_env.shared_dir.exists():
         for child in fault_env.shared_dir.iterdir():
@@ -806,13 +835,27 @@ async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]
         yield
     finally:
         unpause_err: PostgresUnpauseError | None = None
+        net_err: DirectNetworkCleanupError | None = None
+        ka_err: ServerKeepaliveResetError | None = None
         try:
             _ensure_postgres_unpaused(fault_env.docker, phase='test_teardown')
         except PostgresUnpauseError as exc:
             unpause_err = exc
+        try:
+            _ensure_direct_services_connected(fault_env.docker, phase='test_teardown')
+        except DirectNetworkCleanupError as exc:
+            net_err = exc
         fault_env.toxiproxy.reset_all()
         fault_env.docker.ensure_stopped('worker')
         fault_env.docker.ensure_stopped('reaper')
         _stop_optional_client_services(fault_env.docker)
+        try:
+            reset_server_tcp_keepalives(fault_env.direct_db_url)
+        except ServerKeepaliveResetError as exc:
+            ka_err = exc
         if unpause_err is not None:
             raise unpause_err
+        if net_err is not None:
+            raise net_err
+        if ka_err is not None:
+            raise ka_err

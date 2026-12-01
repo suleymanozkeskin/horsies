@@ -1,25 +1,38 @@
 """Black-box client probe for Row L44-socket (silent dead-socket detection).
 
 Runs inside the ``client-direct`` container (direct TCP to ``postgres:5432``)
-with default ``Horsies`` ``PostgresConfig`` socket settings
-(``tcp_keepalives=(30s, 10s, 3)``, ``tcp_user_timeout=30000ms``):
+with default ``Horsies`` ``PostgresConfig`` socket settings imported from
+``horsies.core.defaults`` and ``horsies.core.models.broker``
+(``DEFAULT_KEEPALIVE_IDLE_SECONDS``, ``DEFAULT_KEEPALIVE_INTERVAL_SECONDS``,
+``DEFAULT_KEEPALIVE_PROBES``, and ``DEFAULT_TCP_USER_TIMEOUT_MS``):
 
 1. Opens two single-connection ``Horsies`` clients:
    - ``app_idle`` (``application_name=fault_l44_client_idle``) warmed via a
-     public ``list_schedules`` call, then held completely idle.
+     public ``list_schedules`` call, then held completely idle. Note that
+     ``t_idle_last_pkt`` is recorded immediately upon return of the warm call
+     (milliseconds after the final wire packet). ``DEFAULT_POOL_RECYCLE_S``
+     (1800 s) is far above ``DEFAULT_DETECT_TIMEOUT_S`` (60 s), so pool
+     recycling cannot close ``idle_local_port`` during observation.
    - ``app_write`` (``application_name=fault_l44_client_write``,
-     ``pool_pre_ping=False``) warmed via a public ``list_schedules`` call.
+     ``pool_pre_ping=False``, ``pool_timeout_seconds=PROBE_WRITE_POOL_TIMEOUT_S``)
+     warmed via a public ``list_schedules`` call. ``list_schedules`` runs a
+     single ``broker.query_main`` statement with no client retry loop
+     (``outage_tolerance`` governs worker held ends and liveness, not
+     monitoring queries). Because ``query_main`` uses
+     ``WorkDeadline::caller_work(pool_timeout_seconds)`` as its statement
+     deadline, ``PROBE_WRITE_POOL_TIMEOUT_S`` is set strictly ABOVE the ~30 s
+     ``DEFAULT_TCP_USER_TIMEOUT_MS`` window (45 s > 36 s upper bound) so
+     neither the statement deadline nor a pool-checkout timeout can preempt or
+     masquerade as the ~30 s ``TCP_USER_TIMEOUT`` socket failure (any timeout
+     firing at 45 s exceeds the 36 s upper bound -> ``RED``, and any early
+     failure below 25 s -> ``INCONCLUSIVE``). In addition we verify
+     ``CoreConnectionError`` and confirm ``write_local_port`` left
+     ``ESTABLISHED`` in ``/proc/net/tcp``.
 2. Captures each client's ESTABLISHED local TCP port to port 5432 from
    ``/proc/net/tcp`` and writes ``ready.json`` to ``/fault-shared/<run_id>/``.
 3. Waits for the ``cut_go`` gate written after ``docker network disconnect``.
-4. Concurrently measures:
-   - Active write detection: time until ``list_schedules(app_write)`` returns
-     an error after writing onto the silently dead socket (``TCP_USER_TIMEOUT``
-     ~30 s).
-   - Idle socket detection: time until ``app_idle``'s socket leaves
-     ``ESTABLISHED`` (state ``01``) in ``/proc/net/tcp`` (``tcp_keepalives``
-     30 s idle + 10 s interval capped by ``TCP_USER_TIMEOUT`` -> ~40 s).
-5. Writes ``result.json`` atomically to ``/fault-shared/<run_id>/``.
+4. Concurrently measures active-write failure and idle-socket drop and writes
+   ``result.json`` atomically to ``/fault-shared/<run_id>/``.
 """
 
 from __future__ import annotations
@@ -44,6 +57,13 @@ from horsies import (
     OutageTolerance,
     PostgresConfig,
 )
+from horsies._core import CoreConnectionError
+from horsies.core.defaults import DEFAULT_POOL_RECYCLE_S, DEFAULT_TCP_USER_TIMEOUT_MS
+from horsies.core.models.broker import (
+    DEFAULT_KEEPALIVE_IDLE_SECONDS,
+    DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    DEFAULT_KEEPALIVE_PROBES,
+)
 from horsies.monitoring import MonitoringQueryDatabaseOperationFailed, list_schedules
 
 PROC_NET_TCP_PATH: Final = Path('/proc/net/tcp')
@@ -55,8 +75,38 @@ DEFAULT_GATE_TIMEOUT_S: Final = 60.0
 DEFAULT_DETECT_TIMEOUT_S: Final = 65.0
 PROBE_OUTAGE_TOLERANCE_S: Final = 8
 PROBE_HELD_BUDGET_MIB: Final = 32
+PROBE_IDEMPOTENCY_KEY_HORIZON_DAYS: Final = 1
+# WorkDeadline::caller_work(pool_timeout_seconds) bounds monitoring query_main
+# statements, so set pool_timeout_seconds strictly ABOVE DEFAULT_TCP_USER_TIMEOUT_S
+# (and above CLIENT_WRITE_DETECT_MAX_S = 36 s) so the statement deadline never
+# preempts TCP_USER_TIMEOUT and a 45 s pool/statement timeout cannot masquerade
+# as a ~30 s socket failure.
+PROBE_WRITE_POOL_TIMEOUT_S: Final = 45
 IDLE_APP_NAME: Final = 'fault_l44_client_idle'
 WRITE_APP_NAME: Final = 'fault_l44_client_write'
+
+# Derived default client socket bounds from product constants.
+DEFAULT_TCP_USER_TIMEOUT_S: Final = DEFAULT_TCP_USER_TIMEOUT_MS / 1_000.0
+# On Linux with keepalives on (30 s idle, 10 s interval, 3 probes) and
+# TCP_USER_TIMEOUT = 30 s, the first keepalive probe fires at idle (30 s) and
+# the next probe at idle + interval (40 s) exceeds TCP_USER_TIMEOUT and drops
+# the socket (~40 s instead of 30 + 10*3 = 60 s).
+EXPECTED_IDLE_DETECT_S: Final = float(
+    min(
+        DEFAULT_KEEPALIVE_IDLE_SECONDS
+        + DEFAULT_KEEPALIVE_INTERVAL_SECONDS * DEFAULT_KEEPALIVE_PROBES,
+        max(DEFAULT_KEEPALIVE_IDLE_SECONDS, int(DEFAULT_TCP_USER_TIMEOUT_S))
+        + DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    ),
+)
+
+# Guard invariants: the caller_work statement deadline exceeds TCP_USER_TIMEOUT,
+# the probe wait budget exceeds both socket timeouts, and pool recycling cannot
+# close the idle connection during observation.
+assert PROBE_WRITE_POOL_TIMEOUT_S > DEFAULT_TCP_USER_TIMEOUT_S
+assert DEFAULT_DETECT_TIMEOUT_S > PROBE_WRITE_POOL_TIMEOUT_S
+assert DEFAULT_DETECT_TIMEOUT_S > EXPECTED_IDLE_DETECT_S
+assert DEFAULT_POOL_RECYCLE_S > DEFAULT_DETECT_TIMEOUT_S
 
 
 def parse_proc_net_tcp_established_ports(
@@ -133,6 +183,7 @@ async def _run_probe(
                 max_overflow=0,
             ),
             database_outage_tolerance=tolerance,
+            idempotency_key_horizon=timedelta(days=PROBE_IDEMPOTENCY_KEY_HORIZON_DAYS),
         ),
     )
     idle_warm = await list_schedules(app_idle)
@@ -155,8 +206,10 @@ async def _run_probe(
                 pool_size=1,
                 max_overflow=0,
                 pool_pre_ping=False,
+                pool_timeout_seconds=PROBE_WRITE_POOL_TIMEOUT_S,
             ),
             database_outage_tolerance=tolerance,
+            idempotency_key_horizon=timedelta(days=PROBE_IDEMPOTENCY_KEY_HORIZON_DAYS),
         ),
     )
     write_warm = await list_schedules(app_write)
@@ -180,6 +233,10 @@ async def _run_probe(
             'established_sockets_before_cut': len(idle_ports | write_ports),
             'idle_app_name': IDLE_APP_NAME,
             'write_app_name': WRITE_APP_NAME,
+            'idle_tcp_connect_args': app_idle.config.database.tcp_connect_args(),
+            'write_tcp_connect_args': app_write.config.database.tcp_connect_args(),
+            'pool_timeout_seconds': PROBE_WRITE_POOL_TIMEOUT_S,
+            'pool_recycle_seconds': DEFAULT_POOL_RECYCLE_S,
             'ts_wall': time.time(),
         },
     )
@@ -202,34 +259,52 @@ async def _run_probe(
             )
         except TimeoutError:
             return {
+                'active_write_succeeded_after_cut': False,
                 'active_write_failed': False,
                 'active_write_retryable': None,
+                'active_write_cause_class': None,
+                'active_write_is_connection_error': False,
+                'write_socket_gone_on_error': write_local_port not in read_established_pg_ports(),
                 'write_detect_s': None,
                 'write_timed_out': True,
                 'error': f'list_schedules timed out after {detect_timeout_s}s',
             }
         elapsed = round(time.monotonic() - t_write_start, 2)
+        socket_gone = write_local_port not in read_established_pg_ports()
         match res:
             case Ok():
                 return {
+                    'active_write_succeeded_after_cut': True,
                     'active_write_failed': False,
                     'active_write_retryable': None,
+                    'active_write_cause_class': None,
+                    'active_write_is_connection_error': False,
+                    'write_socket_gone_on_error': socket_gone,
                     'write_detect_s': elapsed,
                     'write_timed_out': False,
                     'error': None,
                 }
             case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
+                cause = err.cause
                 return {
+                    'active_write_succeeded_after_cut': False,
                     'active_write_failed': True,
                     'active_write_retryable': bool(err.retryable),
+                    'active_write_cause_class': type(cause).__name__,
+                    'active_write_is_connection_error': isinstance(cause, CoreConnectionError),
+                    'write_socket_gone_on_error': socket_gone,
                     'write_detect_s': elapsed,
                     'write_timed_out': False,
-                    'error': repr(err),
+                    'error': f'{err!r} cause={type(cause).__name__}',
                 }
             case Err(err_value=other):
                 return {
+                    'active_write_succeeded_after_cut': False,
                     'active_write_failed': True,
                     'active_write_retryable': None,
+                    'active_write_cause_class': type(other).__name__,
+                    'active_write_is_connection_error': False,
+                    'write_socket_gone_on_error': socket_gone,
                     'write_detect_s': elapsed,
                     'write_timed_out': False,
                     'error': repr(other),
