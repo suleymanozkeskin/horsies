@@ -161,7 +161,15 @@ export class TestProcess {
 
   /** Kill the process and every process of its group with `SIGKILL`: the crash of a worker. Does not wait. */
   killGroup(): void {
-    killGroupOf(this.pid);
+    const killed = killGroupOf(this.pid);
+
+    // Each outcome leaves no live process in the group: the caller waits for the exit.
+    switch (killed.kind) {
+      case "sent":
+      case "groupEnded":
+      case "onlyEndedMembers":
+        return;
+    }
   }
 
   /** Stop the process: `SIGTERM`, the exit within `STOP_WAIT_MS`, else `SIGKILL` to the group. */
@@ -174,25 +182,45 @@ export class TestProcess {
 
     const stopped = await this.waitExit(STOP_WAIT_MS);
 
-    if (stopped.kind !== "running") {
-      killGroupOf(this.pid);
+    // The group kill ends what the process left in its group; each outcome leaves no live process there.
+    const killed = killGroupOf(this.pid);
 
-      return { kind: "exitedAfterStop", exit: stopped };
+    switch (killed.kind) {
+      case "sent":
+      case "groupEnded":
+      case "onlyEndedMembers":
+        break;
     }
 
-    killGroupOf(this.pid);
-
-    return { kind: "killedAfterStopWait", exit: await this.waitExit(KILL_WAIT_MS) };
+    return stopped.kind === "running" ? { kind: "killedAfterStopWait", exit: await this.waitExit(KILL_WAIT_MS) } : { kind: "exitedAfterStop", exit: stopped };
   }
 }
 
-/** Kill every process of the group `pgid` with `SIGKILL`. A group that has ended gets nothing. */
-export function killGroupOf(pgid: number): void {
+/**
+ * How a `SIGKILL` to a process group ended: sent; no process has the group id (`ESRCH`); or every member has ended
+ * and waits to be reaped, which macOS refuses with `EPERM` (Linux sends the signal).
+ */
+export type GroupKill = { readonly kind: "sent" } | { readonly kind: "groupEnded" } | { readonly kind: "onlyEndedMembers" };
+
+/**
+ * Kill every process of the group `pgid` with `SIGKILL`. A group that has ended, or whose members have all ended,
+ * gets nothing. Any other error of the signal is a defect of the caller and throws.
+ */
+export function killGroupOf(pgid: number): GroupKill {
   try {
     process.kill(-pgid, "SIGKILL");
+
+    return { kind: "sent" };
   } catch (cause) {
-    if (!(cause instanceof Error && "code" in cause && cause.code === "ESRCH")) {
-      throw cause;
+    const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+
+    switch (code) {
+      case "ESRCH":
+        return { kind: "groupEnded" };
+      case "EPERM":
+        return { kind: "onlyEndedMembers" };
+      default:
+        throw cause;
     }
   }
 }

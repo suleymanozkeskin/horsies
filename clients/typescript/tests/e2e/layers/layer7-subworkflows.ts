@@ -17,7 +17,7 @@ import { describe } from "node:test";
 
 import { type JsonValue, type NodeResult, TaskId, type TaskOutcome } from "#horsies";
 import { loadAddon } from "#horsies";
-import { FAST_RECOVERY, SERIAL_QUEUE } from "../src/instances.ts";
+import { FAST_RECOVERY, RECOVERY_MARGIN_MS, SERIAL_QUEUE } from "../src/instances.ts";
 import { serialBlocker, serialChildTask, serialDirectTask, serialParent } from "../src/tasks/recovery-queues.ts";
 import { CHILD_NODE, SUB_OK_VALUE, subFail, subNestedFailMiddle, tenantReport } from "../src/workflows/children.ts";
 import * as parents from "../src/workflows/subworkflows.ts";
@@ -56,6 +56,16 @@ void loadAddon();
 
 /** The longest wait for the reaper of a worker to finalize a workflow again: one recovery pass each second. */
 const RECOVERY_WAIT_MS = 30_000;
+
+/**
+ * The longest wait for the reaper to start the child of a READY node that has none, and for the workflow to end:
+ * the time to the next reaper pass (`checkIntervalMs`, 1 s) + the bound of the reaper's unit that starts the child
+ * (one runner heartbeat interval, `runnerHeartbeatIntervalMs`, 1 s) + the run of the child and the end of the
+ * workflow (`WORKFLOW_WAIT_MS`, 30 s) + `RECOVERY_MARGIN_MS` (30 s) = 62 s. The margin holds the passes whose start of
+ * the child a slow database cancels at the unit bound; each such pass is tried again one check interval later.
+ */
+const READY_CHILD_RECOVERY_WAIT_MS =
+  FAST_RECOVERY.checkIntervalMs + FAST_RECOVERY.runnerHeartbeatIntervalMs + WORKFLOW_WAIT_MS + RECOVERY_MARGIN_MS;
 
 /** The longest wait for a workflow whose child's node retries three times, 1 s, 2 s and 4 s apart. */
 const RETRY_WAIT_MS = 75_000;
@@ -549,7 +559,7 @@ describe("layer 7: sub-workflows", () => {
          UPDATE horsies_workflows SET status = 'RUNNING' WHERE id = ${id} AND status = 'PAUSED' AND EXISTS (SELECT 1 FROM node)`,
         1,
       );
-      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", RECOVERY_WAIT_MS);
+      await waitForWorkflowStatus(suite.rows, handle.workflowId, "COMPLETED", READY_CHILD_RECOVERY_WAIT_MS);
 
       const childId = childIdOf(nodeById(await workflowNodes(suite.rows, handle.workflowId), "l7_recovery_ready_child"));
 
