@@ -17,10 +17,22 @@ import type {
   WorkflowStartError,
 } from "#horsies";
 import type { Result } from "../../../horsies/src/wire/result.ts";
+import { FAST_RECOVERY, RECOVERY_MARGIN_MS } from "../src/instances.ts";
 import { errorCode, errorText } from "./outcome.ts";
 
 /** The longest wait of a workflow read for a workflow that a running worker runs. */
 export const WORKFLOW_WAIT_MS = 30_000;
+
+/**
+ * The longest wait for a reaper pass of an instance with `FAST_RECOVERY` to start the child of a READY node or to
+ * finalize a workflow or a node again, and for the workflow to end: the time to the next pass (`checkIntervalMs`, 1 s)
+ * + the bound of the reaper's unit (one runner heartbeat interval, `runnerHeartbeatIntervalMs`, 1 s) + the end of the
+ * workflow (`WORKFLOW_WAIT_MS`, 30 s) + `RECOVERY_MARGIN_MS` (30 s) = 62 s. These cases have no age threshold: each
+ * pass tries them. The margin holds the passes that a slow database cancels at the unit bound; each such pass is tried
+ * again one check interval later.
+ */
+export const REAPER_RECOVERY_WAIT_MS =
+  FAST_RECOVERY.checkIntervalMs + FAST_RECOVERY.runnerHeartbeatIntervalMs + WORKFLOW_WAIT_MS + RECOVERY_MARGIN_MS;
 
 /** A handle that reads a workflow's outcome: a started handle or a handle by id. */
 export type OutcomeReader<O> = {
