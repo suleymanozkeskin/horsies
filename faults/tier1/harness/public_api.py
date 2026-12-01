@@ -23,6 +23,7 @@ from horsies import (
     ReadResult,
     TaskError,
     TaskHandle,
+    TaskStatus,
     WorkflowHandle,
 )
 from horsies.monitoring import (
@@ -355,6 +356,49 @@ async def list_task_ids_by_name(
             case _ as unreachable:
                 assert_never(unreachable)
     return sorted(set(collected))
+
+
+async def count_live_tasks(app: Horsies) -> int:
+    """Return total live (``PENDING``/``CLAIMED``/``RUNNING``) task count via public ``list_tasks``."""
+    match resolve_monitoring_window(since=None, until=None):
+        case MonitoringWindow() as window:
+            pass
+        case WindowRefused(reason=reason):
+            raise RuntimeError(f'Default monitoring window refused: {reason}')
+    match TaskPage.parse(0, 1):
+        case Ok(ok_value=page):
+            pass
+        case Err(err_value=refused):
+            raise RuntimeError(f'TaskPage(0, 1) refused: {refused.reason}')
+    result = await list_tasks(
+        app,
+        window=window,
+        statuses=[TaskStatus.PENDING, TaskStatus.CLAIMED, TaskStatus.RUNNING],
+        task_names=[],
+        queues=[],
+        workers=[],
+        error_codes=[],
+        error_categories=[],
+        retried_only=False,
+        sort_field='enqueued_at',
+        sort_direction=SortDirection.ASCENDING,
+        page=page,
+    )
+    match result:
+        case Ok(ok_value=task_page):
+            return int(task_page.total)
+        case Err(err_value=MonitoringQueryDatabaseOperationFailed() as err):
+            raise MonitoringReadError(
+                MonitoringReadErrorKind.DATABASE_OPERATION_FAILED,
+                f'list_tasks(live) database failure: {err.message}',
+            )
+        case Err(err_value=MonitoringQueryHistoryContractViolation() as err):
+            raise MonitoringReadError(
+                MonitoringReadErrorKind.HISTORY_CONTRACT_VIOLATION,
+                f'list_tasks(live) history contract violation: {err.message}',
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 async def read_schedule_states(app: Horsies) -> list[ScheduleStateInfo]:

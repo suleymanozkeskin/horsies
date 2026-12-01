@@ -12,6 +12,7 @@ Two timing profiles are supported via ``FAULT_PROFILE``:
 
 from __future__ import annotations
 
+import math
 import os
 import urllib.parse
 from dataclasses import dataclass
@@ -57,6 +58,35 @@ OWNER_GONE_MARGIN_MS: Final = 15_000
 # Reaper-side compiled constant until the liveness row records each worker's regain bound
 # (core/src/worker/liveness.rs:71,80; core/src/worker/recovery.rs:1241).
 REAPER_OWNER_GONE_SPAN_S: Final = 75.0
+# Worker stop bounds mirroring core/src/worker/stop_bounds.rs and its referenced modules.
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+CANCEL_REQUEST_BOUND_MS: Final = 5_000
+CANCEL_GRACE_MS: Final = 5_000
+WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
+CHILD_KILL_WAIT_MS: Final = 30_000
+CHILD_STOP_TIMEOUT_MS: Final = 10_000
+POOL_STOP_AFTER_DRAIN_DEADLINE_MS: Final = CHILD_KILL_WAIT_MS * 2
+FINALIZE_BATCH_CLOSE_TIMEOUT_MS: Final = WORST_END_AFTER_DEADLINE_MS
+HANDLER_STOP_FLUSH_MS: Final = 2_000
+HANDLER_STOP_KILL_WAITS: Final = 2
+HANDLER_STOP_BOUND_MS: Final = (
+    HANDLER_STOP_FLUSH_MS
+    + CHILD_STOP_TIMEOUT_MS
+    + CHILD_KILL_WAIT_MS * HANDLER_STOP_KILL_WAITS
+)
+BEAT_WATCH_INTERVAL_MS: Final = 250
+LIVENESS_WATCH_INTERVAL_MS: Final = 250
+STOP_STEPS_AFTER_BATCHER_CLOSE_MS: Final = (
+    HANDLER_STOP_BOUND_MS
+    + BEAT_WATCH_INTERVAL_MS
+    + LIVENESS_WATCH_INTERVAL_MS
+    + SESSION_LOCK_STATEMENT_BOUND_MS
+)
+SPAWNER_STOP_WAIT_MS: Final = CHILD_KILL_WAIT_MS
+MAX_SETTLED_CLAIMS: Final = 1_000
+MAX_RELEASED_CLAIMS: Final = 1_000
+RECOVERY_BATCH_LIMIT: Final = 10_000
+LIVENESS_LOCK_LOST_EXIT_CODE: Final = 79
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
 WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
@@ -178,6 +208,68 @@ class ProfileTiming:
         return self.owner_gone_span_ms / 1000.0
 
     @property
+    def outage_tolerance_s(self) -> float:
+        """Declared outage tolerance duration in seconds."""
+        return self.outage_tolerance_ms / 1000.0
+
+    @property
+    def held_span_ms(self) -> int:
+        """Held end-write span ``min(RB, F)`` in ms (``core/src/worker/end_write_span.rs``)."""
+        return min(self.liveness_regain_bound_ms, self.finalizing_stale_threshold_ms)
+
+    @property
+    def held_span_s(self) -> float:
+        """Held end-write span ``min(RB, F)`` in seconds."""
+        return self.held_span_ms / 1000.0
+
+    @property
+    def outcome_write_drain_ms(self) -> int:
+        """``OutcomeWriteDrain::of_end_writes`` in ms (``core/src/worker/stop_bounds.rs``)."""
+        return (
+            max(self.held_span_ms, self.runner_heartbeat_interval_ms)
+            + WORST_END_AFTER_DEADLINE_MS
+        )
+
+    @property
+    def outcome_write_drain_s(self) -> float:
+        """``OutcomeWriteDrain::of_end_writes`` in seconds."""
+        return self.outcome_write_drain_ms / 1000.0
+
+    def lock_release_bound_ms(self, *, claim_budget: int | None = None) -> int:
+        """``StopBounds::lock_release`` in ms (``core/src/worker/stop_bounds.rs``)."""
+        budget = WORKER_TOTAL_SEATS if claim_budget is None else claim_budget
+        if budget < 1:
+            raise ValueError(f'claim_budget must be >= 1, got {budget}')
+        work_unit_ms = self.runner_heartbeat_interval_ms + WORST_END_AFTER_DEADLINE_MS
+        claim_pass_stmts = max(
+            math.ceil(budget / MAX_SETTLED_CLAIMS),
+            math.ceil(budget / MAX_RELEASED_CLAIMS),
+        )
+        claim_pass_ms = claim_pass_stmts * work_unit_ms
+        own_claims_rows = budget + 1
+        own_claims_batch = min(own_claims_rows, RECOVERY_BATCH_LIMIT)
+        own_claims_stmts = math.ceil(own_claims_rows / own_claims_batch)
+        own_claims_ms = own_claims_stmts * work_unit_ms
+        return (
+            claim_pass_ms
+            + self.drain_timeout_s * 1_000
+            + POOL_STOP_AFTER_DRAIN_DEADLINE_MS
+            + self.outcome_write_drain_ms
+            + FINALIZE_BATCH_CLOSE_TIMEOUT_MS
+            + own_claims_ms
+            + STOP_STEPS_AFTER_BATCHER_CLOSE_MS
+        )
+
+    def worker_stop_bound_ms(self, *, claim_budget: int | None = None) -> int:
+        """``StopBounds::worker_stop`` in ms (``core/src/worker/stop_bounds.rs``)."""
+        return self.lock_release_bound_ms(claim_budget=claim_budget) + SPAWNER_STOP_WAIT_MS
+
+    @property
+    def worker_stop_bound_s(self) -> float:
+        """``StopBounds::worker_stop`` for the ``fault-worker`` profile in seconds."""
+        return self.worker_stop_bound_ms() / 1000.0
+
+    @property
     def liveness_fail_closed_isolated(self) -> bool:
         """Whether liveness exit-79 is deterministically isolated from runner-heartbeat fail-closed.
 
@@ -272,6 +364,11 @@ WORKER_SHARED_ASYNC_COUNT: Final = 1
 WORKER_SHARED_ASYNC_SEATS: Final = 64
 WORKER_SHARED_THREAD_COUNT: Final = 1
 WORKER_SHARED_THREAD_SEATS: Final = 4
+WORKER_TOTAL_SEATS: Final = (
+    WORKER_ISOLATED_COUNT
+    + WORKER_SHARED_ASYNC_COUNT * WORKER_SHARED_ASYNC_SEATS
+    + WORKER_SHARED_THREAD_COUNT * WORKER_SHARED_THREAD_SEATS
+)
 REAPER_ISOLATED_COUNT: Final = 2
 REAPER_SHARED_ASYNC_COUNT: Final = 1
 REAPER_SHARED_ASYNC_SEATS: Final = 4

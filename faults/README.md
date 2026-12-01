@@ -26,6 +26,8 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L15-{python,rust,ts}-{cold,refuse,pause} | Observe-only mounted monitoring web UI (`/monitoring`) and standalone `horsies metrics` fleet collector under cold-boot `db.refuse`, warm `db.refuse` (`web-pg` disabled + 0 backends), and warm `db.pause` (`docker pause postgres` + unresponsive `SELECT 1` probe) — proves HTTP 503 within lower/upper bounds, `schema_state != ABSENT` (`UNKNOWN` when cold, retained `MATCH` when warm), zero DDL via PostgreSQL `ddl_command_start` event trigger, per-query fleet error counter growth, and zero-restart recovery | Python, Rust, TypeScript | No |
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
+| L20 | `SIGTERM` 1s into a short `db.refuse` outage (fast 3s / default-bounds 15s) with 4 `ISOLATED` held ends (`task-end-survives-outage/sigterm-in-outage`) — proves worker enters stopping state without early exit, keeps held ends through outage, commits every result once with exact match, and exits `0` within derived `worker_stop_bound` | Python | Yes (`default-bounds`) |
+| L21 | `db.refuse` longer than derived `regain_bound` with only `ISOLATED` held ends (`task-end-survives-outage/past-regain-bound`) — strictly requires exit `79` within `RB` and peer `OWNER_GONE` recovery (`TaskError.data['liveness_lock_free_since']`) strictly after exit `79`, never before | Python | Yes (`default-bounds`) |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
 | L37-rust-L2 / L37-ts-L2 | Rust and TypeScript worker images: `SIGKILL` during finalize commit (`task-end-survives-outage/kill-in-finalize`) | Rust, TypeScript | No |
 | L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/clients`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Rust, TypeScript | No |
@@ -105,12 +107,19 @@ Select with `FAULT_PROFILE`:
     lock at `8.68s` (`<= 21.0s`) and recovers at `119.93s` (within
     `[75s, 156s]`, `180.08s` faster than OFF), with `exit=79` and zero
     overlapping attempts.
-  - **Known interim on `default-bounds` L7:** until the reaper reads each
-    owner's recorded bound from its liveness row (a later product PR), the
-    reaper still uses compiled `OWNER_GONE_SPAN = 75 s`, which is shorter than
-    the worker's derived `regain_bound = 95 s` (a 20 s reaper-before-worker
-    overlap window). A `RED` on `default-bounds` L7 reflects that known product
-    interim rather than a harness defect.
+  - **Calibrated `default-bounds` `L20` (`GREEN`):**
+    `SIGTERM` at `1.02s` into a `15.08s` `db.refuse` outage with 4 `ISOLATED` held ends;
+    worker entered stopping state (`live: the worker stops` / `not ready: the worker stops`),
+    kept `horsies_finalize_held_ends=4` until restore, committed `4/4` exact results
+    (`1` attempt each, `recorded_by=worker`) after restore and before exit, and exited `0`
+    in `15.73s` (`<= 662.5s` derived `worker_stop_bound`, `1.66s` after restore, `0` restarts).
+  - **Known interim on `default-bounds` L7 and `L21`:** until the reaper reads each
+    owner's recorded bound from its liveness row, the reaper still uses compiled
+    `OWNER_GONE_SPAN = 75 s` (`core/src/worker/recovery.rs:1241`). On `fast` (`RB = 25 s`,
+    `running_stale_threshold_ms = 50 s < 75 s`), `L21` exits `79` at `22.47 s` with zero
+    recovery before exit, then records `RED` because `BEAT_AGE` (`50 s`) fires before compiled
+    `OWNER_GONE_SPAN` (`75 s`). On `default-bounds` (`RB = 95 s > 75 s`), the compiled span
+    leaves a 20 s reaper-before-worker hazard window depending on `check_interval` phase.
 
 Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
 children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;

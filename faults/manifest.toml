@@ -194,21 +194,21 @@ note = "Planned fault row L1-lock (gha host) not built yet"
 cell = "task-end-survives-outage/sigterm-in-outage"
 guarantee = "task-end-survives-outage"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L20"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L20 (gha host) not built yet"
+note = "SIGTERM 1s into a short DB refusal with held ends: graceful stop waits for held ends, commits each result once, and exits 0 within worker stop bound"
 
 [[entry]]
 cell = "task-end-survives-outage/past-regain-bound"
 guarantee = "task-end-survives-outage"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L21"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L21 (gha host) not built yet"
+note = "DB refusal longer than RB with only held ends: worker exits 79 within RB; peer OWNER_GONE recovery happens strictly after exit 79, never before"
 
 [[entry]]
 cell = "task-end-survives-outage/standby-lost"

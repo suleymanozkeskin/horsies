@@ -4464,3 +4464,396 @@ def test_l1_execute_row_exception_mapping_and_cleanup_beside_verdict(
     assert env4.recorded[0].verdict is Verdict.GREEN
     assert env4.recorded[0].metrics['cleanup_errors'] == ['leftover backend pid=999']
     assert 'cleanup_errors=' in env4.recorded[0].summary
+
+
+# --------------------------------------------------------------------------- #
+# L20 & L21: Graceful drain under SIGTERM in outage, and past-regain-bound
+# --------------------------------------------------------------------------- #
+
+
+def test_classify_recovery_evidence_closed() -> None:
+    from faults.tier1.harness.verdicts import RecoveryEvidenceKind, classify_recovery_evidence
+
+    assert (
+        classify_recovery_evidence(
+            'WORKER_CRASHED',
+            {'liveness_lock_free_since': '2026-12-01T10:00:00+00:00', 'worker_pid': 42},
+        )
+        is RecoveryEvidenceKind.OWNER_GONE
+    )
+    assert (
+        classify_recovery_evidence(
+            'WORKER_CRASHED',
+            {'stale_threshold_ms': 50_000, 'stale_threshold_seconds': 50.0},
+        )
+        is RecoveryEvidenceKind.BEAT_AGE
+    )
+    assert (
+        classify_recovery_evidence(
+            'WORKER_CRASHED',
+            {'liveness_lock_free_since': '2026-12-01T10:00:00+00:00', 'stale_threshold_ms': 50_000},
+        )
+        is RecoveryEvidenceKind.UNKNOWN
+    )
+    assert classify_recovery_evidence('WORKER_CRASHED', {}) is RecoveryEvidenceKind.UNKNOWN
+    assert classify_recovery_evidence('WORKER_CRASHED', None) is RecoveryEvidenceKind.UNKNOWN
+    assert (
+        classify_recovery_evidence('TASK_EXCEPTION', {'liveness_lock_free_since': 'x'})
+        is RecoveryEvidenceKind.NOT_FAILED
+    )
+    assert classify_recovery_evidence(None, None) is RecoveryEvidenceKind.NOT_FAILED
+
+
+def test_attempt_recorded_by_kind_helper() -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness.verdicts import attempt_recorded_by_kind
+
+    captured_worker = SimpleNamespace(kind='captured', recorded_by=SimpleNamespace(kind='worker'))
+    captured_recovery = SimpleNamespace(kind='captured', recorded_by=SimpleNamespace(kind='recovery'))
+    captured_cancel = SimpleNamespace(kind='captured', recorded_by=SimpleNamespace(kind='cancel'))
+    not_captured = SimpleNamespace(kind='not_captured')
+    malformed = SimpleNamespace(kind='captured', recorded_by=SimpleNamespace(kind=''))
+
+    assert attempt_recorded_by_kind(captured_worker) == 'worker'
+    assert attempt_recorded_by_kind(captured_recovery) == 'recovery'
+    assert attempt_recorded_by_kind(captured_cancel) == 'cancel'
+    assert attempt_recorded_by_kind(not_captured) is None
+    assert attempt_recorded_by_kind(malformed) is None
+    assert attempt_recorded_by_kind(None) is None
+
+
+def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
+    from pathlib import Path
+
+    from faults.tier1.app import config as cfg
+    from faults.tier1.harness import verdicts as verdicts_mod
+    from faults.tier1.tests import test_l20_l21_drain_and_regain as l20_l21_mod
+
+    repo_root = Path(__file__).resolve().parents[3]
+    core_src = repo_root / 'core' / 'src'
+    assert core_src.is_dir(), f'Expected core/src mount at {core_src}'
+
+    stmt_rs = (core_src / 'db' / 'statement.rs').read_text(encoding='utf-8')
+    assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({cfg.CANCEL_GRACE_MS // 1_000});' in stmt_rs
+    assert (
+        f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({cfg.CANCEL_REQUEST_BOUND_MS // 1_000});'
+        in stmt_rs
+    )
+
+    chan_rs = (core_src / 'worker' / 'executor' / 'supervisor' / 'channel.rs').read_text(encoding='utf-8')
+    assert f'pub const CHILD_KILL_WAIT: Duration = Duration::from_secs({cfg.CHILD_KILL_WAIT_MS // 1_000});' in chan_rs
+    assert (
+        f'pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs({cfg.CHILD_STOP_TIMEOUT_MS // 1_000});'
+        in chan_rs
+    )
+
+    handler_rs = (core_src / 'worker' / 'executor' / 'handler_child' / 'mod.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub const HANDLER_STOP_FLUSH: Duration = Duration::from_secs({cfg.HANDLER_STOP_FLUSH_MS // 1_000});'
+        in handler_rs
+    )
+    assert f'const STOP_KILL_WAITS: u32 = {cfg.HANDLER_STOP_KILL_WAITS};' in handler_rs
+
+    liveness_rs = (core_src / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
+    assert f'pub const LIVENESS_LOCK_LOST_EXIT_CODE: i32 = {cfg.LIVENESS_LOCK_LOST_EXIT_CODE};' in liveness_rs
+    assert cfg.LIVENESS_LOCK_LOST_EXIT_CODE == verdicts_mod.LIVENESS_LOCK_LOST_EXIT_CODE
+    assert (
+        f'pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis({cfg.LIVENESS_WATCH_INTERVAL_MS});'
+        in liveness_rs
+    )
+
+    beats_rs = (core_src / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
+    assert (
+        f'pub(crate) const WATCH_INTERVAL: Duration = Duration::from_millis({cfg.BEAT_WATCH_INTERVAL_MS});'
+        in beats_rs
+    )
+
+    claims_rs = (core_src / 'broker' / 'claims.rs').read_text(encoding='utf-8')
+    assert f'pub const MAX_RELEASED_CLAIMS: usize = {cfg.MAX_RELEASED_CLAIMS};' in claims_rs
+    settle_rs = (core_src / 'broker' / 'workflow_claim_settle.rs').read_text(encoding='utf-8')
+    assert f'pub(crate) const MAX_SETTLED_CLAIMS: usize = {cfg.MAX_SETTLED_CLAIMS};' in settle_rs
+    stale_rs = (core_src / 'broker' / 'stale_recovery.rs').read_text(encoding='utf-8')
+    assert f'pub(crate) const RECOVERY_BATCH_LIMIT: i32 = {cfg.RECOVERY_BATCH_LIMIT:_};' in stale_rs
+
+    probes_rs = (core_src / 'worker' / 'probes.rs').read_text(encoding='utf-8')
+    assert f'"{l20_l21_mod.LIVEZ_STOPPING_BODY}\\n"' in probes_rs
+    assert f'"{l20_l21_mod.READYZ_STOPPING_BODY}\\n"' in probes_rs
+
+    owner_gone_rs = (core_src / 'worker' / 'recovery' / 'owner_gone.rs').read_text(encoding='utf-8')
+    assert '"liveness_lock_free_since":' in owner_gone_rs
+    recovery_rs = (core_src / 'worker' / 'recovery.rs').read_text(encoding='utf-8')
+    assert '"stale_threshold_ms":' in recovery_rs
+
+    # Verify derived ProfileTiming stop bounds against core/src/worker/stop_bounds.rs.
+    assert cfg.STOP_STEPS_AFTER_BATCHER_CLOSE_MS == 77_500
+    assert cfg.FAST_TIMING.held_span_s == 25.0
+    assert cfg.FAST_TIMING.outcome_write_drain_s == 35.0
+    assert cfg.FAST_TIMING.lock_release_bound_ms() == 214_500
+    assert cfg.FAST_TIMING.worker_stop_bound_s == 244.5
+    assert cfg.DEFAULT_BOUNDS_TIMING.held_span_s == 95.0
+    assert cfg.DEFAULT_BOUNDS_TIMING.outcome_write_drain_s == 105.0
+    assert cfg.DEFAULT_BOUNDS_TIMING.lock_release_bound_ms() == 632_500
+    assert cfg.DEFAULT_BOUNDS_TIMING.worker_stop_bound_s == 662.5
+    with pytest.raises(ValueError, match='claim_budget'):
+        cfg.FAST_TIMING.lock_release_bound_ms(claim_budget=0)
+
+
+def _sample_l20_base() -> Any:
+    from faults.tier1.harness.verdicts import L20Observation
+
+    return L20Observation(
+        expected_tasks=4,
+        nominal_outage_s=3.0,
+        outage_tolerance_s=8.0,
+        refuse_proxies_disabled_initial=True,
+        refuse_proxies_disabled_before_restore=True,
+        pre_outage_backends_connected=True,
+        refuse_backends_dropped_to_zero=True,
+        refuse_backends_zero_before_restore=True,
+        mode_proven=True,
+        marker_ids_match_sent=True,
+        started_before_fault_proven=True,
+        worker_running_before_sigterm=True,
+        metrics_scraped_before_sigterm=True,
+        held_ends_before_sigterm=4,
+        sigterm_offset_s=1.01,
+        sigterm_offset_lower_bound_s=0.8,
+        sigterm_offset_upper_bound_s=2.5,
+        post_sigterm_outage_s=2.01,
+        post_sigterm_outage_min_s=1.5,
+        actual_outage_s=3.02,
+        outage_duration_tolerance_s=0.25,
+        outage_overflow_max_s=5.0,
+        declared_tolerance_margin_s=1.0,
+        worker_stayed_running_until_restore=True,
+        worker_entered_stopping_during_outage=True,
+        metrics_scraped_after_sigterm=True,
+        held_ends_after_sigterm_max=4,
+        worker_exited=True,
+        worker_exit_code=0,
+        worker_restart_count=0,
+        stop_duration_s=3.4,
+        worker_stop_bound_s=244.5,
+        exit_after_restore_s=1.39,
+        reaper_running_after=True,
+        reaper_restart_count=0,
+        terminal_epochs_proven=True,
+        completed_during_outage=False,
+        completed_before_worker_exit_proven=True,
+        never_terminal_count=0,
+        completed_count=4,
+        verified_results_count=4,
+        result_mismatches_count=0,
+        single_attempt_tasks_count=4,
+        worker_recorded_tasks_count=4,
+    )
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'patch', 'expected'),
+    [
+        ('green', {}, Verdict.GREEN),
+        ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
+        ('not_exercised', {'expected_tasks': 0}, Verdict.NOT_EXERCISED),
+        ('proxies_not_disabled_initial', {'refuse_proxies_disabled_initial': False}, Verdict.INCONCLUSIVE),
+        ('proxies_not_disabled_before_restore', {'refuse_proxies_disabled_before_restore': False}, Verdict.INCONCLUSIVE),
+        ('pre_outage_backends_missing', {'pre_outage_backends_connected': False}, Verdict.INCONCLUSIVE),
+        ('refuse_backends_not_zero', {'refuse_backends_dropped_to_zero': False}, Verdict.INCONCLUSIVE),
+        ('refuse_backends_reappeared_before_restore', {'refuse_backends_zero_before_restore': False}, Verdict.INCONCLUSIVE),
+        ('mode_not_proven', {'mode_proven': False}, Verdict.INCONCLUSIVE),
+        ('marker_ids_mismatch', {'marker_ids_match_sent': False}, Verdict.INCONCLUSIVE),
+        ('started_before_fault_not_proven', {'started_before_fault_proven': False}, Verdict.INCONCLUSIVE),
+        ('worker_dead_before_sigterm', {'worker_running_before_sigterm': False}, Verdict.INCONCLUSIVE),
+        ('metrics_not_scraped_before_sigterm', {'metrics_scraped_before_sigterm': False}, Verdict.INCONCLUSIVE),
+        ('held_ends_short_before_sigterm', {'held_ends_before_sigterm': 3}, Verdict.INCONCLUSIVE),
+        ('sigterm_offset_none', {'sigterm_offset_s': None}, Verdict.INCONCLUSIVE),
+        ('sigterm_offset_too_early', {'sigterm_offset_s': 0.5}, Verdict.INCONCLUSIVE),
+        ('sigterm_offset_too_late', {'sigterm_offset_s': 2.8}, Verdict.INCONCLUSIVE),
+        ('post_sigterm_outage_none', {'post_sigterm_outage_s': None}, Verdict.INCONCLUSIVE),
+        ('post_sigterm_outage_too_short', {'post_sigterm_outage_s': 1.0}, Verdict.INCONCLUSIVE),
+        ('actual_outage_none', {'actual_outage_s': None}, Verdict.INCONCLUSIVE),
+        ('actual_outage_too_short', {'actual_outage_s': 2.5}, Verdict.INCONCLUSIVE),
+        ('actual_outage_overflow', {'actual_outage_s': 8.5}, Verdict.INCONCLUSIVE),
+        ('actual_outage_exceeds_declared_tolerance', {'actual_outage_s': 7.5}, Verdict.INCONCLUSIVE),
+        ('external_sigkill_137', {'worker_exit_code': 137}, Verdict.INCONCLUSIVE),
+        ('reaper_died', {'reaper_running_after': False}, Verdict.INCONCLUSIVE),
+        ('reaper_restarted', {'reaper_restart_count': 1}, Verdict.INCONCLUSIVE),
+        ('terminal_epochs_missing', {'terminal_epochs_proven': False}, Verdict.INCONCLUSIVE),
+        ('completed_during_outage_beats_red', {'completed_during_outage': True, 'worker_exit_code': 79}, Verdict.INCONCLUSIVE),
+        ('red_exited_before_restore', {'worker_stayed_running_until_restore': False}, Verdict.RED),
+        ('red_stopping_probe_not_entered', {'worker_entered_stopping_during_outage': False}, Verdict.RED),
+        ('red_metrics_after_sigterm_missing', {'metrics_scraped_after_sigterm': False}, Verdict.RED),
+        ('red_held_ends_dropped_after_sigterm', {'held_ends_after_sigterm_max': 2}, Verdict.RED),
+        ('red_worker_hung_past_stop_bound', {'worker_exited': False, 'worker_exit_code': None, 'stop_duration_s': None}, Verdict.RED),
+        ('red_nonzero_exit_79', {'worker_exit_code': 79}, Verdict.RED),
+        ('red_nonzero_exit_1', {'worker_exit_code': 1}, Verdict.RED),
+        ('red_worker_restarted', {'worker_restart_count': 1}, Verdict.RED),
+        ('red_stop_over_worker_stop_bound', {'stop_duration_s': 250.0}, Verdict.RED),
+        ('red_exit_before_restore_ts', {'exit_after_restore_s': -0.5}, Verdict.RED),
+        ('red_never_terminal', {'never_terminal_count': 1, 'completed_count': 3}, Verdict.RED),
+        ('red_completed_short', {'completed_count': 3, 'verified_results_count': 3}, Verdict.RED),
+        ('red_result_mismatch', {'verified_results_count': 3, 'result_mismatches_count': 1}, Verdict.RED),
+        ('red_multiple_attempts', {'single_attempt_tasks_count': 3}, Verdict.RED),
+        ('red_recorded_by_recovery', {'worker_recorded_tasks_count': 3}, Verdict.RED),
+        ('red_completed_after_worker_exit', {'completed_before_worker_exit_proven': False}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l20_verdict_all_paths(
+    case_id: str,
+    patch: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l20_verdict
+
+    dec = decide_l20_verdict(replace(_sample_l20_base(), **patch))
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert dec.fault_proof is not None
+        assert 'db_refuse_sigterm:' in dec.fault_proof
+    else:
+        assert dec.fault_proof is None
+
+
+def _sample_l21_base() -> Any:
+    from faults.tier1.harness.verdicts import L21Observation, RecoveryEvidenceKind
+
+    return L21Observation(
+        expected_tasks=2,
+        regain_bound_s=25.0,
+        exit_lower_bound_s=19.0,
+        exit_upper_bound_s=27.25,
+        outage_past_rb_min_extra_s=15.0,
+        outage_duration_s=23.4,
+        refuse_proxies_disabled_initial=True,
+        refuse_proxies_disabled_at_exit_or_cutoff=True,
+        pre_outage_backends_connected=True,
+        refuse_backends_dropped_to_zero=True,
+        refuse_backends_zero_at_exit_or_cutoff=True,
+        mode_proven=True,
+        marker_ids_match_sent=True,
+        started_before_fault_proven=True,
+        metrics_scraped_before_exit=True,
+        held_ends_before_exit=2,
+        live_tasks_at_fault=2,
+        worker_exited_during_fault=True,
+        worker_exit_code=79,
+        worker_restart_count=0,
+        time_to_worker_exit_s=23.4,
+        pg_worker_exit_epoch=1023.4,
+        peer_recovered_while_worker_alive=False,
+        recovered_before_exit_count=0,
+        recovered_after_exit_count=2,
+        terminal_epochs_proven=True,
+        never_recovered_count=0,
+        recovered_count=2,
+        worker_crashed_count=2,
+        single_attempt_tasks_count=2,
+        recovery_recorded_tasks_count=2,
+        owner_gone_evidence_count=2,
+        beat_age_evidence_count=0,
+        evidence_kinds=(RecoveryEvidenceKind.OWNER_GONE, RecoveryEvidenceKind.OWNER_GONE),
+        reaper_running_after=True,
+        reaper_restart_count=0,
+    )
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'patch', 'expected'),
+    [
+        ('green', {}, Verdict.GREEN),
+        ('setup_failed', {'setup_failed': True}, Verdict.SETUP_FAILED),
+        ('not_exercised', {'expected_tasks': 0}, Verdict.NOT_EXERCISED),
+        ('proxies_not_disabled_initial', {'refuse_proxies_disabled_initial': False}, Verdict.INCONCLUSIVE),
+        ('proxies_not_disabled_at_exit', {'refuse_proxies_disabled_at_exit_or_cutoff': False}, Verdict.INCONCLUSIVE),
+        ('pre_outage_backends_missing', {'pre_outage_backends_connected': False}, Verdict.INCONCLUSIVE),
+        ('refuse_backends_not_zero', {'refuse_backends_dropped_to_zero': False}, Verdict.INCONCLUSIVE),
+        ('refuse_backends_nonzero_at_exit', {'refuse_backends_zero_at_exit_or_cutoff': False}, Verdict.INCONCLUSIVE),
+        ('mode_not_proven', {'mode_proven': False}, Verdict.INCONCLUSIVE),
+        ('marker_ids_mismatch', {'marker_ids_match_sent': False}, Verdict.INCONCLUSIVE),
+        ('started_before_fault_not_proven', {'started_before_fault_proven': False}, Verdict.INCONCLUSIVE),
+        ('metrics_not_scraped', {'metrics_scraped_before_exit': False}, Verdict.INCONCLUSIVE),
+        ('held_ends_mismatch', {'held_ends_before_exit': 1}, Verdict.INCONCLUSIVE),
+        ('extra_live_tasks_not_held_only', {'live_tasks_at_fault': 3}, Verdict.INCONCLUSIVE),
+        ('external_sigkill_137', {'worker_exit_code': 137}, Verdict.INCONCLUSIVE),
+        ('missing_exit_time', {'time_to_worker_exit_s': None}, Verdict.INCONCLUSIVE),
+        ('missing_pg_exit_epoch', {'pg_worker_exit_epoch': None}, Verdict.INCONCLUSIVE),
+        ('no_exit_short_outage', {'worker_exited_during_fault': False, 'worker_exit_code': None, 'time_to_worker_exit_s': None, 'pg_worker_exit_epoch': None, 'outage_duration_s': 20.0}, Verdict.INCONCLUSIVE),
+        ('reaper_died', {'reaper_running_after': False}, Verdict.INCONCLUSIVE),
+        ('reaper_restarted', {'reaper_restart_count': 1}, Verdict.INCONCLUSIVE),
+        ('terminal_epochs_missing', {'terminal_epochs_proven': False}, Verdict.INCONCLUSIVE),
+        ('inconclusive_beats_red', {'held_ends_before_exit': 1, 'owner_gone_evidence_count': 0}, Verdict.INCONCLUSIVE),
+        ('red_no_exit_past_rb', {'worker_exited_during_fault': False, 'worker_exit_code': None, 'time_to_worker_exit_s': None, 'pg_worker_exit_epoch': None, 'outage_duration_s': 41.0}, Verdict.RED),
+        ('red_wrong_exit_code_77', {'worker_exit_code': 77}, Verdict.RED),
+        ('red_wrong_exit_code_0', {'worker_exit_code': 0}, Verdict.RED),
+        ('red_worker_restarted', {'worker_restart_count': 1}, Verdict.RED),
+        ('red_exit_too_early', {'time_to_worker_exit_s': 5.0}, Verdict.RED),
+        ('red_exit_too_late', {'time_to_worker_exit_s': 30.0}, Verdict.RED),
+        ('red_peer_recovered_while_alive', {'peer_recovered_while_worker_alive': True}, Verdict.RED),
+        ('red_recovered_before_exit_default_interim', {'recovered_before_exit_count': 2, 'recovered_after_exit_count': 0}, Verdict.RED),
+        ('red_never_recovered', {'never_recovered_count': 1, 'recovered_count': 1, 'recovered_after_exit_count': 1}, Verdict.RED),
+        ('red_not_worker_crashed', {'worker_crashed_count': 1}, Verdict.RED),
+        ('red_multiple_attempts', {'single_attempt_tasks_count': 1}, Verdict.RED),
+        ('red_not_recorded_by_recovery', {'recovery_recorded_tasks_count': 1}, Verdict.RED),
+        ('red_beat_age_instead_of_owner_gone_fast_interim', {'owner_gone_evidence_count': 0, 'beat_age_evidence_count': 2}, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l21_verdict_all_paths(
+    case_id: str,
+    patch: dict[str, Any],
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import decide_l21_verdict
+
+    dec = decide_l21_verdict(replace(_sample_l21_base(), **patch))
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected in (Verdict.GREEN, Verdict.RED):
+        assert dec.fault_proof is not None
+        assert 'db_refuse_past_rb:' in dec.fault_proof
+    else:
+        assert dec.fault_proof is None
+
+
+def test_l20_l21_manifest_entries_registered() -> None:
+    import tomllib
+    from pathlib import Path
+
+    manifest_path = Path(__file__).resolve().parents[2] / 'manifest.toml'
+    entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
+    by_id = {str(e['id']): e for e in entries}
+
+    assert by_id['L20']['cell'] == 'task-end-survives-outage/sigterm-in-outage'
+    assert by_id['L20']['guarantee'] == 'task-end-survives-outage'
+    assert by_id['L20']['client'] == 'python'
+    assert by_id['L20']['runner'] == 'harness-row'
+    assert by_id['L20']['kind'] == 'ROW'
+    assert by_id['L20']['requires'] == ['docker-toxiproxy']
+
+    assert by_id['L21']['cell'] == 'task-end-survives-outage/past-regain-bound'
+    assert by_id['L21']['guarantee'] == 'task-end-survives-outage'
+    assert by_id['L21']['client'] == 'python'
+    assert by_id['L21']['runner'] == 'harness-row'
+    assert by_id['L21']['kind'] == 'ROW'
+    assert by_id['L21']['requires'] == ['docker-toxiproxy']
+
+
+def test_count_live_tasks_passes_task_status_enums(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from horsies import Ok, TaskStatus
+    from faults.tier1.harness import public_api as pub_mod
+
+    seen_statuses: list[list[TaskStatus]] = []
+
+    async def _fake_list_tasks(app: Any, **kwargs: Any) -> Ok[Any]:
+        seen_statuses.append(list(kwargs['statuses']))
+        assert all(isinstance(s, TaskStatus) for s in kwargs['statuses'])
+        return Ok(SimpleNamespace(total=2, rows=[]))
+
+    monkeypatch.setattr(pub_mod, 'list_tasks', _fake_list_tasks)
+    total = asyncio.run(pub_mod.count_live_tasks(object()))  # type: ignore[arg-type]
+    assert total == 2
+    assert seen_statuses == [[TaskStatus.PENDING, TaskStatus.CLAIMED, TaskStatus.RUNNING]]
