@@ -651,6 +651,71 @@ fn release_rows_that_break_the_contract_fail_closed() {
 }
 
 // ---------------------------------------------------------------------------
+// Return of unregistered claims
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unregistered_return_outcomes_follow_the_input_order() {
+    let input = [task(5), task(3), task(4)];
+    let rows = vec![
+        (3, task(4), "NOT_HELD".to_owned()),
+        (2, task(3), "NO_CAPABLE_WORKER".to_owned()),
+        (1, task(5), "RELEASED".to_owned()),
+    ];
+    assert_eq!(
+        decode_unregistered_return(&input, rows),
+        Ok(vec![
+            (task(5), UnregisteredReturn::Released),
+            (task(3), UnregisteredReturn::NoCapableWorker),
+            (task(4), UnregisteredReturn::NotHeld),
+        ])
+    );
+}
+
+#[test]
+fn unregistered_return_rows_that_break_the_contract_fail_closed() {
+    let input = [task(1), task(2)];
+    let cases: Vec<ReleaseRowsCase> = vec![
+        ("missing_row", vec![(1, task(1), "RELEASED".to_owned())]),
+        (
+            "unknown_outcome",
+            vec![
+                (1, task(1), "RELEASED_CLAIMED".to_owned()),
+                (2, task(2), "RELEASED".to_owned()),
+            ],
+        ),
+        (
+            "wrong_task_at_its_position",
+            vec![
+                (1, task(2), "RELEASED".to_owned()),
+                (2, task(1), "NO_CAPABLE_WORKER".to_owned()),
+            ],
+        ),
+    ];
+    for (name, rows) in cases {
+        assert!(
+            decode_unregistered_return(&input, rows).is_err(),
+            "{name} must fail closed"
+        );
+    }
+}
+
+/// The wait of a returned row runs from the floor to the floor plus the
+/// jitter: one to two seconds.
+#[test]
+fn the_reclaim_delay_of_a_returned_row_is_the_floor_plus_its_share_of_the_jitter() {
+    assert_eq!(unregistered_reclaim_delay_seconds(0.0), 1.0);
+    assert_eq!(unregistered_reclaim_delay_seconds(0.5), 1.5);
+    assert_eq!(unregistered_reclaim_delay_seconds(1.0), 2.0);
+}
+
+#[test]
+#[should_panic(expected = "outside 0..=1")]
+fn a_jitter_fraction_outside_its_range_is_a_defect() {
+    let _delay = unregistered_reclaim_delay_seconds(1.5);
+}
+
+// ---------------------------------------------------------------------------
 // Start check
 // ---------------------------------------------------------------------------
 

@@ -121,6 +121,8 @@ BASELINE_COLUMNS_BY_SOURCE: Final = (
     ('migration 1012: the new table horsies_release_line', 8),
     ('migration 1012: horsies_worker_liveness', 4),
     ('migration 1013: the new table horsies_installation', 3),
+    ('migration 1018: horsies_worker_liveness', 3),
+    ('migration 1018: the new table horsies_worker_capabilities', 5),
     ('tableoid of the two partitioned parents', 2),
 )
 """The columns that the baseline catalog has a rule for, by the migration
@@ -130,9 +132,9 @@ that adds them. Migrations 1003, 1005, 1006, 1007, 1008, 1009, 1010, 1011, 1014,
 
 def test_baseline_catalog_has_a_rule_for_each_column_of_the_migration_chain() -> None:
     # The 21 tables of migration 1000, horsies_workflow_events of migration
-    # 1001, horsies_release_line of migration 1012 and horsies_installation of
-    # migration 1013.
-    assert len(BASELINE_CATALOG.tables) == 24
+    # 1001, horsies_release_line of migration 1012, horsies_installation of
+    # migration 1013 and horsies_worker_capabilities of migration 1018.
+    assert len(BASELINE_CATALOG.tables) == 25
     assert sum(len(table.columns) for table in BASELINE_CATALOG.tables) == sum(
         count for _, count in BASELINE_COLUMNS_BY_SOURCE
     )
@@ -229,6 +231,7 @@ def test_baseline_catalog_ignores_exactly_these_columns_with_a_reason() -> None:
         ('horsies_worker_states', 'cpu_percent'),
         ('horsies_worker_states', 'children_memory_mb'),
         ('horsies_worker_liveness', 'generation'),
+        ('horsies_worker_liveness', 'lock_free_seen_at'),
         ('horsies_workflow_phase2_pending', 'result_digest'),
         ('horsies_workflow_events', 'event_id'),
     }

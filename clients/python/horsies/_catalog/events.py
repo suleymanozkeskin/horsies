@@ -90,7 +90,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 11
+EVENT_CONTRACT_VERSION: Final = 12
 """The version of the event contract that this module reads."""
 
 
@@ -141,7 +141,7 @@ succeed later, when the resource is free again.
 """
 
 
-type ReleaseReason = Literal['POOL_STOPPING', 'POOL_FAILED', 'QUEUE_FULL', 'NO_CHILD_OF_ITS_KIND', 'RUNNER_BEATS_FAILED_CLOSED', 'HELD_FOR_QUEUE_CAP', 'WORKFLOW_NOT_RUNNABLE', 'RETURNED_AS_ISOLATED']
+type ReleaseReason = Literal['POOL_STOPPING', 'POOL_FAILED', 'QUEUE_FULL', 'NO_CHILD_OF_ITS_KIND', 'RUNNER_BEATS_FAILED_CLOSED', 'HELD_FOR_QUEUE_CAP', 'WORKFLOW_NOT_RUNNABLE', 'RETURNED_AS_ISOLATED', 'REGISTERED_ELSEWHERE']
 """Why the worker released a claimed task before it ran (the `reason` label
 of the claims-released metric, and the `reason` of a `ClaimReleased`
 event).
@@ -161,6 +161,8 @@ event).
 `WORKFLOW_NOT_RUNNABLE`: The claim pass found the workflow task not runnable.
 
 `RETURNED_AS_ISOLATED`: The claim pass returned a row of another class as `ISOLATED`.
+
+`REGISTERED_ELSEWHERE`: The claim pass returned a row of a task name that this worker does not register, while another worker can run it.
 """
 
 
@@ -1141,6 +1143,8 @@ def _read_release_reason(value: object, at: _At) -> Result[ReleaseReason, Malfor
             return Ok('WORKFLOW_NOT_RUNNABLE')
         case 'RETURNED_AS_ISOLATED':
             return Ok('RETURNED_AS_ISOLATED')
+        case 'REGISTERED_ELSEWHERE':
+            return Ok('REGISTERED_ELSEWHERE')
         case str():
             return at.refuse(f'ReleaseReason has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
         case _:

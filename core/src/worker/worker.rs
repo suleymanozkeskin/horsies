@@ -26,7 +26,7 @@ use crate::broker::claims::{ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRo
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
 use crate::broker::release_line::RELEASE_LINE;
-use crate::broker::stale_recovery::requeue_own_claims_at_stop;
+use crate::broker::stale_recovery::{mark_worker_draining, requeue_own_claims_at_stop, DrainMark};
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
 use crate::core::config::worker_profile::{describe_task_limit, SelectedProfile, TaskLimitSetting};
@@ -63,7 +63,7 @@ use crate::worker::executor::slots::outcome::EndWrites;
 use crate::worker::executor::slots::{
     describe_claim_plan, guard_new_kind_baselines, start_children, unserved_classes_line,
     watched_placement, AttemptEnd, BaselineOverLimit, ChildrenStart, ChildrenStartFailed,
-    ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter, PlacementReceipt,
+    ClaimPlan, ClaimRoute, Claimed, ClaimedTask, NotRunCause, OrphanSelfHeal, OutcomeWriter, PlacementReceipt,
     PoolBoard, PoolFailure, PoolStopReport, RetryFacts, Settlement, Submitted, TaskKind,
 };
 use crate::worker::executor::supervisor::{
@@ -77,7 +77,7 @@ use crate::worker::heartbeat::spawn_claimer_heartbeat;
 use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
     liveness_connect_plan, start_liveness_lock, HeldWork, LivenessRecord, LivenessRule,
-    LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock,
+    LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock, WorkerCapability,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -702,6 +702,13 @@ struct LivenessSetup {
     ride_through: RideThrough,
 }
 
+/// What each take of the liveness lock writes beyond the ride-through: the
+/// bound of the stop until the lock is free, and the worker's capability.
+struct LivenessTake<'a> {
+    lock_release_bound: Duration,
+    capability: &'a WorkerCapability,
+}
+
 /// The children of a started worker, the spawner thread that starts them,
 /// the registry of the tasks that children hold, and the handler child.
 struct RunningChildren {
@@ -1051,6 +1058,36 @@ async fn release_own_claims(
 }
 
 /// Log how the release of the rows still claimed at the stop ended.
+/// Mark the liveness row of `worker_id` draining
+/// (`horsies_mark_worker_draining`) on the main core pool of `broker`, and
+/// log what the write did. A failed write leaves the worker counted as able
+/// to run its task names until its liveness row ends with the stop.
+async fn mark_draining(broker: Arc<PostgresBroker>, worker_id: String) {
+    let marked = match broker.core_pools_for_write() {
+        Ok((open, _write)) => {
+            mark_worker_draining(open.main(), broker.statement_log(), &worker_id).await
+        }
+        Err(error) => Err(error),
+    };
+    match marked {
+        Ok(DrainMark::Draining) => tracing::debug!(
+            worker_id,
+            "the liveness row is marked draining",
+        ),
+        Ok(DrainMark::NoLivenessRow) => tracing::info!(
+            worker_id,
+            "the drain flag found no liveness row of this worker; the next take of the lock \
+             writes a row that is not draining",
+        ),
+        Err(error) => tracing::warn!(
+            worker_id,
+            error = %error,
+            "marking the liveness row draining failed: {error}; until the stop ends, peers may \
+             return rows of this worker's task names to the queue for it",
+        ),
+    }
+}
+
 fn log_own_claims_released(released: &OwnClaimsReleased) {
     match released {
         OwnClaimsReleased::Drained { requeued: 0 } => {}
@@ -2234,7 +2271,11 @@ impl Worker {
         );
         // The liveness lock is held before the first claim, until every task
         // of the stop ended: a peer that finds it free in two passes far
-        // enough apart recovers this worker's rows.
+        // enough apart recovers this worker's rows. Each take publishes the
+        // worker's capability with its generation, so the worker is never
+        // live without it: before its claim loop, its start hook and any
+        // send of its tasks.
+        let capability = self.capability(children.service().plan());
         let liveness_start = self
             .start_liveness_with_resilience(
                 &HeldWork {
@@ -2242,7 +2283,10 @@ impl Worker {
                     ends: held_ends.clone(),
                 },
                 &liveness_setup,
-                stop_bounds.lock_release(),
+                LivenessTake {
+                    lock_release_bound: stop_bounds.lock_release(),
+                    capability: &capability,
+                },
             )
             .await;
         let StartedLivenessLock {
@@ -2376,6 +2420,15 @@ impl Worker {
         // including a fatal claim error that broke the loop without a prior
         // cancel (C11). Idempotent when a signal already fired the token.
         self.cancel.cancel();
+        // The drain begins: from the flag on, a peer that claims a row of a
+        // task name that only this worker registers runs it as today instead
+        // of waiting for this worker. The write runs beside the stop and adds
+        // nothing to its bound; one that has not ended when the liveness lock
+        // is released is cancelled.
+        let drain_mark = tokio::spawn(mark_draining(
+            Arc::clone(&self.broker),
+            self.worker_id.clone(),
+        ));
         let drain = self.profile.profile.drain_timeout.get();
         RunningChildren::stop_pools(children, drain).await;
         // Rows that waited for their queue cap never reached a child: return
@@ -2411,6 +2464,7 @@ impl Worker {
         let services = services.stop_runner_beats().await;
         // Every task ended: the liveness lock is released, so a peer may
         // recover a row that the stop left at its next passes.
+        drain_mark.abort();
         liveness.stop().await;
         RunningChildren::stop_spawner(spawner).await;
         tracing::info!("Worker stopped");
@@ -2722,12 +2776,24 @@ impl Worker {
         }
     }
 
+    /// What this worker can run: the task names it registers, the queues it
+    /// claims ([`Worker::ordered_queues`]) and the row classes that `plan`
+    /// serves. Pure.
+    fn capability(&self, plan: ClaimPlan) -> WorkerCapability {
+        WorkerCapability::new(
+            self.registered.task_names().map(str::to_owned).collect(),
+            self.ordered_queues(),
+            plan.served_classes(),
+        )
+    }
+
     /// Take the worker's liveness lock and start its holder and watchdog
     /// ([`start_liveness_lock`]) on the session URL, with the resilience
     /// backoff after a failure that can clear, as the listener. A stop
     /// request during a backoff wait ends the start with `Ok(None)`. Each
-    /// take records `lock_release_bound`, the bound of the stop until the
-    /// lock is free ([`StopBounds::lock_release`]).
+    /// take records the lock release bound of `take`, the bound of the stop
+    /// until the lock is free ([`StopBounds::lock_release`]), and its
+    /// capability.
     ///
     /// Errors: [`WorkerError::LivenessLock`] for a refused plan or lock, or
     /// for a failure that can clear after the retry budget.
@@ -2735,8 +2801,12 @@ impl Worker {
         &self,
         held: &HeldWork,
         setup: &LivenessSetup,
-        lock_release_bound: Duration,
+        take: LivenessTake<'_>,
     ) -> Result<Option<StartedLivenessLock>, WorkerError> {
+        let LivenessTake {
+            lock_release_bound,
+            capability,
+        } = take;
         let plan = Arc::clone(&setup.plan);
         let rule = LivenessRule::of_config(&self.app_config.recovery, &setup.ride_through);
         let record = LivenessRecord {
@@ -2751,6 +2821,7 @@ impl Worker {
                 Arc::clone(&plan),
                 &self.worker_id,
                 record,
+                capability,
                 rule,
                 held.clone(),
                 self.process_exit.clone(),
@@ -4251,7 +4322,10 @@ mod tests {
     /// runner heartbeats, then the liveness lock is released, then the
     /// spawner thread. The bounds of the stop are derived once, before the
     /// liveness lock is taken: its take records the lock release bound of
-    /// the same bounds whose drain the stop waits for.
+    /// the same bounds whose drain the stop waits for. The take publishes
+    /// the worker's capability before the start hook and the claim loop
+    /// run; the drain flag write starts with the stop and is cancelled
+    /// before the liveness lock is released.
     #[test]
     fn the_stop_runs_in_python_order() {
         let source = include_str!("worker.rs");
@@ -4267,7 +4341,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text} in serve"))
         };
         let claim_loop = at(".claim_loop(");
-        let cancel = at("self.cancel.cancel();\n        let drain");
+        let cancel = at("self.cancel.cancel();\n        // The drain begins");
+        let drain_mark = at("let drain_mark = tokio::spawn(mark_draining(");
+        let drain_mark_end = at("drain_mark.abort();\n        liveness.stop().await;");
+        let drain = at("let drain = self.profile.profile.drain_timeout.get();");
+        let capability = at("let capability = self.capability(children.service().plan());");
+        let start_hook = at("OnStarted::Call(hook) => hook().await");
         let pools = at("RunningChildren::stop_pools(children, drain).await");
         let held = at("return_held_rows(&mut hold, &writer, &mut writes, &self.telemetry);");
         let writes = at("drain_then_close(\n            &mut writes,\n            \
@@ -4278,10 +4357,17 @@ mod tests {
         let release = at("liveness.stop().await;\n        RunningChildren::stop_spawner(spawner)");
         let spawner = at("RunningChildren::stop_spawner(spawner).await");
         let bounds = at("StopBounds::of_worker(claims, ");
-        let take = at("stop_bounds.lock_release(),\n            )");
+        let take = at("capability: &capability,\n                },\n            )");
         assert!(bounds < take);
+        assert!(capability < take);
+        assert!(take < start_hook);
         assert!(take < claim_loop);
         assert!(claim_loop < cancel);
+        assert!(cancel < drain_mark);
+        assert!(drain_mark < drain);
+        assert!(drain < pools);
+        assert!(beats < drain_mark_end);
+        assert!(drain_mark_end < release);
         assert!(cancel < pools);
         assert!(pools < held);
         assert!(held < writes);

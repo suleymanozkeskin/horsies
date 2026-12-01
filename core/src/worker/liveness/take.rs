@@ -1,6 +1,6 @@
 //! The lock statement of the liveness lock (`horsies_take_worker_liveness`,
-//! migration 1012): the worker's id, release line and bounds, and the
-//! closed answer of each take.
+//! migrations 1012 and 1018): the worker's id, release line, bounds and
+//! capability, and the closed answer of each take.
 
 use std::time::Duration;
 
@@ -8,17 +8,51 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::Row;
 
 use crate::broker::release_line::{LineStage, ReleaseLine};
+use crate::core::task::Execution;
 use crate::db::LockStatement;
 
 /// The take: one text parameter (the worker id), the release line
-/// (`integer`) and three bounds in whole milliseconds (`bigint`). It reads
-/// the line row first and tries the lock only when the database is settled
-/// at the worker's line; when it took the lock, it writes a new generation
-/// with the line and the bounds in the same transaction. An answer means
-/// that the transaction committed: the driver returns the row after the
-/// server reported the end of the statement's transaction.
+/// (`integer`), three bounds in whole milliseconds (`bigint`), and the
+/// capability as three `text[]` (task names, queues, classes). It reads the
+/// line row first and tries the lock only when the database is settled at
+/// the worker's line; when it took the lock, it writes the capability and a
+/// new generation with the line and the bounds in the same transaction. An
+/// answer means that the transaction committed: the driver returns the row
+/// after the server reported the end of the statement's transaction.
 const LIVENESS_LOCK_SQL: &str = "SELECT outcome, state, settled_line, target_line \
-     FROM horsies_take_worker_liveness($1, $2, $3, $4, $5)";
+     FROM horsies_take_worker_liveness($1, $2, $3, $4, $5, $6, $7, $8)";
+
+/// What a worker can run, published with each take of its liveness lock:
+/// a worker that claims a row of a task name that it does not register
+/// returns the row to the queue only while a live worker of a capability
+/// that fits the row exists (`horsies_release_unregistered_claims`).
+/// Resolved once, before the worker starts; frozen after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkerCapability {
+    /// The task names that the worker registers.
+    task_names: Vec<String>,
+    /// The queues that the worker claims.
+    queues: Vec<String>,
+    /// The execution classes whose rows the worker claims (the classes that
+    /// its claim plan serves).
+    classes: Vec<Execution>,
+}
+
+impl WorkerCapability {
+    /// The capability of these task names, queues and classes. The order
+    /// and repeats do not count: the take stores each set sorted, once.
+    pub(crate) fn new(
+        task_names: Vec<String>,
+        queues: Vec<String>,
+        classes: Vec<Execution>,
+    ) -> WorkerCapability {
+        WorkerCapability {
+            task_names,
+            queues,
+            classes,
+        }
+    }
+}
 
 /// What each take writes into the worker's liveness row next to its
 /// generation. Resolved once, before the worker starts; frozen after.
@@ -58,17 +92,32 @@ pub(crate) struct LivenessTakeStatement {
     regain_bound_ms: i64,
     outage_tolerance_ms: i64,
     lock_release_bound_ms: i64,
+    task_names: Vec<String>,
+    queues: Vec<String>,
+    classes: Vec<String>,
 }
 
 impl LivenessTakeStatement {
-    /// The take of `worker_id` with the values of `record`.
-    pub(crate) fn new(worker_id: &str, record: LivenessRecord) -> Self {
+    /// The take of `worker_id` with the values of `record` and
+    /// `capability`.
+    pub(crate) fn new(
+        worker_id: &str,
+        record: LivenessRecord,
+        capability: &WorkerCapability,
+    ) -> Self {
         Self {
             worker_id: worker_id.to_owned(),
             release_line: record.release_line.as_sql(),
             regain_bound_ms: bound_millis(record.regain_bound),
             outage_tolerance_ms: bound_millis(record.outage_tolerance),
             lock_release_bound_ms: bound_millis(record.lock_release_bound),
+            task_names: capability.task_names.clone(),
+            queues: capability.queues.clone(),
+            classes: capability
+                .classes
+                .iter()
+                .map(|class| class.as_str().to_owned())
+                .collect(),
         }
     }
 }
@@ -164,6 +213,9 @@ impl LockStatement for LivenessTakeStatement {
             &self.regain_bound_ms,
             &self.outage_tolerance_ms,
             &self.lock_release_bound_ms,
+            &self.task_names,
+            &self.queues,
+            &self.classes,
         ]
     }
 
@@ -274,7 +326,12 @@ mod tests {
     }
 
     #[test]
-    fn the_statement_carries_the_record_in_whole_milliseconds() {
+    fn the_statement_carries_the_record_in_whole_milliseconds_and_the_capability() {
+        let capability = WorkerCapability::new(
+            vec!["tasks.send_email".to_owned()],
+            vec!["default".to_owned(), "mail".to_owned()],
+            vec![Execution::Isolated, Execution::SharedAsync],
+        );
         let statement = LivenessTakeStatement::new(
             "worker-1",
             LivenessRecord {
@@ -283,12 +340,22 @@ mod tests {
                 outage_tolerance: Duration::from_secs(60),
                 lock_release_bound: Duration::from_millis(437_250),
             },
+            &capability,
         );
         assert_eq!(statement.worker_id, "worker-1");
         assert_eq!(statement.release_line, RELEASE_LINE.as_sql());
         assert_eq!(statement.regain_bound_ms, 95_000);
         assert_eq!(statement.outage_tolerance_ms, 60_000);
         assert_eq!(statement.lock_release_bound_ms, 437_250);
-        assert_eq!(statement.parameters().len(), 5);
+        assert_eq!(statement.task_names, vec!["tasks.send_email".to_owned()]);
+        assert_eq!(
+            statement.queues,
+            vec!["default".to_owned(), "mail".to_owned()]
+        );
+        assert_eq!(
+            statement.classes,
+            vec!["ISOLATED".to_owned(), "SHARED_ASYNC".to_owned()]
+        );
+        assert_eq!(statement.parameters().len(), 8);
     }
 }

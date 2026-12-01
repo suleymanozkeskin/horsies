@@ -11,8 +11,11 @@
 //!   end of its stop, after every task ended. Each acquisition writes a new
 //!   generation for the worker id in the same transaction, with the worker's
 //!   release line, regain bound, outage tolerance and lock release bound
-//!   ([`LivenessRecord`], `horsies_take_worker_liveness`), and the worker
-//!   counts it only after that transaction committed. A take is admitted
+//!   ([`LivenessRecord`], `horsies_take_worker_liveness`), and its
+//!   capability: the task names it registers, the queues it claims and the
+//!   classes it serves ([`WorkerCapability`]). So no peer sees the worker
+//!   live without its capability. The worker counts an acquisition only
+//!   after that transaction committed. A take is admitted
 //!   only while the database is settled at the worker's release line; a
 //!   refused take tries no lock ([`LivenessLineRefusal`]): at the start it
 //!   ends the start, and after a loss the hold stays lost. The holder probes the connection every
@@ -54,7 +57,7 @@ mod take;
 
 pub use ride_through::RideThrough;
 pub use take::LivenessLineRefusal;
-pub(crate) use take::LivenessRecord;
+pub(crate) use take::{LivenessRecord, WorkerCapability};
 use take::{LivenessTakeStatement, LockTake};
 
 use std::panic::AssertUnwindSafe;
@@ -544,7 +547,8 @@ pub(crate) struct StartedLivenessLock {
 }
 
 /// Take the liveness lock of `worker_id` on a new connection of `plan` (one
-/// attempt), with `record` written next to each generation, then start its
+/// attempt), with `record` and `capability` written next to each
+/// generation, then start its
 /// holder on the current runtime and its watchdog on its own thread. The
 /// watchdog acts by `rule` on the tasks of `held`, and ends the process
 /// through `exit` when it fails closed.
@@ -559,12 +563,13 @@ pub(crate) async fn start_liveness_lock(
     plan: Arc<ConnectPlan>,
     worker_id: &str,
     record: LivenessRecord,
+    capability: &WorkerCapability,
     rule: LivenessRule,
     held: HeldWork,
     exit: ProcessExit,
 ) -> Result<StartedLivenessLock, LivenessStartError> {
     let started = Instant::now();
-    let statement = LivenessTakeStatement::new(worker_id, record);
+    let statement = LivenessTakeStatement::new(worker_id, record, capability);
     let (session, answer) = LockSession::open(&plan, statement.clone())
         .await
         .map_err(LivenessStartError::Lock)?;

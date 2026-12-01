@@ -41,7 +41,7 @@ The Python code of the steps below is on [Code Change Examples](/horsies/operati
 | A parameter was removed or renamed. The row has a kwarg that the signature does not declare | `WORKER_SERIALIZATION_ERROR` | The result of the task. The task function does not run |
 | A parameter changed type, and the stored value does not fit the new type | `WORKER_SERIALIZATION_ERROR` | The result of the task. The task function does not run |
 | A required parameter was added. The row has no value for it | `UNHANDLED_EXCEPTION` | The result of the task. Python raises `TypeError` at the call. This is the default `default_unhandled_error_code` |
-| The task name is not registered in the worker | `WORKER_RESOLUTION_ERROR` | The result of the task. The message names the task |
+| The task name is not registered in the claiming worker, and no live worker that registers it can claim the row (see [Task Names in a Rolling Deploy](#task-names-in-a-rolling-deploy)) | `WORKER_RESOLUTION_ERROR` | The result of the task. The message names the task |
 | A subworkflow `definition_key` is not registered | `SUBWORKFLOW_LOAD_FAILED` | The subworkflow node ends `FAILED`, and failure handling of the parent runs |
 | The kwargs of a subworkflow node do not fit the current `build_with` signature | `WORKER_SERIALIZATION_ERROR` | The subworkflow node ends `FAILED` |
 | The return type of an upstream task changed, and a stored result does not fit | `RESULT_DESERIALIZATION_ERROR` | A failed outcome with this error replaces the stored result in downstream nodes, in `WorkflowContext` and in the result maps of a handle. `get()` and `result_for()` of a handle return this error as a read error (Python: `Err(ReadResultDeserializationError(...))`) |
@@ -76,6 +76,25 @@ A default value lets old rows decode and run. A required parameter fails every o
 3. Deploy the workers with the new signature.
 
 A rename is an add and a remove. Add the new parameter with a default, move the producers, drain, then remove the old parameter.
+
+### Task Names in a Rolling Deploy
+
+A claim selects rows by queue, execution class and due time, not by task name. So during a rolling deploy an old worker can claim a row of a task name that only the new build registers, and a new worker can claim a row of a name that only the old build registers. The sender can be a new worker: task code that sends, the next node of a workflow, or a schedule.
+
+Each worker publishes what it can run when it takes its liveness lock, before its first claim: the task names it registers, the queues it claims and the execution classes it serves. A worker that claims a row of a name that it does not register does this:
+
+- A live worker that is not stopping registers the name, claims the row's queue and serves the row's class: the row goes back to its queue with no attempt charged. It is not claimed again for one to two seconds, so the worker that can run it takes it at one of its next claim passes. The release counts in `horsies_task_claims_released_total{reason="registered_elsewhere"}`.
+- No such worker exists: the claiming worker runs the row, and it fails with `WORKER_RESOLUTION_ERROR`, as a name that no build registers.
+
+A worker that is stopping (from SIGTERM or SIGINT on) does not count. A worker whose liveness lock is lost for a short time still counts, for its regain bound from the first claim that found the lock free: the worker takes its lock again within that bound, or it stops. After the last worker that registers a name stopped, a row of that name fails at its next claim.
+
+Each return costs one claim and one release, once per one to two seconds per waiting row, on the workers that do not register the name.
+
+### Workers With Different Task Sets
+
+Two worker images of one app can register different task sets for a long time, for example when each image discovers a different list of task modules. Rows then wait while a worker that can run them lives, and the workers that cannot run them claim and return them again and again.
+
+Give each task set its own queues, and start each image with only the queues of its tasks. A worker then claims only rows that it can run.
 
 ### Rename or Remove a Task
 

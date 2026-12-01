@@ -10,7 +10,14 @@
 //!    the queue as `ISOLATED` in one release statement, fenced to their claim
 //!    generations, with a `class` wake per queue; they are not dispatched. A
 //!    row whose claim this worker lost is neither returned nor dispatched.
-//! 4. The other rows, in claim order, are for dispatch.
+//! 4. The rows of task names that this worker does not register go to one
+//!    return statement (`horsies_release_unregistered_claims`), fenced to
+//!    their claim generations. A row that a live, not draining worker can
+//!    run (it registers the name, claims the queue and serves the class)
+//!    goes back to the queue with a short random wait before its next claim
+//!    and no attempt charged. A row that no worker can run stays claimed and
+//!    is dispatched: the child fails it with `WORKER_RESOLUTION_ERROR`.
+//! 5. The other rows, in claim order, are for dispatch.
 //!
 //! A stop asked during a pass cuts it after the step it is in
 //! ([`ClaimPassEnd::CutAtStop`]): the later steps do not run, and no row of
@@ -28,9 +35,13 @@ use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use rand::RngExt;
+
 use crate::broker::claims::{
-    claim_pass, release_claims, ClaimPass, ClaimPassRequest, ClaimTake, ClaimedRow, ReleaseBatch,
-    ReleaseClaims, ReleaseOutcome, ReleasePlacement, MAX_RELEASED_CLAIMS,
+    claim_pass, release_claims, release_unregistered_claims, unregistered_reclaim_delay_seconds,
+    ClaimPass, ClaimPassRequest, ClaimTake, ClaimedRow, ReleaseBatch, ReleaseClaims,
+    ReleaseOutcome, ReleasePlacement, ReturnUnregistered, UnregisteredReturn,
+    MAX_RELEASED_CLAIMS,
 };
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::core::task::Execution;
@@ -80,8 +91,9 @@ pub enum RowClassCheck {
         row_class: Execution,
         registered_class: Execution,
     },
-    /// This worker registered no task of the row's name. The child fails
-    /// the row with its usual error, as it does without a class.
+    /// This worker registered no task of the row's name. The return of
+    /// unregistered claims sends the row back while another worker can run
+    /// it; else the child fails the row with its usual error.
     TaskNotRegistered,
 }
 
@@ -122,16 +134,24 @@ pub struct ClaimPassCounts {
     /// Rows the claim statement took.
     pub claimed: usize,
     /// Rows of those that the checks after the claim gave up: rows of a
-    /// paused or cancelled workflow, and rows returned for their class (or
-    /// whose claim was lost before the return). They used claim budget and
-    /// hold no slot.
+    /// paused or cancelled workflow, rows returned for their class, and rows
+    /// whose claim was lost before a return. They used claim budget and hold
+    /// no slot.
     pub dropped: usize,
+    /// Rows of those that went back to the queue because this worker does
+    /// not register their task name and another worker can run them. Each
+    /// waits before its next claim, so no pass runs again for them.
+    pub returned_unregistered: usize,
     /// Whether the claim took every row of its plan.
     pub take: ClaimTake,
 }
 
 impl ClaimPassCounts {
     /// Whether ready work can remain that no wake would announce.
+    ///
+    /// A row returned as unregistered asks for no pass: it waits before its
+    /// next claim, and a pass at once would only find the rows of names
+    /// that this worker does not register again, before their wait.
     ///
     /// A dropped row used budget that ready work could have had, and frees
     /// no slot, so no capacity release follows. A capped pass that took rows
@@ -203,6 +223,15 @@ pub trait ClaimPassSteps: Send + Sync {
         &self,
         claims: &[(Uuid, DateTime<Utc>)],
     ) -> impl Future<Output = Result<Vec<(Uuid, ReleaseOutcome)>, BrokerError>> + Send;
+
+    /// Return the claims of task names that this worker does not register
+    /// while a worker that can run them lives, each with a random wait
+    /// before its next claim, fenced to their claim generations. One outcome
+    /// per claim, in input order.
+    fn return_unregistered(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> impl Future<Output = Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError>> + Send;
 }
 
 /// Run one claim pass with `steps` and give the rows to dispatch.
@@ -211,8 +240,9 @@ pub trait ClaimPassSteps: Send + Sync {
 /// returned, then one `ClaimReleased` per row that a later step returned to
 /// the queue: a row of a paused or cancelled workflow
 /// (`WorkflowNotRunnable`), a row returned as `ISOLATED`
-/// (`ReturnedAsIsolated`). A row whose claim was lost before its return gets
-/// no release.
+/// (`ReturnedAsIsolated`), a row of a task name that another worker
+/// registers (`RegisteredElsewhere`). A row whose claim was lost before its
+/// return gets no release.
 ///
 /// `stop` is read after each step: once it is cancelled, the pass ends with
 /// [`ClaimPassEnd::CutAtStop`] and runs no later step. So a stop waits for
@@ -239,18 +269,102 @@ pub async fn claim_for_dispatch<S: ClaimPassSteps>(
     if stop.is_cancelled() {
         return Ok(cut);
     }
-    let rows = return_rows_of_another_class(steps, runnable, registered, telemetry).await?;
+    let classed = return_rows_of_another_class(steps, runnable, registered, telemetry).await?;
+    if stop.is_cancelled() {
+        return Ok(cut);
+    }
+    let UnregisteredStep {
+        rows,
+        returned: returned_unregistered,
+    } = return_unregistered_rows(steps, classed, registered, telemetry).await?;
     if stop.is_cancelled() {
         return Ok(cut);
     }
     Ok(ClaimPassEnd::Ran(ClaimedForDispatch {
         counts: ClaimPassCounts {
             claimed,
-            dropped: claimed - rows.len(),
+            dropped: claimed - rows.len() - returned_unregistered,
+            returned_unregistered,
             take: pass.take,
         },
         rows,
     }))
+}
+
+/// The rows that the return of unregistered claims left for dispatch, in
+/// claim order, and the count of rows that it sent back to the queue.
+struct UnregisteredStep {
+    rows: Vec<ClaimedRow>,
+    returned: usize,
+}
+
+/// Send each row of a task name that `registered` does not hold to the
+/// return of unregistered claims, in one statement. A returned row
+/// (`Released`) is not dispatched and gets one `ClaimReleased`
+/// (`RegisteredElsewhere`) in `telemetry`; a row whose claim was lost is not
+/// dispatched; a row that no worker can run stays, in its place, for the
+/// dispatch that fails it. A pass with no such row runs no statement.
+async fn return_unregistered_rows<S: ClaimPassSteps>(
+    steps: &S,
+    rows: Vec<ClaimedRow>,
+    registered: &RegisteredClasses,
+    telemetry: &WorkerTelemetry,
+) -> Result<UnregisteredStep, BrokerError> {
+    let claims: Vec<(Uuid, DateTime<Utc>)> = rows
+        .iter()
+        .filter(|row| registered.class_of(&row.task_name).is_none())
+        .map(|row| (row.id, row.claimed_at))
+        .collect();
+    if claims.is_empty() {
+        return Ok(UnregisteredStep { rows, returned: 0 });
+    }
+    let outcomes: HashMap<Uuid, UnregisteredReturn> =
+        steps.return_unregistered(&claims).await?.into_iter().collect();
+    let mut kept = Vec::with_capacity(rows.len());
+    let mut returned: usize = 0;
+    for row in rows {
+        match outcomes.get(&row.id) {
+            None => kept.push(row),
+            Some(UnregisteredReturn::Released) => {
+                returned += 1;
+                telemetry.released(
+                    row.id,
+                    &row.task_name,
+                    &row.queue_name,
+                    ReleaseReason::RegisteredElsewhere,
+                );
+                tracing::debug!(
+                    task_id = %row.id,
+                    trace_id = row.trace_id.log_field(),
+                    "Task {} ({}) is not registered on this worker; another worker can run it, so \
+                     it went back to queue {} with a wait before its next claim",
+                    row.id,
+                    row.task_name,
+                    row.queue_name,
+                );
+            }
+            Some(UnregisteredReturn::NoCapableWorker) => {
+                tracing::warn!(
+                    task_id = %row.id,
+                    attempt = attempt_of(row.retry_count).get(),
+                    trace_id = row.trace_id.log_field(),
+                    "Task {} ({}) is not registered on this worker, and no live worker that is \
+                     not draining registers it, claims queue {} and serves class {}; it runs \
+                     here and fails with WORKER_RESOLUTION_ERROR",
+                    row.id,
+                    row.task_name,
+                    row.queue_name,
+                    row.execution.as_str(),
+                );
+                kept.push(row);
+            }
+            Some(UnregisteredReturn::NotHeld) => {}
+        }
+    }
+    Ok(UnregisteredStep {
+        rows: kept,
+        returned,
+    })
 }
 
 /// Drop the rows of paused or cancelled workflows; `telemetry` gets one
@@ -365,6 +479,40 @@ impl ClaimPassSteps for BrokerClaimSteps {
         self.broker
             .filter_non_runnable_workflow_tasks(claims, &self.worker_id)
             .await
+    }
+
+    /// One return statement per [`MAX_RELEASED_CLAIMS`] claims; each row
+    /// gets its own random share of the reclaim jitter.
+    async fn return_unregistered(
+        &self,
+        claims: &[(Uuid, DateTime<Utc>)],
+    ) -> Result<Vec<(Uuid, UnregisteredReturn)>, BrokerError> {
+        let (open, _write) = self.broker.core_pools_for_write()?;
+        let mut outcomes = Vec::with_capacity(claims.len());
+        for chunk in claims.chunks(MAX_RELEASED_CLAIMS) {
+            let batch = ReleaseBatch::new(chunk).expect(
+                "one claim pass returns each task once, and a chunk holds at most \
+                 MAX_RELEASED_CLAIMS claims",
+            );
+            // The thread's generator is not Send: it ends before the await.
+            let reclaim_delays_s: Vec<f64> = {
+                let mut random = rand::rng();
+                chunk
+                    .iter()
+                    .map(|_| unregistered_reclaim_delay_seconds(random.random_range(0.0..=1.0)))
+                    .collect()
+            };
+            let command = ReturnUnregistered {
+                worker_id: self.worker_id.clone(),
+                batch,
+                reclaim_delays_s,
+            };
+            outcomes.extend(
+                release_unregistered_claims(open.main(), self.broker.statement_log(), &command)
+                    .await?,
+            );
+        }
+        Ok(outcomes)
     }
 
     /// One release statement per [`MAX_RELEASED_CLAIMS`] claims.

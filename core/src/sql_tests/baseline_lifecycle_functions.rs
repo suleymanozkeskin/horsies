@@ -186,7 +186,7 @@ const START_ROWS_SQL: &str =
 /// The take at the line of this build (`build_release_line()`), with its
 /// bounds.
 const TAKE_LIVENESS_SQL: &str = "SELECT outcome FROM horsies_take_worker_liveness(
-    $1::text, build_release_line(), 60000, 25000, 400000)";
+    $1::text, build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])";
 const LIVENESS_GENERATION_SQL: &str =
     "SELECT generation FROM horsies_worker_liveness WHERE worker_id = $1::text";
 

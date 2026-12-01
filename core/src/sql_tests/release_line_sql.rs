@@ -60,7 +60,7 @@ fn begin_sql() -> String {
 /// The take of `worker_id` at this build's line; answers its outcome.
 fn take_sql(worker_id: &str) -> String {
     format!(
-        "SELECT outcome FROM horsies_take_worker_liveness('{worker_id}', {}, 60000, 25000, 400000)",
+        "SELECT outcome FROM horsies_take_worker_liveness('{worker_id}', {}, 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])",
         own_line()
     )
 }

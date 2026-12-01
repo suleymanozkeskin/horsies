@@ -5957,6 +5957,7 @@ fn each_migration_declares_how_it_locks() {
             (1014, online),
             (1015, online),
             (1016, online),
+            (1018, online),
         ]
     );
     assert_eq!(

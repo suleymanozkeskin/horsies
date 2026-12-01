@@ -221,7 +221,15 @@ column horsies_tasks.updated_at timestamp with time zone NOT NULL NO DEFAULT
 column horsies_tasks.worker_hostname character varying(255) NULL NO DEFAULT
 column horsies_tasks.worker_pid integer NULL NO DEFAULT
 column horsies_tasks.worker_process_name character varying(255) NULL NO DEFAULT
+column horsies_worker_capabilities.capability_hash bytea NOT NULL NO DEFAULT
+column horsies_worker_capabilities.classes text[] NOT NULL NO DEFAULT
+column horsies_worker_capabilities.last_taken_at timestamp with time zone NOT NULL NO DEFAULT
+column horsies_worker_capabilities.queues text[] NOT NULL NO DEFAULT
+column horsies_worker_capabilities.task_names text[] NOT NULL NO DEFAULT
+column horsies_worker_liveness.capability_hash bytea NULL NO DEFAULT
+column horsies_worker_liveness.draining boolean NOT NULL DEFAULT
 column horsies_worker_liveness.generation bigint NOT NULL NO DEFAULT
+column horsies_worker_liveness.lock_free_seen_at timestamp with time zone NULL NO DEFAULT
 column horsies_worker_liveness.lock_release_bound_ms bigint NULL NO DEFAULT
 column horsies_worker_liveness.outage_tolerance_ms bigint NULL NO DEFAULT
 column horsies_worker_liveness.regain_bound_ms bigint NULL NO DEFAULT
@@ -413,6 +421,10 @@ constraint horsies_tasks.horsies_tasks_retention_class_key_form CHECK ((((retent
 constraint horsies_tasks.horsies_tasks_retry_range CHECK (((retry_count >= 0) AND ((max_retries >= 0) AND (max_retries <= 20))))
 constraint horsies_tasks.horsies_tasks_status_live CHECK ((((status)::text = ANY ((ARRAY['PENDING'::character varying, 'CLAIMED'::character varying, 'RUNNING'::character varying])::text[])) AND (((status)::text = 'CLAIMED'::text) = (claim_expires_at IS NOT NULL))))
 constraint horsies_tasks.horsies_tasks_trace_pair CHECK ((((trace_carrier IS NULL) AND (trace_id IS NULL)) OR ((trace_carrier IS NOT NULL) AND (trace_id IS NOT NULL) AND (octet_length(trace_id) = 16))))
+constraint horsies_worker_capabilities.horsies_worker_capabilities_classes_known CHECK ((classes <@ ARRAY['ISOLATED'::text, 'SHARED_ASYNC'::text, 'SHARED_THREAD'::text]))
+constraint horsies_worker_capabilities.horsies_worker_capabilities_hash_length CHECK ((octet_length(capability_hash) = 32))
+constraint horsies_worker_capabilities.horsies_worker_capabilities_no_null_element CHECK (((array_position(task_names, NULL::text) IS NULL) AND (array_position(queues, NULL::text) IS NULL) AND (array_position(classes, NULL::text) IS NULL)))
+constraint horsies_worker_capabilities.horsies_worker_capabilities_pkey PRIMARY KEY (capability_hash)
 constraint horsies_worker_liveness.horsies_worker_liveness_bounds_positive CHECK ((((regain_bound_ms IS NULL) OR (regain_bound_ms > 0)) AND ((outage_tolerance_ms IS NULL) OR ((outage_tolerance_ms >= 0) AND (outage_tolerance_ms <= 3600000))) AND ((lock_release_bound_ms IS NULL) OR (lock_release_bound_ms > 0))))
 constraint horsies_worker_liveness.horsies_worker_liveness_pkey PRIMARY KEY (worker_id)
 constraint horsies_worker_liveness.horsies_worker_liveness_record_together CHECK ((num_nulls(release_line, regain_bound_ms, outage_tolerance_ms, lock_release_bound_ms) = ANY (ARRAY[0, 4])))
@@ -523,6 +535,7 @@ function horsies_list_expired_tasks() -> TABLE(row_kind text, row_position integ
 function horsies_list_stale_tasks(p_threshold_minutes integer) -> TABLE(row_kind text, row_position integer, task_id uuid, task_name character varying, worker_hostname character varying, worker_pid integer, worker_process_name character varying, started_at timestamp with time zone, last_heartbeat timestamp with time zone, list_state text, row_bound integer)
 function horsies_live_workers_below_line(p_line integer, p_batch_size integer) -> TABLE(worker_id text, release_line integer, liveness_lock text, lock_release_bound_ms bigint, regain_bound_ms bigint)
 function horsies_mark_finalizing(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone) -> TABLE(outcome text)
+function horsies_mark_worker_draining(p_worker_id text) -> text
 function horsies_monitoring_check_scope(p_window_lower timestamp with time zone, p_window_upper timestamp with time zone, p_statuses text[], p_error_categories text[], p_builtin_codes text[], p_builtin_categories text[]) -> void
 function horsies_monitoring_schedules() -> TABLE(row_kind text, row_position integer, schedule_name character varying, last_run_at timestamp with time zone, next_run_at timestamp with time zone, last_task_id uuid, run_count integer, updated_at timestamp with time zone, list_state text, row_bound integer)
 function horsies_monitoring_task_breakdown(p_window_lower timestamp with time zone, p_window_upper timestamp with time zone, p_group_by text, p_statuses text[], p_task_names text[], p_queue_names text[], p_worker_ids text[], p_error_codes text[], p_error_categories text[], p_retried_only boolean, p_builtin_codes text[], p_builtin_categories text[], p_limit integer) -> TABLE(row_kind text, row_position integer, group_kind text, group_value text, group_count bigint, total bigint, pending bigint, claimed bigint, running bigint, completed bigint, failed bigint, cancelled bigint, expired bigint, retried bigint)
@@ -555,6 +568,7 @@ function horsies_release_line_fence(p_line integer) -> text
 function horsies_release_line_fence_admitting(p_line integer) -> void
 function horsies_release_line_fence_answer(p_line integer) -> text
 function horsies_release_line_state() -> TABLE(state text, settled_line integer, settled_at timestamp with time zone, target_line integer, requested_at timestamp with time zone, requested_by text, migrating_at timestamp with time zone, advance_holder text)
+function horsies_release_unregistered_claims(p_task_ids uuid[], p_claimed_ats timestamp with time zone[], p_worker_id text, p_reclaim_delays_s double precision[]) -> TABLE(ordinality bigint, task_id uuid, outcome text)
 function horsies_release_unstarted_attempt(p_task_id uuid, p_claimed_at timestamp with time zone, p_worker_id text) -> TABLE(outcome text)
 function horsies_render_history_reader(p_reader text) -> text
 function horsies_request_line_advance(p_from_line integer, p_to_line integer, p_requested_by text) -> TABLE(outcome text, state text, settled_line integer, target_line integer)
@@ -570,7 +584,7 @@ function horsies_settle_first_line(p_line integer) -> text
 function horsies_settle_line_advance(p_to_line integer) -> text
 function horsies_stale_running_scan(p_evidence text, p_stale_after_ms integer, p_finalizing_stale_after_ms integer, p_owner_worker_id text, p_claimed_before timestamp with time zone, p_batch_size integer) -> TABLE(task_id uuid, task_name text, queue_name text, trace_id bytea, retry_count integer, max_retries integer, task_options text, good_until timestamp with time zone, claimed_by_worker_id text, claimed_at timestamp with time zone, worker_pid integer, worker_hostname text, worker_process_name text, started_at timestamp with time zone, db_now timestamp with time zone)
 function horsies_start_attempt(p_task_id uuid, p_worker_id text, p_claimed_at timestamp with time zone, p_worker_pid integer, p_worker_hostname text, p_worker_process_name text) -> TABLE(outcome text, miss_reason text, started_at timestamp with time zone, workflow_id uuid, workflow_task_index integer, root_workflow_id uuid)
-function horsies_take_worker_liveness(p_worker_id text, p_release_line integer, p_regain_bound_ms bigint, p_outage_tolerance_ms bigint, p_lock_release_bound_ms bigint) -> TABLE(outcome text, state text, settled_line integer, target_line integer)
+function horsies_take_worker_liveness(p_worker_id text, p_release_line integer, p_regain_bound_ms bigint, p_outage_tolerance_ms bigint, p_lock_release_bound_ms bigint, p_task_names text[], p_queues text[], p_classes text[]) -> TABLE(outcome text, state text, settled_line integer, target_line integer)
 function horsies_task_absence_reason(p_task_id uuid) -> text
 function horsies_task_detail_staged(p_task_id uuid) -> TABLE(location text, task_row horsies_task_history)
 function horsies_task_error_envelope(p_error_code text, p_message text, p_data text, p_sub_workflow_id uuid, p_sub_workflow_summary text) -> text

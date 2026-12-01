@@ -112,6 +112,18 @@ impl ClaimPlan {
             .collect()
     }
 
+    /// The classes whose rows the worker claims into some budget, in the
+    /// order of [`ExecutionClass::ALL`]: the classes of its capability.
+    pub fn served_classes(self) -> Vec<ExecutionClass> {
+        ExecutionClass::ALL
+            .into_iter()
+            .filter(|class| match self.route(*class) {
+                ClaimRoute::ServedBy(_) => true,
+                ClaimRoute::NotServed => false,
+            })
+            .collect()
+    }
+
     /// The classes whose rows the budget of `budget` claims.
     pub fn served_by(self, budget: ExecutionClass) -> Vec<ExecutionClass> {
         ExecutionClass::ALL

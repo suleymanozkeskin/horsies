@@ -1795,7 +1795,7 @@ SELECT lc_expect(
 -- release_line_cases.sql.
 SELECT lc_expect(
     'take liveness: a free lock is taken',
-    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000)),
+    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])),
     'TAKEN'
 );
 CREATE TEMP TABLE lc_liveness_first AS
@@ -1814,7 +1814,7 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'take liveness: a lock that this session holds is taken again',
-    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000)),
+    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])),
     'TAKEN'
 );
 SELECT lc_expect(
@@ -1824,7 +1824,7 @@ SELECT lc_expect(
     'true'
 );
 SELECT lc_expect_sqlstate('take liveness: a NULL worker id',
-    $q$SELECT * FROM horsies_take_worker_liveness(NULL, build_release_line(), 60000, 25000, 400000)$q$, '22023');
+    $q$SELECT * FROM horsies_take_worker_liveness(NULL, build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[])$q$, '22023');
 -- The session took the lock of M-a twice: two releases free it.
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-a'));
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-a'));
@@ -1863,11 +1863,11 @@ SELECT lc_expect_sqlstate('liveness generations: more than 10000 ids',
     $q$SELECT * FROM horsies_worker_liveness_generations(array_fill('M-a'::text, ARRAY[10001]))$q$, '22023');
 
 -- M-c and M-d own no row and their locks are free; M-b takes its lock and holds it; M-a owns e001.
-SELECT * FROM horsies_take_worker_liveness('M-c', build_release_line(), 60000, 25000, 400000);
-SELECT * FROM horsies_take_worker_liveness('M-d', build_release_line(), 60000, 25000, 400000);
+SELECT * FROM horsies_take_worker_liveness('M-c', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]);
+SELECT * FROM horsies_take_worker_liveness('M-d', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]);
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-c'));
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-d'));
-SELECT * FROM horsies_take_worker_liveness('M-b', build_release_line(), 60000, 25000, 400000);
+SELECT * FROM horsies_take_worker_liveness('M-b', build_release_line(), 60000, 25000, 400000, ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[]);
 DELETE FROM horsies_tasks WHERE id = '00000000-0000-7000-8000-00000000e002';
 SELECT lc_expect(
     'forget liveness: the batch bound counts the deleted rows',

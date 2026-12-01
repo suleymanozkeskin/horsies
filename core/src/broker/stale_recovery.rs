@@ -9,6 +9,8 @@
 //!   takes no lock.
 //! - `horsies_forget_ended_worker_liveness`: one bounded batch of liveness
 //!   rows of ended workers, deleted.
+//! - `horsies_mark_worker_draining` (migration 1018): the drain flag of a
+//!   worker whose stop began.
 //! - `horsies_stale_running_scan`: the candidates of one stale RUNNING pass,
 //!   with the facts that the retry decision and the crash result need. It
 //!   takes no lock; each candidate is judged again under its locks.
@@ -170,6 +172,13 @@ static FORGET_ENDED_WORKER_LIVENESS: TypedStatement = TypedStatement::new(
     "forget_ended_worker_liveness",
     "SELECT horsies_forget_ended_worker_liveness($1) AS forgotten",
     &[ParameterType::Int4],
+);
+
+/// `horsies_mark_worker_draining`. Parameter: the worker id.
+static MARK_WORKER_DRAINING: TypedStatement = TypedStatement::new(
+    "mark_worker_draining",
+    "SELECT horsies_mark_worker_draining($1) AS answer",
+    &[ParameterType::Text],
 );
 
 /// `horsies_stale_running_scan`. Parameters in order: evidence, stale
@@ -505,6 +514,45 @@ pub(crate) async fn forget_ended_worker_liveness(
         Ok(count) if forgotten <= batch_size => Ok(count),
         Ok(_) | Err(_) => Err(BrokerError::ClaimContract(format!(
             "{}: deleted {forgotten} rows with a batch of {batch_size}",
+            statement.name(),
+        ))),
+    }
+}
+
+/// What the drain flag write did with the liveness row of a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DrainMark {
+    /// `DRAINING`: the row is marked draining.
+    Draining,
+    /// `NO_LIVENESS_ROW`: the worker has no liveness row (the sweep of ended
+    /// workers deleted it during a lost session). Nothing was written.
+    NoLivenessRow,
+}
+
+/// Mark the liveness row of `worker_id` draining: its stop began, so a
+/// return of an unregistered claim no longer counts it as able to run a
+/// row (`horsies_mark_worker_draining`).
+///
+/// One statement on `pool`, checked out as reserved work; it commits alone.
+///
+/// Errors: [`BrokerError::Statement`]; [`BrokerError::RowDecode`] when the
+/// statement returns no answer; [`BrokerError::ClaimContract`] for an
+/// unknown answer. After `OutcomeUnknown` the row may be marked; the same
+/// write sent again answers [`DrainMark::Draining`].
+pub(crate) async fn mark_worker_draining(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: &str,
+) -> Result<DrainMark, BrokerError> {
+    let statement = &MARK_WORKER_DRAINING;
+    let bound = statement.bind().value(&worker_id).finish();
+    let row = one_row(run_reserved(pool, log, &bound).await?, statement)?;
+    let answer: String = column(&row, statement, "answer")?;
+    match answer.as_str() {
+        "DRAINING" => Ok(DrainMark::Draining),
+        "NO_LIVENESS_ROW" => Ok(DrainMark::NoLivenessRow),
+        other => Err(BrokerError::ClaimContract(format!(
+            "{}: unknown answer {other:?}",
             statement.name(),
         ))),
     }

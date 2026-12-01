@@ -5,7 +5,7 @@ import type { BuiltInTaskCode } from "./task_code.ts";
 import type { DecodeResult, WireJson } from "./wire_json.ts";
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 11;
+export const EVENT_CONTRACT_VERSION = 12;
 
 export type StopReason =
   | "CLAIM_LOST"
@@ -29,7 +29,8 @@ export type ReleaseReason =
   | "RUNNER_BEATS_FAILED_CLOSED"
   | "HELD_FOR_QUEUE_CAP"
   | "WORKFLOW_NOT_RUNNABLE"
-  | "RETURNED_AS_ISOLATED";
+  | "RETURNED_AS_ISOLATED"
+  | "REGISTERED_ELSEWHERE";
 
 export interface AttemptErrorCodeBuiltIn {
   readonly kind: "builtIn";
@@ -816,6 +817,7 @@ const RELEASE_REASON_VALUES: ReadonlyArray<ReleaseReason> = [
   "HELD_FOR_QUEUE_CAP",
   "WORKFLOW_NOT_RUNNABLE",
   "RETURNED_AS_ISOLATED",
+  "REGISTERED_ELSEWHERE",
 ];
 
 function readReleaseReason(value: WireJson): DecodeResult<ReleaseReason, ValueRefusal> {
