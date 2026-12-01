@@ -712,6 +712,12 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         doc: "horsies upgrade: advance the release line of the database to this build's line. The\nfirst signal cancels the run at its next safe point (outcome INTERRUPTED); a second one\nleaves it.",
     },
     StubFunction {
+        name: "withdraw_advance",
+        parameters: &[],
+        returns: TypeText::Plain("UpgradeDone | UpgradeRefused"),
+        doc: "horsies upgrade --withdraw: withdraw an advance request that no running horsies upgrade\nholds, at once (outcome WITHDRAWN). It never withdraws a held request, nor one whose\nmigrations started.",
+    },
+    StubFunction {
         name: "check_worker_connections",
         parameters: &[positional("profiles_json", "str")],
         returns: TypeText::Plain("list[WorkerConnectionError]"),
@@ -4365,7 +4371,7 @@ const WORKER_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "WorkerSuperseded",
-        doc: "An advance to the release line to_line superseded the worker's line: it stopped.\nexit_code is 82: horsies worker exits with it (superseded, do not restart).",
+        doc: "An advance to the release line to_line superseded the worker's line: it stopped.\nexit_code is 82: horsies worker exits with it (superseded; restart with backoff).",
         constructor: Constructor::NoConstructor,
         properties: &[
             property("to_line", "int"),

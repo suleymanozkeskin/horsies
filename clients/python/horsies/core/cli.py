@@ -64,7 +64,13 @@ from horsies.core.models.worker_profile import (
     describe_worker_profile,
 )
 from horsies.core.scheduler import Scheduler
-from horsies.core.upgrade import UpgradeExit, left_exit, upgrade_database, upgrade_exit
+from horsies.core.upgrade import (
+    UpgradeExit,
+    left_exit,
+    upgrade_database,
+    upgrade_exit,
+    withdraw_advance,
+)
 from horsies.core.worker.core_run import EXIT_STOPPED, WorkerLaunch, run_core_worker
 from horsies.core.types.result import Err, Ok, Result, is_err, is_ok
 from horsies.core.utils.imports import (
@@ -841,11 +847,16 @@ def upgrade_command(args: argparse.Namespace) -> None:
     first one cancels the run at its next safe point, and the report names
     what stays; a second one leaves the run.
 
+    With ``--withdraw``: withdraw an advance request that no running
+    ``horsies upgrade`` holds, at once (``horsies.core.upgrade.withdraw_advance``);
+    0 when it withdrew one, 1 otherwise.
+
     Exit contract: 2 for arguments that do not parse (argparse); 0 when the
-    database is at this build's line, with the report on stdout; 1
-    otherwise (the app cannot be discovered, or the run did not settle the
-    line), with the report on stderr. The outcome name is in the report and
-    in the last log line.
+    database is at this build's line (or, with ``--withdraw``, when a
+    request was withdrawn), with the report on stdout; 1 otherwise (the app
+    cannot be discovered, or the run did not settle the line), with the
+    report on stderr. The outcome name is in the report and in the last log
+    line.
     """
     logger = get_logger('cli')
     setup_logging(args.log_level)
@@ -864,7 +875,11 @@ def upgrade_command(args: argparse.Namespace) -> None:
     _ = signal.signal(signal.SIGTERM, signal.default_int_handler)
     ended: UpgradeExit
     try:
-        ended = upgrade_exit(upgrade_database(app.config.database))
+        match args.withdraw:
+            case True:
+                ended = upgrade_exit(withdraw_advance(app.config.database))
+            case False:
+                ended = upgrade_exit(upgrade_database(app.config.database))
     except KeyboardInterrupt:
         ended = left_exit()
     match ended.to_stderr:
@@ -1561,6 +1576,15 @@ Examples:
             metavar='module',
             nargs='?',
             help='Module path (e.g., app.configs.horsies:app)',
+        )
+        upgrade_parser.add_argument(
+            '--withdraw',
+            action='store_true',
+            help=(
+                'Withdraw the advance request that no running horsies upgrade holds, '
+                'at once: the database stays at its settled line and its workers start '
+                'again. A held request and a migrating advance are never withdrawn'
+            ),
         )
         upgrade_parser.add_argument(
             '--log-level',

@@ -160,6 +160,11 @@ class CoreHandle:
         first signal cancels the run at its next safe point (outcome INTERRUPTED); a second one
         leaves it.
         """
+    def withdraw_advance(self) -> UpgradeDone | UpgradeRefused:
+        """horsies upgrade --withdraw: withdraw an advance request that no running horsies upgrade
+        holds, at once (outcome WITHDRAWN). It never withdraws a held request, nor one whose
+        migrations started.
+        """
     def check_worker_connections(self, profiles_json: str) -> list[WorkerConnectionError]:
         """The worker connection step of the live check: each profile against the server connection
         limit. No profile, or PgBouncer transaction mode, connects nothing. Reads only.
@@ -4015,7 +4020,7 @@ class WorkerFailed:
 @final
 class WorkerSuperseded:
     """An advance to the release line to_line superseded the worker's line: it stopped.
-    exit_code is 82: horsies worker exits with it (superseded, do not restart).
+    exit_code is 82: horsies worker exits with it (superseded; restart with backoff).
     """
     @property
     def to_line(self) -> int: ...
