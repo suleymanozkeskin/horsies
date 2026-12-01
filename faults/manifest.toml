@@ -966,21 +966,21 @@ note = "Planned fault row L12 (gha host) not built yet"
 cell = "worker-fails-closed/below-tolerance"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L22"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L22 (gha host) not built yet"
+note = "ACCESS EXCLUSIVE lock on horsies_tasks and docker pause postgres shorter than declared tolerance: no fail-closed stop, beats cancel per I with cancel-to-reply recorded and resume within one retry"
 
 [[entry]]
 cell = "worker-fails-closed/ddl-behind-reader"
 guarantee = "worker-fails-closed"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L23"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L23 (gha host) not built yet"
+note = "Open reader behind Online migration 1014: DDL gives up with SQLSTATE 55P03, unblocks queued operations, retries on reader release, exhausts after 5 runs, and clamps T=0 to 1ms lock_timeout floor"
 
 [[entry]]
 cell = "worker-fails-closed/exit-codes"

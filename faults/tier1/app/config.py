@@ -60,6 +60,17 @@ REAPER_OWNER_GONE_SPAN_S: Final = 75.0
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 WEB_POOL_TIMEOUT_FAST_S: Final = 5
 WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
+# Statement-cancel, runner-beat retry, and migration-locking bounds mirroring core/src
+# (core/src/db/statement.rs, core/src/worker/runner_beats.rs, core/src/broker/migrations.rs).
+# Pinned against core/src in faults/tier1/tests_unit/test_rubric_and_invariants.py.
+CANCEL_REQUEST_BOUND_MS: Final = 5_000
+CANCEL_GRACE_MS: Final = 5_000
+WORST_END_AFTER_DEADLINE_MS: Final = CANCEL_REQUEST_BOUND_MS + CANCEL_GRACE_MS
+BEAT_RETRY_FIRST_DELAY_MS: Final = 250
+BEAT_RETRY_MAX_DELAY_MS: Final = 5_000
+MIGRATION_INSTALL_MAX_ATTEMPTS: Final = 5
+MIGRATION_LOCK_WAIT_FLOOR_MS: Final = 1
+MIGRATION_ONLINE_LOCK_VERSION: Final = 1014
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +101,11 @@ class ProfileTiming:
             duration=timedelta(milliseconds=self.outage_tolerance_ms),
             held_results_budget=ByteSize.mebibytes(self.held_results_budget_mib),
         )
+
+    @property
+    def outage_tolerance_s(self) -> float:
+        """Declared outage tolerance duration in seconds."""
+        return self.outage_tolerance_ms / 1000.0
 
     @property
     def fail_closed_window_s(self) -> float:
@@ -449,6 +465,20 @@ def _resolve_pool_timeout_override(timing: ProfileTiming) -> int | None:
     return None
 
 
+def _resolve_outage_tolerance(
+    timing: ProfileTiming,
+    override: OutageToleranceSetting | None,
+) -> OutageToleranceSetting:
+    if override is not None:
+        return override
+    raw = os.environ.get('FAULT_OUTAGE_TOLERANCE', '').strip().lower()
+    if raw == 'none':
+        return OutageTolerance.none()
+    if raw:
+        raise ValueError(f'Unknown FAULT_OUTAGE_TOLERANCE={raw!r}; expected "" or "none"')
+    return timing.outage_tolerance()
+
+
 def build_app_config(
     *,
     db_url: str | None = None,
@@ -458,9 +488,11 @@ def build_app_config(
     pool_size: int = 5,
     max_overflow: int = 5,
     pool_timeout_seconds: int | None = None,
+    outage_tolerance: OutageToleranceSetting | None = None,
 ) -> AppConfig:
     """Build an ``AppConfig`` for the Tier 1 harness without altering product code."""
     timing = load_profile_timing(profile_name)
+    resolved_tolerance = _resolve_outage_tolerance(timing, outage_tolerance)
     resolved_db_url = with_connect_timeout(
         db_url or os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL),
         timing.connect_timeout_s,
@@ -505,14 +537,14 @@ def build_app_config(
 
     if timing.name == 'default-bounds':
         return AppConfig(
-            database_outage_tolerance=timing.outage_tolerance(),
+            database_outage_tolerance=resolved_tolerance,
             idempotency_key_horizon=timedelta(days=1),
             database=database,
             worker_profiles=fault_worker_profiles(timing),
         )
 
     return AppConfig(
-        database_outage_tolerance=timing.outage_tolerance(),
+        database_outage_tolerance=resolved_tolerance,
         idempotency_key_horizon=timedelta(days=1),
         database=database,
         claim_lease_ms=timing.claim_lease_ms,
