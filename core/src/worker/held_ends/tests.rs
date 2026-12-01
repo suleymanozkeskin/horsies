@@ -1,5 +1,6 @@
 //! The accounting of the held ends: one test per answer of the reservation
-//! and per variant of the claim gate, and the gauge of the held bytes.
+//! and per variant of the claim gate (the liveness lock held and not held
+//! included), and the gauge of the held bytes.
 
 use super::*;
 use crate::telemetry::catalog::MetricId;
@@ -173,6 +174,35 @@ fn the_gate_closes_when_the_free_bytes_are_below_one_share() {
             budget: budget(32 * MIB),
         },
     );
+}
+
+/// With the liveness lock confirmed held, the claim gate is the gate of the
+/// held ends: open with room, closed on a full count.
+#[test]
+fn a_held_liveness_lock_leaves_the_gate_to_the_held_ends() {
+    let lock = LockHoldView::held_for_test();
+    let ends = registry(1, 1_000);
+    assert_eq!(claim_gate(&lock, &ends), ClaimGate::Open);
+    let _held = held(ends.reserve(bytes(1)));
+    assert_eq!(
+        claim_gate(&lock, &ends),
+        ClaimGate::HeldEndsFull {
+            held: NonZeroUsize::new(1).expect("one"),
+        },
+    );
+}
+
+/// With the liveness lock not confirmed held, the claim gate is closed for
+/// the lock, also when the held ends leave room, and it names the lock when
+/// the held ends are full too.
+#[test]
+fn a_liveness_lock_not_held_closes_the_gate() {
+    let lock = LockHoldView::lost_for_test("the session ended");
+    let ends = registry(1, 1_000);
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
+    assert_eq!(claim_gate(&lock, &ends), ClaimGate::LivenessNotHeld);
+    let _held = held(ends.reserve(bytes(1)));
+    assert_eq!(claim_gate(&lock, &ends), ClaimGate::LivenessNotHeld);
 }
 
 /// The gauge of the held bytes follows each reservation and each ticket

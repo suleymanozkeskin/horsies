@@ -9,9 +9,10 @@
 //!   [`HeldEndsCapacity`] (`H`, the seats of the profile) and the byte bound
 //!   `M`, the resolved `held_results_budget` of the worker
 //!   ([`ResolvedHeldResults`]). A worker with no budget holds no end.
-//! - The claim pass reads [`HeldEnds::claim_gate`]: it claims nothing while
-//!   the count is at `H`, or while the free bytes are below one share of the
-//!   budget, `floor(M / H)`.
+//! - The claim pass reads [`claim_gate`]: it claims nothing while the
+//!   liveness lock of the worker is not confirmed held, while the count is
+//!   at `H`, or while the free bytes are below one share of the budget,
+//!   `floor(M / H)`.
 //! - The liveness watchdog counts a held end as a task at risk. The runner
 //!   beats, the stop routing and the fail-closed kill never read this
 //!   registry: a held end has no child and no beat.
@@ -35,6 +36,7 @@ use tokio::sync::Notify;
 
 use crate::core::config::{ByteSize, HeldResultsBudget, ResolvedHeldResults, WorkerProfile};
 use crate::telemetry::worker::WorkerTelemetry;
+use crate::worker::liveness::{LockHold, LockHoldView};
 
 #[cfg(test)]
 mod tests;
@@ -70,11 +72,17 @@ impl HeldEndsCapacity {
     }
 }
 
-/// Whether a claim pass may claim, with the held ends counted.
+/// Whether a claim pass may claim, with the liveness lock and the held
+/// ends counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClaimGate {
     /// The pass may claim.
     Open,
+    /// The liveness lock of the worker is not confirmed held: lost, or
+    /// taken again with no confirmation yet. A task claimed now has no lock
+    /// that keeps a peer from recovering its row, so the pass claims
+    /// nothing.
+    LivenessNotHeld,
     /// Held ends reached [`HeldEndsCapacity`]: the pass claims nothing.
     HeldEndsFull { held: NonZeroUsize },
     /// The free bytes are below one share of the budget: the pass claims
@@ -237,7 +245,9 @@ impl HeldEnds {
         }
     }
 
-    /// Whether a claim pass may claim now ([`gate_of`]).
+    /// Whether a claim pass may claim now, with the held ends counted
+    /// ([`gate_of`]). The claim loop reads [`claim_gate`], which also counts
+    /// the liveness lock.
     pub(crate) fn claim_gate(&self) -> ClaimGate {
         let ledger = *self.lock();
         gate_of(self.0.capacity, self.0.budget, ledger)
@@ -339,6 +349,17 @@ pub(crate) fn test_held_ends() -> HeldEnds {
         ResolvedHeldResults::Budget(budget),
         WorkerTelemetry::Off,
     )
+}
+
+/// Whether a claim pass may claim now: [`ClaimGate::LivenessNotHeld`] while
+/// `lock` is not confirmed held, else the gate of `held_ends`
+/// ([`HeldEnds::claim_gate`]). Reads the two shared records, one after the
+/// other; never waits on the database.
+pub(crate) fn claim_gate(lock: &LockHoldView, held_ends: &HeldEnds) -> ClaimGate {
+    match lock.hold() {
+        LockHold::Held => held_ends.claim_gate(),
+        LockHold::NotHeld { .. } => ClaimGate::LivenessNotHeld,
+    }
 }
 
 /// The bytes of `budget` that `held` leaves free. Pure. `held` never

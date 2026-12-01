@@ -36,8 +36,12 @@
 //!   ([`HeldWork`]); the kill reads the dispatches only, because a held end
 //!   has no child. The process ends through the worker's [`ProcessExit`].
 //!   With no task held, no task is at risk: it runs
-//!   on and keeps taking the lock again; a task that it starts while the
-//!   lock is still not held makes it fail closed at the next watch.
+//!   on and keeps taking the lock again.
+//! - The claim pass claims nothing while the lock is not confirmed held
+//!   ([`LockHoldView`], read by the claim gate of the worker): a worker
+//!   never claims a task that its lock does not cover. The gate opens again
+//!   at the first confirmation after the loss, which also wakes the claim
+//!   loop ([`LockHoldView::regained`]).
 //! - Peers judge an owner gone when two reaper reads at least
 //!   [`OWNER_GONE_SPAN`] apart find its lock free at one generation
 //!   ([`crate::worker::recovery`]). Each hold that the worker counts commits
@@ -58,7 +62,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
@@ -302,48 +306,97 @@ struct Confirmation {
     hold: Hold,
 }
 
+struct ConfirmationState {
+    confirmation: Mutex<Confirmation>,
+    /// Woken at each change from a lost hold to a confirmed one. It keeps
+    /// one wake when no reader waits.
+    regained: Notify,
+}
+
 #[derive(Clone)]
-struct SharedConfirmation(Arc<Mutex<Confirmation>>);
+struct SharedConfirmation(Arc<ConfirmationState>);
 
 impl SharedConfirmation {
     fn new(confirmed_at: Instant) -> Self {
-        Self(Arc::new(Mutex::new(Confirmation {
-            confirmed_at,
-            hold: Hold::Confirmed,
-        })))
+        Self::with_hold(confirmed_at, Hold::Confirmed)
+    }
+
+    /// The record at the start of the lock, from what the first answer
+    /// meant: a confirmation, or a loss until the first statement that takes
+    /// the lock. `confirmed_at` is `started` in both cases, so the watchdog
+    /// clock is the same.
+    fn started(started: Instant, verdict: TakeVerdict) -> Self {
+        match verdict {
+            TakeVerdict::Confirms => Self::new(started),
+            TakeVerdict::Unconfirmed => Self::with_hold(
+                started,
+                Hold::Lost {
+                    cause: UNRECORDED_HOLDER_CAUSE.to_owned(),
+                },
+            ),
+        }
+    }
+
+    fn with_hold(confirmed_at: Instant, hold: Hold) -> Self {
+        Self(Arc::new(ConfirmationState {
+            confirmation: Mutex::new(Confirmation { confirmed_at, hold }),
+            regained: Notify::new(),
+        }))
     }
 
     fn read(&self) -> Confirmation {
         self.0
+            .confirmation
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    /// A statement that started at `started` confirmed the lock. Returns
-    /// what the hold was before.
+    /// A statement that started at `started` confirmed the lock. A hold
+    /// that was lost wakes [`SharedConfirmation::regained`]. Returns what the
+    /// hold was before.
     fn confirm(&self, started: Instant) -> HoldBefore {
-        let mut confirmation = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = match confirmation.hold {
+        let mut confirmation = self
+            .0
+            .confirmation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let confirmed_at = confirmation.confirmed_at.max(started);
+        let was = std::mem::replace(
+            &mut *confirmation,
+            Confirmation {
+                confirmed_at,
+                hold: Hold::Confirmed,
+            },
+        );
+        drop(confirmation);
+        match was.hold {
             Hold::Confirmed => HoldBefore::Confirmed,
-            Hold::Lost { .. } => HoldBefore::Lost,
-        };
-        *confirmation = Confirmation {
-            confirmed_at: confirmation.confirmed_at.max(started),
-            hold: Hold::Confirmed,
-        };
-        before
+            Hold::Lost { .. } => {
+                self.0.regained.notify_one();
+                HoldBefore::Lost
+            }
+        }
     }
 
     /// The lock is not confirmed since the last confirmation, for `cause`.
     fn lose(&self, cause: String) {
-        let mut confirmation = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut confirmation = self
+            .0
+            .confirmation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         confirmation.hold = Hold::Lost { cause };
+    }
+
+    /// Returns at the next change from a lost hold to a confirmed one, or at
+    /// once when one happened since the last return.
+    async fn regained(&self) {
+        self.0.regained.notified().await;
     }
 }
 
 /// Whether the liveness lock is held now, as the holder last found it.
-#[cfg(feature = "metrics-endpoint")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LockHold {
     /// The last lock statement confirmed the lock.
@@ -354,13 +407,12 @@ pub(crate) enum LockHold {
     NotHeld { cause: String },
 }
 
-/// A read of what the holder of the liveness lock last found: the readiness
-/// probe of the worker endpoint reads it. Clones read one holder.
-#[cfg(feature = "metrics-endpoint")]
+/// A read of what the holder of the liveness lock last found: the claim
+/// gate of the worker and the readiness probe of the worker endpoint read
+/// it. Clones read one holder.
 #[derive(Clone)]
 pub(crate) struct LockHoldView(SharedConfirmation);
 
-#[cfg(feature = "metrics-endpoint")]
 impl LockHoldView {
     /// Whether the lock is held now. Takes the lock of the shared record for
     /// one copy; never waits on the database.
@@ -369,6 +421,12 @@ impl LockHoldView {
             Hold::Confirmed => LockHold::Held,
             Hold::Lost { cause } => LockHold::NotHeld { cause },
         }
+    }
+
+    /// Returns when a lost hold is confirmed again: at the next such change,
+    /// or at once when one happened since the last return. Cancel-safe.
+    pub(crate) async fn regained(&self) {
+        self.0.regained().await;
     }
 
     /// A view of a lock held now, for the tests of its readers.
@@ -450,8 +508,8 @@ struct WatchContext {
 /// A running liveness lock: its holder task, its watchdog thread, and the
 /// signal that the holder closed its connection.
 pub(crate) struct RunningLivenessLock {
-    /// What the holder last found, for the readiness probe.
-    #[cfg(feature = "metrics-endpoint")]
+    /// What the holder last found, for the claim gate and the readiness
+    /// probe.
     shared: SharedConfirmation,
     holder_cancel: CancellationToken,
     released: oneshot::Receiver<()>,
@@ -497,11 +555,11 @@ pub(crate) async fn start_liveness_lock(
         .map_err(LivenessStartError::ReleaseLine)?;
     // An earlier start of this process may have left a session that holds
     // the lock: until this worker takes the lock itself, a lock held
-    // elsewhere confirms nothing. The start counts as the first
-    // confirmation in both cases: the worker claims no row before the start
-    // returns, so every peer read that returns this worker comes after it.
-    let (dropped, _start_verdict) = DroppedSessions::MayHoldUnrecorded.after_answer(take);
-    let shared = SharedConfirmation::new(started);
+    // elsewhere confirms nothing. The start is the first confirmation only
+    // when the answer confirms the lock; otherwise the hold starts lost, so
+    // the claim gate stays closed until a statement takes the lock.
+    let (dropped, start_verdict) = DroppedSessions::MayHoldUnrecorded.after_answer(take);
+    let shared = SharedConfirmation::started(started, start_verdict);
     let regained = held.ends.clone();
     let (watch_stop, stop_received) = std::sync::mpsc::channel::<()>();
     let context = WatchContext {
@@ -524,7 +582,6 @@ pub(crate) async fn start_liveness_lock(
         lock_release_bound_s = record.lock_release_bound.as_secs_f64(),
         "the worker liveness lock is held",
     );
-    #[cfg(feature = "metrics-endpoint")]
     let view = shared.clone();
     let holder_cancel = CancellationToken::new();
     let (released_sender, released) = oneshot::channel();
@@ -549,7 +606,6 @@ pub(crate) async fn start_liveness_lock(
     );
     Ok(StartedLivenessLock {
         running: RunningLivenessLock {
-            #[cfg(feature = "metrics-endpoint")]
             shared: view,
             holder_cancel,
             released,
@@ -561,8 +617,8 @@ pub(crate) async fn start_liveness_lock(
 }
 
 impl RunningLivenessLock {
-    /// A read of what the holder last found, for the readiness probe.
-    #[cfg(feature = "metrics-endpoint")]
+    /// A read of what the holder last found, for the claim gate and the
+    /// readiness probe.
     pub(crate) fn hold_view(&self) -> LockHoldView {
         LockHoldView(self.shared.clone())
     }

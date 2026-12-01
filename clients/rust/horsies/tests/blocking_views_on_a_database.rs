@@ -787,12 +787,12 @@ async fn blocking_reads_of_a_cancelled_task_answer_task_cancelled() {
 
 /// The health reads on a database with no worker: the ping answers, no
 /// worker state is held, no worker answers a ping, and the live check
-/// passes.
+/// passes with the installation id that the database stores.
 #[tokio::test]
 async fn blocking_health_reads_and_the_live_check_answer_from_the_database() {
     let (database, worker) = covered_database().await;
     let url = database.url().to_owned();
-    off_the_runtime(move || {
+    let installation = off_the_runtime(move || {
         let (app, _echo_function) = app_on(&url);
         let ping = app.blocking().ping_database().expect("the database ping");
         assert!(ping.latency_ms >= 0.0, "{ping:?}");
@@ -821,9 +821,24 @@ async fn blocking_health_reads_and_the_live_check_answer_from_the_database() {
             .expect("the worker ping");
         assert!(pongs.is_empty(), "{pongs:?}");
         let passed = app.blocking().check_live().expect("the live check passes");
-        assert_eq!(passed.task_count(), REGISTERED_TASKS);
+        assert_eq!(passed.check().task_count(), REGISTERED_TASKS);
+        let text = passed.to_string();
+        assert!(
+            text.ends_with(&format!("\n  installation id: {}", passed.installation())),
+            "{text}"
+        );
+        passed.installation()
     })
     .await;
+    let stored = worker
+        .installation()
+        .await
+        .expect("read the installation id");
+    assert!(
+        matches!(stored, horsies_core::RecordedInstallation::Recorded(_)),
+        "{stored:?}"
+    );
+    assert_eq!(installation, stored);
     worker.close().await;
     database.drop().await;
 }

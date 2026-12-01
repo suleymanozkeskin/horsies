@@ -147,6 +147,14 @@ class CoreHandle:
         """The connectivity step of the live check: SELECT 1 on the main URL, then on the session URL
         when it differs, then the LISTEN probe in PgBouncer transaction mode. Reads only.
         """
+    def read_installation(self) -> InstallationRecorded | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed:
+        """The installation id of the database. The handle keeps a recorded id for its life. Reads
+        only; no schema step.
+        """
+    def reset_installation(self, current: uuid.UUID) -> InstallationReset | InstallationCurrentDiffers | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed | InstallationResetOutcomeUnknown:
+        """Give the database a new installation id when it stores current. Writes only the
+        installation row; no schema step.
+        """
     def check_worker_connections(self, profiles_json: str) -> list[WorkerConnectionError]:
         """The worker connection step of the live check: each profile against the server connection
         limit. No profile, or PgBouncer transaction mode, connects nothing. Reads only.
@@ -638,6 +646,64 @@ class ConnectivityRefused:
     """The first step of the connectivity check that refused, and its cause. No later step ran."""
     @property
     def step(self) -> Literal['CONNECT', 'POOL_SETTINGS', 'MAIN_URL', 'SESSION_URL', 'LISTENER']: ...
+    @property
+    def message(self) -> str: ...
+
+
+@final
+class InstallationRecorded:
+    """The database stores this installation id."""
+    @property
+    def installation_id(self) -> uuid.UUID: ...
+
+
+@final
+class InstallationNotRecorded:
+    """The installation table holds no row (the row was deleted outside horsies)."""
+
+
+@final
+class NoInstallationTable:
+    """The database has no installation table: the schema is not installed, or it is older
+    than this build.
+    """
+
+
+@final
+class InstallationReset:
+    """The reset wrote a new id: previous is the id the operator named, current the id the
+    database stores now.
+    """
+    @property
+    def previous(self) -> uuid.UUID: ...
+    @property
+    def current(self) -> uuid.UUID: ...
+
+
+@final
+class InstallationCurrentDiffers:
+    """The database stores another id than the one the operator named. Nothing was written."""
+    @property
+    def stored(self) -> uuid.UUID: ...
+
+
+@final
+class InstallationQueryFailed:
+    """The handle did not connect, or the statement had no answer. For a reset: nothing was
+    written.
+    """
+    @property
+    def message(self) -> str: ...
+    @property
+    def retryable(self) -> bool: ...
+
+
+@final
+class InstallationResetOutcomeUnknown:
+    """The reset statement was sent and its answer is lost or unreadable: the new id may have
+    been committed. A repeat of the same reset can answer InstallationCurrentDiffers although
+    the first reset wrote; read the id again.
+    """
     @property
     def message(self) -> str: ...
 

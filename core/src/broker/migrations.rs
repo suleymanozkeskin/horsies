@@ -47,7 +47,9 @@
 //!   (`1012_release_line.sql`) adds the release line (`horsies_release_line`),
 //!   its write fence and its transitions, records the release line and the
 //!   bounds of each worker in its liveness row, and gives the producer
-//!   functions the writer's release line.
+//!   functions the writer's release line. Version 1013
+//!   (`1013_installation.sql`) adds the installation id of the database
+//!   (`horsies_installation`) and its reset (`horsies_reset_installation`).
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -221,12 +223,16 @@ pub(crate) const RUN_CLAIM_STATES_MIGRATION_VERSION: i64 = 1011;
 /// (`core/migrations/1012_release_line.sql`).
 pub(crate) const RELEASE_LINE_MIGRATION_VERSION: i64 = 1012;
 
+/// Version of the migration that adds the installation id of the database
+/// and its reset (`core/migrations/1013_installation.sql`).
+pub(crate) const INSTALLATION_MIGRATION_VERSION: i64 = 1013;
+
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 12] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 13] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -286,6 +292,11 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 12] = [
         RELEASE_LINE_MIGRATION_VERSION,
         "1012_release_line.sql",
         include_str!("../../migrations/1012_release_line.sql"),
+    ),
+    (
+        INSTALLATION_MIGRATION_VERSION,
+        "1013_installation.sql",
+        include_str!("../../migrations/1013_installation.sql"),
     ),
 ];
 
@@ -424,7 +435,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 13] = [
+const MIGRATION_SOURCES: [MigrationSource; 14] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`).
@@ -613,6 +624,18 @@ const MIGRATION_SOURCES: [MigrationSource; 13] = [
         version: LATER_MIGRATION_FILES[11].0,
         description: "release line",
         script: SqlScript::new("migration_1012_release_line", LATER_MIGRATION_FILES[11].2),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index and publishes no reader. It creates the
+    // one-row table horsies_installation, writes its row (an id from
+    // gen_random_uuid()), and adds horsies_reset_installation.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[12].0,
+        description: "installation",
+        script: SqlScript::new("migration_1013_installation", LATER_MIGRATION_FILES[12].2),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         exact_indexes: &[],

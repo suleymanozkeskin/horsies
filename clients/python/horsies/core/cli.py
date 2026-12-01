@@ -17,6 +17,7 @@ import os
 import random
 import signal
 import sys
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +31,7 @@ from horsies._core import (
     RetriedUpTo,
     parse_listen_address,
 )
-from horsies.core.app import Horsies
+from horsies.core.app import Horsies, LiveCheckPassed
 from horsies.core.banner import print_banner
 from horsies.core.brokers.postgres import PostgresBroker
 from horsies.core.brokers.result_types import DatabaseOperationError
@@ -42,6 +43,14 @@ from horsies.core.errors import (
     ValidationReport,
 )
 from horsies.core.fleet_metrics import listen_address, run_fleet_metrics
+from horsies.core.installation import (
+    RecordedInstallation,
+    ResetDone,
+    ResetRefused,
+    installation_line,
+    reset_installation,
+    reset_report,
+)
 from horsies.core.logging import TEXT_LOGS, get_logger
 from horsies.core.models.log_format import JsonLogs, TextLogs
 from horsies.core.models.resilience import WorkerResilienceConfig
@@ -701,6 +710,21 @@ def scheduler_command(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def installation_id_argument(text: str) -> uuid.UUID:
+    """The ``--current`` value of ``installation reset``: a UUID in any form
+    that ``uuid.UUID`` reads (the hyphenated form of ``check --live`` among
+    them).
+
+    Raises:
+        argparse.ArgumentTypeError: the text is not a UUID; argparse prints it
+            and exits 2.
+    """
+    try:
+        return uuid.UUID(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f'{text!r} is not an installation id: {exc}') from exc
+
+
 def check_command(args: argparse.Namespace) -> None:
     """Handle check command — validate app configuration without starting services.
 
@@ -730,24 +754,75 @@ def check_command(args: argparse.Namespace) -> None:
 
     # Run phased validation
     live: bool = args.live
-    errors = app.check(live=live).refusals
+    match live:
+        case False:
+            report = app.check(live=False)
+            if report.refusals:
+                _exit_with_report(report)
+            print(
+                check_passed_text(
+                    task_count=len(app.registered_task_names()),
+                    declared_error_codes=app.declared_error_codes(),
+                    crash_rules=app.crash_rules(),
+                    tracing=app.config.tracing,
+                ),
+            )
+        case True:
+            match app.check_live():
+                case LiveCheckPassed(installation=installation):
+                    print(
+                        live_check_passed_text(
+                            task_count=len(app.registered_task_names()),
+                            declared_error_codes=app.declared_error_codes(),
+                            crash_rules=app.crash_rules(),
+                            tracing=app.config.tracing,
+                            installation=installation,
+                        ),
+                    )
+                case ValidationReport() as report:
+                    _exit_with_report(report)
+    sys.exit(0)
 
-    if errors:
-        report = ValidationReport('check')
-        for error in errors:
-            report.add(error)
-        print(report.format_diagnostic(), file=sys.stderr)
+
+def _exit_with_report(report: ValidationReport) -> NoReturn:
+    """Print the refusals of `report` on stderr and exit 1."""
+    print(report.format_diagnostic(), file=sys.stderr)
+    sys.exit(1)
+
+
+def installation_reset_command(args: argparse.Namespace) -> None:
+    """Handle ``installation reset``: give the app's database a new
+    installation id when it stores ``--current``
+    (``horsies.core.installation``).
+
+    Exit contract: 2 for arguments that do not parse (argparse); 0 when the
+    database stores a new id, with the text on stdout; 1 otherwise (the app
+    cannot be discovered, the database stores another id, holds no
+    installation row or table, or the reset had no answer), with the text on
+    stderr.
+    """
+    logger = get_logger('cli')
+    setup_logging(args.log_level)
+    try:
+        module_locator: str = _resolve_module_argument(args)
+        app, _var_name, _module_name, _sys_path_root = discover_app(module_locator)
+    except HorsiesError as e:
+        logger.error(str(e))
         sys.exit(1)
-    else:
-        print(
-            check_passed_text(
-                task_count=len(app.registered_task_names()),
-                declared_error_codes=app.declared_error_codes(),
-                crash_rules=app.crash_rules(),
-                tracing=app.config.tracing,
-            ),
-        )
-        sys.exit(0)
+    except ValueError as e:
+        logger.error(str(e))
+        sys.exit(1)
+    except Exception as e:
+        logger.error(f'Failed to discover app: {e}')
+        sys.exit(1)
+    current: uuid.UUID = args.current
+    match reset_report(current, reset_installation(app.config.database, current)):
+        case ResetDone(text=text):
+            print(text)
+            sys.exit(0)
+        case ResetRefused(text=text):
+            print(text, file=sys.stderr)
+            sys.exit(1)
 
 
 def metrics_command(args: argparse.Namespace) -> None:
@@ -788,6 +863,46 @@ def check_passed_text(
     each task in task name order (the `line` of the core's rule), then the tracing
     setting (`tracing_label`). The Rust client prints the same lines before
     the tracing line (`CheckPassed`'s `Display`). Pure."""
+    lines = _check_passed_lines(
+        task_count=task_count,
+        declared_error_codes=declared_error_codes,
+        crash_rules=crash_rules,
+    )
+    lines.append(f'  tracing: {tracing_label(tracing)}')
+    return '\n'.join(lines)
+
+
+def live_check_passed_text(
+    *,
+    task_count: int,
+    declared_error_codes: Mapping[str, tuple[str, ...]],
+    crash_rules: Mapping[str, EndsFailed | RetriedUpTo],
+    tracing: OtelTracing | NoTracing,
+    installation: RecordedInstallation,
+) -> str:
+    """The success text of `horsies check --live`: the lines of
+    `check_passed_text`, with the line `installation id: <value>`
+    (`installation_line`) before the tracing line. The Rust client prints
+    the same lines before the tracing line (`LiveCheckPassed`'s `Display`).
+    Pure."""
+    lines = _check_passed_lines(
+        task_count=task_count,
+        declared_error_codes=declared_error_codes,
+        crash_rules=crash_rules,
+    )
+    lines.append(installation_line(installation))
+    lines.append(f'  tracing: {tracing_label(tracing)}')
+    return '\n'.join(lines)
+
+
+def _check_passed_lines(
+    *,
+    task_count: int,
+    declared_error_codes: Mapping[str, tuple[str, ...]],
+    crash_rules: Mapping[str, EndsFailed | RetriedUpTo],
+) -> list[str]:
+    """The lines of a passing check before its installation and tracing
+    lines. Pure."""
     lines = ['ok: all validations passed', f'  {task_count} task(s) registered']
     match len(declared_error_codes):
         case 0:
@@ -804,8 +919,7 @@ def check_passed_text(
             f'    {task_name}: {rule.line}'
             for task_name, rule in sorted(crash_rules.items())
         )
-    lines.append(f'  tracing: {tracing_label(tracing)}')
-    return '\n'.join(lines)
+    return lines
 
 
 def get_docs_command(args: argparse.Namespace) -> None:
@@ -1186,6 +1300,9 @@ Examples:
 
   # Serve the fleet metrics of the app's database at GET /metrics
   horsies metrics app.configs.horsies:app --metrics-listen 127.0.0.1:9100
+
+  # Give a database restored from a dump of another one a new installation id
+  horsies installation reset app.configs.horsies:app --current <id from check --live>
 """,
         )
         subparsers = parser.add_subparsers(dest='command', help='Available commands')
@@ -1299,6 +1416,53 @@ Examples:
             action='store_true',
             default=False,
             help='Also check broker connectivity (SELECT 1)',
+        )
+
+        # Installation command
+        installation_parser = subparsers.add_parser(
+            'installation',
+            help="Reset the installation id of the app's database",
+        )
+        installation_subparsers = installation_parser.add_subparsers(
+            dest='installation_command',
+            required=True,
+        )
+        installation_reset_parser = installation_subparsers.add_parser(
+            'reset',
+            help=(
+                "Give the app's database a new installation id. Run it on a database "
+                'restored from a dump of another horsies database, before any process '
+                'of the copy starts'
+            ),
+        )
+        installation_reset_parser.add_argument(
+            '-m',
+            '--module',
+            dest='module',
+            help='Module path (e.g., app.configs.horsies:app)',
+        )
+        installation_reset_parser.add_argument(
+            'module_positional',
+            metavar='module',
+            nargs='?',
+            help='Module path (e.g., app.configs.horsies:app)',
+        )
+        installation_reset_parser.add_argument(
+            '--current',
+            required=True,
+            type=installation_id_argument,
+            metavar='ID',
+            help=(
+                'The installation id that the database stores now (check --live prints '
+                'it). A database that stores another id is not changed.'
+            ),
+        )
+        installation_reset_parser.add_argument(
+            '--log-level',
+            choices=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
+            default='WARNING',
+            type=str.upper,
+            help='Logging level (default: WARNING)',
         )
 
         # Metrics command
@@ -1469,6 +1633,8 @@ Examples:
                 check_command(args)
             case 'metrics':
                 metrics_command(args)
+            case 'installation':
+                installation_reset_command(args)
             case 'web':
                 web_command(args)
             case 'get-docs':

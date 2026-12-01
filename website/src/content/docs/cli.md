@@ -110,9 +110,9 @@ horsies check <module> [OPTIONS]
 | Option | Default | Description |
 | ------ | ------- | ----------- |
 | `--log-level LEVEL` | WARNING | DEBUG, INFO, WARNING, ERROR, CRITICAL |
-| `--live` | false | Also test broker connectivity (SELECT 1), and compare each worker profile with the server connection limit |
+| `--live` | false | Also test broker connectivity (SELECT 1), compare each worker profile with the server connection limit, and read the installation id of the database |
 
-**Output when the check passes** (stdout, exit code 0): the task count, the declared error codes, then the crash rule of each task in name order, then the tracing setting. The Rust binary prints the same lines without the tracing line.
+**Output when the check passes** (stdout, exit code 0): the task count, the declared error codes, then the crash rule of each task in name order, then the tracing setting. With `--live`, the line `installation id: <id>` comes before the tracing line. The Rust binary prints the same lines without the tracing line.
 
 ```text
 ok: all validations passed
@@ -124,6 +124,16 @@ ok: all validations passed
     sync_ledger: ends FAILED on a crash; a crash is never retried
   tracing: off
 ```
+
+With `--live`, the installation id line is one of these:
+
+| Line | Meaning |
+| ---- | ------- |
+| `installation id: <id>` | The id that the database stores (`horsies_installation`) |
+| `installation id: not recorded (horsies_installation holds no row)` | The row was deleted outside horsies |
+| `installation id: none (no horsies_installation table: ...)` | The schema is not installed, or it is older than this build. `--live` installs no schema |
+
+A read of the installation id that fails after the connection check passed refuses the check with `CHECK_INSTALLATION_READ_FAILED` (HRS-232); the note holds the cause.
 
 The crash rule line follows the retry policy of the task ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)): a task whose `retry_for` does not list `WORKER_CRASHED` ends `FAILED` on a crash, and a crash is never retried; a task that lists it retries a crash up to `max_retries + 1` attempts. The line says nothing about the retries of other codes. The section is absent when no task is registered. It adds no refusal and no warning.
 
@@ -222,6 +232,48 @@ horsies metrics myapp.instance:app --metrics-listen '[::1]:9465'
 ```
 
 An address that does not parse exits with code 2. The command exits with code 0 at `SIGTERM` or `SIGINT`, and with code 1 when the app cannot be loaded, the broker does not build, or the address does not bind. A database that does not answer does not end it.
+
+### horsies installation reset
+
+Give the app's database a new installation id. The installation id names one horsies database; migration 1013 writes it, and no later migration changes it. Two databases restored from one dump share the id. Run this command on the copy (for example, a production dump restored into staging), before any process of the copy starts.
+
+```bash
+horsies installation reset <module> --current <id> [OPTIONS]
+```
+
+**Arguments:**
+
+| Argument | Description |
+| -------- | ----------- |
+| `module` | Dotted module path or file path containing Horsies instance |
+
+**Options:**
+
+| Option | Default | Description |
+| ------ | ------- | ----------- |
+| `--current ID` | required | The installation id that the database stores now. `horsies check --live` prints it. A database that stores another id is not changed |
+| `--log-level LEVEL` | WARNING | DEBUG, INFO, WARNING, ERROR, CRITICAL |
+
+The command connects with a handle of its own, runs no schema step, checks no client family, and writes only the installation row. A repeat with the same `--current` changes nothing, because the database then stores the new id. A running process keeps the id that it read until it restarts.
+
+**Example:**
+
+```bash
+horsies check myapp.instance:app --live
+#   installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
+horsies installation reset myapp.instance:app --current 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
+# installation id reset: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f -> 5b1e...
+#   a process that read the installation id keeps it until it restarts
+```
+
+| Outcome | Stream | Exit code |
+| ------- | ------ | --------- |
+| The database stores a new id | stdout: `installation id reset: <previous> -> <new>` | 0 |
+| The database stores another id | stderr: `error: the database stores the installation id <stored>, not <id>; nothing was changed` | 1 |
+| No installation row, or no installation table | stderr: the cause, and `nothing was changed` | 1 |
+| The connection or the statement failed before the reset ran, or the server refused it | stderr: `error: the installation id reset failed: <cause>; nothing was changed` | 1 |
+| The statement was sent and its answer is lost or unreadable | stderr: `error: the installation id reset has an unknown outcome: <cause>`, then a line that says the reset may have been written: run `check --live`; an id other than `--current` means the reset happened. Do not repeat the reset: a repeat answers `nothing was changed` when the first reset wrote | 1 |
+| `--current` is missing or is not a UUID | stderr: the argparse error | 2 |
 
 ### horsies get-docs
 
@@ -373,7 +425,7 @@ Workers wait up to the `drain_timeout` of their profile for running tasks. See [
 | ---- | ------- |
 | 0 | Clean shutdown |
 | 1 | Error (check logs), including a missing or unknown `--profile` |
-| 2 | Invalid `horsies web` arguments, a removed worker flag, or an argparse error |
+| 2 | Invalid `horsies web` arguments, a removed worker flag, or an argparse error (for example, an `installation reset --current` that is not a UUID) |
 | 77 | `horsies worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `horsies worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
 
