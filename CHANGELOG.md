@@ -494,6 +494,18 @@ and there is no migration contract between pre-1.0 versions.
   duration above its maximum (`OUTAGE_TOLERANCE_ABOVE_MAXIMUM`, `HRS-228`, with
   the maximum). A config with `running_stale_threshold_ms` below 70 s (one
   host, defaults) is now refused at the start of the worker.
+- **The reaper judges each worker by the regain bound that the worker
+  recorded.** A reaper judges a worker gone when two of its passes find the
+  worker's liveness lock free at one generation, the later pass at least the
+  worker's owner-gone span after the earlier one. The span is the regain
+  bound that the worker recorded in its liveness row at its last acquisition
+  of the lock, plus 15 s. With one host and the default thresholds it is
+  110 s for a 60 s duration, 75 s for a 25 s duration and 50 s for
+  `OutageTolerance.none()`. It was 75 s for every worker, so a worker whose
+  regain bound was above 60 s could still run its tasks when the reaper
+  started them again. A liveness row of a 0.8.x worker records no bound;
+  such a worker is judged after 75 s, because those builds fail closed at
+  60 s.
 
 ## [0.8.2] - 2026-11-30
 

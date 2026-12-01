@@ -45,7 +45,7 @@ use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::class_coverage_log::{check_class_coverage, ClassCoverageLog};
 use crate::worker::executor::slots::dispatch::attempt_of;
 use crate::worker::executor::slots::AttemptLog;
-use crate::worker::liveness::OWNER_GONE_SPAN;
+use crate::worker::liveness::OWNER_GONE_MARGIN;
 use crate::worker::retry::{admit_retry, read_stored_options, RetryAdmission};
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
@@ -1238,7 +1238,7 @@ async fn run_reaper_pass(
                     broker.statement_log(),
                     config,
                     unheld_owners,
-                    OWNER_GONE_SPAN,
+                    OWNER_GONE_MARGIN,
                     telemetry,
                 )
                 .await

@@ -282,12 +282,15 @@ fn the_regain_overhead_adds_the_four_steps_of_a_regain() {
     );
 }
 
-/// Drift guard for `faults/tier1/app/config.py` (`FAST_TIMING`, `DEFAULT_BOUNDS_TIMING`,
-/// and `REAPER_OWNER_GONE_SPAN_S`): both Tier 1 harness profiles assume single-host session
-/// URLs and mirror the worker bounds computed by `RideThrough::resolve` plus the compiled
-/// reaper-side `OWNER_GONE_SPAN`.
+/// Drift guard for `faults/tier1/app/config.py` (`FAST_TIMING`, `DEFAULT_BOUNDS_TIMING`):
+/// both Tier 1 harness profiles assume single-host session URLs and mirror the worker bounds
+/// computed by `RideThrough::resolve`. The reaper judges an owner by the regain bound that the
+/// owner recorded plus [`OWNER_GONE_MARGIN`], which is the owner-gone span of its ride-through.
 #[test]
 fn tier1_fault_harness_profiles_match_core_bounds() {
+    use crate::broker::stale_recovery::OwnerRegainBound;
+    use crate::worker::recovery::owner_gone::owner_gone_span;
+
     let fast = resolve(tolerate(seconds(8)), &recovery(1, 25), 1).unwrap();
     assert_eq!(fast.regain_bound(), seconds(25));
     assert_eq!(fast.owner_gone_span(), seconds(40));
@@ -296,5 +299,13 @@ fn tier1_fault_harness_profiles_match_core_bounds() {
     assert_eq!(default_bounds.regain_bound(), seconds(95));
     assert_eq!(default_bounds.owner_gone_span(), seconds(110));
 
-    assert_eq!(crate::worker::liveness::OWNER_GONE_SPAN, seconds(75));
+    for ride in [fast, default_bounds] {
+        assert_eq!(
+            owner_gone_span(
+                OwnerRegainBound::Recorded(ride.regain_bound()),
+                OWNER_GONE_MARGIN
+            ),
+            ride.owner_gone_span()
+        );
+    }
 }

@@ -7,8 +7,9 @@
 //!   child runs, and sleeps. A test kills it, stops it, cuts its connection, or
 //!   waits for it to fail closed.
 //! - The reaper is [`owner_gone_step`] on the test database, called every
-//!   [`PASS_INTERVAL`] with a span that fits the probe's regain bound, or at
-//!   the instants that a case names.
+//!   [`PASS_INTERVAL`] with [`TEST_MARGIN`], or at the instants that a case
+//!   names. It judges each probe by the regain bound that the probe
+//!   recorded at its take: the bound of the probe's rule.
 //! - A case refuses new connections to its database ([`ConnectionGate`]) so
 //!   that a probe cannot take its lock again, or holds the liveness row of a
 //!   probe ([`RowBlocker`]) so that its generation write waits.
@@ -45,8 +46,16 @@ const WAIT: Duration = Duration::from_secs(20);
 /// How often a test reads the lock table or runs a reaper pass.
 const PASS_INTERVAL: Duration = Duration::from_millis(100);
 
-/// The span between the two reads that judge a killed probe gone.
-const TEST_SPAN: Duration = Duration::from_secs(1);
+/// The regain bound of a probe that a case lets the reaper judge gone.
+const TEST_BOUND: Duration = Duration::from_secs(1);
+
+/// What the reaper of the tests adds to the regain bound that an owner
+/// recorded before it judges the owner gone.
+const TEST_MARGIN: Duration = Duration::from_secs(1);
+
+/// The span between the two reads that judge a probe of [`TEST_BOUND`]
+/// gone: its recorded bound plus [`TEST_MARGIN`].
+const TEST_SPAN: Duration = TEST_BOUND.saturating_add(TEST_MARGIN);
 
 /// The time the rows of a gone owner take to be recovered after the span:
 /// a few passes and their statements.
@@ -140,8 +149,8 @@ fn rule(recovery: LivenessRecovery) -> LivenessRule {
     }
 }
 
-/// The values each take of a test worker writes: this build's line, the
-/// regain bound of [`rule`], no outage tolerance, and the lock release bound
+/// The values each take of a test worker writes next to the regain bound
+/// of its rule: this build's line, no outage tolerance, and the lock release bound
 /// of the default recovery config with no held end: a claim pass and a
 /// release of the claimed rows of one statement of `I` = 30 s plus the
 /// cancel end each, a 300 s drain with the wait for a slot past it, and the
@@ -150,7 +159,6 @@ fn test_record() -> LivenessRecord {
     use crate::worker::stop_bounds::{lock_release_bound, OutcomeWriteDrain, StopClaims};
     LivenessRecord {
         release_line: crate::broker::release_line::RELEASE_LINE,
-        regain_bound: Duration::from_secs(60),
         outage_tolerance: Duration::ZERO,
         lock_release_bound: lock_release_bound(
             StopClaims::of_worker(
@@ -373,9 +381,8 @@ fn the_watch_fails_closed_only_past_the_bound_with_a_task_at_risk() {
 }
 
 /// The worker fails closed by the same flag with which its peers recover
-/// the RUNNING rows of a gone owner; the production bounds hold the probe
-/// interval well inside the regain bound, and the peers' span is the bound
-/// plus the margin.
+/// the RUNNING rows of a gone owner, and the production bounds hold the
+/// probe interval well inside the regain bound.
 #[test]
 fn the_rule_of_the_config_follows_stale_running_recovery() {
     let on = RecoveryConfig::default();
@@ -406,10 +413,9 @@ fn the_rule_of_the_config_follows_stale_running_recovery() {
         ride_through.regain_bound()
     );
     assert!(
-        LIVENESS_PROBE_INTERVAL + SESSION_LOCK_STATEMENT_BOUND < LIVENESS_REGAIN_BOUND,
+        LIVENESS_PROBE_INTERVAL + SESSION_LOCK_STATEMENT_BOUND < ride_through.regain_bound(),
         "a probe and its statement fit in the regain bound"
     );
-    assert_eq!(OWNER_GONE_SPAN, LIVENESS_REGAIN_BOUND + OWNER_GONE_MARGIN);
     assert_ne!(
         LIVENESS_LOCK_LOST_EXIT_CODE,
         crate::worker::runner_beats::RUNNER_HEARTBEAT_LOST_EXIT_CODE
@@ -817,15 +823,15 @@ fn recovered(running: &RowState, claimed: &RowState) -> bool {
         && *claimed == RowState::Live("PENDING".to_owned())
 }
 
-async fn pass(core: &CorePool, memory: &mut UnheldOwners, span: Duration) -> OwnerGoneStep {
-    told_pass(core, memory, span, &WorkerTelemetry::Off).await
+async fn pass(core: &CorePool, memory: &mut UnheldOwners, margin: Duration) -> OwnerGoneStep {
+    told_pass(core, memory, margin, &WorkerTelemetry::Off).await
 }
 
 /// [`pass`], telling each recovered row to `telemetry`.
 async fn told_pass(
     core: &CorePool,
     memory: &mut UnheldOwners,
-    span: Duration,
+    margin: Duration,
     telemetry: &WorkerTelemetry,
 ) -> OwnerGoneStep {
     owner_gone_step(
@@ -833,7 +839,7 @@ async fn told_pass(
         StatementLog::Off,
         &RecoveryConfig::default(),
         memory,
-        span,
+        margin,
         telemetry,
     )
     .await
@@ -869,12 +875,12 @@ fn recoveries_of(
 async fn read_until_unheld(
     core: &CorePool,
     memory: &mut UnheldOwners,
-    span: Duration,
+    margin: Duration,
     worker_id: &str,
 ) -> Instant {
     let until = Instant::now() + WAIT;
     loop {
-        let step = pass(core, memory, span).await;
+        let step = pass(core, memory, margin).await;
         assert_eq!(step.gone_owners, 0, "{step:?}");
         if memory
             .remembered()
@@ -896,12 +902,12 @@ async fn read_until_unheld(
 async fn passes_judge_no_owner(
     core: &CorePool,
     memory: &mut UnheldOwners,
-    span: Duration,
+    margin: Duration,
     window: Duration,
 ) {
     let until = Instant::now() + window;
     while Instant::now() < until {
-        let step = pass(core, memory, span).await;
+        let step = pass(core, memory, margin).await;
         assert_eq!(step.gone_owners, 0, "{step:?}");
         tokio::time::sleep(PASS_INTERVAL).await;
     }
@@ -913,28 +919,29 @@ async fn passes_judge_no_owner(
 
 /// A worker process that is killed with RUNNING and CLAIMED rows: its
 /// connection ends with it, so its lock is free, and the reaper recovers
-/// both rows within the span and a few passes, far inside the stale
-/// thresholds. While the process lived, no pass judged it.
+/// both rows within its recorded bound, the margin and a few passes, far
+/// inside the stale thresholds. While the process lived, no pass judged it.
 #[tokio::test]
 async fn a_killed_worker_process_is_recovered_within_the_detection_time() {
     let pool = migrated_pool().await;
     let url = migrated_database_url().await;
     let worker_id = Uuid::new_v4().to_string();
-    let mut probe = Probe::start(&url, &worker_id, Duration::from_secs(60));
+    let mut probe = Probe::start(&url, &worker_id, TEST_BOUND);
     let _holder = wait_for_holder(&pool, &worker_id, None).await;
     let _generation = wait_for_generation(&pool, &worker_id, None).await;
     let (running, claimed) = seed_rows(&pool, &worker_id).await;
     let core = core_pool_for_test_url(pool.url());
     let mut memory = UnheldOwners::default();
 
-    // A held lock is never read unheld, with no span at all.
+    // A held lock is never read unheld, with no margin at all.
     let held = pass(&core, &mut memory, Duration::ZERO).await;
     assert_eq!(held.gone_owners, 0);
+    assert!(memory.remembered().is_empty(), "the lock was read held");
 
     probe.kill();
     let killed_at = Instant::now();
     let recovered_at = loop {
-        let _step = pass(&core, &mut memory, TEST_SPAN).await;
+        let _step = pass(&core, &mut memory, TEST_MARGIN).await;
         let states = (
             row_state(&pool, running).await,
             row_state(&pool, claimed).await,
@@ -960,6 +967,72 @@ async fn a_killed_worker_process_is_recovered_within_the_detection_time() {
     assert!(detection < stale_threshold, "{detection:?}");
 }
 
+/// Two killed workers whose rules have different regain bounds: each take
+/// recorded its own bound, and the reaper recovers each by that recorded
+/// bound plus the margin. The shorter bound is recovered first, and neither
+/// before its own bound and the margin since its kill.
+#[tokio::test]
+async fn each_killed_worker_is_recovered_by_its_own_recorded_bound() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let short_id = Uuid::new_v4().to_string();
+    let long_id = Uuid::new_v4().to_string();
+    let short_bound = Duration::from_secs(2);
+    let long_bound = Duration::from_secs(6);
+    let mut short_probe = Probe::start(&url, &short_id, short_bound);
+    let mut long_probe = Probe::start(&url, &long_id, long_bound);
+    for worker_id in [&short_id, &long_id] {
+        let _holder = wait_for_holder(&pool, worker_id, None).await;
+        let _generation = wait_for_generation(&pool, worker_id, None).await;
+    }
+    let short_rows = seed_rows(&pool, &short_id).await;
+    let long_rows = seed_rows(&pool, &long_id).await;
+    let core = core_pool_for_test_url(pool.url());
+    let mut memory = UnheldOwners::default();
+
+    short_probe.kill();
+    long_probe.kill();
+    let killed_at = Instant::now();
+    let until = killed_at + long_bound + TEST_MARGIN + RECOVERY_SLACK;
+    let mut short_after: Option<Duration> = None;
+    let mut long_after: Option<Duration> = None;
+    while short_after.is_none() || long_after.is_none() {
+        let _step = pass(&core, &mut memory, TEST_MARGIN).await;
+        for ((running, claimed), after) in
+            [(short_rows, &mut short_after), (long_rows, &mut long_after)]
+        {
+            let states = (
+                row_state(&pool, running).await,
+                row_state(&pool, claimed).await,
+            );
+            if after.is_none() && recovered(&states.0, &states.1) {
+                *after = Some(killed_at.elapsed());
+            }
+        }
+        assert!(
+            Instant::now() < until,
+            "the rows were not recovered: short {short_after:?}, long {long_after:?}"
+        );
+        tokio::time::sleep(PASS_INTERVAL).await;
+    }
+    core.close();
+
+    let short_after = short_after.expect("the loop ends when both are recovered");
+    let long_after = long_after.expect("the loop ends when both are recovered");
+    assert!(
+        short_after >= short_bound + TEST_MARGIN,
+        "{short_after:?}: recovered before its recorded bound and the margin"
+    );
+    assert!(
+        long_after >= long_bound + TEST_MARGIN,
+        "{long_after:?}: recovered before its recorded bound and the margin"
+    );
+    assert!(
+        short_after < long_bound + TEST_MARGIN,
+        "{short_after:?}: the shorter recorded bound is recovered sooner"
+    );
+}
+
 /// A worker that is alive but stalled keeps its connection, so it keeps its
 /// lock: no pass judges it gone, and its rows stay.
 #[tokio::test]
@@ -967,14 +1040,14 @@ async fn a_stalled_worker_that_keeps_its_lock_is_never_recovered() {
     let pool = migrated_pool().await;
     let url = migrated_database_url().await;
     let worker_id = Uuid::new_v4().to_string();
-    let mut probe = Probe::start(&url, &worker_id, Duration::from_secs(60));
+    let mut probe = Probe::start(&url, &worker_id, TEST_BOUND);
     let _holder = wait_for_holder(&pool, &worker_id, None).await;
     let (running, claimed) = seed_rows(&pool, &worker_id).await;
     let core = core_pool_for_test_url(pool.url());
     let mut memory = UnheldOwners::default();
 
     probe.stop();
-    passes_judge_no_owner(&core, &mut memory, TEST_SPAN, 3 * TEST_SPAN).await;
+    passes_judge_no_owner(&core, &mut memory, TEST_MARGIN, 3 * TEST_SPAN).await;
     core.close();
 
     assert_eq!(
@@ -1001,7 +1074,7 @@ async fn a_lock_lost_and_regained_within_the_bound_causes_no_recovery() {
     let url = migrated_database_url().await;
     let worker_id = Uuid::new_v4().to_string();
     let bound = Duration::from_secs(3);
-    let span = bound + Duration::from_secs(1);
+    let span = bound + TEST_MARGIN;
     let mut probe = Probe::start(&url, &worker_id, bound);
     let first = wait_for_holder(&pool, &worker_id, None).await;
     let (running, claimed) = seed_rows(&pool, &worker_id).await;
@@ -1014,7 +1087,7 @@ async fn a_lock_lost_and_regained_within_the_bound_causes_no_recovery() {
         .await
         .expect("end the probe's lock session");
     assert!(terminated);
-    passes_judge_no_owner(&core, &mut memory, span, 2 * span).await;
+    passes_judge_no_owner(&core, &mut memory, TEST_MARGIN, 2 * span).await;
     core.close();
 
     let again = wait_for_holder(&pool, &worker_id, Some(first)).await;
@@ -1234,7 +1307,7 @@ fn test_holder(url: &str, worker_id: &str) -> Holder {
     Holder {
         plan: Arc::new(test_plan(url)),
         worker_id: worker_id.to_owned(),
-        statement: LivenessTakeStatement::new(worker_id, record),
+        statement: LivenessTakeStatement::new(worker_id, record, line_watch_rule().regain_bound),
         release_line: record.release_line,
         probe_interval: PROBE_INTERVAL,
         shared: SharedConfirmation::new(Instant::now()),
@@ -1399,7 +1472,7 @@ async fn two_losses_with_a_regain_between_two_reads_mark_no_owner_gone() {
     let url = migrated_database_url().await;
     let worker_id = Uuid::new_v4().to_string();
     let bound = Duration::from_secs(8);
-    let span = bound + Duration::from_secs(1);
+    let span = bound + TEST_MARGIN;
     let mut probe = Probe::start(&url, &worker_id, bound);
     let first = wait_for_holder(&pool, &worker_id, None).await;
     let first_generation = wait_for_generation(&pool, &worker_id, None).await;
@@ -1409,13 +1482,13 @@ async fn two_losses_with_a_regain_between_two_reads_mark_no_owner_gone() {
     let gate = ConnectionGate::open(&pool, &url).await;
     // This pass opens the connection of the core pool that the reads use
     // while the database refuses new connections.
-    let held = pass(&core, &mut memory, span).await;
+    let held = pass(&core, &mut memory, TEST_MARGIN).await;
     assert_eq!(held.gone_owners, 0);
 
     // Loss 1: the first read finds the lock free.
     gate.refuse_new_connections().await;
     gate.terminate(first).await;
-    let first_read_ended = read_until_unheld(&core, &mut memory, span, &worker_id).await;
+    let first_read_ended = read_until_unheld(&core, &mut memory, TEST_MARGIN, &worker_id).await;
     gate.accept_new_connections().await;
 
     // The regain: a new session takes the lock with a new generation.
@@ -1433,7 +1506,7 @@ async fn two_losses_with_a_regain_between_two_reads_mark_no_owner_gone() {
     gate.terminate(second).await;
     let second_read_at = first_read_ended + span;
     tokio::time::sleep(second_read_at.saturating_duration_since(Instant::now())).await;
-    let second_read = pass(&core, &mut memory, span).await;
+    let second_read = pass(&core, &mut memory, TEST_MARGIN).await;
     gate.accept_new_connections().await;
 
     assert_eq!(second_read.gone_owners, 0, "{second_read:?}");
@@ -1474,8 +1547,7 @@ async fn a_single_loss_past_the_bound_marks_the_owner_gone() {
     let pool = migrated_pool().await;
     let url = migrated_database_url().await;
     let worker_id = Uuid::new_v4().to_string();
-    let bound = Duration::from_secs(1);
-    let mut probe = Probe::start(&url, &worker_id, bound);
+    let mut probe = Probe::start(&url, &worker_id, TEST_BOUND);
     let holder = wait_for_holder(&pool, &worker_id, None).await;
     let _generation = wait_for_generation(&pool, &worker_id, None).await;
     let (running, claimed) = seed_rows(&pool, &worker_id).await;
@@ -1492,7 +1564,7 @@ async fn a_single_loss_past_the_bound_marks_the_owner_gone() {
     let first_pass_at = Instant::now();
     let mut judged: u64 = 0;
     loop {
-        let step = told_pass(&core, &mut memory, TEST_SPAN, &watched.telemetry).await;
+        let step = told_pass(&core, &mut memory, TEST_MARGIN, &watched.telemetry).await;
         judged += step.gone_owners;
         let states = (
             row_state(&pool, running).await,
