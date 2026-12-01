@@ -1685,6 +1685,8 @@ command = '''cd clients/typescript && bun install --frozen-lockfile && bun test 
 expect = "fail"
 timeout_minutes = 20
 
+# A deletion of the entry does not compile: the array type `[PublishedConstant; 14]` holds the count. The mutation
+# keeps the count and drops the entry: a second copy of the CLAIM_LEASE_ENDED entry takes its place.
 [[check]]
 id = "t9-exit-code-catalog-entry-dropped"
 file = "clients/typescript/codegen/src/constants.rs"
@@ -1693,7 +1695,11 @@ find = '''    PublishedConstant::Integer {
         value: RELEASE_LINE_SUPERSEDED_EXIT_CODE as i128,
     },
 '''
-replace = ""
+replace = '''    PublishedConstant::Integer {
+        name: "CLAIM_LEASE_ENDED_EXIT_CODE",
+        value: CLAIM_LEASE_ENDED_EXIT_CODE as i128,
+    },
+'''
 command = "cargo test -p horsies-typescript-codegen -- constants::tests::the_exit_codes_are_every_code_of_the_core_and_distinct constants::tests::the_exit_codes_hold_the_core_values"
 expect = "fail"
 timeout_minutes = 45
