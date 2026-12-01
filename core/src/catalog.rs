@@ -761,6 +761,9 @@ mod tests {
                 "WorkflowStartErrorCode",
                 "WorkflowHandleErrorCode",
                 "RetrievalCode",
+                "TaskSendInErrorCode",
+                "CommandReadErrorCode",
+                "RerunInErrorCode",
             ],
         );
     }

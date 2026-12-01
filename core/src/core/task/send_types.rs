@@ -778,9 +778,10 @@ mod tests {
     }
 
     /// The fixed `retryable` of a class in the catalog is the value of
-    /// `retryable()` for a value of that class: the key conflict and the
-    /// async context are the only classes with a fixed value, and neither
-    /// clears.
+    /// `retryable()` for a value of that class: the key conflict, the async
+    /// context and the two release line refusals are the only classes with a
+    /// fixed value. Only the line that is not admitted yet clears (after the
+    /// advance settles).
     #[test]
     fn the_fixed_retry_slot_of_a_class_is_the_retry_rule_of_its_value() {
         use crate::error_catalog::ErrorSlot;
@@ -795,6 +796,23 @@ mod tests {
             task_id: Uuid::from_u128(3),
             payload: Box::new(sample_payload()),
             message: "blocking send on a runtime thread".to_owned(),
+        };
+        let advanced = TaskSendError::ReleaseLineAdvanced {
+            task_id: Uuid::from_u128(4),
+            payload: Box::new(sample_payload()),
+            message: "the database admits a newer line".to_owned(),
+            stored: StoredLine::Stage(crate::broker::release_line::LineStage::Settled {
+                line: ReleaseLine::from_stored(crate::RELEASE_LINE.as_sql() + 1)
+                    .expect("the next line is a release line"),
+            }),
+            own_line: crate::RELEASE_LINE,
+        };
+        let not_yet = TaskSendError::ReleaseLineNotYetAdvanced {
+            task_id: Uuid::from_u128(5),
+            payload: Box::new(sample_payload()),
+            message: "the database does not admit this line yet".to_owned(),
+            stored: StoredLine::NoSchema,
+            own_line: crate::RELEASE_LINE,
         };
         let fixed: Vec<(&str, &ErrorSlot)> = TaskSendError::ERROR_CATALOG
             .classes
@@ -819,10 +837,14 @@ mod tests {
             [
                 (async_context.type_name(), &ErrorSlot::NeverRetryable),
                 (conflict.type_name(), &ErrorSlot::NeverRetryable),
+                (advanced.type_name(), &ErrorSlot::NeverRetryable),
+                (not_yet.type_name(), &ErrorSlot::AlwaysRetryable),
             ]
         );
         assert!(!conflict.retryable());
         assert!(!async_context.retryable());
+        assert!(!advanced.retryable());
+        assert!(not_yet.retryable());
     }
 
     /// A refused input is never replayed: the same input meets the same

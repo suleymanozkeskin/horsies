@@ -806,6 +806,8 @@ mod tests {
                 "WorkflowStartCommandConflict",
                 "WorkflowStartEnqueueFailed",
                 "WorkflowStartAsyncContext",
+                "WorkflowStartReleaseLineAdvanced",
+                "WorkflowStartReleaseLineNotYetAdvanced",
             ]
         );
         let field = |name: &'static str, repr: SlotRepr| ErrorSlot::Field {
@@ -887,6 +889,39 @@ mod tests {
                 field("message", SlotRepr::Hidden),
                 field("workflow_name", SlotRepr::Shown),
                 workflow_id,
+            ]
+        );
+        let own_line = ErrorSlot::Field {
+            name: "own_line",
+            slot_type: SlotType::Int,
+            repr: SlotRepr::Shown,
+        };
+        assert_eq!(
+            catalog.classes[5].slots,
+            [
+                ErrorSlot::CodeMember {
+                    member: "RELEASE_LINE_ADVANCED"
+                },
+                ErrorSlot::NeverRetryable,
+                field("message", SlotRepr::Hidden),
+                field("workflow_name", SlotRepr::Shown),
+                workflow_id,
+                field("stored", SlotRepr::Shown),
+                own_line,
+            ]
+        );
+        assert_eq!(
+            catalog.classes[6].slots,
+            [
+                ErrorSlot::CodeMember {
+                    member: "RELEASE_LINE_NOT_YET_ADVANCED"
+                },
+                ErrorSlot::AlwaysRetryable,
+                field("message", SlotRepr::Hidden),
+                field("workflow_name", SlotRepr::Shown),
+                workflow_id,
+                field("stored", SlotRepr::Shown),
+                own_line,
             ]
         );
         assert!(catalog.classes[3]
