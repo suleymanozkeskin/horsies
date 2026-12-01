@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final, assert_never
 
+from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
 from faults.tier1.harness.report import Verdict
 
@@ -110,12 +111,34 @@ class L1SubcaseObservation:
     outage_tolerance_s: float
     returning_spread_ms: float
     max_returning_spread_ms: float
-    pause_terminal_epoch_proven: bool
+    terminal_epoch_proven: bool
+    started_before_fault_proven: bool
     completed_during_outage: bool
     terminal_during_outage: bool
     completed_count: int
     status: str
     error_code: str | None
+    attempts_total: int | None = None
+    single_attempt_tasks_count: int | None = None
+    verified_results_count: int | None = None
+    result_mismatches_count: int = 0
+    never_terminal_count: int = 0
+    metrics_scraped: bool = True
+    held_ends_max_during_outage: int = 1
+    outage_overflow_tolerance_s: float = 5.0
+    declared_tolerance_margin_s: float = 1.0
+    max_db_flush_after_restore_s: float | None = 0.0
+    db_flush_upper_bound_s: float = 20.0
+    worker_running_after: bool = True
+    worker_exit_code: int = 0
+    worker_restart_count: int = 0
+    pre_outage_backends_connected: bool = True
+    refuse_backends_dropped_to_zero: bool = True
+    refuse_backends_zero_before_restore: bool = True
+    blackhole_backends_present_before_restore: bool = True
+    pause_probe_initial: PostgresProbeResult = PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    pause_probe_before_unpause: PostgresProbeResult = PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    setup_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,68 +146,181 @@ class L1Observation:
     is_default_bounds: bool
     fail_closed_window_s: float
     cases: tuple[L1SubcaseObservation, ...]
+    outage_tolerance_s: float | None = None
+    cleanup_failed: bool = False
 
 
 def _l1_subcase_proof_label(case: L1SubcaseObservation) -> str:
     match case.fault_mode:
         case L1FaultMode.REFUSE:
-            mechanism = 'toxiproxy_refuse'
+            mechanism = 'toxiproxy_refuse/pg_backends=0_start_and_end'
         case L1FaultMode.BLACKHOLE:
-            mechanism = 'toxiproxy_blackhole'
+            mechanism = 'toxiproxy_blackhole/pg_backends_present'
         case L1FaultMode.PAUSE:
-            mechanism = 'postgres_paused=True'
+            mechanism = (
+                f'postgres_paused=True/'
+                f'probes={case.pause_probe_initial.value}+{case.pause_probe_before_unpause.value}'
+            )
         case _ as unreachable:
             assert_never(unreachable)
-    return f'{case.case_id}({mechanism}/{case.execution_mode.value}x{case.batch_size})'
+    attempts = case.batch_size if case.attempts_total is None else case.attempts_total
+    single_att = (
+        case.batch_size
+        if case.single_attempt_tasks_count is None
+        else case.single_attempt_tasks_count
+    )
+    verified = (
+        case.batch_size
+        if case.verified_results_count is None
+        else case.verified_results_count
+    )
+    return (
+        f'{case.case_id}({mechanism}/{case.execution_mode.value}x{case.batch_size},'
+        f'held_ends_max={case.held_ends_max_during_outage},'
+        f'completed={case.completed_count}/{case.batch_size},'
+        f'verified_results={verified}/{case.batch_size},'
+        f'single_attempt={single_att}/{case.batch_size},'
+        f'attempts={attempts},never_terminal={case.never_terminal_count},'
+        f'worker_alive={case.worker_running_after},restarts={case.worker_restart_count})'
+    )
+
+
+def _evaluate_l01_subcase(
+    case: L1SubcaseObservation,
+    *,
+    is_default_bounds: bool,
+    fail_closed_window_s: float,
+    outage_tolerance_s: float | None,
+) -> tuple[Verdict, str | None]:
+    """Evaluate one L1 sub-case independently: SETUP_FAILED, INCONCLUSIVE before RED, then GREEN/RED."""
+    if case.setup_failed:
+        return Verdict.SETUP_FAILED, None
+
+    outage_proven = (
+        case.outage_proven_initial
+        and case.outage_proven_after_returning
+        and case.outage_proven_before_restore
+    )
+    if not outage_proven:
+        return Verdict.INCONCLUSIVE, None
+    if case.fault_mode is L1FaultMode.REFUSE and (
+        not case.pre_outage_backends_connected
+        or not case.refuse_backends_dropped_to_zero
+        or not case.refuse_backends_zero_before_restore
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if case.fault_mode is L1FaultMode.BLACKHOLE and (
+        not case.pre_outage_backends_connected
+        or not case.blackhole_backends_present_before_restore
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if case.fault_mode is L1FaultMode.PAUSE and (
+        case.pause_probe_initial is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+        or case.pause_probe_before_unpause is not PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if not case.mode_proven or not case.marker_ids_match_sent:
+        return Verdict.INCONCLUSIVE, None
+    if not case.started_before_fault_proven or not case.terminal_epoch_proven:
+        return Verdict.INCONCLUSIVE, None
+    if not case.metrics_scraped or case.held_ends_max_during_outage < 1:
+        return Verdict.INCONCLUSIVE, None
+    if (
+        case.effective_outage_after_last_return_s is None
+        or case.effective_outage_after_last_return_s
+        < (case.outage_s - case.outage_tolerance_s)
+        or case.effective_outage_after_last_return_s
+        > (case.outage_s + case.outage_overflow_tolerance_s)
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if (
+        outage_tolerance_s is not None
+        and (case.effective_outage_after_last_return_s + case.declared_tolerance_margin_s)
+        > outage_tolerance_s
+    ):
+        return Verdict.INCONCLUSIVE, None
+    if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
+        return Verdict.INCONCLUSIVE, None
+    # Any task whose PostgreSQL completed_at preceded restore missed the outage window.
+    # A task reaching FAILED during the outage is not a missed window and is evaluated below.
+    if case.completed_during_outage:
+        return Verdict.INCONCLUSIVE, None
+    # External SIGKILL (137, e.g. OOM or harness kill) is not a product fail-closed/crash -> INCONCLUSIVE.
+    if not case.worker_running_after and case.worker_exit_code == SIGKILL_EXIT_CODE:
+        return Verdict.INCONCLUSIVE, None
+
+    frag = _l1_subcase_proof_label(case)
+    attempts_ok = (
+        (case.attempts_total is None or case.attempts_total == case.batch_size)
+        and (
+            case.single_attempt_tasks_count is None
+            or case.single_attempt_tasks_count == case.batch_size
+        )
+    )
+    results_ok = (
+        (
+            case.verified_results_count is None
+            or case.verified_results_count == case.batch_size
+        )
+        and case.result_mismatches_count == 0
+    )
+    flush_ok = (
+        case.max_db_flush_after_restore_s is not None
+        and case.max_db_flush_after_restore_s <= case.db_flush_upper_bound_s
+    )
+    worker_ok = case.worker_running_after and case.worker_restart_count == 0
+    succeeded = (
+        case.never_terminal_count == 0
+        and case.status == 'COMPLETED'
+        and case.completed_count == case.batch_size
+        and attempts_ok
+        and results_ok
+        and flush_ok
+        and worker_ok
+    )
+    if succeeded:
+        return Verdict.GREEN, frag
+
+    effective_window = (
+        min(fail_closed_window_s, outage_tolerance_s)
+        if outage_tolerance_s is not None
+        else fail_closed_window_s
+    )
+    if is_default_bounds or case.outage_s < effective_window:
+        return Verdict.RED, frag
+    return Verdict.INCONCLUSIVE, frag
 
 
 def decide_l01_verdict(obs: L1Observation) -> VerdictDecision:
-    """Decide L1 verdict across refuse, blackhole, pause, shared-mode, and batch subcases. Pure."""
+    """Decide L1 verdict across refuse, blackhole, pause, shared-mode, and batch subcases. Pure.
+
+    Evaluates each sub-case independently so a proven RED in one sub-case is never
+    hidden by INCONCLUSIVE or SETUP_FAILED in a sibling sub-case. Cleanup errors are
+    reported beside the verdict rather than replacing it.
+    """
     if not obs.cases:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
+    verdicts: list[Verdict] = []
+    proof_parts: list[str] = []
     for case in obs.cases:
-        outage_proven = (
-            case.outage_proven_initial
-            and case.outage_proven_after_returning
-            and case.outage_proven_before_restore
+        v, frag = _evaluate_l01_subcase(
+            case,
+            is_default_bounds=obs.is_default_bounds,
+            fail_closed_window_s=obs.fail_closed_window_s,
+            outage_tolerance_s=obs.outage_tolerance_s,
         )
-        if not outage_proven:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if not case.mode_proven or not case.marker_ids_match_sent:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if (
-            case.effective_outage_after_last_return_s is None
-            or case.effective_outage_after_last_return_s
-            < (case.outage_s - case.outage_tolerance_s)
-        ):
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if case.batch_size > 1 and case.returning_spread_ms > case.max_returning_spread_ms:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        if case.fault_mode is L1FaultMode.PAUSE and not case.pause_terminal_epoch_proven:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
-        # Any task that already reached COMPLETED before the outage lifted missed the outage window.
-        # A task reaching FAILED during the outage is not a missed window and is evaluated below.
-        if case.completed_during_outage:
-            return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        verdicts.append(v)
+        if frag is not None:
+            proof_parts.append(frag)
 
-    proof = 'outage_verified:' + ','.join(_l1_subcase_proof_label(c) for c in obs.cases)
-
-    saw_confounded = False
-    for case in obs.cases:
-        succeeded = case.status == 'COMPLETED' and case.completed_count == case.batch_size
-        if succeeded:
-            continue
-        match case.fault_mode:
-            case L1FaultMode.REFUSE | L1FaultMode.BLACKHOLE | L1FaultMode.PAUSE:
-                if obs.is_default_bounds or case.outage_s < obs.fail_closed_window_s:
-                    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
-                saw_confounded = True
-            case _ as unreachable:
-                assert_never(unreachable)
-
-    if saw_confounded:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    proof = 'outage_verified:' + ','.join(proof_parts) if proof_parts else None
+    if Verdict.RED in verdicts:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    if Verdict.SETUP_FAILED in verdicts:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
+    if Verdict.INCONCLUSIVE in verdicts:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
 
 

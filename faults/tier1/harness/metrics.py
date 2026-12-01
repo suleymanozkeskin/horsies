@@ -182,6 +182,11 @@ def parse_recovery_pass_failures(text: str, *, step: str) -> int:
     )
 
 
+def parse_held_ends(text: str) -> int:
+    """Parse ``horsies_finalize_held_ends`` gauge value from worker ``/metrics``. Pure."""
+    return int(round(parse_prometheus_counter_sum(text, 'horsies_finalize_held_ends')))
+
+
 class WorkerMetricsClient:
     """Thin stdlib HTTP client for a worker's public ``/livez``, ``/readyz``, and ``/metrics``."""
 

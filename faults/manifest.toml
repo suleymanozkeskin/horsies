@@ -135,38 +135,40 @@ cell = "task-end-survives-outage/refuse"
 guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
-id = "L1"
+id = "L1-refuse"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Active DB refusal at ISOLATED finalize (2s control below old 3.5s span; 5s and 30s prove survival inside 60s tolerance); calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/modes"
 guarantee = "task-end-survives-outage"
-client = "core"
-runner = "missing"
-id = "L1"
+client = "python"
+runner = "harness-row"
+id = "L1-modes"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L1 (gha host) not built yet"
+note = "Active DB refusal at finalize across SHARED_ASYNC, SHARED_THREAD, and 64-row batch (2s control; 5s proves survival past old 3.5s span); calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/blackhole"
 guarantee = "task-end-survives-outage"
 client = "python"
 runner = "harness-row"
-id = "L1"
+id = "L1-blackhole"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Silent network blackhole (30s = 20s child finalizing marker bound + 10s parent held-end window) at ISOLATED finalize; calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/pause"
 guarantee = "task-end-survives-outage"
 client = "python"
-runner = "missing"
-id = "L1"
+runner = "harness-row"
+id = "L1-pause"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L1 (gha host) not built yet"
+note = "Frozen PostgreSQL server via docker pause (30s = 20s child finalizing marker bound + 10s parent held-end window; worker connects through Toxiproxy in this stack) at ISOLATED finalize; proves finalize survival only (statement-deadline check is separate); calibrated under default-bounds"
 
 [[entry]]
 cell = "task-end-survives-outage/reply-reset"
@@ -183,10 +185,10 @@ cell = "task-end-survives-outage/lock"
 guarantee = "task-end-survives-outage"
 client = "python"
 runner = "missing"
-id = "L1"
+id = "L1-lock"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L1 (gha host) not built yet"
+note = "Planned fault row L1-lock (gha host) not built yet"
 
 [[entry]]
 cell = "task-end-survives-outage/sigterm-in-outage"
