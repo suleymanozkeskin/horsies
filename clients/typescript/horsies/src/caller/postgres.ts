@@ -1,4 +1,4 @@
-// The `CallerTransaction` adapter for `postgres.js`, the entry `horsies/rerun/postgres`. It imports
+// The `CallerTransaction` adapter for `postgres.js`, the entry `horsies/caller/postgres`. It imports
 // nothing of `postgres`: it calls the transaction `sql` that the caller passes.
 //
 // `postgres.js` types an untyped parameter by the server's answer and then serializes the value with
@@ -10,7 +10,7 @@
 import type { Result } from "../wire/result.ts";
 import { err, ok } from "../wire/result.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
-import { driverFailed, oneRowOf } from "./caller.ts";
+import { driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
 import type { CallerQueryFailure, CallerRow, CallerStatement, CallerTransaction, SqlText } from "./caller.ts";
 
 /** The types that the public declarations of this entry name: the same types as the `horsies` entry gives. */
@@ -22,6 +22,7 @@ export type {
   CallerStatement,
   CallerTransaction,
   CallerType,
+  SqlStateOf,
   SqlText,
 } from "./caller.ts";
 
@@ -79,7 +80,7 @@ async function postgresQueryOne<Parameter>(
 
     rows = await sql.unsafe(statement.sql, parameters).raw();
   } catch (cause) {
-    return err(driverFailed(cause));
+    return err(driverFailed(cause, driverSqlState));
   }
 
   const texts = rowTexts(statement, rows);

@@ -5,7 +5,7 @@
 import type { CoreFailure } from "../_catalog/error_detail.ts";
 import { RerunErrorCode } from "../_catalog/history.ts";
 import type { SeatRelayFull } from "../seats/relay-full.ts";
-import type { CallerConnectionState } from "./caller.ts";
+import type { CallerConnectionState } from "../caller/caller.ts";
 
 /** The app's handle could not connect, install the schema, or open its closed pools again. Nothing ran. */
 export interface RerunConnectFailed {

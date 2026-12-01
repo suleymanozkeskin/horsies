@@ -1,6 +1,6 @@
 ---
 name: horsies
-description: Guidance for the horsies npm package, the TypeScript client of the horsies task queue and workflow engine (PostgreSQL broker), for Node and Bun. Use when code imports from `horsies`, `horsies/zod`, `horsies/rerun/pg` or `horsies/rerun/postgres`, or uses `defineTask`, `defineWorkflow`, `Horsies.create`, `app.implement`, the `h.*` wire types, `TaskOutcome` or `cli.run`, or when the user works on horsies tasks, workflows, configuration, workers or monitoring in TypeScript.
+description: Guidance for the horsies npm package, the TypeScript client of the horsies task queue and workflow engine (PostgreSQL broker), for Node and Bun. Use when code imports from `horsies`, `horsies/zod`, `horsies/caller/pg` or `horsies/caller/postgres`, or uses `defineTask`, `defineWorkflow`, `Horsies.create`, `app.implement`, the `h.*` wire types, `TaskOutcome` or `cli.run`, or when the user works on horsies tasks, workflows, configuration, workers or monitoring in TypeScript.
 ---
 
 # horsies (TypeScript) — Quick Reference
@@ -31,8 +31,8 @@ The package has four entry points. The `exports` map allows no deep import:
 |---|---|
 | `horsies` | The app, the contracts, the wire types, sends, reads, workflows, monitoring, `cli` |
 | `horsies/zod` | `hz`: zod codecs for the Temporal types and `Decimal`, and `hz.wire` |
-| `horsies/rerun/pg` | The rerun adapter for a `pg` transaction |
-| `horsies/rerun/postgres` | The rerun adapter for a postgres.js transaction |
+| `horsies/caller/pg` | The rerun adapter for a `pg` transaction |
+| `horsies/caller/postgres` | The rerun adapter for a postgres.js transaction |
 
 The docs site is `https://suleymanozkeskin.github.io/horsies/`. The shared
 pages there state the behaviour of the core for every client.

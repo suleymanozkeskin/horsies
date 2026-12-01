@@ -2,7 +2,8 @@
 //
 // - An operation that waits for I/O of the main thread (an enqueue, a task read, a workflow call, a facade call) takes
 //   a place of the in-flight bound and of the waiting bound (`opsWaiting`, the core's `MAX_RUN_WORK`).
-// - The prepare of a send does no I/O: the main thread computes the facts of a send at once. It goes at once and takes
+// - The prepare of a send, and the answer of the row of a send in the caller's transaction, do no I/O: the main thread
+//   computes them at once. It goes at once and takes
 //   no place of the in-flight bound, but the prepares that wait for their answer have their own bound of the same
 //   value (`opsWaiting`).
 // - A bound that is hit is an expected failure, and a full relay is one state: the operation is not sent, so nothing is
@@ -26,6 +27,8 @@ export function operationLane(request: SeatRequest): OperationLane {
   switch (area) {
     case "sends":
       return request.operation.kind === "prepareSend" ? "answeredAtOnce" : "waitsForIo";
+    case "sendIn":
+      return request.operation.kind === "answer" ? "answeredAtOnce" : "waitsForIo";
     case "facades":
     case "workflows":
       return "waitsForIo";

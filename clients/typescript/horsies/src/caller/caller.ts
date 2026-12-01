@@ -1,6 +1,7 @@
 // A core statement in a transaction that the caller owns, and the one method that a transaction
-// needs to run it. The `pg` and `postgres.js` adapters implement `CallerTransaction`; a caller can
-// write an adapter for another driver.
+// needs to run it. The `pg` and `postgres.js` adapters implement `CallerTransaction` (the entries
+// `horsies/caller/pg` and `horsies/caller/postgres`); a caller can write an adapter for another driver.
+// `app.sendIn` and `app.rerunTaskIn` take a transaction of this interface.
 //
 // The core builds each statement. Its SQL text is positional (`$1`, `$2`, ...) with a cast on each
 // parameter, and each parameter and each result column has a built-in PostgreSQL type, so a driver
@@ -68,12 +69,26 @@ export type CallerConnectionState =
       readonly status: string;
     };
 
+/**
+ * What a driver error says about its SQLSTATE: the five-character code of the server's refusal, a server refusal with
+ * no code or with a code outside the SQLSTATE form, or an error that did not come from a server reply (a lost
+ * connection, a closed client, an encoding failure). The core reads it to name a missing horsies schema and the retry
+ * rule of a failed statement.
+ */
+export type SqlStateOf =
+  | { readonly kind: "database"; readonly code: string }
+  | { readonly kind: "databaseCodeAbsent" }
+  | { readonly kind: "databaseCodeMalformed" }
+  | { readonly kind: "notADatabaseError" };
+
 /** Why a transaction could not give the row of a statement. */
 export type CallerQueryFailure =
   | {
       /** The driver refused or failed the statement. The caller's transaction is aborted. */
       readonly kind: "driverFailed";
       readonly driverError: Error;
+      /** The SQLSTATE of `driverError`, by the rule of the adapter. */
+      readonly sqlState: SqlStateOf;
     }
   | {
       /**
@@ -118,10 +133,42 @@ export function oneRowOf(
     : err({ kind: "rowRefused", detail: `statement ${statement.name} gave ${rows.length} rows; it gives one row` });
 }
 
-/** The failure of a driver that threw or rejected with `cause`. A value that is not an `Error` is wrapped in one. */
-export function driverFailed(cause: unknown): CallerQueryFailure {
-  return {
-    kind: "driverFailed",
-    driverError: cause instanceof Error ? cause : new Error(thrownFacts(cause).message),
-  };
+/** The rule of a SQLSTATE: five ASCII digits or upper-case letters (the core's `SqlStateCode`). */
+const SQL_STATE_RULE = /^[0-9A-Z]{5}$/u;
+
+/**
+ * The SQLSTATE of an error of `pg` or of `postgres.js`. Both drivers give a server refusal as an error with a text
+ * `severity` (the `S` field of the server's error message) and the SQLSTATE in `code`; an error with no `severity` did
+ * not come from a server reply, so its `code` (for example `ECONNRESET` or `CONNECTION_CLOSED`) is not a SQLSTATE.
+ * Pure.
+ */
+export function driverSqlState(error: Error): SqlStateOf {
+  const severity: unknown = Reflect.get(error, "severity");
+
+  if (typeof severity !== "string") {
+    return NOT_A_DATABASE_ERROR;
+  }
+
+  const code: unknown = Reflect.get(error, "code");
+
+  if (typeof code !== "string") {
+    return Object.freeze({ kind: "databaseCodeAbsent" });
+  }
+
+  return SQL_STATE_RULE.test(code) ? Object.freeze({ kind: "database", code }) : Object.freeze({ kind: "databaseCodeMalformed" });
+}
+
+/** The SQLSTATE of an error that did not come from a server reply. */
+const NOT_A_DATABASE_ERROR: SqlStateOf = Object.freeze({ kind: "notADatabaseError" });
+
+/**
+ * The failure of a driver that threw or rejected with `cause`, with its SQLSTATE by `sqlStateOf`. A value that is not
+ * an `Error` is wrapped in one and did not come from a server reply.
+ */
+export function driverFailed(cause: unknown, sqlStateOf: (error: Error) => SqlStateOf): CallerQueryFailure {
+  if (cause instanceof Error) {
+    return { kind: "driverFailed", driverError: cause, sqlState: sqlStateOf(cause) };
+  }
+
+  return { kind: "driverFailed", driverError: new Error(thrownFacts(cause).message), sqlState: NOT_A_DATABASE_ERROR };
 }

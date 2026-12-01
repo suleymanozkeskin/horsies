@@ -88,8 +88,8 @@ The app's handle connects, checks the client family of the database and installs
 
 | Entry | Adapter | Takes | Driver range |
 |-------|---------|-------|--------------|
-| `horsies/rerun/pg` | `pgTransaction(client)` | A `pg.Client` or a `pg.PoolClient` on which the caller ran `BEGIN` | `pg` `>=8.23.1 <8.24.0` |
-| `horsies/rerun/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres.js` gives its callback | `postgres` `>=3.4.9 <3.5.0` |
+| `horsies/caller/pg` | `pgTransaction(client)` | A `pg.Client` or a `pg.PoolClient` on which the caller ran `BEGIN` | `pg` `>=8.23.1 <8.24.0` |
+| `horsies/caller/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres.js` gives its callback | `postgres` `>=3.4.9 <3.5.0` |
 
 The drivers are optional peer dependencies of `horsies`: install the one that the app uses. Neither entry point imports its driver.
 
@@ -99,7 +99,7 @@ The drivers are optional peer dependencies of `horsies`: install the one that th
 ```ts
 import type { PoolClient } from "pg";
 import type { CallerRerunError, Horsies, RerunCommand, RerunOutcome, RerunEnqueuePolicy, Result, TaskId } from "horsies";
-import { pgTransaction } from "horsies/rerun/pg";
+import { pgTransaction } from "horsies/caller/pg";
 
 const policy: RerunEnqueuePolicy = {
   retention: { kind: "period", days: 30 },
@@ -141,7 +141,7 @@ export async function rerunWithAudit(
 ```ts
 import type { Sql } from "postgres";
 import type { CallerRerunError, Horsies, RerunCommand, RerunOutcome, RerunEnqueuePolicy, Result, TaskId } from "horsies";
-import { postgresTransaction } from "horsies/rerun/postgres";
+import { postgresTransaction } from "horsies/caller/postgres";
 
 /** A rerun error, thrown inside `sql.begin` so that postgres.js rolls the transaction back. */
 class RerunRolledBack extends Error {

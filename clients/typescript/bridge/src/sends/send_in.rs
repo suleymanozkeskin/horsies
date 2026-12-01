@@ -1,0 +1,918 @@
+//! The send of a task in a transaction that the caller owns, and the read of
+//! a command's answer.
+//!
+//! - `prepareSendIn`: the core's checks of the send that need no connection
+//!   (`CheckedSend::check`), then what the app's handle gives the send
+//!   (`PostgresBroker::send_in_installation`: the schema install by the
+//!   handle's schema mode, the client family check, the installation id),
+//!   then the statement (`CheckedSend::send_in_statement`). The package runs
+//!   the statement with the caller's driver; nothing here commits.
+//! - `sendInAnswer`: the answer of the statement's row
+//!   (`SendInStatement::answer`). It builds the statement again from the
+//!   same request, the same trace and the same installation id, so it holds
+//!   no state between the two calls and a seat isolate can relay both. The
+//!   statement of one request is the same each time: the request carries the
+//!   task id and the sent instant.
+//! - `sendInFailure`: the error of a driver failure of the statement, by its
+//!   SQLSTATE (`PostgresBroker::send_in_failure`: a missing function or table
+//!   reads the stored release line on the app's handle).
+//! - `commandResult`: the answer of a task send by its command id
+//!   (`PostgresBroker::task_send_command_result`). Reads only.
+//!
+//! In a task child each call goes through the child host's producer handle,
+//! as a plain send does (`ProducerHandle`). Every expected failure is a
+//! value; a value that the package should have refused first throws
+//! `CLIENT_DEFECT`.
+
+use horsies_core::core::config::app_databases::AppDatabaseName;
+use horsies_core::db::Transience;
+use horsies_core::{
+    BrokerError, CallerTransactionAfter, CommandId, CommandReadError, CommandResult, FailureCause,
+    FoundInstallation, InstallationId, LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine,
+    SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied,
+    TaskSendInError, TaskSendRefused,
+};
+use napi::bindgen_prelude::Object;
+use napi::Env;
+use napi_derive::napi;
+
+use crate::call::guard::{sync_call, CallKind};
+use crate::call::operation::{guarded_start, spawn_operation};
+use crate::call::thrown::{Envelope, NativeThrown};
+use crate::facades::rerun::caller_values::{
+    caller_row, statement_record, CallerRowArg, CallerStatementRecord,
+};
+use crate::handle::core_handle::CoreHandle;
+use crate::process_core::runtime::pure_call_refusal;
+use crate::sends::early_end::thrown_now;
+use crate::sends::producer_handle::ProducerHandle;
+use crate::sends::send::{
+    checked_send, command_of, enqueue_failure_record, EnqueueCommand, EnqueueRequest, SendKind,
+};
+use crate::values::boundary::{text_of_uuid, uuid_of_text, BoundaryRefusal};
+use crate::values::catalog_values::RawCatalogError;
+use crate::values::core_failures::{CauseRecord, CoreFailureSource};
+use crate::values::trace_carrier::TraceArgument;
+
+/// The subject of the calls of a send in the caller's transaction.
+const SEND_IN_SUBJECT: &str = "send_in";
+
+/// The subject of the read of a command's answer.
+const COMMAND_RESULT_SUBJECT: &str = "command_result";
+
+/// What the caller's transaction is after a send in it failed (the core's
+/// `CallerTransactionAfter`).
+#[napi(string_enum = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransactionAfterName {
+    Unchanged,
+    UsableNothingWritten,
+    UsableAnswerWritten,
+    Aborted,
+    MayHaveWritten,
+}
+
+impl From<CallerTransactionAfter> for TransactionAfterName {
+    fn from(after: CallerTransactionAfter) -> Self {
+        match after {
+            CallerTransactionAfter::Unchanged => Self::Unchanged,
+            CallerTransactionAfter::UsableNothingWritten => Self::UsableNothingWritten,
+            CallerTransactionAfter::UsableAnswerWritten => Self::UsableAnswerWritten,
+            CallerTransactionAfter::Aborted => Self::Aborted,
+            CallerTransactionAfter::MayHaveWritten => Self::MayHaveWritten,
+        }
+    }
+}
+
+/// Whether a failed send can succeed when it is tried again (the core's
+/// `SendInRetry`).
+#[napi(string_enum = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendInRetryName {
+    Never,
+    UseAsyncForm,
+    WhenCauseClears,
+    AfterLineSettles,
+    InNewTransaction,
+    WholeTransaction,
+    DriverRule,
+}
+
+impl From<SendInRetry> for SendInRetryName {
+    fn from(retry: SendInRetry) -> Self {
+        match retry {
+            SendInRetry::Never => Self::Never,
+            SendInRetry::UseAsyncForm => Self::UseAsyncForm,
+            SendInRetry::WhenCauseClears => Self::WhenCauseClears,
+            SendInRetry::AfterLineSettles => Self::AfterLineSettles,
+            SendInRetry::InNewTransaction => Self::InNewTransaction,
+            SendInRetry::WholeTransaction => Self::WholeTransaction,
+            SendInRetry::DriverRule => Self::DriverRule,
+        }
+    }
+}
+
+/// A stored release line stage (the core's `LineStage`).
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReleaseLineStageRecord {
+    NotSettled,
+    Settled { line: u32 },
+    AdvanceRequested { from: u32, to: u32 },
+    Migrating { from: u32, to: u32 },
+}
+
+impl From<LineStage> for ReleaseLineStageRecord {
+    fn from(stage: LineStage) -> Self {
+        match stage {
+            LineStage::NotSettled => Self::NotSettled,
+            LineStage::Settled { line } => Self::Settled {
+                line: line_number(line),
+            },
+            LineStage::AdvanceRequested { from, to } => Self::AdvanceRequested {
+                from: line_number(from),
+                to: line_number(to),
+            },
+            LineStage::Migrating { from, to } => Self::Migrating {
+                from: line_number(from),
+                to: line_number(to),
+            },
+        }
+    }
+}
+
+/// The number of a release line. Pure.
+fn line_number(line: ReleaseLine) -> u32 {
+    u32::from(line.get())
+}
+
+/// How the send learned that the database moved past this build's line.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineAdvanceSeenRecord {
+    /// The write fence answered; the statement wrote nothing.
+    FenceAnswered,
+    /// The statement met a missing function or table, and the stored line
+    /// shows the advance.
+    MissingFunction { sql_state: String },
+}
+
+/// The installation that the statement found.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FoundInstallationRecord {
+    Recorded { installation_id: String },
+    NotRecorded,
+}
+
+/// The SQLSTATE of a driver error (the core's `SqlStateOf`).
+#[napi(discriminant = "kind", discriminant_case = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SqlStateRecord {
+    Database { code: String },
+    DatabaseCodeAbsent,
+    DatabaseCodeMalformed,
+    NotADatabaseError,
+}
+
+impl SqlStateRecord {
+    /// The core's value. A database code outside the SQLSTATE form is a
+    /// defect of the package, which classifies it first.
+    fn sql_state(&self) -> Result<SqlStateOf, BoundaryRefusal> {
+        match self {
+            Self::Database { code } => {
+                SqlStateCode::parse(code)
+                    .map(SqlStateOf::Database)
+                    .map_err(|_| {
+                        BoundaryRefusal::new(
+                            "sqlState.code",
+                            "five ASCII digits or upper-case letters",
+                        )
+                    })
+            }
+            Self::DatabaseCodeAbsent => Ok(SqlStateOf::DatabaseCodeAbsent),
+            Self::DatabaseCodeMalformed => Ok(SqlStateOf::DatabaseCodeMalformed),
+            Self::NotADatabaseError => Ok(SqlStateOf::NotADatabaseError),
+        }
+    }
+
+    /// The record of the core's value. Pure.
+    fn of(sql_state: SqlStateOf) -> Self {
+        match sql_state {
+            SqlStateOf::Database(code) => Self::Database {
+                code: code.as_str().to_owned(),
+            },
+            SqlStateOf::DatabaseCodeAbsent => Self::DatabaseCodeAbsent,
+            SqlStateOf::DatabaseCodeMalformed => Self::DatabaseCodeMalformed,
+            SqlStateOf::NotADatabaseError => Self::NotADatabaseError,
+        }
+    }
+}
+
+/// The refused answer of a task send.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskSendRefusedRecord {
+    TaskKeyConflict { holder_task_id: String },
+    TaskRetentionClassNotRegistered { class_key: String },
+}
+
+impl From<TaskSendRefused> for TaskSendRefusedRecord {
+    fn from(refused: TaskSendRefused) -> Self {
+        match refused {
+            TaskSendRefused::KeyConflict { holder_task_id } => Self::TaskKeyConflict {
+                holder_task_id: text_of_uuid(holder_task_id),
+            },
+            TaskSendRefused::RetentionClassNotRegistered { class_key } => {
+                Self::TaskRetentionClassNotRegistered { class_key }
+            }
+        }
+    }
+}
+
+/// The applied answer of a task send.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskSendAppliedRecord {
+    TaskEnqueued { task_id: String },
+    TaskKeyReplayed { task_id: String },
+}
+
+impl From<TaskSendApplied> for TaskSendAppliedRecord {
+    fn from(applied: TaskSendApplied) -> Self {
+        match applied {
+            TaskSendApplied::Enqueued { task_id } => Self::TaskEnqueued {
+                task_id: text_of_uuid(task_id),
+            },
+            TaskSendApplied::KeyReplayed { task_id } => Self::TaskKeyReplayed {
+                task_id: text_of_uuid(task_id),
+            },
+        }
+    }
+}
+
+/// Why a send in the caller's transaction did not give `Queued`, from the
+/// statement on: the variants of the core's `TaskSendInError` that the core
+/// decides. The variants before any statement (the suppression, the checks
+/// of the arguments, the app database name, the state of the caller's
+/// connection) are the package's.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendInErrorDetail {
+    HandleConnectFailed {
+        cause: CauseRecord,
+    },
+    ReleaseLineAdvanced {
+        stored: ReleaseLineStageRecord,
+        own: u32,
+        seen: LineAdvanceSeenRecord,
+    },
+    ReleaseLineNotYetAdvanced {
+        stored: ReleaseLineStageRecord,
+        own: u32,
+    },
+    TransactionOnOtherDatabase {
+        database: String,
+        expected_installation_id: String,
+        found: FoundInstallationRecord,
+    },
+    Refused {
+        refusal: TaskSendRefusedRecord,
+    },
+    HorsiesSchemaMissing {
+        database: String,
+        sql_state: String,
+    },
+    ReleaseLineNotRead {
+        database: String,
+        sql_state: String,
+        cause: CauseRecord,
+    },
+    StatementFailed {
+        database: String,
+        sql_state: SqlStateRecord,
+    },
+    RowRefused {
+        database: String,
+        detail: String,
+    },
+}
+
+/// One error of a send in the caller's transaction: the core's text, the
+/// caller's transaction after it, its retry rule, and its facts.
+#[napi(object, object_from_js = false)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendInErrorRecord {
+    pub message: String,
+    pub transaction_after: TransactionAfterName,
+    pub retry: SendInRetryName,
+    pub error: SendInErrorDetail,
+}
+
+/// What the prepare of a send gives.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendInPreparation {
+    /// Run `statement` in the caller's transaction, then give its row to
+    /// `sendInAnswer` with `installationId`.
+    Prepared {
+        statement: CallerStatementRecord,
+        installation_id: String,
+    },
+    /// The core's check of the send refused it: a class of the task send
+    /// catalog. No statement ran.
+    Refused { error: RawCatalogError },
+    /// The app's handle could not give the installation id. No statement
+    /// ran.
+    Failed { error: SendInErrorRecord },
+}
+
+/// The answer of the statement's row.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendInAnswerRecord {
+    /// The command is recorded and not refused.
+    Queued {
+        command_id: String,
+    },
+    Failed {
+        error: SendInErrorRecord,
+    },
+}
+
+/// The answer of a command, as the database records it.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandResultRecord {
+    CommandApplied { answer: TaskSendAppliedRecord },
+    CommandRefused { refusal: TaskSendRefusedRecord },
+    CommandPending,
+    CommandNotRecorded,
+}
+
+/// Why the answer of a command could not be read.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandReadErrorDetail {
+    HandleConnectFailed { cause: CauseRecord },
+    ReadFailed { cause: CauseRecord },
+    AnswerUnreadable { command_id: String, detail: String },
+}
+
+/// The read of one command's answer.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandRead {
+    Read {
+        result: CommandResultRecord,
+    },
+    Failed {
+        message: String,
+        retryable: bool,
+        error: CommandReadErrorDetail,
+    },
+}
+
+/// The checks that need no connection, the installation id of the app's
+/// handle, and the statement of one send of `request` in the caller's
+/// transaction. In a task child through the child host's producer handle,
+/// else through `handle`. The new task stores the carrier of `trace`. A
+/// request value that breaks a boundary rule resolves with `CLIENT_DEFECT`.
+/// Writes: the schema install of the handle under `MIGRATE_AND_VALIDATE`,
+/// on the handle's own connections; never the caller's transaction.
+#[napi(ts_return_type = "Promise<NativeEnvelope<SendInPreparation>>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn prepare_send_in<'env>(
+    env: &'env Env,
+    handle: &CoreHandle,
+    request: EnqueueRequest,
+    trace: TraceArgument,
+) -> napi::Result<Object<'env>> {
+    let producer = ProducerHandle::of_process(handle);
+    let command = guarded_start(SEND_IN_SUBJECT, || {
+        send_in_command(request, trace).map_err(NativeThrown::from)
+    });
+    match command {
+        Err(thrown) => thrown_now::<SendInPreparation>(env, thrown),
+        Ok(command) => spawn_operation(env, SEND_IN_SUBJECT, CallKind::Write, move |_core| {
+            prepare_operation(producer, command)
+        }),
+    }
+}
+
+/// The checked command of a send in the caller's transaction: a first send
+/// whose task id is a command id (a UUIDv7). Pure.
+fn send_in_command(
+    request: EnqueueRequest,
+    trace: TraceArgument,
+) -> Result<EnqueueCommand, BoundaryRefusal> {
+    let command = command_of(request, SendKind::First, trace)?;
+    CommandId::of_uuid(command.task_id)
+        .map_err(|_| BoundaryRefusal::new("taskId", "a UUID of version 7 (a command id)"))?;
+    Ok(command)
+}
+
+/// The prepare on the core runtime.
+async fn prepare_operation(producer: ProducerHandle, command: EnqueueCommand) -> SendInPreparation {
+    let handle = producer.lazy_handle();
+    let send = match checked_send(handle.manifest().send.retain_rerun_input_default, &command) {
+        Ok(send) => send,
+        Err(error) => {
+            return SendInPreparation::Refused {
+                error: enqueue_failure_record(&command, &error),
+            }
+        }
+    };
+    let broker = match handle.broker().await {
+        Ok(broker) => broker,
+        Err(error) => {
+            return SendInPreparation::Failed {
+                error: connect_failed(&error),
+            }
+        }
+    };
+    let installation = match broker.send_in_installation().await {
+        Ok(installation) => installation,
+        Err(error) => {
+            return SendInPreparation::Failed {
+                error: error_record(TaskSendInError::<()>::HandleConnectFailed(error)),
+            }
+        }
+    };
+    let statement = send_in_statement(&send, installation);
+    SendInPreparation::Prepared {
+        statement: statement_record(statement.statement()),
+        installation_id: text_of_uuid(installation.as_uuid()),
+    }
+}
+
+/// The statement of `send` on `installation`. Panics when the task id is
+/// not a UUIDv7: `send_in_command` checked it before.
+fn send_in_statement(
+    send: &horsies_core::CheckedSend<'_>,
+    installation: InstallationId,
+) -> SendInStatement {
+    send.send_in_statement(installation)
+        .unwrap_or_else(|refused| panic!("the checked task id is a command id: {refused}"))
+}
+
+/// The record of a connect of the app's handle that failed: no statement
+/// ran. Pure.
+fn connect_failed(error: &BrokerError) -> SendInErrorRecord {
+    SendInErrorRecord {
+        message: format!("the app's handle could not connect: {error}"),
+        transaction_after: TransactionAfterName::Unchanged,
+        retry: match error.is_retryable() {
+            true => SendInRetryName::WhenCauseClears,
+            false => SendInRetryName::Never,
+        },
+        error: SendInErrorDetail::HandleConnectFailed {
+            cause: CauseRecord::of(SEND_IN_SUBJECT, error),
+        },
+    }
+}
+
+/// The answer of `row`, the one row that the caller's driver gave for the
+/// statement of the same `request`, `trace` and `installationId` on
+/// `database` (an app database that the package resolved). Builds the
+/// statement again; reads the handle's manifest; does no I/O.
+#[napi(ts_return_type = "NativeEnvelope<SendInAnswerRecord>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn send_in_answer(
+    handle: &CoreHandle,
+    request: EnqueueRequest,
+    trace: TraceArgument,
+    installation_id: String,
+    database: String,
+    row: CallerRowArg,
+) -> Envelope<SendInAnswerRecord> {
+    let producer = ProducerHandle::of_process(handle);
+    sync_call("send_in_answer", || match pure_call_refusal() {
+        Some(refusal) => Envelope::Thrown(refusal.thrown()),
+        None => match answer_of(&producer, request, trace, &installation_id, &database, row) {
+            Ok(answer) => Envelope::Value(answer),
+            Err(thrown) => Envelope::Thrown(thrown),
+        },
+    })
+}
+
+/// The answer of `row` for the statement of `request`. Pure apart from the
+/// read of the handle's manifest.
+fn answer_of(
+    producer: &ProducerHandle,
+    request: EnqueueRequest,
+    trace: TraceArgument,
+    installation_id: &str,
+    database: &str,
+    row: CallerRowArg,
+) -> Result<SendInAnswerRecord, NativeThrown> {
+    let command = send_in_command(request, trace)?;
+    let installation = InstallationId::from_uuid(uuid_of_text("installationId", installation_id)?);
+    let database = app_database_name(database)?;
+    let send = checked_send(
+        producer
+            .lazy_handle()
+            .manifest()
+            .send
+            .retain_rerun_input_default,
+        &command,
+    )
+    .map_err(|error| NativeThrown::ClientDefect {
+        subject: "sendInAnswer".to_owned(),
+        rule: format!("the request is the one that prepareSendIn accepted: {error}"),
+    })?;
+    let statement = send_in_statement(&send, installation);
+    let refused = |detail: String| SendInAnswerRecord::Failed {
+        error: error_record(TaskSendInError::<()>::RowRefused {
+            database: database.clone(),
+            detail,
+        }),
+    };
+    let row = match caller_row(statement.statement(), row) {
+        Ok(row) => row,
+        Err(refusal) => return Ok(refused(refusal.to_string())),
+    };
+    Ok(match statement.answer(&row) {
+        Ok(command_id) => SendInAnswerRecord::Queued {
+            command_id: command_id.to_string(),
+        },
+        Err(refusal) => SendInAnswerRecord::Failed {
+            error: error_record(refusal.into_error::<()>(database)),
+        },
+    })
+}
+
+/// The app database name `text`, which the package resolved against the
+/// app's declared entries. Pure.
+fn app_database_name(text: &str) -> Result<AppDatabaseName, BoundaryRefusal> {
+    AppDatabaseName::parse(text).map_err(|_| {
+        BoundaryRefusal::new(
+            "database",
+            "a declared app database name, 1 to 63 bytes of [a-z][a-z0-9_]*",
+        )
+    })
+}
+
+/// The error of a driver failure of the statement on `database`, whose
+/// SQLSTATE is `sqlState`. A missing function or table reads the stored
+/// release line once on the app's handle (in a task child, the child host's
+/// producer handle). The driver error stays with the caller.
+#[napi(ts_return_type = "Promise<NativeEnvelope<SendInErrorRecord>>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn send_in_failure<'env>(
+    env: &'env Env,
+    handle: &CoreHandle,
+    database: String,
+    sql_state: SqlStateRecord,
+) -> napi::Result<Object<'env>> {
+    let producer = ProducerHandle::of_process(handle);
+    let checked = guarded_start(SEND_IN_SUBJECT, || {
+        failure_arguments(&database, &sql_state).map_err(NativeThrown::from)
+    });
+    match checked {
+        Err(thrown) => thrown_now::<SendInErrorRecord>(env, thrown),
+        Ok((database, sql_state)) => {
+            spawn_operation(env, SEND_IN_SUBJECT, CallKind::Read, move |_core| {
+                failure_operation(producer, database, sql_state)
+            })
+        }
+    }
+}
+
+/// The app database and the SQLSTATE of a failure, which the package
+/// checked first. Pure.
+fn failure_arguments(
+    database: &str,
+    sql_state: &SqlStateRecord,
+) -> Result<(AppDatabaseName, SqlStateOf), BoundaryRefusal> {
+    Ok((app_database_name(database)?, sql_state.sql_state()?))
+}
+
+/// The failure classification on the core runtime. Panics when the handle
+/// has no connected broker: the prepare of the same send connected it, and a
+/// handle keeps a connected broker for its life.
+async fn failure_operation(
+    producer: ProducerHandle,
+    database: AppDatabaseName,
+    sql_state: SqlStateOf,
+) -> SendInErrorRecord {
+    match producer.lazy_handle().broker().await {
+        Ok(broker) => error_record(broker.send_in_failure(database, sql_state, ()).await),
+        Err(error) => panic!(
+            "the prepare of the send connected this handle, and a handle keeps its connected broker: {error}"
+        ),
+    }
+}
+
+/// The answer of the task send `commandId`, in a task child through the
+/// child host's producer handle, else through `handle`. Reads only; installs
+/// no schema.
+#[napi(ts_return_type = "Promise<NativeEnvelope<CommandRead>>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn command_result<'env>(
+    env: &'env Env,
+    handle: &CoreHandle,
+    command_id: String,
+) -> napi::Result<Object<'env>> {
+    let producer = ProducerHandle::of_process(handle);
+    let checked = guarded_start(COMMAND_RESULT_SUBJECT, || {
+        command_id_of(&command_id).map_err(NativeThrown::from)
+    });
+    match checked {
+        Err(thrown) => thrown_now::<CommandRead>(env, thrown),
+        Ok(command_id) => {
+            spawn_operation(env, COMMAND_RESULT_SUBJECT, CallKind::Read, move |_core| {
+                command_operation(producer, command_id)
+            })
+        }
+    }
+}
+
+/// The command id of `text`, which the package parsed first. Pure.
+fn command_id_of(text: &str) -> Result<CommandId, BoundaryRefusal> {
+    CommandId::parse(text)
+        .map_err(|_| BoundaryRefusal::new("commandId", "the canonical text of a UUID of version 7"))
+}
+
+/// The read on the core runtime.
+async fn command_operation(producer: ProducerHandle, command_id: CommandId) -> CommandRead {
+    let broker = match producer.lazy_handle().broker().await {
+        Ok(broker) => broker,
+        Err(error) => {
+            return CommandRead::Failed {
+                message: format!("the app's handle could not connect: {error}"),
+                retryable: error.is_retryable(),
+                error: CommandReadErrorDetail::HandleConnectFailed {
+                    cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, &error),
+                },
+            }
+        }
+    };
+    match broker.task_send_command_result(command_id).await {
+        Ok(result) => CommandRead::Read {
+            result: command_result_record(result),
+        },
+        Err(error) => command_read_failed(&error),
+    }
+}
+
+/// The record of a command's answer. Pure.
+fn command_result_record(
+    result: CommandResult<TaskSendApplied, TaskSendRefused>,
+) -> CommandResultRecord {
+    match result {
+        CommandResult::Applied(applied) => CommandResultRecord::CommandApplied {
+            answer: applied.into(),
+        },
+        CommandResult::Refused(refused) => CommandResultRecord::CommandRefused {
+            refusal: refused.into(),
+        },
+        CommandResult::Pending => CommandResultRecord::CommandPending,
+        CommandResult::NotRecorded => CommandResultRecord::CommandNotRecorded,
+    }
+}
+
+/// The record of a failed read of a command's answer. Pure.
+fn command_read_failed(error: &CommandReadError) -> CommandRead {
+    let detail = match error {
+        CommandReadError::HandleConnectFailed(_) => CommandReadErrorDetail::HandleConnectFailed {
+            cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
+        },
+        CommandReadError::ReadFailed(_) => CommandReadErrorDetail::ReadFailed {
+            cause: CauseRecord::of(COMMAND_RESULT_SUBJECT, error),
+        },
+        CommandReadError::AnswerUnreadable { command_id, detail } => {
+            CommandReadErrorDetail::AnswerUnreadable {
+                command_id: command_id.to_string(),
+                detail: detail.clone(),
+            }
+        }
+    };
+    CommandRead::Failed {
+        message: error.to_string(),
+        retryable: is_transient(error.transience()),
+        error: detail,
+    }
+}
+
+/// Whether `transience` may clear. Pure.
+fn is_transient(transience: Transience) -> bool {
+    match transience {
+        Transience::Transient => true,
+        Transience::Permanent => false,
+    }
+}
+
+/// The record of `error`: its text, the caller's transaction after it, its
+/// retry rule, and its facts. Pure.
+///
+/// Panics for a variant that only a client gives, before any statement: the
+/// bridge builds none of them.
+fn error_record(error: TaskSendInError<()>) -> SendInErrorRecord {
+    SendInErrorRecord {
+        message: error.to_string(),
+        transaction_after: error.transaction_after().into(),
+        retry: error.retry().into(),
+        error: error_detail(error),
+    }
+}
+
+/// The facts of `error`. Pure. Panics as [`error_record`].
+fn error_detail(error: TaskSendInError<()>) -> SendInErrorDetail {
+    match error {
+        TaskSendInError::HandleConnectFailed(cause) => SendInErrorDetail::HandleConnectFailed {
+            cause: CauseRecord::of(SEND_IN_SUBJECT, &cause),
+        },
+        TaskSendInError::ReleaseLineAdvanced { stored, own, seen } => {
+            SendInErrorDetail::ReleaseLineAdvanced {
+                stored: stored.into(),
+                own: line_number(own),
+                seen: match seen {
+                    LineAdvanceSeen::FenceAnswered => LineAdvanceSeenRecord::FenceAnswered,
+                    LineAdvanceSeen::MissingFunction { sql_state } => {
+                        LineAdvanceSeenRecord::MissingFunction {
+                            sql_state: sql_state.as_str().to_owned(),
+                        }
+                    }
+                },
+            }
+        }
+        TaskSendInError::ReleaseLineNotYetAdvanced { stored, own } => {
+            SendInErrorDetail::ReleaseLineNotYetAdvanced {
+                stored: stored.into(),
+                own: line_number(own),
+            }
+        }
+        TaskSendInError::TransactionOnOtherDatabase {
+            database,
+            expected,
+            found,
+        } => SendInErrorDetail::TransactionOnOtherDatabase {
+            database: database.as_str().to_owned(),
+            expected_installation_id: text_of_uuid(expected.as_uuid()),
+            found: found_installation(found),
+        },
+        TaskSendInError::Refused(refused) => SendInErrorDetail::Refused {
+            refusal: refused.into(),
+        },
+        TaskSendInError::HorsiesSchemaMissing {
+            database,
+            sql_state,
+        } => SendInErrorDetail::HorsiesSchemaMissing {
+            database: database.as_str().to_owned(),
+            sql_state: sql_state.as_str().to_owned(),
+        },
+        TaskSendInError::ReleaseLineNotRead {
+            database,
+            sql_state,
+            cause,
+        } => SendInErrorDetail::ReleaseLineNotRead {
+            database: database.as_str().to_owned(),
+            sql_state: sql_state.as_str().to_owned(),
+            cause: CauseRecord::of(SEND_IN_SUBJECT, &cause),
+        },
+        TaskSendInError::StatementFailed {
+            database,
+            sql_state,
+            driver_error: (),
+        } => SendInErrorDetail::StatementFailed {
+            database: database.as_str().to_owned(),
+            sql_state: SqlStateRecord::of(sql_state),
+        },
+        TaskSendInError::RowRefused { database, detail } => SendInErrorDetail::RowRefused {
+            database: database.as_str().to_owned(),
+            detail,
+        },
+        TaskSendInError::Suppressed
+        | TaskSendInError::AsyncContext
+        | TaskSendInError::ValidationFailed { .. }
+        | TaskSendInError::PayloadTooLarge { .. }
+        | TaskSendInError::AppDatabaseNotDeclared(_)
+        | TaskSendInError::TransactionNotUsable { .. } => {
+            panic!("the bridge gives only the send errors of the statement and of the app's handle; got: {error}")
+        }
+    }
+}
+
+/// The record of the installation that the statement found. Pure.
+fn found_installation(found: FoundInstallation) -> FoundInstallationRecord {
+    match found {
+        FoundInstallation::Recorded(id) => FoundInstallationRecord::Recorded {
+            installation_id: text_of_uuid(id.as_uuid()),
+        },
+        FoundInstallation::NotRecorded => FoundInstallationRecord::NotRecorded,
+    }
+}
+
+impl CoreFailureSource for SendInHandleError {
+    fn cause_class(&self) -> FailureCause {
+        match self {
+            Self::ClientFamily(error) | Self::SchemaInstall(error) => error.failure_cause(),
+            Self::InstallationRead(failure) => installation_read_cause(failure),
+            Self::InstallationNotRecorded | Self::NoInstallationTable => {
+                FailureCause::PreconditionFailed
+            }
+        }
+    }
+    fn cause_retryable(&self) -> bool {
+        is_transient(self.transience())
+    }
+}
+
+/// The class of a failed read of the installation id. Pure.
+fn installation_read_cause(failure: &horsies_core::InstallationQueryFailure) -> FailureCause {
+    match failure {
+        horsies_core::InstallationQueryFailure::Statement(statement) => statement.failure_cause(),
+        horsies_core::InstallationQueryFailure::PoolsNotReopened(_) => {
+            FailureCause::PreconditionFailed
+        }
+        horsies_core::InstallationQueryFailure::RowUndecodable(_) => {
+            FailureCause::ContractViolation
+        }
+    }
+}
+
+impl CoreFailureSource for LineReadFailure {
+    fn cause_class(&self) -> FailureCause {
+        match self {
+            Self::ReadFailed(failure) => failure.failure_cause(),
+            Self::PoolsNotReopened(_) => FailureCause::PreconditionFailed,
+            Self::LineUnreadable { .. } => FailureCause::ContractViolation,
+        }
+    }
+    fn cause_retryable(&self) -> bool {
+        is_transient(self.transience())
+    }
+}
+
+impl CoreFailureSource for CommandReadError {
+    fn cause_class(&self) -> FailureCause {
+        match self {
+            Self::ReadFailed(failure) => failure.failure_cause(),
+            Self::HandleConnectFailed(_) => FailureCause::PreconditionFailed,
+            Self::AnswerUnreadable { .. } => FailureCause::ContractViolation,
+        }
+    }
+    fn cause_retryable(&self) -> bool {
+        is_transient(self.transience())
+    }
+}
+
+#[cfg(test)]
+mod tests;

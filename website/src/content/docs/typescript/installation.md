@@ -29,7 +29,7 @@ npm install horsies
 bun add horsies
 ```
 
-The package is ES modules only. Its entry points are `horsies`, `horsies/zod`, `horsies/rerun/pg` and `horsies/rerun/postgres`. The `exports` map allows no other import path.
+The package is ES modules only. Its entry points are `horsies`, `horsies/zod`, `horsies/caller/pg` and `horsies/caller/postgres`. The `exports` map allows no other import path.
 
 ## Optional Peer Packages
 
@@ -38,8 +38,8 @@ Install a peer package only for the entry point or the feature that needs it.
 | Package | Version range | Needed for |
 |---------|---------------|------------|
 | `zod` | `>=4.1.13 <4.7.0` | zod schemas in `defineTask` and `defineWorkflow`, and the `hz` codecs of `horsies/zod`. See [Wire Types](/horsies/typescript/tasks/wire-types/) |
-| `pg` | `>=8.23.1 <8.24.0` | `horsies/rerun/pg`. See [Rerun](/horsies/typescript/operations/rerun/) |
-| `postgres` | `>=3.4.9 <3.5.0` | `horsies/rerun/postgres`. See [Rerun](/horsies/typescript/operations/rerun/) |
+| `pg` | `>=8.23.1 <8.24.0` | `horsies/caller/pg`. See [Rerun](/horsies/typescript/operations/rerun/) |
+| `postgres` | `>=3.4.9 <3.5.0` | `horsies/caller/postgres`. See [Rerun](/horsies/typescript/operations/rerun/) |
 | `@opentelemetry/api` | `>=1.7.0 <2` | Spans and producer metrics of an app that turns on OpenTelemetry tracing |
 
 The `horsies` entry point imports none of them. It loads `@opentelemetry/api` only for an app that turns on tracing. An app with `h.*` schemas only needs no peer package.

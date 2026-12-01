@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { CallerStatement } from "../../../horsies/src/rerun/caller.ts";
-import { postgresTransaction } from "../../../horsies/src/rerun/postgres.ts";
-import type { PostgresRawRows, PostgresTransactionSql } from "../../../horsies/src/rerun/postgres.ts";
+import type { CallerStatement } from "../../../horsies/src/caller/caller.ts";
+import { postgresTransaction } from "../../../horsies/src/caller/postgres.ts";
+import type { PostgresRawRows, PostgresTransactionSql } from "../../../horsies/src/caller/postgres.ts";
 
 /** A parameter of the fake `sql`: its text and the type id that `typed` gave it. */
 interface FakeParameter {
@@ -108,11 +108,14 @@ describe("postgresTransaction", () => {
     assert.match(answer.error.detail, /^statement rerun_enqueue gave a cell that is not UTF-8 text: /u);
   });
 
-  test("gives a rejection of the driver as driverFailed with the same error", async () => {
-    const driverError = Object.assign(new Error("invalid input syntax for type integer"), { code: "22P02" });
+  test("gives a rejection of the driver as driverFailed with the same error and its SQLSTATE", async () => {
+    const driverError = Object.assign(new Error("invalid input syntax for type integer"), { severity: "ERROR", code: "22P02" });
     const { sql } = fakeSql(async () => Promise.reject(driverError));
 
-    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), { ok: false, error: { kind: "driverFailed", driverError } });
+    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "22P02" } },
+    });
   });
 
   test("gives a throw of the driver before the query as driverFailed", async () => {
@@ -125,6 +128,9 @@ describe("postgresTransaction", () => {
       typed: (value, type) => ({ value, type }),
     };
 
-    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), { ok: false, error: { kind: "driverFailed", driverError } });
+    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "notADatabaseError" } },
+    });
   });
 });

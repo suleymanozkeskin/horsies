@@ -148,13 +148,15 @@ function isResendCode(code: string): boolean {
   }
 }
 
-function notListed(taskName: string): SendFailure {
+/** The refusal of a send of a task that the app does not list. Pure. */
+export function notListed(taskName: string): SendFailure {
   const message = `the task ${taskName} is not in the tasks list of this app; add its contract to Horsies.create({ tasks })`;
 
   return validationFailed(message, preconditionFailed(message));
 }
 
-function suppression(
+/** Whether sends are suppressed in this process now, with the error of a suppressed send. */
+export function suppression(
   context: SendContext,
 ): { readonly kind: "open" } | { readonly kind: "suppressed"; readonly error: SendFailure } {
   const current = context.suppression.current();
@@ -172,8 +174,11 @@ function suppression(
   }
 }
 
-/** The request of a new send, or the error of a refused option, input or fact. Effects: the core's prepare step. */
-async function preparedRequest(
+/**
+ * The request of a new send, or the error of a refused option, input or fact. Effects: the core's prepare step. The
+ * error is `VALIDATION_FAILED`, `PAYLOAD_TOO_LARGE` or `SEAT_RELAY_FULL`.
+ */
+export async function preparedRequest(
   context: SendContext,
   task: ListedTask,
   input: object,

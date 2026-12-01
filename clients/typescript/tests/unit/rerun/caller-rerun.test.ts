@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import type { CallerStepRefusal } from "../../../horsies/src/native/facades/rerun.ts";
 import { NO_ACTIVE_CARRIER, rerunAreaOn } from "../../../horsies/src/rerun/app-area.ts";
 import type { RerunHost } from "../../../horsies/src/rerun/app-area.ts";
-import type { CallerConnectionState } from "../../../horsies/src/rerun/caller.ts";
+import type { CallerConnectionState } from "../../../horsies/src/caller/caller.ts";
 import type { CallerRerunError } from "../../../horsies/src/rerun/errors.ts";
 import type { RerunOutcome } from "../../../horsies/src/rerun/types.ts";
 import type { Result } from "../../../horsies/src/wire/result.ts";
@@ -185,7 +185,10 @@ describe("app.rerunTaskIn errors", () => {
 
     const { answer } = await rerunIn(ENQUEUED_ANSWERS, [
       rowOf("t"),
-      { kind: "result", result: { ok: false, error: { kind: "driverFailed", driverError } } },
+      {
+        kind: "result",
+        result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "40001" } } },
+      },
     ]);
 
     assert.deepEqual(answer, {

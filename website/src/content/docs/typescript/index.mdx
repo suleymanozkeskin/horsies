@@ -44,11 +44,11 @@ A database belongs to one client: the core refuses a database that another clien
 |------|-------|
 | Package | `horsies` |
 | Module format | ES modules only |
-| Entry points | `horsies`, `horsies/zod`, `horsies/rerun/pg`, `horsies/rerun/postgres` |
+| Entry points | `horsies`, `horsies/zod`, `horsies/caller/pg`, `horsies/caller/postgres` |
 | Runtimes | Node 26 or later, Bun 1.4 or later |
 | TypeScript | 6.0 or later, for the published types |
 | Native addon | One prebuilt platform package, `@horsies/native-<platform>`, that the package manager selects |
-| Optional peer packages | `zod` (zod schemas and `horsies/zod`), `pg` (`horsies/rerun/pg`), `postgres` (`horsies/rerun/postgres`), `@opentelemetry/api` (tracing) |
+| Optional peer packages | `zod` (zod schemas and `horsies/zod`), `pg` (`horsies/caller/pg`), `postgres` (`horsies/caller/postgres`), `@opentelemetry/api` (tracing) |
 
 The versions, the platforms and the setup are on [Installation](/horsies/typescript/installation/). The sidebar lists every page of the TypeScript API.
 

@@ -43,6 +43,8 @@ function operationName(request: SeatRequest): string {
       return request.operation.part;
     case "workflows":
       return request.operation.kind;
+    case "sendIn":
+      return request.operation.kind;
     default:
       return unreachable(area, "operationName");
   }

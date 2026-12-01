@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { CallerConnectionState, CallerStatement } from "../../../horsies/src/rerun/caller.ts";
-import { pgTransaction } from "../../../horsies/src/rerun/pg.ts";
-import type { PgClient, PgField, PgTextQuery, PgTextResult } from "../../../horsies/src/rerun/pg.ts";
+import type { CallerConnectionState, CallerStatement } from "../../../horsies/src/caller/caller.ts";
+import { pgTransaction } from "../../../horsies/src/caller/pg.ts";
+import type { PgClient, PgField, PgTextQuery, PgTextResult } from "../../../horsies/src/caller/pg.ts";
 
 /** A statement with one parameter of each type, as the core renders them. */
 const STATEMENT: CallerStatement = {
@@ -120,11 +120,14 @@ describe("pgTransaction", () => {
     }
   });
 
-  test("gives a rejection of the driver as driverFailed with the same error", async () => {
-    const driverError = Object.assign(new Error("invalid input syntax for type integer"), { code: "22P02" });
+  test("gives a rejection of the driver as driverFailed with the same error and its SQLSTATE", async () => {
+    const driverError = Object.assign(new Error("invalid input syntax for type integer"), { severity: "ERROR", code: "22P02" });
     const { client } = fakeClient(async () => Promise.reject(driverError));
 
-    assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), { ok: false, error: { kind: "driverFailed", driverError } });
+    assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "22P02" } },
+    });
   });
 
   test("runs nothing on a client with no open transaction, and names the state of each status", async () => {

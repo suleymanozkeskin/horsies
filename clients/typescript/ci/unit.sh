@@ -163,7 +163,7 @@ run_floor_compiler --version
 type_check_workspace_projects
 
 # The public API gate of the published entry points (`horsies`,
-# `horsies/zod`, `horsies/rerun/pg`, `horsies/rerun/postgres`): the API
+# `horsies/zod`, `horsies/caller/pg`, `horsies/caller/postgres`): the API
 # report of each one against
 # tests/public-api/report/, each type that a public declaration names is
 # exported by its entry point, and the no-`any` check with the `unknown`

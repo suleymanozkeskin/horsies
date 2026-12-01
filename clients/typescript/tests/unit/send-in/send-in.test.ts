@@ -1,0 +1,514 @@
+// The send in the caller's transaction with a fake core and a fake transaction: one test per row of the outcome map of
+// the statement, per error of the core, per refusal before the statement, and per state of the caller's connection;
+// the read of a command's answer per answer; the command id parse.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import type { CallerConnectionState } from "../../../horsies/src/caller/caller.ts";
+import { parseTaskSendCommandId, readFormOfCommand, taskSendCommandId } from "../../../horsies/src/send-in/command-id.ts";
+import type { TaskSendInError } from "../../../horsies/src/send-in/errors.ts";
+import { parseCommandIdOf, readCommandResult, sendTaskIn } from "../../../horsies/src/send-in/send-in.ts";
+import type { AppTransaction, CommandId } from "../../../horsies/src/send-in/types.ts";
+import { readFormOf } from "../../../horsies/src/read/handle.ts";
+import { AppDatabases } from "../../../horsies/src/send-in/app-databases.ts";
+import { fakeCoreHandle, fakeProducer, rawValidationFailed, TASK_ID } from "../app/support.ts";
+import {
+  errorRecord,
+  fakeSendInCore,
+  fakeTransaction,
+  HOLDER_TASK_ID,
+  INSTALLATION_ID,
+  receipt,
+  RELAY_FULL,
+  type HarnessParts,
+  sendInHarness,
+  STATEMENT,
+  type TransactionAnswer,
+  TRACE,
+  unlisted,
+} from "./support.ts";
+
+type Sent = { readonly ok: true; readonly commandId: string } | { readonly ok: false; readonly error: TaskSendInError };
+
+/** One send of `receipt` in a transaction that answers `answer`, on the app database `database`. */
+async function sendIn(
+  parts: HarnessParts = {},
+  answer?: TransactionAnswer,
+  database = "core",
+  contract: object = receipt,
+): Promise<{ readonly sent: Sent; readonly ran: number; readonly calls: ReturnType<typeof sendInHarness>["calls"] }> {
+  const { context, calls } = sendInHarness(parts);
+  const { transaction, ran } = fakeTransaction(answer);
+  const appTransaction: AppTransaction = { transaction, database };
+  const outcome = await sendTaskIn<null, never>(context, appTransaction, contract, { orderId: 42 }, {});
+  const sent: Sent = outcome.ok ? { ok: true, commandId: outcome.value.commandId.text } : { ok: false, error: outcome.error };
+
+  return { sent, ran: ran.length, calls };
+}
+
+/** The error of a send that failed. */
+function errorOf(sent: Sent): TaskSendInError {
+  assert.ok(!sent.ok, "the send failed");
+
+  return sent.error;
+}
+
+describe("a send whose statement the core answers", () => {
+  test("ENQUEUED and KEY_REPLAYED are Queued with the command id of the core", async () => {
+    const { sent, ran, calls } = await sendIn();
+
+    assert.deepEqual(sent, { ok: true, commandId: TASK_ID });
+    assert.equal(ran, 1);
+    assert.equal(calls.prepares[0]?.request.taskId, TASK_ID);
+    assert.deepEqual(calls.prepares[0]?.trace, TRACE);
+    assert.deepEqual(calls.answers[0], {
+      request: calls.prepares[0]?.request,
+      trace: TRACE,
+      installationId: INSTALLATION_ID,
+      database: "core",
+      row: { cells: [{ kind: "text", text: "ENQUEUED" }] },
+    });
+  });
+
+  test("the statement of the prepare runs as it came, in the caller's transaction", async () => {
+    const { context } = sendInHarness();
+    const { transaction, ran } = fakeTransaction();
+
+    await sendTaskIn(context, { transaction, database: "core" }, receipt, { orderId: 1 }, {});
+    assert.deepEqual(ran, [
+      { name: STATEMENT.name, sql: STATEMENT.sql, parameters: ["1"], columns: [{ name: "outcome", type: "text" }] },
+    ]);
+  });
+
+  test("REFUSED_KEY_CONFLICT is refused at the call with the holder, and the transaction stays usable", async () => {
+    const record = errorRecord(
+      { kind: "refused", refusal: { kind: "taskKeyConflict", holderTaskId: HOLDER_TASK_ID } },
+      "usableAnswerWritten",
+      "never",
+    );
+    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+
+    assert.deepEqual(error, {
+      kind: "refused",
+      code: "REFUSED",
+      message: record.message,
+      transactionAfter: "usableAnswerWritten",
+      retry: "never",
+      refusal: { kind: "taskKeyConflict", holderTaskId: HOLDER_TASK_ID },
+    });
+  });
+
+  test("REFUSED_RETENTION_CLASS_NOT_REGISTERED is refused with the class key and wrote nothing", async () => {
+    const record = errorRecord(
+      { kind: "refused", refusal: { kind: "taskRetentionClassNotRegistered", classKey: "standard_8d" } },
+      "usableNothingWritten",
+      "inNewTransaction",
+    );
+    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+
+    assert.equal(error.kind, "refused");
+    assert.equal(error.kind === "refused" ? error.refusal.kind : "", "taskRetentionClassNotRegistered");
+    assert.equal(error.kind === "refused" ? error.transactionAfter : "", "usableNothingWritten");
+    assert.equal(error.kind === "refused" ? error.retry : "", "inNewTransaction");
+  });
+
+  test("RELEASE_LINE_ADVANCED names the stored stage, this build's line, and the fence", async () => {
+    const record = errorRecord(
+      { kind: "releaseLineAdvanced", stored: { kind: "migrating", from: 1, to: 2 }, own: 1, seen: { kind: "fenceAnswered" } },
+      "usableNothingWritten",
+      "never",
+    );
+    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+
+    assert.deepEqual(error, {
+      kind: "releaseLineAdvanced",
+      code: "RELEASE_LINE_ADVANCED",
+      message: record.message,
+      transactionAfter: "usableNothingWritten",
+      retry: "never",
+      stored: { kind: "migrating", from: 1, to: 2 },
+      own: 1,
+      seen: { kind: "fenceAnswered" },
+    });
+  });
+
+  test("RELEASE_LINE_NOT_YET_ADVANCED is retried after the line settles", async () => {
+    const record = errorRecord(
+      { kind: "releaseLineNotYetAdvanced", stored: { kind: "settled", line: 1 }, own: 2 },
+      "usableNothingWritten",
+      "afterLineSettles",
+    );
+    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+
+    assert.equal(error.kind, "releaseLineNotYetAdvanced");
+    assert.equal(error.kind === "releaseLineNotYetAdvanced" ? error.retry : "", "afterLineSettles");
+  });
+
+  test("OTHER_INSTALLATION is TRANSACTION_ON_OTHER_DATABASE with the expected and the found id", async () => {
+    const record = errorRecord(
+      {
+        kind: "transactionOnOtherDatabase",
+        database: "core",
+        expectedInstallationId: INSTALLATION_ID,
+        found: { kind: "recorded", installationId: HOLDER_TASK_ID },
+      },
+      "usableNothingWritten",
+      "never",
+    );
+    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+
+    assert.equal(error.kind, "transactionOnOtherDatabase");
+    assert.deepEqual(error.kind === "transactionOnOtherDatabase" ? error.found : {}, {
+      kind: "recorded",
+      installationId: HOLDER_TASK_ID,
+    });
+  });
+
+  test("a row outside the contract is ROW_REFUSED, and the statement may have written", async () => {
+    const record = errorRecord({ kind: "rowRefused", database: "core", detail: "outcome \"LATER\"" }, "mayHaveWritten", "never");
+    const error = errorOf((await sendIn({ script: { answer: { kind: "failed", error: record } } })).sent);
+
+    assert.equal(error.kind, "rowRefused");
+    assert.equal(error.kind === "rowRefused" ? error.transactionAfter : "", "mayHaveWritten");
+  });
+
+  test("SEAT_RELAY_FULL at the answer of the row is the relay's error", async () => {
+    const error = errorOf((await sendIn({ script: { answer: RELAY_FULL } })).sent);
+
+    assert.equal(error.code, "SEAT_RELAY_FULL");
+  });
+});
+
+describe("a statement that the caller's driver fails", () => {
+  const driverError = Object.assign(new Error("could not serialize access"), { severity: "ERROR", code: "40001" });
+
+  test("the core classifies the SQLSTATE, and STATEMENT_FAILED carries the driver's error", async () => {
+    const answer: TransactionAnswer = {
+      kind: "result",
+      result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "40001" } } },
+    };
+    const record = errorRecord(
+      { kind: "statementFailed", database: "core", sqlState: { kind: "database", code: "40001" } },
+      "aborted",
+      "wholeTransaction",
+    );
+    const { sent, calls } = await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer);
+    const error = errorOf(sent);
+
+    assert.deepEqual(calls.failures, [{ database: "core", sqlState: { kind: "database", code: "40001" } }]);
+    assert.equal(calls.answers.length, 0);
+    assert.equal(error.kind, "statementFailed");
+    assert.equal(error.kind === "statementFailed" ? error.driverError : undefined, driverError);
+    assert.equal(error.kind === "statementFailed" ? error.retry : "", "wholeTransaction");
+  });
+
+  test("a missing function or table is HORSIES_SCHEMA_MISSING when the line has not moved", async () => {
+    const answer: TransactionAnswer = {
+      kind: "result",
+      result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "42883" } } },
+    };
+    const record = errorRecord({ kind: "horsiesSchemaMissing", database: "core", sqlState: "42883" }, "aborted", "never");
+    const error = errorOf((await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer)).sent);
+
+    assert.deepEqual(error, {
+      kind: "horsiesSchemaMissing",
+      code: "HORSIES_SCHEMA_MISSING",
+      message: record.message,
+      transactionAfter: "aborted",
+      retry: "never",
+      database: "core",
+      sqlState: "42883",
+    });
+  });
+
+  test("a missing function after an advance is RELEASE_LINE_ADVANCED, seen through the missing function", async () => {
+    const answer: TransactionAnswer = {
+      kind: "result",
+      result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "42883" } } },
+    };
+    const record = errorRecord(
+      {
+        kind: "releaseLineAdvanced",
+        stored: { kind: "settled", line: 2 },
+        own: 1,
+        seen: { kind: "missingFunction", sqlState: "42883" },
+      },
+      "aborted",
+      "never",
+    );
+    const error = errorOf((await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer)).sent);
+
+    assert.deepEqual(error.kind === "releaseLineAdvanced" ? error.seen : {}, { kind: "missingFunction", sqlState: "42883" });
+  });
+
+  test("a line read that fails after a missing function is RELEASE_LINE_NOT_READ with its cause", async () => {
+    const answer: TransactionAnswer = {
+      kind: "result",
+      result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "42P01" } } },
+    };
+    const record = errorRecord(
+      {
+        kind: "releaseLineNotRead",
+        database: "core",
+        sqlState: "42P01",
+        cause: { kind: "connection", subject: "send_in", message: "connection lost", retryable: true },
+      },
+      "aborted",
+      "whenCauseClears",
+    );
+    const error = errorOf((await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer)).sent);
+
+    assert.equal(error.kind, "releaseLineNotRead");
+    assert.deepEqual(error.kind === "releaseLineNotRead" ? error.cause : {}, {
+      kind: "coreFailure",
+      failure: "connection",
+      subject: "send_in",
+      message: "connection lost",
+      retryable: true,
+    });
+  });
+
+  test("a throw of the transaction is the driver's failure, with the SQLSTATE of the pg and postgres.js rule", async () => {
+    const { calls } = await sendIn({}, { kind: "throw", cause: driverError });
+
+    assert.deepEqual(calls.failures, [{ database: "core", sqlState: { kind: "database", code: "40001" } }]);
+  });
+
+  test("a throw of a value that is not an Error did not come from a server reply", async () => {
+    const { calls } = await sendIn({}, { kind: "throw", cause: "socket hang up" });
+
+    assert.deepEqual(calls.failures, [{ database: "core", sqlState: { kind: "notADatabaseError" } }]);
+  });
+
+  test("SEAT_RELAY_FULL at the failure is the relay's error", async () => {
+    const answer: TransactionAnswer = {
+      kind: "result",
+      result: { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "notADatabaseError" } } },
+    };
+    const error = errorOf((await sendIn({ script: { failure: RELAY_FULL } }, answer)).sent);
+
+    assert.equal(error.code, "SEAT_RELAY_FULL");
+  });
+});
+
+describe("a caller's connection that cannot hold the statement", () => {
+  const cases: readonly [CallerConnectionState, string][] = [
+    [{ kind: "idle" }, "NO_OPEN_TRANSACTION"],
+    [{ kind: "failedTransaction" }, "FAILED_TRANSACTION"],
+    [{ kind: "notConnected" }, "NOT_CONNECTED"],
+    [{ kind: "unrecognized", status: "X" }, "NO_OPEN_TRANSACTION"],
+  ];
+
+  for (const [state, reason] of cases) {
+    test(`${state.kind} is TRANSACTION_NOT_USABLE ${reason}, and nothing ran`, async () => {
+      const answer: TransactionAnswer = { kind: "result", result: { ok: false, error: { kind: "noOpenTransaction", state } } };
+      const { sent, calls } = await sendIn({}, answer);
+      const error = errorOf(sent);
+
+      assert.equal(error.kind, "transactionNotUsable");
+      assert.equal(error.kind === "transactionNotUsable" ? error.reason : "", reason);
+      assert.equal(error.kind === "transactionNotUsable" ? error.transactionAfter : "", "unchanged");
+      assert.equal(calls.answers.length + calls.failures.length, 0);
+    });
+  }
+
+  test("a result in binary format is RESULT_NOT_TEXT, and the statement may have written", async () => {
+    const answer: TransactionAnswer = {
+      kind: "result",
+      result: { ok: false, error: { kind: "resultNotText", column: "outcome", format: "binary" } },
+    };
+    const error = errorOf((await sendIn({}, answer)).sent);
+
+    assert.equal(error.kind === "transactionNotUsable" ? error.reason : "", "RESULT_NOT_TEXT");
+    assert.equal(error.kind === "transactionNotUsable" ? error.transactionAfter : "", "mayHaveWritten");
+  });
+
+  test("a row that the adapter refuses is ROW_REFUSED, and the statement may have written", async () => {
+    const answer: TransactionAnswer = { kind: "result", result: { ok: false, error: { kind: "rowRefused", detail: "2 rows" } } };
+    const error = errorOf((await sendIn({}, answer)).sent);
+
+    assert.equal(error.kind, "rowRefused");
+    assert.equal(error.kind === "rowRefused" ? error.transactionAfter : "", "mayHaveWritten");
+  });
+});
+
+describe("a send refused before any statement", () => {
+  test("an app database that the app does not declare is APP_DATABASE_NOT_DECLARED with the declared names", async () => {
+    const { sent, ran, calls } = await sendIn({}, undefined, "billing");
+
+    assert.deepEqual(errorOf(sent), {
+      kind: "appDatabaseNotDeclared",
+      code: "APP_DATABASE_NOT_DECLARED",
+      message: 'the app declares no app database "billing"; it declares ["core"]',
+      transactionAfter: "unchanged",
+      retry: "never",
+      database: "billing",
+      declared: ["core"],
+    });
+    assert.equal(ran + calls.prepares.length, 0);
+  });
+
+  test("an app with no app databases refuses every name", async () => {
+    const error = errorOf((await sendIn({ appDatabases: AppDatabases.none() })).sent);
+
+    assert.equal(error.kind === "appDatabaseNotDeclared" ? error.declared.length : -1, 0);
+  });
+
+  test("a task that the app does not list is VALIDATION_FAILED", async () => {
+    const { sent, calls } = await sendIn({}, undefined, "core", unlisted);
+
+    assert.equal(errorOf(sent).code, "VALIDATION_FAILED");
+    assert.equal(calls.prepares.length, 0);
+  });
+
+  test("a suppressed process is SEND_SUPPRESSED", async () => {
+    const error = errorOf((await sendIn({ suppression: { kind: "suppressed", reason: "checkCommand" } })).sent);
+
+    assert.equal(error.code, "SEND_SUPPRESSED");
+  });
+
+  test("a send that the core's check refuses is its class of the task send catalog, and nothing ran", async () => {
+    const { sent, ran } = await sendIn({ script: { prepare: { kind: "refused", error: rawValidationFailed("bad key") } } });
+
+    assert.equal(errorOf(sent).code, "VALIDATION_FAILED");
+    assert.equal(ran, 0);
+  });
+
+  test("a handle that cannot give the installation id is HANDLE_CONNECT_FAILED, and nothing ran", async () => {
+    const record = errorRecord(
+      {
+        kind: "handleConnectFailed",
+        cause: { kind: "connection", subject: "send_in", message: "connection refused", retryable: true },
+      },
+      "unchanged",
+      "whenCauseClears",
+    );
+    const { sent, ran } = await sendIn({ script: { prepare: { kind: "failed", error: record } } });
+    const error = errorOf(sent);
+
+    assert.equal(error.kind, "handleConnectFailed");
+    assert.equal(error.kind === "handleConnectFailed" ? error.retry : "", "whenCauseClears");
+    assert.equal(ran, 0);
+  });
+
+  test("SEAT_RELAY_FULL at the prepare sent nothing", async () => {
+    const { sent, ran } = await sendIn({ script: { prepare: RELAY_FULL } });
+
+    assert.equal(errorOf(sent).code, "SEAT_RELAY_FULL");
+    assert.equal(ran, 0);
+  });
+});
+
+describe("the answer of a command", () => {
+  const access = { kind: "addon", producer: fakeProducer(), handle: fakeCoreHandle() } as const;
+  const commandId = taskSendCommandId<null, never>(TASK_ID, readFormOf(receipt));
+
+  test("commandApplied taskEnqueued gives a handle of the task", async () => {
+    const { core, calls } = fakeSendInCore({
+      read: { kind: "read", result: { kind: "commandApplied", answer: { kind: "taskEnqueued", taskId: TASK_ID } } },
+    });
+    const result = await readCommandResult(core, access, commandId);
+
+    assert.deepEqual(calls.reads, [TASK_ID]);
+    assert.ok(result.ok && result.value.kind === "commandApplied");
+    assert.equal(result.value.answer.kind, "taskEnqueued");
+    assert.equal(result.value.answer.handle.taskId, TASK_ID);
+  });
+
+  test("commandApplied taskKeyReplayed gives a handle of the first task of the key", async () => {
+    const { core } = fakeSendInCore({
+      read: { kind: "read", result: { kind: "commandApplied", answer: { kind: "taskKeyReplayed", taskId: HOLDER_TASK_ID } } },
+    });
+    const result = await readCommandResult(core, access, commandId);
+
+    assert.ok(result.ok && result.value.kind === "commandApplied");
+    assert.equal(result.value.answer.kind, "taskKeyReplayed");
+    assert.equal(result.value.answer.handle.taskId, HOLDER_TASK_ID);
+  });
+
+  test("commandRefused taskKeyConflict names the holder", async () => {
+    const { core } = fakeSendInCore({
+      read: { kind: "read", result: { kind: "commandRefused", refusal: { kind: "taskKeyConflict", holderTaskId: HOLDER_TASK_ID } } },
+    });
+
+    assert.deepEqual(await readCommandResult(core, access, commandId), {
+      ok: true,
+      value: { kind: "commandRefused", refusal: { kind: "taskKeyConflict", holderTaskId: HOLDER_TASK_ID } },
+    });
+  });
+
+  test("commandNotRecorded and commandPending are their own answers", async () => {
+    for (const kind of ["commandNotRecorded", "commandPending"] as const) {
+      const { core } = fakeSendInCore({ read: { kind: "read", result: { kind } } });
+
+      assert.deepEqual(await readCommandResult(core, access, commandId), { ok: true, value: { kind } });
+    }
+  });
+
+  test("a failed read is READ_FAILED with its cause and its retry rule", async () => {
+    const { core } = fakeSendInCore({
+      read: {
+        kind: "failed",
+        message: "the command read failed",
+        retryable: true,
+        error: { kind: "readFailed", cause: { kind: "connection", subject: "command_result", message: "lost", retryable: true } },
+      },
+    });
+    const result = await readCommandResult(core, access, commandId);
+
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, "READ_FAILED");
+    assert.equal(result.error.retryable, true);
+  });
+
+  test("an unreadable answer is ANSWER_UNREADABLE and not retryable", async () => {
+    const { core } = fakeSendInCore({
+      read: {
+        kind: "failed",
+        message: "the answer does not decode",
+        retryable: false,
+        error: { kind: "answerUnreadable", commandId: TASK_ID, detail: "answer \"LATER\"" },
+      },
+    });
+    const result = await readCommandResult(core, access, commandId);
+
+    assert.ok(!result.ok);
+    assert.equal(result.error.code, "ANSWER_UNREADABLE");
+  });
+
+  test("a command id that no send and no parse made is a TypeError", () => {
+    const forged = { text: TASK_ID, toString: () => TASK_ID } as CommandId<never, never>;
+
+    assert.throws(() => readFormOfCommand(forged), TypeError);
+  });
+});
+
+describe("the command id of a stored text", () => {
+  const form = readFormOf(receipt);
+
+  test("the canonical text of a UUIDv7 is a command id with the same text", () => {
+    const parsed = parseTaskSendCommandId(TASK_ID, form);
+
+    assert.ok(parsed.ok);
+    assert.equal(parsed.value.text, TASK_ID);
+    assert.equal(String(parsed.value), TASK_ID);
+    assert.ok(parseCommandIdOf(receipt, TASK_ID).ok);
+  });
+
+  test("another form of a UUID is notCanonical", () => {
+    assert.deepEqual(parseTaskSendCommandId(TASK_ID.toUpperCase(), form), { ok: false, error: { kind: "notCanonical" } });
+    assert.deepEqual(parseTaskSendCommandId(TASK_ID.replaceAll("-", ""), form), { ok: false, error: { kind: "notCanonical" } });
+  });
+
+  test("a text that is no UUID is notAUuid", () => {
+    assert.deepEqual(parseTaskSendCommandId("order-42", form), { ok: false, error: { kind: "notAUuid" } });
+  });
+
+  test("a UUID of another version is notVersion7 with its version", () => {
+    assert.deepEqual(parseTaskSendCommandId("6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", form), {
+      ok: false,
+      error: { kind: "notVersion7", version: 4 },
+    });
+  });
+});

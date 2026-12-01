@@ -1,0 +1,191 @@
+// The harness of the send-in tests: a send context with a fake producer, a fake send-in core that answers from a
+// script and records each call, and a fake caller transaction that answers from a script and records each statement.
+
+import assert from "node:assert/strict";
+
+import { checkContractList, contractLookup } from "../../../horsies/src/app/contract-list.ts";
+import { NO_OP_OBSERVER } from "../../../horsies/src/app/observers.ts";
+import { SuppressionState, type SendSuppression } from "../../../horsies/src/app/suppression.ts";
+import type { CallerQueryFailure, CallerRow, CallerStatement, CallerTransaction } from "../../../horsies/src/caller/caller.ts";
+import { parseKeyHorizon } from "../../../horsies/src/config/key-horizon.ts";
+import { defineTask } from "../../../horsies/src/contract/public.ts";
+import type { CallerStatementRecord } from "../../../horsies/src/native/facades/rerun.ts";
+import type { EnqueueRequest } from "../../../horsies/src/native/sends/addon.ts";
+import type {
+  CommandRead,
+  SendInAnswerRecord,
+  SendInErrorRecord,
+  SendInPreparation,
+  SqlStateRecord,
+} from "../../../horsies/src/native/sends/send-in.ts";
+import type { TraceArgument } from "../../../horsies/src/native/values/records.ts";
+import { AppDatabase, AppDatabases } from "../../../horsies/src/send-in/app-databases.ts";
+import type { SendInCore, SendInFailureRead, SendInRow } from "../../../horsies/src/send-in/core.ts";
+import type { SendInContext } from "../../../horsies/src/send-in/send-in.ts";
+import type { SendContext } from "../../../horsies/src/send/send.ts";
+import type { SeatRelayFullOutcome } from "../../../horsies/src/seats/relay-full.ts";
+import { seatRelayFull } from "../../../horsies/src/seats/relay-full.ts";
+import { h } from "../../../horsies/src/wire/public.ts";
+import type { Result } from "../../../horsies/src/wire/result.ts";
+import { fakeCoreHandle, fakeProducer, SENT_AT_MICROS, TASK_ID } from "../app/support.ts";
+
+/** The task of the tests. */
+export const receipt = defineTask({ name: "send_receipt", input: { orderId: h.int() }, output: h.null() });
+
+/** A task that the harness app does not list. */
+export const unlisted = defineTask({ name: "unlisted", input: {}, output: h.null() });
+
+/** The installation id that the fake prepare gives. */
+export const INSTALLATION_ID = "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a60";
+
+/** The holder of a key in the refusals of the tests. */
+export const HOLDER_TASK_ID = "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a61";
+
+/** The trace carrier of the tests. */
+export const TRACE: TraceArgument = { kind: "noCarrier" };
+
+/** The statement that the fake prepare gives. */
+export const STATEMENT: CallerStatementRecord = {
+  name: "send_in",
+  sql: "SELECT outcome FROM horsies_send_in($1::integer)",
+  parameters: [{ kind: "text", text: "1" }],
+  columns: [{ name: "outcome", valueType: "text" }],
+};
+
+/** The row that the fake transaction gives by default. */
+export const ROW: CallerRow = { cells: ["ENQUEUED"] };
+
+/** The prepared answer of the fake prepare. */
+export const PREPARED_SEND_IN: SendInPreparation = { kind: "prepared", statement: STATEMENT, installationId: INSTALLATION_ID };
+
+/** A queued answer of the core. */
+export const QUEUED: SendInAnswerRecord = { kind: "queued", commandId: TASK_ID };
+
+/** A record of a core error with `detail`, `transactionAfter` and `retry`. */
+export function errorRecord(
+  error: SendInErrorRecord["error"],
+  transactionAfter: SendInErrorRecord["transactionAfter"],
+  retry: SendInErrorRecord["retry"],
+): SendInErrorRecord {
+  return { message: `core text of ${error.kind}`, transactionAfter, retry, error };
+}
+
+/** The answers of the fake core. */
+export type CoreScript = {
+  readonly prepare?: SendInPreparation | SeatRelayFullOutcome;
+  readonly answer?: SendInAnswerRecord | SeatRelayFullOutcome;
+  readonly failure?: SendInFailureRead | SeatRelayFullOutcome;
+  readonly read?: CommandRead | SeatRelayFullOutcome;
+};
+
+/** The calls that the fake core recorded. */
+export type CoreCalls = {
+  readonly prepares: { readonly request: EnqueueRequest; readonly trace: TraceArgument }[];
+  readonly answers: SendInRow[];
+  readonly failures: { readonly database: string; readonly sqlState: SqlStateRecord }[];
+  readonly reads: string[];
+};
+
+/** A send-in core that answers from `script` and records each call. */
+export function fakeSendInCore(script: CoreScript = {}): { readonly core: SendInCore; readonly calls: CoreCalls } {
+  const calls: CoreCalls = { prepares: [], answers: [], failures: [], reads: [] };
+  const core: SendInCore = {
+    prepare: async (request, trace) => {
+      calls.prepares.push({ request, trace });
+
+      return script.prepare ?? PREPARED_SEND_IN;
+    },
+    answer: async (row) => {
+      calls.answers.push(row);
+
+      return script.answer ?? QUEUED;
+    },
+    failure: async (database, sqlState) => {
+      calls.failures.push({ database, sqlState });
+
+      return script.failure ?? { kind: "failed", error: errorRecord({ kind: "statementFailed", database, sqlState }, "aborted", "driverRule") };
+    },
+    commandResult: async (commandId) => {
+      calls.reads.push(commandId);
+
+      return script.read ?? { kind: "read", result: { kind: "commandNotRecorded" } };
+    },
+  };
+
+  return { core, calls };
+}
+
+/** The answer of a fake transaction: a result, or a throw. */
+export type TransactionAnswer =
+  | { readonly kind: "result"; readonly result: Result<CallerRow, CallerQueryFailure> }
+  | { readonly kind: "throw"; readonly cause: unknown };
+
+/** A caller transaction that answers with `answer` and records each statement. */
+export function fakeTransaction(
+  answer: TransactionAnswer = { kind: "result", result: { ok: true, value: ROW } },
+): { readonly transaction: CallerTransaction; readonly ran: CallerStatement[] } {
+  const ran: CallerStatement[] = [];
+  const transaction: CallerTransaction = {
+    queryOne: async (statement) => {
+      ran.push(statement);
+
+      if (answer.kind === "throw") {
+        throw answer.cause;
+      }
+
+      return answer.result;
+    },
+  };
+
+  return { transaction, ran };
+}
+
+/** The app databases of the harness: `core`, in the horsies database. */
+export function coreDatabases(): AppDatabases {
+  const parsed = AppDatabases.parse({ core: AppDatabase.sameAsHorsiesDatabase() });
+
+  assert.ok(parsed.ok, "core is an app database name");
+
+  return parsed.value;
+}
+
+/** The parts of a harness. */
+export type HarnessParts = {
+  readonly script?: CoreScript;
+  readonly suppression?: SendSuppression;
+  readonly appDatabases?: AppDatabases;
+};
+
+/** A send-in context of the listed task `receipt`, with a fake core. */
+export function sendInHarness(parts: HarnessParts = {}): { readonly context: SendInContext; readonly calls: CoreCalls } {
+  const list = checkContractList([receipt], { kind: "default" });
+
+  assert.deepEqual(list.refusals, []);
+
+  const horizon = parseKeyHorizon(Temporal.Duration.from({ days: 1 }));
+
+  assert.ok(horizon.ok);
+
+  const send: SendContext = {
+    contracts: contractLookup(list.entries),
+    resendOnTransientError: false,
+    keyHorizon: horizon.value,
+    core: { kind: "addon", producer: fakeProducer(), handle: fakeCoreHandle() },
+    observer: NO_OP_OBSERVER,
+    suppression: new SuppressionState(parts.suppression ?? { kind: "open" }, () => undefined),
+    pause: async () => {},
+    now: () => Temporal.Instant.fromEpochNanoseconds(SENT_AT_MICROS * 1000n),
+  };
+  const { core, calls } = fakeSendInCore(parts.script);
+  const context: SendInContext = {
+    send,
+    appDatabases: parts.appDatabases ?? coreDatabases(),
+    core,
+    activeCarrier: () => TRACE,
+  };
+
+  return { context, calls };
+}
+
+/** The relay at its bound. */
+export const RELAY_FULL: SeatRelayFullOutcome = { kind: "seatRelayFull", error: seatRelayFull("the relay holds its bound; retry") };

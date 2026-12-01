@@ -3,8 +3,9 @@
 //
 // - A field that the config leaves out is left out of the text, so the core's default applies: each default has one
 //   source.
-// - `schemaMode`, `logFormat` and `tracing` are not fields of the core's `AppConfig`: the parsed config keeps the first
-//   two with their defaults filled (`process-settings.ts`), and `Horsies.create` reads `tracing`.
+// - `schemaMode`, `logFormat`, `tracing` and `appDatabases` are not fields of the core's `AppConfig`: the parsed config
+//   keeps the first two with their defaults filled (`process-settings.ts`), `Horsies.create` reads `tracing`, and
+//   `app.sendIn` reads `appDatabases` (`AppDatabases.parse` checked its entries).
 // - The parse checks only what the core's config reader needs before it can read the text (`checked.ts`); the core
 //   checks every rule of the config (the bridge's `checkAppConfig`).
 // - A refusal of the cluster cap has the code `HRS-201`; a refusal of a claim field has the code of the prefetch
@@ -45,6 +46,7 @@ import { type ResilienceConfigInput, resilienceJson } from "./resilience.ts";
 import { type RetentionConfigInput, retentionJson } from "./retention.ts";
 import type { EnvironmentRead } from "./secret.ts";
 import { type WorkerProfileInput, workerProfilesJson } from "./worker-profiles.ts";
+import { type AppDatabases, AppDatabases as AppDatabasesParser, isAppDatabases } from "../send-in/app-databases.ts";
 
 /**
  * How a worker claims tasks:
@@ -110,6 +112,12 @@ export type AppConfigInput = QueueConfigInput & {
   readonly schemaMode?: SchemaMode;
   /** The format of the core log records on stderr in the worker, the scheduler, `check` and each worker child. Left out: `{ kind: "textLogs" }`. */
   readonly logFormat?: LogFormat;
+  /**
+   * The databases whose transactions `app.sendIn` joins, by name: `AppDatabases.parse({ core:
+   * AppDatabase.sameAsHorsiesDatabase() })`. Left out: none, and every `app.sendIn` is refused with
+   * `APP_DATABASE_NOT_DECLARED`.
+   */
+  readonly appDatabases?: AppDatabases;
 };
 
 /** A parsed config. The core's config text is not enumerable, so a log of the value never shows a secret. */
@@ -122,6 +130,8 @@ export type AppConfig = {
   readonly keyHorizon: KeyHorizonMicros;
   /** The JSON text of the core's `AppConfig`. It holds the database URLs. */
   readonly coreConfigJson: string;
+  /** The app databases that `app.sendIn` joins. */
+  readonly appDatabases: AppDatabases;
 };
 
 /** A `u32` field of the cluster cap. */
@@ -271,7 +281,25 @@ function appConfigOf(input: AppConfigInput, core: ConfigObject, keyHorizon: KeyH
     logFormat: logFormatOf(input.logFormat),
     keyHorizon,
     coreConfigJson: JSON.stringify(core),
+    appDatabases: appDatabasesOf(input.appDatabases),
   };
 
   return Object.freeze(Object.defineProperty(config, "coreConfigJson", { enumerable: false }));
+}
+
+/**
+ * The app databases of the config: the parsed set, or none when the config leaves them out. A value that
+ * `AppDatabases.parse` did not make is outside the field's type (a JavaScript caller can pass any value): `TypeError`.
+ * Pure.
+ */
+function appDatabasesOf(value: AppDatabases | undefined): AppDatabases {
+  if (value === undefined) {
+    return AppDatabasesParser.none();
+  }
+
+  if (!isAppDatabases(value)) {
+    throw new TypeError("appDatabases: the value is not made by AppDatabases.parse or AppDatabases.none");
+  }
+
+  return value;
 }

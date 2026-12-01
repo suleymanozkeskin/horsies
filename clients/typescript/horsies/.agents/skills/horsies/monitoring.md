@@ -618,8 +618,8 @@ caller's own writes. After an error, do not commit. Two adapters give a
 
 | Entry | Adapter | Takes |
 |---|---|---|
-| `horsies/rerun/pg` | `pgTransaction(client)` | A `pg` `Client` or `PoolClient` on which the caller ran `BEGIN`. A `Pool` does not compile: each query of a pool can run on another connection |
-| `horsies/rerun/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile |
+| `horsies/caller/pg` | `pgTransaction(client)` | A `pg` `Client` or `PoolClient` on which the caller ran `BEGIN`. A `Pool` does not compile: each query of a pool can run on another connection |
+| `horsies/caller/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile |
 
 `pg` (peer range `>=8.23.1 <8.24.0`) and `postgres` (peer range
 `>=3.4.9 <3.5.0`) are optional peer dependencies. Each adapter imports
@@ -629,7 +629,7 @@ nothing of its driver: it calls the object that the caller passes.
 ```ts
 import type { PoolClient } from "pg";
 import type { Horsies, RerunCommand, RerunEnqueuePolicy } from "horsies";
-import { pgTransaction } from "horsies/rerun/pg";
+import { pgTransaction } from "horsies/caller/pg";
 
 export async function rerunWithAudit(
   app: Horsies,
@@ -658,7 +658,7 @@ export async function rerunWithAudit(
 ```ts
 import type { Sql } from "postgres";
 import type { Horsies, RerunCommand, RerunOutcome, RerunEnqueuePolicy } from "horsies";
-import { postgresTransaction } from "horsies/rerun/postgres";
+import { postgresTransaction } from "horsies/caller/postgres";
 
 /** Thrown inside `sql.begin` so that postgres.js rolls the transaction back. */
 class RerunRolledBack extends Error {
@@ -850,6 +850,6 @@ import {
   type EventTypeName, type EventHandler, type EventHandlerOptions, type EventOf, type HandlerChildStartHook,
   type AnyEvent, type AttemptEnded, type AttemptEnd, type ChildResult, type WorkerDecision, type TaskClaimed,
 } from "horsies";
-import { pgTransaction } from "horsies/rerun/pg";
-import { postgresTransaction } from "horsies/rerun/postgres";
+import { pgTransaction } from "horsies/caller/pg";
+import { postgresTransaction } from "horsies/caller/postgres";
 ```

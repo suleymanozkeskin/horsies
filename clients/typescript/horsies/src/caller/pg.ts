@@ -1,9 +1,9 @@
-// The `CallerTransaction` adapter for `pg` (node-postgres), the entry `horsies/rerun/pg`. It imports
+// The `CallerTransaction` adapter for `pg` (node-postgres), the entry `horsies/caller/pg`. It imports
 // nothing of `pg`: it calls the `query` method of the client that the caller passes.
 
 import type { Result } from "../wire/result.ts";
 import { err } from "../wire/result.ts";
-import { driverFailed, oneRowOf } from "./caller.ts";
+import { driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
 import type {
   CallerConnectionState,
   CallerQueryFailure,
@@ -22,6 +22,7 @@ export type {
   CallerStatement,
   CallerTransaction,
   CallerType,
+  SqlStateOf,
   SqlText,
 } from "./caller.ts";
 
@@ -131,7 +132,7 @@ async function pgQueryOne(client: PgClient, statement: CallerStatement): Promise
       types: TEXT_PARSERS,
     });
   } catch (cause) {
-    return err(driverFailed(cause));
+    return err(driverFailed(cause, driverSqlState));
   }
 
   const notText = result.fields.find((field) => field.format !== TEXT_FORMAT);
