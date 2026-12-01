@@ -995,12 +995,13 @@ BEGIN
       AND e.bound_ms IS NOT NULL
       AND r.lock_free_seen_at IS NULL;
 
-    -- Step 2: a row past its grace, or a row with no recorded bound, is deleted.
+    -- Step 2: a row past its grace, or a row with no recorded bound, is deleted: its mark is still the mark that the
+    -- read above found. A row that Step 1 marked holds v_now in place of the NULL mark of the read, so it stays, as
+    -- does a row that a return marked after the read.
     DELETE FROM horsies_worker_liveness r
     USING unnest(v_workers, v_generations, v_marks, v_bounds) AS e(worker_id, generation, mark, bound_ms)
     WHERE r.worker_id = e.worker_id
       AND r.generation = e.generation
-      AND (e.bound_ms IS NULL OR e.mark IS NOT NULL)
       AND r.lock_free_seen_at IS NOT DISTINCT FROM e.mark;
     GET DIAGNOSTICS v_deleted = ROW_COUNT;
 
