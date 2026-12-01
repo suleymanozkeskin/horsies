@@ -15,6 +15,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L1-blackhole | Silent network blackhole (Toxiproxy `timeout=0`, verified worker/session backends remain open before restore) at `ISOLATED` finalize (30s = 20s child finalizing marker bound + 10s parent held-end window) | Python | Yes (`default-bounds`) |
 | L1-pause | Frozen PostgreSQL server (`docker pause postgres`, verified two closed-result protocol timeout probes) at `ISOLATED` finalize (30s = 20s child finalizing marker bound + 10s parent held-end window; finalize survival only) | Python | Yes (`default-bounds`) |
 | L1-modes | Active DB refusal (2s controls; 5s past old 3.5s span) at finalize across `SHARED_ASYNC`, `SHARED_THREAD`, and simultaneous 64-row `SHARED_ASYNC` batch end | Python | Yes (`default-bounds`) |
+| L1-lock | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` at `ISOLATED` finalize held past derived `EndWriteSpan` `min(RB, F)` + named `25s` margin (`50s` fast / `120s` default-bounds) — proves blocked end-write statement (`horsies_complete_tasks_fused`), public `AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))` inside lock window, `horsies_finalize_span_ended_total=+1`, bounded `held_ends 1->0`, head+tail `/livez` worker survival (`0` restarts, follow-up task completion), and `FAILED (WORKER_CRASHED)` with 1 attempt only (no second attempt; child-exit/overlap check not exercised) attributed via `horsies_recovery_tasks_total` after unlock | Python | Yes (`default-bounds`) |
 | L2 | Worker `SIGKILL` during finalize commit (verified live row pre-kill, exit `137`) | Python | No |
 | L3 | Downstream `reset_peer` during 20-task claim burst (`unstarted-is-not-a-crash/lost-claim-reply`) | Python | No |
 | L3-start | Downstream `reset_peer` (`toxicity=0.5`) hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/lost-start-reply`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Python | No |
@@ -61,7 +62,7 @@ Every remaining direct SQL query in `faults/tier1/` is listed below with its rea
 | --- | --- | --- | --- |
 | `harness/db.py` | `wait_postgres`, `probe_postgres_liveness`, `install_ddl_guard`, `read_ddl_events`, `remove_ddl_guard`, `ensure_external_tables`, `truncate_all` | `horsies_*`, `fault_*`, `pg_event_trigger`, `SELECT 1` | Harness test-isolation setup, cleanup, closed-result paused-server protocol liveness probe (`L1-pause`, `L15-*-pause`), and `ddl_command_start` zero-DDL event trigger proof (`L15-*-{cold,refuse,pause}`) |
 | `harness/db.py` | `fetch_external_write_summary` | `fault_fenced_*`, `fault_unfenced_writes` | External harness side-effect tables (user-domain store under test) |
-| `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `terminate_app_backends`, `terminate_app_backends_and_wait`, `list_advisory_lock_backend_pids`, `fetch_pg_clock_epoch`, `has_waiting_lock_on_table`, `list_table_lock_waiters`, `list_online_ddl_lock_waiters`, `open_online_ddl_access_share_lock`, `has_granted_table_lock`, `ensure_hog_backends_cleared`, `ConnectionExhaustionHog` | `pg_stat_activity`, `pg_locks`, `pg_settings`, `clock_timestamp()`, `SHOW max_connections`, `SHOW superuser_reserved_connections`, `LOCK TABLE ... IN ACCESS SHARE MODE` | PostgreSQL system catalogs, lock acquisition (zero row reads), and server clock used as external observables for backend readiness, dropped-connection/backend proof (`L36`, `L39`, `L39B`, `L44-socket`), `LISTEN` disconnect proof (`L16`), lock contention and beat cancel-to-reply / DDL wait-episode proofs (`L17`, `L22`, `L23`), server-counted `max_connections` saturation and hog cleanup (`L40`), and server-keepalive advisory lock release and same-clock timestamps (`L44-net-cut`, `L44-silent-peer`) |
+| `harness/db.py` | `list_app_backend_pids`, `wait_for_app_connection`, `find_worker_listen_backends`, `wait_listen_backends_gone`, `terminate_backends`, `terminate_app_backends`, `terminate_app_backends_and_wait`, `list_advisory_lock_backend_pids`, `fetch_pg_clock_epoch`, `has_waiting_lock_on_table`, `list_table_lock_waiters`, `list_online_ddl_lock_waiters`, `open_online_ddl_access_share_lock`, `has_granted_table_lock`, `ensure_hog_backends_cleared`, `ConnectionExhaustionHog` | `pg_stat_activity`, `pg_locks`, `pg_settings`, `clock_timestamp()`, `SHOW max_connections`, `SHOW superuser_reserved_connections`, `LOCK TABLE ... IN ACCESS SHARE MODE` | PostgreSQL system catalogs, lock acquisition (zero row reads), and server clock used as external observables for backend readiness, dropped-connection/backend proof (`L36`, `L39`, `L39B`, `L44-socket`), `LISTEN` disconnect proof (`L16`), lock contention and beat cancel-to-reply / finalize span-end / DDL wait-episode proofs (`L1-lock`, `L17`, `L22`, `L23`), server-counted `max_connections` saturation and hog cleanup (`L40`), and server-keepalive advisory lock release and same-clock timestamps (`L44-net-cut`, `L44-silent-peer`) |
 | `harness/db.py` | `fetch_migration_max_version`, `rewind_migrations_from`, `verify_l23_restored_objects_present`, `fetch_live_worker_outage_tolerances_ms` | `horsies_migrations`, `horsies_worker_liveness`, `pg_locks`, `pg_class`, `pg_attribute`, `pg_proc` | Harness setup/cleanup and live-worker tolerance readback for `L23` (`ddl-behind-reader`): rewinds bookkeeping rows from `1014` so the embedded `Online` migration runs through the real schema installer, verifies full chain and object restoration (tables, columns, indexes, functions, and zero stale stubs) in cleanup, and confirms live worker recorded `outage_tolerance_ms` (including `0` for `OutageTolerance.none()`) |
 | `harness/db.py` | `read_server_tcp_keepalives`, `configure_server_tcp_keepalives`, `reset_server_tcp_keepalives` | PostgreSQL server GUCs (`ALTER SYSTEM` / `SHOW tcp_*`) | Server-side TCP keepalive fault configuration and verification in `L44-net-cut` and `L44-silent-peer` (`server_keepalive_off` vs `server_keepalive_on`); `ALTER SYSTEM` modifies `postgresql.auto.conf` of the shared Compose PostgreSQL server and is reset and verified back to defaults in `finally` and between every row |
 | `harness/db.py` | `fetch_runner_heartbeat_timestamps` | `horsies_heartbeats` | Per-task `role = 'runner'` heartbeat `sent_at` timestamps (PostgreSQL `NOW()` clock, 1-hour leaf retention floor) used in `L22` and `L45` to prove zero beats during below-tolerance faults, prompt beat resumption, and beat gap/lateness under container CPU starvation, and recorded as a labelled non-exercised control metric in `L23` (no public monitoring API exposes raw heartbeat series) |
@@ -104,13 +105,28 @@ Select with `FAULT_PROFILE`:
     survival only — general statement-deadline checks are separate;
     `SHARED_ASYNC` / `SHARED_THREAD` 2s controls & 5s and `64/64` batch ends
     flush in `1.15s`–`1.44s`).
+  - **Calibrated `default-bounds` `L1-lock` (`GREEN`):**
+    `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` at `ISOLATED` finalize held for
+    `120.17s >= 120s` (`95s` derived `EndWriteSpan` `min(RB, F)` + `25s` named margin,
+    strictly below `150s` `fail_closed_window`): `horsies_complete_tasks_fused` blocked
+    at `+10.114s` (`horsies_mark_finalizing` also observed blocked), `horsies_finalize_held_ends`
+    peaked at `1` and returned to `0` in `95.007s` (`[93.5s, 109s]`, `447/447` scrapes ok),
+    `horsies_finalize_span_ended_total` incremented by `+1`, public
+    `AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))` fired inside
+    the lock window at `record_duration_s=95.008s` (`fast`: `lock=50.206s >= 50s`,
+    `held 1->0` `25.158s`, event `25.04s`), worker stayed alive across head (`113/113`,
+    `pre=98`/`post=15`) and tail (`178/178`) `/livez` probes (`0` exits, `0` restarts,
+    `/livez` + `/readyz` 200, completed a follow-up `fault_echo` task with `reaper` stopped),
+    and recovery (`recorded_by=recovery`, attributed via `horsies_recovery_tasks_total{action="running_failed"}`
+    to `worker` `+1` / `reaper` `0`) marked the abandoned attempt `FAILED (WORKER_CRASHED)`
+    at `+180.217s` (`<= 375s`, exact PostgreSQL clock, `fast`: `+0.161s`) with `1` attempt only
+    (no second attempt; child-exit/overlap check not exercised).
   - **Calibrated `default-bounds` `L44-silent-peer` (`GREEN`):**
     `server_keepalive_off` holds the advisory lock past recovery and recovers
-    within `[270s, 330s]` (measured `300.01s`); `server_keepalive_on` releases
-    the lock within `<= 21.0s` (measured `8.68s`) and recovers faster than OFF
-    within the recorded-bound window `[110s, 191s]` (`owner_gone_span=110s`,
-    `server_lock_release_bound=21s`, `2*check_interval=60s`), with `exit=79`
-    and zero overlapping attempts.
+    at `300.12s` (within `[270s, 330s]`, `exit=79@91.75s`, `stop_to_a2=213.493s`);
+    `server_keepalive_on` releases the lock at `7.96s` (`<= 21.0s`) and recovers
+    at `150.03s` (within `[110s, 191s]`, `150.09s` faster than OFF,
+    `exit=79@91.83s`, `stop_to_a2=63.317s`) with zero overlapping attempts.
   - **Calibrated `default-bounds` `L20` (`GREEN`):**
     `SIGTERM` at `1.03s` into a `15.09s` `db.refuse` outage with 4 `ISOLATED` held ends;
     worker entered stopping state (`live: the worker stops` / `not ready: the worker stops`),
