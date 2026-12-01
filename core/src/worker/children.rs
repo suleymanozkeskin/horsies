@@ -113,24 +113,35 @@ pub fn preload_plan(profile: &WorkerProfile, launch: &ChildLaunch) -> Option<Pre
     })
 }
 
-/// The most tasks that may wait for a slot or a seat in one pool: twice the
-/// claim budget of the worker: `2 * max(seats +
-/// prefetch_buffer, claimed_per_worker)`, with no claimed limit as 0.
-pub fn pending_task_limit(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
+/// The claim budget of the worker (`B`): `max(seats + prefetch_buffer,
+/// claimed_per_worker)`, with no claimed limit as 0. One claim pass claims
+/// at most this many rows.
+pub(crate) fn claim_budget(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
     let claimed_per_worker = match profile.claim.claimed_per_worker {
         TaskLimitSetting::TaskLimit { tasks } => u64::from(tasks.get()),
         TaskLimitSetting::NoTaskLimit {} => 0,
     };
     let budget =
         (u64::from(profile.seat_count()) + u64::from(prefetch_buffer)).max(claimed_per_worker);
-    let limit = usize::try_from(budget.saturating_mul(2)).unwrap_or(usize::MAX);
-    match NonZeroUsize::new(limit) {
-        Some(limit) => limit,
+    match NonZeroUsize::new(usize::try_from(budget).unwrap_or(usize::MAX)) {
+        Some(budget) => budget,
         // AppConfig validation refuses a profile with no child, so every
         // validated profile has a seat.
         None => panic!("a validated worker profile has at least one seat"),
     }
 }
+
+/// The most tasks that may wait for a slot or a seat in one pool: twice the
+/// claim budget of the worker ([`claim_budget`]).
+pub fn pending_task_limit(profile: &WorkerProfile, prefetch_buffer: u32) -> NonZeroUsize {
+    claim_budget(profile, prefetch_buffer).saturating_mul(PENDING_TASKS_PER_CLAIM_BUDGET)
+}
+
+/// The tasks that may wait in one pool per task of the claim budget.
+const PENDING_TASKS_PER_CLAIM_BUDGET: NonZeroUsize = match NonZeroUsize::new(2) {
+    Some(count) => count,
+    None => panic!("2 is not zero"),
+};
 
 /// The children of each kind of the profile, on the board.
 pub fn child_layout(profile: &WorkerProfile) -> ChildLayout {

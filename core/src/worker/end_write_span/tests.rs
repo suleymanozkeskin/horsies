@@ -17,7 +17,8 @@ use crate::worker::execution::FinalizeStage;
 const SECOND: Duration = Duration::from_secs(1);
 /// The span of a held end in these tests.
 const SPAN: Duration = Duration::from_secs(4);
-/// `F` of these tests: the bound of the one send of an end that is not held.
+/// `min(I, F)` of these tests: the span of the one send of an end that is
+/// not held.
 const SINGLE_SEND_BOUND: Duration = Duration::from_secs(30);
 
 fn capacity(count: usize) -> HeldEndsCapacity {
@@ -38,7 +39,7 @@ fn holding(ends: &HeldEnds) -> EndHolding {
     EndHolding::new(
         ends.clone(),
         HeldSpan::of_config(SPAN, SPAN),
-        SINGLE_SEND_BOUND,
+        SingleSendSpan::of_config(SINGLE_SEND_BOUND, SINGLE_SEND_BOUND),
     )
 }
 
@@ -119,6 +120,20 @@ fn the_held_span_is_the_shorter_of_the_regain_bound_and_the_finalizing_threshold
     assert_eq!(
         HeldSpan::of_config(95 * SECOND, 30 * SECOND).get(),
         30 * SECOND
+    );
+}
+
+/// `min(I, F)`: the end-write statement bound when it is shorter, the
+/// finalizing threshold when it is.
+#[test]
+fn the_single_send_span_is_the_shorter_of_the_statement_bound_and_the_finalizing_threshold() {
+    assert_eq!(
+        SingleSendSpan::of_config(30 * SECOND, 300 * SECOND).get(),
+        30 * SECOND
+    );
+    assert_eq!(
+        SingleSendSpan::of_config(30 * SECOND, 2 * SECOND).get(),
+        2 * SECOND
     );
 }
 

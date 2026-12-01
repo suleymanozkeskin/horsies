@@ -798,7 +798,10 @@ pub(crate) fn test_holding() -> EndHolding {
             TEST_END_WRITE_SPAN,
             TEST_END_WRITE_SPAN,
         ),
-        TEST_END_WRITE_SPAN,
+        crate::worker::end_write_span::SingleSendSpan::of_config(
+            TEST_END_WRITE_SPAN,
+            TEST_END_WRITE_SPAN,
+        ),
     )
 }
 
@@ -821,7 +824,10 @@ pub(crate) fn test_holding_without_budget() -> EndHolding {
             TEST_END_WRITE_SPAN,
             TEST_END_WRITE_SPAN,
         ),
-        TEST_END_WRITE_SPAN,
+        crate::worker::end_write_span::SingleSendSpan::of_config(
+            TEST_END_WRITE_SPAN,
+            TEST_END_WRITE_SPAN,
+        ),
     )
 }
 
@@ -1310,7 +1316,8 @@ impl OutcomeWriter {
             attempt = task.retry.attempt().get(),
             trace_id = task.trace_id.log_field(),
             error = %spent.error,
-            "every retry of the TASK_TIMEOUT write failed; crash recovery writes the row",
+            "every retry of the TASK_TIMEOUT write failed: {}; crash recovery writes the row",
+            spent.error,
         );
         let recovery =
             timeout_recovery_writes(task, &self.worker_id, timeout, placement, attempt_placement);

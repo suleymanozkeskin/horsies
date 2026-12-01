@@ -15,7 +15,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.integration.conftest import compute_test_command_fingerprint
-from tests.integration.round_trip_proxy import RoundTripProxy, Turn
+from tests.integration.round_trip_proxy import RoundTripProxy, Turn, url_through_proxy
 
 QUEUE: Final = 'round_trip_queue'
 TASK_NAME: Final = 'round_trip_task'
@@ -29,12 +29,9 @@ more round trip. From the seventh use a statement is in its steady state."""
 
 
 def proxied_url(database_url: str, proxy: RoundTripProxy) -> str:
-    """``database_url`` with its host and port replaced by the proxy's."""
-    return (
-        make_url(database_url)
-        .set(host='127.0.0.1', port=proxy.port)
-        .render_as_string(hide_password=False)
-    )
+    """``database_url`` through the proxy, with ``sslmode=disable``: see
+    ``url_through_proxy``."""
+    return url_through_proxy(database_url, proxy)
 
 
 def upstream_of(database_url: str) -> tuple[str, int]:

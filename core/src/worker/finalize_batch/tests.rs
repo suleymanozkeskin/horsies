@@ -25,6 +25,8 @@ use crate::db::{
     CancelRequestOutcome, CheckoutFailure, NotSentCause, PoolRole, Reserve, UnknownOutcomeCause,
     WORKER_RESERVED_CONNECTIONS,
 };
+use crate::worker::held_ends::test_held_ends;
+use crate::worker::stop_bounds::OutcomeWriteDrain;
 
 const WORKER: &str = "worker-1";
 
@@ -1197,13 +1199,20 @@ async fn stop_closes_the_finalize_batcher_after_the_outcome_write_drain() {
         gate.open();
     });
 
-    let stopped =
-        stop::drain_then_close(&mut writes, Duration::from_millis(50), &harness.batcher).await;
+    let stopped = stop::drain_then_close(
+        &mut writes,
+        OutcomeWriteDrain::of_length(Duration::from_millis(50)),
+        &test_held_ends(),
+        &harness.batcher,
+    )
+    .await;
 
     assert_eq!(
         stopped,
         stop::OutcomeWritesStopped {
-            writes_cancelled: 1,
+            drain: stop::DrainEnd::SettledWritesCancelled {
+                writes: NonZeroUsize::new(1).expect("one"),
+            },
             close: CloseReport::FlushersDrained,
         }
     );
@@ -1242,13 +1251,20 @@ async fn stop_reports_the_rows_of_a_close_that_timed_out() {
         settle().await;
     }
 
-    let stopped =
-        stop::drain_then_close(&mut writes, Duration::from_millis(50), &harness.batcher).await;
+    let stopped = stop::drain_then_close(
+        &mut writes,
+        OutcomeWriteDrain::of_length(Duration::from_millis(50)),
+        &test_held_ends(),
+        &harness.batcher,
+    )
+    .await;
 
     assert_eq!(
         stopped,
         stop::OutcomeWritesStopped {
-            writes_cancelled: 3,
+            drain: stop::DrainEnd::SettledWritesCancelled {
+                writes: NonZeroUsize::new(3).expect("three"),
+            },
             close: CloseReport::FlushersCancelled {
                 rows_in_flight: 2,
                 rows_unsent: 1,
