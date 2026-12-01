@@ -498,6 +498,35 @@ fn a_missing_function_or_table_is_a_missing_schema_object_and_the_rest_is_a_stat
 }
 
 #[test]
+fn admin_shutdown_retries_the_whole_transaction() {
+    assert_eq!(
+        statement_retry(state("57P01")),
+        SendInRetry::WholeTransaction
+    );
+}
+
+#[test]
+fn crash_shutdown_retries_the_whole_transaction() {
+    assert_eq!(
+        statement_retry(state("57P02")),
+        SendInRetry::WholeTransaction
+    );
+}
+
+#[test]
+fn cannot_connect_now_retries_the_whole_transaction() {
+    assert_eq!(
+        statement_retry(state("57P03")),
+        SendInRetry::WholeTransaction
+    );
+}
+
+#[test]
+fn query_canceled_keeps_the_driver_rule() {
+    assert_eq!(statement_retry(state("57014")), SendInRetry::DriverRule);
+}
+
+#[test]
 fn classes_40_and_08_retry_the_whole_transaction_and_the_rest_follow_the_driver() {
     for code in ["40001", "40P01", "08006"] {
         assert_eq!(

@@ -431,7 +431,7 @@ class TaskSendInStatementFailed:
     """The caller's driver failed the statement (`driver_error`, with
     `sql_state`). The server aborted the transaction, or the connection is
     gone: roll it back. `retry` is `WHOLE_TRANSACTION` for SQLSTATE class
-    `40` (a serialization failure, a deadlock), class `08` and
+    `40` (a serialization failure, a deadlock), class `08`, the server shutdown states `57P01`, `57P02` and `57P03`, and
     `ConnectionLostSqlState` (a lost connection), else `DRIVER_RULE`."""
 
     code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.STATEMENT_FAILED
