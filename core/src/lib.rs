@@ -269,6 +269,7 @@ pub use crate::broker::client_family::{
 };
 pub use crate::broker::installation::{
     InstallationId, InstallationQueryFailure, InstallationReset, RecordedInstallation,
+    ResetAfterFailure,
 };
 pub use crate::broker::migrations::SchemaRefusal;
 pub use crate::core::history::identity::uuid7::{mint_task_id, Uuid7Error};

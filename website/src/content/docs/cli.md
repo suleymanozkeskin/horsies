@@ -133,6 +133,8 @@ With `--live`, the installation id line is one of these:
 | `installation id: not recorded (horsies_installation holds no row)` | The row was deleted outside horsies |
 | `installation id: none (no horsies_installation table: ...)` | The schema is not installed, or it is older than this build. `--live` installs no schema |
 
+A read of the installation id that fails after the connection check passed refuses the check with `CHECK_INSTALLATION_READ_FAILED` (HRS-232); the note holds the cause.
+
 The crash rule line follows the retry policy of the task ([After a Worker Crash](/horsies/tasks/retry-policy/#after-a-worker-crash)): a task whose `retry_for` does not list `WORKER_CRASHED` ends `FAILED` on a crash, and a crash is never retried; a task that lists it retries a crash up to `max_retries + 1` attempts. The line says nothing about the retries of other codes. The section is absent when no task is registered. It adds no refusal and no warning.
 
 **Examples:**
@@ -269,7 +271,8 @@ horsies installation reset myapp.instance:app --current 0193c3f2-7a3b-4c1d-8e9f-
 | The database stores a new id | stdout: `installation id reset: <previous> -> <new>` | 0 |
 | The database stores another id | stderr: `error: the database stores the installation id <stored>, not <id>; nothing was changed` | 1 |
 | No installation row, or no installation table | stderr: the cause, and `nothing was changed` | 1 |
-| The statement had no answer | stderr: the cause, and a line that points to `check --live`: when the outcome is not known, the reset may have committed | 1 |
+| The connection or the statement failed before the reset ran, or the server refused it | stderr: `error: the installation id reset failed: <cause>; nothing was changed` | 1 |
+| The statement was sent and its answer is lost or unreadable | stderr: `error: the installation id reset has an unknown outcome: <cause>`, then a line that says the reset may have been written: run `check --live`; an id other than `--current` means the reset happened. Do not repeat the reset: a repeat answers `nothing was changed` when the first reset wrote | 1 |
 | `--current` is missing or is not a UUID | stderr: the argparse error | 2 |
 
 ### horsies get-docs

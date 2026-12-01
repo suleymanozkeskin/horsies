@@ -5,14 +5,16 @@
 //!   `NoInstallationTable`, or `InstallationQueryFailed`. The handle keeps a
 //!   recorded id for its life. Reads only; no schema step.
 //! - The reset answers `InstallationReset`, `InstallationCurrentDiffers`,
-//!   `InstallationNotRecorded`, `NoInstallationTable`, or
-//!   `InstallationQueryFailed`. Writes only the installation row; no schema
-//!   step; no client family check.
+//!   `InstallationNotRecorded`, `NoInstallationTable`,
+//!   `InstallationQueryFailed` (nothing was written) or
+//!   `InstallationResetOutcomeUnknown` (the new id may have been
+//!   committed). Writes only the installation row; no schema step; no
+//!   client family check.
 
 use horsies_core::db::Transience;
 use horsies_core::{
     BrokerError, InstallationId, InstallationQueryFailure, InstallationReset as CoreReset,
-    RecordedInstallation,
+    RecordedInstallation, ResetAfterFailure,
 };
 use pyo3::prelude::*;
 use pyo3::IntoPyObjectExt;
@@ -56,15 +58,24 @@ pub struct InstallationCurrentDiffers {
     pub stored: Uuid,
 }
 
-/// The handle did not connect, or the statement had no answer. After a
-/// reset whose outcome is not known, the new id may have been committed:
-/// read the id again.
+/// The handle did not connect, or the statement had no answer. For a reset:
+/// nothing was written.
 #[pyclass(module = "horsies._core", frozen, get_all)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallationQueryFailed {
     pub message: String,
     /// The cause may clear, so a repeat can have an answer.
     pub retryable: bool,
+}
+
+/// The reset statement was sent and its answer is lost or unreadable: the
+/// new id may have been committed. A repeat of the same reset can answer
+/// `InstallationCurrentDiffers` although the first reset wrote; read the id
+/// again.
+#[pyclass(module = "horsies._core", frozen, get_all)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallationResetOutcomeUnknown {
+    pub message: String,
 }
 
 /// The outcome of one installation read.
@@ -84,6 +95,7 @@ pub enum ResetOutcome {
     NotRecorded(InstallationNotRecorded),
     NoTable(NoInstallationTable),
     Failed(InstallationQueryFailed),
+    OutcomeUnknown(InstallationResetOutcomeUnknown),
 }
 
 impl<'py> IntoPyObject<'py> for ReadOutcome {
@@ -113,6 +125,7 @@ impl<'py> IntoPyObject<'py> for ResetOutcome {
             Self::NotRecorded(record) => record.into_bound_py_any(py),
             Self::NoTable(record) => record.into_bound_py_any(py),
             Self::Failed(record) => record.into_bound_py_any(py),
+            Self::OutcomeUnknown(record) => record.into_bound_py_any(py),
         }
     }
 }
@@ -166,7 +179,14 @@ pub fn reset_record(answer: Result<CoreReset, InstallationQueryFailure>) -> Rese
         }
         Ok(CoreReset::NotRecorded) => ResetOutcome::NotRecorded(InstallationNotRecorded {}),
         Ok(CoreReset::NoInstallationTable) => ResetOutcome::NoTable(NoInstallationTable {}),
-        Err(failure) => ResetOutcome::Failed(query_failed(&failure)),
+        Err(failure) => match failure.reset_state() {
+            ResetAfterFailure::NothingChanged => ResetOutcome::Failed(query_failed(&failure)),
+            ResetAfterFailure::MayHaveCommitted => {
+                ResetOutcome::OutcomeUnknown(InstallationResetOutcomeUnknown {
+                    message: failure.to_string(),
+                })
+            }
+        },
     }
 }
 
@@ -197,6 +217,7 @@ pub async fn reset_installation_operation(
 #[cfg(test)]
 mod tests {
     use horsies_core::db::{NotSentCause, StatementFailure};
+    use horsies_core::RowDecodeError;
 
     use super::*;
 
@@ -265,6 +286,32 @@ mod tests {
             reset_record(Err(lost_connection())),
             ResetOutcome::Failed(InstallationQueryFailed {
                 retryable: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_reset_with_a_lost_answer_is_outcome_unknown_and_a_read_is_failed() {
+        let ResetOutcome::OutcomeUnknown(unknown) = reset_record(Err(
+            InstallationQueryFailure::RowUndecodable(RowDecodeError::NoRow {
+                statement: "reset_installation",
+            }),
+        )) else {
+            panic!("a lost answer is OutcomeUnknown");
+        };
+        assert!(
+            unknown.message.contains("reset_installation"),
+            "{unknown:?}"
+        );
+        assert!(matches!(
+            read_record(Err(InstallationQueryFailure::RowUndecodable(
+                RowDecodeError::NoRow {
+                    statement: "read_installation",
+                }
+            ))),
+            ReadOutcome::Failed(InstallationQueryFailed {
+                retryable: false,
                 ..
             })
         ));

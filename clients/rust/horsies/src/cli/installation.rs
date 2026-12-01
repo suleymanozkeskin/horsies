@@ -12,7 +12,9 @@
 //! - A running process keeps the id it read until it restarts.
 
 use horsies_core::handle::HandleClose;
-use horsies_core::{InstallationId, InstallationQueryFailure, InstallationReset};
+use horsies_core::{
+    InstallationId, InstallationQueryFailure, InstallationReset, ResetAfterFailure,
+};
 
 use crate::check::live_check_handle;
 use crate::process_state::refuse_in_a_fork;
@@ -75,8 +77,13 @@ pub(super) async fn reset(
     outcome
 }
 
-/// The line that follows every reset that may have changed the id.
-const READ_AGAIN: &str = "  check --live prints the installation id that the database stores now";
+/// The line after a reset of `current` whose outcome is not known. Pure.
+fn read_again_line(current: InstallationId) -> String {
+    format!(
+        "  the reset may have been written; run check --live: if it prints an id other than \
+         {current}, the reset happened"
+    )
+}
 
 /// The report of a reset of `current`. Pure.
 pub(super) fn reset_report(
@@ -104,11 +111,17 @@ pub(super) fn reset_report(
             "error: invalid application configuration: {report}"
         )),
         Err(ResetFailed::Connect(error)) => ResetReport::Refused(format!(
-            "error: the installation id reset failed: {error}\n{READ_AGAIN}"
+            "error: the installation id reset failed: {error}; nothing was changed"
         )),
-        Err(ResetFailed::Query(failure)) => ResetReport::Refused(format!(
-            "error: the installation id reset failed: {failure}\n{READ_AGAIN}"
-        )),
+        Err(ResetFailed::Query(failure)) => match failure.reset_state() {
+            ResetAfterFailure::NothingChanged => ResetReport::Refused(format!(
+                "error: the installation id reset failed: {failure}; nothing was changed"
+            )),
+            ResetAfterFailure::MayHaveCommitted => ResetReport::Refused(format!(
+                "error: the installation id reset has an unknown outcome: {failure}\n{}",
+                read_again_line(current)
+            )),
+        },
     }
 }
 
@@ -180,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_statement_is_refused_and_points_at_check_live() {
+    fn a_statement_that_was_not_sent_says_nothing_was_changed() {
         let failure =
             InstallationQueryFailure::Statement(horsies_core::db::StatementFailure::NotSent {
                 statement: "reset_installation",
@@ -195,6 +208,30 @@ mod tests {
             text.starts_with("error: the installation id reset failed: "),
             "{text}"
         );
-        assert!(text.ends_with(READ_AGAIN), "{text}");
+        assert!(text.ends_with("; nothing was changed"), "{text}");
+    }
+
+    #[test]
+    fn a_lost_answer_says_the_reset_may_have_been_written() {
+        let failure =
+            InstallationQueryFailure::RowUndecodable(horsies_core::RowDecodeError::NoRow {
+                statement: "reset_installation",
+            });
+        let ResetReport::Refused(text) =
+            reset_report(id(CURRENT), &Err(ResetFailed::Query(failure)))
+        else {
+            panic!("a failure is refused");
+        };
+        assert!(
+            text.starts_with("error: the installation id reset has an unknown outcome: "),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(&format!(
+                "run check --live: if it prints an id other than {CURRENT}, the reset happened"
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("nothing was changed"), "{text}");
     }
 }

@@ -114,7 +114,31 @@ pub enum InstallationQueryFailure {
     RowUndecodable(RowDecodeError),
 }
 
+/// What a failed reset leaves in the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetAfterFailure {
+    /// The reset did not run or the server refused it. Nothing was written.
+    NothingChanged,
+    /// The statement was sent and its answer is lost or unreadable. The new
+    /// id may have been committed: read the id again. A repeat of the same
+    /// reset can answer `CurrentDiffers` although the first reset wrote.
+    MayHaveCommitted,
+}
+
 impl InstallationQueryFailure {
+    /// What the failure of a reset leaves in the database. The failure of a
+    /// read leaves nothing, whatever this says.
+    pub fn reset_state(&self) -> ResetAfterFailure {
+        match self {
+            Self::Statement(StatementFailure::NotSent { .. })
+            | Self::Statement(StatementFailure::StatementRefused { .. })
+            | Self::PoolsNotReopened(_) => ResetAfterFailure::NothingChanged,
+            Self::Statement(StatementFailure::OutcomeUnknown { .. }) | Self::RowUndecodable(_) => {
+                ResetAfterFailure::MayHaveCommitted
+            }
+        }
+    }
+
     /// Whether the cause may clear, so a repeat can have an answer.
     pub fn transience(&self) -> Transience {
         match self {

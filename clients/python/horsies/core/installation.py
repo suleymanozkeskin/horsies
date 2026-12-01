@@ -23,6 +23,7 @@ from typing import assert_never
 
 from horsies._catalog.manifest import dump_producer_manifest
 from horsies._core import (
+    CoreCallTimedOut,
     CoreError,
     CoreHandle,
     InstallationCurrentDiffers,
@@ -30,7 +31,10 @@ from horsies._core import (
     InstallationQueryFailed,
     InstallationRecorded,
     InstallationReset,
+    InstallationResetOutcomeUnknown,
     NoInstallationTable,
+    RuntimeStartFailed,
+    TooManyPendingCalls,
 )
 from horsies.core.history.identity.keys import IDEMPOTENCY_WINDOW_DEFAULT
 from horsies.core.logging import get_logger
@@ -52,12 +56,15 @@ type ResetOutcome = (
     | InstallationNotRecorded
     | NoInstallationTable
     | InstallationQueryFailed
+    | InstallationResetOutcomeUnknown
     | CoreCallRefusal
 )
 """The answer of one reset: a new id, another stored id, no row, no table,
-a statement or connect with no answer, or a core that could not run the
-call (``CoreCallRefusal``; the reset may have run when the call timed
-out)."""
+a connect or statement with no answer (``InstallationQueryFailed``: nothing
+was written), a statement that was sent and whose answer is lost
+(``InstallationResetOutcomeUnknown``: the new id may have been committed), or
+a core that could not run the call (``CoreCallRefusal``; the reset may have
+run when the call timed out)."""
 
 _NO_ROW_TEXT = 'not recorded (horsies_installation holds no row)'
 
@@ -66,8 +73,12 @@ _NO_TABLE_TEXT = (
     'or it is older than this build)'
 )
 
-READ_AGAIN = '  check --live prints the installation id that the database stores now'
-"""The line after a reset that may have changed the id."""
+def read_again_line(current: uuid.UUID) -> str:
+    """The line after a reset of ``current`` whose outcome is not known. Pure."""
+    return (
+        '  the reset may have been written; run check --live: if it prints an id '
+        f'other than {current}, the reset happened'
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,9 +182,25 @@ def reset_report(current: uuid.UUID, outcome: ResetOutcome) -> ResetDone | Reset
             )
         case InstallationQueryFailed(message=message):
             return ResetRefused(
-                f'error: the installation id reset failed: {message}\n{READ_AGAIN}'
+                f'error: the installation id reset failed: {message}; '
+                'nothing was changed'
             )
-        case refusal:
+        case InstallationResetOutcomeUnknown(message=message):
+            return ResetRefused(_outcome_unknown_text(current, message))
+        case TooManyPendingCalls() | RuntimeStartFailed():
             return ResetRefused(
-                f'error: the installation id reset failed: {refusal}\n{READ_AGAIN}'
+                f'error: the installation id reset did not run: {outcome}; '
+                'nothing was changed'
             )
+        case CoreCallTimedOut():
+            return ResetRefused(_outcome_unknown_text(current, str(outcome)))
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _outcome_unknown_text(current: uuid.UUID, cause: str) -> str:
+    """The refusal text of a reset with an unknown outcome. Pure."""
+    return (
+        f'error: the installation id reset has an unknown outcome: {cause}\n'
+        f'{read_again_line(current)}'
+    )

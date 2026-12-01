@@ -465,6 +465,20 @@ _RELEASE_LINE: Final = TableRules(
     identity=('only_row',),
 )
 
+_INSTALLATION: Final = TableRules(
+    name='horsies_installation',
+    columns=_columns(
+        ('only_row', EXACT),
+        ('installation_id', NormalisedId(family=IdFamily.INSTALLATION)),
+        ('recorded_at', RUN_CLOCK),
+    ),
+    order_by=('only_row',),
+    identity=('only_row',),
+)
+"""``installation_id`` is a random UUID per database (``gen_random_uuid()``),
+so two installs never hold the same raw value; the label ``installation#1``
+compares that each side holds one id."""
+
 _RETENTION_CLASSES: Final = TableRules(
     name='horsies_retention_classes',
     columns=_columns(
@@ -973,6 +987,7 @@ BASELINE_CATALOG: Final = SnapshotCatalog(
         _SCHEMA_VERSION,
         _CLIENT_FAMILY,
         _RELEASE_LINE,
+        _INSTALLATION,
         _RETENTION_CLASSES,
         _LEAF_CATALOG,
         _LOOKUP_MANIFEST,

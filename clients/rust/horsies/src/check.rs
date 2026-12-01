@@ -326,9 +326,12 @@ fn installation_report(failure: &InstallationQueryFailure) -> ValidationReport {
     ValidationReport::of(
         CHECK,
         vec![HorsiesError::new("installation id read failed")
-            .with_code(HorsiesErrorCode::DatabaseInvalidUrl)
+            .with_code(HorsiesErrorCode::CheckInstallationReadFailed)
             .with_note(failure.to_string())
-            .with_help("check that database_url names the horsies database")],
+            .with_help(
+                "the connection check passed; the cause is in the note: the statement failed or \
+                 the installation row does not decode",
+            )],
     )
 }
 
@@ -893,6 +896,24 @@ mod tests {
         assert_eq!(app.handle().schema_mode(), SchemaMode::MigrateAndValidate);
         let handle = live_check_handle(app.config()).unwrap();
         assert_eq!(handle.schema_mode(), SchemaMode::ObserveOnly);
+    }
+
+    #[test]
+    fn a_failed_installation_read_has_its_own_code_and_no_url_help() {
+        let failure =
+            InstallationQueryFailure::RowUndecodable(horsies_core::RowDecodeError::NoRow {
+                statement: "read_installation",
+            });
+        let report = installation_report(&failure);
+        let error = &report.refusals()[0];
+        assert_eq!(error.message, "installation id read failed");
+        assert_eq!(
+            error.code,
+            Some(HorsiesErrorCode::CheckInstallationReadFailed)
+        );
+        assert_eq!(error.notes, vec![failure.to_string()]);
+        let help = error.help_text.as_deref().expect("help text");
+        assert!(!help.contains("database_url"), "{help}");
     }
 
     #[test]

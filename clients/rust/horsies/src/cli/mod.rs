@@ -32,8 +32,9 @@
 //! runner and in each child.
 //!
 //! Exit codes: 0 on an operator stop (`SIGTERM`, `SIGINT`), on a passing
-//! check and on a reset that wrote a new id; 1 on any other end; 2 for arguments that do not parse or a
-//! removed flag; a child exits with the code of `ChildHostExit`.
+//! check and on a reset that wrote a new id; 1 on any other end; 2 for
+//! arguments that do not parse or a removed flag; a child exits with the code
+//! of `ChildHostExit`.
 
 // The shipped binary's commands (`crate::tools`) log through it too.
 mod installation;

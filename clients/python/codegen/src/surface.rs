@@ -436,7 +436,7 @@ const INSTALLATION_READ_OUTCOME: &str =
     "InstallationRecorded | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed";
 
 /// The outcome of `CoreHandle.reset_installation`.
-const INSTALLATION_RESET_OUTCOME: &str = "InstallationReset | InstallationCurrentDiffers | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed";
+const INSTALLATION_RESET_OUTCOME: &str = "InstallationReset | InstallationCurrentDiffers | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed | InstallationResetOutcomeUnknown";
 const INSTALL_OUTCOME: &str = "SchemaInstalled | SchemaInstallNotRun | DatabaseOperationFailed";
 /// A refused or failed send is a generated class of
 /// `horsies._catalog.broker_errors`, built in Rust.
@@ -1511,9 +1511,16 @@ const RECORD_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "InstallationQueryFailed",
-        doc: "The handle did not connect, or the statement had no answer. After a reset whose outcome\nis not known, the new id may have been committed: read the id again.",
+        doc: "The handle did not connect, or the statement had no answer. For a reset: nothing was\nwritten.",
         constructor: Constructor::NoConstructor,
         properties: &[property("message", "str"), property("retryable", "bool")],
+        methods: &[],
+    },
+    StubClass {
+        name: "InstallationResetOutcomeUnknown",
+        doc: "The reset statement was sent and its answer is lost or unreadable: the new id may have\nbeen committed. A repeat of the same reset can answer InstallationCurrentDiffers although\nthe first reset wrote; read the id again.",
+        constructor: Constructor::NoConstructor,
+        properties: &[property("message", "str")],
         methods: &[],
     },
     StubClass {

@@ -380,7 +380,8 @@ impl CoreHandle {
     /// Give the database a new installation id when it stores `current`
     /// (`PostgresBroker::reset_installation`): `InstallationReset`,
     /// `InstallationCurrentDiffers`, `InstallationNotRecorded`,
-    /// `NoInstallationTable`, or `InstallationQueryFailed`. Writes only the
+    /// `NoInstallationTable`, `InstallationQueryFailed` (nothing was written) or
+    /// `InstallationResetOutcomeUnknown`. Writes only the
     /// installation row; no schema step. Blocking only: its caller, the CLI,
     /// is sync.
     fn reset_installation(&self, py: Python<'_>, current: Uuid) -> PyResult<Py<PyAny>> {

@@ -32,6 +32,13 @@ there is no migration contract between pre-1.0 versions.
   starts: the two databases share the id until one is reset. A running process
   keeps the id it read until it restarts. The first start of this build applies
   the migration; it adds one table and one function and changes no table.
+  A failed read of the installation id in the live check has its own error
+  code, `CHECK_INSTALLATION_READ_FAILED` (HRS-232). A reset whose statement was
+  sent and whose answer is lost or unreadable is reported as outcome unknown:
+  the new id may have been committed, and the text says to run `check --live`
+  (an id other than the one named means the reset happened). A reset that
+  fails before the statement runs, or that the server refuses, reports that
+  nothing was changed.
 
 - **Core: held ends count for liveness and gate the claims.** The worker
   keeps a registry of the attempt ends whose writes wait, bounded by its seat

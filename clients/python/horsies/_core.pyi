@@ -151,7 +151,7 @@ class CoreHandle:
         """The installation id of the database. The handle keeps a recorded id for its life. Reads
         only; no schema step.
         """
-    def reset_installation(self, current: uuid.UUID) -> InstallationReset | InstallationCurrentDiffers | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed:
+    def reset_installation(self, current: uuid.UUID) -> InstallationReset | InstallationCurrentDiffers | InstallationNotRecorded | NoInstallationTable | InstallationQueryFailed | InstallationResetOutcomeUnknown:
         """Give the database a new installation id when it stores current. Writes only the
         installation row; no schema step.
         """
@@ -689,13 +689,23 @@ class InstallationCurrentDiffers:
 
 @final
 class InstallationQueryFailed:
-    """The handle did not connect, or the statement had no answer. After a reset whose outcome
-    is not known, the new id may have been committed: read the id again.
+    """The handle did not connect, or the statement had no answer. For a reset: nothing was
+    written.
     """
     @property
     def message(self) -> str: ...
     @property
     def retryable(self) -> bool: ...
+
+
+@final
+class InstallationResetOutcomeUnknown:
+    """The reset statement was sent and its answer is lost or unreadable: the new id may have
+    been committed. A repeat of the same reset can answer InstallationCurrentDiffers although
+    the first reset wrote; read the id again.
+    """
+    @property
+    def message(self) -> str: ...
 
 
 @final

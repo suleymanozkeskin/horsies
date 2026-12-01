@@ -21,7 +21,7 @@ from unittest import mock
 import pytest
 from pydantic import SecretStr
 
-from horsies._core import RuntimeStartFailed
+from horsies._core import CoreCallTimedOut, RuntimeStartFailed
 from horsies.core.app import Horsies, LiveCheckPassed
 from horsies.core.cli import (
     check_command,
@@ -32,10 +32,10 @@ from horsies.core.cli import (
 )
 from horsies.core.errors import HorsiesErrorCode, ValidationReport
 from horsies.core.installation import (
-    READ_AGAIN,
     ResetDone,
     ResetRefused,
     installation_line,
+    read_again_line,
     reset_report,
 )
 from horsies.core.models.app import AppConfig
@@ -80,6 +80,13 @@ class _QueryFailed:
 
 
 @dataclass(frozen=True)
+class _OutcomeUnknown:
+    """Stands for ``horsies._core.InstallationResetOutcomeUnknown``."""
+
+    message: str
+
+
+@dataclass(frozen=True)
 class _Reset:
     """Stands for ``horsies._core.InstallationReset``."""
 
@@ -118,6 +125,7 @@ def _reset_records() -> Generator[None, None, None]:
         _records(module),
         mock.patch(f'{module}.InstallationReset', _Reset),
         mock.patch(f'{module}.InstallationCurrentDiffers', _Differs),
+        mock.patch(f'{module}.InstallationResetOutcomeUnknown', _OutcomeUnknown),
     ):
         yield
 
@@ -241,8 +249,9 @@ class TestCheckLive:
             outcome = _app().check_live()
         match outcome:
             case ValidationReport(refusals=[refusal]):
-                assert refusal.code == HorsiesErrorCode.DATABASE_INVALID_URL
+                assert refusal.code == HorsiesErrorCode.CHECK_INSTALLATION_READ_FAILED
                 assert refusal.message == 'installation id read failed'
+                assert 'database_url' not in (refusal.help_text or '')
                 assert refusal.notes == ['connection reset']
             case other:
                 pytest.fail(f'expected one refusal, got {other!r}')
@@ -390,16 +399,37 @@ class TestResetReport:
             with _reset_records():
                 assert reset_report(STORED, outcome) == ResetRefused(text)  # pyright: ignore[reportArgumentType]
 
-    def test_a_reset_with_no_answer_is_refused_and_points_at_check_live(self) -> None:
+    def test_a_reset_that_wrote_nothing_says_so(self) -> None:
         with _reset_records():
             failed = reset_report(STORED, _QueryFailed(message='lost', retryable=True))  # pyright: ignore[reportArgumentType]
-            refused = reset_report(STORED, RuntimeStartFailed('no runtime'))
+            not_run = reset_report(STORED, RuntimeStartFailed('no runtime'))
         assert failed == ResetRefused(
-            f'error: the installation id reset failed: lost\n{READ_AGAIN}'
+            'error: the installation id reset failed: lost; nothing was changed'
         )
-        assert refused == ResetRefused(
-            f'error: the installation id reset failed: no runtime\n{READ_AGAIN}'
+        assert not_run == ResetRefused(
+            'error: the installation id reset did not run: no runtime; '
+            'nothing was changed'
         )
+
+    def test_a_reset_with_an_unknown_outcome_points_at_check_live(self) -> None:
+        with _reset_records():
+            unknown = reset_report(STORED, _OutcomeUnknown(message='reply lost'))  # pyright: ignore[reportArgumentType]
+        text = (
+            'error: the installation id reset has an unknown outcome: reply lost\n'
+            f'{read_again_line(STORED)}'
+        )
+        assert unknown == ResetRefused(text)
+        assert 'nothing was changed' not in text
+        assert f'if it prints an id other than {STORED}, the reset happened' in text
+
+    def test_a_reset_call_that_timed_out_has_an_unknown_outcome(self) -> None:
+        with _reset_records():
+            timed_out = reset_report(STORED, CoreCallTimedOut('no reply'))
+        assert isinstance(timed_out, ResetRefused)
+        assert timed_out.text.startswith(
+            'error: the installation id reset has an unknown outcome: '
+        )
+        assert timed_out.text.endswith(read_again_line(STORED))
 
 
 class TestInstallationResetCommand:

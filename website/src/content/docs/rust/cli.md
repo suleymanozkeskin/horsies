@@ -203,7 +203,7 @@ A check that passes prints its text on stdout and exits with code 0. The text ho
 - Run it on a database restored from a dump of another horsies database, before any process of the copy starts: the two databases share the installation id until one is reset.
 - The connection runs no schema step and opens no listener. It checks no client family and writes only the installation row.
 - A repeat with the same `--current` changes nothing. A running process keeps the id that it read until it restarts.
-- The texts and the exit codes are those of [`horsies installation reset`](/horsies/cli/#horsies-installation-reset): 0 when the database stores a new id, 1 when nothing was changed or the outcome is not known, 2 when `--current` is missing or is not a UUID.
+- The texts and the exit codes are those of [`horsies installation reset`](/horsies/cli/#horsies-installation-reset): 0 when the database stores a new id, 1 when nothing was changed or the outcome is not known (the text says which: an unknown outcome tells you to run `check --live`; an id other than `--current` means the reset happened), 2 when `--current` is missing or is not a UUID.
 
 ## Logs
 

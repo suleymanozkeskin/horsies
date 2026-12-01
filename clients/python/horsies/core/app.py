@@ -532,9 +532,12 @@ def _installation_read_failed(cause: str) -> ConfigurationError:
     return _no_location(
         ConfigurationError(
             message='installation id read failed',
-            code=HorsiesErrorCode.DATABASE_INVALID_URL,
+            code=HorsiesErrorCode.CHECK_INSTALLATION_READ_FAILED,
             notes=[cause],
-            help_text='check that database_url names the horsies database',
+            help_text=(
+                'the connection check passed; the cause is in the note: the '
+                'statement failed or the installation row does not decode'
+            ),
         )
     )
 
@@ -1365,8 +1368,10 @@ class Horsies:
         match self._check_live():
             case LiveCheckPassed() as passed:
                 return passed
-            case live_errors:
+            case list() as live_errors:
                 return _report_of(live_errors)
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def _check_static_phases(self) -> list[HorsiesError]:
         """The errors of the first static phase of ``check`` that refused,
@@ -1909,7 +1914,7 @@ class Horsies:
         (``CoreHandle.read_installation``).
 
         Returns ``LiveCheckPassed`` for a recorded id, a table with no row
-        and no table; one ``DATABASE_INVALID_URL`` error ("installation id
+        and no table; one ``CHECK_INSTALLATION_READ_FAILED`` error ("installation id
         read failed") when the read had no answer or the core could not run
         the call. Reads only. Raises ``ForkedAfterCoreStart`` and
         ``CoreStopped``.

@@ -89,6 +89,34 @@ fn only_a_failed_statement_can_clear() {
     assert_eq!(undecodable.transience(), Transience::Permanent);
 }
 
+#[test]
+fn each_failure_of_a_reset_says_whether_the_id_may_have_changed() {
+    use crate::db::{CancelRequestOutcome, UnknownOutcomeCause};
+    use std::time::Duration;
+
+    let not_sent = InstallationQueryFailure::Statement(StatementFailure::NotSent {
+        statement: "reset_installation",
+        cause: crate::db::NotSentCause::ConnectionClosed,
+    });
+    assert_eq!(not_sent.reset_state(), ResetAfterFailure::NothingChanged);
+    let unknown = InstallationQueryFailure::Statement(StatementFailure::OutcomeUnknown {
+        statement: "reset_installation",
+        cause: UnknownOutcomeCause::NoReplyWithinBound {
+            bound: Duration::from_secs(1),
+            grace: Duration::from_secs(1),
+            cancel: CancelRequestOutcome::Sent,
+        },
+    });
+    assert_eq!(unknown.reset_state(), ResetAfterFailure::MayHaveCommitted);
+    let undecodable = InstallationQueryFailure::RowUndecodable(RowDecodeError::NoRow {
+        statement: "reset_installation",
+    });
+    assert_eq!(
+        undecodable.reset_state(),
+        ResetAfterFailure::MayHaveCommitted
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Database
 // ---------------------------------------------------------------------------
