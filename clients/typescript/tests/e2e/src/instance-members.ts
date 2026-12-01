@@ -80,6 +80,7 @@ export function addInstanceMembers(app: Horsies, instance: DefaultTaskInstance):
     case "default":
     case "cluster_cap":
     case "recovery":
+    case "single_connection_pool":
     case "soft_cap":
     case "queue_retention":
     case "declared_retention":
@@ -107,6 +108,7 @@ export function instanceSchedule(instance: Instance): Pick<HorsiesConfig, "sched
     case "recovery_queues":
     case "cluster_cap":
     case "recovery":
+    case "single_connection_pool":
     case "soft_cap":
     case "queue_retention":
     case "declared_retention":
@@ -129,6 +131,7 @@ export function instanceWorkflows(instance: Instance): readonly AnyWorkflowContr
       return [endedSpansFlow];
     case "default":
     case "recovery":
+    case "single_connection_pool":
       return LAYER_WORKFLOWS;
     case "recovery_queues":
       return RECOVERY_QUEUE_WORKFLOWS;

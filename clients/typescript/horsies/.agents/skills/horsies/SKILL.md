@@ -281,8 +281,11 @@ npx horsies skills install --target DIR [--force]
   a failure, 2 for arguments that do not parse.
 - `upgrade` advances the release line of the app's database to this build's
   line: run it once per contract change, before the workers of the new build
-  start. `SIGTERM` or `SIGINT` cancels it at its next safe point; run it
-  again to finish the job. See `configs.md`.
+  start. `SIGTERM` or `SIGINT` cancels it at its next safe point. A refused
+  report from the drain names two ways out: run it again to finish the job,
+  or start one worker of the older line, which withdraws the request. A
+  session pool below 2 connections (`poolSize + maxOverflow`) is refused with
+  `SESSION_POOL_TOO_SMALL`. See `configs.md`.
 - `--profile` has no default. Worker settings are in named profiles in
   `workerProfiles`, not in flags. See `configs.md`.
 - The `horsies` bin of the package copies this skill folder to

@@ -12,6 +12,7 @@ import { describe } from "node:test";
 
 import { loadAddon } from "#horsies";
 import { connectionEnv, DATABASE_URL_ENV } from "../src/connection.ts";
+import { INSTANCE_ENV } from "../src/instances.ts";
 import {
   createDatabase,
   dropDatabase,
@@ -225,6 +226,14 @@ describe("upgrade", () => {
     },
     DRAIN_TEST_LIMIT_MS,
   );
+
+  e2eTest("a pool of one connection: SESSION_POOL_TOO_SMALL on stderr and exit 1, nothing written", "default", async (suite) => {
+    const before = await settleAtTheLineBefore(suite);
+    const end = await runUpgrade(suite, { [INSTANCE_ENV]: "single_connection_pool" });
+
+    assertOutcome(end, 1, "SESSION_POOL_TOO_SMALL");
+    assert.deepEqual(await storedLine(suite), { state: "SETTLED", line: before });
+  });
 
   e2eTest("a port with no server: refused on stderr and exit 1", "default", async (suite) => {
     const end = await runUpgrade(suite, { [DATABASE_URL_ENV]: UNREACHABLE_DATABASE_URL });

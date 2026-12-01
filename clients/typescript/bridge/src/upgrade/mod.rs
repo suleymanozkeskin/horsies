@@ -162,7 +162,7 @@ fn ended_record(report: UpgradeReport) -> UpgradeEnded {
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::{InterruptedAt, UpgradeError};
+    use horsies_core::{AdvanceState, UpgradeError};
 
     use super::*;
 
@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn a_refused_run_keeps_the_name_and_the_text_of_the_core_report() {
         let report = upgrade_report(&Err(UpgradeError::Interrupted {
-            at: InterruptedAt::NothingWritten,
+            at: AdvanceState::NothingWritten,
         }));
         let UpgradeReport::Refused { text, .. } = &report else {
             panic!("an interrupted run is refused: {report:?}");
@@ -234,5 +234,27 @@ mod tests {
                 if outcome == "CONNECT_FAILED" && text.ends_with("nothing was written")),
             "{ended:?}"
         );
+    }
+
+    /// The refused record of `error`: its outcome name and its text.
+    fn refused_record(error: UpgradeError) -> (String, String) {
+        match ended_record(upgrade_report(&Err(error))) {
+            UpgradeEnded::Refused { outcome, text } => (outcome, text),
+            UpgradeEnded::Done { outcome, .. } => panic!("an error is refused: {outcome}"),
+        }
+    }
+
+    #[test]
+    fn a_session_pool_that_is_too_small_is_a_refused_record_with_the_core_name() {
+        let (outcome, text) = refused_record(UpgradeError::SessionPoolTooSmall {
+            sessions: 1,
+            required: 2,
+        });
+        assert_eq!(outcome, "SESSION_POOL_TOO_SMALL");
+        assert!(
+            text.starts_with("horsies upgrade: SESSION_POOL_TOO_SMALL: "),
+            "{text}"
+        );
+        assert!(text.ends_with("nothing was written"), "{text}");
     }
 }

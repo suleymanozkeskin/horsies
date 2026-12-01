@@ -166,7 +166,7 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 | Outcome | Exit code | Stream |
 |---------|-----------|--------|
 | `SETTLED`, `FIRST_LINE_SETTLED`, `ALREADY_SETTLED` | 0 | stdout |
-| `RELEASE_LINE_NEWER`, `ADVANCE_IN_PROGRESS`, `ADVANCE_CONFLICT`, `WORKERS_WITHOUT_RELEASE_LINE`, `OLDER_LINE_WORKERS_LIVE`, `LOCK_WAIT_EXHAUSTED`, `INSTALL_FAILED`, `LINE_CHANGED`, `INTERRUPTED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE`, `CONNECT_FAILED` | 1 | stderr |
+| `RELEASE_LINE_NEWER`, `ADVANCE_IN_PROGRESS`, `ADVANCE_CONFLICT`, `SESSION_POOL_TOO_SMALL`, `POOL_SETTINGS_REFUSED`, `WORKERS_WITHOUT_RELEASE_LINE`, `OLDER_LINE_WORKERS_LIVE`, `LINE_TABLE_LOCK_WAIT_EXHAUSTED`, `LOCK_WAIT_EXHAUSTED`, `INSTALL_FAILED`, `LINE_CHANGED`, `INTERRUPTED`, `DATABASE_UNAVAILABLE`, `ROW_DECODE`, `CONNECT_FAILED` | 1 | stderr |
 | `CORE_CALL_REFUSED`: the core of this process refused the run (it could not start, it stopped, or the process is a fork) | 1 | stderr |
 
 #### Interruption
@@ -176,7 +176,14 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 - A later signal writes one line on stderr and changes nothing.
 - A process that ends in another way (`SIGKILL`, a crash) leaves the advance request or `MIGRATING` as it stands. The database session of the run ends with the process, and an open migration transaction rolls back.
 
-To finish the job, run `upgrade` again. A rerun continues from the stored state: it continues the drain of an advance request, or installs the rest of the chain after `MIGRATING`.
+- `SESSION_POOL_TOO_SMALL`: the connection pool of the run admits fewer than 2 connections for this work, and the run writes nothing. The run holds the advance lock and the install at the same time. Raise `poolSize + maxOverflow`.
+- `POOL_SETTINGS_REFUSED`: the pools of the handle did not open, and the run writes nothing. Fix the pool settings.
+- `LINE_TABLE_LOCK_WAIT_EXHAUSTED`: the step that writes `MIGRATING` met its lock wait on the release line table 3 times. The advance request stays.
+
+Every report from the drain names two ways out:
+
+- Run `upgrade` again. A rerun continues from the stored state: it continues the drain of an advance request, or installs the rest of the chain after `MIGRATING`.
+- Start one worker of the older line. It withdraws the advance request.
 
 ### `web`
 
