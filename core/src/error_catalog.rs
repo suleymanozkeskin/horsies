@@ -184,6 +184,9 @@ pub struct SlotValue<'a> {
 pub enum SlotData<'a> {
     /// Text.
     Str(&'a str),
+    /// Text that the core writes from a typed field (its `Display`): the
+    /// slot type is [`SlotType::Str`], as for [`SlotData::Str`].
+    Text(String),
     /// A truth value.
     Bool(bool),
     /// A whole number: any integer field of 64 bits or less, widened.

@@ -198,11 +198,10 @@ pub enum WorkerRunCompleted {
     /// The run ended at a stop request (or a failed start hook in a
     /// replacement child).
     Stopped,
-    /// The release line of the worker (`line`, this build's line) was
-    /// superseded: the worker stopped for the advance. A build of the newer
-    /// line replaces it.
+    /// An advance to the release line `to_line` superseded the worker's
+    /// line: the worker stopped for it. A build of `to_line` replaces it.
     Superseded {
-        line: ReleaseLine,
+        to_line: ReleaseLine,
         reason: SupersededReason,
     },
 }
@@ -221,6 +220,11 @@ pub enum WorkerFailCause {
     BaselineOverLimit,
     /// The claim loop met an error that ends the worker.
     ClaimFailed,
+    /// The line watch read a stored line that does not admit the worker's
+    /// line (a line that moved back: a restore of an older backup, or a hand
+    /// edit of the line row). The worker stopped claiming and drained. A
+    /// restart is refused the same way until the line admits it again.
+    ReleaseLineNotYetAdvanced,
 }
 
 impl WorkerFailCause {
@@ -232,6 +236,7 @@ impl WorkerFailCause {
             Self::PoolFailed => "POOL_FAILED",
             Self::BaselineOverLimit => "BASELINE_OVER_LIMIT",
             Self::ClaimFailed => "CLAIM_FAILED",
+            Self::ReleaseLineNotYetAdvanced => "RELEASE_LINE_NOT_YET_ADVANCED",
         }
     }
 }
@@ -242,11 +247,11 @@ pub enum WorkerRunEnd {
     /// The run ended at a stop request (or a failed start hook in a
     /// replacement child, which stops the worker gracefully).
     Stopped,
-    /// The release line of the worker (`line`, this build's line) was
-    /// superseded by an advance: the worker stopped claiming and drained.
-    /// "Superseded, do not restart": a build of the newer line replaces it.
+    /// An advance to the release line `to_line` superseded the worker's
+    /// line: the worker stopped. "Superseded, do not restart": a build of
+    /// `to_line` replaces it.
     Superseded {
-        line: ReleaseLine,
+        to_line: ReleaseLine,
         reason: SupersededReason,
     },
     /// The start failed; `message` is the error with its subject and cause.
@@ -280,8 +285,8 @@ pub fn run_end_of(
 ) -> WorkerRunEnd {
     let error = match result {
         Ok(WorkerRunCompleted::Stopped) => return WorkerRunEnd::Stopped,
-        Ok(WorkerRunCompleted::Superseded { line, reason }) => {
-            return WorkerRunEnd::Superseded { line, reason }
+        Ok(WorkerRunCompleted::Superseded { to_line, reason }) => {
+            return WorkerRunEnd::Superseded { to_line, reason }
         }
         Err(error) => error,
     };
@@ -291,6 +296,12 @@ pub fn run_end_of(
         (WorkerError::RunnerHeartbeatLost { .. }, _) => Some(WorkerFailCause::RunnerHeartbeatLost),
         (WorkerError::PoolFailed(_), _) => Some(WorkerFailCause::PoolFailed),
         (WorkerError::BaselineOverLimit(_), _) => Some(WorkerFailCause::BaselineOverLimit),
+        (
+            WorkerError::Broker(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                ..
+            })),
+            RunPhase::Serving,
+        ) => Some(WorkerFailCause::ReleaseLineNotYetAdvanced),
         (_, RunPhase::Serving) => Some(WorkerFailCause::ClaimFailed),
         (_, RunPhase::Starting) => None,
     };
@@ -539,7 +550,7 @@ mod tests {
             ),
             (
                 ReleaseLineRefusal::NotYetAdvanced {
-                    stored: StoredLine::NoLineTable,
+                    stored: StoredLine::SchemaBeforeLine,
                     own: RELEASE_LINE,
                 },
                 WorkerBootCause::ReleaseLineNotYetAdvanced,
@@ -569,13 +580,13 @@ mod tests {
                 assert_eq!(
                     run_end_of(
                         Ok(WorkerRunCompleted::Superseded {
-                            line: RELEASE_LINE,
+                            to_line: RELEASE_LINE,
                             reason,
                         }),
                         phase,
                     ),
                     WorkerRunEnd::Superseded {
-                        line: RELEASE_LINE,
+                        to_line: RELEASE_LINE,
                         reason,
                     }
                 );
@@ -594,7 +605,7 @@ mod tests {
         assert_eq!(WorkerRunEnd::Stopped.exit().code(), 0);
         assert_eq!(
             WorkerRunEnd::Superseded {
-                line: RELEASE_LINE,
+                to_line: RELEASE_LINE,
                 reason: SupersededReason::AdvanceRequested,
             }
             .exit()
@@ -681,6 +692,35 @@ mod tests {
                 WorkerRunEnd::Failed { cause, message }
             );
         }
+    }
+
+    /// A worker whose line watch read a line that moved back ends with the
+    /// refusal of that line after its start: `Failed` with the cause
+    /// `RELEASE_LINE_NOT_YET_ADVANCED`, not `CLAIM_FAILED`; exit 1.
+    #[test]
+    fn a_line_that_moved_back_while_serving_is_its_own_fail_cause() {
+        use crate::broker::release_line::{StoredLine, RELEASE_LINE};
+
+        let error = WorkerError::Broker(BrokerError::ReleaseLine(
+            ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::Stage(LineStage::NotSettled),
+                own: RELEASE_LINE,
+            },
+        ));
+        let message = error.to_string();
+        let end = run_end_of(Err(error), RunPhase::Serving);
+        assert_eq!(
+            end,
+            WorkerRunEnd::Failed {
+                cause: WorkerFailCause::ReleaseLineNotYetAdvanced,
+                message,
+            }
+        );
+        assert_eq!(end.exit().code(), 1);
+        assert_eq!(
+            WorkerFailCause::ReleaseLineNotYetAdvanced.as_str(),
+            "RELEASE_LINE_NOT_YET_ADVANCED"
+        );
     }
 
     #[test]

@@ -23,7 +23,7 @@ use super::common::{ApiError, CodeBody, DetailBody, InvalidInputRefused, INVALID
 use super::events::EventBroadcaster;
 use super::fleet_metrics::WebFleetMetrics;
 use super::handler::Actions;
-use super::line::{LineProbe, WebLineVerdict, RELEASE_LINE_INCOMPATIBLE};
+use super::line::{WebLineVerdict, RELEASE_LINE_INCOMPATIBLE};
 use super::routes;
 use super::schema::{
     SchemaIncompatible, SchemaProbe, SchemaState, SCHEMA_INCOMPATIBLE, SCHEMA_UNKNOWN,
@@ -59,10 +59,9 @@ pub(crate) struct MetaResponse {
 pub(crate) struct WebState {
     pub broker: Arc<PostgresBroker>,
     pub authorization_policy: Arc<dyn MonitoringAuthorizationPolicy>,
+    /// The cached schema and release line verdict: an action of a build
+    /// whose line the database does not admit is refused with 503.
     pub schema_probe: Arc<SchemaProbe>,
-    /// The cached release line verdict: an action of a build whose line the
-    /// database does not admit is refused with 503.
-    pub line_probe: Arc<LineProbe>,
     pub task_stats_cache: Arc<TaskStatsCache>,
     pub task_facets_cache: Arc<ReadCache<crate::monitoring::Facets>>,
     pub task_breakdown_cache: Arc<ReadCache<crate::monitoring::Breakdown>>,
@@ -186,7 +185,9 @@ async fn action_guard(State(state): State<WebState>, request: Request, next: Nex
         return forbidden(&format!("Missing {INTENT_HEADER}: {INTENT_VALUE} header."));
     }
 
-    let status = state.schema_probe.status().await;
+    // One probe read at most: the schema and the release line.
+    let reading = state.schema_probe.reading().await;
+    let status = reading.status;
     if !status.compatible() {
         let incompatible = SchemaIncompatible::from_status(status);
         tracing::warn!(
@@ -203,7 +204,7 @@ async fn action_guard(State(state): State<WebState>, request: Request, next: Nex
         )
             .into_response();
     }
-    match state.line_probe.verdict().await {
+    match reading.line {
         WebLineVerdict::Admitted | WebLineVerdict::Unread => {}
         WebLineVerdict::Incompatible(refusal) => {
             tracing::warn!(
@@ -257,9 +258,9 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
         .can_act(MonitoringRequest::from_request(&request))
         .await;
     let base_path = base_path(&request, true);
-    let schema = state.schema_probe.status().await;
-    let line = state.line_probe.verdict().await;
-    let line_admits = match line {
+    let reading = state.schema_probe.reading().await;
+    let schema = reading.status;
+    let line_admits = match reading.line {
         WebLineVerdict::Admitted | WebLineVerdict::Unread => true,
         WebLineVerdict::Incompatible(_) => false,
     };

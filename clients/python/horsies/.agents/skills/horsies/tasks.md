@@ -595,7 +595,6 @@ type TaskSendResendable = (
     | TaskSendAsyncContext
     | TaskSendReleaseLineNotYetAdvanced
 )
-type TaskSendResendable = TaskSendEnqueueFailed | TaskSendAsyncContext | TaskSendReleaseLineNotYetAdvanced
 ```
 
 `cause` is `BaseException | NoCause` on `TaskSendValidationFailed` and `TaskSendEnqueueFailed`. `NoCause()` means a check found the failure without a Python exception. `NoCause` is not an exception: match on `exception` before `raise ... from`, `exc_info=` or an error tracker call.

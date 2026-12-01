@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::release_line::{
-    write_line_refusal, RefusedWriteLine, ReleaseLine, WriteLineRefusal,
+    write_line_refusal, RefusedWriteLine, ReleaseLine, StoredLine, WriteLineRefusal,
 };
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::EnqueueRetention;
@@ -325,8 +325,8 @@ pub enum TaskSendError {
         payload: Box<TaskSendPayload>,
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
-        #[error_slot(slot_type = "Str")]
-        stored: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
     },
@@ -349,8 +349,8 @@ pub enum TaskSendError {
         payload: Box<TaskSendPayload>,
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
-        #[error_slot(slot_type = "Str")]
-        stored: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
         #[error_slot(slot_type = "Int")]
         own_line: ReleaseLine,
     },
@@ -653,20 +653,20 @@ fn release_line_send_error(
     refused: RefusedWriteLine,
 ) -> TaskSendError {
     match refused {
-        RefusedWriteLine::Advanced { stored, own } => TaskSendError::ReleaseLineAdvanced {
+        RefusedWriteLine::Advanced { stored, own_line } => TaskSendError::ReleaseLineAdvanced {
             task_id,
             payload: Box::new(payload),
             message,
             stored,
-            own_line: own,
+            own_line,
         },
-        RefusedWriteLine::NotYetAdvanced { stored, own } => {
+        RefusedWriteLine::NotYetAdvanced { stored, own_line } => {
             TaskSendError::ReleaseLineNotYetAdvanced {
                 task_id,
                 payload: Box::new(payload),
                 message,
                 stored,
-                own_line: own,
+                own_line,
             }
         }
     }
@@ -1528,11 +1528,23 @@ mod tests {
         }
     }
 
+    fn migrating(from: i32, to: i32) -> StoredLine {
+        StoredLine::Stage(crate::broker::release_line::LineStage::Migrating {
+            from: line(from),
+            to: line(to),
+        })
+    }
+
+    fn settled(value: i32) -> StoredLine {
+        StoredLine::Stage(crate::broker::release_line::LineStage::Settled { line: line(value) })
+    }
+
     /// Each release line refusal of a write is `RELEASE_LINE_ADVANCED`:
     /// the fence or a dropped function after the line read, a newer
     /// database at the first operation, and an advance away from this
-    /// build's line. Never retryable; the resend methods refuse it; it keeps
-    /// the task id, the stored line as text and this build's line.
+    /// build's line (which a producer meets only while it migrates). Never
+    /// retryable; the resend methods refuse it; it keeps the task id, the
+    /// stored line that the refusal read, and this build's line.
     #[test]
     fn a_write_that_the_database_moved_past_is_release_line_advanced() {
         use crate::broker::release_line::{LineStage, ReleaseLineRefusal};
@@ -1540,25 +1552,25 @@ mod tests {
         let cases = [
             (
                 BrokerError::ReleaseLineAdvanced {
-                    stored: line(3),
-                    own,
+                    stored: migrating(2, 3),
+                    own_line: own,
                     cause: statement_not_sent(),
                 },
-                "release line 3",
+                migrating(2, 3),
             ),
             (
                 BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
                     stored: LineStage::Settled { line: line(3) },
                     own,
                 }),
-                "release line 3, settled",
+                settled(3),
             ),
             (
                 BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own, to: line(3) }),
-                "release line 2, with an advance to 3",
+                migrating(2, 3),
             ),
         ];
-        for (error, text) in cases {
+        for (error, expected) in cases {
             let sent = send_error_from_enqueue(Uuid::from_u128(7), sample_payload(), &error);
             assert_eq!(
                 sent.code(),
@@ -1573,7 +1585,7 @@ mod tests {
                 TaskSendError::ReleaseLineAdvanced {
                     stored, own_line, ..
                 } => {
-                    assert_eq!(stored, text);
+                    assert_eq!(*stored, expected);
                     assert_eq!(*own_line, own);
                 }
                 other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
@@ -1587,29 +1599,20 @@ mod tests {
     /// accept it with the task id and payload of the send.
     #[test]
     fn a_write_of_a_line_not_admitted_yet_is_release_line_not_yet_advanced() {
-        use crate::broker::release_line::{LineStage, ReleaseLineRefusal, StoredLine};
+        use crate::broker::release_line::ReleaseLineRefusal;
         let own = line(3);
         let cases = [
-            (
-                BrokerError::ReleaseLineNotYetAdvanced {
-                    stored: LineStage::Settled { line: line(2) },
-                    own,
-                    cause: statement_not_sent(),
-                },
-                "release line 2, settled",
-            ),
-            (
-                BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-                    stored: StoredLine::Stage(LineStage::Migrating {
-                        from: line(2),
-                        to: own,
-                    }),
-                    own,
-                }),
-                "release line 2, migrating to 3",
-            ),
+            BrokerError::ReleaseLineNotYetAdvanced {
+                stored: settled(2),
+                own_line: own,
+                cause: statement_not_sent(),
+            },
+            BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                stored: settled(2),
+                own,
+            }),
         ];
-        for (error, text) in cases {
+        for error in cases {
             let sent = send_error_from_enqueue(Uuid::from_u128(8), sample_payload(), &error);
             assert_eq!(
                 sent.code(),
@@ -1617,13 +1620,14 @@ mod tests {
                 "{error}"
             );
             assert!(sent.retryable(), "{error}");
+            assert!(error.is_retryable(), "one retry rule: {error}");
             let target = sent.resend_target().expect("the resend methods accept it");
             assert_eq!(target.task_id, Uuid::from_u128(8));
             match &sent {
                 TaskSendError::ReleaseLineNotYetAdvanced {
                     stored, own_line, ..
                 } => {
-                    assert_eq!(stored, text);
+                    assert_eq!(*stored, settled(2));
                     assert_eq!(*own_line, own);
                 }
                 other => panic!("expected ReleaseLineNotYetAdvanced, got {other:?}"),
@@ -1631,23 +1635,23 @@ mod tests {
         }
     }
 
-    /// The release line classes show the stored line and this build's
-    /// line, and no `cause` slot.
+    /// The release line classes show the stored line as the text of its
+    /// stage (one form, `MIGRATING` included) and this build's line, and no
+    /// `cause` slot.
     #[test]
-    fn the_release_line_classes_show_the_stored_and_own_line() {
+    fn the_release_line_classes_show_the_stored_stage_and_own_line() {
         let sent = send_error_from_enqueue(
             Uuid::from_u128(9),
             sample_payload(),
             &BrokerError::ReleaseLineAdvanced {
-                stored: line(3),
-                own: line(2),
+                stored: migrating(2, 3),
+                own_line: line(2),
                 cause: statement_not_sent(),
             },
         );
         let slots = sent.slot_values();
-        assert!(slots
-            .iter()
-            .any(|slot| slot.name == "stored" && slot.value == SlotData::Str("release line 3")));
+        assert!(slots.iter().any(|slot| slot.name == "stored"
+            && slot.value == SlotData::Text("release line 2, migrating to 3".to_owned())));
         assert!(slots
             .iter()
             .any(|slot| slot.name == "own_line" && slot.value == SlotData::Int(2)));

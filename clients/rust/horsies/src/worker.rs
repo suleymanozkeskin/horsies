@@ -132,16 +132,16 @@ pub enum WorkerRunError {
         cause: WorkerFailCause,
         message: String,
     },
-    /// An advance superseded the release line of the worker (`line`, this
-    /// build's line): the worker stopped claiming and drained. Do not
-    /// restart it with this build: a build of the newer line replaces it.
+    /// An advance to the release line `to_line` superseded the worker's
+    /// line: the worker stopped. Do not restart it with this build: a build
+    /// of `to_line` replaces it.
     #[error(
-        "worker superseded ({}): an advance superseded release line {line}; do not restart \
-         this build",
+        "worker superseded ({}): an advance to release line {to_line} superseded this build; do \
+         not restart it",
         .reason.as_str()
     )]
     Superseded {
-        line: ReleaseLine,
+        to_line: ReleaseLine,
         reason: SupersededReason,
     },
 }
@@ -294,8 +294,8 @@ fn outcome_of(end: WorkerRunEnd) -> Result<WorkerStopped, WorkerRunError> {
             Err(WorkerRunError::BootFailed { cause, message })
         }
         WorkerRunEnd::Failed { cause, message } => Err(WorkerRunError::Failed { cause, message }),
-        WorkerRunEnd::Superseded { line, reason } => {
-            Err(WorkerRunError::Superseded { line, reason })
+        WorkerRunEnd::Superseded { to_line, reason } => {
+            Err(WorkerRunError::Superseded { to_line, reason })
         }
     }
 }
@@ -560,7 +560,7 @@ isolated = { kind = "isolated_children", count = 2 }
     #[test]
     fn a_superseded_run_end_is_superseded_with_exit_82() {
         let superseded = outcome_of(WorkerRunEnd::Superseded {
-            line: this_line(),
+            to_line: this_line(),
             reason: SupersededReason::AdvanceRequested,
         })
         .unwrap_err();

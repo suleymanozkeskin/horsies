@@ -141,7 +141,6 @@ class WorkflowStartAsyncContext:
         return NoCause()
 
 
-
 @dataclass(slots=True, frozen=True)
 class WorkflowStartReleaseLineAdvanced:
     """The database admits a newer release line than this build's. Nothing was written.

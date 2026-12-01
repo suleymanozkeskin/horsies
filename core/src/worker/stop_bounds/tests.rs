@@ -229,6 +229,37 @@ fn the_fast_profile() {
     );
 }
 
+/// The advance wait of `horsies upgrade` for one worker of each fault
+/// profile: one probe interval, the lock release bound of the row above and
+/// the owner-gone span of its regain bound (the regain bound plus 15 s).
+/// The observation slack of the run comes on top.
+#[test]
+fn the_advance_wait_of_a_worker_of_each_fault_profile() {
+    use crate::broker::release_line::upgrade::worker_wait_bound;
+    use crate::broker::release_line::{LivenessLock, WaitedRecord, WaitedWorker, RELEASE_LINE};
+
+    let two_hosts = Profile {
+        connect_bound_s: 20,
+        ..with_outage(DEFAULT_ONE_HOST, tolerate(60))
+    };
+    for (profile, expected_ms) in [
+        (with_outage(DEFAULT_ONE_HOST, tolerate(60)), 747_500),
+        (two_hosts, 787_500),
+        (with_outage(FAST, tolerate(8)), 259_500),
+    ] {
+        let worker = WaitedWorker {
+            worker_id: "older-worker".to_owned(),
+            record: WaitedRecord::Recorded {
+                line: RELEASE_LINE,
+                lock_release_bound: stop_bounds(&profile).lock_release(),
+                regain_bound: ride_through(&profile).regain_bound(),
+            },
+            lock: LivenessLock::Held,
+        };
+        assert_eq!(worker_wait_bound(&worker), millis(expected_ms));
+    }
+}
+
 /// With no outage tolerance no end is held: the drain is `I` + `E`.
 #[test]
 fn the_fast_profile_with_no_outage_tolerance() {

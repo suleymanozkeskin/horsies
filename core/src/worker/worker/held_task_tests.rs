@@ -323,7 +323,6 @@ async fn a_task_held_in_a_child_gets_the_runner_beats_of_the_worker() {
 #[tokio::test]
 #[serial_test::serial(timing)]
 async fn an_advance_request_of_the_worker_s_line_ends_its_run_superseded() {
-    use crate::broker::release_line::RELEASE_LINE;
     use crate::worker::run_end::{SupersededReason, WorkerRunCompleted};
 
     let (database, pool) = database().await;
@@ -351,7 +350,7 @@ async fn an_advance_request_of_the_worker_s_line_ends_its_run_superseded() {
     .await
     .expect("the worker takes its liveness lock");
 
-    let _to = crate::test_support::request_advance_past_this_build(&pool).await;
+    let to = crate::test_support::request_advance_past_this_build(&pool).await;
     let ended = tokio::time::timeout(STOP_BOUND, run)
         .await
         .expect("the superseded worker stops within the bound")
@@ -367,9 +366,9 @@ async fn an_advance_request_of_the_worker_s_line_ends_its_run_superseded() {
         matches!(
             ended,
             Ok(WorkerRunCompleted::Superseded {
-                line,
+                to_line,
                 reason: SupersededReason::AdvanceRequested,
-            }) if line == RELEASE_LINE
+            }) if to_line == to
         ),
         "{ended:?}"
     );

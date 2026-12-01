@@ -139,6 +139,50 @@ where
     }
 }
 
+/// Run `op` until it ends, with no bound. The first raised signal calls
+/// `on_signal` (the operation's own cancel) and the call waits on for the
+/// operation, which ends at its next safe point and answers how it ended;
+/// a second signal ends the call with its exception and the operation runs
+/// on to its end as a write, its outcome unknown to the caller.
+///
+/// Failure exits: as [`call_blocking`], except `CoreCallTimedOut`.
+pub fn call_blocking_cancel_on_signal<T, F, C>(
+    py: Python<'_>,
+    core: &'static Core,
+    subject: &'static str,
+    on_signal: C,
+    op: F,
+) -> PyResult<Py<PyAny>>
+where
+    T: for<'py> IntoPyObject<'py> + Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+    C: FnOnce(),
+{
+    let mut guarded: GuardedFuture<T> = Box::pin(guard(core, subject, op));
+    let handle = core.runtime_handle();
+    let mut on_signal = Some(on_signal);
+    loop {
+        let slice = py.detach(|| {
+            handle.block_on(async {
+                tokio::time::timeout(SIGNAL_CHECK_SLICE, guarded.as_mut()).await
+            })
+        });
+        if let Ok(outcome) = slice {
+            let value = guarded_into_result(subject, outcome)?;
+            return value.into_py_any(py);
+        }
+        if let Err(signal_error) = py.check_signals() {
+            match on_signal.take() {
+                Some(cancel) => cancel(),
+                None => {
+                    leave(core, subject, CallKind::Write, guarded);
+                    return Err(signal_error);
+                }
+            }
+        }
+    }
+}
+
 /// End the caller's wait on an operation that has not ended.
 fn leave<T>(core: &'static Core, subject: &'static str, kind: CallKind, guarded: GuardedFuture<T>)
 where

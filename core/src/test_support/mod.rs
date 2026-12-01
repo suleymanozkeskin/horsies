@@ -288,11 +288,14 @@ async fn install_template(url: &str) {
     install_schema_on(
         open.pools().session_work(),
         ClientFamily::Rust,
-        crate::broker::release_line::LineRole::Other,
+        crate::broker::migrations::InstallLineRule::FirstOperation(
+            crate::broker::release_line::LineRole::Other,
+        ),
         InstallLockPlan::fleet(),
         StatementLog::Off,
     )
     .await
+    .map(|_ran: crate::broker::migrations::InstallRan| ())
     .expect("install the schema into the test template");
     drop(open);
     let _closed = handle.close().await;

@@ -14,12 +14,12 @@ own threads. This module:
 - calls `prepare_worker` with a `CoreWorkerHost`, then `PreparedWorker.run`
   on the main thread, with `SIGTERM` and `SIGINT` handlers that ask the run
   to stop;
-- maps the end of the run to the exit contract: 0 on an operator stop; 82
-  ("superseded, do not restart") when an advance of the release line
-  superseded the worker, or its start met a database whose line moved past
-  this build (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`); else 1. The
-  core never ends the process for a superseded worker: the run returns, and
-  the logs drain before the exit.
+- exits with the core's exit code of the run end (`exit_code`): 0 on an
+  operator stop; 82 ("superseded, do not restart") when an advance of the
+  release line superseded the worker, or its start met a database whose line
+  moved past this build (`RELEASE_LINE_NEWER`, `RELEASE_LINE_SUPERSEDED`);
+  else 1. The core never ends the process for a superseded worker: the run
+  returns, and the logs drain before the exit.
 """
 
 from __future__ import annotations
@@ -31,11 +31,10 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from types import FrameType
-from typing import TYPE_CHECKING, Final, Literal, assert_never
+from typing import TYPE_CHECKING, Final, assert_never
 
 from horsies import _core
 from horsies._catalog import worker_manifest as wire
-from horsies._catalog.exit_codes import RELEASE_LINE_SUPERSEDED_EXIT_CODE
 from horsies.core.app import Horsies
 from horsies.core.errors import ConfigurationError, HorsiesErrorCode, HorsiesError
 from horsies.core.types.result import Err, Ok, Result
@@ -67,9 +66,6 @@ EXIT_FAILED = 1
 """Any other end: a refused profile, a broker that does not build, a failed
 start, a failure after the start."""
 
-EXIT_SUPERSEDED: Final = RELEASE_LINE_SUPERSEDED_EXIT_CODE
-"""The release line of this build was superseded: do not restart this build;
-a build of the newer line replaces it."""
 
 type ReportStartupErrors = Callable[[Sequence[HorsiesError]], None]
 """Prints the startup report of the given errors."""
@@ -256,78 +252,26 @@ def exit_code_of(
     | _core.WorkerSuperseded,
     logger: logging.Logger,
 ) -> int:
-    """The exit code of a run end, after its log line."""
+    """The exit code of a run end, after its log line: the core's exit code of
+    the end (``exit_code``). 0 for a stop; 82 for a superseded line and for a
+    start that a line past this build refused; 1 for every other end."""
     match end:
         case _core.WorkerStopped():
             logger.info('Worker stopped')
-            return EXIT_STOPPED
-        case _core.WorkerSuperseded(line=line, reason=reason):
-            logger.error(
-                'Worker superseded (%s): an advance superseded release line %s; '
-                'do not restart this build',
+        case _core.WorkerSuperseded(to_line=to_line, reason=reason):
+            logger.warning(
+                'Worker superseded (%s): an advance to release line %s superseded '
+                'this build; do not restart it',
                 reason,
-                line,
+                to_line,
             )
-            return EXIT_SUPERSEDED
         case _core.WorkerBootFailed(cause=cause, message=message):
             logger.error('Worker start failed (%s): %s', cause, message)
-            return boot_failed_exit_code(cause)
         case _core.WorkerFailed(cause=cause, message=message):
             logger.error('Worker failed (%s): %s', cause, message)
-            return EXIT_FAILED
         case _ as unreachable:
             assert_never(unreachable)
-
-
-def boot_failed_exit_code(
-    cause: Literal[
-        'SCHEMA_REFUSED',
-        'CLIENT_FAMILY_REFUSED',
-        'STATEMENT_POOLED_URL',
-        'SESSION_NOT_CAPABLE',
-        'START_TIMED_OUT',
-        'DATABASE_UNAVAILABLE',
-        'DATABASE_REFUSED',
-        'BOOT_ATTEMPTS_EXHAUSTED',
-        'CHILD_HOOK_FAILED',
-        'PRELOAD_REFUSED',
-        'BASELINE_OVER_LIMIT',
-        'PLACEMENT_REFUSED',
-        'SPAWNER_START_FAILED',
-        'CONFIG_REFUSED',
-        'LISTENER_REFUSED',
-        'RELEASE_LINE_NEWER',
-        'RELEASE_LINE_SUPERSEDED',
-        'RELEASE_LINE_NOT_YET_ADVANCED',
-    ],
-) -> int:
-    """The exit code of a failed start: 82 when the database's release line
-    moved past this build, else 1. ``RELEASE_LINE_NOT_YET_ADVANCED`` is 1: the
-    same build starts after the advance to its line settles. Pure."""
-    match cause:
-        case 'RELEASE_LINE_NEWER' | 'RELEASE_LINE_SUPERSEDED':
-            return EXIT_SUPERSEDED
-        case (
-            'SCHEMA_REFUSED'
-            | 'CLIENT_FAMILY_REFUSED'
-            | 'STATEMENT_POOLED_URL'
-            | 'SESSION_NOT_CAPABLE'
-            | 'START_TIMED_OUT'
-            | 'DATABASE_UNAVAILABLE'
-            | 'DATABASE_REFUSED'
-            | 'BOOT_ATTEMPTS_EXHAUSTED'
-            | 'CHILD_HOOK_FAILED'
-            | 'PRELOAD_REFUSED'
-            | 'BASELINE_OVER_LIMIT'
-            | 'PLACEMENT_REFUSED'
-            | 'SPAWNER_START_FAILED'
-            | 'CONFIG_REFUSED'
-            | 'LISTENER_REFUSED'
-            | 'RELEASE_LINE_NOT_YET_ADVANCED'
-        ):
-            return EXIT_FAILED
-        case _ as unreachable:
-            assert_never(unreachable)
+    return end.exit_code
 
 
 def _child_spec_broker(app: Horsies) -> Result[PostgresBroker, HorsiesError]:

@@ -38,7 +38,8 @@ use crate::broker::health::{
 use crate::broker::history_reads::{read_history_detail, read_task_result, ResultReaderSeen};
 use crate::broker::release_line::{
     check_line_at_first_operation, classify_missing_function, classify_producer_failure,
-    LineCheckMode, LineRole, ProducerFailure, RELEASE_LINE,
+    LineCheckMode, LineRole, ProducerFailure, UpgradeCancel, UpgradeError, UpgradeOutcome,
+    RELEASE_LINE,
 };
 use crate::broker::result_types::{
     BrokerCheckCause, BrokerOperationSource, DatabaseOperationError, DatabaseResult, RawResultRead,
@@ -1355,12 +1356,44 @@ impl PostgresBroker {
         crate::broker::migrations::install_schema_on(
             open.pools().session_work(),
             self.client_family,
-            role,
+            crate::broker::migrations::InstallLineRule::FirstOperation(role),
             crate::broker::migrations::InstallLockPlan::fleet(),
             self.statement_log,
         )
         .await
+        .map(|_ran: crate::broker::migrations::InstallRan| ())
         .map_err(BrokerError::from)
+    }
+
+    /// `horsies upgrade`: advance the release line of the database to this
+    /// build's line ([`crate::broker::release_line::upgrade`]): the advance
+    /// holder lock, the request, the drain of the workers of the older line,
+    /// `MIGRATING`, the install of the chain and the settle. The run holds
+    /// one session of the session-work pool for its whole length and
+    /// installs with this handle's client family. It runs no first-operation
+    /// check of the line and no coverage pass, whatever the schema mode of
+    /// the handle.
+    ///
+    /// `cancel` ends the run at its next safe point (before a write, during
+    /// a wait) with [`UpgradeError::Interrupted`]; an install that started
+    /// runs to its end. Every wait is bounded: each statement by the caller
+    /// work deadline, the drain by the advance wait derived from the waited
+    /// workers' recorded bounds, the install by its own bounds.
+    ///
+    /// Errors: [`UpgradeError`]; each variant states what remains true, and
+    /// a rerun continues from the stored state.
+    pub async fn upgrade(&self, cancel: &UpgradeCancel) -> Result<UpgradeOutcome, UpgradeError> {
+        let (open, _write) = self
+            .core
+            .pools_for_write()
+            .map_err(|cause| UpgradeError::PoolSettingsRefused { cause })?;
+        crate::broker::release_line::upgrade::database::upgrade_on(
+            open.pools().session_work(),
+            self.client_family,
+            self.statement_log,
+            cancel.token(),
+        )
+        .await
     }
 
     /// The client family of this handle: the family that its install records
@@ -1641,22 +1674,48 @@ impl PostgresBroker {
         self.statement_log
     }
 
-    /// One read of the stored release line on the main core pool, within
-    /// the caller deadline of the pool: the reading of the monitoring app.
-    /// Reads only; withdraws nothing.
+    /// The caller deadline of one unit of work on the main core pool, from
+    /// now: the deadline that the statements of one monitoring probe share.
+    ///
+    /// Errors: [`BrokerError::PoolSettings`] when a closed handle cannot open
+    /// its pools again.
+    #[cfg(feature = "web")]
+    pub(crate) fn main_caller_deadline(&self) -> Result<crate::db::WorkDeadline, BrokerError> {
+        Ok(self.core.pools()?.main().caller_work_deadline())
+    }
+
+    /// Runs one statement on the main core pool before `deadline` and reads
+    /// every row, as [`Self::query_main`] with a deadline that the caller
+    /// shares across the statements of one unit.
+    ///
+    /// Errors: as [`Self::query_main`].
+    #[cfg(feature = "web")]
+    pub(crate) async fn query_main_within(
+        &self,
+        statement: &BoundStatement<'_>,
+        deadline: crate::db::WorkDeadline,
+    ) -> Result<Vec<Row>, BrokerError> {
+        let open = self.core.pools()?;
+        self.log_statement(statement.statement());
+        Ok(open
+            .main()
+            .query(CheckoutClass::Batch, statement, deadline)
+            .await?)
+    }
+
+    /// One read of the stored release line on the main core pool before
+    /// `deadline`: the reading of the monitoring app. Reads only; withdraws
+    /// nothing.
     ///
     /// Errors: the broker errors of a failed read ([`BrokerError::Statement`],
     /// [`BrokerError::RowDecode`]), or of pools that cannot be built.
     #[cfg(feature = "web")]
-    pub(crate) async fn read_release_line(
+    pub(crate) async fn read_release_line_within(
         &self,
+        deadline: crate::db::WorkDeadline,
     ) -> Result<crate::broker::release_line::LineReading, BrokerError> {
         let open = self.core.pools()?;
-        crate::broker::release_line::read_line_reading(
-            open.main(),
-            open.main().caller_work_deadline(),
-        )
-        .await
+        crate::broker::release_line::read_line_reading(open.main(), deadline).await
     }
 
     /// Runs one statement on the main core pool and reads every row.
@@ -1790,7 +1849,7 @@ impl PostgresBroker {
                 return Err(
                     match classify_missing_function(open.main(), failure, deadline).await {
                         ProducerFailure::Statement(failure) => RerunError::Statement(failure),
-                        ProducerFailure::LineAdvanced { stored, cause } => {
+                        ProducerFailure::LineAdvanced { stored, cause, .. } => {
                             RerunError::ReleaseLineAdvanced {
                                 stored,
                                 own: RELEASE_LINE,
