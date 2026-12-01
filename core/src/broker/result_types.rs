@@ -548,12 +548,10 @@ impl DatabaseOperationError {
     pub fn enqueue_error(task_name: &str, error: BrokerError) -> Self {
         match error {
             BrokerError::EnqueueContract(refusal) => Self::enqueue_refused(task_name, &refusal),
-            BrokerError::Serialization(_) | BrokerError::InvalidIdempotencyReservationWindow(_) => {
-                Self::InvalidInput {
-                    message: error.to_string(),
-                    cause: BrokerRefusalCause::Check,
-                }
-            }
+            BrokerError::Serialization(_) => Self::InvalidInput {
+                message: error.to_string(),
+                cause: BrokerRefusalCause::Check,
+            },
             BrokerError::PayloadMismatch { .. } => Self::PayloadMismatch {
                 message: error.to_string(),
             },

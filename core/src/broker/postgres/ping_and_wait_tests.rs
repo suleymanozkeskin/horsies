@@ -167,7 +167,7 @@ async fn a_result_wait_dropped_while_it_waits_unlistens_its_channel() {
             None,
             None,
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Forever,
             None,
             SendKind::First,

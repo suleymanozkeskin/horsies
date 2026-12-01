@@ -52,6 +52,7 @@ const FULL_INPUT: AppConfigInput = {
     tcpUserTimeout: { kind: "after", milliseconds: 20_000 },
   },
   databaseOutageTolerance: OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) }),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   clusterWideCap: { kind: "clusterCap", tasks: 200 },
   claim: { kind: "softCap", prefetchBuffer: 4, leaseMs: 30_000 },
   maxClaimRenewAgeMs: 600_000,
@@ -120,6 +121,7 @@ const FULL_CORE_OBJECT = {
     tcp_user_timeout: { kind: "AFTER", milliseconds: 20_000 },
   },
   database_outage_tolerance: { kind: "tolerate", duration_ms: 60_000, held_results_budget_bytes: 268_435_456 },
+  idempotency_key_horizon_micros: 86_400_000_000,
   cluster_wide_cap: { kind: "cluster_cap", tasks: 200 },
   prefetch_buffer: 4,
   claim_lease_ms: 30_000,
@@ -172,11 +174,11 @@ describe("coreAppConfigJson", () => {
   });
 
   test("a config with only a database URL and no outage tolerance gives those and the resend flag; the core fills every other default", () => {
-    const config = parsed({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none() });
+    const config = parsed({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }) });
 
     assert.equal(
       coreAppConfigJson(config),
-      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"resend_on_transient_error":false}`,
+      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"idempotency_key_horizon_micros":86400000000,"resend_on_transient_error":false}`,
     );
   });
 
@@ -184,6 +186,7 @@ describe("coreAppConfigJson", () => {
     const config = parsed({
       database: { databaseUrl: { kind: "value", value: DATABASE_URL } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       clusterWideCap: { kind: "noClusterCap" },
     });
 
@@ -193,6 +196,7 @@ describe("coreAppConfigJson", () => {
   test("a direct connection whose session uses the database URL writes the core's SAME_AS_DATABASE_URL tag", () => {
     const config = parsed({
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       database: {
         databaseUrl: { kind: "value", value: DATABASE_URL },
         connection: { kind: "direct", sessionDatabase: { kind: "sameAsDatabaseUrl" } },
@@ -209,6 +213,7 @@ describe("coreAppConfigJson", () => {
   test("a direct connection with a separate session database gives the session URL and no PgBouncer mode", () => {
     const config = parsed({
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       database: {
         databaseUrl: { kind: "value", value: DATABASE_URL },
         connection: { kind: "direct", sessionDatabase: { kind: "separate", url: { kind: "fromEnv", name: "SESSION_URL" } } },
@@ -223,21 +228,22 @@ describe("coreAppConfigJson", () => {
   });
 
   test("the hard cap mode gives a prefetch buffer of 0, and its lease only when the config gives one", () => {
-    const withoutLease = parsed({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), claim: { kind: "hardCap" } });
+    const withoutLease = parsed({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), claim: { kind: "hardCap" } });
 
     const withLease = parsed({
       database: { databaseUrl: { kind: "value", value: DATABASE_URL } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       claim: { kind: "hardCap", leaseMs: 90_000 },
     });
 
     assert.equal(
       coreAppConfigJson(withoutLease),
-      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"prefetch_buffer":0,"resend_on_transient_error":false}`,
+      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"idempotency_key_horizon_micros":86400000000,"prefetch_buffer":0,"resend_on_transient_error":false}`,
     );
     assert.equal(
       coreAppConfigJson(withLease),
-      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"prefetch_buffer":0,"claim_lease_ms":90000,"resend_on_transient_error":false}`,
+      `{"database":{"database_url":"${DATABASE_URL}"},"database_outage_tolerance":{"kind":"none"},"idempotency_key_horizon_micros":86400000000,"prefetch_buffer":0,"claim_lease_ms":90000,"resend_on_transient_error":false}`,
     );
   });
 
@@ -245,6 +251,7 @@ describe("coreAppConfigJson", () => {
     const config = parsed({
       database: { databaseUrl: { kind: "value", value: DATABASE_URL } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       queueMode: "custom",
       customQueues: [{ name: "bulk" }],
     });
@@ -256,6 +263,7 @@ describe("coreAppConfigJson", () => {
     const config = parsed({
       database: { databaseUrl: { kind: "value", value: DATABASE_URL } },
       databaseOutageTolerance: OutageTolerance.none(),
+      idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
       retention: { queueRetention: { ["__proto__"]: { kind: "forever" } } },
     });
 
@@ -265,7 +273,7 @@ describe("coreAppConfigJson", () => {
 
 describe("queueSetup", () => {
   test("a config with no queue mode has the default queue", () => {
-    assert.deepEqual(queueSetup(parsed({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none() })), {
+    assert.deepEqual(queueSetup(parsed({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }) })), {
       kind: "default",
     });
   });
@@ -291,6 +299,6 @@ describe("queueSetup", () => {
 describe("resendOnTransientError", () => {
   test("the flag is the config's, and off when the config leaves it out", () => {
     assert.equal(resendOnTransientError(parsed(FULL_INPUT)), true);
-    assert.equal(resendOnTransientError(parsed({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none() })), false);
+    assert.equal(resendOnTransientError(parsed({ database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }) })), false);
   });
 });

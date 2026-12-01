@@ -44,12 +44,14 @@ Note that these are measurements at a reference shape on an entry-tier instance,
 ## Define a Task
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig, Ok, Result, TaskError
 
 app = Horsies(config=AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://...")),
 ))
 

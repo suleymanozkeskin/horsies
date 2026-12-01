@@ -34,6 +34,7 @@ const NATIVE_PAYLOAD: NativeTaskSendPayload = {
   enqueue_delay_seconds: 30,
   task_options: null,
   idempotency_key: "report:1",
+  idempotency_key_horizon_micros: 86_400_000_000,
   retention_class_key: DEFAULT_RETENTION_CLASS_KEY,
 };
 
@@ -49,6 +50,7 @@ function payloadFacts(payload: TaskSendPayload): ReadonlyArray<string | number |
     payload.enqueueDelaySeconds,
     payload.taskOptions,
     payload.idempotencyKey,
+    payload.idempotencyKeyHorizonMicros,
     payload.retentionClassKey,
   ];
 }
@@ -72,6 +74,7 @@ describe("taskSendPayloadFromNative", () => {
       30,
       null,
       "report:1",
+      86_400_000_000,
       "standard_30d",
     ]);
     expect(Object.isFrozen(payload)).toBe(true);

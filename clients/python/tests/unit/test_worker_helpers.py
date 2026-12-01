@@ -11,6 +11,7 @@ the task modules first.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 from types import SimpleNamespace
@@ -37,7 +38,7 @@ from horsies.core.worker.row_class import registered_task_classes
 def _app() -> Horsies:
     """An app that never connects."""
     return Horsies(
-        AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr('postgresql://u:p@localhost/db'))),
+        AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr('postgresql://u:p@localhost/db'))),
     )
 
 

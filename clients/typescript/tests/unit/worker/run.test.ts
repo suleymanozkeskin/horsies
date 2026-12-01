@@ -312,7 +312,7 @@ describe("the worker run", () => {
     const { deps, steps } = fakeDeps();
 
     const created = createHorsies(
-      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tracing: { kind: "otelTracing" }, tasks: [] },
+      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tracing: { kind: "otelTracing" }, tasks: [] },
       fakeEnvironment({ otelApi: () => ({ kind: "loaded", api: API }) }),
     );
 
@@ -328,7 +328,7 @@ describe("the worker run", () => {
 describe("the worker run of this process", () => {
   test("the run gets the core handle that Horsies.create built for the app", async () => {
     const handle = fakeCoreHandle();
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] }, fakeEnvironment({ handle }));
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [] }, fakeEnvironment({ handle }));
 
     if (!created.ok) {
       assert.fail("the app is created");
@@ -353,7 +353,7 @@ describe("the worker run of this process", () => {
   });
 
   test("the preparation gets the heap cap of the worker threads of the runtime of this process", () => {
-    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] }, fakeEnvironment());
+    const created = createHorsies({ database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [] }, fakeEnvironment());
 
     if (!created.ok) {
       assert.fail("the app is created");
@@ -392,7 +392,7 @@ describe("the worker run of this process", () => {
 
   test("the handle of an app without the addon is a defect", () => {
     const created = createHorsies(
-      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [] },
+      { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [] },
       fakeEnvironment({ mainThread: false }),
     );
 

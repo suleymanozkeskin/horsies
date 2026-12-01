@@ -82,6 +82,7 @@ List the tasks and the workflows in `Horsies.create`, then start the workflow:
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [validateOrder, reserveStock, chargePayment, sendReceipt],
   workflows: [fulfilOrder],
 });
@@ -459,6 +460,7 @@ const startReport = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [buildReport, startReport],
   workflows: [regionReport],
 });

@@ -296,6 +296,7 @@ DATABASE_URL=postgresql://... horsies worker myapp.instance:app --profile defaul
 Use in config:
 
 ```python
+from datetime import timedelta
 from horsies import OutageTolerance
 import os
 
@@ -303,6 +304,7 @@ from pydantic import SecretStr
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr(os.environ["DATABASE_URL"])),
 )
 ```

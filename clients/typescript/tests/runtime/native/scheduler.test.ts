@@ -191,6 +191,7 @@ describe("the scheduler area of the addon", () => {
     const defaultMode = JSON.stringify({
       database: { database_url: "postgresql://127.0.0.1:55432/horsies" },
       database_outage_tolerance: { kind: "none" },
+      idempotency_key_horizon_micros: 86_400_000_000,
     });
 
     assert.deepEqual(schedulerConfigFacts(defaultMode, ["default"]), {
@@ -202,6 +203,7 @@ describe("the scheduler area of the addon", () => {
     const customMode = JSON.stringify({
       database: { database_url: "postgresql://127.0.0.1:55432/horsies", retain_rerun_input_default: true },
       database_outage_tolerance: { kind: "none" },
+      idempotency_key_horizon_micros: 86_400_000_000,
       queue_mode: "custom",
       custom_queues: [{ name: "urgent", priority: 20 }],
       payload: { reject_bytes: 4096 },

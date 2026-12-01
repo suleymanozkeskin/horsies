@@ -12,6 +12,7 @@ the build run.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import threading
@@ -66,6 +67,7 @@ SEEN_LOCK = threading.Lock()
 APP: Final = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url=SecretStr(DB_URL)),
     ),

@@ -14,7 +14,7 @@ import uuid
 import asyncio
 import json
 from collections.abc import Callable, Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from contextlib import ExitStack
 from typing import Any, cast
@@ -73,6 +73,7 @@ def _app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr(
                     'postgresql://user:password@localhost/unused'
@@ -477,7 +478,7 @@ class TestResultWaitsInsideAnAsyncTask:
         is refused before it reads anything. ``send_async()`` still enqueues."""
         monkeypatch.setattr(process_role_module, '_role', ProcessRole.RUNS_NO_TASK_BODIES)
         app = Horsies(
-            AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))),
+            AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))),
         )
         broker = app.get_broker()
         enqueued: list[UUID] = []
@@ -541,7 +542,7 @@ class TestTheSendPathLeavesNoLoopTask:
         the send path of horsies must leave none. Up to ``enqueue_async``,
         which the test replaces, the send runs its real code."""
         app = Horsies(
-            AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))),
+            AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))),
         )
         broker = app.get_broker()
         enqueued: list[UUID] = []
@@ -617,6 +618,7 @@ class TestASelfCancel:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr(
                         'postgresql://user:password@localhost/unused'
@@ -684,6 +686,7 @@ class TestAGeneratorExitFromTheBody:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr(
                         'postgresql://user:password@localhost/unused'

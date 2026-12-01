@@ -127,7 +127,7 @@ function checkedOptions(vector: OptionsVector): NativeTaskOptions {
 
 /** The send rules of a config with only a database URL. */
 function sendRules(): NativeSendRules {
-  const config = parseAppConfig({ database: { databaseUrl: { kind: "value", value: UNUSED_DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none() }, () => undefined);
+  const config = parseAppConfig({ database: { databaseUrl: { kind: "value", value: UNUSED_DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }) }, () => undefined);
 
   if (!config.ok) {
     assert.fail(`the minimal config is refused: ${JSON.stringify(config.error)}`);

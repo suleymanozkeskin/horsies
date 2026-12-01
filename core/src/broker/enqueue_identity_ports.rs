@@ -84,7 +84,13 @@ async fn send_as(
             None,
             Some(send.task_id),
             None,
-            send.key,
+            match send.key {
+                Some(key) => crate::SendKey::Keyed {
+                    key,
+                    horizon: crate::test_support::TEST_KEY_HORIZON,
+                },
+                None => crate::SendKey::Unkeyed,
+            },
             EnqueueRetention::Default,
             Some(false),
             send_kind,
@@ -511,7 +517,7 @@ async fn a_new_row_stores_the_exact_version_one_fingerprint() {
             None,
             Some(task_id),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Default,
             None,
             SendKind::First,

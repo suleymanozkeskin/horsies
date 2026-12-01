@@ -38,6 +38,7 @@ WORKFLOW_NODE_TERMINAL_STATES  # frozenset({COMPLETED, FAILED, SKIPPED})
 `process` receives the `TaskOutcome` of `produce`: `Succeeded(value)` or `Failed(task_error)`. With the defaults, the node is SKIPPED when `produce` fails. With `allow_failed_dependencies=True`, it runs and receives `Failed(task_error)`. See [Upstream Failure and args_from](/horsies/concepts/workflows/workflow-semantics/#upstream-failure-and-args_from).
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from horsies import (
     Horsies,
@@ -55,6 +56,7 @@ from horsies import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),
@@ -476,6 +478,7 @@ result = workflow_context.result_for(key_a)
 For dynamic workflows where node references are not available inside the task function, construct a `NodeKey` from the string ID:
 
 ```python
+from datetime import timedelta
 from horsies import (
     Horsies,
     AppConfig, OutageTolerance,
@@ -492,6 +495,7 @@ from horsies import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),
@@ -560,6 +564,7 @@ def my_task(*, workflow_meta: WorkflowMetadata | None = None) -> Result[str, Tas
 `args_from` delivers the upstream task's `TaskOutcome[T, TaskError]`, not the raw `T`:
 
 ```python
+from datetime import timedelta
 from horsies import (
     Horsies,
     AppConfig, OutageTolerance,
@@ -576,6 +581,7 @@ from horsies import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

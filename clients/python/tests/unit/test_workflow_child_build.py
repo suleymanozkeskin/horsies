@@ -7,6 +7,7 @@ the error that the node stores. The child spec source answers the core's
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 import uuid
@@ -47,6 +48,7 @@ pytestmark = [pytest.mark.unit]
 APP = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url=SecretStr('postgresql://u@127.0.0.1:1/unused')),
     ),

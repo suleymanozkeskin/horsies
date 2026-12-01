@@ -1,6 +1,7 @@
 """App instance for e2e retry precedence and exception-name collision tests."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 from enum import Enum
@@ -21,6 +22,7 @@ DB_URL = e2e_database_url()
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     exception_mapper={
         ValueError: 'GLOBAL_VALUE_ERROR',

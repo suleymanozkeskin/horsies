@@ -50,6 +50,10 @@
 //!   functions the writer's release line. Version 1013
 //!   (`1013_installation.sql`) adds the installation id of the database
 //!   (`horsies_installation`) and its reset (`horsies_reset_installation`).
+//!   Version 1014 (`1014_key_horizon.sql`) admits a key reservation window
+//!   up to 1825 days, in the key claim and in the CHECK of the table (added
+//!   `NOT VALID`); version 1015 (`1015_key_horizon_validate.sql`) validates
+//!   that CHECK in its own transaction.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -250,12 +254,20 @@ pub(crate) const RELEASE_LINE_MIGRATION_VERSION: i64 = 1012;
 /// and its reset (`core/migrations/1013_installation.sql`).
 pub(crate) const INSTALLATION_MIGRATION_VERSION: i64 = 1013;
 
+/// The migration that admits a key reservation window up to 1825 days
+/// (`core/migrations/1014_key_horizon.sql`).
+pub(crate) const KEY_HORIZON_MIGRATION_VERSION: i64 = 1014;
+
+/// The migration that validates the key reservation window CHECK of
+/// migration 1014 (`core/migrations/1015_key_horizon_validate.sql`).
+pub(crate) const KEY_HORIZON_VALIDATE_MIGRATION_VERSION: i64 = 1015;
+
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 13] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 15] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -320,6 +332,16 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 13] = [
         INSTALLATION_MIGRATION_VERSION,
         "1013_installation.sql",
         include_str!("../../migrations/1013_installation.sql"),
+    ),
+    (
+        KEY_HORIZON_MIGRATION_VERSION,
+        "1014_key_horizon.sql",
+        include_str!("../../migrations/1014_key_horizon.sql"),
+    ),
+    (
+        KEY_HORIZON_VALIDATE_MIGRATION_VERSION,
+        "1015_key_horizon_validate.sql",
+        include_str!("../../migrations/1015_key_horizon_validate.sql"),
     ),
 ];
 
@@ -485,7 +507,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 14] = [
+const MIGRATION_SOURCES: [MigrationSource; 16] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -715,6 +737,39 @@ const MIGRATION_SOURCES: [MigrationSource; 14] = [
         version: LATER_MIGRATION_FILES[12].0,
         description: "installation",
         script: SqlScript::new("migration_1013_installation", LATER_MIGRATION_FILES[12].2),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It replaces horsies_key_reservation_claim in place (the window bound)
+    // and replaces the CHECK horsies_key_reservations_window_range (dropped,
+    // then added NOT VALID; migration 1015 validates it). Online: the DROP
+    // and the ADD ... NOT VALID hold ACCESS EXCLUSIVE for a catalog change
+    // only; no row is read.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[13].0,
+        description: "key horizon",
+        script: SqlScript::new("migration_1014_key_horizon", LATER_MIGRATION_FILES[13].2),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It validates the CHECK horsies_key_reservations_window_range of
+    // migration 1014, in its own transaction. Online: VALIDATE CONSTRAINT
+    // reads the rows under SHARE UPDATE EXCLUSIVE, which keyed sends pass.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[14].0,
+        description: "key horizon validate",
+        script: SqlScript::new(
+            "migration_1015_key_horizon_validate",
+            LATER_MIGRATION_FILES[14].2,
+        ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
         locking: MigrationLocking::Online,

@@ -7,6 +7,7 @@ readers get members back. A task that returns `TaskError` keeps `str` codes.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 import uuid
@@ -64,6 +65,7 @@ class OtherCode(Enum):
 def _app(mapper: dict[type[BaseException], str] | None = None) -> Horsies:
     return Horsies(AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)),
         exception_mapper=mapper or {},
     ))

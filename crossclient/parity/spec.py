@@ -40,6 +40,15 @@ SHARED_TIMEOUT_MS: Final = 30_000
 
 DRAIN_TIMEOUT: Final = timedelta(seconds=5)
 
+TASK_KEY_HORIZON: Final = timedelta(days=3)
+"""The key horizon of `parity.add_task_horizon` (Rust: `TASK_KEY_HORIZON_DAYS`):
+not the app's 1 day, so a send that takes the task's horizon shows its level."""
+
+SEND_KEY_HORIZON: Final = timedelta(hours=36, microseconds=500)
+"""The key horizon that a send of the key-level scenario names (Rust:
+`SEND_KEY_HORIZON_MICROS`): not the app's or the task's, and not a whole
+second, so the stored window shows the microsecond."""
+
 
 class ParityCode(str, Enum):
     """The codes of the parity tasks' own errors (Rust `ParityCode`,

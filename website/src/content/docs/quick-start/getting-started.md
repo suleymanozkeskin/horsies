@@ -25,6 +25,7 @@ Prebuilt wheels are for Linux x86_64 and aarch64 (`manylinux_2_28`) and macOS ar
 Create `instance.py`:
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from horsies import (
     Horsies,
@@ -41,6 +42,7 @@ from horsies import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

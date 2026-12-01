@@ -283,6 +283,7 @@ mod tests {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let starter = WorkflowStarter::of(&app);

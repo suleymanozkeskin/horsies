@@ -487,7 +487,7 @@ async fn a_delayed_send_stamps_the_mapped_period_class() {
             None,
             None,
             Some(60),
-            None,
+            crate::SendKey::Unkeyed,
             retention.resolve_queue_retention("bulk"),
             None,
             SendKind::First,

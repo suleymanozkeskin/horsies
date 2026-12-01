@@ -1,4 +1,4 @@
-// expect: TS2322 at 15
+// expect: TS2322 at 16
 // A schedule entry is made by `taskSchedule`, which checks its input against its task: a plain object is no entry.
 
 import { defineTask, type HorsiesConfig, OutageTolerance } from "../../../horsies/src/index.ts";
@@ -9,6 +9,7 @@ const buildReport = defineTask({ name: "build_report", input: { format: h.string
 export const config: HorsiesConfig = {
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [buildReport],
   schedule: {
     schedules: [

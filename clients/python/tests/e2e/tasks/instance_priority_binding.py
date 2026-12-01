@@ -6,6 +6,7 @@ plus a 'ctrl' queue for the worker readiness probe (kept off the serial slot).
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 
@@ -23,6 +24,7 @@ DB_URL = e2e_database_url()
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         # Single slot forces serialized claim order on this queue.

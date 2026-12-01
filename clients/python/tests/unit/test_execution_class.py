@@ -58,6 +58,7 @@ def _app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr(
                     'postgresql://user:pass@127.0.0.1:1/none'
@@ -331,11 +332,12 @@ class TestDeclarationsThatAreRefused:
                 """
                 from pydantic import SecretStr
 
+                from datetime import timedelta
                 from horsies.core.models.outage_tolerance import OutageTolerance
                 from horsies import AppConfig, Execution, Horsies, PostgresConfig
                 from horsies import Ok, Result, TaskError
 
-                app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(
+                app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(
                     database_url=SecretStr(
                         'postgresql://user:pass@127.0.0.1:1/none',
                     ),

@@ -5,6 +5,7 @@ The spec checks read the signature of the task function. They must read an
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import pytest
 from pydantic import SecretStr
@@ -28,6 +29,7 @@ def _app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr(
                     'postgresql://user:password@localhost/unused'

@@ -32,7 +32,7 @@ import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts
 /** An app of `ping`, with no implementation, in a process started as `<entry> scheduler`: its sends start suppressed. */
 function unimplementedSchedulerApp(): Horsies {
   const created = createHorsies(
-    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [ping] },
+    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [ping] },
     fakeEnvironment({ start: { argumentAfterScript: "scheduler", seatIsolate: false } }),
   );
 

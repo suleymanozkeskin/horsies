@@ -220,6 +220,7 @@ async fn the_app_rerun_stores_the_carrier_of_the_current_span() {
     let app = Horsies::new(AppConfig::from_database_url(
         database.url(),
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .unwrap();
 

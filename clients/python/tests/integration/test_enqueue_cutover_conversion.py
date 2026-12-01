@@ -27,6 +27,7 @@ from horsies.core.brokers.result_types import (
 )
 from tests.task_ids import mint_task_id, uuid7_birth_at
 from horsies.core.types.result import is_err, is_ok
+from horsies.core.models.key_horizon import SendKey
 from tests.broker_resources_support import current_resources
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -144,7 +145,7 @@ async def enqueue_keyed(
         send_kind=SendKind.FIRST,
         input_json=send.input_json,
         sent_at=send.sent_at,
-        idempotency_key=key,
+        idempotency_key=SendKey(key=key, horizon_micros=86_400_000_000),
     )
 
 

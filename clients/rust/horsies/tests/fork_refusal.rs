@@ -186,6 +186,7 @@ fn every_call_family_panics_in_a_fork() {
     let app = Horsies::new(AppConfig::from_database_url(
         "postgresql://127.0.0.1:1/fork_refusal",
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .expect("build the app");
     let _runtime = process_runtime().expect("start the core's process runtime");

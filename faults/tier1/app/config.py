@@ -472,12 +472,14 @@ def build_app_config(
     if timing.name == 'default-bounds':
         return AppConfig(
             database_outage_tolerance=timing.outage_tolerance(),
+            idempotency_key_horizon=timedelta(days=1),
             database=database,
             worker_profiles=fault_worker_profiles(timing),
         )
 
     return AppConfig(
         database_outage_tolerance=timing.outage_tolerance(),
+        idempotency_key_horizon=timedelta(days=1),
         database=database,
         claim_lease_ms=timing.claim_lease_ms,
         max_claim_renew_age_ms=timing.max_claim_renew_age_ms,

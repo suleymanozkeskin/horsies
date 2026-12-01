@@ -36,7 +36,6 @@ from horsies._core import (
     RuntimeStartFailed,
     TooManyPendingCalls,
 )
-from horsies.core.history.identity.keys import IDEMPOTENCY_WINDOW_DEFAULT
 from horsies.core.logging import get_logger
 from horsies.core.manifest import to_producer_manifest
 from horsies.core.models.broker import PostgresConfig
@@ -105,7 +104,6 @@ def observe_only_handle(database: PostgresConfig) -> CoreHandle:
             to_producer_manifest(
                 database,
                 schema='OBSERVE_ONLY',
-                idempotency_reservation_window=IDEMPOTENCY_WINDOW_DEFAULT,
             ),
         ),
         pool_profile='PRODUCER',

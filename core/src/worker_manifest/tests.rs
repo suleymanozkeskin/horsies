@@ -84,8 +84,7 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "tcp_user_timeout": {"kind": "AFTER", "milliseconds": 30000}
         },
         "send": {
-            "retain_rerun_input_default": true,
-            "idempotency_reservation_window": 60_000_000
+            "retain_rerun_input_default": true
         },
         "profiles": profiles,
         "profile": request,
@@ -120,6 +119,7 @@ pub(crate) fn manifest(profiles: &Value, request: &Value) -> Value {
             "duration_ms": 60_000,
             "held_results_budget_bytes": 268_435_456
         },
+        "idempotency_key_horizon": 86_400_000_000_u64,
         "tasks": {
             "app.tasks.add": {"execution": "ISOLATED", "error_codes": []},
             "app.tasks.fetch": {
@@ -981,6 +981,7 @@ fn a_missing_section_is_refused() {
         "resilience",
         "payload",
         "outage_tolerance",
+        "idempotency_key_horizon",
     ] {
         let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
         let removed = document
@@ -1088,6 +1089,25 @@ fn the_outage_tolerance_section_maps_to_the_config_and_refuses_each_bound() {
         });
         let path = refused_path(&document);
         assert!(path.starts_with("outage_tolerance"), "{path} ({field})");
+    }
+}
+
+/// The app's key horizon reaches the worker's config, and a horizon outside
+/// 1 microsecond to 1825 days is refused with its path.
+#[test]
+fn the_key_horizon_maps_to_the_config_and_refuses_each_bound() {
+    let mut document = manifest(&json!({"batch": full_profile()}), &named("batch"));
+    assert_eq!(
+        parsed(&document).idempotency_key_horizon,
+        crate::KeyHorizon::from_days(1).expect("one day is a horizon"),
+    );
+    for refused in [0_u64, crate::KEY_HORIZON_MAX_MICROS + 1] {
+        document["idempotency_key_horizon"] = json!(refused);
+        assert_eq!(
+            refused_path(&document),
+            "idempotency_key_horizon",
+            "{refused}"
+        );
     }
 }
 

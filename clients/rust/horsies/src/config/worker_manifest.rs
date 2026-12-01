@@ -117,6 +117,7 @@ pub(crate) fn worker_manifest(
         resilience,
         payload,
         outage_tolerance,
+        idempotency_key_horizon: config.idempotency_key_horizon,
         tasks: task_records(tasks),
         handlers,
         worker_ended_spans,
@@ -303,6 +304,7 @@ mod tests {
         let mut config = AppConfig::from_database_url(
             "postgresql://app@db.example/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         );
         config.worker_profiles.insert("web".to_owned(), profile());
         config

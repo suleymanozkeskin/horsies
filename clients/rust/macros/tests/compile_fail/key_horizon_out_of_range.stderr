@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: idempotency_key_horizon of task 'receipt' is outside 1 microsecond to 1825 days
+ --> tests/compile_fail/key_horizon_out_of_range.rs:3:45
+  |
+3 | #[task("receipt", idempotency_key_horizon = KeyHorizon::from_days(1826))]
+  |                                             ^^^^^^^^^^ evaluation of `receipt::KEY_HORIZON` failed here

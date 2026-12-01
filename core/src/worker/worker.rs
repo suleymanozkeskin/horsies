@@ -2831,6 +2831,7 @@ mod tests {
             AppConfig::from_database_url(
                 "postgresql://horsies@127.0.0.1:1/horsies",
                 crate::OutageTolerance::none(),
+                crate::test_support::TEST_KEY_HORIZON,
             ),
             WorkerConfig::default(),
         );
@@ -2866,6 +2867,7 @@ mod tests {
             AppConfig::from_database_url(
                 "postgresql://horsies@127.0.0.1:1/horsies",
                 crate::OutageTolerance::none(),
+                crate::test_support::TEST_KEY_HORIZON,
             ),
             WorkerConfig {
                 queues: vec!["listener_boot_q".to_owned()],
@@ -3518,7 +3520,11 @@ mod tests {
                 crate::ClientFamily::Rust,
             )),
             crate::test_support::child_specs::no_child_specs(),
-            AppConfig::from_database_url(url, crate::OutageTolerance::none()),
+            AppConfig::from_database_url(
+                url,
+                crate::OutageTolerance::none(),
+                crate::test_support::TEST_KEY_HORIZON,
+            ),
             WorkerConfig::default(),
             SelectedProfile {
                 name: "default".to_owned(),
@@ -3550,7 +3556,11 @@ mod tests {
                 crate::ClientFamily::Rust,
             )),
             crate::test_support::child_specs::no_child_specs(),
-            AppConfig::from_database_url(url, crate::OutageTolerance::none()),
+            AppConfig::from_database_url(
+                url,
+                crate::OutageTolerance::none(),
+                crate::test_support::TEST_KEY_HORIZON,
+            ),
             WorkerConfig::default(),
             SelectedProfile {
                 name: "empty".to_owned(),
@@ -3596,7 +3606,11 @@ mod tests {
                     crate::ClientFamily::Rust,
                 )),
                 crate::test_support::child_specs::no_child_specs(),
-                AppConfig::from_database_url(url, crate::OutageTolerance::none()),
+                AppConfig::from_database_url(
+                    url,
+                    crate::OutageTolerance::none(),
+                    crate::test_support::TEST_KEY_HORIZON,
+                ),
                 WorkerConfig::default(),
                 SelectedProfile {
                     name: name.to_owned(),
@@ -4362,6 +4376,7 @@ mod tests {
         let mut app_config = AppConfig::from_database_url(
             "postgresql://unused/test",
             crate::OutageTolerance::none(),
+            crate::test_support::TEST_KEY_HORIZON,
         );
         assert_eq!(app_config.claim_lease_ms, None);
         assert_eq!(
@@ -5832,6 +5847,7 @@ mod tests {
 
         AppConfig {
             database_outage_tolerance: crate::OutageTolerance::none(),
+            idempotency_key_horizon: crate::test_support::TEST_KEY_HORIZON,
             payload: crate::core::config::payload::PayloadPolicy::default(),
             queue_mode: QueueMode::Default,
             custom_queues: None,

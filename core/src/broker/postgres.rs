@@ -9,9 +9,7 @@ use crate::core::history::enqueue::{
     parse_optional_object, prepare_enqueue_facts, EnqueuePreparationError, PreparedEnqueueFacts,
     SendPart,
 };
-use crate::core::history::identity::keys::{
-    reservation_window_micros, IDEMPOTENCY_WINDOW_DEFAULT_HOURS, IDEMPOTENCY_WINDOW_DEFAULT_MICROS,
-};
+use crate::core::history::identity::key_horizon::{check_key_horizon, SendKey};
 use crate::core::history::reads::detail::{HistoryTaskDetail, TaskAbsenceReason, TaskDetailResult};
 use crate::core::history::reads::result::{
     HistoryResultPayload, HistoryTaskResult, TaskResultRead,
@@ -144,10 +142,22 @@ mod sent_input_tests {
 mod checked_send_tests {
     use super::*;
     use crate::broker::error::EnqueueRefusalCause;
+    use crate::core::history::identity::key_horizon::KeyHorizon;
 
     const TASK_ID: Uuid = Uuid::from_u128(7);
 
-    fn checked(idempotency_key: Option<&str>) -> Result<CheckedSend<'static>, BrokerError> {
+    fn one_day() -> KeyHorizon {
+        KeyHorizon::from_days(1).expect("one day is a horizon")
+    }
+
+    fn keyed(key: &str, horizon: KeyHorizon) -> SendKey<'_> {
+        SendKey::Keyed { key, horizon }
+    }
+
+    fn checked_send(
+        key: SendKey<'_>,
+        retention: EnqueueRetention,
+    ) -> Result<CheckedSend<'static>, BrokerError> {
         CheckedSend::check(
             "send.task",
             "{}",
@@ -159,10 +169,18 @@ mod checked_send_tests {
             None,
             Some(TASK_ID),
             None,
-            idempotency_key,
-            EnqueueRetention::Forever,
+            key,
+            retention,
             false,
         )
+    }
+
+    fn checked(idempotency_key: Option<&str>) -> Result<CheckedSend<'static>, BrokerError> {
+        let key = match idempotency_key {
+            Some(key) => keyed(key, one_day()),
+            None => SendKey::Unkeyed,
+        };
+        checked_send(key, EnqueueRetention::Forever)
     }
 
     fn checked_with_priority(priority: i32) -> Result<CheckedSend<'static>, BrokerError> {
@@ -177,7 +195,7 @@ mod checked_send_tests {
             None,
             Some(TASK_ID),
             None,
-            None,
+            SendKey::Unkeyed,
             EnqueueRetention::Forever,
             false,
         )
@@ -267,6 +285,51 @@ mod checked_send_tests {
             checked(None).expect("an unkeyed send passes").task_id(),
             TASK_ID
         );
+    }
+
+    /// The send binds the horizon that the levels resolved, and an unkeyed
+    /// send binds no window.
+    #[test]
+    fn the_send_binds_its_resolved_horizon() {
+        let three_days = KeyHorizon::from_days(3).expect("three days is a horizon");
+        let send = checked_send(keyed("receipt:42", three_days), EnqueueRetention::Default)
+            .expect("three days is inside the 30-day default");
+        assert_eq!(send.key.columns().2, Some(three_days.micros_as_i64()));
+        let unkeyed = checked_send(SendKey::Unkeyed, EnqueueRetention::Default)
+            .expect("an unkeyed send passes");
+        assert_eq!(unkeyed.key.columns(), ("UNKEYED", None, None));
+    }
+
+    /// A horizon above the period of the send's class is refused before any
+    /// I/O with the rule text: the send answers `VALIDATION_FAILED`, and
+    /// nothing is written. A horizon at the period passes.
+    #[test]
+    fn a_horizon_above_the_class_period_is_refused_by_the_check() {
+        let seven_days = EnqueueRetention::Period(
+            crate::core::history::periods::RetentionDays::parse_period(chrono::Duration::days(7))
+                .expect("seven days is a period"),
+        );
+        let at_period = KeyHorizon::from_days(7).expect("seven days is a horizon");
+        assert!(checked_send(keyed("k", at_period), seven_days).is_ok());
+        let above = KeyHorizon::from_micros(at_period.micros() + 1).expect("inside the bounds");
+        match checked_send(keyed("k", above), seven_days) {
+            Err(BrokerError::EnqueueContract(refusal)) => {
+                assert_eq!(refusal.part, SendPart::Input);
+                assert!(
+                    refusal.message.contains("standard_7d"),
+                    "{}",
+                    refusal.message
+                );
+            }
+            Err(other) => panic!("a horizon above the period gave {other}"),
+            Ok(send) => panic!("a horizon above the period passed: {send:?}"),
+        }
+        let thirty_one_days = KeyHorizon::from_days(31).expect("inside the bounds");
+        assert!(matches!(
+            checked_send(keyed("k", thirty_one_days), EnqueueRetention::Default),
+            Err(BrokerError::EnqueueContract(_))
+        ));
+        assert!(checked_send(keyed("k", thirty_one_days), EnqueueRetention::Forever).is_ok());
     }
 }
 
@@ -786,8 +849,7 @@ impl SendCommand {
 
 /// One send after every refusal that needs no connection: the values that
 /// [`PostgresBroker::enqueue_checked`] binds to `horsies_enqueue_task`,
-/// except the key's reservation window, which is the broker's. It borrows
-/// the texts of the send. Only [`CheckedSend::check`] builds it, with no
+/// with the key's digest and horizon. It borrows the texts of the send. Only [`CheckedSend::check`] builds it, with no
 /// trace carrier; [`CheckedSend::with_trace`] sets one.
 #[derive(Debug, Clone)]
 pub struct CheckedSend<'a> {
@@ -802,6 +864,7 @@ pub struct CheckedSend<'a> {
     sent_at: DateTime<Utc>,
     max_retries: i32,
     facts: PreparedEnqueueFacts,
+    key: EnqueueKey,
     trace: StoredTrace,
 }
 
@@ -817,7 +880,9 @@ impl<'a> CheckedSend<'a> {
     /// whole-microsecond form; and the facts of the row
     /// (`prepare_enqueue_facts`): the strict JSON rule, the execution
     /// class, the command fingerprint and the scope of the idempotency key;
-    /// then a shared class with no `timeout_ms` (`check_new_send_timeout`).
+    /// then a shared class with no `timeout_ms` (`check_new_send_timeout`);
+    /// then a key horizon above the period of the send's retention class
+    /// (`check_key_horizon`).
     /// A send with no id mints it here. `retain_rerun_input` is resolved:
     /// the send's choice, or the default of the handle. Touches no
     /// database; reads the clock.
@@ -836,7 +901,7 @@ impl<'a> CheckedSend<'a> {
         task_options: Option<&'a str>,
         predetermined_task_id: Option<Uuid>,
         enqueue_delay_seconds: Option<i64>,
-        idempotency_key: Option<&str>,
+        key: SendKey<'_>,
         retention: EnqueueRetention,
         retain_rerun_input: bool,
     ) -> Result<Self, BrokerError> {
@@ -879,10 +944,11 @@ impl<'a> CheckedSend<'a> {
             task_options,
             Some(&retention_class_key),
             retain_rerun_input,
-            idempotency_key,
+            key.text(),
         )
         .map_err(|error| BrokerError::EnqueueContract(EnqueueRefusal::from(error)))?;
         check_new_send_timeout(facts.execution, options.as_ref())?;
+        let key = enqueue_key(task_name, key, facts.idempotency_key_digest, retention)?;
         Ok(Self {
             task_id,
             task_name,
@@ -895,6 +961,7 @@ impl<'a> CheckedSend<'a> {
             sent_at,
             max_retries,
             facts,
+            key,
             trace: StoredTrace::NoCarrier,
         })
     }
@@ -915,6 +982,36 @@ impl<'a> CheckedSend<'a> {
     /// check.
     pub fn task_id(&self) -> Uuid {
         self.task_id
+    }
+}
+
+/// The key that a checked send binds: no key, or the scoped key `digest`
+/// with the horizon of `key`, which must be at most the period of
+/// `retention` ([`check_key_horizon`]). `digest` is the digest of the key of
+/// `key` (`prepare_enqueue_facts`). Pure.
+///
+/// Errors: `EnqueueContract` with the rule text of the horizon refusal; the
+/// send maps it to `VALIDATION_FAILED`. Nothing is written.
+fn enqueue_key(
+    task_name: &str,
+    key: SendKey<'_>,
+    digest: Option<[u8; 32]>,
+    retention: EnqueueRetention,
+) -> Result<EnqueueKey, BrokerError> {
+    match (key, digest) {
+        (SendKey::Unkeyed, None) => Ok(EnqueueKey::Unkeyed),
+        (SendKey::Keyed { horizon, .. }, Some(digest)) => {
+            let horizon = check_key_horizon(task_name, horizon, retention).map_err(|refused| {
+                BrokerError::EnqueueContract(EnqueueRefusal::by_rule(
+                    SendPart::Input,
+                    refused.to_string(),
+                ))
+            })?;
+            Ok(EnqueueKey::Keyed { digest, horizon })
+        }
+        (SendKey::Unkeyed, Some(_)) | (SendKey::Keyed { .. }, None) => {
+            unreachable!("prepare_enqueue_facts digests a key exactly when the send has one")
+        }
     }
 }
 
@@ -942,7 +1039,6 @@ pub struct PostgresBroker {
     statement_log: StatementLog,
     pgbouncer_transaction_mode: bool,
     retain_rerun_input_default: bool,
-    idempotency_reservation_window_micros: i64,
     listener: ProcessListener,
     schema_initialized: tokio::sync::OnceCell<()>,
     schema_initialization_mode: SchemaInitializationMode,
@@ -1028,7 +1124,6 @@ impl PostgresBroker {
             statement_log: StatementLog::Off,
             pgbouncer_transaction_mode: false,
             retain_rerun_input_default: false,
-            idempotency_reservation_window_micros: IDEMPOTENCY_WINDOW_DEFAULT_MICROS,
             listener,
             schema_initialized: tokio::sync::OnceCell::new(),
             schema_initialization_mode,
@@ -1041,31 +1136,16 @@ impl PostgresBroker {
     }
 
     /// Construct a test broker of `family` on the test database of `url`
-    /// with an explicit keyed-enqueue reservation window. `None` selects the
-    /// 24-hour contract default.
-    #[cfg(test)]
-    pub fn from_test_url_with_idempotency_reservation_window(
-        url: &str,
-        window: Option<chrono::Duration>,
-        family: ClientFamily,
-    ) -> Result<Self, BrokerError> {
-        Self::from_test_url_with_enqueue_policy(url, false, window, family)
-    }
-
-    /// Construct a test broker of `family` on the test database of `url`
-    /// with both enqueue-time broker policies.
+    /// with the rerun-input default `retain_rerun_input_default`.
     #[cfg(test)]
     pub fn from_test_url_with_enqueue_policy(
         url: &str,
         retain_rerun_input_default: bool,
-        window: Option<chrono::Duration>,
         family: ClientFamily,
-    ) -> Result<Self, BrokerError> {
-        let micros = idempotency_reservation_window_micros(window)?;
+    ) -> Self {
         let mut broker = Self::from_test_url(url, family);
         broker.retain_rerun_input_default = retain_rerun_input_default;
-        broker.idempotency_reservation_window_micros = micros;
-        Ok(broker)
+        broker
     }
 
     /// Connect using a raw database URL, for a client of `family`.
@@ -1191,7 +1271,6 @@ impl PostgresBroker {
             statement_log: StatementLog::from_echo(config.echo),
             pgbouncer_transaction_mode: config.pgbouncer_transaction_mode,
             retain_rerun_input_default: config.retain_rerun_input_default,
-            idempotency_reservation_window_micros: IDEMPOTENCY_WINDOW_DEFAULT_MICROS,
             listener: ProcessListener::on_session_url(
                 config.effective_session_database_url(),
                 config.socket_settings(),
@@ -1206,44 +1285,24 @@ impl PostgresBroker {
         })
     }
 
-    /// Connect a broker of `family` with an explicit keyed-enqueue
-    /// reservation window. Validation happens before any database connection
-    /// is attempted.
-    pub async fn connect_with_idempotency_reservation_window(
-        config: &PostgresConfig,
-        window: Option<chrono::Duration>,
-        family: ClientFamily,
-    ) -> Result<Self, BrokerError> {
-        let micros = idempotency_reservation_window_micros(window)?;
-        let mut broker = Self::connect_with(config, family).await?;
-        broker.idempotency_reservation_window_micros = micros;
-        Ok(broker)
-    }
-
-    /// Connect a broker of `family` with the schema behaviour and the
-    /// keyed-enqueue reservation window of a client manifest, with the pools
-    /// of `profile`: a producer, a worker process (the main URL pool keeps
-    /// [`crate::db::WORKER_RESERVED_CONNECTIONS`] free from batch checkouts), or a
-    /// worker's child. The window is checked before any database connection
-    /// is attempted.
+    /// Connect a broker of `family` with the schema behaviour of a client
+    /// manifest, with the pools of `profile`: a producer, a worker process
+    /// (the main URL pool keeps [`crate::db::WORKER_RESERVED_CONNECTIONS`]
+    /// free from batch checkouts), or a worker's child.
     pub async fn connect_with_policies(
         config: &PostgresConfig,
         schema_initialization_mode: SchemaInitializationMode,
-        window: chrono::Duration,
         profile: PoolProfile,
         family: ClientFamily,
     ) -> Result<Self, BrokerError> {
-        let micros = idempotency_reservation_window_micros(Some(window))?;
-        let mut broker = Self::connect_with_profile(
+        Self::connect_with_profile(
             config,
             schema_initialization_mode,
             profile,
             LoopWork::NoLoops,
             family,
         )
-        .await?;
-        broker.idempotency_reservation_window_micros = micros;
-        Ok(broker)
+        .await
     }
 
     /// Install the schema: run the embedded migrations that the database
@@ -1728,7 +1787,7 @@ impl PostgresBroker {
         task_options: Option<&str>,
         predetermined_task_id: Option<Uuid>,
         enqueue_delay_seconds: Option<i64>,
-        idempotency_key: Option<&str>,
+        key: SendKey<'_>,
         retention: EnqueueRetention,
         retain_rerun_input: Option<bool>,
         send_kind: SendKind,
@@ -1744,7 +1803,7 @@ impl PostgresBroker {
             task_options,
             predetermined_task_id,
             enqueue_delay_seconds,
-            idempotency_key,
+            key,
             retention,
             retain_rerun_input.unwrap_or(self.retain_rerun_input_default),
         )?;
@@ -1753,8 +1812,8 @@ impl PostgresBroker {
 
     /// Write one checked send ([`CheckedSend::check`]): the client family
     /// check, then one `horsies_enqueue_task` statement in autocommit on the
-    /// main core pool, checked out as batch work, with the broker's key
-    /// reservation window. Returns the id of the task that holds the send,
+    /// main core pool, checked out as batch work, with the send's key
+    /// horizon as the reservation window. Returns the id of the task that holds the send,
     /// as [`PostgresBroker::enqueue`].
     ///
     /// Errors: those of [`PostgresBroker::enqueue`] after its check:
@@ -1771,10 +1830,7 @@ impl PostgresBroker {
         send: &CheckedSend<'_>,
         send_kind: SendKind,
     ) -> Result<Uuid, BrokerError> {
-        let key = EnqueueKey::of(
-            send.facts.idempotency_key_digest,
-            self.idempotency_reservation_window_micros,
-        );
+        let key = send.key;
         self.ensure_client_family_for_write().await?;
         let (open, _write) = self.core.pools_for_write()?;
 
@@ -2738,21 +2794,6 @@ impl PostgresBroker {
     }
 }
 
-/// The keyed-send reservation window in microseconds, the unit of the
-/// `interval` that the key claim stores. `None` selects the 24-hour default.
-///
-/// Errors: [`BrokerError::InvalidIdempotencyReservationWindow`] for a window
-/// that is not positive, is over 30 days, or is not a whole number of
-/// microseconds.
-fn idempotency_reservation_window_micros(
-    window: Option<chrono::Duration>,
-) -> Result<i64, BrokerError> {
-    let window =
-        window.unwrap_or_else(|| chrono::Duration::hours(IDEMPOTENCY_WINDOW_DEFAULT_HOURS));
-    reservation_window_micros(window)
-        .map_err(|error| BrokerError::InvalidIdempotencyReservationWindow(error.to_string()))
-}
-
 /// The rerun error of a client-family check that did not pass.
 fn rerun_family_error(error: FamilyCheckError) -> RerunError {
     match error {
@@ -3427,44 +3468,6 @@ mod tests {
         let mode = broker.result_wait_mode(Uuid::from_u128(7)).await;
         assert!(matches!(mode, ResultWaitMode::Polling));
         assert_eq!(mode.repoll_interval(), TASK_RESULT_REPOLL_POLLING);
-    }
-
-    #[test]
-    fn idempotency_reservation_window_defaults_and_bounds_are_exact() {
-        assert_eq!(
-            idempotency_reservation_window_micros(None).unwrap(),
-            86_400_000_000
-        );
-        assert_eq!(
-            idempotency_reservation_window_micros(Some(chrono::Duration::days(30))).unwrap(),
-            2_592_000_000_000,
-        );
-        assert_eq!(
-            idempotency_reservation_window_micros(Some(chrono::Duration::milliseconds(1_500)))
-                .unwrap(),
-            1_500_000,
-        );
-        assert_eq!(
-            idempotency_reservation_window_micros(Some(chrono::Duration::milliseconds(500)))
-                .unwrap(),
-            500_000,
-        );
-        for invalid in [
-            chrono::Duration::zero(),
-            chrono::Duration::seconds(-1),
-            chrono::Duration::nanoseconds(1_500),
-        ] {
-            assert!(matches!(
-                idempotency_reservation_window_micros(Some(invalid)),
-                Err(BrokerError::InvalidIdempotencyReservationWindow(_)),
-            ));
-        }
-        assert!(matches!(
-            idempotency_reservation_window_micros(Some(
-                chrono::Duration::days(30) + chrono::Duration::microseconds(1),
-            )),
-            Err(BrokerError::InvalidIdempotencyReservationWindow(_)),
-        ));
     }
 
     /// The list rules (equal deadline is expired; the stale verdict) live in
@@ -5287,7 +5290,7 @@ mod enqueue_task_options_tests {
                 Some(options.as_str()),
                 Some(Uuid::from_u128(7)),
                 None,
-                None,
+                crate::SendKey::Unkeyed,
                 retention,
                 retain_rerun_input,
             )
@@ -5350,7 +5353,7 @@ mod enqueue_task_options_tests {
             Some(""),
             Some(Uuid::from_u128(7)),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Forever,
             false,
         )
@@ -5402,7 +5405,7 @@ mod enqueue_task_options_tests {
             Some(options),
             Some(Uuid::from_u128(7)),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Forever,
             false,
         )
@@ -5466,7 +5469,7 @@ mod enqueue_task_options_tests {
             Some(options),
             Some(Uuid::from_u128(1)),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Forever,
             false,
         )
@@ -5591,7 +5594,7 @@ mod checked_send_trace_tests {
             None,
             Some(Uuid::from_u128(7)),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Forever,
             false,
         )
@@ -5708,7 +5711,7 @@ mod client_family_tests {
                 None,
                 Some(task_id),
                 None,
-                None,
+                crate::SendKey::Unkeyed,
                 EnqueueRetention::Default,
                 None,
                 SendKind::First,
@@ -5795,7 +5798,7 @@ mod client_family_tests {
                     None,
                     Some(task_id),
                     None,
-                    None,
+                    crate::SendKey::Unkeyed,
                     EnqueueRetention::Default,
                     None,
                     SendKind::First,

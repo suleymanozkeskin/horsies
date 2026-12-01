@@ -7,6 +7,7 @@
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import dataclasses
 import datetime
@@ -551,6 +552,7 @@ class TestEntryPoints:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://user:password@localhost/unused',
                 ),
@@ -1013,6 +1015,7 @@ class TestJsonInput:
         app = Horsies(
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(database_url='postgresql://u:p@localhost/x'),
             ),
         )

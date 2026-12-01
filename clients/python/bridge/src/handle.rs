@@ -1983,8 +1983,7 @@ mod tests {
         },
         "schema": "MIGRATE_AND_VALIDATE",
         "send": {
-            "retain_rerun_input_default": false,
-            "idempotency_reservation_window": 86400000000
+            "retain_rerun_input_default": false
         }
     }"#;
 

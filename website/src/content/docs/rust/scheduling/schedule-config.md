@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use chrono::NaiveTime;
 use horsies::{
-    task, AppConfig, OutageTolerance, DailySchedule, Horsies, HorsiesError, IntervalSchedule, ScheduleConfig,
+    task, AppConfig, KeyHorizon, OutageTolerance, DailySchedule, Horsies, HorsiesError, IntervalSchedule, ScheduleConfig,
     SchedulePattern, TaskError, TaskSchedule,
 };
 
@@ -51,7 +51,7 @@ fn schedules() -> Result<ScheduleConfig, Box<dyn std::error::Error>> {
 fn build_app(database_url: &str) -> Result<Horsies, Box<dyn std::error::Error>> {
     let config = AppConfig {
         schedule: Some(schedules()?),
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none())
+        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
     };
     let mut app = Horsies::new(config)?;
     let _report = build_report::register(&mut app)?;

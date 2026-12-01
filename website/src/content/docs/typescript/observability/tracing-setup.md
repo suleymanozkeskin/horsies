@@ -31,6 +31,7 @@ const chargeCard = defineTask({ name: "charge_card", input: { orderId: h.uuid() 
 export const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [chargeCard],
   tracing: { kind: "otelTracing", parentage: "childOfSend", workerEndedSpans: "makeSpans" },
 });

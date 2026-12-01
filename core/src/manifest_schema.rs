@@ -945,7 +945,6 @@ mod tests {
                 "TCP_USER_TIMEOUT_MS",
                 "POOL_SIZE",
                 "POOL_CONNECTIONS",
-                "RESERVATION_WINDOW_MICROS",
                 "MANIFEST_VERSION"
             ]
         );
@@ -965,7 +964,6 @@ mod tests {
                 "KEEPALIVE_SECONDS",
                 "KEEPALIVE_PROBES",
                 "TCP_USER_TIMEOUT_MS",
-                "RESERVATION_WINDOW_MICROS",
                 "TASK_LIMIT",
                 "MEMORY_LIMIT_MB",
                 "CHILD_POOL_CONNECTIONS",
@@ -1007,6 +1005,7 @@ mod tests {
                 "PAYLOAD_BYTES",
                 "OUTAGE_DURATION_MS",
                 "MANIFEST_VERSION",
+                "KEY_HORIZON_MICROS",
             ]
         );
     }

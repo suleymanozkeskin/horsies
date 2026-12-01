@@ -1,6 +1,7 @@
 """Each recipe of the Change a Model section, against a row that an old model wrote."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 from typing import Any
 
@@ -54,6 +55,7 @@ def _app() -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url='postgresql://u:p@localhost/x'),
         ),
     )

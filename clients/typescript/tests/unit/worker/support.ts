@@ -34,7 +34,7 @@ export type ProcessSettings = Pick<HorsiesConfig, "schemaMode" | "logFormat">;
 /** The app of `ping` and `charge` with `settings`, built with the fakes; a failed create fails the test. */
 export function testApp(settings: ProcessSettings = {}): Horsies {
   const created = createHorsies(
-    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), tasks: [ping, charge], ...settings },
+    { database: { databaseUrl: DATABASE_URL }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), tasks: [ping, charge], ...settings },
     fakeEnvironment(),
   );
 

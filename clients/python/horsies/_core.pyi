@@ -550,14 +550,28 @@ class TraceCarrier:
 
 
 @final
+class SentKey:
+    """The idempotency key of one send and its key horizon in microseconds: the key's horizon,
+    else the task's, else the app's, as the client resolved it. A horizon outside 1 to
+    157680000000000 microseconds (1825 days) raises ValueError.
+    """
+    def __init__(self, *, key: str, horizon_micros: int) -> None: ...
+    @property
+    def key(self) -> str: ...
+    @property
+    def horizon_micros(self) -> int: ...
+
+
+@final
 class EnqueueRequest:
     """One frozen send. None for good_until, task_options_json or idempotency_key
-    means no deadline, no options, no key. retention_class_key is 'forever' or
-    'standard_<days>d'; the core checks it at the send. send_kind is FIRST for the first send
-    of the task id and REPEAT for a send retry: a task that finished then answers from history.
-    trace is NoTraceCarrier or the TraceCarrier of the send's span.
+    means no deadline, no options, no key; a key is a SentKey with its horizon.
+    retention_class_key is 'forever' or 'standard_<days>d'; the core checks it at the send.
+    send_kind is FIRST for the first send of the task id and REPEAT for a send retry: a task
+    that finished then answers from history. trace is NoTraceCarrier or the TraceCarrier of
+    the send's span.
     """
-    def __init__(self, *, task_id: uuid.UUID, task_name: str, queue_name: str, priority: int, input_json: str, sent_at: datetime.datetime, start: StartNow | StartAfterDelay | StartAt, good_until: datetime.datetime | None, task_options_json: str | None, idempotency_key: str | None, retention_class_key: str, rerun_input: Literal['APP_DEFAULT', 'KEEP', 'DROP'], send_kind: Literal['FIRST', 'REPEAT'], trace: NoTraceCarrier | TraceCarrier) -> None: ...
+    def __init__(self, *, task_id: uuid.UUID, task_name: str, queue_name: str, priority: int, input_json: str, sent_at: datetime.datetime, start: StartNow | StartAfterDelay | StartAt, good_until: datetime.datetime | None, task_options_json: str | None, idempotency_key: SentKey | None, retention_class_key: str, rerun_input: Literal['APP_DEFAULT', 'KEEP', 'DROP'], send_kind: Literal['FIRST', 'REPEAT'], trace: NoTraceCarrier | TraceCarrier) -> None: ...
     @property
     def task_id(self) -> uuid.UUID: ...
 
@@ -3651,4 +3665,19 @@ def trace_link_refusal(template: str) -> str | None:
 def crash_rule_of_stored_options(task_options: str | None) -> EndsFailed | RetriedUpTo:
     """The crash rule of the task whose stored task options text is task_options (None: a row
     with no options), read as the worker reads it. Pure.
+    """
+
+
+def key_horizon_refusal(task_name: str, horizon_micros: int, retention_class_key: str | None) -> str | None:
+    """Why the core refuses the key horizon of horizon_micros microseconds for task task_name, whose
+    history record has the class retention_class_key (None: kept forever), or None when the
+    horizon is at most the period of the class. A horizon outside 1 microsecond to 1825 days
+    and a text that is not a class key raise ValueError. Pure.
+    """
+
+
+def key_horizon_text(horizon_micros: int) -> str:
+    """The text of the key horizon of horizon_micros microseconds, as horsies check prints it in
+    every client: the count in the largest whole unit (d, h, min, s, else µs). A horizon
+    outside 1 microsecond to 1825 days raises ValueError. Pure.
     """

@@ -19,7 +19,7 @@ const MIN_CANCEL_GRACE_MS: u32 = 100;
 const MAX_CANCEL_GRACE_MS: u32 = 10_000;
 
 const KNOWN_ATTRIBUTES: &str = "queue, retry_policy, retry_for, timeout_ms, execution, \
-                                cancel_grace_ms, workflow_context";
+                                cancel_grace_ms, idempotency_key_horizon, workflow_context";
 
 /// How a worker runs the task (Python `Execution`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +88,10 @@ pub struct TaskAttrs {
     /// From [`MIN_CANCEL_GRACE_MS`] to [`MAX_CANCEL_GRACE_MS`], on a
     /// `shared_async` task only.
     pub cancel_grace_ms: Option<Milliseconds>,
+    /// A const expression of type `Result<KeyHorizon, KeyHorizonInvalid>`,
+    /// such as `KeyHorizon::from_days(7)`: the key horizon of the task's
+    /// keyed sends. `None` takes the app's.
+    pub idempotency_key_horizon: Option<Expr>,
     pub workflow_context: bool,
 }
 
@@ -100,6 +104,7 @@ struct WrittenAttrs {
     timeout_ms: Option<Milliseconds>,
     execution: Option<ExecutionAttr>,
     cancel_grace_ms: Option<Milliseconds>,
+    idempotency_key_horizon: Option<Expr>,
     workflow_context: bool,
 }
 
@@ -170,6 +175,10 @@ fn parse_one(input: ParseStream, key: &Ident, written: &mut WrittenAttrs) -> syn
                 MIN_CANCEL_GRACE_MS,
                 MAX_CANCEL_GRACE_MS,
             )?);
+        }
+        "idempotency_key_horizon" => {
+            refuse_repeat(written.idempotency_key_horizon.is_some(), key)?;
+            written.idempotency_key_horizon = Some(input.parse::<Expr>()?);
         }
         "good_until" => {
             let _value = input.parse::<Expr>()?;
@@ -310,6 +319,7 @@ fn resolve(name: LitStr, written: WrittenAttrs) -> syn::Result<TaskAttrs> {
         timeout_ms: written.timeout_ms,
         execution,
         cancel_grace_ms: written.cancel_grace_ms,
+        idempotency_key_horizon: written.idempotency_key_horizon,
         workflow_context: written.workflow_context,
     })
 }

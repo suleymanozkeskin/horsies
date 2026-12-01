@@ -21,12 +21,14 @@ The extra installs `opentelemetry-api` 1.30 or later. Install the SDK and the ex
 ### Turn Tracing On
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import AppConfig, OutageTolerance, Horsies, OtelTracing, PostgresConfig
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),
@@ -93,10 +95,12 @@ The client injects the carrier at a send and at a rerun of the app (`app.rerun_t
 `OtelTracing(parentage=ChildOfSend())` (the default) makes each attempt span a child of the send span. `OtelTracing(parentage=LinkedToSend())` starts a new trace for each attempt, with a link to the send span:
 
 ```python
+from datetime import timedelta
 from horsies import LinkedToSend, OutageTolerance
 
 linked_config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr('postgresql://user:pass@localhost:5432/mydb'),
     ),

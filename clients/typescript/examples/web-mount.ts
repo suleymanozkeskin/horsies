@@ -53,6 +53,7 @@ const ping = defineTask({ name: "ping", input: {}, output: h.string() });
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { [DEFAULT_PROFILE]: ISOLATED_PROFILE },
   tasks: [ping],
 });
