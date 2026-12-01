@@ -1,0 +1,445 @@
+"""Fault Row L38: Parent ``SIGKILL`` between workflow phase 1 and phase 2.
+
+Reuses the L4 four-node diamond workflow fixture (8 diamonds = 32 tasks):
+1. Starts ``worker`` (``reaper`` stopped so only ``worker`` runs phase 1).
+2. Starts 8 diamond workflows and waits until ``step_a`` tasks are ``RUNNING``.
+3. Warms phase-1 and phase-2 prepared statements with 2 warmup diamonds, starts
+   8 test diamond workflows, waits until ``step_a`` tasks are ``RUNNING``, and
+   installs an upstream ``latency`` toxic on ``worker-pg`` sized strictly below
+   both ``connect_timeout`` (3-RTT Postgres auth) and core's ``end_write``
+   deadline so phase 1 commits in a single RTT while phase 2's multi-statement
+   transaction is held in flight before reaching Postgres.
+4. Polls public ``horsies.monitoring`` APIs until at least one workflow has
+   ``step_a``'s task row ``COMPLETED`` while its workflow node ``step_a`` is
+   still non-terminal and dependents ``step_b``/``step_c`` are still ``PENDING``.
+5. Sends ``SIGKILL`` to ``worker`` (exit ``137``), clears the latency toxic,
+   verifies post-kill that at least one workflow remains between phases, then
+   starts ``reaper`` (a distinct worker) while leaving ``worker`` stopped.
+6. Verifies ``reaper`` recovers phase 2 after ``crashed_worker_recovery_grace_ms``,
+   each held ``step_a`` ran once, dependents were enqueued once after kill, and
+   all 8 workflows complete with exact joined outputs and zero invariant violations.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Mapping, Sequence
+from typing import Final
+from uuid import UUID
+
+import pytest
+
+from horsies import Succeeded, WorkflowHandle, is_ok
+from horsies.monitoring import TaskDetail, WorkflowRunDetail
+
+from faults.tier1.app import instance
+from faults.tier1.harness.db import fetch_phase2_pending_count
+from faults.tier1.harness.invariants import ExitExpectation
+from faults.tier1.harness.public_api import (
+    list_task_ids_by_name,
+    read_task_detail,
+    read_workflow_detail,
+    require_task_detail,
+    wait_workflow_handle_detail,
+)
+from faults.tier1.harness.report import RowRecord, Verdict
+from faults.tier1.harness.verdicts import L38Observation, decide_l38_verdict
+from faults.tier1.tests.conftest import FaultEnv
+from faults.tier1.tests.test_l04_db_restart_phase1_phase2 import build_l4_diamond_workflow
+
+WORKFLOW_COUNT: Final = 8
+WARMUP_WORKFLOW_COUNT: Final = 2
+NODES_PER_DIAMOND: Final = 4
+STEP_SLEEP_MS: Final = 300
+RUNNING_TRIGGER_TIMEOUT_S: Final = 25.0
+BETWEEN_PHASES_TIMEOUT_S: Final = 20.0
+POLL_INTERVAL_S: Final = 0.015
+LATENCY_MAX_MS: Final = 1_000
+LATENCY_MIN_MS: Final = 150
+LATENCY_HEARTBEAT_RATIO: Final = 0.25
+# Postgres startup + SCRAM auth takes 3 round trips; stay strictly below connect_timeout.
+LATENCY_CONNECT_TIMEOUT_RATIO: Final = 0.25
+LATENCY_TOXIC_NAME: Final = 'l38_phase2_hold_lat'
+GRACE_TOLERANCE_S: Final = 0.05
+POST_KILL_SETTLE_S: Final = 0.2
+WF_WAIT_MIN_S: Final = 90.0
+WF_WAIT_MARGIN_S: Final = 45.0
+WF_REAPER_CYCLES: Final = 4
+REAPER_SETTLE_MARGIN_S: Final = 0.5
+
+
+def _verify_latency_toxic_active(env: FaultEnv, *, toxic_name: str) -> bool:
+    """Confirm via Toxiproxy API that upstream ``latency`` is active on ``worker-pg``."""
+    proxy = env.toxiproxy.get_proxy('worker-pg')
+    return any(
+        t.get('name') == toxic_name
+        and t.get('type') == 'latency'
+        and t.get('stream') == 'upstream'
+        for t in proxy.get('toxics', [])
+    )
+
+
+async def _find_between_phases_workflows(
+    workflow_uuids: Sequence[UUID],
+    step_a_task_by_wf: Mapping[str, UUID],
+) -> list[str]:
+    """Return workflow IDs whose ``step_a`` task is COMPLETED while node ``step_a`` is non-terminal."""
+    wf_details = await asyncio.gather(
+        *(read_workflow_detail(instance.app, wid) for wid in workflow_uuids),
+    )
+    held: list[str] = []
+    for wid, wf_detail in zip(workflow_uuids, wf_details, strict=True):
+        if wf_detail is None:
+            continue
+        nodes = {n.node_id: n for n in wf_detail.nodes}
+        step_a = nodes.get('step_a')
+        step_b = nodes.get('step_b')
+        step_c = nodes.get('step_c')
+        if step_a is None or step_b is None or step_c is None:
+            continue
+        if step_a.node_status == 'COMPLETED':
+            continue
+        if step_b.node_status != 'PENDING' or step_c.node_status != 'PENDING':
+            continue
+        tid = step_a_task_by_wf.get(str(wid))
+        if tid is None:
+            continue
+        td = await read_task_detail(instance.app, tid)
+        if td is not None and td.task_row.status == 'COMPLETED':
+            held.append(str(wid))
+    return held
+
+
+@pytest.mark.fault_row('L38')
+@pytest.mark.asyncio(loop_scope='session')
+async def test_l38_workflow_kill_between_phases(fault_env: FaultEnv) -> None:
+    started = time.monotonic()
+    fault_label = (
+        f'Worker parent SIGKILL after workflow phase-1 commit, before phase-2 '
+        f'(held by upstream latency toxic) across {WORKFLOW_COUNT} diamond workflows'
+    )
+    invariant_label = (
+        'Another worker (reaper) recovers phase 2 after crashed_worker_recovery_grace_ms; '
+        'each held step_a runs once, each dependent advances once, all workflows COMPLETE'
+    )
+    precondition_label = (
+        f'crashed_worker_recovery_grace_ms={fault_env.timing.crashed_worker_recovery_grace_ms}ms; '
+        'phase-2 recovery enabled on reaper'
+    )
+
+    # Keep reaper stopped while worker runs phase 1 so no peer recovers phase 2 before SIGKILL.
+    await fault_env.start_worker_ready()
+
+    # Warm up phase-1 (finish_workflow_success) and phase-2 prepared statements across
+    # worker pool connections before adding latency so phase 1 commits in a single RTT.
+    warmup_handles: list[WorkflowHandle[str]] = []
+    for i in range(WARMUP_WORKFLOW_COUNT):
+        warmup_spec = build_l4_diamond_workflow(wf_label=f'l38_warmup{i}', sleep_ms=0)
+        warmup_res = await warmup_spec.start_async()
+        assert is_ok(warmup_res), warmup_res
+        warmup_handles.append(warmup_res.ok_value)
+    warmup_settled = await asyncio.gather(
+        *(
+            wait_workflow_handle_detail(instance.app, wh, timeout_s=WF_WAIT_MIN_S)
+            for wh in warmup_handles
+        ),
+    )
+    for _, wdetail in warmup_settled:
+        assert wdetail.run.status == 'COMPLETED', wdetail.run.status
+    warmup_wf_ids = [str(wh.workflow_id) for wh in warmup_handles]
+
+    handles: list[tuple[str, WorkflowHandle[str]]] = []
+    workflow_uuids: list[UUID] = []
+    for i in range(WORKFLOW_COUNT):
+        spec = build_l4_diamond_workflow(wf_label=f'l38_wf{i}', sleep_ms=STEP_SLEEP_MS)
+        res = await spec.start_async()
+        assert is_ok(res), res
+        handles.append((f'l38_wf{i}', res.ok_value))
+        workflow_uuids.append(res.ok_value.workflow_id)
+    workflow_ids = [str(wid) for wid in workflow_uuids]
+    workflow_id_set = set(workflow_ids)
+
+    # Map each workflow's step_a task ID (node_index == 0) via public monitoring and wait for
+    # at least one step_a to reach RUNNING before installing the latency hold.
+    step_a_task_by_wf: dict[str, UUID] = {}
+    running_seen = False
+    running_deadline = time.monotonic() + RUNNING_TRIGGER_TIMEOUT_S
+    while time.monotonic() < running_deadline:
+        step_ids = await list_task_ids_by_name(instance.app, task_name='fault_l4_step')
+        details = await asyncio.gather(
+            *(read_task_detail(instance.app, UUID(tid)) for tid in step_ids),
+        )
+        for td in details:
+            if (
+                td is None
+                or td.workflow_id is None
+                or td.workflow_id not in workflow_id_set
+                or td.workflow_node_index != 0
+            ):
+                continue
+            step_a_task_by_wf[td.workflow_id] = td.task_row.task_id
+            if td.task_row.status == 'RUNNING':
+                running_seen = True
+        if running_seen and len(step_a_task_by_wf) == WORKFLOW_COUNT:
+            break
+        await asyncio.sleep(POLL_INTERVAL_S)
+
+    if not running_seen:
+        fault_env.record_not_exercised(
+            row='L38',
+            fault=fault_label,
+            invariant=invariant_label,
+            clients='Python',
+            precondition=precondition_label,
+            reason=f'No step_a task reached RUNNING within {RUNNING_TRIGGER_TIMEOUT_S}s',
+            duration_s=time.monotonic() - started,
+        )
+        return
+
+    latency_caps = [
+        LATENCY_MAX_MS,
+        int(fault_env.timing.runner_heartbeat_interval_ms * LATENCY_HEARTBEAT_RATIO),
+    ]
+    if fault_env.timing.connect_timeout_s is not None:
+        latency_caps.append(
+            int(fault_env.timing.connect_timeout_s * 1_000 * LATENCY_CONNECT_TIMEOUT_RATIO),
+        )
+    hold_latency_ms = max(LATENCY_MIN_MS, min(latency_caps))
+    latency_toxic_proven = False
+    pre_kill_held_wf_ids: list[str] = []
+    pre_kill_phase2_pending_diag = 0
+    worker_exit_code: int | None = None
+    t_kill_wall = 0.0
+
+    try:
+        fault_env.toxiproxy.add_latency(
+            'worker-pg',
+            latency_ms=hold_latency_ms,
+            stream='upstream',
+            name=LATENCY_TOXIC_NAME,
+        )
+        latency_toxic_proven = _verify_latency_toxic_active(
+            fault_env,
+            toxic_name=LATENCY_TOXIC_NAME,
+        )
+        hold_deadline = time.monotonic() + BETWEEN_PHASES_TIMEOUT_S
+        while time.monotonic() < hold_deadline:
+            pre_kill_held_wf_ids = await _find_between_phases_workflows(
+                workflow_uuids,
+                step_a_task_by_wf,
+            )
+            if pre_kill_held_wf_ids:
+                pre_kill_phase2_pending_diag = fetch_phase2_pending_count(
+                    fault_env.direct_db_url,
+                    workflow_ids,
+                )
+                break
+            await asyncio.sleep(POLL_INTERVAL_S)
+
+        # Sever worker-pg BEFORE SIGKILL so Toxiproxy discards any phase-2 bytes buffered in
+        # its upstream latency pipe instead of flushing them to Postgres when toxics clear.
+        fault_env.toxiproxy.set_enabled('worker-pg', False)
+        t_kill_wall = time.time()
+        fault_env.mark_fault_injected(
+            f'L38 SIGKILL worker parent between phase 1 and phase 2 '
+            f'(latency={hold_latency_ms}ms, held={len(pre_kill_held_wf_ids)})',
+        )
+        exit_state = fault_env.kill_service('worker', signal_name='SIGKILL')
+        worker_exit_code = exit_state.exit_code
+    finally:
+        fault_env.toxiproxy.clear_toxics('worker-pg')
+        fault_env.toxiproxy.set_enabled('worker-pg', True)
+
+    # Settle briefly after SIGKILL + proxy cleanup to prove no buffered phase-2 write landed,
+    # then verify before reaper starts that phase 2 is still pending.
+    await asyncio.sleep(POST_KILL_SETTLE_S)
+    post_kill_held_wf_ids = await _find_between_phases_workflows(
+        [UUID(wid) for wid in pre_kill_held_wf_ids],
+        step_a_task_by_wf,
+    )
+    post_kill_phase2_pending_diag = fetch_phase2_pending_count(
+        fault_env.direct_db_url,
+        workflow_ids,
+    )
+
+    # Start reaper (distinct worker) while keeping worker stopped so reaper recovers phase 2
+    # after crashed_worker_recovery_grace_ms and drives all remaining nodes to completion.
+    await fault_env.start_reaper_ready()
+
+    wait_bound_s = max(
+        WF_WAIT_MIN_S,
+        fault_env.timing.running_stale_s
+        + fault_env.timing.crashed_worker_recovery_grace_s
+        + fault_env.timing.check_interval_s * WF_REAPER_CYCLES
+        + WF_WAIT_MARGIN_S,
+    )
+    results = await asyncio.gather(
+        *(
+            wait_workflow_handle_detail(instance.app, handle, timeout_s=wait_bound_s)
+            for _, handle in handles
+        ),
+    )
+    t_done = time.monotonic()
+    reaper_running_after = fault_env.docker.inspect('reaper').running
+
+    wf_detail_by_id: dict[str, WorkflowRunDetail] = {}
+    completed_workflows = 0
+    output_mismatches: list[str] = []
+    for (label, handle), (read, wf_detail) in zip(handles, results, strict=True):
+        wf_detail_by_id[str(handle.workflow_id)] = wf_detail
+        if wf_detail.run.status == 'COMPLETED':
+            completed_workflows += 1
+        expected = f'{label}:joined:{label}:B+{label}:C'
+        if not (
+            is_ok(read)
+            and isinstance(read.ok_value, Succeeded)
+            and read.ok_value.value == expected
+        ):
+            output_mismatches.append(f'{label}: got={read!r} expected={expected!r}')
+
+    all_wf_task_ids = (
+        await list_task_ids_by_name(instance.app, task_name='fault_l4_step')
+        + await list_task_ids_by_name(instance.app, task_name='fault_l4_join')
+    )
+    all_task_details = list(
+        await asyncio.gather(
+            *(require_task_detail(instance.app, UUID(tid)) for tid in all_wf_task_ids),
+        ),
+    )
+    test_task_details = [td for td in all_task_details if td.workflow_id in workflow_id_set]
+    tasks_by_wf_idx: dict[tuple[str, int], TaskDetail] = {
+        (td.workflow_id, td.workflow_node_index): td
+        for td in test_task_details
+        if td.workflow_id is not None and td.workflow_node_index is not None
+    }
+    failed_task_count = sum(1 for td in test_task_details if td.task_row.status != 'COMPLETED')
+
+    # Check phase-2 grace and once-execution on every post-kill held workflow.
+    grace_floor_s = max(0.0, fault_env.timing.crashed_worker_recovery_grace_s - GRACE_TOLERANCE_S)
+    held_step_a_single_attempt = bool(post_kill_held_wf_ids)
+    held_phase2_completed_after_kill_and_grace = bool(post_kill_held_wf_ids)
+    held_dependents_enqueued_after_kill = bool(post_kill_held_wf_ids)
+    observed_grace_delays_s: list[float] = []
+
+    for wid in post_kill_held_wf_ids:
+        wf_detail = wf_detail_by_id.get(wid)
+        if wf_detail is None:
+            held_step_a_single_attempt = False
+            held_phase2_completed_after_kill_and_grace = False
+            held_dependents_enqueued_after_kill = False
+            continue
+        nodes = {n.node_id: n for n in wf_detail.nodes}
+        node_a = nodes.get('step_a')
+        node_b = nodes.get('step_b')
+        node_c = nodes.get('step_c')
+        if node_a is None or node_b is None or node_c is None:
+            held_step_a_single_attempt = False
+            held_phase2_completed_after_kill_and_grace = False
+            held_dependents_enqueued_after_kill = False
+            continue
+        td_a = tasks_by_wf_idx.get((wid, node_a.node_index))
+        td_b = tasks_by_wf_idx.get((wid, node_b.node_index))
+        td_c = tasks_by_wf_idx.get((wid, node_c.node_index))
+        if td_a is None or td_a.task_row.completed_at is None or len(td_a.attempts) != 1:
+            held_step_a_single_attempt = False
+        if (
+            td_a is None
+            or td_a.task_row.completed_at is None
+            or node_a.completed_at is None
+            or node_a.completed_at.timestamp() <= t_kill_wall
+        ):
+            held_phase2_completed_after_kill_and_grace = False
+        else:
+            delay_s = round(
+                (node_a.completed_at - td_a.task_row.completed_at).total_seconds(),
+                3,
+            )
+            observed_grace_delays_s.append(delay_s)
+            if delay_s < grace_floor_s:
+                held_phase2_completed_after_kill_and_grace = False
+        for dep_td in (td_b, td_c):
+            if (
+                dep_td is None
+                or dep_td.task_row.enqueued_at is None
+                or dep_td.task_row.enqueued_at.timestamp() <= t_kill_wall
+                or len(dep_td.attempts) != 1
+            ):
+                held_dependents_enqueued_after_kill = False
+
+    expected_total_tasks = WORKFLOW_COUNT * NODES_PER_DIAMOND
+    obs = L38Observation(
+        workflow_count=WORKFLOW_COUNT,
+        expected_total_tasks=expected_total_tasks,
+        observed_total_tasks=len(test_task_details),
+        latency_toxic_proven=latency_toxic_proven,
+        pre_kill_between_phases_count=len(pre_kill_held_wf_ids),
+        post_kill_between_phases_count=len(post_kill_held_wf_ids),
+        worker_exit_code=worker_exit_code,
+        completed_workflows=completed_workflows,
+        output_mismatch_count=len(output_mismatches),
+        failed_task_count=failed_task_count,
+        held_step_a_single_attempt=held_step_a_single_attempt,
+        held_phase2_completed_after_kill_and_grace=held_phase2_completed_after_kill_and_grace,
+        held_dependents_enqueued_after_kill=held_dependents_enqueued_after_kill,
+        reaper_running_after=reaper_running_after,
+    )
+    decision = decide_l38_verdict(obs)
+
+    record = RowRecord(
+        row='L38',
+        fault=fault_label,
+        invariant=invariant_label,
+        clients='Python',
+        precondition=precondition_label,
+        verdict=decision.verdict,
+        calibrated=False,
+        summary=(
+            f'{completed_workflows}/{WORKFLOW_COUNT} workflows COMPLETED '
+            f'(tasks={len(test_task_details)}/{expected_total_tasks}, '
+            f'held_pre_kill={len(pre_kill_held_wf_ids)}, '
+            f'held_post_kill={len(post_kill_held_wf_ids)}, '
+            f'worker_exit={worker_exit_code}, '
+            f'grace_delays_s={observed_grace_delays_s}, '
+            f'reaper_up={reaper_running_after}, '
+            f'elapsed_s={round(t_done - started, 2)})'
+        ),
+        duration_s=round(time.monotonic() - started, 2),
+        invariants_ok=True,
+        fault_proof=decision.fault_proof,
+        doc_limit_ref=decision.doc_limit_ref,
+        metrics={
+            'profile': fault_env.timing.name,
+            'hold_latency_ms': hold_latency_ms,
+            'latency_toxic_proven': latency_toxic_proven,
+            'pre_kill_held_wf_ids': pre_kill_held_wf_ids,
+            'post_kill_held_wf_ids': post_kill_held_wf_ids,
+            'pre_kill_phase2_pending_diag': pre_kill_phase2_pending_diag,
+            'post_kill_phase2_pending_diag': post_kill_phase2_pending_diag,
+            'worker_exit_code': worker_exit_code,
+            't_kill_wall': round(t_kill_wall, 6),
+            'crashed_worker_recovery_grace_s': fault_env.timing.crashed_worker_recovery_grace_s,
+            'observed_grace_delays_s': observed_grace_delays_s,
+            'held_step_a_single_attempt': held_step_a_single_attempt,
+            'held_phase2_completed_after_kill_and_grace': held_phase2_completed_after_kill_and_grace,
+            'held_dependents_enqueued_after_kill': held_dependents_enqueued_after_kill,
+            'completed_workflows': completed_workflows,
+            'observed_total_tasks': len(test_task_details),
+            'expected_total_tasks': expected_total_tasks,
+            'failed_task_count': failed_task_count,
+            'output_mismatches': output_mismatches,
+            'reaper_running_after': reaper_running_after,
+        },
+    )
+    final_exit_expectation = (
+        ExitExpectation.CLEAN_STOP
+        if decision.verdict is not Verdict.INCONCLUSIVE
+        else ExitExpectation.CLEAN_OR_FAIL_CLOSED
+    )
+    await fault_env.verify_and_record(
+        record,
+        expected_task_ids=all_wf_task_ids,
+        expected_workflow_ids=[*warmup_wf_ids, *workflow_ids],
+        reaper_settle_s=fault_env.timing.check_interval_s + REAPER_SETTLE_MARGIN_S,
+        final_exit_expectation=final_exit_expectation,
+    )

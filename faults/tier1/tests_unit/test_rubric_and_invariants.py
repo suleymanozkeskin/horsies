@@ -59,6 +59,8 @@ from faults.tier1.harness.verdicts import (
     L10Observation,
     L16Observation,
     L17Observation,
+    L38Observation,
+    L39Observation,
     TaskExecutionKind,
     decide_l01_verdict,
     decide_l02_verdict,
@@ -70,6 +72,8 @@ from faults.tier1.harness.verdicts import (
     decide_l10_verdict,
     decide_l16_verdict,
     decide_l17_verdict,
+    decide_l38_verdict,
+    decide_l39_verdict,
     execution_mode_matches_marker,
 )
 
@@ -881,6 +885,113 @@ def test_decide_l17_verdict_all_outcomes() -> None:
     assert decide_l17_verdict(
         L17Observation(True, True, False, 3.0, 6.0, 0, 'COMPLETED', (1, 2), 1),
     ).verdict is Verdict.RED
+
+
+def test_decide_l38_verdict_all_outcomes() -> None:
+    base = L38Observation(
+        workflow_count=8,
+        expected_total_tasks=32,
+        observed_total_tasks=32,
+        latency_toxic_proven=True,
+        pre_kill_between_phases_count=3,
+        post_kill_between_phases_count=2,
+        worker_exit_code=137,
+        completed_workflows=8,
+        output_mismatch_count=0,
+        failed_task_count=0,
+        held_step_a_single_attempt=True,
+        held_phase2_completed_after_kill_and_grace=True,
+        held_dependents_enqueued_after_kill=True,
+        reaper_running_after=True,
+    )
+    assert decide_l38_verdict(replace(base, workflow_count=0)).verdict is Verdict.NOT_EXERCISED
+
+    green = decide_l38_verdict(base)
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None and 'post_kill_held=2' in green.fault_proof
+
+    # Fault proof checked BEFORE RED: missing proof + bad outcome -> INCONCLUSIVE, never RED.
+    assert decide_l38_verdict(
+        replace(base, latency_toxic_proven=False, completed_workflows=7, failed_task_count=1),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l38_verdict(
+        replace(base, pre_kill_between_phases_count=0, completed_workflows=7),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l38_verdict(
+        replace(base, post_kill_between_phases_count=0, completed_workflows=7),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l38_verdict(
+        replace(base, worker_exit_code=1, completed_workflows=7),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Proven between-phases kill + any product violation -> RED.
+    assert decide_l38_verdict(replace(base, completed_workflows=7)).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, output_mismatch_count=1)).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, observed_total_tasks=33)).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, failed_task_count=1)).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, held_step_a_single_attempt=False)).verdict is Verdict.RED
+    assert decide_l38_verdict(
+        replace(base, held_phase2_completed_after_kill_and_grace=False),
+    ).verdict is Verdict.RED
+    assert decide_l38_verdict(
+        replace(base, held_dependents_enqueued_after_kill=False),
+    ).verdict is Verdict.RED
+    assert decide_l38_verdict(replace(base, reaper_running_after=False)).verdict is Verdict.RED
+
+
+def test_decide_l39_verdict_all_outcomes() -> None:
+    base = L39Observation(
+        workflow_count=8,
+        expected_total_tasks=32,
+        observed_total_tasks=32,
+        failure_limit_passes=25,
+        check_interval_s=1.0,
+        proxies_disabled_initial=True,
+        proxies_disabled_before_restore=True,
+        zero_backends_proven=True,
+        running_workflows_at_outage_start=8,
+        running_workflows_at_outage_end=8,
+        elapsed_outage_s=30.0,
+        required_min_outage_s=26.0,
+        worker_running_at_outage_end=True,
+        completed_workflows=8,
+        output_mismatch_count=0,
+        failed_task_count=0,
+        recovery_limit_reached_count=0,
+        worker_running_after=True,
+    )
+    assert decide_l39_verdict(replace(base, workflow_count=0)).verdict is Verdict.NOT_EXERCISED
+
+    green = decide_l39_verdict(base)
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None and 'limit=25' in green.fault_proof
+
+    # Fault proof checked BEFORE RED.
+    assert decide_l39_verdict(
+        replace(base, proxies_disabled_initial=False, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39_verdict(
+        replace(base, proxies_disabled_before_restore=False, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39_verdict(
+        replace(base, zero_backends_proven=False, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39_verdict(
+        replace(base, running_workflows_at_outage_start=7, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+    assert decide_l39_verdict(
+        replace(base, elapsed_outage_s=24.0, completed_workflows=0),
+    ).verdict is Verdict.INCONCLUSIVE
+
+    # Proven outage + any product violation -> RED.
+    assert decide_l39_verdict(replace(base, worker_running_at_outage_end=False)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, running_workflows_at_outage_end=7)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, completed_workflows=7)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, output_mismatch_count=1)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, observed_total_tasks=31)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, failed_task_count=1)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, recovery_limit_reached_count=1)).verdict is Verdict.RED
+    assert decide_l39_verdict(replace(base, worker_running_after=False)).verdict is Verdict.RED
 
 
 # --------------------------------------------------------------------------- #

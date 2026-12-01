@@ -742,3 +742,135 @@ def decide_l17_verdict(obs: L17Observation) -> VerdictDecision:
     ):
         return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
     return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L38: SIGKILL worker parent after workflow phase 1 commits, before phase 2
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L38Observation:
+    workflow_count: int
+    expected_total_tasks: int
+    observed_total_tasks: int
+    latency_toxic_proven: bool
+    pre_kill_between_phases_count: int
+    post_kill_between_phases_count: int
+    worker_exit_code: int | None
+    completed_workflows: int
+    output_mismatch_count: int
+    failed_task_count: int
+    held_step_a_single_attempt: bool
+    held_phase2_completed_after_kill_and_grace: bool
+    held_dependents_enqueued_after_kill: bool
+    reaper_running_after: bool
+
+
+def decide_l38_verdict(obs: L38Observation) -> VerdictDecision:
+    """Decide L38 verdict requiring proven between-phases SIGKILL before RED. Pure."""
+    if obs.workflow_count <= 0:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    # Check fault proof BEFORE RED: missing latency hold, missing post-kill between-phases
+    # state, or non-SIGKILL exit -> INCONCLUSIVE.
+    fault_proven = (
+        obs.latency_toxic_proven
+        and obs.pre_kill_between_phases_count >= 1
+        and obs.post_kill_between_phases_count >= 1
+        and obs.worker_exit_code == SIGKILL_EXIT_CODE
+    )
+    if not fault_proven:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'latency_toxic=True,pre_kill_held={obs.pre_kill_between_phases_count},'
+        f'post_kill_held={obs.post_kill_between_phases_count},'
+        f'worker_exit={obs.worker_exit_code}'
+    )
+    ok = (
+        obs.completed_workflows == obs.workflow_count
+        and obs.output_mismatch_count == 0
+        and obs.observed_total_tasks == obs.expected_total_tasks
+        and obs.failed_task_count == 0
+        and obs.held_step_a_single_attempt
+        and obs.held_phase2_completed_after_kill_and_grace
+        and obs.held_dependents_enqueued_after_kill
+        and obs.reaper_running_after
+    )
+    return VerdictDecision(
+        verdict=Verdict.GREEN if ok else Verdict.RED,
+        fault_proof=proof,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# L39: db.refuse longer than workflow_recovery_failure_limit reaper passes
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L39Observation:
+    workflow_count: int
+    expected_total_tasks: int
+    observed_total_tasks: int
+    failure_limit_passes: int
+    check_interval_s: float
+    proxies_disabled_initial: bool
+    proxies_disabled_before_restore: bool
+    zero_backends_proven: bool
+    running_workflows_at_outage_start: int
+    running_workflows_at_outage_end: int
+    elapsed_outage_s: float
+    required_min_outage_s: float
+    worker_running_at_outage_end: bool
+    completed_workflows: int
+    output_mismatch_count: int
+    failed_task_count: int
+    recovery_limit_reached_count: int
+    worker_running_after: bool
+
+
+def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
+    """Decide L39 verdict requiring proven >failure_limit db.refuse outage before RED. Pure."""
+    if obs.workflow_count <= 0:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+
+    # Check fault proof BEFORE RED: outage must actually disable worker proxies, drop all
+    # worker backends, span strictly > workflow_recovery_failure_limit reaper passes, and
+    # keep workflows in RUNNING state at outage start.
+    fault_proven = (
+        obs.proxies_disabled_initial
+        and obs.proxies_disabled_before_restore
+        and obs.zero_backends_proven
+        and obs.running_workflows_at_outage_start == obs.workflow_count
+        and obs.elapsed_outage_s >= obs.required_min_outage_s
+    )
+    if not fault_proven:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    estimated_passes = (
+        round(obs.elapsed_outage_s / obs.check_interval_s, 1)
+        if obs.check_interval_s > 0.0
+        else 0.0
+    )
+    proof = (
+        f'db_refuse_proxies_disabled=True,zero_worker_backends=True,'
+        f'outage_s={obs.elapsed_outage_s:.2f},'
+        f'estimated_reaper_passes={estimated_passes},'
+        f'limit={obs.failure_limit_passes}'
+    )
+    ok = (
+        obs.worker_running_at_outage_end
+        and obs.running_workflows_at_outage_end == obs.workflow_count
+        and obs.completed_workflows == obs.workflow_count
+        and obs.output_mismatch_count == 0
+        and obs.observed_total_tasks == obs.expected_total_tasks
+        and obs.failed_task_count == 0
+        and obs.recovery_limit_reached_count == 0
+        and obs.worker_running_after
+    )
+    return VerdictDecision(
+        verdict=Verdict.GREEN if ok else Verdict.RED,
+        fault_proof=proof,
+    )

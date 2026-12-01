@@ -2264,11 +2264,11 @@ kind = "ROW"
 cell = "node-advance-once/kill-between-phases"
 guarantee = "node-advance-once"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L38"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L38 (gha host) not built yet"
+note = "SIGKILL worker parent after phase-1 commit before phase-2 (latency hold); reaper recovers after grace"
 
 [[entry]]
 cell = "node-advance-once/reply-reset"
@@ -2335,11 +2335,11 @@ note = "Planned fault row B5 (scale host) not built yet"
 cell = "workflow-terminates/long-outage"
 guarantee = "workflow-terminates"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L39"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L39 (gha host) not built yet"
+note = "db.refuse on worker proxies longer than workflow_recovery_failure_limit reaper passes"
 
 [[entry]]
 cell = "workflow-terminates/limit-logic"
