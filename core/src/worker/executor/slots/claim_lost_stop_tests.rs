@@ -13,15 +13,16 @@ use std::time::{Duration, Instant};
 
 use super::route::{IsolatedCancelStop, IsolatedClaimLostStop};
 use super::scripted::{
-    act_on_runs, answer_of, boot, cancel_fired, claimed_at, isolated_config, isolated_init,
-    read_frame, run_cancelled, run_ref, send, shared_async_init, shared_cancelled, shared_config,
+    act_on_runs, answer_of, answer_runs, boot, cancel_fired, claimed_at, isolated_config,
+    isolated_init, read_frame, reported, result_frame, run_cancelled, run_ref, run_stuck, send,
+    send_later, shared_async_init, shared_cancelled, shared_config, shared_result,
     shared_thread_init, shell, start_isolated_with_live, start_shared_with_live, started_at,
-    submit_isolated, submit_isolated_with_cancel_stop, submit_shared, task, timeout_ms, until,
-    SPAWNER_STOP_WAIT, STATE_WAIT,
+    submit_isolated, submit_isolated_with_cancel_stop, submit_shared, task, ticket, tickets,
+    timeout_ms, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
-    end_at_loss, end_past_deadlines, CancelSend, CloseCulprit, CloseReason, LossSight,
-    RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
+    end_at_loss, end_past_deadlines, CancelSend, ChildService, CloseCulprit, CloseReason,
+    LossSight, RunStopReport, RunStopSent, RunWork, SeatRun, SeatRuns, SharedChildKind,
 };
 use super::shared_stop::ChildKill;
 use super::*;
@@ -202,6 +203,33 @@ async fn an_isolated_child_that_reports_the_stopped_run_ends_it_as_a_lost_claim(
     stop_isolated(pool, spawner).await;
 }
 
+/// A run whose body returned before its child read the stop sends a plain
+/// result frame after `cancel_run`: the end is that result, which the worker
+/// writes as without a stop, and which the fence then refuses
+/// (`a_result_of_a_run_whose_claim_is_lost_is_refused_by_the_fence`). With a
+/// grace, the child is not killed before it answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_result_after_the_stop_is_the_end_to_write() {
+    let first = task(1, ExecutionClass::Isolated);
+    let script = isolated_child_answering_the_stop(&first, &send(&[result_frame(&first, 4)]));
+    let spawner = Spawner::start().unwrap();
+    let live = LiveDispatches::default();
+    let (pool, _board) =
+        start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
+
+    let receiver = submit_isolated_with_cancel_stop(
+        &pool,
+        &first,
+        IsolatedDeadline::NoDeadline,
+        IsolatedCancelStop::KillAfterGrace(CancelGraceMs::new(5_000).unwrap()),
+    );
+    route_claim_lost_when_held(&live, &first).await;
+
+    assert_eq!(answer_of(receiver).await, reported(4));
+    assert!(live.held_task_ids().is_empty());
+    stop_isolated(pool, spawner).await;
+}
+
 // ---------------------------------------------------------------------------
 // The rules of a shared run after the stop of a lost claim (pure)
 // ---------------------------------------------------------------------------
@@ -330,6 +358,32 @@ fn a_kill_or_a_loss_after_the_stop_ends_the_run_as_a_lost_claim() {
     );
 }
 
+/// The stop of a lost claim closes a thread child (a thread cannot be
+/// stopped) and leaves an async child open (it closes after the cancel
+/// rounds). A later deadline of the thread child names its culprit, as at
+/// any deadline.
+#[test]
+fn the_stop_of_a_lost_claim_closes_a_thread_child_only() {
+    let stopped = run_ref(&task(1, ExecutionClass::SharedThread), 1);
+    let neighbour = run_ref(&task(2, ExecutionClass::SharedThread), 2);
+    let mut async_child = ChildService::Open;
+    async_child.close_at_lost_claim(SharedChildKind::Async, stopped);
+    assert_eq!(async_child, ChildService::Open);
+
+    let mut thread_child = ChildService::Open;
+    thread_child.close_at_lost_claim(SharedChildKind::Thread, stopped);
+    assert_eq!(
+        thread_child,
+        ChildService::Closing(CloseReason::ClaimLost { run: stopped })
+    );
+    assert_eq!(thread_child.close_culprit(), CloseCulprit::NotNamed);
+    thread_child.close_at_deadline(SharedChildKind::Thread, neighbour);
+    assert_eq!(
+        thread_child.close_culprit(),
+        CloseCulprit::Named(neighbour)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Shared children
 // ---------------------------------------------------------------------------
@@ -394,4 +448,120 @@ async fn a_shared_child_gets_the_stop_and_the_run_ends_as_a_lost_claim() {
         let _ = pool.stop(Duration::from_secs(5)).await;
         let _ = spawner.stop(SPAWNER_STOP_WAIT);
     }
+}
+
+/// A shared async run whose body ignores the stop of its lost claim: the
+/// child reports `cancel_fired`, the second cancel and the stuck run. The
+/// child is killed once no run in it has time left, and the run ends as a
+/// lost claim whose child was killed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_async_run_that_ignores_the_stop_ends_with_its_child_killed() {
+    let first = task(1, ExecutionClass::SharedAsync);
+    let run = run_ref(&first, 1);
+    let script = format!(
+        "{}{}",
+        boot(&shared_async_init(1)),
+        act_on_runs(
+            &[(
+                &first,
+                format!(
+                    "{}sleep 60",
+                    on_claim_lost(&[
+                        cancel_fired(run),
+                        ChildFrame::SecondCancel(run),
+                        run_stuck(run),
+                    ])
+                )
+            )],
+            1
+        )
+    );
+    let spawner = Spawner::start().unwrap();
+    let live = LiveDispatches::default();
+    let board = std::sync::Arc::new(PoolBoard::new(super::scripted::layout(0, 1, 0)));
+    let pool = start_shared_with_live(
+        &spawner,
+        &board,
+        shared_config(shell(&script), shared_async_init(1)),
+        live.clone(),
+    );
+
+    let receiver = submit_shared(&pool, &first, super::scripted::async_work(LONG_MS, 100));
+    route_claim_lost_when_held(&live, &first).await;
+
+    assert_eq!(
+        answer_of(receiver).await,
+        AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled)
+    );
+    assert!(live.held_task_ids().is_empty());
+    let _ = pool.stop(Duration::from_secs(5)).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
+/// The time that the stopped thread run of
+/// [`a_thread_child_takes_no_new_task_after_the_stop_of_a_lost_claim`] runs
+/// on after `cancel_fired`, in seconds: long enough for the slot to send the
+/// next run to the child if the child were open.
+const STOPPED_THREAD_RUN_ON_S: &str = "1";
+
+/// A thread child whose run gets the stop of a lost claim takes no new task:
+/// the next task waits until the stopped run ended, the child retired, and a
+/// new child booted. The first child exits with code 3 if it reads any frame
+/// but the stop after `cancel_run`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_child_takes_no_new_task_after_the_stop_of_a_lost_claim() {
+    let dir = TestDir::new();
+    let first = task(1, ExecutionClass::SharedThread);
+    let second = task(2, ExecutionClass::SharedThread);
+    let first_run = run_ref(&first, 1);
+    let stop_seen = dir.path().join("stop-seen");
+    let first_child = format!(
+        "{}{}case $meta in *{}*) ;; *) exit 3;; esac; {}case $meta in *cancel_run*claim_lost*) touch '{}'; {}{};; *) exit 3;; esac; {}exit 3",
+        boot(&shared_thread_init(2)),
+        read_frame(),
+        first.task_id,
+        read_frame(),
+        stop_seen.display(),
+        send(&[cancel_fired(first_run)]),
+        send_later(
+            STOPPED_THREAD_RUN_ON_S,
+            &[shared_cancelled(first_run, CancelledBody::Ran)]
+        ),
+        read_frame(),
+    );
+    let second_child = format!(
+        "{}{}",
+        boot(&shared_thread_init(2)),
+        answer_runs(&[(&second, vec![shared_result(run_ref(&second, 2), 2)])], 1),
+    );
+    let script = format!(
+        "{}case $n in 1) {first_child};; *) {second_child};; esac",
+        ticket(&dir)
+    );
+    let spawner = Spawner::start().unwrap();
+    let live = LiveDispatches::default();
+    let board = std::sync::Arc::new(PoolBoard::new(super::scripted::layout(0, 0, 1)));
+    let pool = start_shared_with_live(
+        &spawner,
+        &board,
+        shared_config(shell(&script), shared_thread_init(2)),
+        live.clone(),
+    );
+
+    let first_answer = submit_shared(&pool, &first, super::scripted::thread_work(LONG_MS));
+    route_claim_lost_when_held(&live, &first).await;
+    until(
+        "the first child read the stop",
+        STATE_WAIT,
+        &[Shown::Tickets(&dir)],
+        || stop_seen.exists(),
+    )
+    .await;
+    let second_answer = submit_shared(&pool, &second, super::scripted::thread_work(LONG_MS));
+
+    assert_eq!(answer_of(first_answer).await, reported_lost());
+    assert_eq!(answer_of(second_answer).await, reported(2));
+    assert_eq!(tickets(&dir), 2);
+    let _ = pool.stop(Duration::from_secs(5)).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }

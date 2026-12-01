@@ -14,7 +14,8 @@ use crate::core::task::error::OperationalCode;
 use crate::core::task::{CustomCode, Execution, TaskErrorCode};
 use crate::core::{BuiltInTaskCode, OutcomeCode};
 use crate::events::{
-    self, AttemptErrorCode, AttemptRecord, AttemptStart, ChildResult, OperatorCancelEnd,
+    self, AttemptErrorCode, AttemptRecord, AttemptStart, ChildResult, LostClaimEnd,
+    OperatorCancelEnd,
     RetryCount, RunTrace, SlotIndex, SlotRecovered, TraceCarrierText, WorkerDecision, WorkerIdText,
     WorkflowPlace,
 };
@@ -798,6 +799,46 @@ fn an_end_not_known_counts_apart_from_the_outcomes() {
             SampleValue::Counter(1)
         )]
     );
+}
+
+/// The end of a run whose claim is lost: one `AttemptEnded` with
+/// `ClaimLost`, counted in no attempt metric (no outcome, no end not
+/// known, no run duration): the worker records nothing for the attempt.
+#[test]
+fn a_claim_lost_end_is_sent_and_counted_in_no_attempt_metric() {
+    let ends = [
+        LostClaimEnd::ReportedByChild {
+            start: AttemptStart::NotReported,
+        },
+        LostClaimEnd::ChildKilled,
+        LostClaimEnd::ChildLost,
+    ];
+    for end in ends {
+        let mut watched = declaring_telemetry();
+        let task = claimed_task(Execution::Isolated);
+        let placed = placed_after(ClaimRead::now());
+
+        let noted = watched.telemetry.attempt_ended(
+            &task,
+            &ChildPlacement::Placed(placed),
+            EndView::ClaimLost(end),
+        );
+
+        match watched.events().as_slice() {
+            [AnyEvent::AttemptEnded(ended)] => {
+                assert_eq!(ended.end, events::AttemptEnd::ClaimLost { end }, "{end:?}");
+            }
+            other => panic!("{end:?} gives one AttemptEnded, not {other:?}"),
+        }
+        assert!(matches!(noted, EndNoted::Seen { .. }), "{end:?}");
+        for metric in [
+            MetricId::TaskAttempts,
+            MetricId::TaskAttemptsEndNotKnown,
+            MetricId::TaskRunDuration,
+        ] {
+            assert!(watched.series(metric).is_empty(), "{end:?} {metric:?}");
+        }
+    }
 }
 
 /// A stop before RUNNING gives `AttemptNotStarted` and no `AttemptEnded`; a
