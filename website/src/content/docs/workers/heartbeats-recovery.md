@@ -110,6 +110,16 @@ Each statement checks again, under the row lock, that the row still belongs to t
 
 When the body of a task returns, the worker writes the end of the attempt. Until that write commits, the result exists only in the memory of the worker.
 
+The word end in this section means each of these writes:
+
+- The result of a task that returned.
+- The failure of a task that raised.
+- The `TASK_TIMEOUT` write. It sends up to four times, then hands over to its crash-recovery form within the same span.
+- The release of an attempt whose start was not confirmed.
+- The `START_REFUSED` charge.
+
+A workflow task has a second write, the workflow advance. It has its own outbox record and its own recovery. This section does not cover it.
+
 The worker handles an end in these steps:
 
 1. The child sets `finalizing_at` on the row before it reports the result. The runner heartbeats of the task end here.
@@ -126,7 +136,13 @@ With `OutageTolerance.tolerate(...)`, the worker holds the end in memory and sen
 - A held end counts as a held task for the [liveness lock](#worker-liveness-lock). With `fail_stale_running=True`, a worker that holds only ends and cannot confirm its lock for its regain bound exits with code 79, so no send comes after the span of an end.
 - The runner heartbeats, the stop of a lost claim and the fail-closed kill of children do not read held ends.
 
-The worker holds at most one end for each seat of its profile, and at most `held_results_budget` bytes. While held ends are at the seat count, or the free part of the budget is below one seat's share, the worker claims nothing. The gauges `horsies.finalize.held_ends` and `horsies.finalize.held_bytes` show both counts. See [When the Worker Records](/horsies/observability/metrics/#when-the-worker-records).
+The worker holds at most one end for each seat of its profile, and at most `held_results_budget` bytes. The worker claims nothing in these cases:
+
+- Held ends, and ends on their way from a slot to the writer, are at the seat count.
+- The free part of the budget is below one seat's share.
+- The liveness lock is not confirmed.
+
+ The gauges `horsies.finalize.held_ends` and `horsies.finalize.held_bytes` show both counts. See [When the Worker Records](/horsies/observability/metrics/#when-the-worker-records).
 
 ### Ends That Are Not Held
 
@@ -137,6 +153,8 @@ An end gets one send, at once, and no later send, in these cases:
 - The result is larger than the free part of `held_results_budget`.
 
 The deadline of that send is the smaller of `runner_heartbeat_interval_ms` and `finalizing_stale_threshold_ms`. The worker does not drop the result before this send.
+
+A plain success that waits in the batch queue past that deadline is not sent. Its end records `EndWriteSpanEnded` with `last_send` `ROW_UNCHANGED`.
 
 ### When the Span Ends
 
@@ -158,7 +176,7 @@ No copy of a held end exists outside the worker process. These events lose the h
 
 Result:
 
-- Each row stays RUNNING with its finalizing mark. After the lock of the worker is free for its owner-gone span, or when the heartbeat thresholds pass, the reaper ends the attempt `WORKER_CRASHED`, or retries it by policy. See [Recovery Time After a Worker Stops](#recovery-time-after-a-worker-stops).
+- Each row stays RUNNING, with its finalizing mark when the mark landed. After the lock of the worker is free for its owner-gone span, or when the heartbeat thresholds pass, the reaper ends the attempt `WORKER_CRASHED`, or retries it by policy. See [Recovery Time After a Worker Stops](#recovery-time-after-a-worker-stops).
 - The body ran, and its result is lost. Its effects outside horsies happened.
 - With `WORKER_CRASHED` in `retry_for`, the body runs again. A write to another system that is not keyed or fenced then happens twice. Key each external write, or use the [fencing token](/horsies/concepts/fencing-token/).
 
@@ -171,7 +189,7 @@ A claim is lost when the row of a run is no longer CLAIMED or RUNNING at this wo
 The worker finds a lost claim in these cases:
 
 - A runner heartbeat of a held run does not land, and the heartbeat statement does not answer that the run is held. The worker reads the claim state of each such run.
-- The listener of the worker lost cancel notices (a reconnect, or a full queue). The worker reads the claim state of every held run.
+- The listener of the worker lost cancel notices (a reconnect, or a full queue), or a notice could not be read. The worker reads the claim state of every held run.
 - The child asks for the start of its attempt, and the database answers a lost claim. The child stops before it runs the body.
 
 The claim state of a run is one of these:
@@ -183,7 +201,15 @@ The claim state of a run is one of these:
 | Cancelled by an operator | An operator cancelled the task while this claim ran it | The operator cancel |
 | Lost | Any other state of the row, or no row | The stop of a lost claim |
 
-The read waits at most 2 s for a connection and 5 s for its statement. A read that fails is tried again at the next heartbeat miss or listener gap.
+The read has a deadline of 2 s for the connection plus at least 5 s for the statement. A read that fails is tried again at the next heartbeat miss or listener gap.
+
+Time from the loss to the stop, with a reachable database, is at most `2 × runner_heartbeat_interval_ms + 17 s`:
+
+- One heartbeat pass interval: `runner_heartbeat_interval_ms`.
+- The deadline of the heartbeat statement: `runner_heartbeat_interval_ms` + 10 s.
+- The claim-state read: 2 s + 5 s.
+
+With the default interval of 30 s, this is 77 s.
 
 The stop of a lost claim sends the cancel with the cause `CLAIM_LOST` to the run:
 
@@ -198,10 +224,10 @@ Result:
 - The worker writes nothing for the stopped attempt. Its record is `NotHeld`.
 - The writes of the stopped body to horsies tables are refused by the fence.
 - Effects of the body outside horsies that no [fencing token](/horsies/concepts/fencing-token/) guards go on until the stop ends the body. For an `ISOLATED` task with a declared grace, that is up to `cancel_grace_ms` after the cancel, next to the new attempt. For a `SHARED_THREAD` task, it is up to its `timeout_ms`.
-- Between the loss and the cancel, the body runs on until the worker finds the loss: at the next heartbeat pass that misses the run, plus the claim-state read.
+- Between the loss and the cancel, the body runs on for the time stated above.
 - A run whose result reached the worker before the stop reached the body is written as without a stop. The fence answers that the claim is not held, and nothing is stored.
 
-The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child). A host suspend stops the clocks of the worker and its children, and the worker does not detect a suspend. After the resume, the worker finds a lost claim at its next heartbeat pass.
+The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child). A suspend of the host is not proven. No fault row covers it.
 
 ## Heartbeat Flow
 
