@@ -14,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    end_child, launch_runner_beats, sleeping_child, test_beat_pool, write_beats, BeatSender,
-    BeatAnswers, FailClosedStop, LiveDispatches, StaleRunningRecovery, INSERT_RUNNER_HEARTBEATS_SQL,
+    end_child, launch_runner_beats, sleeping_child, test_beat_pool, write_beats, BeatAnswers,
+    BeatSender, FailClosedStop, LiveDispatches, StaleRunningRecovery, INSERT_RUNNER_HEARTBEATS_SQL,
 };
 use crate::broker::run_claim_states::RunClaim;
 use crate::core::history::maintenance::coverage::ensure_startup_coverage_in_pool;

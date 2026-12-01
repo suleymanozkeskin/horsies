@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from faults.runner.model import (
 )
 
 SUPPORTED_MANIFEST_VERSION: Final = 1
+_HARNESS_ROW_ID_RE: Final = re.compile(r'L\d+[A-Z]?')
 ALLOWED_ENTRY_KEYS: Final[frozenset[str]] = frozenset(
     {
         'cell',
@@ -97,8 +99,8 @@ def _validate_id_format(
         return f'{context}: id must be non-empty'
     match runner:
         case RunnerKind.HARNESS_ROW:
-            if not entry_id.startswith('L') or not entry_id[1:].isdigit():
-                return f'{context}: harness-row id must be L<number>, got {entry_id!r}'
+            if _HARNESS_ROW_ID_RE.fullmatch(entry_id) is None:
+                return f'{context}: harness-row id must be L<number>[A-Z], got {entry_id!r}'
         case RunnerKind.PYTEST:
             if '::' not in entry_id:
                 return f'{context}: pytest id must be <file>::<node_id>, got {entry_id!r}'

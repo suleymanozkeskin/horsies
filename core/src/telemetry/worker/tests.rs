@@ -15,9 +15,8 @@ use crate::core::task::{CustomCode, Execution, TaskErrorCode};
 use crate::core::{BuiltInTaskCode, OutcomeCode};
 use crate::events::{
     self, AttemptErrorCode, AttemptRecord, AttemptStart, ChildResult, LostClaimEnd,
-    OperatorCancelEnd,
-    RetryCount, RunTrace, SlotIndex, SlotRecovered, TraceCarrierText, WorkerDecision, WorkerIdText,
-    WorkflowPlace,
+    OperatorCancelEnd, RetryCount, RunTrace, SlotIndex, SlotRecovered, TraceCarrierText,
+    WorkerDecision, WorkerIdText, WorkflowPlace,
 };
 use crate::telemetry::labels::ReleaseReason;
 use crate::telemetry::registry::SampleValue;

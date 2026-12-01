@@ -24,6 +24,7 @@ async fn record_attempt_end(event: AttemptEnded) -> Result<(), HandlerError> {
         AttemptEnd::ReportedByChild { .. } => "failed".to_owned(),
         AttemptEnd::DecidedByWorker { reason, .. } => format!("{reason:?}"),
         AttemptEnd::NotKnown { .. } => "not known".to_owned(),
+        AttemptEnd::ClaimLost { end } => format!("claim lost ({end:?})"),
     };
     println!(
         "task {} attempt {} {how} after {:?}",
