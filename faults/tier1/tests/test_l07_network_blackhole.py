@@ -49,7 +49,7 @@ INITIAL_TICKS_TIMEOUT_S: Final = 30.0
 LIVENESS_EXIT_MARGIN_S: Final = 30.0
 CHILD_KILL_UPPER_MARGIN_S: Final = 15.0
 RECOVERY_WAIT_MIN_S: Final = 110.0
-RECOVERY_WAIT_MARGIN_S: Final = 60.0
+RECOVERY_RETRY_AND_SETTLE_SLACK_S: Final = 20.0
 POST_CLEAR_EXIT_TIMEOUT_S: Final = 20.0
 PAUSE_CHILD_POLL_S: Final = 0.25
 PAUSE_POST_KILL_SETTLE_S: Final = 1.0
@@ -117,11 +117,16 @@ async def _run_l7_subcase(
         min(regain_bound_s, env.timing.fail_closed_window_s)
         + CHILD_KILL_UPPER_MARGIN_S
     )
+    recovery_margin_s = (
+        env.timing.check_interval_s
+        + env.timing.crashed_worker_recovery_grace_s
+        + RECOVERY_RETRY_AND_SETTLE_SLACK_S
+    )
     recovery_wait_s = max(
         RECOVERY_WAIT_MIN_S,
         env.timing.running_stale_s
         + max(owner_gone_span_s, REAPER_OWNER_GONE_SPAN_S)
-        + RECOVERY_WAIT_MARGIN_S,
+        + recovery_margin_s,
     )
 
     t_fault_wall = time.time()

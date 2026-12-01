@@ -67,6 +67,12 @@ Select with `FAULT_PROFILE`:
   `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`,
   and `database_outage_tolerance=tolerate(60 s, 256 MiB)`. The regain bound is
   95 s and the owner-gone span 110 s.
+  - **Known interim on `default-bounds` L7:** until the reaper reads each
+    owner's recorded bound from its liveness row (a later product PR), the
+    reaper still uses compiled `OWNER_GONE_SPAN = 75 s`, which is shorter than
+    the worker's derived `regain_bound = 95 s` (a 20 s reaper-before-worker
+    overlap window). A `RED` on `default-bounds` L7 reflects that known product
+    interim rather than a harness defect.
 
 Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
 children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;

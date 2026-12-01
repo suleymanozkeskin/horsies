@@ -718,14 +718,95 @@ def test_profile_timing_derives_regain_bound_owner_gone_and_liveness_isolation()
     assert DEFAULT_BOUNDS_TIMING.liveness_fail_closed_isolated is True
     assert 'regain_bound=95s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
     assert 'owner_gone_span=110s' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
+    assert 'reaper-before-worker overlap' in DEFAULT_BOUNDS_TIMING.liveness_bounds_note()
     assert REAPER_OWNER_GONE_SPAN_S == 75.0
 
-    # Strict W - I > RB boundary: equal W == RB and W - I == RB stay False; W - I > RB is True.
+    # Strict W - I > RB boundary (exact integer ms): W - I == RB stays False; W - I > RB is True.
     exact_margin = replace(FAST_TIMING, running_stale_threshold_ms=52_000)
     assert exact_margin.fail_closed_window_s == 26.0
     assert exact_margin.liveness_fail_closed_isolated is False
+    above_margin_odd_ms = replace(FAST_TIMING, running_stale_threshold_ms=52_001)
+    assert above_margin_odd_ms.liveness_fail_closed_isolated is True
     above_margin = replace(FAST_TIMING, running_stale_threshold_ms=52_002)
     assert above_margin.liveness_fail_closed_isolated is True
+
+
+def test_validate_session_url_for_profile_enforces_single_host_and_connect_timeout() -> None:
+    from faults.tier1.app.config import (
+        DEFAULT_BOUNDS_TIMING,
+        FAST_TIMING,
+        resolve_effective_session_url,
+        validate_session_url_for_profile,
+    )
+
+    # Valid single-host URLs for both profiles (including IPv6 and ?host= form).
+    fast_resolved = resolve_effective_session_url(
+        FAST_TIMING,
+        db_url='postgresql://horsies:horsies@toxiproxy:15432/horsies_faults',
+        session_db_url='postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session',
+    )
+    validate_session_url_for_profile(fast_resolved, FAST_TIMING)
+    validate_session_url_for_profile(
+        'postgresql://horsies:horsies@[::1]:15434/horsies_faults?connect_timeout=1',
+        FAST_TIMING,
+    )
+    validate_session_url_for_profile(
+        'postgresql:///horsies_faults?host=toxiproxy&connect_timeout=1',
+        FAST_TIMING,
+    )
+
+    default_resolved = resolve_effective_session_url(
+        DEFAULT_BOUNDS_TIMING,
+        db_url='postgresql://horsies:horsies@toxiproxy:15432/horsies_faults',
+        session_db_url='postgresql://horsies:horsies@toxiproxy:15434/horsies_faults',
+    )
+    validate_session_url_for_profile(default_resolved, DEFAULT_BOUNDS_TIMING)
+
+    # Multi-host authority or query -> rejected.
+    with pytest.raises(ValueError, match='2 hosts'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@h1:5432,h2:5432/db?connect_timeout=1',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='2 hosts'):
+        validate_session_url_for_profile(
+            'postgresql:///db?host=h1,h2&connect_timeout=1',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='both authority and query'):
+        validate_session_url_for_profile(
+            'postgresql://h1:5432/db?host=h2&connect_timeout=1',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='names no host'):
+        validate_session_url_for_profile('postgresql:///db?connect_timeout=1', FAST_TIMING)
+
+    # Mismatched, missing, duplicate, or unexpected connect_timeout -> rejected.
+    with pytest.raises(ValueError, match='expected connect_timeout=1'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=5',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='omits connect_timeout'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='expected connect_timeout to be absent'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=10',
+            DEFAULT_BOUNDS_TIMING,
+        )
+    with pytest.raises(ValueError, match='repeats the query parameter "connect_timeout"'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=1&connect_timeout=1',
+            FAST_TIMING,
+        )
+    with pytest.raises(ValueError, match='expected connect_timeout=1'):
+        validate_session_url_for_profile(
+            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=abc',
+            FAST_TIMING,
+        )
 
 
 def test_fault_app_config_and_instance_pass_static_check_both_profiles() -> None:

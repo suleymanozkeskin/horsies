@@ -281,3 +281,20 @@ fn the_regain_overhead_adds_the_four_steps_of_a_regain() {
             + SESSION_LOCK_STATEMENT_BOUND
     );
 }
+
+/// Drift guard for `faults/tier1/app/config.py` (`FAST_TIMING`, `DEFAULT_BOUNDS_TIMING`,
+/// and `REAPER_OWNER_GONE_SPAN_S`): both Tier 1 harness profiles assume single-host session
+/// URLs and mirror the worker bounds computed by `RideThrough::resolve` plus the compiled
+/// reaper-side `OWNER_GONE_SPAN`.
+#[test]
+fn tier1_fault_harness_profiles_match_core_bounds() {
+    let fast = resolve(tolerate(seconds(8)), &recovery(1, 25), 1).unwrap();
+    assert_eq!(fast.regain_bound(), seconds(25));
+    assert_eq!(fast.owner_gone_span(), seconds(40));
+
+    let default_bounds = resolve(tolerate(seconds(60)), &recovery(30, 150), 10).unwrap();
+    assert_eq!(default_bounds.regain_bound(), seconds(95));
+    assert_eq!(default_bounds.owner_gone_span(), seconds(110));
+
+    assert_eq!(crate::worker::liveness::OWNER_GONE_SPAN, seconds(75));
+}

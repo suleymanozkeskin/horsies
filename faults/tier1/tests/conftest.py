@@ -20,7 +20,13 @@ import pytest_asyncio
 from horsies import Succeeded, is_ok
 
 from faults.tier1.app import instance
-from faults.tier1.app.config import ProfileTiming, load_profile_timing
+from faults.tier1.app.config import (
+    DEFAULT_DB_URL,
+    ProfileTiming,
+    load_profile_timing,
+    resolve_effective_session_url,
+    validate_session_url_for_profile,
+)
 from faults.tier1.harness.db import (
     ensure_external_tables,
     truncate_all,
@@ -701,6 +707,23 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
 async def reset_between_tests(fault_env: FaultEnv) -> AsyncGenerator[None, None]:
     """Ensure clean containers, Toxiproxy, database, and marker volume around each test."""
     fault_env.reset_fault_state()
+    runner_session_url = resolve_effective_session_url(fault_env.timing)
+    validate_session_url_for_profile(
+        runner_session_url,
+        fault_env.timing,
+        source='runner session URL',
+    )
+    worker_env = fault_env.docker.container_env('worker')
+    worker_session_url = resolve_effective_session_url(
+        fault_env.timing,
+        db_url=worker_env.get('FAULT_DB_URL', DEFAULT_DB_URL),
+        session_db_url=worker_env.get('FAULT_SESSION_DB_URL', ''),
+    )
+    validate_session_url_for_profile(
+        worker_session_url,
+        fault_env.timing,
+        source='worker session URL',
+    )
     _ensure_postgres_unpaused(fault_env.docker, phase='test_setup')
     fault_env.toxiproxy.reset_all()
     fault_env.docker.ensure_stopped('worker')
