@@ -10,7 +10,9 @@ use uuid::Uuid;
 use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::enqueue_task::SendKind;
+use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
+use crate::broker::release_line::{ReleaseLineRefusal, StoredLine};
 use crate::core::config::EnqueueRetention;
 use crate::core::history::identity::key_horizon::{KeyHorizon, SendKey};
 use crate::core::history::rerun::caller::{CallerTransaction, OwnTransaction, SqlStateCode};
@@ -156,8 +158,9 @@ async fn a_send_in_handle_installs_the_schema_on_a_fresh_database() {
 }
 
 /// A handle of schema mode `OBSERVE_ONLY` installs nothing: on a database
-/// with no horsies schema the family check of a write fails, and no horsies
-/// relation exists afterwards.
+/// with no horsies schema the release line check of its first operation
+/// refuses it (no line table: this build's line is not yet admitted), and no
+/// horsies relation exists afterwards.
 #[tokio::test]
 async fn an_observe_only_send_in_handle_installs_nothing() {
     let database = TestDatabase::create_empty().await;
@@ -165,14 +168,40 @@ async fn an_observe_only_send_in_handle_installs_nothing() {
     let refused = broker
         .send_in_installation()
         .await
-        .expect_err("the database has no family row");
+        .expect_err("the database has no release line");
     assert!(
-        matches!(refused, SendInHandleError::ClientFamily(_)),
+        matches!(
+            &refused,
+            SendInHandleError::SchemaInstall(BrokerError::ReleaseLine(
+                ReleaseLineRefusal::NotYetAdvanced {
+                    stored: StoredLine::NoLineTable,
+                    own,
+                }
+            )) if *own == RELEASE_LINE
+        ),
         "{refused}"
     );
     assert_eq!(horsies_relations(&database).await, 0);
     drop(broker);
     database.drop().await;
+}
+
+/// A handle of schema mode `OBSERVE_ONLY` on an installed database at this
+/// build's line is admitted, runs no install, and gives the stored
+/// installation id.
+#[tokio::test]
+async fn an_observe_only_send_in_handle_on_an_installed_database_gives_the_installation_id() {
+    let pool = migrated_pool().await;
+    let broker = PostgresBroker::from_test_url_observe_only(pool.url(), ClientFamily::Rust);
+    let installation = broker
+        .send_in_installation()
+        .await
+        .expect("the line admits the handle and the family is its own");
+    let stored: Uuid = sql::query_scalar("SELECT installation_id FROM horsies_installation")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(installation, InstallationId::from_uuid(stored));
 }
 
 /// The send is queued in the caller's transaction. Before the caller's
