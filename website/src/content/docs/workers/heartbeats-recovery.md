@@ -72,7 +72,7 @@ With `fail_stale_running=True`, each child that holds a task also has a claim le
 - When the lease ends while the child holds a task, the child ends itself with exit code 83, with every task it holds. Each of those tasks takes the [child crash](#child-process-crash) path when the worker runs again, or stale RUNNING recovery. A child with no task ignores its lease.
 - The child checks its lease every 100 ms. When the last heartbeat write took almost the whole half, the reaper may act 0.5 s after the end of the lease; the check, the delivery of the lease and the exit of the child fit in that time.
 - The exit waits at most 100 ms for its log line, then ends the child at once. It runs no exit handlers and does not flush buffered output, so a log stream that blocks (for example a full pipe that nobody reads) cannot delay it.
-- A host suspend stops the child's clock with the host, so a suspend alone never ends a child.
+- A suspend that the host's kernel goes through (suspend to RAM, suspend to idle, hibernate) is not counted by the child's monotonic clock, so such a suspend alone never ends a child. A hypervisor pause, a live-migration stop or a stop of the VM process can be counted by that clock: the lease then ends at the resume when the pause was longer than the time left in it.
 - In a Python child, the reader of the worker's frames, the lease check and the exit run on native threads, not on Python threads: a task body that holds the GIL, for example in a long C call, does not delay them. The exit does not flush Python's output buffers.
 
 With `fail_stale_running=False`, the worker gives its children no lease that ends. Recovery configs are per process: when another process on the same database runs a reaper with `fail_stale_running=True`, that reaper can recover the RUNNING rows of a stopped worker whose config has it off, while the bodies of those tasks still run. Give every process that shares a database the same `fail_stale_running`.
@@ -227,7 +227,9 @@ Result:
 - Between the loss and the cancel, the body runs on for the time stated above.
 - A run whose result reached the worker before the stop reached the body is written as without a stop. The fence answers that the claim is not held, and nothing is stored.
 
-The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child). A suspend of the host is not proven. No fault row covers it.
+The stop needs a worker that runs. For a worker that cannot act, see [The Claim Lease of a Child](#the-claim-lease-of-a-child).
+
+On Linux, with `fail_stale_running=True`, the worker sees a suspend that its kernel goes through (suspend to RAM, suspend to idle, hibernate): its heartbeat watchdog reads the boot clock next to the monotonic clock every 250 ms. At a suspend the worker runs one heartbeat pass at once, so the runs whose claims were recovered during the suspend are stopped without waiting for the next pass. A pass that started after the suspend must get an answer from the heartbeat statement by the end of the fail-closed window counted on the boot clock, and never sooner than `2 × (runner_heartbeat_interval_ms + 10 s) + 250 ms`. The claim-state read of the runs that it missed must then end within 34 s of that answer; when that read fails, the worker runs one more pass at once. Otherwise the worker fails closed with exit code 77. A hypervisor pause, a live-migration stop or a stop of the VM process does not go through the kernel's suspend path, and the worker does not see it as a suspend. On other platforms, and when the boot clock cannot be read, the worker sees no suspend. No fault row covers a suspend.
 
 ## Heartbeat Flow
 
