@@ -22,7 +22,10 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
-| L37 | Rust and TypeScript worker images: kill in finalize (L2), claim-reply and start-reply `reset_peer` (L3), and parent `SIGSTOP` with live children (L5) on isolated client databases | Rust, TypeScript | No |
+| L37-rust-L2 / L37-ts-L2 | Rust and TypeScript worker images: `SIGKILL` during finalize commit (`task-end-survives-outage/kill-in-finalize`) | Rust, TypeScript | No |
+| L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/clients`; expected RED until `horsies_release_unstarted_attempt` merges) | Rust, TypeScript | No |
+| L37-rust-L3-claim / L37-ts-L3-claim | Rust and TypeScript worker images: downstream `reset_peer` on `claim_pass` reply (`unstarted-is-not-a-crash/lost-claim-reply-clients`) | Rust, TypeScript | No |
+| L37-rust-L5 / L37-ts-L5 | Rust and TypeScript worker images: parent `SIGSTOP` with live children across all execution modes (`no-overlapping-attempts/clients`) | Rust, TypeScript | No |
 | L38 | Worker parent `SIGKILL` after workflow phase-1 commit, before phase-2 (held by upstream latency toxic); peer reaper recovers after grace | Python | No |
 | L39 | `db.refuse` on worker proxies longer than `workflow_recovery_failure_limit` reaper check intervals across 8 diamond workflows | Python | No |
 | L39B | No task claimed before the liveness lock is regained after a `db.refuse` outage longer than `liveness_regain_bound_s` (verified via public `/livez`, `/readyz`, and `/metrics`) | Python | No |

@@ -232,7 +232,7 @@ cell = "task-end-survives-outage/kill-in-finalize"
 guarantee = "task-end-survives-outage"
 client = "rust"
 runner = "harness-row"
-id = "L37"
+id = "L37-rust-L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 
@@ -241,7 +241,7 @@ cell = "task-end-survives-outage/kill-in-finalize"
 guarantee = "task-end-survives-outage"
 client = "typescript"
 runner = "harness-row"
-id = "L37"
+id = "L37-ts-L2"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 
@@ -562,18 +562,40 @@ cell = "unstarted-is-not-a-crash/clients"
 guarantee = "unstarted-is-not-a-crash"
 client = "rust"
 runner = "harness-row"
-id = "L37"
+id = "L37-rust-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Lost horsies_start_attempt reply (net.reset after commit); RED until horsies_release_unstarted_attempt merges"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/clients"
 guarantee = "unstarted-is-not-a-crash"
 client = "typescript"
 runner = "harness-row"
-id = "L37"
+id = "L37-ts-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Lost horsies_start_attempt reply (net.reset after commit); RED until horsies_release_unstarted_attempt merges"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/lost-claim-reply-clients"
+guarantee = "unstarted-is-not-a-crash"
+client = "rust"
+runner = "harness-row"
+id = "L37-rust-L3-claim"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Lost claim_pass reply (net.reset during claim burst); orphan CLAIMED rows reclaimed within lease + renew bound"
+
+[[entry]]
+cell = "unstarted-is-not-a-crash/lost-claim-reply-clients"
+guarantee = "unstarted-is-not-a-crash"
+client = "typescript"
+runner = "harness-row"
+id = "L37-ts-L3-claim"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Lost claim_pass reply (net.reset during claim burst); orphan CLAIMED rows reclaimed within lease + renew bound"
 
 # === no-overlapping-attempts ===
 
@@ -697,7 +719,7 @@ cell = "no-overlapping-attempts/clients"
 guarantee = "no-overlapping-attempts"
 client = "rust"
 runner = "harness-row"
-id = "L37"
+id = "L37-rust-L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 
@@ -706,7 +728,7 @@ cell = "no-overlapping-attempts/clients"
 guarantee = "no-overlapping-attempts"
 client = "typescript"
 runner = "harness-row"
-id = "L37"
+id = "L37-ts-L5"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
 

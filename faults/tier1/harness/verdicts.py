@@ -85,6 +85,7 @@ class VerdictDecision:
     verdict: Verdict
     fault_proof: str | None = None
     doc_limit_ref: str | None = None
+    all_doc_limit_refs: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------- #
@@ -202,20 +203,38 @@ class L2Observation:
     retry_status: str
     retry_attempts: tuple[int, ...]
     retry_fenced_commits: int
+    once_returning_seen: bool = True
+    retry_returning_seen: bool = True
 
 
 def decide_l02_verdict(obs: L2Observation) -> VerdictDecision:
-    """Decide L2 verdict from pre-commit kill proof and recovery outcomes. Pure."""
-    if not (obs.once_hit_before_commit and obs.retry_hit_before_commit):
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+    """Decide L2 verdict from pre-commit kill proof and recovery outcomes. Pure.
 
-    proof = (
-        f'live_running_at_kill=True,once_exit={obs.once_kill_exit_code},'
-        f'retry_exit={obs.retry_kill_exit_code}'
-    )
+    Note: ``finalizing_at_set_at_kill`` / ``attempt1_finalizing_marked`` are
+    diagnostic only — the 5 s upstream latency toxic holds ``mark_finalizing``
+    in flight alongside the end write, so ``finalizing_at`` stays unset when
+    ``SIGKILL`` drops the upstream pipe. The end-in-flight window is proven by
+    ``returning_seen`` (body committed external write and returned),
+    ``hit_before_commit`` (task still ``RUNNING`` at kill), and exit code 137.
+    """
     both_killed_137 = (
         obs.once_kill_exit_code == SIGKILL_EXIT_CODE
         and obs.retry_kill_exit_code == SIGKILL_EXIT_CODE
+    )
+    fault_proven = (
+        obs.once_returning_seen
+        and obs.retry_returning_seen
+        and obs.once_hit_before_commit
+        and obs.retry_hit_before_commit
+        and both_killed_137
+    )
+    if not fault_proven:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'live_running_at_kill=True,returning_seen=True,'
+        f'once_exit={obs.once_kill_exit_code},'
+        f'retry_exit={obs.retry_kill_exit_code}'
     )
     once_ok = obs.once_status == 'FAILED' and obs.once_error_code == 'WORKER_CRASHED'
     retry_ok = (
@@ -223,7 +242,7 @@ def decide_l02_verdict(obs: L2Observation) -> VerdictDecision:
         and obs.retry_attempts == (1, 2)
         and obs.retry_fenced_commits == 1
     )
-    if both_killed_137 and once_ok and retry_ok:
+    if once_ok and retry_ok:
         return VerdictDecision(
             verdict=Verdict.AMBER,
             fault_proof=proof,
@@ -233,7 +252,7 @@ def decide_l02_verdict(obs: L2Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L3: Claim reply reset_peer
+# L3: Claim reply reset_peer and start reply reset_peer
 # --------------------------------------------------------------------------- #
 
 
@@ -248,12 +267,15 @@ class L3Observation:
     min_reclaim_delay_s: float | None
     reclaim_floor_s: float
     unstarted_crashed_count: int
+    dropped_backend_count: int = 1
 
 
 def decide_l03_verdict(obs: L3Observation) -> VerdictDecision:
-    """Decide L3 verdict: check fault proof first, then product outcome. Pure."""
+    """Decide L3 claim-reply verdict: check toxic + dropped backends before RED. Pure."""
     if not obs.reset_toxic_proven:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    if obs.dropped_backend_count < 1:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     claim_fault_proven = (
         obs.orphaned_claimed_count > 0
@@ -266,7 +288,8 @@ def decide_l03_verdict(obs: L3Observation) -> VerdictDecision:
         return VerdictDecision(
             verdict=Verdict.RED,
             fault_proof=(
-                f'reset_peer_verified=True,unstarted_crashed={obs.unstarted_crashed_count},'
+                f'reset_peer_verified=True,dropped_backends={obs.dropped_backend_count},'
+                f'unstarted_crashed={obs.unstarted_crashed_count},'
                 f'orphaned_claimed={obs.orphaned_claimed_count}'
             ),
         )
@@ -277,13 +300,54 @@ def decide_l03_verdict(obs: L3Observation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
     proof = (
-        f'reset_peer_verified=True,orphaned_claimed={obs.orphaned_claimed_count},'
+        f'reset_peer_verified=True,dropped_backends={obs.dropped_backend_count},'
+        f'orphaned_claimed={obs.orphaned_claimed_count},'
         f'multi_claim_reclaimed={obs.multi_claim_reclaim_count},'
         f'min_reclaim_delay_s={obs.min_reclaim_delay_s}'
     )
     if obs.completed_tasks == obs.total_tasks and obs.worker_running:
         return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
     return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+
+
+@dataclass(frozen=True, slots=True)
+class L3StartReplyObservation:
+    total_tasks: int
+    completed_tasks: int
+    worker_running: bool
+    reset_toxic_proven: bool
+    dropped_backend_count: int
+    unstarted_running_observed_count: int
+    unstarted_crashed_count: int
+    double_body_run_count: int
+
+
+def decide_l3_start_reply_verdict(obs: L3StartReplyObservation) -> VerdictDecision:
+    """Decide lost-start-reply verdict (`horsies_start_attempt` reply reset after commit). Pure."""
+    if obs.total_tasks <= 0 or not obs.reset_toxic_proven:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    if obs.dropped_backend_count < 1:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'reset_peer_verified=True,dropped_backends={obs.dropped_backend_count},'
+        f'unstarted_running_observed={obs.unstarted_running_observed_count},'
+        f'unstarted_crashed={obs.unstarted_crashed_count},'
+        f'double_body_runs={obs.double_body_run_count}'
+    )
+    if obs.unstarted_crashed_count > 0:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    if obs.unstarted_running_observed_count <= 0:
+        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+    ok = (
+        obs.completed_tasks == obs.total_tasks
+        and obs.double_body_run_count == 0
+        and obs.worker_running
+    )
+    return VerdictDecision(
+        verdict=Verdict.GREEN if ok else Verdict.RED,
+        fault_proof=proof,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -916,59 +980,106 @@ def decide_l36_verdict(obs: L36Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L37: Rust and TypeScript worker images (L2, L3, L5)
+# L37: Rust and TypeScript worker images (L2, L3-claim, L3-start, L5)
 # --------------------------------------------------------------------------- #
+
+RUST_SEAT_THREAD_NAME: Final = 'horsies-child-seat'
+
+
+class L37Client(str, Enum):
+    """Closed set of non-Python client families exercised by L37."""
+
+    RUST = 'rust'
+    TYPESCRIPT = 'typescript'
 
 
 def client_execution_mode_matches_marker(
-    client: str,
+    client: L37Client,
     mode: TaskExecutionKind,
     marker: Mapping[str, object],
     live_execution: str | None,
 ) -> bool:
-    """Verify execution mode honesty for Rust and TypeScript L37 task markers. Pure."""
+    """Verify execution mode honesty for Rust and TypeScript L37 task markers. Pure.
+
+    Observables checked per client:
+    - Rust: ``SHARED_THREAD`` runs on a dedicated OS seat thread named
+      ``horsies-child-seat`` with no Tokio runtime (``has_running_loop == False``);
+      ``ISOLATED`` (``#[blocking_task]`` via ``spawn_blocking``) and
+      ``SHARED_ASYNC`` both run inside the child's Tokio runtime
+      (``has_running_loop == True`` and ``thread_name != 'horsies-child-seat'``),
+      separated by ``body_kind`` (``blocking`` vs ``async``), distinct child PIDs
+      in L5, and public ``TaskDetail.execution``.
+    - TypeScript: ``SHARED_THREAD`` runs inside a Node ``worker_threads`` isolate
+      (``not is_main_thread and thread_id > 0``). Both ``ISOLATED`` and
+      ``SHARED_ASYNC`` execute on their child process's main event loop
+      (``is_main_thread and thread_id == 0``), so the independent runtime proof
+      separating them is the public ``TaskDetail.execution`` field together with
+      distinct child PIDs in L5.
+    """
+    if not isinstance(client, L37Client):
+        return False
     if live_execution != mode.value:
         return False
     if marker.get('mode_tag') != mode.value:
         return False
-    if client == 'rust':
-        has_loop = marker.get('has_running_loop')
-        thread_name = marker.get('thread_name')
-        body_kind = marker.get('body_kind')
-        if not isinstance(has_loop, bool):
-            return False
-        if not isinstance(thread_name, str) or not thread_name:
-            return False
-        match mode:
-            case TaskExecutionKind.ISOLATED:
-                return body_kind == 'blocking'
-            case TaskExecutionKind.SHARED_ASYNC:
-                return body_kind == 'async' and has_loop
-            case TaskExecutionKind.SHARED_THREAD:
-                return body_kind == 'blocking' and not has_loop
-            case _ as unreachable:
-                assert_never(unreachable)
-    if client == 'typescript':
-        is_main = marker.get('is_main_thread')
-        thread_id = marker.get('thread_id')
-        if not isinstance(is_main, bool) or not isinstance(thread_id, int) or isinstance(thread_id, bool):
-            return False
-        match mode:
-            case TaskExecutionKind.ISOLATED | TaskExecutionKind.SHARED_ASYNC:
-                return is_main and thread_id == 0
-            case TaskExecutionKind.SHARED_THREAD:
-                return (not is_main) and thread_id > 0
-            case _ as unreachable:
-                assert_never(unreachable)
-    return False
+    match client:
+        case L37Client.RUST:
+            has_loop = marker.get('has_running_loop')
+            thread_name = marker.get('thread_name')
+            body_kind = marker.get('body_kind')
+            if not isinstance(has_loop, bool):
+                return False
+            if not isinstance(thread_name, str) or not thread_name:
+                return False
+            match mode:
+                case TaskExecutionKind.ISOLATED:
+                    return (
+                        body_kind == 'blocking'
+                        and has_loop
+                        and thread_name != RUST_SEAT_THREAD_NAME
+                    )
+                case TaskExecutionKind.SHARED_ASYNC:
+                    return (
+                        body_kind == 'async'
+                        and has_loop
+                        and thread_name != RUST_SEAT_THREAD_NAME
+                    )
+                case TaskExecutionKind.SHARED_THREAD:
+                    return (
+                        body_kind == 'blocking'
+                        and not has_loop
+                        and thread_name == RUST_SEAT_THREAD_NAME
+                    )
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case L37Client.TYPESCRIPT:
+            is_main = marker.get('is_main_thread')
+            thread_id = marker.get('thread_id')
+            if (
+                not isinstance(is_main, bool)
+                or not isinstance(thread_id, int)
+                or isinstance(thread_id, bool)
+            ):
+                return False
+            match mode:
+                case TaskExecutionKind.ISOLATED | TaskExecutionKind.SHARED_ASYNC:
+                    return is_main and thread_id == 0
+                case TaskExecutionKind.SHARED_THREAD:
+                    return (not is_main) and thread_id > 0
+                case _ as unreachable:
+                    assert_never(unreachable)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 @dataclass(frozen=True, slots=True)
 class L37ClientSuiteObservation:
-    client: str
+    client: L37Client
     l2: L2Observation
     l3: L3Observation
     l5: L5Observation
+    l3_start: L3StartReplyObservation | None = None
+    setup_failed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -977,15 +1088,29 @@ class L37Observation:
 
 
 def decide_l37_verdict(obs: L37Observation) -> VerdictDecision:
-    """Combine Rust and TypeScript L2/L3/L5 verdicts under strict rollup precedence. Pure."""
+    """Combine Rust and TypeScript L37 sub-decisions under strict rollup precedence. Pure.
+
+    Precedence: ``RED`` > ``SETUP_FAILED`` > ``INCONCLUSIVE`` > ``NOT_EXERCISED`` >
+    ``AMBER`` > ``GREEN``. All unique AMBER ``doc_limit_ref`` values are preserved in
+    ``all_doc_limit_refs``; an AMBER decision lacking any ``doc_limit_ref`` fails
+    closed as ``RED``.
+    """
     if not obs.suites:
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
     sub_decisions: list[tuple[str, VerdictDecision]] = []
     for suite in obs.suites:
-        sub_decisions.append((f'{suite.client}_l2', decide_l02_verdict(suite.l2)))
-        sub_decisions.append((f'{suite.client}_l3', decide_l03_verdict(suite.l3)))
-        sub_decisions.append((f'{suite.client}_l5', decide_l05_verdict(suite.l5)))
+        name = suite.client.value
+        if suite.setup_failed:
+            sub_decisions.append((f'{name}_setup', VerdictDecision(verdict=Verdict.SETUP_FAILED)))
+            continue
+        sub_decisions.append((f'{name}_l2', decide_l02_verdict(suite.l2)))
+        sub_decisions.append((f'{name}_l3_claim', decide_l03_verdict(suite.l3)))
+        if suite.l3_start is not None:
+            sub_decisions.append(
+                (f'{name}_l3_start', decide_l3_start_reply_verdict(suite.l3_start)),
+            )
+        sub_decisions.append((f'{name}_l5', decide_l05_verdict(suite.l5)))
 
     proof_parts = [
         f'{label}={dec.verdict.value}({dec.fault_proof})'
@@ -1011,16 +1136,24 @@ def decide_l37_verdict(obs: L37Observation) -> VerdictDecision:
     if any(dec.verdict is Verdict.NOT_EXERCISED for _, dec in sub_decisions):
         return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
 
-    amber_refs = [
-        dec.doc_limit_ref
-        for _, dec in sub_decisions
-        if dec.verdict is Verdict.AMBER and dec.doc_limit_ref
-    ]
+    amber_refs = tuple(
+        dict.fromkeys(
+            dec.doc_limit_ref
+            for _, dec in sub_decisions
+            if dec.verdict is Verdict.AMBER and dec.doc_limit_ref
+        ),
+    )
     if any(dec.verdict is Verdict.AMBER for _, dec in sub_decisions):
+        if not amber_refs:
+            return VerdictDecision(
+                verdict=Verdict.RED,
+                fault_proof=combined_proof or 'amber_missing_doc_limit_ref',
+            )
         return VerdictDecision(
             verdict=Verdict.AMBER,
             fault_proof=combined_proof,
-            doc_limit_ref=amber_refs[0] if amber_refs else None,
+            doc_limit_ref=amber_refs[0],
+            all_doc_limit_refs=amber_refs,
         )
 
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=combined_proof)

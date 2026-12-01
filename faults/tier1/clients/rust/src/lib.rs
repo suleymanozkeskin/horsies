@@ -8,7 +8,8 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,12 +24,22 @@ use horsies::{
     WaitLimit, WorkerProfile,
 };
 use serde::{Deserialize, Serialize};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 const DEFAULT_DB_URL: &str =
     "postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_rust_default";
 const DEFAULT_SHARED_DIR: &str = "/fault-shared";
 const GATE_POLL_MS: u64 = 20;
+const HEALTHCHECK_WAIT_SLICE_S: u64 = 5;
+const HEALTHCHECK_WAIT_MIN_MS: u64 = 500;
+const HEALTHCHECK_POLL_MS: u64 = 250;
+const GATED_SEND_WAIT_S: f64 = 30.0;
+const WAIT_TASKS_POLL_MS: u64 = 100;
+const WORKER_STATE_POLL_MS: u64 = 200;
+/// Matches Python `faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS` (600 s),
+/// strictly exceeding the `default-bounds` L5 hold window (420 s).
+pub const L5_SHARED_TIMEOUT_MS: u64 = 600_000;
 
 #[derive(Debug, Clone, PartialEq, CustomErrorCode)]
 pub enum FaultTaskCode {
@@ -83,8 +94,7 @@ fn direct_db_url() -> String {
 fn wall_epoch_s() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 fn hostname_str() -> String {
@@ -107,12 +117,41 @@ fn current_ppid() -> u32 {
 
 fn write_marker(run_id: &str, filename: &str, payload: &serde_json::Value) -> Result<(), String> {
     let dir = shared_dir().join(run_id);
-    fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {dir:?}: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
     let target = dir.join(filename);
     let tmp = dir.join(format!(".{filename}.{}.tmp", std::process::id()));
     let text = serde_json::to_string(payload).map_err(|e| format!("json encode: {e}"))?;
-    fs::write(&tmp, text).map_err(|e| format!("write {tmp:?}: {e}"))?;
-    fs::rename(&tmp, &target).map_err(|e| format!("rename {tmp:?} -> {target:?}: {e}"))
+    fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &target)
+        .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), target.display()))
+}
+
+fn append_marker_jsonl(
+    run_id: &str,
+    filename: &str,
+    payload: &serde_json::Value,
+) -> Result<(), String> {
+    let dir = shared_dir().join(run_id);
+    fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
+    let target = dir.join(filename);
+    let mut line = serde_json::to_string(payload).map_err(|e| format!("json encode: {e}"))?;
+    line.push('\n');
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&target)
+        .map_err(|e| format!("open {}: {e}", target.display()))?;
+    file.write_all(line.as_bytes())
+        .map_err(|e| format!("append {}: {e}", target.display()))
+}
+
+fn to_pg_i32(value: u32, field: &str) -> Result<i32, TaskError<FaultTaskCode>> {
+    i32::try_from(value).map_err(|e| {
+        TaskError::custom(
+            FaultTaskCode::ExternalStoreError,
+            format!("{field}={value} exceeds PostgreSQL INT4 range: {e}"),
+        )
+    })
 }
 
 fn wait_for_gate_sync(run_id: &str, gate_name: &str, timeout_s: f64) -> bool {
@@ -301,6 +340,35 @@ pub async fn fault_echo(label: String) -> Result<String, TaskError<Infallible>> 
     Ok(label)
 }
 
+#[allow(clippy::needless_pass_by_value)]
+#[blocking_task("fault_l3_start_probe")]
+pub fn fault_l3_start_probe(
+    rt: TaskRuntime,
+    run_id: String,
+    label: String,
+    sleep_ms: u64,
+) -> Result<String, TaskError<FaultTaskCode>> {
+    let (task_id, attempt, token) = read_runtime_facts(&rt)?;
+    append_marker_jsonl(
+        &run_id,
+        &format!("body_{task_id}.jsonl"),
+        &serde_json::json!({
+            "task_id": task_id.to_string(),
+            "label": label,
+            "attempt": attempt,
+            "fencing_token": token,
+            "pid": std::process::id(),
+            "ppid": current_ppid(),
+            "ts_wall": wall_epoch_s(),
+        }),
+    )
+    .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
+    if sleep_ms > 0 {
+        std::thread::sleep(Duration::from_millis(sleep_ms));
+    }
+    Ok(label)
+}
+
 fn run_l2_body(
     rt: &TaskRuntime,
     run_id: &str,
@@ -308,8 +376,8 @@ fn run_l2_body(
     hold_timeout_s: f64,
 ) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
     let (task_id, attempt, token) = read_runtime_facts(rt)?;
-    let attempt_i32 = i32::try_from(attempt).unwrap_or(i32::MAX);
-    let token_i32 = i32::try_from(token).unwrap_or(i32::MAX);
+    let attempt_i32 = to_pg_i32(attempt, "attempt")?;
+    let token_i32 = to_pg_i32(token, "fencing_token")?;
 
     block_on_isolated_thread(acquire_external_fence_async(task_id, attempt_i32, token_i32))
         .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
@@ -402,8 +470,8 @@ fn run_l5_sync_body(
     mode_tag: &str,
 ) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
     let (task_id, attempt, token) = read_runtime_facts(rt)?;
-    let attempt_i32 = i32::try_from(attempt).unwrap_or(i32::MAX);
-    let token_i32 = i32::try_from(token).unwrap_or(i32::MAX);
+    let attempt_i32 = to_pg_i32(attempt, "attempt")?;
+    let token_i32 = to_pg_i32(token, "fencing_token")?;
 
     block_on_isolated_thread(acquire_external_fence_async(task_id, attempt_i32, token_i32))
         .map_err(|e| TaskError::custom(FaultTaskCode::ExternalStoreError, e))?;
@@ -513,7 +581,7 @@ pub fn fault_l5_zombie_default_policy(
 #[task(
     "fault_l5_zombie_shared_async",
     execution = shared_async,
-    timeout_ms = 180_000,
+    timeout_ms = 600_000,
     retry_policy = l2_l5_retry_policy(),
     retry_for = ["WORKER_CRASHED"]
 )]
@@ -524,8 +592,8 @@ pub async fn fault_l5_zombie_shared_async(
     hold_timeout_s: f64,
 ) -> Result<AttemptOutcomePayload, TaskError<FaultTaskCode>> {
     let (task_id, attempt, token) = read_runtime_facts(&rt)?;
-    let attempt_i32 = i32::try_from(attempt).unwrap_or(i32::MAX);
-    let token_i32 = i32::try_from(token).unwrap_or(i32::MAX);
+    let attempt_i32 = to_pg_i32(attempt, "attempt")?;
+    let token_i32 = to_pg_i32(token, "fencing_token")?;
 
     acquire_external_fence_async(task_id, attempt_i32, token_i32)
         .await
@@ -535,6 +603,7 @@ pub async fn fault_l5_zombie_shared_async(
         .name()
         .unwrap_or("unnamed")
         .to_owned();
+    let has_running_loop = tokio::runtime::Handle::try_current().is_ok();
     write_marker(
         &run_id,
         &format!("{case_id}_attempt_{attempt}_entered.json"),
@@ -546,7 +615,7 @@ pub async fn fault_l5_zombie_shared_async(
             "pid": std::process::id(),
             "ppid": current_ppid(),
             "body_kind": "async",
-            "has_running_loop": true,
+            "has_running_loop": has_running_loop,
             "thread_name": thread_name,
             "mode_tag": "SHARED_ASYNC",
             "host": hostname_str(),
@@ -610,7 +679,7 @@ pub async fn fault_l5_zombie_shared_async(
 #[blocking_task(
     "fault_l5_zombie_shared_thread",
     execution = shared_thread,
-    timeout_ms = 180_000,
+    timeout_ms = 600_000,
     retry_policy = l2_l5_retry_policy(),
     retry_for = ["WORKER_CRASHED"]
 )]
@@ -641,6 +710,7 @@ pub struct FaultApp {
     pub app: Horsies,
     pub healthcheck: TaskFunction<(), String, Infallible>,
     pub echo: TaskFunction<fault_echo::Input, String, Infallible>,
+    pub l3_start_probe: TaskFunction<fault_l3_start_probe::Input, String, FaultTaskCode>,
     pub l2_once:
         TaskFunction<fault_l2_finalize_once::Input, AttemptOutcomePayload, FaultTaskCode>,
     pub l2_retryable:
@@ -678,7 +748,7 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
     };
 
     let tolerance = if is_default_bounds {
-        OutageTolerance::tolerate(Duration::from_secs(60), ByteSize::from_mebibytes(256))
+        OutageTolerance::tolerate(Duration::from_mins(1), ByteSize::from_mebibytes(256))
             .expect("default-bounds outage tolerance is valid")
     } else {
         OutageTolerance::tolerate(Duration::from_secs(8), ByteSize::from_mebibytes(32))
@@ -699,7 +769,7 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
         };
 
     let drain_timeout = if is_default_bounds {
-        Duration::from_secs(300)
+        Duration::from_mins(5)
     } else {
         Duration::from_secs(10)
     };
@@ -748,6 +818,7 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
     let mut app = Horsies::new(config)?;
     let healthcheck = fault_healthcheck::register(&mut app)?;
     let echo = fault_echo::register(&mut app)?;
+    let l3_start_probe = fault_l3_start_probe::register(&mut app)?;
     let l2_once = fault_l2_finalize_once::register(&mut app)?;
     let l2_retryable = fault_l2_finalize_retryable::register(&mut app)?;
     let l5_iso_retry = fault_l5_zombie::register(&mut app)?;
@@ -759,6 +830,7 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
         app,
         healthcheck,
         echo,
+        l3_start_probe,
         l2_once,
         l2_retryable,
         l5_iso_retry,
@@ -772,6 +844,7 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
 // Public monitoring normalization & control commands
 // ---------------------------------------------------------------------------
 
+#[must_use]
 pub fn normalize_detail(detail: &TaskDetail) -> NormalizedTaskDetail {
     let attempts = detail
         .attempts
@@ -837,6 +910,63 @@ fn is_terminal_status(status: &str) -> bool {
     matches!(status, "COMPLETED" | "FAILED" | "CANCELLED" | "EXPIRED")
 }
 
+async fn send_echo_parallel(
+    echo: &TaskFunction<fault_echo::Input, String, Infallible>,
+    prefix: &str,
+    count: usize,
+) -> Result<Vec<String>, String> {
+    let mut set = JoinSet::new();
+    for i in 0..count {
+        let task_fn = echo.clone();
+        let label = format!("{prefix}_{i}");
+        set.spawn(async move {
+            let handle = task_fn
+                .send(fault_echo::Input { label })
+                .await
+                .map_err(|e| format!("send-echo failed: {e}"))?;
+            Ok::<(usize, String), String>((i, handle.task_id().to_string()))
+        });
+    }
+    let mut ordered = vec![String::new(); count];
+    while let Some(joined) = set.join_next().await {
+        let (idx, tid) = joined.map_err(|e| format!("send-echo task panicked: {e}"))??;
+        ordered[idx] = tid;
+    }
+    Ok(ordered)
+}
+
+async fn send_l3_start_parallel(
+    probe: &TaskFunction<fault_l3_start_probe::Input, String, FaultTaskCode>,
+    run_id: &str,
+    prefix: &str,
+    count: usize,
+    sleep_ms: u64,
+) -> Result<Vec<String>, String> {
+    let mut set = JoinSet::new();
+    for i in 0..count {
+        let task_fn = probe.clone();
+        let run_id_owned = run_id.to_owned();
+        let label = format!("{prefix}_{i}");
+        set.spawn(async move {
+            let handle = task_fn
+                .send(fault_l3_start_probe::Input {
+                    run_id: run_id_owned,
+                    label,
+                    sleep_ms,
+                })
+                .await
+                .map_err(|e| format!("send-l3-start failed: {e}"))?;
+            Ok::<(usize, String), String>((i, handle.task_id().to_string()))
+        });
+    }
+    let mut ordered = vec![String::new(); count];
+    while let Some(joined) = set.join_next().await {
+        let (idx, tid) = joined.map_err(|e| format!("send-l3-start task panicked: {e}"))??;
+        ordered[idx] = tid;
+    }
+    Ok(ordered)
+}
+
 pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Value, String> {
     match args {
         [cmd, timeout_raw] if cmd == "healthcheck" => {
@@ -850,8 +980,9 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
                     Ok(handle) => {
                         let rem = deadline
                             .saturating_duration_since(Instant::now())
-                            .min(Duration::from_secs(5));
-                        let limit = WaitLimit::Within(rem.max(Duration::from_millis(500)));
+                            .min(Duration::from_secs(HEALTHCHECK_WAIT_SLICE_S));
+                        let limit =
+                            WaitLimit::Within(rem.max(Duration::from_millis(HEALTHCHECK_WAIT_MIN_MS)));
                         match handle.get(limit).await {
                             Ok(TaskOutcome::Succeeded(_)) => {
                                 return Ok(serde_json::json!({
@@ -867,7 +998,7 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
                         last_err = format!("{e}");
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(HEALTHCHECK_POLL_MS)).await;
             }
             Err(format!("healthcheck timed out: {last_err}"))
         }
@@ -875,16 +1006,7 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
             let count: usize = count_raw
                 .parse()
                 .map_err(|e| format!("bad count {count_raw:?}: {e}"))?;
-            let mut futs = Vec::with_capacity(count);
-            for i in 0..count {
-                let label = format!("{prefix}_{i}");
-                futs.push(built.echo.send(fault_echo::Input { label }));
-            }
-            let mut ids = Vec::with_capacity(count);
-            for fut in futs {
-                let handle = fut.await.map_err(|e| format!("send-echo failed: {e}"))?;
-                ids.push(handle.task_id().to_string());
-            }
+            let ids = send_echo_parallel(&built.echo, prefix, count).await?;
             Ok(serde_json::json!({ "task_ids": ids }))
         }
         [cmd, run_id, ready_name, gate_name, prefix, count_raw] if cmd == "send-echo-gated" => {
@@ -897,21 +1019,47 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
                 .await
                 .map_err(|e| format!("ping_database failed: {e}"))?;
             write_marker(run_id, ready_name, &serde_json::json!({ "ready": true }))?;
-            if !wait_for_gate_async(run_id, gate_name, 30.0).await {
+            if !wait_for_gate_async(run_id, gate_name, GATED_SEND_WAIT_S).await {
                 return Err(format!("send-echo-gated timed out waiting for gate {gate_name:?}"));
             }
-            let mut futs = Vec::with_capacity(count);
-            for i in 0..count {
-                let label = format!("{prefix}_{i}");
-                futs.push(built.echo.send(fault_echo::Input { label }));
+            let ids = send_echo_parallel(&built.echo, prefix, count).await?;
+            Ok(serde_json::json!({ "task_ids": ids }))
+        }
+        [cmd, run_id, prefix, count_raw, sleep_raw] if cmd == "send-l3-start" => {
+            let count: usize = count_raw
+                .parse()
+                .map_err(|e| format!("bad count {count_raw:?}: {e}"))?;
+            let sleep_ms: u64 = sleep_raw
+                .parse()
+                .map_err(|e| format!("bad sleep_ms {sleep_raw:?}: {e}"))?;
+            let ids =
+                send_l3_start_parallel(&built.l3_start_probe, run_id, prefix, count, sleep_ms)
+                    .await?;
+            Ok(serde_json::json!({ "task_ids": ids }))
+        }
+        [cmd, run_id, ready_name, gate_name, prefix, count_raw, sleep_raw]
+            if cmd == "send-l3-start-gated" =>
+        {
+            let count: usize = count_raw
+                .parse()
+                .map_err(|e| format!("bad count {count_raw:?}: {e}"))?;
+            let sleep_ms: u64 = sleep_raw
+                .parse()
+                .map_err(|e| format!("bad sleep_ms {sleep_raw:?}: {e}"))?;
+            let _ = built
+                .app
+                .ping_database()
+                .await
+                .map_err(|e| format!("ping_database failed: {e}"))?;
+            write_marker(run_id, ready_name, &serde_json::json!({ "ready": true }))?;
+            if !wait_for_gate_async(run_id, gate_name, GATED_SEND_WAIT_S).await {
+                return Err(format!(
+                    "send-l3-start-gated timed out waiting for gate {gate_name:?}"
+                ));
             }
-            let mut ids = Vec::with_capacity(count);
-            for fut in futs {
-                let handle = fut
-                    .await
-                    .map_err(|e| format!("send-echo-gated failed: {e}"))?;
-                ids.push(handle.task_id().to_string());
-            }
+            let ids =
+                send_l3_start_parallel(&built.l3_start_probe, run_id, prefix, count, sleep_ms)
+                    .await?;
             Ok(serde_json::json!({ "task_ids": ids }))
         }
         [cmd, run_id, case_id, retryable_raw, hold_raw] if cmd == "send-l2" => {
@@ -1046,7 +1194,7 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
                     }
                 }
                 if settled.len() < uuids.len() {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(WAIT_TASKS_POLL_MS)).await;
                 }
             }
             if settled.len() < uuids.len() {
@@ -1076,7 +1224,7 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
                     Ok(states) => {
                         for state in states {
                             let snap_s = state.snapshot_at.timestamp() as f64
-                                + (state.snapshot_at.timestamp_subsec_nanos() as f64 / 1e9);
+                                + (f64::from(state.snapshot_at.timestamp_subsec_nanos()) / 1e9);
                             if state.hostname == *hostname && snap_s >= since_epoch_s {
                                 return Ok(serde_json::json!({
                                     "worker_id": state.worker_id,
@@ -1089,7 +1237,7 @@ pub async fn run_ctl(built: &FaultApp, args: &[String]) -> Result<serde_json::Va
                         last_err = format!("{e}");
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                tokio::time::sleep(Duration::from_millis(WORKER_STATE_POLL_MS)).await;
             }
             Err(format!(
                 "worker state for hostname={hostname:?} not published within {timeout_s}s: {last_err}"

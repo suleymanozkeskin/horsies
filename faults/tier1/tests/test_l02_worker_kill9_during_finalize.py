@@ -86,6 +86,7 @@ async def _run_kill9_case(
         f'{case_id}_attempt_1_returning.json',
         timeout_s=MARKER_RETURNING_TIMEOUT_S,
     )
+    returning_seen = True
     await asyncio.sleep(POST_RETURNING_HOLD_S)
 
     # Confirm via public monitoring that the task is still RUNNING right before SIGKILL.
@@ -122,6 +123,7 @@ async def _run_kill9_case(
         'case_id': case_id,
         'retryable': retryable,
         'task_id': task_id,
+        'returning_seen': returning_seen,
         'hit_before_commit': hit_before_commit,
         'live_status_at_kill': live_status_at_kill,
         'finalizing_at_set_at_kill': finalizing_at_set_at_kill,
@@ -155,6 +157,8 @@ async def test_l02_worker_kill9_during_finalize(fault_env: FaultEnv) -> None:
             retry_status=str(retry_res['status']),
             retry_attempts=tuple(retry_res['attempts']),
             retry_fenced_commits=int(retry_res['fenced_commits']),
+            once_returning_seen=bool(once_res['returning_seen']),
+            retry_returning_seen=bool(retry_res['returning_seen']),
         ),
     )
 

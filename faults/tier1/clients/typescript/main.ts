@@ -10,6 +10,7 @@ import {
   faultHealthcheck,
   faultL2FinalizeOnce,
   faultL2FinalizeRetryable,
+  faultL3StartProbe,
   faultL5Zombie,
   faultL5ZombieDefaultPolicy,
   faultL5ZombieSharedAsync,
@@ -25,6 +26,12 @@ if (isMainThread) {
 }
 
 const TERMINAL_STATUSES = new Set(["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
+const HEALTHCHECK_WAIT_SLICE_MS = 5_000;
+const HEALTHCHECK_WAIT_MIN_MS = 500;
+const HEALTHCHECK_POLL_MS = 250;
+const GATED_SEND_WAIT_S = 30;
+const WAIT_TASKS_POLL_MS = 100;
+const WORKER_STATE_POLL_MS = 200;
 
 function parseBool(raw: string, label: string): boolean {
   if (raw === "true") {
@@ -54,7 +61,10 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
     while (Date.now() < deadlineMs) {
       const sent = await app.send(faultHealthcheck, {});
       if (sent.ok) {
-        const remMs = Math.max(500, Math.min(5000, Math.floor(deadlineMs - Date.now())));
+        const remMs = Math.max(
+          HEALTHCHECK_WAIT_MIN_MS,
+          Math.min(HEALTHCHECK_WAIT_SLICE_MS, Math.floor(deadlineMs - Date.now())),
+        );
         const res = await sent.value.get({ waitMs: remMs });
         if (res.ok && res.value.kind === "succeeded") {
           return { task_id: sent.value.taskId };
@@ -63,7 +73,7 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
       } else {
         lastErr = JSON.stringify(sent.error);
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, HEALTHCHECK_POLL_MS));
     }
     throw new Error(`healthcheck timed out: ${lastErr}`);
   }
@@ -102,7 +112,7 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
       throw new Error(`pingDatabase failed: ${JSON.stringify(ping.error)}`);
     }
     writeMarker(runId, readyName, { ready: true });
-    const released = await waitForGate(runId, gateName, 30);
+    const released = await waitForGate(runId, gateName, GATED_SEND_WAIT_S);
     if (!released) {
       throw new Error(`send-echo-gated timed out waiting for gate ${gateName}`);
     }
@@ -114,6 +124,69 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
     for (const res of results) {
       if (!res.ok) {
         throw new Error(`send-echo-gated failed: ${JSON.stringify(res.error)}`);
+      }
+      ids.push(res.value.taskId);
+    }
+    return { task_ids: ids };
+  }
+
+  if (cmd === "send-l3-start" && args.length === 5) {
+    const runId = args[1]!;
+    const prefix = args[2]!;
+    const count = Math.trunc(parseFiniteNumber(args[3]!, "count"));
+    const sleepMs = Math.trunc(parseFiniteNumber(args[4]!, "sleep_ms"));
+    if (count < 0 || sleepMs < 0) {
+      throw new Error(`bad count/sleep_ms ${args[3]} ${args[4]}`);
+    }
+    const promises = Array.from({ length: count }, (_, i) =>
+      app.send(faultL3StartProbe, {
+        run_id: runId,
+        label: `${prefix}_${i}`,
+        sleep_ms: sleepMs,
+      }),
+    );
+    const results = await Promise.all(promises);
+    const ids: string[] = [];
+    for (const res of results) {
+      if (!res.ok) {
+        throw new Error(`send-l3-start failed: ${JSON.stringify(res.error)}`);
+      }
+      ids.push(res.value.taskId);
+    }
+    return { task_ids: ids };
+  }
+
+  if (cmd === "send-l3-start-gated" && args.length === 7) {
+    const runId = args[1]!;
+    const readyName = args[2]!;
+    const gateName = args[3]!;
+    const prefix = args[4]!;
+    const count = Math.trunc(parseFiniteNumber(args[5]!, "count"));
+    const sleepMs = Math.trunc(parseFiniteNumber(args[6]!, "sleep_ms"));
+    if (count < 0 || sleepMs < 0) {
+      throw new Error(`bad count/sleep_ms ${args[5]} ${args[6]}`);
+    }
+    const ping = await app.pingDatabase();
+    if (!ping.ok) {
+      throw new Error(`pingDatabase failed: ${JSON.stringify(ping.error)}`);
+    }
+    writeMarker(runId, readyName, { ready: true });
+    const released = await waitForGate(runId, gateName, GATED_SEND_WAIT_S);
+    if (!released) {
+      throw new Error(`send-l3-start-gated timed out waiting for gate ${gateName}`);
+    }
+    const promises = Array.from({ length: count }, (_, i) =>
+      app.send(faultL3StartProbe, {
+        run_id: runId,
+        label: `${prefix}_${i}`,
+        sleep_ms: sleepMs,
+      }),
+    );
+    const results = await Promise.all(promises);
+    const ids: string[] = [];
+    for (const res of results) {
+      if (!res.ok) {
+        throw new Error(`send-l3-start-gated failed: ${JSON.stringify(res.error)}`);
       }
       ids.push(res.value.taskId);
     }
@@ -200,7 +273,7 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
         }
       }
       if (settled.size < taskIds.length) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await new Promise((resolve) => setTimeout(resolve, WAIT_TASKS_POLL_MS));
       }
     }
 
@@ -231,7 +304,7 @@ async function runCtl(app: Horsies, args: readonly string[]): Promise<unknown> {
       } else {
         lastErr = JSON.stringify(read.error);
       }
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, WORKER_STATE_POLL_MS));
     }
     throw new Error(
       `worker state for hostname=${JSON.stringify(hostname)} not published within ${timeoutS}s: ${lastErr}`,

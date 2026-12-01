@@ -30,7 +30,9 @@ const DEFAULT_DB_URL =
   "postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_ts_default";
 const DEFAULT_SHARED_DIR = "/fault-shared";
 const GATE_POLL_MS = 20;
-const L5_SHARED_TIMEOUT_MS = 180_000;
+// Matches Python faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS (600 s),
+// strictly exceeding the default-bounds L5 hold window (420 s).
+const L5_SHARED_TIMEOUT_MS = 600_000;
 
 export interface NormalizedAttempt {
   readonly attempt: number;
@@ -89,6 +91,17 @@ export function writeMarker(
   const tmp = path.join(dir, `.${filename}.${process.pid}.${threadId}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(payload), "utf8");
   fs.renameSync(tmp, target);
+}
+
+export function appendMarkerJsonl(
+  runId: string,
+  filename: string,
+  payload: Record<string, unknown>,
+): void {
+  const dir = path.join(sharedDir(), runId);
+  fs.mkdirSync(dir, { recursive: true });
+  const target = path.join(dir, filename);
+  fs.appendFileSync(target, `${JSON.stringify(payload)}\n`, "utf8");
 }
 
 export async function waitForGate(
@@ -243,6 +256,17 @@ export const faultEcho = defineTask({
   output: h.string(),
 });
 
+export const faultL3StartProbe = defineTask({
+  name: "fault_l3_start_probe",
+  input: {
+    run_id: h.string(),
+    label: h.string(),
+    sleep_ms: h.int(),
+  },
+  output: h.string(),
+  errorCodes: ["EXTERNAL_STORE_ERROR"],
+});
+
 export const faultL2FinalizeOnce = defineTask({
   name: "fault_l2_finalize_once",
   input: l2l5Input,
@@ -296,6 +320,7 @@ export const faultL5ZombieSharedThread = defineTask({
 const ALL_TASKS = [
   faultHealthcheck,
   faultEcho,
+  faultL3StartProbe,
   faultL2FinalizeOnce,
   faultL2FinalizeRetryable,
   faultL5Zombie,
@@ -532,6 +557,25 @@ async function runL5Body(
 function implementTasks(app: Horsies): void {
   app.implement(faultHealthcheck, (_input, runtime) => runtime.ok("ok"));
   app.implement(faultEcho, ({ label }, runtime) => runtime.ok(label));
+  app.implement(faultL3StartProbe, async ({ run_id, label, sleep_ms }, runtime) => {
+    try {
+      appendMarkerJsonl(run_id, `body_${runtime.taskId}.jsonl`, {
+        task_id: runtime.taskId,
+        label,
+        attempt: runtime.attempt,
+        fencing_token: runtime.fencingToken.value,
+        pid: process.pid,
+        ppid: process.ppid,
+        ts_wall: Date.now() / 1000,
+      });
+      if (sleep_ms > 0) {
+        await new Promise((resolve) => setTimeout(resolve, sleep_ms));
+      }
+      return runtime.ok(label);
+    } catch (cause) {
+      return runtime.err({ code: "EXTERNAL_STORE_ERROR", message: errorMessage(cause) });
+    }
+  });
 
   app.implement(faultL2FinalizeOnce, async (input, runtime) => {
     try {
