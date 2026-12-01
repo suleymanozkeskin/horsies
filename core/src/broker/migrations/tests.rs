@@ -4743,19 +4743,14 @@ fn the_rerun_in_the_caller_transaction_is_the_twenty_second_migration() {
     );
 }
 
-/// Migration 1022 is the newest link of the chain: it only validates the
-/// answer shape CHECK of migration 1021, in its own transaction (`Online`:
-/// SHARE UPDATE EXCLUSIVE). The file list of the harnesses ends with this
-/// file.
+/// Migration 1022 follows migration 1021: it only validates the answer
+/// shape CHECK of migration 1021, in its own transaction (`Online`: SHARE
+/// UPDATE EXCLUSIVE). Migration 1023 follows it.
 #[test]
-fn the_rerun_in_validate_is_the_newest_migration() {
+fn the_rerun_in_validate_follows_the_rerun_in() {
     let chain = embedded_migrations();
-    let (version, name, text) = *LATER_MIGRATION_FILES
-        .last()
-        .expect("the chain has migrations after the baseline");
-    let migration = chain.last().expect("the chain is not empty");
-    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(rerun_in_position(), chain.len() - 2);
+    let (version, name, text) = LATER_MIGRATION_FILES[21];
+    let migration = &chain[rerun_in_position() + 1];
     assert_eq!(version, RERUN_IN_VALIDATE_MIGRATION_VERSION);
     assert_eq!(migration.version, 1022);
     assert_eq!(migration.description, "rerun in validate");
@@ -4764,13 +4759,61 @@ fn the_rerun_in_validate_is_the_newest_migration() {
     assert_eq!(migration.readers, ReaderPublication::NotPublished);
     assert_eq!(migration.script.sql(), text);
     assert_eq!(
-        expected_schema_version(),
-        RERUN_IN_VALIDATE_MIGRATION_VERSION
-    );
-    assert_eq!(
         top_level_lines(text),
         ["ALTER TABLE horsies_command_answers VALIDATE CONSTRAINT \
           horsies_command_answers_answer_shape;"]
+    );
+    let files = migration_sql_file_texts();
+    assert_eq!(
+        files[BASELINE_SQL_FILE_TEXTS.len() + 21],
+        (version, name, text)
+    );
+}
+
+/// Migration 1023 is the newest link of the chain: it replaces
+/// `horsies_require_history_leaf` in place with its arguments and result,
+/// and does nothing else (`Online`: no table lock). It publishes no reader,
+/// admits no client family, and its checksum is SHA-384 of its file. The
+/// file list of the harnesses ends with this file.
+#[test]
+fn the_history_leaf_detached_is_the_newest_migration() {
+    let chain = embedded_migrations();
+    let (version, name, text) = *LATER_MIGRATION_FILES
+        .last()
+        .expect("the chain has migrations after the baseline");
+    let migration = chain.last().expect("the chain is not empty");
+    assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
+    assert_eq!(rerun_in_position(), chain.len() - 3);
+    assert_eq!(version, HISTORY_LEAF_DETACHED_MIGRATION_VERSION);
+    assert_eq!(migration.version, 1023);
+    assert_eq!(migration.description, "history leaf detached");
+    assert_eq!(migration.locking, MigrationLocking::Online);
+    assert!(migration.admitted_families.is_empty());
+    assert_eq!(migration.readers, ReaderPublication::NotPublished);
+    assert!(migration.exact_indexes.is_empty());
+    assert!(migration.retired_indexes.is_empty());
+    assert_eq!(migration.script.sql(), text);
+    assert_eq!(
+        migration.checksum.as_slice(),
+        Sha384::digest(text.as_bytes()).as_slice()
+    );
+    assert_eq!(
+        expected_schema_version(),
+        HISTORY_LEAF_DETACHED_MIGRATION_VERSION
+    );
+    assert!(
+        !text.contains("public."),
+        "the migration names the public schema"
+    );
+    assert_eq!(
+        top_level_lines(text),
+        [
+            "CREATE OR REPLACE FUNCTION horsies_require_history_leaf(p_class_key text, \
+             p_terminal_at timestamp with time zone) RETURNS void",
+            "DECLARE",
+            "BEGIN",
+            "END",
+        ]
     );
     let files = migration_sql_file_texts();
     assert_eq!(
@@ -6923,6 +6966,7 @@ fn each_migration_declares_how_it_locks() {
             (1020, online),
             (1021, online),
             (1022, online),
+            (1023, online),
         ]
     );
     assert_eq!(

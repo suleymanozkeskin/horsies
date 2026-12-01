@@ -13,8 +13,12 @@
 //!   doubling to 5 s, while any subscriber exists. After the LISTEN of every
 //!   channel, every subscriber reads a gap: notifications may have been lost,
 //!   so the subscriber reads its state again.
-//! - Health: a probe (`SELECT 1`) on the same connection after notification
-//!   activity at most once per second, and after 60 s with no activity.
+//! - Health: a probe on the same connection after notification activity at
+//!   most once per second, and after 60 s with no activity. The probe reads
+//!   whether the server takes writes ([`super::server_writes`]): a server
+//!   that takes none (a standby, or an old primary that a failover fenced
+//!   read-only) gets no notification from the primary, so the listener
+//!   connects again, as after a lost connection.
 //! - [`Listener::close`] stops every subscription; each reads `Stopped`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -26,10 +30,11 @@ use std::time::Duration;
 use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tokio_postgres::{AsyncMessage, Client};
+use tokio_postgres::{AsyncMessage, Client, SimpleQueryMessage, SimpleQueryRow};
 
 use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::failure::{ConnectError, ConnectFailure, DriverErrorText, Transience};
+use super::server_writes::{server_writes_of, ServerWrites, SERVER_WRITES_SQL};
 use crate::process_runtime::spawn_on_process_runtime;
 
 /// PostgreSQL's identifier limit (NAMEDATALEN - 1).
@@ -61,8 +66,6 @@ pub const LISTENER_STATEMENT_BOUND: Duration = Duration::from_secs(5);
 
 /// The longest [`Listener::close`] waits for the listener task.
 pub const LISTENER_CLOSE_BOUND: Duration = Duration::from_secs(5);
-
-const PROBE_SQL: &str = "SELECT 1";
 
 const LOG_TARGET: &str = "horsies.listener";
 
@@ -1106,11 +1109,21 @@ async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>) -> Link {
     let due = probe_due(activity, up.last_probe.elapsed());
     match due {
         ProbeDue::Later => Link::Up(up),
-        ProbeDue::Now => match run_bounded(&up.client, PROBE_SQL).await {
-            Ok(()) => {
+        ProbeDue::Now => match probe_server(&up.client).await {
+            Ok(ServerWrites::Accepted) => {
                 up.last_probe = Instant::now();
                 up.notifications_at_probe = notifications;
                 Link::Up(up)
+            }
+            Ok(ServerWrites::Refused(reason)) => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    %reason,
+                    "the listener connects again: {reason}, so it gets no notification of the \
+                     primary",
+                );
+                up.driver.abort();
+                Link::Down(DownState::after_loss())
             }
             Err(failure) => {
                 tracing::warn!(target: LOG_TARGET, %failure, "the listener probe failed");
@@ -1118,6 +1131,77 @@ async fn probe_if_due(shared: &Arc<Shared>, mut up: Box<UpState>) -> Link {
                 Link::Down(DownState::after_loss())
             }
         },
+    }
+}
+
+/// Why a probe of the listener connection gave no answer.
+#[derive(Debug, thiserror::Error)]
+enum ProbeFailure {
+    /// The server refused the probe, or the connection failed during it.
+    #[error("the probe failed: {}", DriverErrorText(.0))]
+    Statement(tokio_postgres::Error),
+    /// The probe did not end within its bound.
+    #[error("the probe did not end within {bound:?}")]
+    TimedOut { bound: Duration },
+    /// The answer is outside the contract of the probe statement.
+    #[error("the probe answer does not decode: {0}")]
+    Answer(String),
+}
+
+/// One probe of the listener connection ([`SERVER_WRITES_SQL`], simple
+/// query protocol), within [`LISTENER_STATEMENT_BOUND`]: whether its server
+/// takes writes.
+///
+/// Errors: [`ProbeFailure`].
+async fn probe_server(client: &Client) -> Result<ServerWrites, ProbeFailure> {
+    let messages = match tokio::time::timeout(
+        LISTENER_STATEMENT_BOUND,
+        client.simple_query(SERVER_WRITES_SQL),
+    )
+    .await
+    {
+        Ok(Ok(messages)) => messages,
+        Ok(Err(error)) => return Err(ProbeFailure::Statement(error)),
+        Err(_elapsed) => {
+            return Err(ProbeFailure::TimedOut {
+                bound: LISTENER_STATEMENT_BOUND,
+            })
+        }
+    };
+    server_writes_of_messages(&messages).map_err(ProbeFailure::Answer)
+}
+
+/// The answer of the messages of one [`SERVER_WRITES_SQL`]. Pure.
+///
+/// Errors: not exactly one row, or a column that is missing, NULL or outside
+/// the answers of [`server_writes_of`]; the text names the cause.
+fn server_writes_of_messages(messages: &[SimpleQueryMessage]) -> Result<ServerWrites, String> {
+    let rows: Vec<&SimpleQueryRow> = messages
+        .iter()
+        .filter_map(|message| match message {
+            SimpleQueryMessage::Row(row) => Some(row),
+            // The enum is non-exhaustive: the command tag, the row
+            // description and any later message carry no row.
+            _ => None,
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        return Err(format!("{} rows; the probe answers one", rows.len()));
+    };
+    server_writes_of(
+        text_column(row, "in_recovery")?,
+        text_column(row, "transaction_read_only")?,
+    )
+}
+
+/// The text of column `name` of `row`. Pure.
+///
+/// Errors: a missing or NULL column; the text names it.
+fn text_column<'row>(row: &'row SimpleQueryRow, name: &str) -> Result<&'row str, String> {
+    match row.try_get(name) {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => Err(format!("column {name} is NULL")),
+        Err(error) => Err(format!("column {name}: {error}")),
     }
 }
 

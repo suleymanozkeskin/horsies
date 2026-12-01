@@ -181,7 +181,7 @@ Answer rows: one row per recorded refusal and per key replay, about 200 bytes pl
 | `TaskNotRegistered { task_name }` | The stored retry list names a custom code, and the app does not register the task | Usable, nothing written |
 | `HorsiesSchemaMissing { database, sql_state }` | The database of the transaction has no horsies schema (`42883`, `42P01`) | Aborted: roll back |
 | `ReleaseLineNotRead { database, sql_state, cause }` | A statement met a missing function or table, and the read of the stored line failed | Aborted: roll back |
-| `StatementFailed { database, sql_state, driver_error }` | The caller's driver failed a statement. Class `40`, class `08`, `57P01`-`57P03` and a lost connection: run the whole transaction again | Aborted: roll back |
+| `StatementFailed { database, sql_state, driver_error }` | The caller's driver failed a statement. Class `40`, class `08`, `57P01`-`57P03`, `25006`, `25P03`, `58030` and a lost connection: run the whole transaction again | Aborted: roll back |
 | `RowRefused { database, detail }` | A row does not fit its statement: a defect of the adapter or of the statement | May have written: roll back |
 
 `AsyncContext` and `TransactionNotUsable` do not occur in Rust: the adapter types prove an open transaction.

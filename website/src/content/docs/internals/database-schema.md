@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1022).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1023).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -35,6 +35,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1020 | `core/migrations/1020_worker_capabilities.sql` | The capability of each live worker: the table `horsies_worker_capabilities` (one row per distinct set of registered task names, claimed queues and served execution classes, keyed by its SHA-256), and three columns on `horsies_worker_liveness` (`capability_hash`, `draining`, `lock_free_seen_at`). `horsies_take_worker_liveness` takes the capability and writes it with the generation. `horsies_mark_worker_draining` sets the drain flag. `horsies_release_unregistered_claims` returns claims of task names that the claiming worker does not register to the queue, with a reclaim delay, while a live worker that is not draining can run them, and answers `NO_CAPABLE_WORKER` otherwise. `horsies_claim`, `horsies_claim_plan` and `horsies_claim_candidates` take `p_skip_task_names`, the task names whose rows the pass neither plans nor takes. `horsies_forget_ended_worker_liveness` marks an ended worker at its first sweep, deletes its row after its regain bound, and deletes capabilities that no worker names |
 | 1021 | `core/migrations/1021_rerun_in.sql` | The rerun of a terminal task in the caller's transaction, as a command whose id is the id of the new task: `horsies_rerun_in_read` (the release-line fence, then the installation id of the caller's handle, then the source read of `horsies_rerun_source_read`; it writes nothing), `horsies_rerun_in` (the new task with the lineage `RERUN` for an eligible source), `horsies_rerun_in_refusal` (the recorded refusal of a source) and `horsies_rerun_command_result` (the recorded answer of one rerun command, with the lineage of its task); each answer is a returned row. `horsies_command_answers` gets the nullable columns `answer_detail` and `source_task_id`, and its CHECK `horsies_command_answers_answer_shape` admits the answers of the kind `TASK_RERUN` (dropped and added again `NOT VALID`) |
 | 1022 | `core/migrations/1022_rerun_in_validate.sql` | Validates the CHECK `horsies_command_answers_answer_shape` of 1021, in its own transaction |
+| 1023 | `core/migrations/1023_history_leaf_detached.sql` | The leaf check of a move to history: `horsies_require_history_leaf` also refuses a leaf that is detached from its class partition, or whose detach is pending, with `55H01` (history leaf missing, retryable) before the insert, in place of the `23514` of partition routing. The function is replaced in place; no row is written |
 
 The files of migration 1000:
 

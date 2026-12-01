@@ -294,7 +294,7 @@ async def rerun_from_support_request(engine: AsyncEngine, source_task_id: UUID) 
 | `RerunInTaskNotRegistered(task_name)` | The stored retry list names a custom code of a task that the app does not register | `USABLE_NOTHING_WRITTEN` | `NEVER` |
 | `RerunInHorsiesSchemaMissing(database, sql_state)` | `42883` or `42P01`: no horsies schema, a schema older than this build, or a `search_path` that does not reach it | `ABORTED`: roll back | `NEVER` |
 | `RerunInReleaseLineNotRead(database, sql_state, message)` | `42883` or `42P01`, and the read of the stored line on the app's handle failed | `ABORTED` | `WHEN_CAUSE_CLEARS` or `NEVER` |
-| `RerunInStatementFailed(database, sql_state, driver_error)` | Any other driver error of a statement | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`, for `57P01`, `57P02` and `57P03`, and for a lost connection; else `DRIVER_RULE` |
+| `RerunInStatementFailed(database, sql_state, driver_error)` | Any other driver error of a statement | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`, for `57P01`, `57P02` and `57P03`, for `25006`, `25P03` and `58030` (the answers of a server for its own state), and for a lost connection; else `DRIVER_RULE` |
 | `RerunInRowRefused(database, detail)` | A statement gave a row that does not fit it | `MAY_HAVE_WRITTEN`: roll back | `NEVER` |
 
 Retry means: run your whole transaction again. The rerun never runs again inside the call. `sql_state` of `RerunInStatementFailed` is a `DriverSqlState`, as on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/#errors).

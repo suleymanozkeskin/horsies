@@ -237,7 +237,7 @@ Each error has `code` (a `CommandReadErrorCode`), `message` (the core's text) an
 | `refused`, `refusal.kind: "taskRetentionClassNotRegistered"` | The database has no class row for the send's retention | `USABLE_NOTHING_WRITTEN` | `IN_NEW_TRANSACTION`, once the class is registered |
 | `horsiesSchemaMissing` | `42883` or `42P01`: no horsies schema, a schema older than this build, or a `search_path` that does not reach it | `ABORTED`: roll back | `NEVER` |
 | `releaseLineNotRead` | `42883` or `42P01`, and the read of the stored line on the app's handle failed (`cause`) | `ABORTED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
-| `statementFailed` | Any other driver error; `driverError` is the driver's error and `sqlState` its SQLSTATE | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`, for the server shutdown states `57P01`, `57P02` and `57P03`, and for `connectionLost`; else `DRIVER_RULE` |
+| `statementFailed` | Any other driver error; `driverError` is the driver's error and `sqlState` its SQLSTATE | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`, for the server shutdown states `57P01`, `57P02` and `57P03`, for the answers of a server for its own state (`25006`, a server that takes no writes during a failover; `25P03`; `58030`), and for `connectionLost`; else `DRIVER_RULE` |
 | `rowRefused` | The adapter returned a row that does not fit the statement | `MAY_HAVE_WRITTEN`: roll back | `NEVER` |
 
 A `pg` client reports a failed transaction only after the server's next ready message: a send in that window gives `statementFailed` with `25P02` instead of `FAILED_TRANSACTION`. A `postgres.js` transaction `sql` proves an open transaction; a transaction that already failed gives `statementFailed` with `25P02`.

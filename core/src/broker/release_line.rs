@@ -251,8 +251,10 @@ pub(crate) static RELEASE_LINE_STAGE: TypedStatement = TypedStatement::new(
 );
 
 /// `horsies_release_line_stage()`: the stage columns, with no read of the
-/// advance holder lock (no `pg_locks` scan). The statement of the periodic
-/// liveness probe of every worker. No parameter.
+/// advance holder lock (no `pg_locks` scan). The read of a producer write
+/// after a refusal ([`read_line_stage`]); the periodic liveness probe of
+/// every worker reads the same function in a statement of its own, with
+/// the state of the server. No parameter.
 pub(crate) static RELEASE_LINE_PROBE: TypedStatement = TypedStatement::new(
     "release_line_probe",
     "SELECT state, settled_line, target_line FROM horsies_release_line_stage()",

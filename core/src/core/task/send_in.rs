@@ -43,7 +43,9 @@ use crate::core::history::rerun::caller::{
     CallerColumn, CallerRow, CallerRowRefused, CallerStatement, CallerType, SqlStateCode,
     SqlStateOf, StatementValue,
 };
-use crate::db::{ParameterType, StatementFailure, Transience, TypedStatement};
+use crate::db::{
+    sqlstate_subject, ParameterType, SqlStateSubject, StatementFailure, Transience, TypedStatement,
+};
 
 #[cfg(test)]
 mod tests;
@@ -337,8 +339,10 @@ pub enum SendInRetry {
     InNewTransaction,
     /// A serialization failure or a deadlock (SQLSTATE class `40`), a lost
     /// connection (class `08`), a server shutdown (`57P01`, `57P02`,
-    /// `57P03`), or a driver that reports its connection gone with no
-    /// SQLSTATE: roll back and run the whole transaction again.
+    /// `57P03`), an answer of the server for its own state (`25006`, a
+    /// server that takes no writes during a failover; `25P03`; `58030`), or
+    /// a driver that reports its connection gone with no SQLSTATE: roll
+    /// back and run the whole transaction again.
     WholeTransaction,
     /// The retry rule of the caller's driver for this SQLSTATE.
     DriverRule,
@@ -810,14 +814,26 @@ const SERVER_SHUTDOWN_SQLSTATES: [&str; 3] = ["57P01", "57P02", "57P03"];
 /// a server shutdown state (`57P01`, `57P02`, `57P03`) and
 /// [`SqlStateOf::ConnectionLost`] (no SQLSTATE, the driver reports its
 /// connection gone) all retry the whole transaction. The server rolled the
-/// transaction back. Any other state of class `57`, for example `57014`,
-/// follows the driver.
+/// transaction back. An answer of the server for its own state, the rule of
+/// every catalog ([`crate::db::sqlstate_code_transience`]: `25006` from a
+/// server that takes no writes during a failover, `25P03`, `58030`), retries
+/// the whole transaction too: the caller's pool opens a new connection, and
+/// the new transaction can reach the promoted primary. Any other state of
+/// class `57`, for example `57014`, follows the driver.
 pub fn statement_retry(sql_state: SqlStateOf) -> SendInRetry {
     match sql_state {
         SqlStateOf::Database(state) if WHOLE_TRANSACTION_RETRY_CLASSES.contains(&state.class()) => {
             SendInRetry::WholeTransaction
         }
         SqlStateOf::Database(state) if SERVER_SHUTDOWN_SQLSTATES.contains(&state.as_str()) => {
+            SendInRetry::WholeTransaction
+        }
+        SqlStateOf::Database(state)
+            if matches!(
+                sqlstate_subject(state.as_str()),
+                SqlStateSubject::ServerState(_)
+            ) =>
+        {
             SendInRetry::WholeTransaction
         }
         SqlStateOf::ConnectionLost => SendInRetry::WholeTransaction,

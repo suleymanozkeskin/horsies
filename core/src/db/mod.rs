@@ -39,6 +39,7 @@ mod listener;
 mod notice;
 mod pool;
 mod pooling_check;
+mod server_writes;
 mod session_lock;
 mod statement;
 mod tls;
@@ -69,6 +70,7 @@ pub use failure::{
     PoolingCheckFailure, RefusalCause, StatementFailure, Transience, UnknownOutcomeCause,
     TRANSIENT_SQLSTATE_CLASSES,
 };
+pub(crate) use failure::{sqlstate_subject, SqlStateSubject};
 pub use listener::{
     ChannelName, ChannelNameError, Listener, ListenerClose, ListenerStartFailure, PayloadEvent,
     PayloadFilter, PayloadSubscription, QueueCapacity, QueueCapacityError, SubscribeError,
@@ -85,6 +87,7 @@ pub use pool::{
     WORKER_RESERVED_CONNECTIONS,
 };
 pub use pooling_check::STATEMENT_POOLING_CHECK_BOUND;
+pub(crate) use server_writes::{server_writes_of, ServerWrites};
 pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
@@ -106,8 +109,9 @@ pub use transaction::{
 };
 pub use url::{
     parse_connection_url, ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword,
-    Endpoint, HostAddress, HostOrder, MaskedUrl, TargetSession, UnsupportedReason, UrlComponent,
-    UrlError, UrlPassword, UserName, DEFAULT_CONNECT_TIMEOUT, DEFAULT_PORT, MAX_HOSTS,
+    Endpoint, HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter,
+    UnsupportedReason, UrlComponent, UrlError, UrlPassword, UserName, DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_PORT, MAX_HOSTS,
 };
 
 /// Re-exported driver types that statement callers read.

@@ -4,6 +4,10 @@
 //! files (named, or libpq's defaults under `~/.postgresql/`), `~/.pgpass`
 //! when the password comes from it, and the process user name when the URL
 //! names no user. [`open_connection`] then only connects.
+//!
+//! Every connection of the core writes or runs `LISTEN`, which a standby
+//! refuses, so a URL that does not set `target_session_attrs` connects only
+//! to a server that takes writes ([`driver_target_session`]).
 
 use std::fmt;
 use std::time::Duration;
@@ -24,7 +28,8 @@ use super::failure::{ConnectError, ConnectFailure, PlainRetry};
 use super::tls::{load_tls, TlsLoadError, TlsNegotiation, TlsPolicy};
 use super::url::{
     ChannelBindingPolicy, ConnectionSettings, DatabaseName, DatabasePassword, Endpoint,
-    HostAddress, HostOrder, MaskedUrl, TargetSession, UrlPassword, UserName,
+    HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter, UrlPassword,
+    UserName,
 };
 
 /// Idle time before the first TCP keepalive probe (Python's default).
@@ -388,11 +393,7 @@ fn base_config(
     }
     config.connect_timeout(settings.connect_timeout());
     apply_socket_settings(&mut config, socket);
-    config.target_session_attrs(match settings.target_session() {
-        TargetSession::Any => TargetSessionAttrs::Any,
-        TargetSession::ReadWrite => TargetSessionAttrs::ReadWrite,
-        TargetSession::ReadOnly => TargetSessionAttrs::ReadOnly,
-    });
+    config.target_session_attrs(driver_target_session(settings.target_session()));
     config.channel_binding(match settings.channel_binding() {
         ChannelBindingPolicy::Disable => ChannelBinding::Disable,
         ChannelBindingPolicy::Prefer => ChannelBinding::Prefer,
@@ -407,6 +408,29 @@ fn base_config(
         TlsNegotiation::Direct => SslNegotiation::Direct,
     });
     config
+}
+
+/// The server that a connection asks for. Pure.
+///
+/// - Not given: `read-write`. Every connection of the core writes or runs
+///   `LISTEN`, so a server that takes no writes (a standby, or a primary
+///   whose transactions are read-only, as an old primary that a failover
+///   fenced) is refused at connect, with a transient connect failure, and
+///   the next host of the URL is tried. The driver reads
+///   `SHOW transaction_read_only` once per connection.
+/// - Given: the value of the URL, as libpq. `any` connects to the first
+///   host that answers, also through a proxy that does not answer that
+///   `SHOW`; a server that takes no writes is then found at the first write
+///   (`read_only_sql_transaction`, 25006), which discards the pooled
+///   connection. `read-only` connects only to a server that takes no
+///   writes, whose every write the core retries.
+fn driver_target_session(parameter: TargetSessionParameter) -> TargetSessionAttrs {
+    match parameter {
+        TargetSessionParameter::NotGiven
+        | TargetSessionParameter::Given(TargetSession::ReadWrite) => TargetSessionAttrs::ReadWrite,
+        TargetSessionParameter::Given(TargetSession::Any) => TargetSessionAttrs::Any,
+        TargetSessionParameter::Given(TargetSession::ReadOnly) => TargetSessionAttrs::ReadOnly,
+    }
 }
 
 fn apply_socket_settings(config: &mut Config, socket: &SocketSettings) {
@@ -487,6 +511,28 @@ mod tests {
         );
         assert_eq!(config.get_ssl_mode(), DriverSslMode::Prefer);
         assert_eq!(plan.attempt_bound(), Duration::from_secs(20));
+    }
+
+    /// A URL with no `target_session_attrs` connects only to a server that
+    /// takes writes; a value that the URL gives is kept.
+    #[test]
+    fn a_connection_asks_for_a_server_that_takes_writes_unless_the_url_names_another() {
+        assert_eq!(
+            single_config(&plan("postgresql://u@h/d")).get_target_session_attrs(),
+            TargetSessionAttrs::ReadWrite
+        );
+        for (value, expected) in [
+            ("read-write", TargetSessionAttrs::ReadWrite),
+            ("any", TargetSessionAttrs::Any),
+            ("read-only", TargetSessionAttrs::ReadOnly),
+        ] {
+            let plan = plan(&format!("postgresql://u@h/d?target_session_attrs={value}"));
+            assert_eq!(
+                single_config(&plan).get_target_session_attrs(),
+                expected,
+                "{value}"
+            );
+        }
     }
 
     #[test]

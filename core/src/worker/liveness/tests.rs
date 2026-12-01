@@ -2044,6 +2044,73 @@ async fn a_server_refusal_of_the_line_read_keeps_the_lock_confirmed() {
     drop(started.holder);
 }
 
+/// A lock statement that only tries an advisory lock and writes nothing: a
+/// session for the probe on a server whose transactions are read-only,
+/// where the take of the liveness lock (which writes its generation) is
+/// refused.
+struct TryLockOnly;
+
+impl LockStatement for TryLockOnly {
+    type Answer = bool;
+
+    fn sql(&self) -> &'static str {
+        "SELECT pg_try_advisory_lock(hashtextextended('horsies-liveness-probe-test', 0)) AS taken"
+    }
+
+    fn parameters(&self) -> Vec<&(dyn tokio_postgres::types::ToSql + Sync)> {
+        Vec::new()
+    }
+
+    fn decode(&self, row: &Row) -> Result<bool, String> {
+        row.try_get("taken").map_err(|error| error.to_string())
+    }
+}
+
+/// `url` with more query parameters.
+fn with_query(url: &str, query: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}{query}")
+}
+
+/// The probe of a session whose server takes writes confirms the lock and
+/// reads the stored line. The probe of a session whose server runs
+/// read-only transactions (an old primary that a failover fenced with
+/// `default_transaction_read_only`) is a loss: the lock of that server says
+/// nothing about the primary where the peers look for it.
+#[tokio::test]
+async fn a_probe_of_a_session_whose_server_takes_no_writes_is_a_loss() {
+    let url = migrated_database_url().await;
+
+    let (writable, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+    let confirmed = probe_step(read_probe(&writable).await);
+    assert!(
+        matches!(
+            &confirmed,
+            ProbeStep::Confirmed(Ok(LineStage::Settled { line })) if *line == crate::broker::release_line::RELEASE_LINE
+        ),
+        "{confirmed:?}"
+    );
+    drop(writable);
+
+    let read_only_url = with_query(
+        &url,
+        "target_session_attrs=any&options=-c%20default_transaction_read_only%3Don",
+    );
+    let (read_only, _taken) = LockSession::open(&test_plan(&read_only_url), TryLockOnly)
+        .await
+        .expect("a session with read-only transactions, asked for by the URL");
+    let lost = probe_step(read_probe(&read_only).await);
+    assert!(
+        matches!(
+            &lost,
+            ProbeStep::Lost(cause) if cause.contains("transaction_read_only is on")
+        ),
+        "{lost:?}"
+    );
+}
+
 /// A probe that reads a line below the worker's (the line moved back, as
 /// after a restore of a backup taken before an advance) asks for the stop
 /// of the worker; the stop keeps the liveness row and ends with that line.

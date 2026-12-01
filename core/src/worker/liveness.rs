@@ -22,10 +22,15 @@
 //!   the connection every [`LIVENESS_PROBE_INTERVAL`] with the listener's
 //!   statement bound, and opens it again after a loss with the listener's
 //!   reconnect backoff.
-//! - Each probe reads the stored release line (the line watch,
+//! - Each probe reads, in one statement, whether the server of the session
+//!   takes writes and the stored release line (the line watch,
 //!   [`LineWatcher`]; `horsies_release_line_stage()`, which reads no
-//!   `pg_locks`), and so does each take that the line refuses. A server
-//!   refusal of that read (an SQLSTATE of a statement error) confirms the
+//!   `pg_locks`), and each take that the line refuses reads the line too. A
+//!   server that takes no writes (a standby, or a primary whose transactions
+//!   are read-only, as an old primary that a failover fenced) is a loss: its
+//!   lock says nothing about the primary where the peers look for it, and
+//!   every write of the session meets `read_only_sql_transaction`. A server
+//!   refusal of the read (an SQLSTATE of a statement error) confirms the
 //!   session and is logged; a connection failure or a timeout is a loss. An
 //!   advance requested from the worker's line stops the worker: it drains,
 //!   deletes its own liveness row while it holds the lock when its stop was
@@ -92,13 +97,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 
-use crate::broker::core_rows::RowDecodeError;
-use crate::broker::release_line::{line_stage_of_rows, LineStage, ReleaseLine, RELEASE_LINE_PROBE};
+use crate::broker::core_rows::{column, RowDecodeError};
+use crate::broker::release_line::{LineStage, ReleaseLine};
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::PostgresConfig;
 use crate::db::{
-    error_scope, parse_connection_url, ConnectPlan, ConnectPlanError, ConnectionEnvironment,
-    EnvironmentError, ErrorScope, LockSession, Row, SessionLockFailure, Transience, UrlError,
+    error_scope, parse_connection_url, server_writes_of, ConnectPlan, ConnectPlanError,
+    ConnectionEnvironment, EnvironmentError, ErrorScope, LockSession, LockStatement, Row,
+    ServerWrites, SessionLockFailure, Transience, TypedStatement, UrlError,
     SESSION_LOCK_RECONNECT_FIRST, SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
 use crate::process_exit::ProcessExit;
@@ -981,25 +987,23 @@ async fn hold_session(
         }
         let started = Instant::now();
         match take {
-            LockTake::Taken => match read_line(session).await {
-                Ok(read) => {
+            LockTake::Taken => match probe_step(read_probe(session).await) {
+                ProbeStep::Confirmed(read) => {
                     holder.confirm(started);
                     note_line_read(holder, read);
                 }
-                Err(failure) => match probe_failure(&failure) {
-                    ProbeFailure::LineNotRead => {
-                        // The server answered: the session lives and holds
-                        // the lock. The watch keeps what it saw.
-                        holder.confirm(started);
-                        tracing::error!(
-                            worker_id = %holder.worker_id,
-                            %failure,
-                            "the liveness probe did not read the release line: {failure}; the \
-                             session answered, so the lock stays confirmed",
-                        );
-                    }
-                    ProbeFailure::SessionLost => return HoldEnd::Lost(failure.to_string()),
-                },
+                ProbeStep::LineNotRead(failure) => {
+                    // The server answered: the session lives and holds the
+                    // lock. The watch keeps what it saw.
+                    holder.confirm(started);
+                    tracing::error!(
+                        worker_id = %holder.worker_id,
+                        %failure,
+                        "the liveness probe did not read the release line: {failure}; the \
+                         session answered, so the lock stays confirmed",
+                    );
+                }
+                ProbeStep::Lost(cause) => return HoldEnd::Lost(cause),
             },
             LockTake::HeldElsewhere => match session.take().await {
                 Ok(answer) => {
@@ -1031,26 +1035,136 @@ async fn hold_session(
     }
 }
 
-/// The probe of a session that holds the lock: one read of the stored
-/// release line ([`RELEASE_LINE_PROBE`], no `pg_locks` scan), within the
-/// statement bound of the session. A row that does not decode still
-/// confirms the session.
+/// The probe of a session that holds the lock, one statement: whether the
+/// server of the session takes writes (the two text columns of
+/// [`server_writes_of`]) and the stage of the stored release line
+/// (`horsies_release_line_stage()`, which reads no `pg_locks`). The function
+/// answers at most one row; the line columns are NULL when it answers none
+/// (no settled line). No parameter.
+static LIVENESS_PROBE: TypedStatement = TypedStatement::new(
+    "liveness_probe",
+    "SELECT probe.in_recovery, probe.transaction_read_only, \
+     stage.state, stage.settled_line, stage.target_line \
+     FROM (SELECT pg_is_in_recovery()::text AS in_recovery, \
+     current_setting('transaction_read_only') AS transaction_read_only) AS probe \
+     LEFT JOIN LATERAL horsies_release_line_stage() AS stage ON true",
+    &[],
+);
+
+/// One probe of a session that holds the lock ([`LIVENESS_PROBE`]), within
+/// the statement bound of the session.
 ///
 /// Errors: the [`SessionLockFailure`] of the read ([`probe_failure`] tells
 /// a refusal from a loss).
-async fn read_line(
-    session: &LockSession<LivenessTakeStatement>,
-) -> Result<Result<LineStage, RowDecodeError>, SessionLockFailure> {
-    let statement = &RELEASE_LINE_PROBE;
-    let rows = session
+async fn read_probe<S: LockStatement>(
+    session: &LockSession<S>,
+) -> Result<Vec<Row>, SessionLockFailure> {
+    let statement = &LIVENESS_PROBE;
+    session
         .query_within(
             statement.name(),
             statement.sql(),
             &[],
             SESSION_LOCK_STATEMENT_BOUND,
         )
-        .await?;
-    Ok(line_stage_of_rows(&rows, statement))
+        .await
+}
+
+/// What one probe of a held session read.
+#[derive(Debug)]
+struct ProbeRead {
+    /// Whether the server of the session takes writes.
+    server: ServerWrites,
+    /// The stage of the stored release line, or why it does not decode.
+    line: Result<LineStage, RowDecodeError>,
+}
+
+/// The read of the rows of [`LIVENESS_PROBE`]. Pure.
+///
+/// Errors: not exactly one row, or a server column that does not decode.
+/// Line columns that do not decode are the `line` of the read.
+fn probe_read_of_rows(rows: &[Row]) -> Result<ProbeRead, RowDecodeError> {
+    let statement = &LIVENESS_PROBE;
+    let [row] = rows else {
+        return Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!(
+                "{} rows; the probe answers one (the stage function answers at most one)",
+                rows.len()
+            ),
+        });
+    };
+    let in_recovery: String = column(row, statement, "in_recovery")?;
+    let read_only: String = column(row, statement, "transaction_read_only")?;
+    let server =
+        server_writes_of(&in_recovery, &read_only).map_err(|reason| RowDecodeError::Shape {
+            statement: statement.name(),
+            reason,
+        })?;
+    Ok(ProbeRead {
+        server,
+        line: probe_line_of_row(row),
+    })
+}
+
+/// The stage of the line columns of a row of [`LIVENESS_PROBE`]: all NULL
+/// is [`LineStage::NotSettled`]. Pure.
+///
+/// Errors: a column that does not decode, or a stage that
+/// [`LineStage::decode_nullable`] refuses.
+fn probe_line_of_row(row: &Row) -> Result<LineStage, RowDecodeError> {
+    let statement = &LIVENESS_PROBE;
+    let state: Option<String> = column(row, statement, "state")?;
+    let settled: Option<i32> = column(row, statement, "settled_line")?;
+    let target: Option<i32> = column(row, statement, "target_line")?;
+    LineStage::decode_nullable(state.as_deref(), settled, target).map_err(|reason| {
+        RowDecodeError::Shape {
+            statement: statement.name(),
+            reason,
+        }
+    })
+}
+
+/// What one probe of a held session means for the hold.
+#[derive(Debug)]
+enum ProbeStep {
+    /// The server answered and takes writes: the lock is confirmed. The
+    /// line read goes to the watch; a read that does not decode is logged.
+    Confirmed(Result<LineStage, RowDecodeError>),
+    /// The server refused the read and the session lives: the lock is
+    /// confirmed, and the watch keeps what it saw.
+    LineNotRead(SessionLockFailure),
+    /// The session is lost, for this cause: the server takes no writes, the
+    /// connection failed, the session ended, or the read met its bound.
+    Lost(String),
+}
+
+/// The step of the answer of one probe. Pure.
+///
+/// - Rows of a server that takes writes: [`ProbeStep::Confirmed`] with the
+///   line read.
+/// - Rows of a server that takes no writes: [`ProbeStep::Lost`]. The lock
+///   of a standby or of a fenced old primary says nothing about the primary
+///   where the peers look for it.
+/// - Rows that do not decode: [`ProbeStep::Confirmed`] with the decode
+///   error; the server answered.
+/// - A failed read: by [`probe_failure`].
+fn probe_step(read: Result<Vec<Row>, SessionLockFailure>) -> ProbeStep {
+    match read.map(|rows| probe_read_of_rows(&rows)) {
+        Ok(Ok(ProbeRead {
+            server: ServerWrites::Accepted,
+            line,
+        })) => ProbeStep::Confirmed(line),
+        Ok(Ok(ProbeRead {
+            server: ServerWrites::Refused(reason),
+            ..
+        })) => ProbeStep::Lost(format!("the session takes no writes: {reason}")),
+        Ok(Err(unreadable)) => ProbeStep::Confirmed(Err(unreadable)),
+        Err(failure) => match probe_failure(&failure) {
+            ProbeFailure::LineNotRead => ProbeStep::LineNotRead(failure),
+            ProbeFailure::SessionLost => ProbeStep::Lost(failure.to_string()),
+        },
+    }
 }
 
 /// What a failed line read of the probe says about the session.
