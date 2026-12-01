@@ -99,6 +99,7 @@ describe("a send whose statement the core answers", () => {
       { ...error, commandId: error.commandId.text },
       {
         kind: "refused",
+        code: "REFUSED",
         message: record.message,
         transactionAfter: "USABLE_ANSWER_WRITTEN",
         retry: "NEVER",
@@ -152,6 +153,7 @@ describe("a send whose statement the core answers", () => {
 
     assert.deepEqual(error, {
       kind: "releaseLineAdvanced",
+      code: "RELEASE_LINE_ADVANCED",
       message: record.message,
       transactionAfter: "USABLE_NOTHING_WRITTEN",
       retry: "NEVER",
@@ -230,6 +232,38 @@ describe("a statement that the caller's driver fails", () => {
     assert.equal(error.kind === "statementFailed" ? error.retry : "", "WHOLE_TRANSACTION");
   });
 
+  test("a lost connection goes to the core as connectionLost, and STATEMENT_FAILED takes the core's rule", async () => {
+    const lost = Object.assign(new Error("Connection terminated unexpectedly"), { code: "ECONNRESET" });
+
+    const answer: TransactionAnswer = {
+      kind: "result",
+      result: { ok: false, error: { kind: "driverFailed", driverError: lost, sqlState: { kind: "connectionLost" } } },
+    };
+
+    const record = errorRecord(
+      { kind: "statementFailed", database: "core", sqlState: { kind: "connectionLost" } },
+      "ABORTED",
+      "WHOLE_TRANSACTION",
+    );
+
+    const { sent, calls } = await sendIn({ script: { failure: { kind: "failed", error: record } } }, answer);
+    const error = errorOf(sent);
+
+    assert.deepEqual(calls.failures, [{ database: "core", sqlState: { kind: "connectionLost" } }]);
+    assert.ok(error.kind === "statementFailed");
+    assert.equal(error.code, "STATEMENT_FAILED");
+    assert.deepEqual(error.sqlState, { kind: "connectionLost" });
+    assert.equal(error.driverError, lost);
+    assert.equal(error.transactionAfter, "ABORTED");
+    assert.equal(error.retry, "WHOLE_TRANSACTION");
+  });
+
+  test("a record whose core code is not the code of its class is a TypeError", async () => {
+    const record = { ...errorRecord({ kind: "rowRefused", database: "core", detail: "outcome" }, "MAY_HAVE_WRITTEN", "NEVER"), code: "REFUSED" as const };
+
+    await assert.rejects(sendIn({ script: { answer: { kind: "record", record: { kind: "failed", error: record } } } }), TypeError);
+  });
+
   test("a missing function or table is HORSIES_SCHEMA_MISSING when the line has not moved", async () => {
     const answer: TransactionAnswer = {
       kind: "result",
@@ -241,6 +275,7 @@ describe("a statement that the caller's driver fails", () => {
 
     assert.deepEqual(error, {
       kind: "horsiesSchemaMissing",
+      code: "HORSIES_SCHEMA_MISSING",
       message: record.message,
       transactionAfter: "ABORTED",
       retry: "NEVER",
@@ -329,6 +364,7 @@ describe("a caller's connection that cannot hold the statement", () => {
       const error = errorOf(sent);
 
       assert.equal(error.kind, "transactionNotUsable");
+      assert.equal(error.code, "TRANSACTION_NOT_USABLE");
       assert.equal(error.kind === "transactionNotUsable" ? error.reason : "", reason);
       assert.equal(error.kind === "transactionNotUsable" ? error.transactionAfter : "", "UNCHANGED");
       assert.equal(calls.answers.length + calls.failures.length, 0);
@@ -352,6 +388,7 @@ describe("a caller's connection that cannot hold the statement", () => {
     const error = errorOf((await sendIn({}, answer)).sent);
 
     assert.equal(error.kind, "rowRefused");
+    assert.equal(error.code, "ROW_REFUSED");
     assert.equal(error.kind === "rowRefused" ? error.transactionAfter : "", "MAY_HAVE_WRITTEN");
   });
 });
@@ -362,6 +399,7 @@ describe("a send refused before any statement", () => {
 
     assert.deepEqual(errorOf(sent), {
       kind: "appDatabaseNotDeclared",
+      code: "APP_DATABASE_NOT_DECLARED",
       message: 'the app declares no app database "billing"; it declares ["core"]',
       transactionAfter: "UNCHANGED",
       retry: "NEVER",
@@ -527,8 +565,9 @@ describe("the answer of a command", () => {
     const { core } = fakeSendInCore({
       read: {
         kind: "failed",
+        code: "READ_FAILED",
         message: "the command read failed",
-        retryable: true,
+        retry: "WHEN_CAUSE_CLEARS",
         error: { kind: "readFailed", cause: { kind: "connection", subject: "command_result", message: "lost", retryable: true } },
       },
     });
@@ -537,23 +576,59 @@ describe("the answer of a command", () => {
 
     assert.ok(!result.ok);
     assert.equal(result.error.kind, "readFailed");
-    assert.equal(result.error.retryable, true);
+    assert.equal(result.error.code, "READ_FAILED");
+    assert.equal(result.error.message, "the command read failed");
+    assert.equal(result.error.kind === "readFailed" ? result.error.retry : undefined, "WHEN_CAUSE_CLEARS");
+  });
+
+  test("a handle that could not connect is HANDLE_CONNECT_FAILED with the core's retry rule", async () => {
+    const { core } = fakeSendInCore({
+      read: {
+        kind: "failed",
+        code: "HANDLE_CONNECT_FAILED",
+        message: "the app's handle could not connect",
+        retry: "NEVER",
+        error: { kind: "handleConnectFailed", cause: { kind: "preconditionFailed", subject: "command_result", message: "closed", retryable: false } },
+      },
+    });
+
+    const result = await readCommandResult(core, access, commandId);
+
+    assert.ok(!result.ok && result.error.kind === "handleConnectFailed");
+    assert.equal(result.error.code, "HANDLE_CONNECT_FAILED");
+    assert.equal(result.error.retry, "NEVER");
+  });
+
+  test("a read whose core code is not the code of its class is a TypeError", async () => {
+    const { core } = fakeSendInCore({
+      read: {
+        kind: "failed",
+        code: "READ_FAILED",
+        message: "the answer does not decode",
+        retry: "NEVER",
+        error: { kind: "answerUnreadable", commandId: TASK_ID, detail: "answer \"LATER\"" },
+      },
+    });
+
+    await assert.rejects(readCommandResult(core, access, commandId), TypeError);
   });
 
   test("an unreadable answer is ANSWER_UNREADABLE and not retryable", async () => {
     const { core } = fakeSendInCore({
       read: {
         kind: "failed",
+        code: "ANSWER_UNREADABLE",
         message: "the answer does not decode",
-        retryable: false,
+        retry: "NEVER",
         error: { kind: "answerUnreadable", commandId: TASK_ID, detail: "answer \"LATER\"" },
       },
     });
 
     const result = await readCommandResult(core, access, commandId);
 
-    assert.ok(!result.ok);
-    assert.equal(result.error.kind, "answerUnreadable");
+    assert.ok(!result.ok && result.error.kind === "answerUnreadable");
+    assert.equal(result.error.code, "ANSWER_UNREADABLE");
+    assert.equal(result.error.retry, "NEVER");
   });
 
   test("a command id that no send and no parse made is a TypeError", () => {

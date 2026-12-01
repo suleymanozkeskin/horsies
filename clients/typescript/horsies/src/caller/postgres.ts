@@ -11,8 +11,15 @@ import type { Result } from "../wire/result.ts";
 import { err, ok } from "../wire/result.ts";
 import { isFunction } from "../codec/values.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
-import { driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
-import type { CallerQueryFailure, CallerRow, CallerStatement, CallerTransaction, SqlText } from "./caller.ts";
+import { CONNECTION_GONE, CONNECTION_NOT_KNOWN_GONE, driverErrorCode, driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
+import type {
+  CallerQueryFailure,
+  CallerRow,
+  CallerStatement,
+  CallerTransaction,
+  DriverConnectionAfter,
+  SqlText,
+} from "./caller.ts";
 
 /** The types that the public declarations of this entry name: the same types as the `horsies` entry gives. */
 export type {
@@ -90,12 +97,32 @@ async function postgresQueryOne<Parameter>(
 
     rows = await sql.unsafe(statement.sql, parameters).raw();
   } catch (cause) {
-    return err(driverFailed(cause, driverSqlState));
+    return err(driverFailed(cause, (error) => driverSqlState(error, postgresConnectionAfter(error))));
   }
 
   const texts = rowTexts(statement, rows);
 
   return texts.ok ? oneRowOf(statement, texts.value) : texts;
+}
+
+/**
+ * The `code` of the errors after which the connection of a `postgres.js` transaction is gone: `CONNECTION_CLOSED` (the
+ * socket closed while the query waited), `CONNECTION_ENDED` (`sql.end()` ran before the query), `CONNECTION_DESTROYED`
+ * (`sql.end({ timeout })` destroyed the connection), and the socket errors `ECONNRESET` and `EPIPE`.
+ */
+const POSTGRES_CONNECTION_GONE_CODES: ReadonlySet<string> = new Set([
+  "CONNECTION_CLOSED",
+  "CONNECTION_ENDED",
+  "CONNECTION_DESTROYED",
+  "ECONNRESET",
+  "EPIPE",
+]);
+
+/** What `postgres.js` reports about its connection after `error`, by the error's `code`. Pure. */
+function postgresConnectionAfter(error: Error): DriverConnectionAfter {
+  const code = driverErrorCode(error);
+
+  return code !== undefined && POSTGRES_CONNECTION_GONE_CODES.has(code) ? CONNECTION_GONE : CONNECTION_NOT_KNOWN_GONE;
 }
 
 /** Whether `sql` has a `begin` function: the root `sql` of `postgres.js` has one, a transaction `sql` none. Pure. */

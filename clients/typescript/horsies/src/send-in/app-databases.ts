@@ -1,24 +1,16 @@
 // The app databases of an app: the databases whose transactions `app.sendIn` joins, each by a name that the app
-// declares in `appDatabases` of its config. `parseAppDatabases` is the one boundary that checks the entries; the parse
-// of the config refuses a set with `CONFIG_INVALID_APP_DATABASES` (`HRS-235`).
+// declares in `appDatabases` of its config.
 //
-// - A name is 1 to `APP_DATABASE_NAME_MAX_BYTES` bytes of `[a-z][a-z0-9_]*`: the PostgreSQL identifier limit (the
-//   core's `AppDatabaseName`).
-// - An app declares at most `MAX_APP_DATABASES` entries (the core's `MAX_APP_DATABASES`).
+// - The core owns the rules of the entries: the name rule and the bound of the count (`AppDatabases::new`).
+//   `Horsies.create` refuses a set through the core's check
+//   (`checkAppDatabases` of the bridge, before the core reads the config text), with the core's code of the rule
+//   (`CONFIG_INVALID_APP_DATABASES`). The parse here checks only what the core cannot see: each value is a value of an
+//   `AppDatabase` constructor.
 // - `AppDatabase.sameAsHorsiesDatabase()` is the one location of this build: the caller's transaction runs on the
 //   horsies database itself, so the send's statement joins it directly. The value is opaque: a later location is one
 //   more constructor, and no caller matches on it.
-//
-// The rules are the core's (`core/src/core/config/app_databases.rs`). They are checked here in TypeScript because the
-// config of a seat isolate is parsed without the addon; the bridge checks the name again at each send.
-
-import { err, ok, type Result } from "../wire/result.ts";
-
-/** The longest app database name in bytes: `NAMEDATALEN` - 1 of PostgreSQL. */
-export const APP_DATABASE_NAME_MAX_BYTES = 63;
-
-/** The most app databases that one app declares. */
-export const MAX_APP_DATABASES = 64;
+// - A seat isolate builds the app with no addon, so it runs no core check: the main thread of its process checked
+//   the same config, and the bridge checks the name again at each send.
 
 declare const appDatabaseBrand: unique symbol;
 
@@ -48,31 +40,9 @@ export const AppDatabase: {
   },
 });
 
-/** Why a text is not an app database name. Names the rule, never the text. */
-export type AppDatabaseNameRefused =
-  | { readonly kind: "empty" }
-  | { readonly kind: "tooLong"; readonly givenBytes: number }
-  | { readonly kind: "firstNotLowercaseLetter" }
-  | { readonly kind: "invalidByte"; readonly position: number };
-
-/** Why a set of app database entries is refused. */
-export type AppDatabasesRefused =
-  | {
-      /** The entry `name` breaks the name rule. */
-      readonly kind: "name";
-      readonly name: string;
-      readonly cause: AppDatabaseNameRefused;
-    }
-  | { readonly kind: "tooMany"; readonly given: number }
-  | {
-      /** The value of the entry `name` is not a value of an `AppDatabase` constructor. */
-      readonly kind: "notAnAppDatabase";
-      readonly name: string;
-    };
-
 declare const appDatabasesBrand: unique symbol;
 
-/** The app databases that an app declares: each name once, at most `MAX_APP_DATABASES`. Only the parser makes it. */
+/** The app databases that an app declares, by name. Only the parser makes it. */
 export type AppDatabases = {
   /** The declared names, in name order. */
   readonly names: readonly string[];
@@ -82,118 +52,40 @@ export type AppDatabases = {
 /** The declared set of each `AppDatabases` value, inside the package. */
 const DECLARED = new WeakMap<object, ReadonlyMap<string, AppDatabaseLocation>>();
 
-/** The set of `entries` by name, or the first refusal in name order. Pure. */
-export function parseAppDatabases(entries: Readonly<Record<string, AppDatabase>>): Result<AppDatabases, AppDatabasesRefused> {
-  const names = Object.keys(entries).sort();
-
-  if (names.length > MAX_APP_DATABASES) {
-    return err({ kind: "tooMany", given: names.length });
-  }
-
+/**
+ * The set of `entries` by name. The core checks the names and the count (`checkAppDatabases`); a value that no
+ * `AppDatabase` constructor made is outside its type: `TypeError`. Pure.
+ */
+export function parseAppDatabases(entries: Readonly<Record<string, AppDatabase>>): AppDatabases {
   const declared = new Map<string, AppDatabaseLocation>();
 
-  for (const name of names) {
-    const refused = appDatabaseNameRefusal(name);
-
-    if (refused !== undefined) {
-      return err({ kind: "name", name, cause: refused });
-    }
-
+  for (const name of Object.keys(entries).sort()) {
     const location = LOCATIONS.get(Object(entries[name]));
 
     if (location === undefined) {
-      return err({ kind: "notAnAppDatabase", name });
+      throw new TypeError(
+        `appDatabases: the value of the entry ${JSON.stringify(name)} is not made by AppDatabase.sameAsHorsiesDatabase()`,
+      );
     }
 
     declared.set(name, location);
   }
 
-  return ok(appDatabasesOf(declared));
+  return appDatabasesOf(declared);
 }
 
-/** The value of a checked set. Pure. */
+/** The value of a parsed set. Pure. */
 function appDatabasesOf(declared: ReadonlyMap<string, AppDatabaseLocation>): AppDatabases {
   const value = Object.freeze({ names: Object.freeze([...declared.keys()]) });
 
   DECLARED.set(value, declared);
 
-  // SAFETY: the brand is the fact that `parseAppDatabases` checked the set, recorded in `DECLARED`.
+  // SAFETY: the brand is the fact that `parseAppDatabases` built the set, recorded in `DECLARED`.
   return value as AppDatabases;
 }
 
 /** The set of an app that declares no app database. */
 export const NO_APP_DATABASES: AppDatabases = appDatabasesOf(new Map());
-
-/** Why `text` is not an app database name, or nothing for a name. Pure. */
-export function appDatabaseNameRefusal(text: string): AppDatabaseNameRefused | undefined {
-  const bytes = new TextEncoder().encode(text);
-  const first = bytes[0];
-
-  if (first === undefined) {
-    return { kind: "empty" };
-  }
-
-  if (bytes.length > APP_DATABASE_NAME_MAX_BYTES) {
-    return { kind: "tooLong", givenBytes: bytes.length };
-  }
-
-  if (!isLowercaseLetter(first)) {
-    return { kind: "firstNotLowercaseLetter" };
-  }
-
-  const position = bytes.findIndex((byte) => !(isLowercaseLetter(byte) || isDigit(byte) || byte === UNDERSCORE));
-
-  return position === -1 ? undefined : { kind: "invalidByte", position };
-}
-
-const LOWERCASE_A = 0x61;
-const LOWERCASE_Z = 0x7a;
-const DIGIT_0 = 0x30;
-const DIGIT_9 = 0x39;
-const UNDERSCORE = 0x5f;
-
-function isLowercaseLetter(byte: number): boolean {
-  return byte >= LOWERCASE_A && byte <= LOWERCASE_Z;
-}
-
-function isDigit(byte: number): boolean {
-  return byte >= DIGIT_0 && byte <= DIGIT_9;
-}
-
-/** The text of a refusal of a set of entries. Pure. */
-export function appDatabasesRefusedText(refused: AppDatabasesRefused): string {
-  switch (refused.kind) {
-    case "name":
-      return `app database ${JSON.stringify(refused.name)}: ${nameRefusedText(refused.cause)}`;
-    case "tooMany":
-      return `an app declares at most ${String(MAX_APP_DATABASES)} app databases; it declares ${String(refused.given)}`;
-    case "notAnAppDatabase":
-      return `app database ${JSON.stringify(refused.name)}: the value is not made by AppDatabase.sameAsHorsiesDatabase()`;
-    default: {
-      const unexpected: never = refused;
-
-      throw new TypeError(`appDatabasesRefusedText: a refusal outside its type: ${String(unexpected)}`);
-    }
-  }
-}
-
-function nameRefusedText(refused: AppDatabaseNameRefused): string {
-  switch (refused.kind) {
-    case "empty":
-      return "an app database name is not empty";
-    case "tooLong":
-      return `an app database name has at most ${String(APP_DATABASE_NAME_MAX_BYTES)} bytes; the name has ${String(refused.givenBytes)}`;
-    case "firstNotLowercaseLetter":
-      return "an app database name starts with a lowercase ASCII letter";
-    case "invalidByte":
-      return `byte ${String(refused.position)} of an app database name is not a lowercase ASCII letter, a digit or _`;
-    default: {
-      const unexpected: never = refused;
-
-      throw new TypeError(`nameRefusedText: a refusal outside its type: ${String(unexpected)}`);
-    }
-  }
-}
 
 /** Whether an app declares a name: the declared entry, or the names that it declares. */
 export type AppDatabaseLookup =

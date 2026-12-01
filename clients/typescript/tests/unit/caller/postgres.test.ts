@@ -130,6 +130,33 @@ describe("postgresTransaction", () => {
     assert.deepEqual(queries, []);
   });
 
+  test("postgres.js: each code of a connection that is gone is connectionLost", async () => {
+    for (const code of ["CONNECTION_CLOSED", "CONNECTION_ENDED", "CONNECTION_DESTROYED", "ECONNRESET", "EPIPE"]) {
+      const driverError = Object.assign(new Error(`write ${code} 127.0.0.1:5432`), { code });
+      const { sql } = fakeSql(async () => Promise.reject(driverError));
+
+      assert.deepEqual(
+        await postgresTransaction(sql).queryOne(STATEMENT),
+        { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "connectionLost" } } },
+        code,
+      );
+    }
+  });
+
+  test("postgres.js: a SQLSTATE wins over the code of the connection: 57P01 stays 57P01", async () => {
+    const driverError = Object.assign(new Error("terminating connection due to administrator command"), {
+      severity: "FATAL",
+      code: "57P01",
+    });
+
+    const { sql } = fakeSql(async () => Promise.reject(driverError));
+
+    assert.deepEqual(await postgresTransaction(sql).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "57P01" } },
+    });
+  });
+
   test("gives a throw of the driver before the query as driverFailed", async () => {
     const driverError = new Error("UNDEFINED_VALUE");
 

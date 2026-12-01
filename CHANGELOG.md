@@ -10,10 +10,11 @@ and there is no migration contract between pre-1.0 versions.
 
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
-  send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; a name outside
-  1 to 63 bytes of `[a-z][a-z0-9_]*`, more than 64 entries, or a value that
-  no `AppDatabase` constructor made is `HRS-235`
-  `CONFIG_INVALID_APP_DATABASES`); the config writes them as the core's
+  send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's
+  check refuses a name outside 1 to 63 bytes of `[a-z][a-z0-9_]*`, or more
+  than 64 entries, with `HRS-235` `CONFIG_INVALID_APP_DATABASES` before it
+  reads the config text, and a value that no `AppDatabase` constructor made
+  is a `TypeError`); the config writes them as the core's
   `app_databases`, so the producer manifest of the app's handle, and of each
   worker child, carries them. `app.sendIn({ transaction, database },
   contract, input, options?)` runs one statement in a transaction that the
@@ -22,9 +23,11 @@ and there is no migration contract between pre-1.0 versions.
   The call checks `database` against the app's names, and the handle that
   sends checks it again (`appDatabaseNotDeclared`). A refusal that the
   statement knows returns at the call (`refused` with `taskKeyConflict`, the
-  transaction usable). Each error of the send-in catalog (`TaskSendInError`,
-  told apart by `kind`) carries `transactionAfter` and `retry` (the generated
-  catalogs `CallerTransactionAfter` and `SendInRetry`); a connection that
+  transaction usable). Every `TaskSendInError` (told apart by `kind`) has
+  `code` and `message`; each error of the send-in catalog has the core's
+  code of its class (the generated `TaskSendInErrorCode`) and carries
+  `transactionAfter` and `retry` (the generated catalogs
+  `CallerTransactionAfter` and `SendInRetry`); a connection that
   cannot hold the statement is `transactionNotUsable` (`NO_OPEN_TRANSACTION`,
   `FAILED_TRANSACTION`, `NOT_CONNECTED`, `RESULT_NOT_TEXT`; the generated
   `TransactionNotUsableReason`). A refused send carries the core's command
@@ -32,7 +35,9 @@ and there is no migration contract between pre-1.0 versions.
   makes. A throw from the call states no after-state: roll back.
   `app.commandResult(commandId)` reads the answer after the commit
   (`commandApplied` with `taskEnqueued` or `taskKeyReplayed` and a typed task
-  handle, `commandRefused`, `commandNotRecorded`), and
+  handle, `commandRefused`, `commandNotRecorded`); a `CommandReadError` has
+  `code` (the generated `CommandReadErrorCode`), `message` and `retry` (the
+  core's `CommandReadError::retry`: `WHEN_CAUSE_CLEARS` or `NEVER`), and
   `app.parseCommandId(contract, text)` reads a stored command id back. In a
   `SHARED_THREAD` body the statement and its row cross the seat relay; the
   transaction object stays in the seat, and a send holds its place of the
@@ -43,8 +48,13 @@ and there is no migration contract between pre-1.0 versions.
   `horsies/rerun/pg` and `horsies/rerun/postgres` are now
   `horsies/caller/pg` and `horsies/caller/postgres`, and a `driverFailed`
   failure of a `CallerTransaction` carries `sqlState` (`SqlStateOf`): an
-  adapter written by a user sets it. The new page "Send in Your Transaction"
-  states the semantics.
+  adapter written by a user sets it. A driver error with no SQLSTATE after
+  which the driver reports its connection gone is `connectionLost` (`pg`:
+  `ECONNRESET`, `EPIPE`, `Connection terminated`, an ended client;
+  `postgres.js`: `CONNECTION_CLOSED`, `CONNECTION_ENDED`,
+  `CONNECTION_DESTROYED`, `ECONNRESET`, `EPIPE`), and a send gives
+  `statementFailed` with `ABORTED` and `WHOLE_TRANSACTION`; a SQLSTATE wins.
+  The new page "Send in Your Transaction" states the semantics.
 
 - **Python: send a task in the caller's transaction.** The new
   `AppConfig.app_databases` declares the databases whose transactions a

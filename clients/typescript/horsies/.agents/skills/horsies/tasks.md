@@ -775,8 +775,8 @@ commits or rolls back with the caller's own writes. It commits nothing and
 changes no setting. The horsies tables must be in the database of that
 transaction. `database` names an entry of `appDatabases` in the config of
 `Horsies.create`: `{ core: AppDatabase.sameAsHorsiesDatabase() }` (a name
-of 1 to 63 bytes of `[a-z][a-z0-9_]*`, at most 64 entries; another set is
-`HRS-235` `CONFIG_INVALID_APP_DATABASES`):
+of 1 to 63 bytes of `[a-z][a-z0-9_]*`, at most 64 entries; the core's check
+refuses another set with `HRS-235` `CONFIG_INVALID_APP_DATABASES`):
 
 <!-- ts-check: alone -->
 ```ts
@@ -816,10 +816,19 @@ export async function placeOrder(app: Horsies, client: PoolClient, orderId: numb
   or past retention). A send in the horsies database is never
   `commandPending`.
 - A key that another command holds is `refused` at the call; the
-  transaction stays usable. Every `TaskSendInError` of the send-in catalog
-  has `transactionAfter` and `retry`: after `ABORTED` or `MAY_HAVE_WRITTEN`,
-  roll back; `WHOLE_TRANSACTION` means run the whole transaction again. The
-  call never resends.
+  transaction stays usable. Every `TaskSendInError` has `code` and
+  `message` (the send-in classes: a `TaskSendInErrorCode`). Every error of
+  the send-in catalog has `transactionAfter` and `retry`: after `ABORTED`
+  or `MAY_HAVE_WRITTEN`, roll back; `WHOLE_TRANSACTION` means run the whole
+  transaction again. The call never resends.
+- A driver error with no SQLSTATE after which the driver reports its
+  connection gone (`pg`: `ECONNRESET`, `Connection terminated`, an ended
+  client; `postgres.js`: `CONNECTION_CLOSED`, `CONNECTION_ENDED`,
+  `CONNECTION_DESTROYED`, `ECONNRESET`) is `statementFailed` with `sqlState`
+  `connectionLost`: `ABORTED`, `WHOLE_TRANSACTION`. A SQLSTATE wins.
+- A `CommandReadError` has `code` (a `CommandReadErrorCode`), `message` and
+  `retry` (`WHEN_CAUSE_CLEARS` or `NEVER`); `seatRelayFull` has
+  `retryable: true`.
 - A throw from `app.sendIn` (a `CoreError`, a defect) states no
   after-state: roll the transaction back.
 - In a `SHARED_THREAD` body, `seatRelayFull` comes only before the

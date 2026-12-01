@@ -6,10 +6,13 @@ export { AppDatabase } from "./app-databases.ts";
 
 export type { CommandIdInvalid } from "./command-id.ts";
 
+export { CommandReadErrorCode, TaskSendInErrorCode } from "../_catalog/send_in.ts";
+
 export {
   type CallerTransactionAfter,
   type CommandAnswerUnreadable,
   type CommandReadError,
+  type CommandReadErrorFields,
   type CommandReadFailed,
   type CommandReadHandleConnectFailed,
   type FoundInstallation,

@@ -12,7 +12,7 @@ import { err, ok } from "../wire/result.ts";
 import { unreachable as unreachableInput } from "../wire/unreachable.ts";
 import type { BridgePreparation, BridgeWrite, RerunBridge } from "./bridge.ts";
 import type { CallerConnectionState, CallerQueryFailure, CallerRow, CallerTransaction } from "../caller/caller.ts";
-import { driverFailed, driverSqlState } from "../caller/caller.ts";
+import { driverFailed, thrownSqlState } from "../caller/caller.ts";
 import { appRerunError, callerRowArg, callerStatement, rerunOutcome, stepRefused } from "./convert.ts";
 import { contractViolation } from "./errors.ts";
 import type {
@@ -160,7 +160,7 @@ async function queryOne(
   try {
     answer = await transaction.queryOne(statement);
   } catch (cause) {
-    answer = err(driverFailed(cause, driverSqlState));
+    answer = err(driverFailed(cause, thrownSqlState));
   }
 
   return answer.ok ? answer : err(callerQueryError(statement.name, answer.error));

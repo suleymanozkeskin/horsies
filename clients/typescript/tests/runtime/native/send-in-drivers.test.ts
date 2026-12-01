@@ -59,7 +59,8 @@ interface PostgresParameter {
 /** The part of a root `sql` of `postgres.js` that the tests call. */
 interface PostgresTestSql {
   begin<T>(callback: (sql: PostgresTransactionSql<PostgresParameter>) => Promise<T>): Promise<T>;
-  end(): Promise<void>;
+  /** Ends the connections; `timeout: 0` destroys them at once. */
+  end(options?: { readonly timeout: number }): Promise<void>;
 }
 
 /** The `postgres` function of `postgres.js`. */
@@ -317,7 +318,7 @@ describe("app.sendIn with a database", () => {
     }
   });
 
-  test("pg: a client closed in its transaction is STATEMENT_FAILED notADatabaseError with the driver's error, ABORTED", async () => {
+  test("pg: a client closed in its transaction is STATEMENT_FAILED connectionLost with the driver's error, ABORTED, WHOLE_TRANSACTION", async () => {
     const client = new (await pg()).Client({ connectionString: testDatabaseUrl() });
 
     await client.connect();
@@ -329,10 +330,42 @@ describe("app.sendIn with a database", () => {
     const outcome = await app.sendIn({ transaction: pgTransaction(client), database: "core" }, receipt, { orderId: 10 });
 
     assert.ok(!outcome.ok && outcome.error.kind === "statementFailed", JSON.stringify(outcome));
-    assert.deepEqual(outcome.error.sqlState, { kind: "notADatabaseError" });
+    assert.equal(outcome.error.code, "STATEMENT_FAILED");
+    assert.deepEqual(outcome.error.sqlState, { kind: "connectionLost" });
     assert.equal(outcome.error.driverError.message, "Client was closed and is not queryable");
     assert.equal(outcome.error.transactionAfter, "ABORTED");
-    assert.equal(outcome.error.retry, "DRIVER_RULE");
+    assert.equal(outcome.error.retry, "WHOLE_TRANSACTION");
+  });
+
+  test("postgres.js: a transaction whose connection is destroyed is STATEMENT_FAILED connectionLost, ABORTED, WHOLE_TRANSACTION", async () => {
+    const sql = (await postgres())(testDatabaseUrl(), { onnotice: () => undefined });
+    const errors: TaskSendInError[] = [];
+
+    // The callback destroys the connection of its own transaction, so the commit of `sql.begin` fails: the test reads
+    // the error of the send, not the result of `sql.begin`.
+    await sql
+      .begin(async (transactionSql) => {
+        await sql.end({ timeout: 0 });
+
+        const outcome = await app.sendIn({ transaction: postgresTransaction(transactionSql), database: "core" }, receipt, {
+          orderId: 15,
+        });
+
+        assert.ok(!outcome.ok, "a send on a destroyed connection fails");
+        errors.push(outcome.error);
+      })
+      .catch((cause: unknown) => cause);
+
+    const [error] = errors;
+
+    assert.ok(error !== undefined && error.kind === "statementFailed", JSON.stringify(errors));
+    assert.deepEqual(error.sqlState, { kind: "connectionLost" });
+    assert.ok(
+      ["CONNECTION_DESTROYED", "CONNECTION_ENDED", "CONNECTION_CLOSED"].includes(String(Reflect.get(error.driverError, "code"))),
+      error.driverError.message,
+    );
+    assert.equal(error.transactionAfter, "ABORTED");
+    assert.equal(error.retry, "WHOLE_TRANSACTION");
   });
 
   test("postgres.js: the root sql is TRANSACTION_NOT_USABLE NO_OPEN_TRANSACTION, and no task row is written", async () => {

@@ -127,10 +127,12 @@ fn a_missing_schema_aborts_the_transaction_and_names_its_sqlstate() {
 }
 
 #[test]
-fn a_statement_failure_retries_the_whole_transaction_for_classes_40_and_08_only() {
+fn a_statement_failure_has_the_core_retry_rule_of_its_sqlstate() {
     for (code, retry) in [
         ("40001", SendInRetryName::WholeTransaction),
         ("08006", SendInRetryName::WholeTransaction),
+        ("57P01", SendInRetryName::WholeTransaction),
+        ("57014", SendInRetryName::DriverRule),
         ("23505", SendInRetryName::DriverRule),
     ] {
         let record = error_record(TaskSendInError::<KeptByCaller>::StatementFailed {
@@ -171,6 +173,7 @@ fn a_sqlstate_record_reads_back_as_the_core_value_and_a_bad_code_is_a_defect() {
         SqlStateOf::Database(state("42883")),
         SqlStateOf::DatabaseCodeAbsent,
         SqlStateOf::DatabaseCodeMalformed,
+        SqlStateOf::ConnectionLost,
         SqlStateOf::NotADatabaseError,
     ] {
         assert_eq!(SqlStateRecord::of(sql_state).sql_state(), Ok(sql_state));
@@ -223,11 +226,13 @@ fn an_unreadable_answer_names_its_command_and_is_not_retryable() {
     });
     match read {
         CommandRead::Failed {
-            retryable,
+            code,
+            retry,
             error: CommandReadErrorDetail::AnswerUnreadable { command_id, detail },
             ..
         } => {
-            assert!(!retryable);
+            assert_eq!(code, CommandReadErrorCodeName::AnswerUnreadable);
+            assert_eq!(retry, SendInRetryName::Never);
             assert_eq!(command_id, "01890a5d-ac96-774b-bcce-b302099a8057");
             assert_eq!(detail, "answer \"LATER\"");
         }
@@ -287,9 +292,105 @@ fn a_handle_whose_open_fails_is_handle_connect_failed_with_the_retry_rule_of_its
     assert!(matches!(
         read,
         CommandRead::Failed {
+            code: CommandReadErrorCodeName::HandleConnectFailed,
+            retry: SendInRetryName::WhenCauseClears,
             error: CommandReadErrorDetail::HandleConnectFailed { .. },
             ..
         }
+    ));
+}
+
+/// The record of each class that the bridge gives carries the core's code of
+/// that class (`TaskSendInError::code`), with the text of the generated
+/// catalog.
+#[test]
+fn each_error_record_carries_the_core_code_of_its_class() {
+    for (error, code) in [
+        (
+            TaskSendInError::<KeptByCaller>::RowRefused {
+                database: database(),
+                detail: "outcome".to_owned(),
+            },
+            TaskSendInErrorCodeName::RowRefused,
+        ),
+        (
+            TaskSendInError::<KeptByCaller>::HorsiesSchemaMissing {
+                database: database(),
+                sql_state: state("42P01"),
+            },
+            TaskSendInErrorCodeName::HorsiesSchemaMissing,
+        ),
+        (
+            TaskSendInError::<KeptByCaller>::StatementFailed {
+                database: database(),
+                sql_state: SqlStateOf::ConnectionLost,
+                driver_error: KeptByCaller,
+            },
+            TaskSendInErrorCodeName::StatementFailed,
+        ),
+        (
+            TaskSendInError::<KeptByCaller>::Refused {
+                command_id: refused_command(),
+                refusal: TaskSendRefused::KeyConflict {
+                    holder_task_id: HOLDER,
+                },
+            },
+            TaskSendInErrorCodeName::Refused,
+        ),
+    ] {
+        assert_eq!(error_record(error).code, code);
+    }
+}
+
+/// A driver error with no SQLSTATE on a connection that the driver reports
+/// gone: the core's rule of a lost connection, `ABORTED` and
+/// `WHOLE_TRANSACTION`, and the record keeps the variant.
+#[test]
+fn a_lost_connection_aborts_the_transaction_and_retries_the_whole_transaction() {
+    let record = error_record(TaskSendInError::<KeptByCaller>::StatementFailed {
+        database: database(),
+        sql_state: SqlStateOf::ConnectionLost,
+        driver_error: KeptByCaller,
+    });
+    assert_eq!(record.transaction_after, TransactionAfterName::Aborted);
+    assert_eq!(record.retry, SendInRetryName::WholeTransaction);
+    assert_eq!(
+        record.error,
+        SendInErrorDetail::StatementFailed {
+            database: "core".to_owned(),
+            sql_state: SqlStateRecord::ConnectionLost,
+        }
+    );
+}
+
+/// The names of the rule pass; a name outside it, and more than the bound,
+/// are refused with the core's code `HRS-235`, the core's text and the names.
+#[test]
+fn the_app_database_names_are_checked_by_the_core_rule_with_its_code() {
+    assert_eq!(
+        app_databases_check(&["core".to_owned(), "reporting".to_owned()]),
+        AppDatabasesCheck::Accepted
+    );
+    match app_databases_check(&["core".to_owned(), "Billing".to_owned()]) {
+        AppDatabasesCheck::Refused { refusal } => {
+            assert_eq!(refusal.code, "HRS-235");
+            assert_eq!(
+                refusal.message,
+                "invalid app databases: app database entry 1: an app database name starts with a lowercase ASCII letter"
+            );
+            assert_eq!(
+                refusal.notes,
+                vec!["the names, in the order given: [\"core\", \"Billing\"]".to_owned()]
+            );
+        }
+        other => panic!("a refused name, got {other:?}"),
+    }
+    let too_many: Vec<String> = (0..=MAX_APP_DATABASES)
+        .map(|index| format!("db_{index}"))
+        .collect();
+    assert!(matches!(
+        app_databases_check(&too_many),
+        AppDatabasesCheck::Refused { refusal } if refusal.code == "HRS-235"
     ));
 }
 

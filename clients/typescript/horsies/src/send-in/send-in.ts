@@ -20,7 +20,7 @@
 import type { TaskId } from "../contract/ids.ts";
 import { taskIdFromCore } from "../contract/ids.ts";
 import type { CallerConnectionState, CallerQueryFailure, CallerRow, CallerTransaction, SqlStateOf } from "../caller/caller.ts";
-import { driverFailed, driverSqlState } from "../caller/caller.ts";
+import { driverFailed, thrownSqlState } from "../caller/caller.ts";
 import { contractRecord } from "../contract/definition.ts";
 import type { CallerStatementRecord } from "../native/facades/rerun.ts";
 import type { EnqueueRequest } from "../native/sends/addon.ts";
@@ -33,6 +33,7 @@ import type { SendFailure } from "../send/errors.ts";
 import type { TaskSendOptions } from "../send/options.ts";
 import { notListed, preparedRequest, type SendContext, suppression } from "../send/send.ts";
 import { sendErrorOfRaw } from "../send/errors.ts";
+import { TaskSendInErrorCode } from "../_catalog/send_in.ts";
 import { err, ok, type Result } from "../wire/result.ts";
 import { unreachable } from "../wire/unreachable.ts";
 import { type AppDatabases, lookupAppDatabase } from "./app-databases.ts";
@@ -205,7 +206,7 @@ async function queryOne(
   try {
     return await transaction.queryOne(callerStatement(statement));
   } catch (cause) {
-    return err(driverFailed(cause, driverSqlState));
+    return err(driverFailed(cause, thrownSqlState));
   }
 }
 
@@ -317,6 +318,7 @@ function stateDetail(state: CallerConnectionState): string {
 function rowRefused(database: string, detail: string): TaskSendInError {
   return Object.freeze({
     kind: "rowRefused",
+    code: TaskSendInErrorCode.ROW_REFUSED,
     message: `the send statement on app database ${database} returned a row it does not define: ${detail}`,
     transactionAfter: "MAY_HAVE_WRITTEN",
     retry: "NEVER",

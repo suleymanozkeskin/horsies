@@ -370,13 +370,10 @@ describe("the app databases of a config", () => {
     assert.deepEqual(parsed.value.appDatabases.names, []);
   });
 
-  test("a name outside the rule is CONFIG_INVALID_APP_DATABASES at appDatabases", () => {
+  test("the parse leaves the names to the core's check: a name outside the rule is written as given", () => {
     const parsed = parseAppConfig(configWith({ appDatabases: { Core: AppDatabase.sameAsHorsiesDatabase() } }), NO_ENVIRONMENT);
 
-    assert.ok(!parsed.ok);
-    assert.deepEqual(
-      parsed.error.map((refused) => [refused.code, refused.path, refused.message]),
-      [["HRS-235", "appDatabases", 'appDatabases: app database "Core": an app database name starts with a lowercase ASCII letter']],
-    );
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.value.appDatabases.names, ["Core"]);
   });
 });

@@ -5,13 +5,14 @@
 //   source.
 // - `schemaMode`, `logFormat` and `tracing` are not fields of the core's `AppConfig`: the parsed config keeps the first
 //   two with their defaults filled (`process-settings.ts`), and `Horsies.create` reads `tracing`.
-// - `appDatabases` is the core's `app_databases`, written as its manifest map; the parse checks its entries
-//   (`parseAppDatabases`), and the parsed config keeps the set for `app.sendIn`.
+// - `appDatabases` is the core's `app_databases`, written as its manifest map; the parse checks that each value is an
+//   `AppDatabase` (`parseAppDatabases`), and the parsed config keeps the set for `app.sendIn`. `Horsies.create` checks
+//   the names with the core's rule before the core reads the text (`checkAppDatabases`).
 // - The parse checks only what the core's config reader needs before it can read the text (`checked.ts`); the core
 //   checks every rule of the config (the bridge's `checkAppConfig`).
 // - A refusal of the cluster cap has the code `HRS-201`; a refusal of a claim field has the code of the prefetch
 //   setting (`HRS-202`); a refusal of an outage duration or a held results budget has the code `HRS-230`; a refusal of
-//   the key horizon has the code `HRS-233`; a refusal of the app databases has the code `HRS-235`.
+//   the key horizon has the code `HRS-233`.
 
 import { HorsiesErrorCode } from "../_catalog/error_codes.ts";
 import { refusal, type HorsiesError } from "../app/refusal.ts";
@@ -51,7 +52,6 @@ import {
   type AppDatabase,
   type AppDatabases,
   appDatabasesManifest,
-  appDatabasesRefusedText,
   NO_APP_DATABASES,
   parseAppDatabases,
 } from "../send-in/app-databases.ts";
@@ -167,17 +167,17 @@ const SOFT_CAP_PREFETCH_BUFFER: IntegerBound = Object.freeze({
  */
 export function parseAppConfig(input: AppConfigInput, environment: EnvironmentRead): Result<AppConfig, readonly HorsiesError[]> {
   const horizon = checkedKeyHorizon(input.idempotencyKeyHorizon, "idempotencyKeyHorizon");
-  const appDatabases = checkedAppDatabases(input.appDatabases, "appDatabases");
+  const appDatabases = checkedAppDatabases(input.appDatabases);
   const parsed = coreConfigObject(input, environment, horizon, appDatabases);
 
   switch (parsed.kind) {
     case "refused":
       return err(parsed.refusals);
     case "accepted":
-      // The object holds the members of the horizon and of the app databases, so an accepted object comes with both.
-      return horizon.kind === "accepted" && appDatabases.kind === "accepted"
-        ? ok(appConfigOf(input, parsed.value, horizon.value, appDatabases.value))
-        : err([...refusalsOf(horizon), ...refusalsOf(appDatabases)]);
+      // The object holds the member of the horizon, so an accepted object comes with it.
+      return horizon.kind === "accepted"
+        ? ok(appConfigOf(input, parsed.value, horizon.value, appDatabases))
+        : err(refusalsOf(horizon));
     default:
       return unreachable(parsed, "parseAppConfig");
   }
@@ -197,24 +197,13 @@ function refusalsOf<T>(checked: Checked<T>): readonly HorsiesError[] {
   return checked.kind === "refused" ? checked.refusals : [];
 }
 
-/** The app databases of `entries` (none when left out), or the refusal at `path` with `CONFIG_INVALID_APP_DATABASES`. */
-function checkedAppDatabases(entries: Readonly<Record<string, AppDatabase>> | undefined, path: string): Checked<AppDatabases> {
-  if (entries === undefined) {
-    return accepted(NO_APP_DATABASES);
-  }
-
-  const parsed = parseAppDatabases(entries);
-
-  return parsed.ok
-    ? accepted(parsed.value)
-    : refused(
-        refusal(HorsiesErrorCode.CONFIG_INVALID_APP_DATABASES, path, appDatabasesRefusedText(parsed.error), [APP_DATABASES_HELP]),
-      );
+/**
+ * The app databases of `entries`, none when left out. The core checks the names (`checkAppDatabases`); a value that no
+ * `AppDatabase` constructor made is a `TypeError`. Pure.
+ */
+function checkedAppDatabases(entries: Readonly<Record<string, AppDatabase>> | undefined): AppDatabases {
+  return entries === undefined ? NO_APP_DATABASES : parseAppDatabases(entries);
 }
-
-/** How to declare app databases that the parse accepts. */
-const APP_DATABASES_HELP =
-  "name each entry with 1 to 63 bytes of [a-z][a-z0-9_]* (at most 64 entries), each value AppDatabase.sameAsHorsiesDatabase()";
 
 /** The JSON text of the core's `AppConfig` of a parsed config. Pure. */
 export function coreAppConfigJson(config: AppConfig): string {
@@ -236,7 +225,7 @@ function coreConfigObject(
   input: AppConfigInput,
   environment: EnvironmentRead,
   horizon: Checked<KeyHorizonMicros>,
-  appDatabases: Checked<AppDatabases>,
+  appDatabases: AppDatabases,
 ): Checked<ConfigObject> {
   return checkedObject([
     queueEntries(input),
@@ -260,9 +249,7 @@ function coreConfigObject(
       workerProfilesJson(profiles, "workerProfiles"),
     ),
     entry("resend_on_transient_error", accepted(input.resendOnTransientError === true)),
-    optionalEntry("app_databases", input.appDatabases, () =>
-      mapChecked(appDatabases, (databases): ConfigJson => appDatabasesManifest(databases)),
-    ),
+    optionalEntry("app_databases", input.appDatabases, (): Checked<ConfigJson> => accepted(appDatabasesManifest(appDatabases))),
   ]);
 }
 

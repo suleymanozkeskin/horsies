@@ -3,9 +3,10 @@
 
 import type { Result } from "../wire/result.ts";
 import { err } from "../wire/result.ts";
-import { driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
+import { CONNECTION_GONE, CONNECTION_NOT_KNOWN_GONE, driverErrorCode, driverFailed, driverSqlState, oneRowOf } from "./caller.ts";
 import type {
   CallerConnectionState,
+  DriverConnectionAfter,
   CallerQueryFailure,
   CallerRow,
   CallerStatement,
@@ -132,7 +133,7 @@ async function pgQueryOne(client: PgClient, statement: CallerStatement): Promise
       types: TEXT_PARSERS,
     });
   } catch (cause) {
-    return err(driverFailed(cause, driverSqlState));
+    return err(driverFailed(cause, (error) => driverSqlState(error, pgConnectionAfter(client, error))));
   }
 
   const notText = result.fields.find((field) => field.format !== TEXT_FORMAT);
@@ -140,6 +141,38 @@ async function pgQueryOne(client: PgClient, statement: CallerStatement): Promise
   return notText === undefined
     ? oneRowOf(statement, result.rows)
     : err({ kind: "resultNotText", column: notText.name, format: notText.format });
+}
+
+/** The `code` of the socket errors after which the connection of a `pg` client is gone. */
+const PG_CONNECTION_GONE_CODES: ReadonlySet<string> = new Set(["ECONNRESET", "EPIPE"]);
+
+/**
+ * The start of the message of the error that `pg` gives each query of a client whose connection ended: "Connection
+ * terminated" after `end()`, "Connection terminated unexpectedly" when the server or the network closed it.
+ */
+const PG_CONNECTION_TERMINATED = "Connection terminated";
+
+/**
+ * What `pg` reports about the connection of `client` after `error`: gone for a socket error (`ECONNRESET`, `EPIPE`),
+ * for its "Connection terminated" error, and for a client that ended (`end()` ran, the connection ended, or a
+ * connection error made it not queryable: the client's own `_ending`, `_ended` and `_queryable`, which `pg` 8 keeps
+ * and no public method gives). Pure: reads only.
+ */
+function pgConnectionAfter(client: PgClient, error: Error): DriverConnectionAfter {
+  const code = driverErrorCode(error);
+
+  if ((code !== undefined && PG_CONNECTION_GONE_CODES.has(code)) || error.message.startsWith(PG_CONNECTION_TERMINATED)) {
+    return CONNECTION_GONE;
+  }
+
+  return pgClientEnded(client) ? CONNECTION_GONE : CONNECTION_NOT_KNOWN_GONE;
+}
+
+/** Whether the `pg` client `client` ended or can no longer run a query. Pure: reads only. */
+function pgClientEnded(client: PgClient): boolean {
+  return (
+    Reflect.get(client, "_ending") === true || Reflect.get(client, "_ended") === true || Reflect.get(client, "_queryable") === false
+  );
 }
 
 /** The transaction of a connection whose `pg` transaction status is `status`. Pure. */

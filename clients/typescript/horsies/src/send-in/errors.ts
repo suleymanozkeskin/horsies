@@ -1,7 +1,12 @@
 // The errors of a send in the caller's transaction (`TaskSendInError`) and of the read of a command's answer
-// (`CommandReadError`), each told apart by `kind`, the core's variant name in camelCase. The core defines each variant, its caller's transaction after it
-// (`transactionAfter`) and its retry rule (`retry`) once (`core/src/core/task/send_in.rs`); the bridge gives them, and
-// the package names the variants that it decides before any statement with the same rules.
+// (`CommandReadError`), each told apart by `kind`, the core's variant name in camelCase, and by `code`, the core's code
+// of its class (the generated catalogs `TaskSendInErrorCode` and `CommandReadErrorCode`). The core defines each
+// variant, its code, its caller's transaction after it (`transactionAfter`) and its retry rule (`retry`) once
+// (`core/src/core/task/send_in.rs`); the bridge gives them, and the package names the variants that it decides before
+// any statement with the same rules.
+//
+// The types are written here by hand: the codegen writes no error types of a core enum that is generic over the
+// caller's driver error (`TaskSendInError<E, I>`), issue #2777.
 
 import type { CoreFailure } from "../_catalog/error_detail.ts";
 import type {
@@ -27,8 +32,15 @@ import { unreachable } from "../wire/unreachable.ts";
 import { refusedCommandId } from "./command-id.ts";
 import type { CommandId, TaskSendRefused } from "./types.ts";
 import type { CallerTransactionAfter, SendInRetry, TransactionNotUsableReason } from "../_catalog/send_in.ts";
+import { CommandReadErrorCode, TaskSendInErrorCode } from "../_catalog/send_in.ts";
 
-export type { CallerTransactionAfter, SendInRetry, TransactionNotUsableReason } from "../_catalog/send_in.ts";
+export type {
+  CallerTransactionAfter,
+  CommandReadErrorCode,
+  SendInRetry,
+  TaskSendInErrorCode,
+  TransactionNotUsableReason,
+} from "../_catalog/send_in.ts";
 
 /** A stored release line stage. */
 export type LineStage =
@@ -51,11 +63,12 @@ export type FoundInstallation =
 
 /**
  * The fields of every error of the send-in catalog (every `TaskSendInError` but the errors of a plain send and
- * `seatRelayFull`): the kind (the core's variant), the core's text, the caller's transaction after it, and its retry
- * rule (the generated catalogs `CallerTransactionAfter` and `SendInRetry`).
+ * `seatRelayFull`): the kind (the core's variant), the code of its class (`TaskSendInErrorCode`), the core's text, the
+ * caller's transaction after it, and its retry rule (the generated catalogs `CallerTransactionAfter` and `SendInRetry`).
  */
-export interface SendInErrorFields<K extends string> {
+export interface SendInErrorFields<K extends string, C extends TaskSendInErrorCode> {
   readonly kind: K;
+  readonly code: C;
   readonly message: string;
   readonly transactionAfter: CallerTransactionAfter;
   readonly retry: SendInRetry;
@@ -65,7 +78,7 @@ export interface SendInErrorFields<K extends string> {
  * The app declares no app database `database`. No statement ran. The call checks the name against the app's config,
  * and the handle that sends (in a task child, the child's producer handle) checks it a second time.
  */
-export interface TaskSendInAppDatabaseNotDeclared extends SendInErrorFields<"appDatabaseNotDeclared"> {
+export interface TaskSendInAppDatabaseNotDeclared extends SendInErrorFields<"appDatabaseNotDeclared", typeof TaskSendInErrorCode.APP_DATABASE_NOT_DECLARED> {
   readonly database: string;
   /** The names that the app declares, in name order. */
   readonly declared: readonly string[];
@@ -76,31 +89,31 @@ export interface TaskSendInAppDatabaseNotDeclared extends SendInErrorFields<"app
  * `FAILED_TRANSACTION`, `NOT_CONNECTED` and `RESULT_NOT_TEXT`. For `RESULT_NOT_TEXT` the statement ran
  * (`MAY_HAVE_WRITTEN`); for every other reason no statement ran.
  */
-export interface TaskSendInTransactionNotUsable extends SendInErrorFields<"transactionNotUsable"> {
+export interface TaskSendInTransactionNotUsable extends SendInErrorFields<"transactionNotUsable", typeof TaskSendInErrorCode.TRANSACTION_NOT_USABLE> {
   readonly database: string;
   readonly reason: TransactionNotUsableReason;
 }
 
 /** The app's own handle could not connect, install the schema, or read the installation id. No statement ran. */
-export interface TaskSendInHandleConnectFailed extends SendInErrorFields<"handleConnectFailed"> {
+export interface TaskSendInHandleConnectFailed extends SendInErrorFields<"handleConnectFailed", typeof TaskSendInErrorCode.HANDLE_CONNECT_FAILED> {
   readonly cause: CoreFailure;
 }
 
 /** The database admits a newer release line than this build's (`own`). */
-export interface TaskSendInReleaseLineAdvanced extends SendInErrorFields<"releaseLineAdvanced"> {
+export interface TaskSendInReleaseLineAdvanced extends SendInErrorFields<"releaseLineAdvanced", typeof TaskSendInErrorCode.RELEASE_LINE_ADVANCED> {
   readonly stored: LineStage;
   readonly own: number;
   readonly seen: LineAdvanceSeen;
 }
 
 /** The database does not admit this build's line (`own`) yet. The statement wrote nothing. */
-export interface TaskSendInReleaseLineNotYetAdvanced extends SendInErrorFields<"releaseLineNotYetAdvanced"> {
+export interface TaskSendInReleaseLineNotYetAdvanced extends SendInErrorFields<"releaseLineNotYetAdvanced", typeof TaskSendInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED> {
   readonly stored: LineStage;
   readonly own: number;
 }
 
 /** The statement ran on a horsies database of another installation than the app's handle. It wrote nothing. */
-export interface TaskSendInTransactionOnOtherDatabase extends SendInErrorFields<"transactionOnOtherDatabase"> {
+export interface TaskSendInTransactionOnOtherDatabase extends SendInErrorFields<"transactionOnOtherDatabase", typeof TaskSendInErrorCode.TRANSACTION_ON_OTHER_DATABASE> {
   readonly database: string;
   readonly expectedInstallationId: string;
   readonly found: FoundInstallation;
@@ -110,7 +123,7 @@ export interface TaskSendInTransactionOnOtherDatabase extends SendInErrorFields<
  * The statement refused the send. A key conflict wrote only its answer (a commit records it); a retention class that is
  * not registered wrote nothing. The caller's transaction is usable.
  */
-export interface TaskSendInRefused extends SendInErrorFields<"refused"> {
+export interface TaskSendInRefused extends SendInErrorFields<"refused", typeof TaskSendInErrorCode.REFUSED> {
   /**
    * The id of the refused command, as the core's refusal names it: the id of the sent task. After a commit,
    * `app.commandResult(commandId)` reads a key conflict under it; a retention class that is not registered wrote
@@ -131,7 +144,7 @@ export type RefusedCommandId = CommandId<never, TaskSendRefused>;
  * The database of the caller's transaction has no horsies schema, its schema is older than this build, or
  * `search_path` does not reach it (`sqlState` `42883` or `42P01`). The server aborted the caller's transaction.
  */
-export interface TaskSendInHorsiesSchemaMissing extends SendInErrorFields<"horsiesSchemaMissing"> {
+export interface TaskSendInHorsiesSchemaMissing extends SendInErrorFields<"horsiesSchemaMissing", typeof TaskSendInErrorCode.HORSIES_SCHEMA_MISSING> {
   readonly database: string;
   readonly sqlState: string;
 }
@@ -141,21 +154,21 @@ export interface TaskSendInHorsiesSchemaMissing extends SendInErrorFields<"horsi
  * whether the database has no horsies schema or moved past this build's line is not known. The server aborted the
  * caller's transaction.
  */
-export interface TaskSendInReleaseLineNotRead extends SendInErrorFields<"releaseLineNotRead"> {
+export interface TaskSendInReleaseLineNotRead extends SendInErrorFields<"releaseLineNotRead", typeof TaskSendInErrorCode.RELEASE_LINE_NOT_READ> {
   readonly database: string;
   readonly sqlState: string;
   readonly cause: CoreFailure;
 }
 
 /** The caller's driver failed the statement. The caller's transaction is aborted, or its connection is gone. */
-export interface TaskSendInStatementFailed extends SendInErrorFields<"statementFailed"> {
+export interface TaskSendInStatementFailed extends SendInErrorFields<"statementFailed", typeof TaskSendInErrorCode.STATEMENT_FAILED> {
   readonly database: string;
   readonly sqlState: SqlStateOf;
   readonly driverError: Error;
 }
 
 /** The row does not fit the statement: a defect of the adapter that read it. The statement may have written. */
-export interface TaskSendInRowRefused extends SendInErrorFields<"rowRefused"> {
+export interface TaskSendInRowRefused extends SendInErrorFields<"rowRefused", typeof TaskSendInErrorCode.ROW_REFUSED> {
   readonly database: string;
   readonly detail: string;
 }
@@ -184,27 +197,33 @@ export type TaskSendInError =
   | TaskSendInStatementFailed
   | TaskSendInRowRefused;
 
-/** The app's handle could not connect. Nothing was read. */
-export interface CommandReadHandleConnectFailed {
-  readonly kind: "handleConnectFailed";
-  readonly retryable: boolean;
+/**
+ * The fields of every error of the read catalog (every `CommandReadError` but `seatRelayFull`): the kind (the core's
+ * variant), the code of its class (`CommandReadErrorCode`), the core's text, and its retry rule
+ * (`CommandReadError::retry` of the core: `WHEN_CAUSE_CLEARS` when the cause may clear, else `NEVER`). A read writes
+ * nothing, so a retry reads again.
+ */
+export interface CommandReadErrorFields<K extends string, C extends CommandReadErrorCode> {
+  readonly kind: K;
+  readonly code: C;
   readonly message: string;
+  readonly retry: SendInRetry;
+}
+
+/** The app's handle could not connect. Nothing was read. */
+export interface CommandReadHandleConnectFailed
+  extends CommandReadErrorFields<"handleConnectFailed", typeof CommandReadErrorCode.HANDLE_CONNECT_FAILED> {
   readonly cause: CoreFailure;
 }
 
 /** The read failed. */
-export interface CommandReadFailed {
-  readonly kind: "readFailed";
-  readonly retryable: boolean;
-  readonly message: string;
+export interface CommandReadFailed extends CommandReadErrorFields<"readFailed", typeof CommandReadErrorCode.READ_FAILED> {
   readonly cause: CoreFailure;
 }
 
 /** The stored answer does not decode: a defect of the stored row or of the reader. */
-export interface CommandAnswerUnreadable {
-  readonly kind: "answerUnreadable";
-  readonly retryable: false;
-  readonly message: string;
+export interface CommandAnswerUnreadable
+  extends CommandReadErrorFields<"answerUnreadable", typeof CommandReadErrorCode.ANSWER_UNREADABLE> {
   readonly commandId: string;
   readonly detail: string;
 }
@@ -216,6 +235,7 @@ export type CommandReadError = CommandReadHandleConnectFailed | CommandReadFaile
 export function appDatabaseNotDeclared(database: string, declared: readonly string[]): TaskSendInAppDatabaseNotDeclared {
   return Object.freeze({
     kind: "appDatabaseNotDeclared",
+    code: TaskSendInErrorCode.APP_DATABASE_NOT_DECLARED,
     message: `the app declares no app database ${JSON.stringify(database)}; it declares ${JSON.stringify(declared)}`,
     transactionAfter: "UNCHANGED",
     retry: "NEVER",
@@ -232,6 +252,7 @@ export function transactionNotUsable(
 ): TaskSendInTransactionNotUsable {
   return Object.freeze({
     kind: "transactionNotUsable",
+    code: TaskSendInErrorCode.TRANSACTION_NOT_USABLE,
     message: `the transaction of app database ${database} cannot hold the send: ${reason}: ${detail}`,
     transactionAfter: notUsableAfter(reason),
     retry: "NEVER",
@@ -271,11 +292,31 @@ export function sendInErrorOf(
 ): TaskSendInError {
   const fields = { message: record.message, transactionAfter: record.transactionAfter, retry: record.retry };
 
-  return Object.freeze(detailError(record.error, fields, driverError, readForm));
+  return Object.freeze(detailError(record.error, { ...fields, code: record.code }, driverError, readForm));
 }
 
-/** The fields that each error of a record carries. */
-type RecordFields = { readonly message: string; readonly transactionAfter: CallerTransactionAfter; readonly retry: SendInRetry };
+/** The fields that each error of a record carries, with the core's code of its class. */
+type RecordFields = {
+  readonly code: TaskSendInErrorCode;
+  readonly message: string;
+  readonly transactionAfter: CallerTransactionAfter;
+  readonly retry: SendInRetry;
+};
+
+/**
+ * The fields of a record whose core code is `code`, the code of the class of its facts. The core gives one code per
+ * class (`TaskSendInError::code`), so another code is a defect: `TypeError`. Pure.
+ */
+function coded<C extends TaskSendInErrorCode>(
+  fields: RecordFields,
+  code: C,
+): { readonly code: C; readonly message: string; readonly transactionAfter: CallerTransactionAfter; readonly retry: SendInRetry } {
+  if (fields.code !== code) {
+    throw new TypeError(`sendIn: the core gave the code ${fields.code} for an error of the class ${code}`);
+  }
+
+  return { ...fields, code };
+}
 
 function detailError(
   detail: SendInErrorDetail,
@@ -287,26 +328,26 @@ function detailError(
     case "appDatabaseNotDeclared":
       return {
         kind: detail.kind,
-        ...fields,
+        ...coded(fields, TaskSendInErrorCode.APP_DATABASE_NOT_DECLARED),
         database: detail.database,
         declared: Object.freeze([...detail.declared]),
       };
     case "handleConnectFailed":
-      return { kind: detail.kind, ...fields, cause: coreFailureOf(detail.cause) };
+      return { kind: detail.kind, ...coded(fields, TaskSendInErrorCode.HANDLE_CONNECT_FAILED), cause: coreFailureOf(detail.cause) };
     case "releaseLineAdvanced":
       return {
         kind: detail.kind,
-        ...fields,
+        ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_ADVANCED),
         stored: lineStage(detail.stored),
         own: detail.own,
         seen: lineAdvanceSeen(detail.seen),
       };
     case "releaseLineNotYetAdvanced":
-      return { kind: detail.kind, ...fields, stored: lineStage(detail.stored), own: detail.own };
+      return { kind: detail.kind, ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED), stored: lineStage(detail.stored), own: detail.own };
     case "transactionOnOtherDatabase":
       return {
         kind: detail.kind,
-        ...fields,
+        ...coded(fields, TaskSendInErrorCode.TRANSACTION_ON_OTHER_DATABASE),
         database: detail.database,
         expectedInstallationId: detail.expectedInstallationId,
         found: foundInstallation(detail.found),
@@ -314,16 +355,16 @@ function detailError(
     case "refused":
       return {
         kind: detail.kind,
-        ...fields,
+        ...coded(fields, TaskSendInErrorCode.REFUSED),
         commandId: refusedCommandId(detail.commandId, readForm),
         refusal: taskSendRefused(detail.refusal),
       };
     case "horsiesSchemaMissing":
-      return { kind: detail.kind, ...fields, database: detail.database, sqlState: detail.sqlState };
+      return { kind: detail.kind, ...coded(fields, TaskSendInErrorCode.HORSIES_SCHEMA_MISSING), database: detail.database, sqlState: detail.sqlState };
     case "releaseLineNotRead":
       return {
         kind: detail.kind,
-        ...fields,
+        ...coded(fields, TaskSendInErrorCode.RELEASE_LINE_NOT_READ),
         database: detail.database,
         sqlState: detail.sqlState,
         cause: coreFailureOf(detail.cause),
@@ -331,7 +372,7 @@ function detailError(
     case "statementFailed":
       return statementFailed(detail.database, detail.sqlState, fields, driverError);
     case "rowRefused":
-      return { kind: detail.kind, ...fields, database: detail.database, detail: detail.detail };
+      return { kind: detail.kind, ...coded(fields, TaskSendInErrorCode.ROW_REFUSED), database: detail.database, detail: detail.detail };
     default:
       return unreachable(detail, "send-in error detail");
   }
@@ -351,7 +392,7 @@ function statementFailed(
     throw new TypeError("sendIn: a statement failure comes from a driver failure, which carries the driver error");
   }
 
-  return { kind: "statementFailed", ...fields, database, sqlState, driverError };
+  return { kind: "statementFailed", ...coded(fields, TaskSendInErrorCode.STATEMENT_FAILED), database, sqlState, driverError };
 }
 
 /** The public refusal of a record. Pure. */
@@ -386,26 +427,38 @@ export function commandReadErrorOf(read: Extract<CommandRead, { readonly kind: "
     case "handleConnectFailed":
       return Object.freeze({
         kind: detail.kind,
-        retryable: read.retryable,
-        message: read.message,
+        ...readCoded(read, CommandReadErrorCode.HANDLE_CONNECT_FAILED),
         cause: coreFailureOf(detail.cause),
       });
     case "readFailed":
       return Object.freeze({
         kind: detail.kind,
-        retryable: read.retryable,
-        message: read.message,
+        ...readCoded(read, CommandReadErrorCode.READ_FAILED),
         cause: coreFailureOf(detail.cause),
       });
     case "answerUnreadable":
       return Object.freeze({
         kind: detail.kind,
-        retryable: false,
-        message: read.message,
+        ...readCoded(read, CommandReadErrorCode.ANSWER_UNREADABLE),
         commandId: detail.commandId,
         detail: detail.detail,
       });
     default:
       return unreachable(detail, "command read error");
   }
+}
+
+/**
+ * The fields of a failed read whose core code is `code`, the code of the class of its facts. The core gives one code
+ * per class (`CommandReadError::code`), so another code is a defect: `TypeError`. Pure.
+ */
+function readCoded<C extends CommandReadErrorCode>(
+  read: Extract<CommandRead, { readonly kind: "failed" }>,
+  code: C,
+): { readonly code: C; readonly message: string; readonly retry: SendInRetry } {
+  if (read.code !== code) {
+    throw new TypeError(`commandResult: the core gave the code ${read.code} for an error of the class ${code}`);
+  }
+
+  return { code, message: read.message, retry: read.retry };
 }

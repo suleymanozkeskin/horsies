@@ -3,7 +3,9 @@
 
 import type * as Generated from "../../bridge/index.js";
 import type {
+  AppDatabasesCheck,
   CommandRead,
+  CommandReadErrorCodeName,
   CommandReadErrorDetail,
   CommandResultRecord,
   FoundInstallationRecord,
@@ -17,6 +19,7 @@ import type {
   SendInRetryName,
   SqlStateRecord,
   TaskSendAppliedRecord,
+  TaskSendInErrorCodeName,
   TaskSendRefusedRecord,
   TransactionAfterName,
 } from "../../horsies/src/native/sends/send-in.ts";
@@ -27,8 +30,15 @@ export const sendInAnswerMatches: SameFunction<typeof Generated.sendInAnswer, Se
 export const sendInFailureMatches: SameFunction<typeof Generated.sendInFailure, SendInAddon["sendInFailure"]> = true;
 export const commandResultMatches: SameFunction<typeof Generated.commandResult, SendInAddon["commandResult"]> = true;
 
+export const checkAppDatabasesMatches: SameFunction<typeof Generated.checkAppDatabases, SendInAddon["checkAppDatabases"]> =
+  true;
+
+
 export const transactionAfterMatches: Mutual<Generated.TransactionAfterName, TransactionAfterName> = true;
 export const retryMatches: Mutual<Generated.SendInRetryName, SendInRetryName> = true;
+export const sendCodeMatches: Mutual<Generated.TaskSendInErrorCodeName, TaskSendInErrorCodeName> = true;
+export const readCodeMatches: Mutual<Generated.CommandReadErrorCodeName, CommandReadErrorCodeName> = true;
+export const appDatabasesCheckMatches: Mutual<Generated.AppDatabasesCheck, AppDatabasesCheck> = true;
 export const stageMatches: Mutual<Generated.ReleaseLineStageRecord, ReleaseLineStageRecord> = true;
 export const seenMatches: Mutual<Generated.LineAdvanceSeenRecord, LineAdvanceSeenRecord> = true;
 export const foundMatches: Mutual<Generated.FoundInstallationRecord, FoundInstallationRecord> = true;

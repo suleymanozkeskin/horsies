@@ -11,6 +11,7 @@ import type { Result } from "../wire/result.ts";
 import { err, ok } from "../wire/result.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
 import { isString } from "../codec/values.ts";
+import { unreachable } from "../wire/unreachable.ts";
 
 /** The text form of one SQL value: its PostgreSQL text input or output, or `null` for SQL NULL. */
 export type SqlText = string | null;
@@ -79,15 +80,29 @@ export type CallerConnectionState =
 
 /**
  * What a driver error says about its SQLSTATE: the five-character code of the server's refusal, a server refusal with
- * no code or with a code outside the SQLSTATE form, or an error that did not come from a server reply (a lost
- * connection, a closed client, an encoding failure). The core reads it to name a missing horsies schema and the retry
- * rule of a failed statement.
+ * no code or with a code outside the SQLSTATE form, an error with no SQLSTATE after which the driver reports its
+ * connection gone, or another error that did not come from a server reply (an encoding failure). The core reads it to
+ * name a missing horsies schema and the retry rule of a failed statement: after `connectionLost` the server rolled the
+ * transaction back, and the core's rule is to run the whole transaction again.
  */
 export type SqlStateOf =
   | { readonly kind: "database"; readonly code: string }
   | { readonly kind: "databaseCodeAbsent" }
   | { readonly kind: "databaseCodeMalformed" }
+  | { readonly kind: "connectionLost" }
   | { readonly kind: "notADatabaseError" };
+
+/**
+ * What the driver reports about its connection after an error with no SQLSTATE: gone (closed, ended or broken), or
+ * not known to be gone. Each adapter reads it by the signals of its driver.
+ */
+export type DriverConnectionAfter = { readonly kind: "gone" } | { readonly kind: "notKnownGone" };
+
+/** A connection that the driver reports gone. */
+export const CONNECTION_GONE: DriverConnectionAfter = Object.freeze({ kind: "gone" });
+
+/** A connection that the driver does not report gone. */
+export const CONNECTION_NOT_KNOWN_GONE: DriverConnectionAfter = Object.freeze({ kind: "notKnownGone" });
 
 /** Why a transaction could not give the row of a statement. */
 export type CallerQueryFailure =
@@ -145,16 +160,18 @@ export function oneRowOf(
 const SQL_STATE_RULE = /^[0-9A-Z]{5}$/u;
 
 /**
- * The SQLSTATE of an error of `pg` or of `postgres.js`. Both drivers give a server refusal as an error with a text
- * `severity` (the `S` field of the server's error message) and the SQLSTATE in `code`; an error with no `severity` did
- * not come from a server reply, so its `code` (for example `ECONNRESET` or `CONNECTION_CLOSED`) is not a SQLSTATE.
- * Pure.
+ * The SQLSTATE of an error of `pg` or of `postgres.js`, after which the driver reports its connection as `connection`.
+ * Both drivers give a server refusal as an error with a text `severity` (the `S` field of the server's error message)
+ * and the SQLSTATE in `code`; a SQLSTATE wins over the state of the connection (`57P01` after `pg_terminate_backend`
+ * stays `57P01`). An error with no `severity` did not come from a server reply, so its `code` (for example
+ * `ECONNRESET` or `CONNECTION_CLOSED`) is not a SQLSTATE: it is `connectionLost` when the connection is gone, else
+ * `notADatabaseError`. Pure.
  */
-export function driverSqlState(error: Error): SqlStateOf {
+export function driverSqlState(error: Error, connection: DriverConnectionAfter): SqlStateOf {
   const severity: unknown = Reflect.get(error, "severity");
 
   if (!isString(severity)) {
-    return NOT_A_DATABASE_ERROR;
+    return noSqlState(connection);
   }
 
   const code: unknown = Reflect.get(error, "code");
@@ -166,8 +183,38 @@ export function driverSqlState(error: Error): SqlStateOf {
   return SQL_STATE_RULE.test(code) ? Object.freeze({ kind: "database", code }) : Object.freeze({ kind: "databaseCodeMalformed" });
 }
 
-/** The SQLSTATE of an error that did not come from a server reply. */
+/**
+ * The SQLSTATE of an error that a `CallerTransaction` threw instead of giving a failure: the rule of `driverSqlState`
+ * with no driver to read the connection from, so an error with no `severity` is `notADatabaseError`. Pure.
+ */
+export function thrownSqlState(error: Error): SqlStateOf {
+  return driverSqlState(error, CONNECTION_NOT_KNOWN_GONE);
+}
+
+/** The SQLSTATE of an error that did not come from a server reply, and whose connection is not known to be gone. */
 const NOT_A_DATABASE_ERROR: SqlStateOf = Object.freeze({ kind: "notADatabaseError" });
+
+/** The SQLSTATE of an error with no SQLSTATE, after which the driver reports its connection gone. */
+const CONNECTION_LOST: SqlStateOf = Object.freeze({ kind: "connectionLost" });
+
+/** The SQLSTATE of an error that did not come from a server reply, by the state of its connection. Pure. */
+function noSqlState(connection: DriverConnectionAfter): SqlStateOf {
+  switch (connection.kind) {
+    case "gone":
+      return CONNECTION_LOST;
+    case "notKnownGone":
+      return NOT_A_DATABASE_ERROR;
+    default:
+      return unreachable(connection, "driver connection after an error");
+  }
+}
+
+/** The text `code` of a driver error, or nothing when it has none. Pure. */
+export function driverErrorCode(error: Error): string | undefined {
+  const code: unknown = Reflect.get(error, "code");
+
+  return isString(code) ? code : undefined;
+}
 
 /**
  * The failure of a driver that threw or rejected with `cause`, with its SQLSTATE by `sqlStateOf`. A value that is not

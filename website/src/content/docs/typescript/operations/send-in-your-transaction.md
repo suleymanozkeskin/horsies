@@ -21,7 +21,7 @@ The horsies tables must be in the database of your transaction: the app database
 
 ## Declare the App Database
 
-`appDatabases` in the config of `Horsies.create` names each database whose transactions a send joins. A name is 1 to 63 bytes of `[a-z][a-z0-9_]*`, and an app declares at most 64; `Horsies.create` refuses another set with `HRS-235` `CONFIG_INVALID_APP_DATABASES`, as it refuses a value that `AppDatabase.sameAsHorsiesDatabase()` did not make. Left out, the app declares none, and every `app.sendIn` is refused with `appDatabaseNotDeclared`. The config writes the set as the core's `app_databases`, so the producer manifest of the app's handle, and of each worker child, carries it.
+`appDatabases` in the config of `Horsies.create` names each database whose transactions a send joins. A name is 1 to 63 bytes of `[a-z][a-z0-9_]*`, and an app declares at most 64; `Horsies.create` checks the names with the core's rule and refuses another set with `HRS-235` `CONFIG_INVALID_APP_DATABASES` at `appDatabases`. A value that `AppDatabase.sameAsHorsiesDatabase()` did not make is a `TypeError`. Left out, the app declares none, and every `app.sendIn` is refused with `appDatabaseNotDeclared`. The config writes the set as the core's `app_databases`, so the producer manifest of the app's handle, and of each worker child, carries it.
 
 <!-- ts-check: alone -->
 ```ts
@@ -91,7 +91,14 @@ export async function placeOrder(app: Horsies, client: PoolClient, orderId: numb
 | `horsies/caller/pg` | `pgTransaction(client)` | A `pg` `Client` or `PoolClient` on which you ran `BEGIN`. A `Pool` does not compile |
 | `horsies/caller/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile; passed at run time (from JavaScript or through a cast), it runs nothing and gives `transactionNotUsable` with `NO_OPEN_TRANSACTION` |
 
-`app.rerunTaskIn` takes the same adapters. Both adapters send each parameter as text, read each cell as text, and give a driver failure with its SQLSTATE (`sqlState`): an error with a text `severity` came from the server, and its `code` is the SQLSTATE. Another driver implements `CallerTransaction` (`queryOne`), as on [Rerun](/horsies/typescript/operations/rerun/).
+`app.rerunTaskIn` takes the same adapters. Both adapters send each parameter as text, read each cell as text, and give a driver failure with its SQLSTATE (`sqlState`, a `SqlStateOf`): an error with a text `severity` came from the server, and its `code` is the SQLSTATE. A SQLSTATE wins: after `pg_terminate_backend` the driver reports `57P01`. An error with no SQLSTATE after which the driver reports its connection gone is `connectionLost`; the server rolled your transaction back.
+
+| Driver | `connectionLost` when the error has no SQLSTATE and |
+|--------|------------------------------------------------------|
+| `pg` | its `code` is `ECONNRESET` or `EPIPE`, its message starts with `Connection terminated`, or the client ended (`end()` ran, the connection ended, or a connection error made it not queryable) |
+| `postgres.js` | its `code` is `CONNECTION_CLOSED`, `CONNECTION_ENDED`, `CONNECTION_DESTROYED`, `ECONNRESET` or `EPIPE` |
+
+Any other error with no SQLSTATE is `notADatabaseError`. Another driver implements `CallerTransaction` (`queryOne`), as on [Rerun](/horsies/typescript/operations/rerun/).
 
 ## Send in a postgres.js Transaction
 
@@ -203,16 +210,18 @@ export function storedCommandId(app: Horsies, text: string): CommandId<TaskSendA
 
 `CommandReadError`:
 
-| `kind` | When | `retryable` |
-|--------|------|-------------|
-| `handleConnectFailed` | The app's handle could not be opened, or its closed pools could not be opened again | By the cause |
-| `readFailed` | The read failed | By the cause |
-| `answerUnreadable` | The stored answer does not decode | `false` |
-| `seatRelayFull` | In a `SHARED_THREAD` body: the seat relay held its bound and sent nothing | `true` |
+Each error has `code` (a `CommandReadErrorCode`), `message` (the core's text) and its retry rule. A read writes nothing, so a retry reads again.
+
+| `kind` | `code` | When | Retry |
+|--------|--------|------|-------|
+| `handleConnectFailed` | `HANDLE_CONNECT_FAILED` | The app's handle could not be opened, or its closed pools could not be opened again | `retry`: `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
+| `readFailed` | `READ_FAILED` | The read failed | `retry`: `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
+| `answerUnreadable` | `ANSWER_UNREADABLE` | The stored answer does not decode | `retry`: `NEVER` |
+| `seatRelayFull` | `SEAT_RELAY_FULL` | In a `SHARED_THREAD` body: the seat relay held its bound and sent nothing | `retryable: true` |
 
 ## Errors
 
-`TaskSendInError` is told apart by `kind`. Each error of the send-in catalog states your transaction after it (`transactionAfter`, the generated catalog `CallerTransactionAfter`) and its retry rule (`retry`, the generated catalog `SendInRetry`).
+`TaskSendInError` is told apart by `kind`. Every error has `code` and `message`: the errors of the send-in catalog have the code of their class (a `TaskSendInErrorCode`, the `kind` in upper snake case) and the core's text. Each error of the send-in catalog states your transaction after it (`transactionAfter`, the generated catalog `CallerTransactionAfter`) and its retry rule (`retry`, the generated catalog `SendInRetry`).
 
 | `kind` | Cause | `transactionAfter` | `retry` |
 |--------|-------|--------------------|---------|
@@ -228,7 +237,7 @@ export function storedCommandId(app: Horsies, text: string): CommandId<TaskSendA
 | `refused`, `refusal.kind: "taskRetentionClassNotRegistered"` | The database has no class row for the send's retention | `USABLE_NOTHING_WRITTEN` | `IN_NEW_TRANSACTION`, once the class is registered |
 | `horsiesSchemaMissing` | `42883` or `42P01`: no horsies schema, a schema older than this build, or a `search_path` that does not reach it | `ABORTED`: roll back | `NEVER` |
 | `releaseLineNotRead` | `42883` or `42P01`, and the read of the stored line on the app's handle failed (`cause`) | `ABORTED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
-| `statementFailed` | Any other driver error; `driverError` is the driver's error and `sqlState` its SQLSTATE | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`; else `DRIVER_RULE` |
+| `statementFailed` | Any other driver error; `driverError` is the driver's error and `sqlState` its SQLSTATE | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`, for the server shutdown states `57P01`, `57P02` and `57P03`, and for `connectionLost`; else `DRIVER_RULE` |
 | `rowRefused` | The adapter returned a row that does not fit the statement | `MAY_HAVE_WRITTEN`: roll back | `NEVER` |
 
 A `pg` client reports a failed transaction only after the server's next ready message: a send in that window gives `statementFailed` with `25P02` instead of `FAILED_TRANSACTION`. A `postgres.js` transaction `sql` proves an open transaction; a transaction that already failed gives `statementFailed` with `25P02`.

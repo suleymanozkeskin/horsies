@@ -68,13 +68,27 @@ export const PREPARED_SEND_IN: SendInPreparation = { kind: "prepared", statement
 /** A queued answer of the core. */
 export const QUEUED: SendInAnswerRecord = { kind: "queued", commandId: TASK_ID };
 
-/** A record of a core error with `detail`, `transactionAfter` and `retry`. */
+/** The core's code of each class of a record (`TaskSendInError::code`). */
+export const CODE_OF_DETAIL: { readonly [K in SendInErrorRecord["error"]["kind"]]: SendInErrorRecord["code"] } = {
+  appDatabaseNotDeclared: "APP_DATABASE_NOT_DECLARED",
+  handleConnectFailed: "HANDLE_CONNECT_FAILED",
+  releaseLineAdvanced: "RELEASE_LINE_ADVANCED",
+  releaseLineNotYetAdvanced: "RELEASE_LINE_NOT_YET_ADVANCED",
+  transactionOnOtherDatabase: "TRANSACTION_ON_OTHER_DATABASE",
+  refused: "REFUSED",
+  horsiesSchemaMissing: "HORSIES_SCHEMA_MISSING",
+  releaseLineNotRead: "RELEASE_LINE_NOT_READ",
+  statementFailed: "STATEMENT_FAILED",
+  rowRefused: "ROW_REFUSED",
+};
+
+/** A record of a core error with `detail`, `transactionAfter` and `retry`, and the core's code of its class. */
 export function errorRecord(
   error: SendInErrorRecord["error"],
   transactionAfter: SendInErrorRecord["transactionAfter"],
   retry: SendInErrorRecord["retry"],
 ): SendInErrorRecord {
-  return { message: `core text of ${error.kind}`, transactionAfter, retry, error };
+  return { code: CODE_OF_DETAIL[error.kind], message: `core text of ${error.kind}`, transactionAfter, retry, error };
 }
 
 /** The answer of the fake core to the row: a record, or a throw (a `CoreError` of the call, a defect). */
@@ -193,11 +207,7 @@ export function fakeTransaction(
 
 /** The app databases of the harness: `core`, in the horsies database. */
 export function coreDatabases(): AppDatabases {
-  const parsed = parseAppDatabases({ core: AppDatabase.sameAsHorsiesDatabase() });
-
-  assert.ok(parsed.ok, "core is an app database name");
-
-  return parsed.value;
+  return parseAppDatabases({ core: AppDatabase.sameAsHorsiesDatabase() });
 }
 
 /** The parts of a harness. */

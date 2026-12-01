@@ -21,11 +21,15 @@ import type {
   TaskOptionsCheck,
   TaskOptionsFacts,
 } from "../native/sends/addon.ts";
+import type { AppDatabasesCheck } from "../native/sends/send-in.ts";
 import type { QueueRoute } from "../send/send.ts";
+import type { AppDatabases } from "../send-in/app-databases.ts";
 import { refusal, type HorsiesError } from "./refusal.ts";
 
 /** The core's pure check functions. On a main thread the addon gives them; a test gives a fake. */
 export interface CoreChecks {
+  /** The core's rule of the app database names, in the order given: called before `checkAppConfig`. */
+  checkAppDatabases(names: readonly string[]): AppDatabasesCheck;
   checkAppConfig(appConfigJson: string, schemaMode: SchemaMode): AppConfigCheck;
   parseDeclaredErrorCodes(codes: readonly string[]): DeclaredCodesCheck;
   checkTaskOptions(facts: TaskOptionsFacts): TaskOptionsCheck;
@@ -68,6 +72,27 @@ export function checkConfigWithCore(checks: CoreChecks, appConfigJson: string, s
       const unexpected: never = checked;
 
       throw new TypeError(`checkConfigWithCore: an outcome outside its type: ${String(unexpected)}`);
+    }
+  }
+}
+
+/**
+ * The core's check of the app database names of `databases`: no refusal, or the core's refusal at `appDatabases` with
+ * the core's code of the rule (`CONFIG_INVALID_APP_DATABASES`). The core reads the config text only after it passes:
+ * its reader refuses the same names.
+ */
+export function appDatabasesRefusals(checks: CoreChecks, databases: AppDatabases): readonly HorsiesError[] {
+  const checked = checks.checkAppDatabases(databases.names);
+
+  switch (checked.kind) {
+    case "accepted":
+      return [];
+    case "refused":
+      return [refusalOfCore("appDatabases", checked.refusal)];
+    default: {
+      const unexpected: never = checked;
+
+      throw new TypeError(`appDatabasesRefusals: an outcome outside its type: ${String(unexpected)}`);
     }
   }
 }

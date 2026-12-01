@@ -29,6 +29,7 @@ import type {
   TaskOptionsFacts,
   WaitBound,
 } from "../../../horsies/src/native/sends/addon.ts";
+import type { AppDatabasesCheck } from "../../../horsies/src/native/sends/send-in.ts";
 import type {
   ExceptionRecord,
   RawCatalogError,
@@ -85,7 +86,9 @@ export type KeyHorizonCheckCall = {
 
 /** The scripted answers and the call counters of a fake `CoreChecks`. */
 export type FakeChecks = CoreChecks & {
-  readonly calls: { configs: number; codes: number; options: number };
+  readonly calls: { databases: number; configs: number; codes: number; options: number };
+  /** The names of each app databases check, in order. */
+  readonly databaseNames: (readonly string[])[];
   readonly optionsFacts: TaskOptionsFacts[];
   /** The schema mode of each config check, in order. */
   readonly schemaModes: SchemaMode[];
@@ -95,6 +98,8 @@ export type FakeChecks = CoreChecks & {
 
 /** The scripted answers of the fake core checks. Each answer left out accepts. */
 export type CheckScript = {
+  /** The core's refusal of the app database names. */
+  readonly databases?: CoreRefusal;
   readonly config?: readonly CoreRefusal[];
   readonly codes?: readonly CoreRefusal[];
   readonly options?: readonly CoreRefusal[];
@@ -104,16 +109,24 @@ export type CheckScript = {
 
 /** A fake of the core's check functions with call counters. */
 export function fakeChecks(script: CheckScript = {}): FakeChecks {
-  const calls = { configs: 0, codes: 0, options: 0 };
+  const calls = { databases: 0, configs: 0, codes: 0, options: 0 };
+  const databaseNames: (readonly string[])[] = [];
   const optionsFacts: TaskOptionsFacts[] = [];
   const schemaModes: SchemaMode[] = [];
   const horizonChecks: KeyHorizonCheckCall[] = [];
 
   return {
     calls,
+    databaseNames,
     optionsFacts,
     schemaModes,
     horizonChecks,
+    checkAppDatabases: (names: readonly string[]): AppDatabasesCheck => {
+      calls.databases += 1;
+      databaseNames.push([...names]);
+
+      return script.databases === undefined ? { kind: "accepted" } : { kind: "refused", refusal: script.databases };
+    },
     checkAppConfig: (_json: string, schemaMode: SchemaMode): AppConfigCheck => {
       calls.configs += 1;
       schemaModes.push(schemaMode);

@@ -8,6 +8,7 @@
 // - `sendInFailure`: the error of a driver failure of the statement by its SQLSTATE; a missing function or table reads
 //   the stored release line on the app's handle.
 // - `commandResult`: the answer of a task send by its command id. Reads only.
+// - `checkAppDatabases`: the core's rule of the app database names of an app config. Pure: starts nothing.
 
 import { requireAddon } from "../call/addon.ts";
 import type { NativeEnvelope } from "../call/envelope.ts";
@@ -16,14 +17,25 @@ import type { CallerRowArg, CallerStatementRecord } from "../facades/rerun.ts";
 import type { CoreHandle } from "../handle/core-handle.ts";
 import type { NativeCoreHandle } from "../handle/addon.ts";
 import type { CauseRecord, RawCatalogError, TraceArgument } from "../values/records.ts";
-import type { EnqueueRequest } from "./addon.ts";
-import type { CallerTransactionAfter, SendInRetry } from "../../_catalog/send_in.ts";
+import type { CoreRefusal, EnqueueRequest } from "./addon.ts";
+import type {
+  CallerTransactionAfter,
+  CommandReadErrorCode,
+  SendInRetry,
+  TaskSendInErrorCode,
+} from "../../_catalog/send_in.ts";
 
 /** What the caller's transaction is after a send in it failed: the generated catalog. */
 export type TransactionAfterName = CallerTransactionAfter;
 
 /** Whether a failed send can succeed when it is tried again: the generated catalog. */
 export type SendInRetryName = SendInRetry;
+
+/** The code of the class of a failed send in the caller's transaction: the generated catalog. */
+export type TaskSendInErrorCodeName = TaskSendInErrorCode;
+
+/** The code of the class of a failed read of a command's answer: the generated catalog. */
+export type CommandReadErrorCodeName = CommandReadErrorCode;
 
 /** A stored release line stage. */
 export type ReleaseLineStageRecord =
@@ -47,6 +59,7 @@ export type SqlStateRecord =
   | { readonly kind: "database"; readonly code: string }
   | { readonly kind: "databaseCodeAbsent" }
   | { readonly kind: "databaseCodeMalformed" }
+  | { readonly kind: "connectionLost" }
   | { readonly kind: "notADatabaseError" };
 
 /** The refused answer of a task send. */
@@ -83,8 +96,12 @@ export type SendInErrorDetail =
   | { readonly kind: "statementFailed"; readonly database: string; readonly sqlState: SqlStateRecord }
   | { readonly kind: "rowRefused"; readonly database: string; readonly detail: string };
 
-/** One send error that the core decides: its text, the caller's transaction after it, its retry rule, its facts. */
+/**
+ * One send error that the core decides: the code of its class, its text, the caller's transaction after it, its retry
+ * rule, its facts.
+ */
 export interface SendInErrorRecord {
+  readonly code: TaskSendInErrorCodeName;
   readonly message: string;
   readonly transactionAfter: TransactionAfterName;
   readonly retry: SendInRetryName;
@@ -120,10 +137,18 @@ export type CommandRead =
   | { readonly kind: "read"; readonly result: CommandResultRecord }
   | {
       readonly kind: "failed";
+      readonly code: CommandReadErrorCodeName;
       readonly message: string;
-      readonly retryable: boolean;
+      /** The core's `CommandReadError::retry`: `WHEN_CAUSE_CLEARS` or `NEVER`. */
+      readonly retry: SendInRetryName;
       readonly error: CommandReadErrorDetail;
     };
+
+/** The core's check of the app database names of an app config. */
+export type AppDatabasesCheck =
+  | { readonly kind: "accepted" }
+  /** The refusal with the core's code of the rule (`CONFIG_INVALID_APP_DATABASES`). */
+  | { readonly kind: "refused"; readonly refusal: CoreRefusal };
 
 /** The send-in functions of the addon. */
 export interface SendInAddon {
@@ -143,6 +168,7 @@ export interface SendInAddon {
   ): NativeEnvelope<SendInAnswerRecord>;
   sendInFailure(handle: NativeCoreHandle, database: string, sqlState: SqlStateRecord): Promise<NativeEnvelope<SendInErrorRecord>>;
   commandResult(handle: NativeCoreHandle, commandId: string): Promise<NativeEnvelope<CommandRead>>;
+  checkAppDatabases(names: string[]): NativeEnvelope<AppDatabasesCheck>;
 }
 
 /** The send-in functions of the loaded addon. */
@@ -188,4 +214,9 @@ export async function sendInFailure(handle: CoreHandle, database: string, sqlSta
 /** The answer of the task send `commandId`. Reads only. */
 export async function commandResult(handle: CoreHandle, commandId: string): Promise<CommandRead> {
   return nativeValueAsync("commandResult", () => sendInAddon().commandResult(handle.native, commandId));
+}
+
+/** The core's check of the app database names `names`, in the order of the config. Pure: starts nothing. */
+export function checkAppDatabases(names: readonly string[]): AppDatabasesCheck {
+  return nativeValue("checkAppDatabases", () => sendInAddon().checkAppDatabases([...names]));
 }

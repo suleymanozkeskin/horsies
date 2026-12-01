@@ -19,20 +19,29 @@
 //!   reads the stored release line on the app's handle).
 //! - `commandResult`: the answer of a task send by its command id
 //!   (`PostgresBroker::task_send_command_result`). Reads only.
+//! - `checkAppDatabases`: the core's rule of the app database names of an
+//!   app config (`AppDatabases::new`), before the config text is read.
+//!
+//! Every error record carries the core's code of its class
+//! (`TaskSendInError::code`, `CommandReadError::code`) and its retry rule
+//! (`TaskSendInError::retry`, `CommandReadError::retry`).
 //!
 //! In a task child each call goes through the child host's producer handle,
 //! as a plain send does (`ProducerHandle`). Every expected failure is a
 //! value; a value that the package should have refused first throws
 //! `CLIENT_DEFECT`.
 
-use horsies_core::core::config::app_databases::{AppDatabaseLocation, AppDatabaseName};
+use horsies_core::core::config::app_databases::{
+    AppDatabaseLocation, AppDatabaseName, APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
+};
 use horsies_core::db::Transience;
 use horsies_core::handle::CoreConnection as LazyHandle;
 use horsies_core::{
-    CallerTransactionAfter, CommandId, CommandReadError, CommandReadHandleError, CommandResult,
-    FailureCause, FoundInstallation, InstallationId, LineAdvanceSeen, LineReadFailure, LineStage,
-    ReleaseLine, SendInHandleError, SendInRetry, SendInStatement, SqlStateCode, SqlStateOf,
-    TaskSendApplied, TaskSendInError, TaskSendRefused,
+    AppDatabases, CallerTransactionAfter, CommandId, CommandReadError, CommandReadErrorCode,
+    CommandReadHandleError, CommandResult, FailureCause, FoundInstallation, InstallationId,
+    LineAdvanceSeen, LineReadFailure, LineStage, ReleaseLine, SendInHandleError, SendInRetry,
+    SendInStatement, SqlStateCode, SqlStateOf, TaskSendApplied, TaskSendInError,
+    TaskSendInErrorCode, TaskSendRefused,
 };
 use napi::bindgen_prelude::Object;
 use napi::Env;
@@ -48,6 +57,7 @@ use crate::handle::core_handle::CoreHandle;
 use crate::process_core::runtime::pure_call_refusal;
 use crate::sends::early_end::thrown_now;
 use crate::sends::producer_handle::ProducerHandle;
+use crate::sends::refusals::{CoreRefusal, RefusalHelp};
 use crate::sends::send::{
     checked_send, command_of, enqueue_failure_record, EnqueueCommand, EnqueueRequest, SendKind,
 };
@@ -125,6 +135,73 @@ impl From<SendInRetry> for SendInRetryName {
     }
 }
 
+/// The code of the class of a failed send in the caller's transaction (the
+/// core's `TaskSendInErrorCode`, with the wire texts of its generated
+/// catalog).
+#[napi(string_enum = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskSendInErrorCodeName {
+    SendSuppressed,
+    AsyncContext,
+    ValidationFailed,
+    PayloadTooLarge,
+    AppDatabaseNotDeclared,
+    TransactionNotUsable,
+    HandleConnectFailed,
+    ReleaseLineAdvanced,
+    ReleaseLineNotYetAdvanced,
+    TransactionOnOtherDatabase,
+    Refused,
+    HorsiesSchemaMissing,
+    ReleaseLineNotRead,
+    StatementFailed,
+    RowRefused,
+}
+
+impl From<TaskSendInErrorCode> for TaskSendInErrorCodeName {
+    fn from(code: TaskSendInErrorCode) -> Self {
+        match code {
+            TaskSendInErrorCode::SendSuppressed => Self::SendSuppressed,
+            TaskSendInErrorCode::AsyncContext => Self::AsyncContext,
+            TaskSendInErrorCode::ValidationFailed => Self::ValidationFailed,
+            TaskSendInErrorCode::PayloadTooLarge => Self::PayloadTooLarge,
+            TaskSendInErrorCode::AppDatabaseNotDeclared => Self::AppDatabaseNotDeclared,
+            TaskSendInErrorCode::TransactionNotUsable => Self::TransactionNotUsable,
+            TaskSendInErrorCode::HandleConnectFailed => Self::HandleConnectFailed,
+            TaskSendInErrorCode::ReleaseLineAdvanced => Self::ReleaseLineAdvanced,
+            TaskSendInErrorCode::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
+            TaskSendInErrorCode::TransactionOnOtherDatabase => Self::TransactionOnOtherDatabase,
+            TaskSendInErrorCode::Refused => Self::Refused,
+            TaskSendInErrorCode::HorsiesSchemaMissing => Self::HorsiesSchemaMissing,
+            TaskSendInErrorCode::ReleaseLineNotRead => Self::ReleaseLineNotRead,
+            TaskSendInErrorCode::StatementFailed => Self::StatementFailed,
+            TaskSendInErrorCode::RowRefused => Self::RowRefused,
+        }
+    }
+}
+
+/// The code of the class of a failed read of a command's answer (the core's
+/// `CommandReadErrorCode`, with the wire texts of its generated catalog).
+#[napi(string_enum = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandReadErrorCodeName {
+    AsyncContext,
+    HandleConnectFailed,
+    ReadFailed,
+    AnswerUnreadable,
+}
+
+impl From<CommandReadErrorCode> for CommandReadErrorCodeName {
+    fn from(code: CommandReadErrorCode) -> Self {
+        match code {
+            CommandReadErrorCode::AsyncContext => Self::AsyncContext,
+            CommandReadErrorCode::HandleConnectFailed => Self::HandleConnectFailed,
+            CommandReadErrorCode::ReadFailed => Self::ReadFailed,
+            CommandReadErrorCode::AnswerUnreadable => Self::AnswerUnreadable,
+        }
+    }
+}
+
 /// A stored release line stage (the core's `LineStage`).
 #[napi(
     discriminant = "kind",
@@ -194,9 +271,13 @@ pub enum FoundInstallationRecord {
 #[napi(discriminant = "kind", discriminant_case = "camelCase")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SqlStateRecord {
-    Database { code: String },
+    Database {
+        code: String,
+    },
     DatabaseCodeAbsent,
     DatabaseCodeMalformed,
+    /// No SQLSTATE, and the driver reports its connection gone.
+    ConnectionLost,
     NotADatabaseError,
 }
 
@@ -217,6 +298,7 @@ impl SqlStateRecord {
             }
             Self::DatabaseCodeAbsent => Ok(SqlStateOf::DatabaseCodeAbsent),
             Self::DatabaseCodeMalformed => Ok(SqlStateOf::DatabaseCodeMalformed),
+            Self::ConnectionLost => Ok(SqlStateOf::ConnectionLost),
             Self::NotADatabaseError => Ok(SqlStateOf::NotADatabaseError),
         }
     }
@@ -229,6 +311,7 @@ impl SqlStateRecord {
             },
             SqlStateOf::DatabaseCodeAbsent => Self::DatabaseCodeAbsent,
             SqlStateOf::DatabaseCodeMalformed => Self::DatabaseCodeMalformed,
+            SqlStateOf::ConnectionLost => Self::ConnectionLost,
             SqlStateOf::NotADatabaseError => Self::NotADatabaseError,
         }
     }
@@ -342,11 +425,13 @@ pub enum SendInErrorDetail {
     },
 }
 
-/// One error of a send in the caller's transaction: the core's text, the
-/// caller's transaction after it, its retry rule, and its facts.
+/// One error of a send in the caller's transaction: the core's code of its
+/// class, the core's text, the caller's transaction after it, its retry
+/// rule, and its facts.
 #[napi(object, object_from_js = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendInErrorRecord {
+    pub code: TaskSendInErrorCodeName,
     pub message: String,
     pub transaction_after: TransactionAfterName,
     pub retry: SendInRetryName,
@@ -430,9 +515,12 @@ pub enum CommandRead {
     Read {
         result: CommandResultRecord,
     },
+    /// The core's code of the class, its text, and its retry rule
+    /// (`CommandReadError::retry`: `WHEN_CAUSE_CLEARS` or `NEVER`).
     Failed {
+        code: CommandReadErrorCodeName,
         message: String,
-        retryable: bool,
+        retry: SendInRetryName,
         error: CommandReadErrorDetail,
     },
 }
@@ -789,8 +877,9 @@ fn command_read_failed(error: &CommandReadError) -> CommandRead {
         }
     };
     CommandRead::Failed {
+        code: error.code().into(),
         message: error.to_string(),
-        retryable: is_transient(error.transience()),
+        retry: error.retry().into(),
         error: detail,
     }
 }
@@ -810,6 +899,7 @@ fn is_transient(transience: Transience) -> bool {
 /// bridge builds none of them.
 fn error_record(error: TaskSendInError<KeptByCaller>) -> SendInErrorRecord {
     SendInErrorRecord {
+        code: error.code().into(),
         message: error.to_string(),
         transaction_after: error.transaction_after().into(),
         retry: error.retry().into(),
@@ -973,6 +1063,61 @@ impl CoreFailureSource for CommandReadError {
     }
     fn cause_retryable(&self) -> bool {
         is_transient(self.transience())
+    }
+}
+
+/// The outcome of the core's check of the app database names of an app
+/// config.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppDatabasesCheck {
+    Accepted,
+    /// The refusal with the core's code of the rule
+    /// (`AppDatabasesRefused::code`, `HRS-235`).
+    Refused {
+        refusal: CoreRefusal,
+    },
+}
+
+/// Check the app database names `names` of an app config, in the order that
+/// the config gives them, by the core's rule (`AppDatabases::new`): each
+/// name 1 to 63 bytes of `[a-z][a-z0-9_]*`, each once, at most 64. The
+/// package calls it before the core reads the config text, whose reader
+/// refuses the same names. Pure: starts nothing.
+#[napi(ts_return_type = "NativeEnvelope<AppDatabasesCheck>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn check_app_databases(names: Vec<String>) -> Envelope<AppDatabasesCheck> {
+    sync_call("check_app_databases", || {
+        Envelope::Value(app_databases_check(&names))
+    })
+}
+
+/// The core's check of `names`. Pure.
+fn app_databases_check(names: &[String]) -> AppDatabasesCheck {
+    let entries = names
+        .iter()
+        .map(|name| (name.as_str(), AppDatabaseLocation::SameAsHorsiesDatabase));
+    match AppDatabases::new(entries) {
+        Ok(_declared) => AppDatabasesCheck::Accepted,
+        Err(refused) => AppDatabasesCheck::Refused {
+            refusal: CoreRefusal::coded(
+                refused.code(),
+                format!("invalid app databases: {refused}"),
+                vec![format!("the names, in the order given: {names:?}")],
+                RefusalHelp::Help {
+                    line: format!(
+                        "name each app database with 1 to {APP_DATABASE_NAME_MAX_BYTES} bytes of [a-z][a-z0-9_]*, for example \"core\", and declare at most {MAX_APP_DATABASES}"
+                    ),
+                },
+            ),
+        },
     }
 }
 
