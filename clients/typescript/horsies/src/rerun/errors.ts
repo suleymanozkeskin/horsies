@@ -4,6 +4,7 @@
 
 import type { CoreFailure } from "../_catalog/error_detail.ts";
 import { RerunErrorCode } from "../_catalog/history.ts";
+import type { ClientFamily } from "../_catalog/send_in.ts";
 import type { SeatRelayFull } from "../seats/relay-full.ts";
 
 /** The app's handle could not connect, install the schema, or open its closed pools again. Nothing ran. */
@@ -108,8 +109,8 @@ export interface RerunIdMintRefused {
   readonly message: string;
 }
 
-/** A client family, by its stored value. */
-export type RerunClientFamily = "PYTHON" | "RUST" | "TYPESCRIPT";
+/** A client family, by its stored value: the generated catalog `ClientFamily`. */
+export type RerunClientFamily = ClientFamily;
 
 /** What the database records about the client family that installed it. */
 export type RerunStoredFamily =

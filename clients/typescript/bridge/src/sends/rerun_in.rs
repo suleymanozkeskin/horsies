@@ -40,8 +40,9 @@ use chrono::{DateTime, Utc};
 use horsies_core::core::config::app_databases::AppDatabaseName;
 use horsies_core::{
     rerun_in_read, ClientFamily, CommandId, CommandReadError, CommandReadHandleError,
-    CommandResult, InstallationId, RegisteredTaskCodes, RerunApplied, RerunInError,
-    RerunInErrorCode, RerunInRead, RerunInWrite, RerunRefused, SqlStateOf,
+    CommandResult, InputDisposition, InstallationId, RegisteredTaskCodes, RerunApplied,
+    RerunInError, RerunInErrorCode, RerunInRead, RerunInWrite, RerunRefused, SqlStateOf,
+    TaskSendError,
 };
 use napi::bindgen_prelude::{BigInt, Object};
 use napi::Env;
@@ -74,6 +75,7 @@ use crate::sends::send_in::{
 use crate::values::boundary::{
     epoch_micros_of, instant_of_epoch_micros, text_of_uuid, uuid_of_text, BoundaryRefusal,
 };
+use crate::values::catalog_values::RawCatalogError;
 use crate::values::core_failures::CauseRecord;
 use crate::values::trace_carrier::TraceArgument;
 
@@ -97,10 +99,10 @@ const OWN_FAMILY: ClientFamily = ClientFamily::TypeScript;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RerunInErrorCodeName {
     AsyncContext,
+    ValidationFailed,
     AppDatabaseNotDeclared,
     TransactionNotUsable,
     HandleConnectFailed,
-    IdMintRefused,
     ReleaseLineAdvanced,
     ReleaseLineNotYetAdvanced,
     TransactionOnOtherDatabase,
@@ -120,10 +122,10 @@ impl From<RerunInErrorCode> for RerunInErrorCodeName {
     fn from(code: RerunInErrorCode) -> Self {
         match code {
             RerunInErrorCode::AsyncContext => Self::AsyncContext,
+            RerunInErrorCode::ValidationFailed => Self::ValidationFailed,
             RerunInErrorCode::AppDatabaseNotDeclared => Self::AppDatabaseNotDeclared,
             RerunInErrorCode::TransactionNotUsable => Self::TransactionNotUsable,
             RerunInErrorCode::HandleConnectFailed => Self::HandleConnectFailed,
-            RerunInErrorCode::IdMintRefused => Self::IdMintRefused,
             RerunInErrorCode::ReleaseLineAdvanced => Self::ReleaseLineAdvanced,
             RerunInErrorCode::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
             RerunInErrorCode::TransactionOnOtherDatabase => Self::TransactionOnOtherDatabase,
@@ -161,36 +163,97 @@ pub struct RerunInFacts {
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RerunRefusedRecord {
-    SourceLive,
-    SourceAbsent { reason: AbsenceReasonName },
-    SourceCorrupt { detail: String },
-    NotEligible { reason: NotEligibleName },
-    InputUnavailable { disposition: String },
-    InputCorrupt { detail: String },
-    KeyConflict { owner_task_id: String },
-    RetentionClassNotRegistered { class_key: String },
+    SourceLive {
+        source_task_id: String,
+    },
+    SourceAbsent {
+        source_task_id: String,
+        reason: AbsenceReasonName,
+    },
+    /// `detail`: the core's bounded text (`RefusalDetail`).
+    SourceCorrupt {
+        source_task_id: String,
+        detail: String,
+    },
+    NotEligible {
+        source_task_id: String,
+        reason: NotEligibleName,
+    },
+    InputUnavailable {
+        source_task_id: String,
+        disposition: InputDispositionName,
+    },
+    /// `detail`: the core's bounded text (`RefusalDetail`).
+    InputCorrupt {
+        source_task_id: String,
+        detail: String,
+    },
+    KeyConflict {
+        source_task_id: String,
+        owner_task_id: String,
+    },
+    RetentionClassNotRegistered {
+        source_task_id: String,
+        class_key: String,
+    },
+}
+
+/// Why the source of a rerun stores no input (the core's
+/// `InputDisposition`, with the wire texts of its generated catalog).
+#[napi(string_enum = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputDispositionName {
+    OverBound,
+    DeclinedByPolicy,
+    NeverEligible,
+}
+
+impl From<InputDisposition> for InputDispositionName {
+    fn from(disposition: InputDisposition) -> Self {
+        match disposition {
+            InputDisposition::OverBound => Self::OverBound,
+            InputDisposition::DeclinedByPolicy => Self::DeclinedByPolicy,
+            InputDisposition::NeverEligible => Self::NeverEligible,
+        }
+    }
 }
 
 impl From<RerunRefused> for RerunRefusedRecord {
     fn from(refused: RerunRefused) -> Self {
+        let source = text_of_uuid(refused.source_task_id());
         match refused {
-            RerunRefused::SourceLive => Self::SourceLive,
-            RerunRefused::SourceAbsent { reason } => Self::SourceAbsent {
+            RerunRefused::SourceLive { .. } => Self::SourceLive {
+                source_task_id: source,
+            },
+            RerunRefused::SourceAbsent { reason, .. } => Self::SourceAbsent {
+                source_task_id: source,
                 reason: absence_reason_name(reason),
             },
-            RerunRefused::SourceCorrupt { detail } => Self::SourceCorrupt { detail },
-            RerunRefused::NotEligible { reason } => Self::NotEligible {
+            RerunRefused::SourceCorrupt { detail, .. } => Self::SourceCorrupt {
+                source_task_id: source,
+                detail: detail.as_str().to_owned(),
+            },
+            RerunRefused::NotEligible { reason, .. } => Self::NotEligible {
+                source_task_id: source,
                 reason: not_eligible_name(reason),
             },
-            RerunRefused::InputUnavailable { disposition } => {
-                Self::InputUnavailable { disposition }
-            }
-            RerunRefused::InputCorrupt { detail } => Self::InputCorrupt { detail },
-            RerunRefused::KeyConflict { owner_task_id } => Self::KeyConflict {
+            RerunRefused::InputUnavailable { disposition, .. } => Self::InputUnavailable {
+                source_task_id: source,
+                disposition: disposition.into(),
+            },
+            RerunRefused::InputCorrupt { detail, .. } => Self::InputCorrupt {
+                source_task_id: source,
+                detail: detail.as_str().to_owned(),
+            },
+            RerunRefused::KeyConflict { owner_task_id, .. } => Self::KeyConflict {
+                source_task_id: source,
                 owner_task_id: text_of_uuid(owner_task_id),
             },
-            RerunRefused::RetentionClassNotRegistered { class_key } => {
-                Self::RetentionClassNotRegistered { class_key }
+            RerunRefused::RetentionClassNotRegistered { class_key, .. } => {
+                Self::RetentionClassNotRegistered {
+                    source_task_id: source,
+                    class_key,
+                }
             }
         }
     }
@@ -252,7 +315,6 @@ pub enum RerunInErrorDetail {
     HandleConnectFailed {
         cause: CauseRecord,
     },
-    IdMintRefused,
     ReleaseLineAdvanced {
         stored: ReleaseLineStageRecord,
         own: u32,
@@ -333,9 +395,12 @@ pub enum RerunInPreparation {
         statement: CallerStatementRecord,
         facts: RerunInFacts,
     },
-    /// The app database is not declared, the command id could not be
-    /// minted, or the app's handle could not give the installation id. No
-    /// statement ran.
+    /// The command id could not be minted: the send's class
+    /// `VALIDATION_FAILED` of the task send catalog
+    /// (`RerunInError::of_mint_refused`). No statement ran.
+    Refused { error: RawCatalogError },
+    /// The app database is not declared, or the app's handle could not give
+    /// the installation id. No statement ran.
     Failed { error: RerunInErrorRecord },
 }
 
@@ -481,7 +546,7 @@ async fn prepare_operation(
     }
     let command_id = match CommandId::mint() {
         Ok(command_id) => command_id,
-        Err(refused) => return failed(RerunInError::IdMintRefused(refused)),
+        Err(refused) => return mint_refused(BridgeRerunError::of_mint_refused(refused)),
     };
     let installation = match installation_of(handle).await {
         Ok(installation) => installation,
@@ -500,6 +565,24 @@ async fn prepare_operation(
             installation_id: text_of_uuid(installation.as_uuid()),
             sent_at_micros: epoch_micros_of(Utc::now()),
         },
+    }
+}
+
+/// The prepare answer of a command id that could not be minted: the
+/// send's class `VALIDATION_FAILED`, which the core gives for the same
+/// failure. Pure.
+///
+/// Panics for another variant: `RerunInError::of_mint_refused` gives only
+/// `ValidationFailed`.
+fn mint_refused(error: BridgeRerunError) -> RerunInPreparation {
+    let RerunInError::ValidationFailed { message, cause } = error else {
+        panic!("the core's mint refusal of a rerun is ValidationFailed; got: {error}");
+    };
+    RerunInPreparation::Refused {
+        error: RawCatalogError::of(
+            RERUN_IN_SUBJECT,
+            &TaskSendError::ValidationFailed { message, cause },
+        ),
     }
 }
 
@@ -850,7 +933,6 @@ fn error_detail(error: BridgeRerunError) -> RerunInErrorDetail {
         RerunInError::HandleConnectFailed(cause) => RerunInErrorDetail::HandleConnectFailed {
             cause: CauseRecord::of(RERUN_IN_SUBJECT, &cause),
         },
-        RerunInError::IdMintRefused(_) => RerunInErrorDetail::IdMintRefused,
         RerunInError::ReleaseLineAdvanced { stored, own, seen } => {
             RerunInErrorDetail::ReleaseLineAdvanced {
                 stored: stored.into(),
@@ -895,7 +977,9 @@ fn error_detail(error: BridgeRerunError) -> RerunInErrorDetail {
             RerunInErrorDetail::StatementFailed { database: name(database), sql_state: SqlStateRecord::of(sql_state) }
         }
         RerunInError::RowRefused { database, detail } => RerunInErrorDetail::RowRefused { database: name(database), detail },
-        RerunInError::AsyncContext | RerunInError::TransactionNotUsable { .. } => panic!(
+        RerunInError::AsyncContext
+        | RerunInError::ValidationFailed { .. }
+        | RerunInError::TransactionNotUsable { .. } => panic!(
             "the bridge gives only the rerun errors of the prepare, the statements and the app's handle; got: {error}"
         ),
     }

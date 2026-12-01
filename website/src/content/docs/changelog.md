@@ -94,9 +94,12 @@ there is no migration contract between pre-1.0 versions.
   that the statements know returns at the call (`refused` with the command
   id and a `RerunRefused`: `sourceLive`, `sourceAbsent`, `sourceCorrupt`,
   `notEligible`, `inputUnavailable`, `inputCorrupt`, `keyConflict`,
-  `retentionClassNotRegistered`); the transaction stays usable. Every
-  `RerunInError` (told apart by `kind`; `invalidCommand`, `invalidPolicy`
-  and `seatRelayFull` come before any statement) has a code of the generated
+  `retentionClassNotRegistered`, each with its `sourceTaskId`; the
+  disposition of `inputUnavailable` is the generated `InputDisposition`); the
+  transaction stays usable. A command id that cannot be minted is
+  `validationFailed`, as for a send. Every `RerunInError` (told apart by
+  `kind`; `invalidCommand`, `invalidPolicy`, `validationFailed` and
+  `seatRelayFull` come before any statement) has a code of the generated
   catalog `RerunInErrorCode`, the caller's transaction after it
   (`transactionAfter`) and its retry rule (`retry`). `app.commandResult`
   reads the answer of a rerun id: `commandApplied` with `RerunApplied`

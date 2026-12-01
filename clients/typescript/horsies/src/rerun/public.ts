@@ -62,7 +62,6 @@ export type {
   RerunInHandleConnectFailed,
   RerunInHorsiesSchemaMissing,
   RerunInIdempotencyKeyRefused,
-  RerunInIdMintRefused,
   RerunInRefused,
   RerunInReleaseLineAdvanced,
   RerunInReleaseLineNotRead,
@@ -76,4 +75,4 @@ export type {
   RerunInUnknownStoredFamily,
 } from "./rerun-in-errors.ts";
 
-export { RerunInErrorCode } from "../_catalog/send_in.ts";
+export { ClientFamily, InputDisposition, RerunInErrorCode } from "../_catalog/send_in.ts";

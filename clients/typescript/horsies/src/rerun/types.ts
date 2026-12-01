@@ -3,6 +3,7 @@
 // caller's transaction (`app.rerunTaskIn`) is a command whose answers are `RerunApplied` and `RerunRefused`.
 
 import type { TaskAbsenceReason } from "../_catalog/history.ts";
+import type { InputDisposition } from "../_catalog/send_in.ts";
 import type { TaskId } from "../contract/ids.ts";
 import type { CommandId } from "../send-in/types.ts";
 
@@ -125,27 +126,28 @@ export type RerunOutcome =
 export type RerunApplied = RerunEnqueued | RerunKeyReplay;
 
 /**
- * The refused answer of a rerun in the caller's transaction. The rerun created no task and claimed no key. Each one
- * but `retentionClassNotRegistered` is recorded as the answer of the command, so `app.commandResult` reads it after
- * the caller's commit; an unregistered class wrote nothing, so the command id reads `commandNotRecorded`.
+ * The refused answer of a rerun in the caller's transaction, with its source task `sourceTaskId`. The rerun created no
+ * task and claimed no key. Each one but `retentionClassNotRegistered` is recorded as the answer of the command, so
+ * `app.commandResult` reads it after the caller's commit; an unregistered class wrote nothing, so the command id reads
+ * `commandNotRecorded`. A `detail` is the core's text, at most 1,024 bytes.
  */
 export type RerunRefused =
   /** The source is live: its own lifecycle owns its retry. A rerun of the same source can succeed after it ends. */
-  | { readonly kind: "sourceLive" }
+  | { readonly kind: "sourceLive"; readonly sourceTaskId: TaskId }
   /** No live or history record has the source id. `reason` says whether retention can explain it. */
-  | { readonly kind: "sourceAbsent"; readonly reason: TaskAbsenceReason }
+  | { readonly kind: "sourceAbsent"; readonly sourceTaskId: TaskId; readonly reason: TaskAbsenceReason }
   /** The history row of the source does not decode. */
-  | { readonly kind: "sourceCorrupt"; readonly detail: string }
+  | { readonly kind: "sourceCorrupt"; readonly sourceTaskId: TaskId; readonly detail: string }
   /** The source is a workflow task, or it completed. */
-  | { readonly kind: "notEligible"; readonly reason: RerunNotEligibleReason }
-  /** The source stores no input. `disposition` is the stored reason, for example `DECLINED_BY_POLICY`. */
-  | { readonly kind: "inputUnavailable"; readonly disposition: string }
+  | { readonly kind: "notEligible"; readonly sourceTaskId: TaskId; readonly reason: RerunNotEligibleReason }
+  /** The source stores no input. `disposition` is the stored reason. */
+  | { readonly kind: "inputUnavailable"; readonly sourceTaskId: TaskId; readonly disposition: InputDisposition }
   /** The stored input or its options fail their checks. */
-  | { readonly kind: "inputCorrupt"; readonly detail: string }
+  | { readonly kind: "inputCorrupt"; readonly sourceTaskId: TaskId; readonly detail: string }
   /** The idempotency key holds the task `ownerTaskId` with another command, the source's own included. */
-  | { readonly kind: "keyConflict"; readonly ownerTaskId: TaskId }
+  | { readonly kind: "keyConflict"; readonly sourceTaskId: TaskId; readonly ownerTaskId: TaskId }
   /** The database has no retention class `classKey` in the snapshot of the statement: register the class first. */
-  | { readonly kind: "retentionClassNotRegistered"; readonly classKey: string };
+  | { readonly kind: "retentionClassNotRegistered"; readonly sourceTaskId: TaskId; readonly classKey: string };
 
 /**
  * The command id of a rerun in the caller's transaction: the id of its new task. `app.commandResult` reads its

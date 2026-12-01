@@ -2,6 +2,7 @@
 // function (arguments and result), and type by type.
 
 import type * as Generated from "../../bridge/index.js";
+import type { InputDisposition } from "../../horsies/src/_catalog/send_in.ts";
 import type {
   RerunAppliedRecord,
   RerunCommandRead,
@@ -27,6 +28,7 @@ export const rerunCommandResultMatches: SameFunction<typeof Generated.rerunComma
   true;
 
 export const codeMatches: Mutual<Generated.RerunInErrorCodeName, RerunInErrorCodeName> = true;
+export const dispositionMatches: Mutual<Generated.InputDispositionName, InputDisposition> = true;
 export const factsMatches: Mutual<Generated.RerunInFacts, RerunInFacts> = true;
 export const refusedMatches: Mutual<Generated.RerunRefusedRecord, RerunRefusedRecord> = true;
 export const appliedMatches: Mutual<Generated.RerunAppliedRecord, RerunAppliedRecord> = true;

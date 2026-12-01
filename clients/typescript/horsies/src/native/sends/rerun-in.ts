@@ -2,7 +2,8 @@
 // answer, their records, and the wrappers through the call wrapper. Hand-kept declarations of
 // `bridge/src/sends/rerun_in.rs`.
 //
-// - `prepareRerunIn`: the app database as the handle declares it, the mint of the command id (the id of the new task),
+// - `prepareRerunIn`: the app database as the handle declares it, the mint of the command id (the id of the new task; a
+//   failed mint is the send's `VALIDATION_FAILED`),
 //   the installation id of the app's handle (the handle installs the schema once by its schema mode), the send instant,
 //   and the first statement. Starts the core of the process at the first call.
 // - `decideRerunIn`: the second statement, decided from the row of the first, or the error that ends the rerun. Does
@@ -15,7 +16,7 @@
 // `decideRerunIn` and `rerunInAnswer` take the same values as the prepare and its facts each time, and build the
 // statements again: no call holds state for the next, so a seat isolate relays each one as plain data.
 
-import type { RerunInErrorCode } from "../../_catalog/send_in.ts";
+import type { InputDisposition, RerunInErrorCode } from "../../_catalog/send_in.ts";
 import { requireAddon } from "../call/addon.ts";
 import type { NativeEnvelope } from "../call/envelope.ts";
 import { nativeValue, nativeValueAsync } from "../call/envelope.ts";
@@ -31,7 +32,7 @@ import type {
 } from "../facades/rerun.ts";
 import type { CoreHandle } from "../handle/core-handle.ts";
 import type { NativeCoreHandle } from "../handle/addon.ts";
-import type { CauseRecord, TraceArgument } from "../values/records.ts";
+import type { CauseRecord, RawCatalogError, TraceArgument } from "../values/records.ts";
 import type {
   CommandReadErrorCodeName,
   CommandReadErrorDetail,
@@ -56,16 +57,19 @@ export interface RerunInFacts {
   readonly sentAtMicros: bigint;
 }
 
-/** The refused answer of a rerun. Task ids are lower-case hyphenated text. */
+/**
+ * The refused answer of a rerun, with its source task. Task ids are lower-case hyphenated text; a `detail` is the core's
+ * bounded text (`RefusalDetail`).
+ */
 export type RerunRefusedRecord =
-  | { readonly kind: "sourceLive" }
-  | { readonly kind: "sourceAbsent"; readonly reason: AbsenceReasonName }
-  | { readonly kind: "sourceCorrupt"; readonly detail: string }
-  | { readonly kind: "notEligible"; readonly reason: NotEligibleName }
-  | { readonly kind: "inputUnavailable"; readonly disposition: string }
-  | { readonly kind: "inputCorrupt"; readonly detail: string }
-  | { readonly kind: "keyConflict"; readonly ownerTaskId: string }
-  | { readonly kind: "retentionClassNotRegistered"; readonly classKey: string };
+  | { readonly kind: "sourceLive"; readonly sourceTaskId: string }
+  | { readonly kind: "sourceAbsent"; readonly sourceTaskId: string; readonly reason: AbsenceReasonName }
+  | { readonly kind: "sourceCorrupt"; readonly sourceTaskId: string; readonly detail: string }
+  | { readonly kind: "notEligible"; readonly sourceTaskId: string; readonly reason: NotEligibleName }
+  | { readonly kind: "inputUnavailable"; readonly sourceTaskId: string; readonly disposition: InputDisposition }
+  | { readonly kind: "inputCorrupt"; readonly sourceTaskId: string; readonly detail: string }
+  | { readonly kind: "keyConflict"; readonly sourceTaskId: string; readonly ownerTaskId: string }
+  | { readonly kind: "retentionClassNotRegistered"; readonly sourceTaskId: string; readonly classKey: string };
 
 /** The applied answer of a rerun. */
 export type RerunAppliedRecord =
@@ -76,7 +80,6 @@ export type RerunAppliedRecord =
 export type RerunInErrorDetail =
   | { readonly kind: "appDatabaseNotDeclared"; readonly database: string; readonly declared: string[] }
   | { readonly kind: "handleConnectFailed"; readonly cause: CauseRecord }
-  | { readonly kind: "idMintRefused" }
   | {
       readonly kind: "releaseLineAdvanced";
       readonly stored: ReleaseLineStageRecord;
@@ -114,6 +117,8 @@ export interface RerunInErrorRecord {
 /** What the prepare of a rerun gives. */
 export type RerunInPreparation =
   | { readonly kind: "prepared"; readonly statement: CallerStatementRecord; readonly facts: RerunInFacts }
+  /** The command id could not be minted: the class `VALIDATION_FAILED` of the task send catalog. */
+  | { readonly kind: "refused"; readonly error: RawCatalogError }
   | { readonly kind: "failed"; readonly error: RerunInErrorRecord };
 
 /** What the row of the first statement decides. */

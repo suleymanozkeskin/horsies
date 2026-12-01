@@ -3,7 +3,7 @@
 //
 // 1. The checks that need no core call: the command and the policy pass their rules, the app database is declared.
 // 2. The core's prepare: the app database as the rerunning handle declares it, the mint of the command id (the id of
-//    the new task), the installation id of the app's handle, the send instant, and the first statement
+//    the new task; a failed mint is the send's `VALIDATION_FAILED`), the installation id of the app's handle, the send instant, and the first statement
 //    (`horsies_rerun_in_read`: the write fence, the installation check, the source read).
 // 3. The first statement in the caller's transaction, run by the caller's driver.
 // 4. The core's decision on its row: the second statement (the new task of an eligible source, or the recorded
@@ -22,7 +22,9 @@
 import type { CallerQueryFailure, CallerTransaction } from "../caller/caller.ts";
 import type { CallerRowArg, CallerStatementRecord, RegisteredTaskCodesArg } from "../native/facades/rerun.ts";
 import type { RerunInValues } from "../native/sends/rerun-in.ts";
-import type { TraceArgument } from "../native/values/records.ts";
+import type { RawCatalogError, TraceArgument } from "../native/values/records.ts";
+import type { TaskSendValidationFailed } from "../_catalog/task_send_errors.ts";
+import { sendErrorOfRaw } from "../send/errors.ts";
 import { type AppDatabases, lookupAppDatabase } from "../send-in/app-databases.ts";
 import { rerunCommandId } from "../send-in/command-id.ts";
 import type { RerunInOperations, RerunInRequest, SendInCore } from "../send-in/core.ts";
@@ -144,6 +146,8 @@ async function rerunPrepared(
       return sameCommand(await runRead(rerun, transaction, values, prepared.statement), prepared.facts.commandId);
     }
 
+    case "refused":
+      return err(mintRefused(prepared.error));
     case "failed":
       return err(rerunInErrorOf(prepared.error, undefined));
     case "seatRelayFull":
@@ -151,6 +155,20 @@ async function rerunPrepared(
     default:
       return unreachable(prepared, "rerun-in prepare");
   }
+}
+
+/**
+ * The error of a command id that the core could not mint: the class `VALIDATION_FAILED` of the task send catalog, as a
+ * send gives it. The core gives no other class here: another is a defect of the package, `TypeError`. Pure.
+ */
+function mintRefused(raw: RawCatalogError): TaskSendValidationFailed {
+  const error = sendErrorOfRaw(raw);
+
+  if (error.kind !== "validationFailed") {
+    throw new TypeError(`rerunTaskIn: the prepare refused with ${error.code}, not VALIDATION_FAILED`);
+  }
+
+  return error;
 }
 
 /**

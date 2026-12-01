@@ -677,17 +677,20 @@ rolled back, nothing written, or past its retention); never
 `commandPending`. `app.parseRerunCommandId(text)` gives the id of a stored
 text. A rerun id and a task-send id are distinct types.
 
-`RerunRefused` (`kind`): `sourceLive`, `sourceAbsent` (`reason`),
-`sourceCorrupt` (`detail`), `notEligible` (`reason`), `inputUnavailable`
-(`disposition`), `inputCorrupt` (`detail`), `keyConflict` (`ownerTaskId`),
-`retentionClassNotRegistered` (`classKey`). A refusal returns at the call as
+`RerunRefused` (`kind`; each with `sourceTaskId`): `sourceLive`,
+`sourceAbsent` (`reason`), `sourceCorrupt` (`detail`), `notEligible`
+(`reason`), `inputUnavailable` (`disposition`, an `InputDisposition`),
+`inputCorrupt` (`detail`), `keyConflict` (`ownerTaskId`),
+`retentionClassNotRegistered` (`classKey`). A `detail` is the core's text, at
+most 1,024 bytes. A refusal returns at the call as
 the error `refused` with `commandId` and `refusal`; the transaction stays
 usable, and a commit records every refusal but `retentionClassNotRegistered`.
 
-`RerunInError` (`kind`; each but `invalidCommand`, `invalidPolicy` and
+`RerunInError` (`kind`; each but `invalidCommand`, `invalidPolicy`,
+`validationFailed` (a command id that could not be minted, as for a send) and
 `seatRelayFull` has a `RerunInErrorCode`, `transactionAfter` and `retry`):
 `appDatabaseNotDeclared`, `transactionNotUsable`, `handleConnectFailed`,
-`idMintRefused`, `releaseLineAdvanced`, `releaseLineNotYetAdvanced`,
+`releaseLineAdvanced`, `releaseLineNotYetAdvanced`,
 `transactionOnOtherDatabase`, `refused`, `clientFamilyMismatch`,
 `unknownStoredFamily`, `idempotencyKeyRefused`, `retryCodeNotDeclared`,
 `taskNotRegistered`, `horsiesSchemaMissing`, `releaseLineNotRead`,

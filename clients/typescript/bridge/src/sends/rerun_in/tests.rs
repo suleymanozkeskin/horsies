@@ -1,7 +1,7 @@
 use horsies_core::{
-    CommandReadError, CommandResult, FoundInstallation, InstallationId, NotEligibleReason,
-    RecordedFamily, RerunApplied, RerunInError, RerunRefused, SqlStateCode, TaskAbsenceReason,
-    UnknownStoredFamily,
+    CommandReadError, CommandResult, FoundInstallation, InputDisposition, InstallationId,
+    NotEligibleReason, RecordedFamily, RefusalDetail, RerunApplied, RerunInError, RerunRefused,
+    SqlStateCode, TaskAbsenceReason, UnknownStoredFamily,
 };
 use uuid::Uuid;
 
@@ -185,7 +185,9 @@ fn the_recorded_refusal_returns_at_the_call_with_the_command_id() {
         error.error,
         RerunInErrorDetail::Refused {
             command_id: COMMAND.to_owned(),
-            refusal: RerunRefusedRecord::SourceLive,
+            refusal: RerunRefusedRecord::SourceLive {
+                source_task_id: SOURCE.to_owned()
+            },
         }
     );
 }
@@ -262,62 +264,85 @@ fn an_answer_for_a_read_row_that_decides_no_write_is_a_defect_of_the_package() {
 }
 
 #[test]
-fn each_refusal_has_its_record() {
+fn each_refusal_has_its_record_with_its_source() {
+    let source = Uuid::parse_str(SOURCE).expect("a UUID");
+    let text = || SOURCE.to_owned();
     let cases = [
-        (RerunRefused::SourceLive, RerunRefusedRecord::SourceLive),
+        (
+            RerunRefused::SourceLive {
+                source_task_id: source,
+            },
+            RerunRefusedRecord::SourceLive {
+                source_task_id: text(),
+            },
+        ),
         (
             RerunRefused::SourceAbsent {
+                source_task_id: source,
                 reason: TaskAbsenceReason::WithinRetainedHistory,
             },
             RerunRefusedRecord::SourceAbsent {
+                source_task_id: text(),
                 reason: AbsenceReasonName::WithinRetainedHistory,
             },
         ),
         (
             RerunRefused::SourceCorrupt {
-                detail: "d".to_owned(),
+                source_task_id: source,
+                detail: RefusalDetail::of("d"),
             },
             RerunRefusedRecord::SourceCorrupt {
+                source_task_id: text(),
                 detail: "d".to_owned(),
             },
         ),
         (
             RerunRefused::NotEligible {
+                source_task_id: source,
                 reason: NotEligibleReason::WorkflowTask,
             },
             RerunRefusedRecord::NotEligible {
+                source_task_id: text(),
                 reason: NotEligibleName::WorkflowTask,
             },
         ),
         (
             RerunRefused::InputUnavailable {
-                disposition: "DECLINED_BY_POLICY".to_owned(),
+                source_task_id: source,
+                disposition: InputDisposition::DeclinedByPolicy,
             },
             RerunRefusedRecord::InputUnavailable {
-                disposition: "DECLINED_BY_POLICY".to_owned(),
+                source_task_id: text(),
+                disposition: InputDispositionName::DeclinedByPolicy,
             },
         ),
         (
             RerunRefused::InputCorrupt {
-                detail: "d".to_owned(),
+                source_task_id: source,
+                detail: RefusalDetail::of("d"),
             },
             RerunRefusedRecord::InputCorrupt {
+                source_task_id: text(),
                 detail: "d".to_owned(),
             },
         ),
         (
             RerunRefused::KeyConflict {
-                owner_task_id: Uuid::parse_str(SOURCE).expect("a UUID"),
+                source_task_id: source,
+                owner_task_id: source,
             },
             RerunRefusedRecord::KeyConflict {
-                owner_task_id: SOURCE.to_owned(),
+                source_task_id: text(),
+                owner_task_id: text(),
             },
         ),
         (
             RerunRefused::RetentionClassNotRegistered {
+                source_task_id: source,
                 class_key: "standard_8d".to_owned(),
             },
             RerunRefusedRecord::RetentionClassNotRegistered {
+                source_task_id: text(),
                 class_key: "standard_8d".to_owned(),
             },
         ),
@@ -325,6 +350,34 @@ fn each_refusal_has_its_record() {
     for (refused, record) in cases {
         assert_eq!(RerunRefusedRecord::from(refused), record);
     }
+}
+
+#[test]
+fn each_disposition_has_its_wire_name() {
+    for (disposition, name) in [
+        (InputDisposition::OverBound, InputDispositionName::OverBound),
+        (
+            InputDisposition::DeclinedByPolicy,
+            InputDispositionName::DeclinedByPolicy,
+        ),
+        (
+            InputDisposition::NeverEligible,
+            InputDispositionName::NeverEligible,
+        ),
+    ] {
+        assert_eq!(InputDispositionName::from(disposition), name);
+    }
+}
+
+#[test]
+fn a_command_id_that_cannot_be_minted_is_the_send_class_validation_failed() {
+    let prepared = mint_refused(BridgeRerunError::of_mint_refused(
+        horsies_core::Uuid7Error::EntropyOutOfRange,
+    ));
+    let RerunInPreparation::Refused { error } = prepared else {
+        panic!("a mint refusal is the refusal of the send catalog: {prepared:?}");
+    };
+    assert_eq!(error.class, "TaskSendValidationFailed");
 }
 
 #[test]
@@ -355,9 +408,13 @@ fn each_command_answer_has_its_record() {
         }
     );
     assert_eq!(
-        command_result_record(CommandResult::Refused(RerunRefused::SourceLive)),
+        command_result_record(CommandResult::Refused(RerunRefused::SourceLive {
+            source_task_id: id
+        })),
         RerunCommandResultRecord::CommandRefused {
-            refusal: RerunRefusedRecord::SourceLive
+            refusal: RerunRefusedRecord::SourceLive {
+                source_task_id: SOURCE.to_owned()
+            }
         }
     );
     assert_eq!(
@@ -397,6 +454,7 @@ fn an_unregistered_class_is_refused_and_writes_nothing() {
     let record = error_record(RerunInError::Refused {
         command_id: command_id(),
         refusal: RerunRefused::RetentionClassNotRegistered {
+            source_task_id: Uuid::parse_str(SOURCE).expect("a UUID"),
             class_key: "standard_8d".to_owned(),
         },
     });
@@ -413,7 +471,6 @@ fn bridge_errors() -> Vec<BridgeRerunError> {
     let state = |code: &str| SqlStateCode::parse(code).expect("a SQLSTATE");
     let installation = InstallationId::from_uuid(Uuid::parse_str(INSTALLATION).expect("a UUID"));
     vec![
-        RerunInError::IdMintRefused(horsies_core::Uuid7Error::EntropyOutOfRange),
         RerunInError::TransactionOnOtherDatabase {
             database: database(),
             expected: installation,

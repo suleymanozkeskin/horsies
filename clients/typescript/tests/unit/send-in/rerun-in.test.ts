@@ -41,7 +41,9 @@ import {
 const SOURCE_TASK_ID = "0190a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a70";
 
 // SAFETY: the canonical text of a UUIDv7, which `TaskId` brands.
-const COMMAND: RerunCommand = { sourceTaskId: SOURCE_TASK_ID as RerunCommand["sourceTaskId"], goodUntil: { kind: "none" } };
+const SOURCE = SOURCE_TASK_ID as RerunCommand["sourceTaskId"];
+
+const COMMAND: RerunCommand = { sourceTaskId: SOURCE, goodUntil: { kind: "none" } };
 
 const POLICY: RerunEnqueuePolicy = {
   retention: { kind: "forever" },
@@ -187,7 +189,6 @@ describe("a rerun in the caller's transaction", () => {
 /** The errors of the prepare: no statement ran, so the transaction is unchanged. */
 const PREPARE_FAILURES: readonly RerunInErrorRecord[] = [
   rerunErrorRecord({ kind: "appDatabaseNotDeclared", database: "core", declared: [] }, "UNCHANGED", "NEVER"),
-  rerunErrorRecord({ kind: "idMintRefused" }, "UNCHANGED", "NEVER"),
   rerunErrorRecord(
     { kind: "handleConnectFailed", cause: { kind: "connection", subject: "rerun_in", message: "refused", retryable: true } },
     "UNCHANGED",
@@ -196,6 +197,32 @@ const PREPARE_FAILURES: readonly RerunInErrorRecord[] = [
 ];
 
 describe("the errors of the prepare", () => {
+  test("a command id that the core could not mint is the send's VALIDATION_FAILED, and no statement ran", async () => {
+    const error = {
+      class: "TaskSendValidationFailed",
+      slots: [
+        { name: "message", value: { kind: "text", text: "task identity mint failed: the clock is out of range" } },
+        { name: "cause", value: { kind: "exception", exception: { kind: "noCause" } } },
+      ],
+    } as const;
+
+    const { context, calls } = harness({ prepare: { kind: "refused", error: { class: error.class, slots: [...error.slots] } } });
+    const { transaction, ran } = sequencedTransaction();
+    const outcome = await rerunOn(context, transaction);
+
+    assert.ok(!outcome.ok && outcome.error.kind === "validationFailed", JSON.stringify(outcome));
+    assert.deepEqual([outcome.error.code, outcome.error.cause], ["VALIDATION_FAILED", { kind: "noCause" }]);
+    assert.deepEqual([calls.lifecycle, ran.length], [["startRerun", "end"], 0]);
+  });
+
+  test("another class of the send catalog at the prepare is a defect: TypeError", async () => {
+    const { context } = harness({
+      prepare: { kind: "refused", error: { class: "TaskSendSuppressed", slots: [{ name: "message", value: { kind: "text", text: "paused" } }] } },
+    });
+
+    await assert.rejects(rerunOn(context, sequencedTransaction().transaction), TypeError);
+  });
+
   for (const record of PREPARE_FAILURES) {
     test(`${record.code}: no statement ran, the transaction is ${record.transactionAfter}, the rerun ends`, async () => {
       const { context, calls } = harness({ prepare: { kind: "failed", error: record } });
@@ -227,7 +254,7 @@ const DECISION_FAILURES: readonly RerunInErrorRecord[] = [
   rerunErrorRecord({ kind: "retryCodeNotDeclared", taskName: "charge", retryCode: "OVERDRAWN" }, "USABLE_NOTHING_WRITTEN", "NEVER"),
   rerunErrorRecord({ kind: "taskNotRegistered", taskName: "refund" }, "USABLE_NOTHING_WRITTEN", "NEVER"),
   rerunErrorRecord(
-    { kind: "refused", commandId: TASK_ID, refusal: { kind: "retentionClassNotRegistered", classKey: "standard_8d" } },
+    { kind: "refused", commandId: TASK_ID, refusal: { kind: "retentionClassNotRegistered", sourceTaskId: SOURCE_TASK_ID, classKey: "standard_8d" } },
     "USABLE_NOTHING_WRITTEN",
     "IN_NEW_TRANSACTION",
   ),
@@ -261,14 +288,26 @@ describe("the errors of the decision on the first row", () => {
 
 /** Each refusal of the second statement, as the bridge gives it and as the call gives it. */
 const REFUSALS: readonly { readonly record: RerunRefusedRecord; readonly refusal: RerunRefused }[] = [
-  { record: { kind: "sourceLive" }, refusal: { kind: "sourceLive" } },
-  { record: { kind: "sourceAbsent", reason: "WITHIN_RETAINED_HISTORY" }, refusal: { kind: "sourceAbsent", reason: "WITHIN_RETAINED_HISTORY" } },
-  { record: { kind: "sourceCorrupt", detail: "d" }, refusal: { kind: "sourceCorrupt", detail: "d" } },
-  { record: { kind: "notEligible", reason: "COMPLETED_SOURCE" }, refusal: { kind: "notEligible", reason: "COMPLETED_SOURCE" } },
-  { record: { kind: "inputUnavailable", disposition: "DECLINED_BY_POLICY" }, refusal: { kind: "inputUnavailable", disposition: "DECLINED_BY_POLICY" } },
-  { record: { kind: "inputCorrupt", detail: "d" }, refusal: { kind: "inputCorrupt", detail: "d" } },
-  // SAFETY: the canonical text of a UUIDv7, which `TaskId` brands.
-  { record: { kind: "keyConflict", ownerTaskId: HOLDER_TASK_ID }, refusal: { kind: "keyConflict", ownerTaskId: HOLDER_TASK_ID as RerunCommand["sourceTaskId"] } },
+  { record: { kind: "sourceLive", sourceTaskId: SOURCE_TASK_ID }, refusal: { kind: "sourceLive", sourceTaskId: SOURCE } },
+  {
+    record: { kind: "sourceAbsent", sourceTaskId: SOURCE_TASK_ID, reason: "WITHIN_RETAINED_HISTORY" },
+    refusal: { kind: "sourceAbsent", sourceTaskId: SOURCE, reason: "WITHIN_RETAINED_HISTORY" },
+  },
+  { record: { kind: "sourceCorrupt", sourceTaskId: SOURCE_TASK_ID, detail: "d" }, refusal: { kind: "sourceCorrupt", sourceTaskId: SOURCE, detail: "d" } },
+  {
+    record: { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "COMPLETED_SOURCE" },
+    refusal: { kind: "notEligible", sourceTaskId: SOURCE, reason: "COMPLETED_SOURCE" },
+  },
+  {
+    record: { kind: "inputUnavailable", sourceTaskId: SOURCE_TASK_ID, disposition: "DECLINED_BY_POLICY" },
+    refusal: { kind: "inputUnavailable", sourceTaskId: SOURCE, disposition: "DECLINED_BY_POLICY" },
+  },
+  { record: { kind: "inputCorrupt", sourceTaskId: SOURCE_TASK_ID, detail: "d" }, refusal: { kind: "inputCorrupt", sourceTaskId: SOURCE, detail: "d" } },
+  {
+    record: { kind: "keyConflict", sourceTaskId: SOURCE_TASK_ID, ownerTaskId: HOLDER_TASK_ID },
+    // SAFETY: the canonical text of a UUIDv7, which `TaskId` brands.
+    refusal: { kind: "keyConflict", sourceTaskId: SOURCE, ownerTaskId: HOLDER_TASK_ID as RerunCommand["sourceTaskId"] },
+  },
 ];
 
 describe("a refusal of the second statement returns at the call", () => {
@@ -288,7 +327,12 @@ describe("a refusal of the second statement returns at the call", () => {
   }
 
   test("a refusal that names another command than the minted one is a defect: TypeError", async () => {
-    const error = rerunErrorRecord({ kind: "refused", commandId: HOLDER_TASK_ID, refusal: { kind: "sourceLive" } }, "USABLE_ANSWER_WRITTEN", "NEVER");
+    const error = rerunErrorRecord(
+      { kind: "refused", commandId: HOLDER_TASK_ID, refusal: { kind: "sourceLive", sourceTaskId: SOURCE_TASK_ID } },
+      "USABLE_ANSWER_WRITTEN",
+      "NEVER",
+    );
+
     const { context, calls } = harness({ answer: { kind: "failed", error } });
 
     await assert.rejects(rerunOn(context, sequencedTransaction().transaction), TypeError);
@@ -422,12 +466,14 @@ describe("the answer of a rerun command", () => {
     });
   });
 
-  test("commandRefused gives the recorded refusal", async () => {
-    const { core } = fakeSendInCore({ rerun: { read: { kind: "read", result: { kind: "commandRefused", refusal: { kind: "notEligible", reason: "WORKFLOW_TASK" } } } } });
+  test("commandRefused gives the recorded refusal with its source", async () => {
+    const { core } = fakeSendInCore({
+      rerun: { read: { kind: "read", result: { kind: "commandRefused", refusal: { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "WORKFLOW_TASK" } } } },
+    });
 
     assert.deepEqual(await readCommandResult(core, access, commandId), {
       ok: true,
-      value: { kind: "commandRefused", refusal: { kind: "notEligible", reason: "WORKFLOW_TASK" } },
+      value: { kind: "commandRefused", refusal: { kind: "notEligible", sourceTaskId: SOURCE_TASK_ID, reason: "WORKFLOW_TASK" } },
     });
   });
 

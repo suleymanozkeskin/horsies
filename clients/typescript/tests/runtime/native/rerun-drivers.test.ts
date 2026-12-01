@@ -273,35 +273,45 @@ describe("app.rerunTaskIn with a database", () => {
       });
 
       assert.ok(!refused.outcome.ok && refused.outcome.error.kind === "refused", JSON.stringify(refused.outcome));
-      assert.deepEqual(refused.outcome.error.refusal, { kind: "sourceLive" });
+      assert.deepEqual(refused.outcome.error.refusal, { kind: "sourceLive", sourceTaskId: source });
       assert.deepEqual([refused.outcome.error.transactionAfter, refused.outcome.error.retry, refused.usable], ["USABLE_ANSWER_WRITTEN", "WHEN_CAUSE_CLEARS", true]);
       assert.equal(await rowsOfTask(refused.outcome.error.commandId.text), 0);
-      assert.deepEqual(await app.commandResult(refused.outcome.error.commandId), { ok: true, value: { kind: "commandRefused", refusal: { kind: "sourceLive" } } });
-    });
-
-    test(`${driver.name}: an unsent source is refused sourceAbsent, and the commit records it`, async () => {
-      const outcome = await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
-        app.rerunTaskIn({ transaction, database: "core" }, unsentCommand(), KEEP_POLICY),
-      );
-
-      assert.ok(!outcome.ok && outcome.error.kind === "refused", JSON.stringify(outcome));
-      assert.deepEqual(outcome.error.refusal, { kind: "sourceAbsent", reason: "WITHIN_RETAINED_HISTORY" });
-      assert.deepEqual(await app.commandResult(outcome.error.commandId), {
+      assert.deepEqual(await app.commandResult(refused.outcome.error.commandId), {
         ok: true,
-        value: { kind: "commandRefused", refusal: { kind: "sourceAbsent", reason: "WITHIN_RETAINED_HISTORY" } },
+        value: { kind: "commandRefused", refusal: { kind: "sourceLive", sourceTaskId: source } },
       });
     });
 
-    test(`${driver.name}: a period with no class row is refused retentionClassNotRegistered and writes nothing`, async () => {
+    test(`${driver.name}: an unsent source is refused sourceAbsent, and the commit records it with its source`, async () => {
+      const command = unsentCommand();
+
       const outcome = await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
-        app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(await sendCancelled(app, 24)), {
+        app.rerunTaskIn({ transaction, database: "core" }, command, KEEP_POLICY),
+      );
+
+      const refusal = { kind: "sourceAbsent", sourceTaskId: command.sourceTaskId, reason: "WITHIN_RETAINED_HISTORY" };
+
+      assert.ok(!outcome.ok && outcome.error.kind === "refused", JSON.stringify(outcome));
+      assert.deepEqual(outcome.error.refusal, refusal);
+      assert.deepEqual(await app.commandResult(outcome.error.commandId), { ok: true, value: { kind: "commandRefused", refusal } });
+    });
+
+    test(`${driver.name}: a period with no class row is refused retentionClassNotRegistered and writes nothing`, async () => {
+      const source = await sendCancelled(app, 24);
+
+      const outcome = await driver.run(testDatabaseUrl(), "commit", async (transaction) =>
+        app.rerunTaskIn({ transaction, database: "core" }, keyedCommand(source), {
           ...KEEP_POLICY,
           retention: { kind: "period", days: UNREGISTERED_DAYS },
         }),
       );
 
       assert.ok(!outcome.ok && outcome.error.kind === "refused", JSON.stringify(outcome));
-      assert.deepEqual(outcome.error.refusal, { kind: "retentionClassNotRegistered", classKey: `standard_${String(UNREGISTERED_DAYS)}d` });
+      assert.deepEqual(outcome.error.refusal, {
+        kind: "retentionClassNotRegistered",
+        sourceTaskId: source,
+        classKey: `standard_${String(UNREGISTERED_DAYS)}d`,
+      });
       assert.deepEqual([outcome.error.transactionAfter, outcome.error.retry], ["USABLE_NOTHING_WRITTEN", "IN_NEW_TRANSACTION"]);
       assert.deepEqual(await app.commandResult(outcome.error.commandId), { ok: true, value: { kind: "commandNotRecorded" } });
     });

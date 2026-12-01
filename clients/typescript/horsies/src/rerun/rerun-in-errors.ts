@@ -14,6 +14,7 @@ import { RerunInErrorCode } from "../_catalog/send_in.ts";
 import type { SqlStateOf } from "../caller/caller.ts";
 import { taskIdFromCore } from "../contract/ids.ts";
 import type { RerunAppliedRecord, RerunInErrorDetail, RerunInErrorRecord, RerunRefusedRecord } from "../native/sends/rerun-in.ts";
+import type { TaskSendValidationFailed } from "../_catalog/task_send_errors.ts";
 import type { SeatRelayFull } from "../seats/relay-full.ts";
 import { coreFailureOf } from "../send/catalog-value.ts";
 import { refusedRerunCommandId } from "../send-in/command-id.ts";
@@ -65,9 +66,6 @@ export interface RerunInHandleConnectFailed
   extends RerunInErrorFields<"handleConnectFailed", typeof RerunInErrorCode.HANDLE_CONNECT_FAILED> {
   readonly cause: CoreFailure;
 }
-
-/** The command id of the rerun could not be minted: the clock of the id source is outside the UUIDv7 range. */
-export type RerunInIdMintRefused = RerunInErrorFields<"idMintRefused", typeof RerunInErrorCode.ID_MINT_REFUSED>;
 
 /** The database admits a newer release line than this build's (`own`). */
 export interface RerunInReleaseLineAdvanced
@@ -183,18 +181,19 @@ export interface RerunInRowRefused extends RerunInErrorFields<"rowRefused", type
 
 /**
  * Why a rerun in the caller's transaction did not give `Queued`. `INVALID_COMMAND` and `INVALID_POLICY` are the rerun
- * catalog's own errors, and `SEAT_RELAY_FULL` comes in a `SHARED_THREAD` body only: each comes before any statement, so
- * the caller's transaction is as it was. A throw of the call (a `CoreError`, a defect) states no after-state: roll the
+ * catalog's own errors; `VALIDATION_FAILED` is the task send catalog's error of a command id that could not be minted,
+ * the same class as a send's; `SEAT_RELAY_FULL` comes in a `SHARED_THREAD` body only. Each comes before any statement,
+ * so the caller's transaction is as it was. A throw of the call (a `CoreError`, a defect) states no after-state: roll the
  * caller's transaction back.
  */
 export type RerunInError =
   | RerunInvalidCommand
   | RerunInvalidPolicy
+  | TaskSendValidationFailed
   | SeatRelayFull
   | RerunInAppDatabaseNotDeclared
   | RerunInTransactionNotUsable
   | RerunInHandleConnectFailed
-  | RerunInIdMintRefused
   | RerunInReleaseLineAdvanced
   | RerunInReleaseLineNotYetAdvanced
   | RerunInTransactionOnOtherDatabase
@@ -286,7 +285,6 @@ export function rerunInErrorOf(record: RerunInErrorRecord, driverError: Error | 
   switch (detail.kind) {
     case "appDatabaseNotDeclared":
     case "handleConnectFailed":
-    case "idMintRefused":
     case "refused":
     case "clientFamilyMismatch":
     case "unknownStoredFamily":
@@ -314,7 +312,6 @@ type CallDetail = Extract<
     readonly kind:
       | "appDatabaseNotDeclared"
       | "handleConnectFailed"
-      | "idMintRefused"
       | "refused"
       | "clientFamilyMismatch"
       | "unknownStoredFamily"
@@ -339,8 +336,6 @@ function callError(detail: CallDetail, fields: RecordFields): RerunInError {
       };
     case "handleConnectFailed":
       return { kind: detail.kind, ...coded(fields, RerunInErrorCode.HANDLE_CONNECT_FAILED), cause: coreFailureOf(detail.cause) };
-    case "idMintRefused":
-      return { kind: detail.kind, ...coded(fields, RerunInErrorCode.ID_MINT_REFUSED) };
     case "refused":
       return {
         kind: detail.kind,
@@ -420,25 +415,27 @@ function statementFailed(database: string, sqlState: SqlStateOf, fields: RecordF
   return { kind: "statementFailed", ...coded(fields, RerunInErrorCode.STATEMENT_FAILED), database, sqlState, driverError };
 }
 
-/** The public refusal of a record. Pure. */
+/** The public refusal of a record: the same fields, each id as a `TaskId`. Pure. */
 export function rerunRefused(record: RerunRefusedRecord): RerunRefused {
+  const sourceTaskId = taskIdFromCore(record.sourceTaskId, "rerunTaskIn");
+
   switch (record.kind) {
     case "sourceLive":
-      return Object.freeze({ kind: record.kind });
+      return Object.freeze({ kind: record.kind, sourceTaskId });
     case "sourceAbsent":
-      return Object.freeze({ kind: record.kind, reason: record.reason });
+      return Object.freeze({ kind: record.kind, sourceTaskId, reason: record.reason });
     case "sourceCorrupt":
-      return Object.freeze({ kind: record.kind, detail: record.detail });
+      return Object.freeze({ kind: record.kind, sourceTaskId, detail: record.detail });
     case "notEligible":
-      return Object.freeze({ kind: record.kind, reason: record.reason });
+      return Object.freeze({ kind: record.kind, sourceTaskId, reason: record.reason });
     case "inputUnavailable":
-      return Object.freeze({ kind: record.kind, disposition: record.disposition });
+      return Object.freeze({ kind: record.kind, sourceTaskId, disposition: record.disposition });
     case "inputCorrupt":
-      return Object.freeze({ kind: record.kind, detail: record.detail });
+      return Object.freeze({ kind: record.kind, sourceTaskId, detail: record.detail });
     case "keyConflict":
-      return Object.freeze({ kind: record.kind, ownerTaskId: taskIdFromCore(record.ownerTaskId, "rerunTaskIn") });
+      return Object.freeze({ kind: record.kind, sourceTaskId, ownerTaskId: taskIdFromCore(record.ownerTaskId, "rerunTaskIn") });
     case "retentionClassNotRegistered":
-      return Object.freeze({ kind: record.kind, classKey: record.classKey });
+      return Object.freeze({ kind: record.kind, sourceTaskId, classKey: record.classKey });
     default:
       return unreachable(record, "rerun refusal");
   }

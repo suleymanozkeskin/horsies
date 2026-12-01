@@ -358,14 +358,14 @@ describe("layer 1: tasks", () => {
 
       for (const outcome of [committed, rolledBack]) {
         assert.ok(!outcome.ok && outcome.error.kind === "refused", JSON.stringify(outcome));
-        assert.deepEqual(outcome.error.refusal, { kind: "notEligible", reason: "COMPLETED_SOURCE" });
+        assert.deepEqual(outcome.error.refusal, { kind: "notEligible", sourceTaskId: handle.taskId, reason: "COMPLETED_SOURCE" });
         assert.equal(outcome.error.transactionAfter, "USABLE_ANSWER_WRITTEN");
       }
 
       assert.ok(!committed.ok && committed.error.kind === "refused" && !rolledBack.ok && rolledBack.error.kind === "refused");
       assert.deepEqual(await suite.app.commandResult(committed.error.commandId), {
         ok: true,
-        value: { kind: "commandRefused", refusal: { kind: "notEligible", reason: "COMPLETED_SOURCE" } },
+        value: { kind: "commandRefused", refusal: { kind: "notEligible", sourceTaskId: handle.taskId, reason: "COMPLETED_SOURCE" } },
       });
       assert.deepEqual(await suite.app.commandResult(rolledBack.error.commandId), { ok: true, value: { kind: "commandNotRecorded" } });
     },

@@ -308,7 +308,6 @@ export const RERUN_QUEUED: RerunInAnswerRecord = { kind: "queued", commandId: TA
 export const RERUN_CODE_OF_DETAIL: { readonly [K in RerunInErrorRecord["error"]["kind"]]: RerunInErrorRecord["code"] } = {
   appDatabaseNotDeclared: "APP_DATABASE_NOT_DECLARED",
   handleConnectFailed: "HANDLE_CONNECT_FAILED",
-  idMintRefused: "ID_MINT_REFUSED",
   releaseLineAdvanced: "RELEASE_LINE_ADVANCED",
   releaseLineNotYetAdvanced: "RELEASE_LINE_NOT_YET_ADVANCED",
   transactionOnOtherDatabase: "TRANSACTION_ON_OTHER_DATABASE",

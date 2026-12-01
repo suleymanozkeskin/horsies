@@ -466,7 +466,7 @@ describe("SHARED_THREAD children", () => {
       assert.ok(commandId.ok, `the body gave the command id ${rerun.commandId}`);
       assert.deepEqual(await suite.app.commandResult(commandId.value), {
         ok: true,
-        value: { kind: "commandRefused", refusal: { kind: "notEligible", reason: "COMPLETED_SOURCE" } },
+        value: { kind: "commandRefused", refusal: { kind: "notEligible", sourceTaskId: source.taskId, reason: "COMPLETED_SOURCE" } },
       });
     },
   );

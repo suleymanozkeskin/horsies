@@ -240,18 +240,18 @@ In a `SHARED_THREAD` body the statements are built and their rows decided on the
 
 A rerun whose statements ran in the horsies database is never `commandPending`. `app.parseRerunCommandId(text)` gives the `RerunCommandId` of a stored text. The command id of a rerun and the command id of a task send are distinct types; a value that no call and no parse of the package made is a `TypeError` at `app.commandResult`.
 
-`RerunRefused`, told apart by `kind`:
+`RerunRefused`, told apart by `kind`. Every refusal names its source task (`sourceTaskId`), at the call and in the recorded answer. A `detail` is the core's text, at most 1,024 bytes.
 
 | `kind` | Members | Meaning |
 |--------|---------|---------|
-| `"sourceLive"` | | The source has not ended: its own lifecycle owns its retry |
-| `"sourceAbsent"` | `reason` | No record has the id. `reason` is a `TaskAbsenceReason` |
-| `"sourceCorrupt"` | `detail` | The source history row does not decode |
-| `"notEligible"` | `reason` | `reason` is `"COMPLETED_SOURCE"` or `"WORKFLOW_TASK"` |
-| `"inputUnavailable"` | `disposition` | The source stores no input; `disposition` is the stored reason |
-| `"inputCorrupt"` | `detail` | The stored input or its options fail their checks |
-| `"keyConflict"` | `ownerTaskId` | The idempotency key holds another command, the source's own included |
-| `"retentionClassNotRegistered"` | `classKey` | The database has no class row for the retention of the new task. Nothing is recorded |
+| `"sourceLive"` | `sourceTaskId` | The source has not ended: its own lifecycle owns its retry |
+| `"sourceAbsent"` | `sourceTaskId`, `reason` | No record has the id. `reason` is a `TaskAbsenceReason` |
+| `"sourceCorrupt"` | `sourceTaskId`, `detail` | The source history row does not decode |
+| `"notEligible"` | `sourceTaskId`, `reason` | `reason` is `"COMPLETED_SOURCE"` or `"WORKFLOW_TASK"` |
+| `"inputUnavailable"` | `sourceTaskId`, `disposition` | The source stores no input; `disposition` is an `InputDisposition`: `OVER_BOUND`, `DECLINED_BY_POLICY` or `NEVER_ELIGIBLE` |
+| `"inputCorrupt"` | `sourceTaskId`, `detail` | The stored input or its options fail their checks |
+| `"keyConflict"` | `sourceTaskId`, `ownerTaskId` | The idempotency key holds another command, the source's own included |
+| `"retentionClassNotRegistered"` | `sourceTaskId`, `classKey` | The database has no class row for the retention of the new task. Nothing is recorded |
 
 ### Errors
 
@@ -264,7 +264,7 @@ A rerun whose statements ran in the horsies database is never `commandPending`. 
 | `appDatabaseNotDeclared` | The app, or the handle that reruns, does not declare `database` | `UNCHANGED` | `NEVER` |
 | `transactionNotUsable` | `reason`: `NO_OPEN_TRANSACTION`, `FAILED_TRANSACTION`, `NOT_CONNECTED`, `RESULT_NOT_TEXT` | `UNCHANGED`; `MAY_HAVE_WRITTEN` for `RESULT_NOT_TEXT` | `NEVER` |
 | `handleConnectFailed` | The app's handle could not be opened, install the schema, check the client family or read the installation id | `UNCHANGED` | `WHEN_CAUSE_CLEARS` or `NEVER`, by the cause |
-| `idMintRefused` | The command id could not be minted | `UNCHANGED` | `NEVER` |
+| `validationFailed` | The command id could not be minted (`VALIDATION_FAILED` of the task send catalog, as for `app.sendIn`) | No statement ran | `retryable: false` |
 | `releaseLineAdvanced`, `releaseLineNotYetAdvanced`, `transactionOnOtherDatabase` | As for `app.sendIn` | `USABLE_NOTHING_WRITTEN` (`ABORTED` for a missing function) | As for `app.sendIn` |
 | `refused` | A refusal that the statements know; `commandId` names the command and `refusal` is a `RerunRefused` | `USABLE_ANSWER_WRITTEN`; `USABLE_NOTHING_WRITTEN` for `retentionClassNotRegistered` | `NEVER`; `WHEN_CAUSE_CLEARS` for `sourceLive`; `IN_NEW_TRANSACTION` for `retentionClassNotRegistered` |
 | `clientFamilyMismatch`, `unknownStoredFamily` | Another client family installed the database, or the family row is corrupt | `USABLE_NOTHING_WRITTEN` | `NEVER` |
