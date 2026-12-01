@@ -13,7 +13,8 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | --- | --- | --- | --- |
 | L1 | DB outage during task finalize (2s/5s/30s active refuse, 5s blackhole, 5s `docker pause postgres`, `SHARED_ASYNC`, `SHARED_THREAD`, and 64-row batch end) | Python | Yes (`default-bounds`) |
 | L2 | Worker `SIGKILL` during finalize commit (verified live row pre-kill, exit `137`) | Python | No |
-| L3 | Downstream `reset_peer` during 20-task claim burst | Python | No |
+| L3 | Downstream `reset_peer` during 20-task claim burst (`unstarted-is-not-a-crash/lost-claim-reply`) | Python | No |
+| L3-start | Downstream `reset_peer` (`toxicity=0.5`) hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/lost-start-reply`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Python | No |
 | L4 | PostgreSQL container restart mid-flight across 8 diamond workflows | Python | No |
 | L5 | `SIGSTOP` worker parent PID only (`init: true` + Exec API; `ISOLATED` retryable & default policy, `SHARED_ASYNC`, and `SHARED_THREAD` children kept running) past stale threshold, then `SIGCONT` | Python | Yes |
 | L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) and frozen PostgreSQL server (`docker pause postgres`) | Python | Yes (`default-bounds`) |
@@ -23,7 +24,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |
 | L37-rust-L2 / L37-ts-L2 | Rust and TypeScript worker images: `SIGKILL` during finalize commit (`task-end-survives-outage/kill-in-finalize`) | Rust, TypeScript | No |
-| L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/clients`; expected RED until `horsies_release_unstarted_attempt` merges) | Rust, TypeScript | No |
+| L37-rust-L3-start / L37-ts-L3-start | Rust and TypeScript worker images: downstream `reset_peer` hitting `horsies_start_attempt` reply after commit (`unstarted-is-not-a-crash/clients`); proven via `horsies_finalize_unstarted_released_total{from="running"} >= 1` and `claim_count >= 2` | Rust, TypeScript | No |
 | L37-rust-L3-claim / L37-ts-L3-claim | Rust and TypeScript worker images: downstream `reset_peer` on `claim_pass` reply (`unstarted-is-not-a-crash/lost-claim-reply-clients`) | Rust, TypeScript | No |
 | L37-rust-L5 / L37-ts-L5 | Rust and TypeScript worker images: parent `SIGSTOP` with live children across all execution modes (`no-overlapping-attempts/clients`) | Rust, TypeScript | No |
 | L38 | Worker parent `SIGKILL` after workflow phase-1 commit, before phase-2 (held by upstream latency toxic); peer reaper recovers after grace | Python | No |
@@ -83,6 +84,12 @@ Select with `FAULT_PROFILE`:
   `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`,
   and `database_outage_tolerance=tolerate(60 s, 256 MiB)`. The regain bound is
   95 s and the owner-gone span 110 s.
+  - **Calibrated `default-bounds` `L44-silent-peer` (`GREEN`):**
+    `server_keepalive_off` holds the advisory lock past recovery and recovers
+    at `300.01s` (within `[270s, 330s]`); `server_keepalive_on` releases the
+    lock at `8.68s` (`<= 21.0s`) and recovers at `119.93s` (within
+    `[75s, 156s]`, `180.08s` faster than OFF), with `exit=79` and zero
+    overlapping attempts.
   - **Known interim on `default-bounds` L7:** until the reaper reads each
     owner's recorded bound from its liveness row (a later product PR), the
     reaper still uses compiled `OWNER_GONE_SPAN = 75 s`, which is shorter than

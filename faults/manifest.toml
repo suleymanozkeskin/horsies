@@ -497,9 +497,10 @@ cell = "unstarted-is-not-a-crash/lost-start-reply"
 guarantee = "unstarted-is-not-a-crash"
 client = "python"
 runner = "harness-row"
-id = "L3"
+id = "L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
+note = "Lost horsies_start_attempt reply (net.reset after commit); proven via horsies_finalize_unstarted_released_total{from=\"running\"} >= 1 and claim_count >= 2"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/lost-claim-reply"
@@ -565,7 +566,7 @@ runner = "harness-row"
 id = "L37-rust-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost horsies_start_attempt reply (net.reset after commit); RED until horsies_release_unstarted_attempt merges"
+note = "Lost horsies_start_attempt reply (net.reset after commit); proven via horsies_finalize_unstarted_released_total{from=\"running\"} >= 1 and claim_count >= 2"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/clients"
@@ -575,7 +576,7 @@ runner = "harness-row"
 id = "L37-ts-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost horsies_start_attempt reply (net.reset after commit); RED until horsies_release_unstarted_attempt merges"
+note = "Lost horsies_start_attempt reply (net.reset after commit); proven via horsies_finalize_unstarted_released_total{from=\"running\"} >= 1 and claim_count >= 2"
 
 [[entry]]
 cell = "unstarted-is-not-a-crash/lost-claim-reply-clients"
