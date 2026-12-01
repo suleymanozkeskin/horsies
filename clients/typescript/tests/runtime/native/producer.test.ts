@@ -23,6 +23,7 @@ function testApp(schemaMode: SchemaMode = "MIGRATE_AND_VALIDATE"): Horsies {
   const created = Horsies.create({
     database: { databaseUrl: { kind: "value", value: testDatabaseUrl() } },
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     tasks: [ping],
     schemaMode,
   });

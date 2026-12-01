@@ -77,6 +77,13 @@ pub use crate::workflow::*;
 
 pub use horsies_macros::{blocking_task, task, WorkflowInput};
 
+/// The app key horizon of the unit tests' app configs: one day.
+#[cfg(test)]
+pub(crate) const TEST_KEY_HORIZON: KeyHorizon = match KeyHorizon::from_days(1) {
+    Ok(horizon) => horizon,
+    Err(_) => panic!("one day is a key horizon"),
+};
+
 /// Paths that the expansions of the `horsies` macros name. Not API.
 #[doc(hidden)]
 pub mod __private {

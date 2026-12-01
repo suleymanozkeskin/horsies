@@ -432,6 +432,7 @@ from horsies.core.models.schedule import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(...),
     schedule=ScheduleConfig(
         enabled=True,

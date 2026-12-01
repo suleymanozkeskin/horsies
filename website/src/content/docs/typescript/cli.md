@@ -26,6 +26,7 @@ import { cli, Horsies, OutageTolerance } from "horsies";
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { default: { isolated: { kind: "isolatedChildren", count: 2 } } },
   tasks: [],
 });
@@ -106,9 +107,13 @@ ok: all validations passed
   declared error codes: none
   after a worker crash (WORKER_CRASHED):
     greet: ends FAILED on a crash; a crash is never retried
+  idempotency key horizon: 1 d (app)
+    greet: 1 d (app)
 ```
 
 After the declared error codes, the text has one crash rule line for each listed task, in task name order, as the Python and Rust clients print it. The core gives each line from the stored options of the task. A task with no retry policy, or one whose `retryFor` does not list `WORKER_CRASHED`, ends `FAILED` on a crash. A task that lists it prints `retried after a crash, at most N attempts`, where N is the retries plus one. The section is absent when the app lists no task.
+
+Then the text has the app's [key horizon](/horsies/typescript/tasks/sending-tasks/#the-key-horizon) and the key horizon of each listed task, in task name order: the horizon in its largest whole unit (`d`, `h`, `min`, `s`, else `µs`), then its source: `(task)` for a task that declares `idempotencyKeyHorizon`, `(app)` for a task that takes the app's. The core writes each horizon. The app's line is there also when the app lists no task.
 
 A refused check writes its report on stderr and exits with code 1:
 

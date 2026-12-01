@@ -1,6 +1,7 @@
 """Custom-queue app instance for e2e tests."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 
@@ -18,6 +19,7 @@ DB_URL = e2e_database_url()
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name='high', priority=1, max_concurrency=5),

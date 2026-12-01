@@ -1,6 +1,7 @@
 """Tests for task discovery: discover_tasks(), expand_module_globs(), get_discovered_task_modules()."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 import uuid
@@ -27,6 +28,7 @@ def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url="postgresql://test:test@localhost/test"),
         )
     )
@@ -542,6 +544,7 @@ def _pgbouncer_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url="postgresql://test:test@pooler/test",
                 session_database=SessionDatabaseSeparate(url="postgresql://test:test@direct/test"),

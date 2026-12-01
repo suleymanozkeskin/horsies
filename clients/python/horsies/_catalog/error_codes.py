@@ -346,6 +346,16 @@ class HorsiesErrorCode(StrEnum):
     does not decode.
     """
 
+    KEY_HORIZON_INVALID = 'HRS-233'
+    """An idempotency key horizon is outside its bound: below 1
+    microsecond, not a whole number of microseconds, or above 1825 days.
+    """
+
+    KEY_HORIZON_ABOVE_RETENTION = 'HRS-234'
+    """The key horizon of a task (declared on the task, or the app's) is
+    above the retention period of the task's history record.
+    """
+
     TASK_NOT_REGISTERED = 'HRS-300'
     """The task is not registered."""
 

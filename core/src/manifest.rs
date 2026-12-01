@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
-use crate::core::history::identity::keys::IDEMPOTENCY_WINDOW_DEFAULT_MICROS;
 use crate::core::{mask_database_url, PostgresConfig};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
 
@@ -31,12 +30,6 @@ pub const PRODUCER_MANIFEST_VERSION: u32 = 1;
 
 /// Largest connection count of one pool (`pool_size` and `max_overflow`).
 pub const MAX_POOL_CONNECTIONS: u32 = 10_000;
-
-/// Largest idempotency key reservation window: 30 days, in microseconds
-/// (Python `core/history/identity/keys.py`, "greater than 0, at most 30 days").
-/// A microsecond is the resolution of Python's `timedelta` and of
-/// PostgreSQL's `interval`, so every window that Python accepts has a form.
-pub const MAX_RESERVATION_WINDOW_MICROS: u64 = 30 * 24 * 60 * 60 * 1_000_000;
 
 /// The manifest of a process that sends tasks and reads their state.
 #[derive(
@@ -308,7 +301,8 @@ pub enum SchemaMode {
     AssumeInitialized,
 }
 
-/// Send policy of a handle.
+/// Send policy of a handle. The key horizon of a keyed send is not a
+/// policy of the handle: each send carries its own (`SendKey`).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
 )]
@@ -316,70 +310,6 @@ pub enum SchemaMode {
 pub struct SendManifest {
     /// Keep the rerun input at enqueue when the task does not choose.
     pub retain_rerun_input_default: bool,
-    /// The reservation window of a keyed send, in microseconds.
-    pub idempotency_reservation_window: ReservationWindowMicros,
-}
-
-/// The idempotency key reservation window, 1 microsecond to 30 days, in
-/// microseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u64", into = "u64")]
-pub struct ReservationWindowMicros(u64);
-
-impl ReservationWindowMicros {
-    /// The reservation window of a keyed send when nothing sets one: 24
-    /// hours ([`IDEMPOTENCY_WINDOW_DEFAULT_MICROS`], the window of the
-    /// broker). Every producer manifest of an app holds it.
-    #[allow(
-        clippy::cast_sign_loss,
-        reason = "the assertions below prove the value positive"
-    )]
-    pub const DEFAULT: Self = {
-        // The assertion keeps the cast exact and the value inside the bounds.
-        assert!(IDEMPOTENCY_WINDOW_DEFAULT_MICROS > 0);
-        assert!(IDEMPOTENCY_WINDOW_DEFAULT_MICROS as u64 <= MAX_RESERVATION_WINDOW_MICROS);
-        Self(IDEMPOTENCY_WINDOW_DEFAULT_MICROS as u64)
-    };
-
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    /// The window as the duration type of the broker, exact to the
-    /// microsecond.
-    pub fn as_duration(self) -> chrono::Duration {
-        let micros = i64::try_from(self.0)
-            .expect("a window of at most 30 days fits an i64 count of microseconds");
-        chrono::Duration::microseconds(micros)
-    }
-}
-
-impl TryFrom<u64> for ReservationWindowMicros {
-    type Error = String;
-
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        match value {
-            1..=MAX_RESERVATION_WINDOW_MICROS => Ok(Self(value)),
-            _ => Err(format!(
-                "the reservation window must be from 1 to {MAX_RESERVATION_WINDOW_MICROS} \
-                 microseconds"
-            )),
-        }
-    }
-}
-
-impl From<ReservationWindowMicros> for u64 {
-    fn from(window: ReservationWindowMicros) -> Self {
-        window.0
-    }
-}
-
-impl ManifestValue for ReservationWindowMicros {
-    const VALUE_TYPE: ValueType = ValueType::Int(IntBound {
-        name: "RESERVATION_WINDOW_MICROS",
-        min: 1,
-        max: MAX_RESERVATION_WINDOW_MICROS,
-    });
 }
 
 impl DatabaseManifest {
@@ -469,11 +399,7 @@ fn refusal_cause(error: &serde_json::Error) -> String {
 mod tests {
     use super::*;
 
-    /// One day and one minute, in microseconds.
-    const DAY_MICROS: u64 = 86_400_000_000;
-    const MINUTE_MICROS: u64 = 60_000_000;
-
-    fn manifest_text(session: &str, window: u64) -> String {
+    fn manifest_text(session: &str) -> String {
         format!(
             r#"{{
                 "manifest_version": 1,
@@ -497,8 +423,7 @@ mod tests {
                 }},
                 "schema": "MIGRATE_AND_VALIDATE",
                 "send": {{
-                    "retain_rerun_input_default": false,
-                    "idempotency_reservation_window": {window}
+                    "retain_rerun_input_default": false
                 }}
             }}"#
         )
@@ -506,14 +431,11 @@ mod tests {
 
     #[test]
     fn a_complete_manifest_parses() {
-        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, DAY_MICROS);
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#);
         let manifest = parse_producer_manifest(&text).expect("the manifest is complete");
         assert_eq!(manifest.manifest_version, ManifestVersion::CURRENT);
         assert_eq!(manifest.schema, SchemaMode::MigrateAndValidate);
-        assert_eq!(
-            manifest.send.idempotency_reservation_window.get(),
-            DAY_MICROS
-        );
+        assert!(!manifest.send.retain_rerun_input_default);
         let config = manifest.database.to_postgres_config(false);
         assert_eq!(
             config.session_database,
@@ -526,7 +448,7 @@ mod tests {
     /// The manifest text with its database section changed by `change`.
     fn changed_manifest(change: impl FnOnce(&mut serde_json::Value)) -> String {
         let mut value: serde_json::Value =
-            serde_json::from_str(&manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, 60))
+            serde_json::from_str(&manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#))
                 .expect("the test manifest is JSON");
         change(&mut value["database"]);
         value.to_string()
@@ -567,7 +489,6 @@ mod tests {
     fn a_separate_session_url_reaches_the_broker_config() {
         let text = manifest_text(
             r#"{"kind": "SEPARATE", "url": "postgresql://user:secret@direct:5432/db"}"#,
-            MINUTE_MICROS,
         );
         let manifest = parse_producer_manifest(&text).expect("the manifest is complete");
         let config = manifest.database.to_postgres_config(true);
@@ -583,7 +504,7 @@ mod tests {
     #[test]
     fn both_pre_ping_fields_take_the_resolved_pre_ping() {
         for (text_value, resolved) in [("true", true), ("false", false)] {
-            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, 60).replacen(
+            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
                 "\"pool_pre_ping\": true",
                 &format!("\"pool_pre_ping\": {text_value}"),
                 1,
@@ -597,7 +518,7 @@ mod tests {
 
     #[test]
     fn an_unknown_field_is_refused_with_its_path() {
-        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, MINUTE_MICROS).replacen(
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
             "\"echo\": false",
             "\"echo\": false, \"extra\": 1",
             1,
@@ -608,7 +529,7 @@ mod tests {
 
     #[test]
     fn a_missing_field_is_refused() {
-        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, MINUTE_MICROS).replacen(
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
             "\"pool_recycle\": {\"kind\": \"AFTER_SECONDS\", \"seconds\": 1800},",
             "",
             1,
@@ -619,7 +540,7 @@ mod tests {
 
     /// The manifest text with one database field set to `value`.
     fn with_database_field(field: &str, value: &str) -> String {
-        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, MINUTE_MICROS);
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#);
         let start = text
             .find(&format!("\"{field}\": "))
             .unwrap_or_else(|| panic!("{field} is in the manifest text"));
@@ -730,7 +651,7 @@ mod tests {
 
     #[test]
     fn another_manifest_version_is_refused() {
-        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, MINUTE_MICROS).replacen(
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
             "\"manifest_version\": 1",
             "\"manifest_version\": 2",
             1,
@@ -739,32 +660,18 @@ mod tests {
         assert_eq!(refused.field_path, "manifest_version");
     }
 
+    /// The send section holds no reservation window: each keyed send
+    /// carries its own key horizon. A manifest with the old field is a
+    /// defect of its client and is refused by name.
     #[test]
-    fn a_window_outside_its_bound_is_refused() {
-        for window in [0, MAX_RESERVATION_WINDOW_MICROS + 1] {
-            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, window);
-            let refused = parse_producer_manifest(&text).expect_err("a window outside 1..=30 days");
-            assert_eq!(refused.field_path, "send.idempotency_reservation_window");
-        }
-    }
-
-    #[test]
-    fn a_window_keeps_its_microseconds() {
-        // Python's window is a `timedelta`; 1.5 s and 1 microsecond are valid
-        // windows (`validate_reservation_window`).
-        for (window, duration) in [
-            (1, chrono::Duration::microseconds(1)),
-            (1_500_000, chrono::Duration::milliseconds(1_500)),
-            (MAX_RESERVATION_WINDOW_MICROS, chrono::Duration::days(30)),
-        ] {
-            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, window);
-            let manifest = parse_producer_manifest(&text).expect("a window inside its bound");
-            assert_eq!(manifest.send.idempotency_reservation_window.get(), window);
-            assert_eq!(
-                manifest.send.idempotency_reservation_window.as_duration(),
-                duration
-            );
-        }
+    fn a_send_section_with_a_reservation_window_is_refused() {
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
+            "\"retain_rerun_input_default\": false",
+            "\"retain_rerun_input_default\": false, \"idempotency_reservation_window\": 60000000",
+            1,
+        );
+        let refused = parse_producer_manifest(&text).expect_err("the window field is gone");
+        assert_eq!(refused.field_path, "send.idempotency_reservation_window");
     }
 
     #[test]
@@ -774,12 +681,11 @@ mod tests {
             ("OBSERVE_ONLY", SchemaMode::ObserveOnly),
             ("ASSUME_INITIALIZED", SchemaMode::AssumeInitialized),
         ] {
-            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, MINUTE_MICROS)
-                .replacen(
-                    "\"schema\": \"MIGRATE_AND_VALIDATE\"",
-                    &format!("\"schema\": \"{wire}\""),
-                    1,
-                );
+            let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
+                "\"schema\": \"MIGRATE_AND_VALIDATE\"",
+                &format!("\"schema\": \"{wire}\""),
+                1,
+            );
             let manifest = parse_producer_manifest(&text).expect("a known schema mode");
             assert_eq!(manifest.schema, mode);
         }
@@ -787,7 +693,7 @@ mod tests {
 
     #[test]
     fn a_refusal_never_holds_the_url_password() {
-        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, MINUTE_MICROS).replacen(
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#).replacen(
             "\"pool_size\": 30",
             "\"pool_size\": \"postgresql://u:secret@h/d\"",
             1,
@@ -801,7 +707,7 @@ mod tests {
     fn trailing_text_after_the_manifest_is_refused() {
         let text = format!(
             "{} []",
-            manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, MINUTE_MICROS)
+            manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#)
         );
         let refused = parse_producer_manifest(&text).expect_err("trailing text is refused");
         assert_eq!(refused.field_path, ".");
@@ -809,7 +715,7 @@ mod tests {
 
     #[test]
     fn the_debug_form_masks_the_password() {
-        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#, MINUTE_MICROS);
+        let text = manifest_text(r#"{"kind": "SAME_AS_DATABASE_URL"}"#);
         let manifest = parse_producer_manifest(&text).expect("the manifest is complete");
         assert!(!format!("{manifest:?}").contains("secret"));
     }

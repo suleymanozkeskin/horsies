@@ -186,6 +186,7 @@ export function instanceConfig(instance: Instance, connection: Connection): AppC
   const base = {
     database: brokerOf(connection),
     databaseOutageTolerance: OutageTolerance.none(),
+    idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     workerProfiles: workerProfiles(instance),
   };
 

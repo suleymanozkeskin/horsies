@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::EnqueueRetention;
+use crate::core::history::identity::key_horizon::{KeyHorizon, SendKey};
 use crate::error_catalog::{
     ErrorEnum, ExceptionCause, ExceptionValue, RecordFieldValue, RecordValue,
 };
@@ -77,12 +78,33 @@ pub struct TaskSendPayload {
     pub good_until: Option<DateTime<Utc>>,
     pub enqueue_delay_seconds: Option<i64>,
     pub task_options: Option<String>,
-    pub idempotency_key: Option<String>,
+    /// The idempotency key of the send and its resolved horizon, or `None`
+    /// for an unkeyed send. A resend claims with the same key and horizon.
+    pub idempotency_key: Option<SentKey>,
     /// The retention of the send: the default class, forever or a period.
     pub retention: crate::core::config::EnqueueRetention,
 }
 
+/// The idempotency key of a sent task and the horizon that its send
+/// resolved (the key's, else the task's, else the app's). Frozen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentKey {
+    pub key: String,
+    pub horizon: KeyHorizon,
+}
+
 impl TaskSendPayload {
+    /// The key of the send, as [`crate::CheckedSend::check`] takes it.
+    pub fn send_key(&self) -> SendKey<'_> {
+        match &self.idempotency_key {
+            None => SendKey::Unkeyed,
+            Some(sent) => SendKey::Keyed {
+                key: &sent.key,
+                horizon: sent.horizon,
+            },
+        }
+    }
+
     /// The fields of the Python record `TaskSendPayload`
     /// (`error_catalog::TASK_SEND_PAYLOAD`), by name, in the record's order.
     /// The input is its text (Python's `None` stores the same `{}`), and
@@ -117,7 +139,17 @@ impl TaskSendPayload {
             ),
             field(
                 "idempotency_key",
-                RecordValue::OptionalStr(self.idempotency_key.as_deref()),
+                RecordValue::OptionalStr(
+                    self.idempotency_key.as_ref().map(|sent| sent.key.as_str()),
+                ),
+            ),
+            field(
+                "idempotency_key_horizon_micros",
+                RecordValue::OptionalInt(
+                    self.idempotency_key
+                        .as_ref()
+                        .map(|sent| sent.horizon.micros_as_i64()),
+                ),
             ),
             field(
                 "retention_class_key",
@@ -443,7 +475,7 @@ impl ExceptionCause for EnqueueFailureCause {
 /// The send error for a failed enqueue, by Python's rule
 /// (`clients/python/horsies/core/task_decorator.py:1248-1310`):
 /// - a refusal of the input, the options or the call (`EnqueueContract`,
-///   `Serialization`, `InvalidIdempotencyReservationWindow`) is
+///   `Serialization`) is
 ///   `VALIDATION_FAILED`, not retryable;
 /// - a task id that exists with another command or key is
 ///   `PAYLOAD_MISMATCH`;
@@ -468,12 +500,10 @@ pub fn send_error_from_enqueue(
             message,
             cause: BrokerRefusalCause::of_enqueue_refusal(&refusal.cause),
         },
-        BrokerError::Serialization(_) | BrokerError::InvalidIdempotencyReservationWindow(_) => {
-            TaskSendError::ValidationFailed {
-                message,
-                cause: BrokerRefusalCause::Check,
-            }
-        }
+        BrokerError::Serialization(_) => TaskSendError::ValidationFailed {
+            message,
+            cause: BrokerRefusalCause::Check,
+        },
         BrokerError::EnqueueConflictUnverifiable { .. } => TaskSendError::EnqueueFailed {
             task_id,
             payload: Box::new(payload),
@@ -688,7 +718,6 @@ mod tests {
                     label: "idempotency key",
                 }),
             )),
-            BrokerError::InvalidIdempotencyReservationWindow("0s".to_owned()),
         ] {
             let error = send_error_from_enqueue(Uuid::from_u128(1), sample_payload(), &refusal);
             assert_eq!(
@@ -1032,9 +1061,8 @@ mod tests {
         use crate::core::history::enqueue::{EnqueuePreparationError, SendPart};
         use crate::core::history::identity::keys::IdempotencyKeyError;
 
-        let errors: [fn() -> BrokerError; 6] = [
+        let errors: [fn() -> BrokerError; 5] = [
             || BrokerError::Serialization(serde_json::from_str::<u8>("x").expect_err("not JSON")),
-            || BrokerError::InvalidIdempotencyReservationWindow("0s".to_owned()),
             || {
                 BrokerError::EnqueueContract(EnqueueRefusal::by_rule(
                     SendPart::TaskOptions,
@@ -1291,11 +1319,10 @@ mod tests {
     }
 
     /// Python: `NoCause()` for a check of the core: a rule that refused a
-    /// value that reads, a value that does not serialize, a reservation
-    /// window out of range.
+    /// value that reads, a value that does not serialize.
     #[test]
     fn a_check_of_the_core_is_no_cause() {
-        let checks: [fn() -> BrokerError; 3] = [
+        let checks: [fn() -> BrokerError; 2] = [
             || {
                 BrokerError::EnqueueContract(crate::broker::EnqueueRefusal::by_rule(
                     crate::core::history::enqueue::SendPart::TaskOptions,
@@ -1303,7 +1330,6 @@ mod tests {
                 ))
             },
             || BrokerError::Serialization(serde_json::from_str::<u8>("x").expect_err("not JSON")),
-            || BrokerError::InvalidIdempotencyReservationWindow("0s".to_owned()),
         ];
         for error in checks {
             assert_eq!(

@@ -47,7 +47,7 @@ function recordingOutput(): CommandOutput & { readonly out: string[]; readonly e
 }
 
 const REPORT = checkReport("check", refusal("HRS-300", "tasks[0] ping", "no implementation", []), []);
-const PASSED: CheckOutcome = { kind: "passed", passed: { taskCount: 1, declaredErrorCodes: new Map(), crashRules: new Map() } };
+const PASSED: CheckOutcome = { kind: "passed", passed: { taskCount: 1, declaredErrorCodes: new Map(), crashRules: new Map(), keyHorizons: { app: "1 d (app)", tasks: new Map() } } };
 
 describe("the worker command", () => {
   test("no flag: no profile, INFO, no metrics endpoint", () => {
@@ -197,7 +197,7 @@ describe("the check command", () => {
   });
 
   test("the live steps map a core refusal; a passing live check keeps the summary", async () => {
-    const passed = { taskCount: 1, declaredErrorCodes: new Map(), crashRules: new Map() };
+    const passed = { taskCount: 1, declaredErrorCodes: new Map(), crashRules: new Map(), keyHorizons: { app: "1 d (app)", tasks: new Map() } };
     const refusedByCore = new RuntimeStartFailed({ cause: "no threads" });
 
     assert.deepEqual(
@@ -211,7 +211,7 @@ describe("the check command", () => {
 
   test("another throw of the live steps passes on", async () => {
     await assert.rejects(
-      liveSteps({ taskCount: 0, declaredErrorCodes: new Map(), crashRules: new Map() }, async () => {
+      liveSteps({ taskCount: 0, declaredErrorCodes: new Map(), crashRules: new Map(), keyHorizons: { app: "1 d (app)", tasks: new Map() } }, async () => {
         throw new RangeError("not a core refusal");
       }),
       RangeError,

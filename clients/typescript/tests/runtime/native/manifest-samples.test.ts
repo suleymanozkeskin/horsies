@@ -62,7 +62,7 @@ const PRODUCER_SAMPLE: ProducerManifest = {
     tcp_user_timeout: { kind: "AFTER", milliseconds: 30_000 },
   },
   schema: "OBSERVE_ONLY",
-  send: { retain_rerun_input_default: true, idempotency_reservation_window: 2_592_000_000_000 },
+  send: { retain_rerun_input_default: true },
 };
 
 /** One pattern of each kind of the generated pattern union. */
@@ -152,6 +152,7 @@ const WORKFLOW_SAMPLE: WorkflowSpecData = {
 const WORKER_CONFIG = JSON.stringify({
   database: { database_url: "postgresql://127.0.0.1:55432/horsies" },
   database_outage_tolerance: { kind: "tolerate", duration_ms: 60_000, held_results_budget_bytes: 268_435_456 },
+  idempotency_key_horizon_micros: 86_400_000_000,
   worker_profiles: { io: { isolated: { kind: "isolated_children", count: 1 } } },
 });
 

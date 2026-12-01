@@ -70,14 +70,7 @@ Rules:
 | Same key, same command | The handle of the first task. The handle does not show that it was a repeat |
 | Same key, different command | An idempotency key conflict that names the first task |
 
-The key holds as long as its task is live (`PENDING`, `CLAIMED` or `RUNNING`). When the task reaches a terminal state, a reservation window starts. During the window, the key still returns the first task or a conflict. After the window, the key is free for a new request.
-
-| Window | Value |
-| ------ | ----- |
-| Default | 24 hours |
-| Maximum | 30 days (inclusive) |
-
-The Python client sets the window on the broker ([Make a Send Repeatable](/horsies/tasks/sending-tasks/#make-a-send-repeatable)). The Rust client uses the default. The TypeScript client uses the default for a send: its config has no field for the window. A TypeScript rerun takes its own window in `RerunEnqueuePolicy.reservationWindow`, more than 0 and at most 30 days ([Rerun](/horsies/typescript/operations/rerun/)).
+The key holds as long as its task is live (`PENDING`, `CLAIMED` or `RUNNING`). When the task reaches a terminal state, the key horizon starts. During the horizon, the key still returns the first task or a conflict. After the horizon, the key is free for a new request. The horizon is the key's, else the task's, else the app's ([The Key Horizon](/horsies/tasks/sending-tasks/#the-key-horizon)). A TypeScript rerun takes its own window in `RerunEnqueuePolicy.reservationWindow`, more than 0 and at most 30 days ([Rerun](/horsies/typescript/operations/rerun/)).
 
 The command compared on a repeat includes the task name, queue, priority, kwargs, `good_until`, delay and task options. A repeat with changed kwargs is a conflict, not a replay.
 

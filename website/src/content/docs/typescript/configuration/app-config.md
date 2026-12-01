@@ -23,6 +23,7 @@ const sendReceipt = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [sendReceipt],
 });
 
@@ -61,7 +62,7 @@ export const app = created.value;
 
 ## HorsiesConfig
 
-`HorsiesConfig` is `AppConfigInput` with the contract lists. Only `database.databaseUrl`, `databaseOutageTolerance` and `tasks` are required. A field that the config leaves out has the core's default, which the Python and Rust clients have too. The meaning, the default and the range of each field are on the shared pages.
+`HorsiesConfig` is `AppConfigInput` with the contract lists. Only `database.databaseUrl`, `databaseOutageTolerance`, `idempotencyKeyHorizon` and `tasks` are required. A field that the config leaves out has the core's default, which the Python and Rust clients have too. The meaning, the default and the range of each field are on the shared pages.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -71,6 +72,7 @@ export const app = created.value;
 | `schedule` | `ScheduleSection` | [Schedules](#schedules), [Schedule Config](/horsies/typescript/scheduling/schedule-config/) |
 | `database` | `DatabaseConfigInput` | [Database](#database), [Broker Config](/horsies/configuration/broker-config/) |
 | `databaseOutageTolerance` | `OutageTolerance`: `OutageTolerance.none()` or `OutageTolerance.tolerate({ durationMs, heldResultsBudget })`. Required, no default | [Database Outage Tolerance](#database-outage-tolerance) |
+| `idempotencyKeyHorizon` | `Temporal.Duration`: how long an idempotency key holds its task after the end of that task, for every keyed send of the app. Days and smaller units, 1 microsecond to 1825 days. Required, no default | [The Key Horizon](/horsies/typescript/tasks/sending-tasks/#the-key-horizon) |
 | `clusterWideCap` | `ClusterCapSetting`: `{ kind: "clusterCap", tasks }` or `{ kind: "noClusterCap" }` (the default) | [Concurrency](/horsies/workers/concurrency/#cluster-level-cluster_wide_cap) |
 | `claim` | `ClaimMode` | [Claim Mode](#claim-mode) |
 | `maxClaimRenewAgeMs` | `number` | [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) |
@@ -144,6 +146,7 @@ export const pooledConfig: AppConfigInput = {
     },
   },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
 };
 ```
 
@@ -163,6 +166,7 @@ export const created = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   // The workers ride through an outage of up to 60 s and hold up to 256 MiB of finished results.
   databaseOutageTolerance: OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) }),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: {
     // The workers of this profile hold up to 64 MiB of finished results.
     images: { isolated: { kind: "isolatedChildren", count: 4 }, heldResultsBudget: ByteSize.mebibytes(64) },
@@ -230,6 +234,7 @@ export const queued = Horsies.create({
   ],
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [chargeCard, buildReport],
 });
 ```
@@ -352,6 +357,7 @@ const buildReport = defineTask({ name: "build_report", input: { format: h.string
 export const scheduled = Horsies.create({
   database: { databaseUrl: { kind: "fromEnv", name: "DATABASE_URL" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [buildReport],
   schedule: {
     schedules: [
@@ -421,6 +427,8 @@ A log sink function gets the records, so the format does not apply to it.
 | `HRS-229` | A fail-closed window below the regain overhead of a worker (at the worker start) |
 | `HRS-230` | `databaseOutageTolerance.durationMs`, `databaseOutageTolerance.heldResultsBudget` or a profile `heldResultsBudget` outside its bound |
 | `HRS-231` | A profile `heldResultsBudget` while the app declares `OutageTolerance.none()` |
+| `HRS-233` | `idempotencyKeyHorizon` of the config or of a task outside 1 microsecond to 1825 days, or not a `Temporal.Duration` in days and smaller units |
+| `HRS-234` | The key horizon of a task (its own, else the app's) above the retention period of its queue's history class |
 | `HRS-301` | A task contract listed twice, or two contracts with one task name |
 
 The full list of codes is on [Errors Reference](/horsies/tasks/errors/).

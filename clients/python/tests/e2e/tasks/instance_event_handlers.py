@@ -7,6 +7,7 @@ variable `HANDLER_OUT_ENV` names: the hook `started <pid>`, the handler
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 from typing import Final
@@ -33,6 +34,7 @@ DB_URL = e2e_database_url()
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=SecretStr(DB_URL),

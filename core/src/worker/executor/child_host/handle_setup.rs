@@ -13,18 +13,17 @@ use super::host::{
     kept_open_of, pool_of, OwnWritesPool, CHILD_POOL_CHECKOUT_WAIT_SECONDS, CHILD_POOL_MAX_AGE,
 };
 use crate::broker::PoolProfile;
-use crate::core::history::identity::keys::IDEMPOTENCY_WINDOW_DEFAULT_MICROS;
 use crate::manifest::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
-    ReservationWindowMicros, SchemaMode, SendManifest, SessionDatabase, WholeSeconds,
+    SchemaMode, SendManifest, SessionDatabase, WholeSeconds,
 };
 use crate::worker::executor::protocol::{InitFrame, ServerSessions};
 
 /// What the core handle of a worker's child connects with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildHandleSetup {
-    /// The producer manifest of the child's pool. Its send section is the
-    /// producer default: the child handle sends no task.
+    /// The producer manifest of the child's pool. The child handle sends no
+    /// task.
     pub manifest: ProducerManifest,
     /// The pool of the child kind: `min_size` connections kept open, and
     /// with `check` a ping of every pooled connection at checkout.
@@ -62,10 +61,6 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, HandlerC
             true,
         ),
     };
-    let window = u64::try_from(IDEMPOTENCY_WINDOW_DEFAULT_MICROS)
-        .ok()
-        .and_then(|micros| ReservationWindowMicros::try_from(micros).ok())
-        .expect("the default reservation window is inside its bounds");
     Ok(ChildHandleSetup {
         manifest: ProducerManifest {
             manifest_version: ManifestVersion::CURRENT,
@@ -85,7 +80,6 @@ pub fn child_handle_setup(init: &InitFrame) -> Result<ChildHandleSetup, HandlerC
             schema: SchemaMode::AssumeInitialized,
             send: SendManifest {
                 retain_rerun_input_default: false,
-                idempotency_reservation_window: window,
             },
         },
         profile: PoolProfile::Child {

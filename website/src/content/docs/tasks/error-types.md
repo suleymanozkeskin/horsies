@@ -417,12 +417,14 @@ The library default `UNHANDLED_EXCEPTION` is intentionally a built-in code and i
 Example collision that `horsies check` catches:
 
 ```python
+from datetime import timedelta
 from horsies import OutageTolerance
 from pydantic import SecretStr
 
 app = Horsies(
     config=AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(database_url=SecretStr('postgresql://...')),
         # HRS-212: 'DATABASE_ERROR' collides with OperationalCode.DATABASE_ERROR
         exception_mapper={ValueError: 'DATABASE_ERROR'},

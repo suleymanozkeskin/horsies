@@ -27,6 +27,12 @@ pub(crate) use log_capture::{CapturedEvent, LogCapture};
 /// digit only in a redirection ("Bad fd number"); bash takes any.
 pub(crate) const SCRIPT_SHELL: &str = "/bin/bash";
 
+/// The app key horizon of the tests' app configs: one day.
+pub(crate) const TEST_KEY_HORIZON: crate::KeyHorizon = match crate::KeyHorizon::from_days(1) {
+    Ok(horizon) => horizon,
+    Err(_) => panic!("one day is a key horizon"),
+};
+
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 

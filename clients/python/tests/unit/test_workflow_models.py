@@ -2165,6 +2165,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2196,6 +2197,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2225,6 +2227,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2256,6 +2259,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2286,6 +2290,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2313,6 +2318,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2338,6 +2344,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2364,6 +2371,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2393,6 +2401,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2438,6 +2447,7 @@ class TestWorkflowDefinition:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test'
                 ),
@@ -2468,6 +2478,7 @@ class TestWorkflowOutputTypeMismatch:
         return Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url='postgresql://test:test@localhost/test',
                 ),
@@ -2671,6 +2682,7 @@ class TestWorkflowDefinitionConfig:
         return Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://test:test@localhost/test'),
                 ),
@@ -3709,6 +3721,7 @@ def _minimal_app() -> Any:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://test:test@localhost/test'),
             ),

@@ -8,6 +8,7 @@ statement by its name (``enqueue_task``).
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from typing import Any, Final
 
@@ -61,7 +62,7 @@ async def test_failed_enqueue_hides_the_task_arguments(
 ) -> None:
     url = await make_database()
     config = PostgresConfig(database_url=SecretStr(_with_lock_timeout(url)))
-    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), queue_mode=QueueMode.DEFAULT, database=config))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), queue_mode=QueueMode.DEFAULT, database=config))
     broker = PostgresBroker(config)
     app._broker = broker  # pyright: ignore[reportPrivateUsage]
     broker.app = app

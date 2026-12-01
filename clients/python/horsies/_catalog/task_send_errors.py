@@ -37,6 +37,11 @@ class TaskSendPayload:
     # payload keeps the uncertain-commit resend keyed: a replayed send
     # claims with the same key it first sent.
     idempotency_key: str | None = None
+    # The key horizon that the send resolved, in microseconds: the key's,
+    # else the task's, else the app's. ``None`` exactly when
+    # ``idempotency_key`` is ``None``. A replayed send claims with the same
+    # horizon.
+    idempotency_key_horizon_micros: int | None = None
     # The retention class snapshotted at enqueue. ``None`` means forever,
     # so the field defaults to the immutable 30-day class rather than to
     # ``None``: a payload that never had the field set must not read as

@@ -31,6 +31,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from horsies import (
+    IdempotencyKey,
     MinResponsesAtLeast,
     PingTargetWorker,
     RerunCommand,
@@ -120,8 +121,14 @@ async def _send_one(send: Send) -> str:
         case SendForm.DIRECT:
             pass
     kwargs = dict(send.kwargs)
-    key = send.idempotency_key
+    key: str | IdempotencyKey | None = send.idempotency_key
+    if key is not None and send.key_horizon is not None:
+        key = IdempotencyKey(key, horizon=send.key_horizon)
     match send.task_name:
+        case 'parity.add_task_horizon':
+            sent = await parity.add_task_horizon.with_options(
+                idempotency_key=key,
+            ).send_async(a=_int(kwargs, 'a'), b=_int(kwargs, 'b'))
         case 'parity.add':
             sent = await parity.add.with_options(idempotency_key=key).send_async(
                 a=_int(kwargs, 'a'), b=_int(kwargs, 'b'),

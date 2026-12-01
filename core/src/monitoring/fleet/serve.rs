@@ -140,8 +140,7 @@ mod tests {
             },
             "schema": "ASSUME_INITIALIZED",
             "send": {
-                "retain_rerun_input_default": false,
-                "idempotency_reservation_window": 86400000000_u64
+                "retain_rerun_input_default": false
             }
         });
         let manifest =

@@ -12,10 +12,10 @@ tags: [rust, configuration, AppConfig, Horsies, SchemaMode]
 ## Build the App
 
 ```rust
-use horsies::{AppConfig, OutageTolerance, Horsies, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, ValidationReport};
 
 fn build_app() -> Result<Horsies, ValidationReport> {
-    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none());
+    let config = AppConfig::from_database_url("postgresql://app:secret@db.example.com:5432/horsies", OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"));
     Horsies::new(config)
 }
 ```
@@ -35,7 +35,7 @@ See [Database Config](/horsies/configuration/broker-config/#schema-initializatio
 
 ## AppConfig
 
-`AppConfig` is the core's one config schema, which the Python client reads too. `AppConfig::from_database_url(url, database_outage_tolerance)` builds it with every default but the outage tolerance, which has none. The meaning, the default and the range of each field are on the shared pages.
+`AppConfig` is the core's one config schema, which the Python client reads too. `AppConfig::from_database_url(url, database_outage_tolerance, idempotency_key_horizon)` builds it with every default but the outage tolerance and the key horizon, which have none. The meaning, the default and the range of each field are on the shared pages.
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -43,6 +43,7 @@ See [Database Config](/horsies/configuration/broker-config/#schema-initializatio
 | `custom_queues` | `Option<Vec<CustomQueueConfig>>` (`name`, `priority`, `max_concurrency`) | [Queue Modes](/horsies/concepts/queue-modes/) |
 | `database` | `PostgresConfig` | [Database Config](/horsies/configuration/broker-config/) |
 | `database_outage_tolerance` | `OutageTolerance` (`OutageTolerance::none()` or `OutageTolerance::tolerate(duration, held_results_budget)?`), required | [Database Outage Tolerance](#database-outage-tolerance) |
+| `idempotency_key_horizon` | `KeyHorizon` (`KeyHorizon::from_days(n)?` and the other `from_*` constructors), 1 µs to 1825 days, required. A `?` on a refused horizon in a function that returns `HorsiesError` gives `KEY_HORIZON_INVALID`. In JSON and TOML the key is `idempotency_key_horizon_micros`, a number of microseconds; a refused value names `KEY_HORIZON_INVALID` | [Send Options](/horsies/rust/tasks/sending-tasks/#send-options) |
 | `cluster_wide_cap` | `ClusterCapSetting::ClusterCap { tasks }` or `ClusterCapSetting::NoClusterCap` (default) | [Concurrency](/horsies/workers/concurrency/) |
 | `prefetch_buffer` | `u32` | [Concurrency](/horsies/workers/concurrency/) |
 | `claim_lease_ms` | `Option<u32>` | [Concurrency](/horsies/workers/concurrency/) |
@@ -56,7 +57,7 @@ See [Database Config](/horsies/configuration/broker-config/#schema-initializatio
 | `resend_on_transient_error` | `bool` | [Sending Tasks](/horsies/rust/tasks/sending-tasks/#resend-on-transient-errors) |
 
 ```rust
-use horsies::{AppConfig, OutageTolerance, CustomQueueConfig, Horsies, QueueMode, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, CustomQueueConfig, Horsies, QueueMode, ValidationReport};
 
 fn build_app(database_url: &str) -> Result<Horsies, ValidationReport> {
     let config = AppConfig {
@@ -65,7 +66,7 @@ fn build_app(database_url: &str) -> Result<Horsies, ValidationReport> {
             CustomQueueConfig { name: "critical".to_owned(), priority: 1, max_concurrency: None },
             CustomQueueConfig { name: "standard".to_owned(), priority: 50, max_concurrency: Some(10) },
         ]),
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none())
+        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
     };
     Horsies::new(config)
 }
@@ -102,7 +103,7 @@ The other fields have the names and the meanings of the [Database Config](/horsi
 Raise both values for a producer that sends at a high rate:
 
 ```rust
-use horsies::{AppConfig, OutageTolerance, Horsies, PostgresConfig, ValidationReport};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, PostgresConfig, ValidationReport};
 
 fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationReport> {
     let config = AppConfig {
@@ -111,7 +112,7 @@ fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationRepor
             max_overflow: 40,
             ..PostgresConfig::from_database_url(database_url)
         },
-        ..AppConfig::from_database_url(database_url, OutageTolerance::none())
+        ..AppConfig::from_database_url(database_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
     };
     Horsies::new(config)
 }
@@ -124,19 +125,19 @@ fn build_high_traffic_app(database_url: &str) -> Result<Horsies, ValidationRepor
 ```rust
 use std::time::Duration;
 
-use horsies::{AppConfig, ByteSize, OutageTolerance, OutageToleranceInvalid, WorkerProfile};
+use horsies::{AppConfig, ByteSize, KeyHorizon, OutageTolerance, OutageToleranceInvalid, WorkerProfile};
 
 fn tolerant(url: &str) -> Result<AppConfig, OutageToleranceInvalid> {
     // The worker rides through an outage of up to 60 s and holds up to 256 MiB
     // of finished results.
     let tolerance =
         OutageTolerance::tolerate(Duration::from_secs(60), ByteSize::from_mebibytes(256))?;
-    Ok(AppConfig::from_database_url(url, tolerance))
+    Ok(AppConfig::from_database_url(url, tolerance, KeyHorizon::from_days(1).expect("one day is a key horizon")))
 }
 
 fn strict(url: &str) -> AppConfig {
     // The worker holds no result through an outage.
-    AppConfig::from_database_url(url, OutageTolerance::none())
+    AppConfig::from_database_url(url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
 }
 
 fn small_budget() -> WorkerProfile {

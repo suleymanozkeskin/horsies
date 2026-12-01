@@ -50,6 +50,7 @@ def _mapped_app(broker: PostgresBroker) -> tuple[Horsies, Any, Any]:
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.CUSTOM,
             database=broker.config,
             custom_queues=[

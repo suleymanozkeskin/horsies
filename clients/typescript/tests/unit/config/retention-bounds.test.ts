@@ -22,7 +22,7 @@ const U32_MAX = 4_294_967_295;
 
 /** The refusals as `[code, path]` pairs, or `"accepted"`. */
 function outcomeOf(retention: RetentionConfigInput): "accepted" | readonly (readonly [string, string])[] {
-  const input: AppConfigInput = { database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), retention };
+  const input: AppConfigInput = { database: { databaseUrl: { kind: "value", value: DATABASE_URL } }, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }), retention };
   const parsed = parseAppConfig(input, () => undefined);
 
   return parsed.ok ? "accepted" : parsed.error.map((one) => [one.code, one.path]);

@@ -13,6 +13,7 @@ the global tracer provider is not set.
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import logging
@@ -129,6 +130,7 @@ SCENARIO_TIMEOUT_S: Final = 5.0
 APP = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://u:p@localhost/unused'),
         ),

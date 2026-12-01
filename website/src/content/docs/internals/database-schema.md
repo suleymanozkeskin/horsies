@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1013, then 1016).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1016).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -26,6 +26,8 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1011 | `core/migrations/1011_run_claim_states.sql` | The claim state of each run that a worker holds: `horsies_run_claim_states` returns `HELD` (`NOT_STARTED`, `RUNNING` or `FINALIZING`), `ENDED_BY_THIS_CLAIM` (`IN_HISTORY`), `CANCELLED_BY_OPERATOR` (`CANCEL_ADMIN`) or `CLAIM_LOST` (`LIVE_AT_OTHER_CLAIM`, `IN_HISTORY` or `NOT_FOUND`) for each task id and claim generation. It writes nothing |
 | 1012 | `core/migrations/1012_release_line.sql` | The release line: the table `horsies_release_line` (one row; the install writes it, settled at the line of the installing build, with the last migration it applies: `horsies_settle_first_line`), its write fence (`horsies_release_line_fence`) and its transitions (`horsies_request_line_advance`, `horsies_begin_line_migration`, `horsies_settle_line_advance`, `horsies_withdraw_line_advance`). Four nullable columns on `horsies_worker_liveness` (the worker's release line and bounds), written by `horsies_take_worker_liveness`, which now takes them and answers a closed text. `horsies_unheld_worker_owners` returns each owner's recorded regain bound. The producer functions `horsies_enqueue_task`, `horsies_fire_schedule`, `horsies_workflow_start`, `horsies_cancel_task`, `horsies_workflow_pause`, `horsies_workflow_resume` and `horsies_workflow_cancel` take the writer's release line as their last argument and refuse a line that the database does not admit (SQLSTATE `HR001` or `55H02`) |
 | 1013 | `core/migrations/1013_installation.sql` | The installation id: the table `horsies_installation` (one row, an id from `gen_random_uuid()`) and its reset (`horsies_reset_installation`) |
+| 1014 | `core/migrations/1014_key_horizon.sql` | The key horizon: `horsies_key_reservation_claim` and the CHECK `horsies_key_reservations_window_range` admit a reservation window up to 1825 days (the CHECK added `NOT VALID`) |
+| 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
 | 1016 | `core/migrations/1016_release_unstarted_attempt.sql` | The release of an attempt whose child ran no task code: `horsies_release_unstarted_attempt` returns the row to `PENDING` in its class from `CLAIMED` (`RELEASED_CLAIMED`) or from `RUNNING` with no finalizing marker (`RELEASED_STARTED`) at the caller's owner and claim generation, with no attempt row and the retry count kept; any other row is `NOT_HELD` |
 
 The files of migration 1000:

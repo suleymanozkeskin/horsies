@@ -33,7 +33,6 @@ from horsies._core import (
     StartNow,
     mint_task_id,
 )
-from horsies.core.history.identity.keys import IDEMPOTENCY_WINDOW_DEFAULT
 from horsies.core.manifest import to_producer_manifest
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.utils.url import to_psycopg_url
@@ -91,7 +90,6 @@ def manifest_json(url: str, *, schema: SchemaMode, echo: bool) -> str:
     manifest = to_producer_manifest(
         config,
         schema=schema,
-        idempotency_reservation_window=IDEMPOTENCY_WINDOW_DEFAULT,
     )
     return dump_producer_manifest(manifest)
 

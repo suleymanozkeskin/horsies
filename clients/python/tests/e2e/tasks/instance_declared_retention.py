@@ -32,6 +32,7 @@ E2E_CLASS_KEY = period_class_key(E2E_CLASS_DURATION.days)
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=DB_URL,

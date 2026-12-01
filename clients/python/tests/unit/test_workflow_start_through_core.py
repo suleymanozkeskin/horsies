@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, assert_never
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -57,6 +57,7 @@ pytestmark = [pytest.mark.unit]
 APP = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url=SecretStr('postgresql://u@127.0.0.1:1/unused')),
     ),

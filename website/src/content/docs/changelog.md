@@ -44,6 +44,58 @@ there is no migration contract between pre-1.0 versions.
   contract change: the contract snapshot gains one line and the release line
   stays 2. The migration declares `Online`.
 
+- **TypeScript: the idempotency key horizon. Breaking: `idempotencyKeyHorizon`
+  is required in `AppConfigInput`.** The horizon is a `Temporal.Duration` in
+  days and smaller units, a whole number of microseconds, from 1 microsecond
+  to 1825 days. A task declares its own with `defineTask({ ...,
+  idempotencyKeyHorizon })`, and a send names one for its key with
+  `idempotencyKey: { key, horizon }` (`IdempotencyKey`; a plain string key
+  stays valid). A keyed send takes the key's horizon, else the task's, else
+  the app's; `resend` sends the horizon of the first send
+  (`TaskSendPayload.idempotencyKeyHorizonMicros`). `Horsies.create` refuses a
+  horizon outside its bounds with `HRS-233` (`KEY_HORIZON_INVALID`), and the
+  horizon of a task above the retention period of its queue's class with
+  `HRS-234` (`KEY_HORIZON_ABOVE_RETENTION`). A send whose horizon is above the
+  period of its own class is `VALIDATION_FAILED`, and nothing is written.
+  `check` prints the app's horizon and the horizon of each task with its
+  source, in the core's words.
+- **The idempotency key horizon (Python, Rust; migrations 1014 and 1015).
+  Breaking: `idempotency_key_horizon` is required in
+  `AppConfig`.** The key horizon is how long an idempotency key holds its
+  task after the task ends. It is declared at three levels, and a send takes
+  the key's, else the task's, else the app's: `AppConfig.idempotency_key_horizon`
+  (required, no default); the task (Python `@app.task(...,
+  idempotency_key_horizon=timedelta(...))`, Rust attribute
+  `idempotency_key_horizon = KeyHorizon::from_days(n)`, evaluated at compile
+  time); the key (Python `with_options(idempotency_key=IdempotencyKey(key,
+  horizon=timedelta(...)))`, Rust `IdempotencyKey::new(key)?.with_horizon(...)`).
+  Each horizon is 1 microsecond to 1825 days: Python `timedelta`, Rust
+  `KeyHorizon` (`from_micros`, `from_seconds`, `from_minutes`, `from_hours`,
+  `from_days`, `from_duration`; refusal `KeyHorizonInvalid`, code
+  `KEY_HORIZON_INVALID`, HRS-233). The horizon of a task (its own, else the
+  app's) above the retention period of its queue (`queue_retention`, else the
+  30-day default) is refused when the task is defined or registered
+  (`KEY_HORIZON_ABOVE_RETENTION`, HRS-234). A send whose horizon is above the
+  period of its own class is `VALIDATION_FAILED`, and nothing is written; a
+  record kept forever caps the horizon at 1825 days. The send payload of a
+  resend carries the horizon (Python `TaskSendPayload.idempotency_key_horizon_micros`).
+  `check` prints the app's horizon and the horizon of each task with the
+  level that declares it. Removed: the 24-hour default, the Python
+  `PostgresBroker(idempotency_reservation_window=...)` argument, the
+  `idempotency_reservation_window` field of the manifests, the core broker's
+  window constructors (`connect_with_idempotency_reservation_window`) and
+  `BrokerError::InvalidIdempotencyReservationWindow`. Rust
+  `TaskSendOptions::idempotency_key` takes an `IdempotencyKey` (refusal
+  `IdempotencyKeyInvalid`, which converts into `TaskSendError::ValidationFailed`
+  with `?`), not a `String`. A JSON or TOML config needs the key
+  `idempotency_key_horizon_micros` (a number of microseconds; a refused value
+  names `KEY_HORIZON_INVALID`). Migration 1014 raises the
+  bound of `horsies_key_reservation_claim` and of the CHECK
+  `horsies_key_reservations_window_range` from 30 days to 1825 days (the CHECK
+  is added `NOT VALID`); migration 1015 validates the CHECK in its own
+  transaction. Both are `Online`. The rerun's reservation window
+  (`RerunEnqueuePolicy`) keeps its 30-day bound.
+
 - **Core: migration locking.** Each migration declares how it locks the
   tables that a live worker uses: `Online` (catalog changes, new functions
   and tables) or `Exclusive` (a table rewrite, or a full read of an existing

@@ -40,6 +40,7 @@ const welcomeUser = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: { kind: "value", value: "postgresql://localhost/horsies_test" } },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   tasks: [validateOrder, welcomeUser],
 });
 

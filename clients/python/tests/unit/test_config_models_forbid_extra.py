@@ -6,6 +6,7 @@ patterns, ...). A new config model without ``extra='forbid'`` fails here.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from typing import Any, get_args
 
@@ -76,6 +77,7 @@ class TestConfigModelsForbidExtra:
         with pytest.raises(ValidationError) as exc_info:
             AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr(
                         'postgresql://user:pass@localhost/db'

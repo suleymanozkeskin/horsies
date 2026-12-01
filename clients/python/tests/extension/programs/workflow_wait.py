@@ -10,6 +10,7 @@ has run for ``WAIT_BEFORE_SIGNAL_S``; Python's default SIGINT handler raises
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import queue
 import signal
@@ -63,6 +64,7 @@ def ctrl_c_ends_a_blocking_get() -> Report:
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(url)),
         ),

@@ -110,7 +110,7 @@ def _returning(make_answer: Callable[[], _T]) -> Callable[..., _T]:
 
 def _app() -> Horsies:
     """An app whose broker cannot connect, with one task whose ok type is int."""
-    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))))
+    app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL))))
 
     @app.task(REGISTERED_TASK)
     def number(*, value: int) -> Result[int, TaskError]:

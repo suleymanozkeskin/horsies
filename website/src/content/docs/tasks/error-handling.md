@@ -102,6 +102,7 @@ The `RetryPolicy` API is in [Configure Retries](/horsies/tasks/defining-tasks/#c
 Tasks wired with `args_from` receive the upstream `TaskOutcome`: `Succeeded(value)` or `Failed(task_error)`, not just the raw success value. Use this workflow example as the canonical guard pattern:
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 from dataclasses import dataclass
 
@@ -122,6 +123,7 @@ from horsies import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

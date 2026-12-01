@@ -31,6 +31,7 @@ from .core.models.outage_tolerance import (
     OutageToleranceSetting,
     ToleratedOutage,
 )
+from .core.models.key_horizon import IdempotencyKey
 from .core.models.tasks import (
     TaskError,
     OperationalCode,
@@ -371,6 +372,8 @@ __all__ = [
     'OutageTolerance',
     'OutageToleranceSetting',
     'ToleratedOutage',
+    # Idempotency key horizon
+    'IdempotencyKey',
     'TaskError',
     # Outcomes and reads
     'TaskOutcome',

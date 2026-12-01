@@ -11,6 +11,7 @@ carries the queue's priority.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 # pyright: reportPrivateUsage=false
 
@@ -46,6 +47,7 @@ def _custom_app(broker: PostgresBroker) -> Horsies:
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.CUSTOM,
             database=broker.config,
             custom_queues=[

@@ -7,6 +7,7 @@ serializer at child workflow start, and ``evaluate_workflow_success``.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from typing import Any
 
@@ -48,6 +49,7 @@ def _key(label: str) -> str:
 def _app_with_tasks() -> tuple[Horsies, TaskFunction[..., int]]:
     app = Horsies(AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(database_url=SecretStr(DATABASE_URL)),
     ))
 

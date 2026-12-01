@@ -23,7 +23,6 @@ from sqlalchemy.engine import make_url
 from horsies._catalog.broker_errors import DatabaseOperationFailed
 from horsies._catalog.manifest import dump_producer_manifest
 from horsies._core import CoreHandle, SchemaInstalled, SchemaInstallNotRun
-from horsies.core.history.identity.keys import IDEMPOTENCY_WINDOW_DEFAULT
 from horsies.core.manifest import install_coverage_of, to_producer_manifest
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.retention import RetentionConfig
@@ -114,7 +113,6 @@ def install_baseline_schema(
             to_producer_manifest(
                 PostgresConfig(database_url=SecretStr(database.url)),
                 schema='MIGRATE_AND_VALIDATE',
-                idempotency_reservation_window=IDEMPOTENCY_WINDOW_DEFAULT,
             ),
         ),
         pool_profile='PRODUCER',

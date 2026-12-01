@@ -44,8 +44,6 @@ __all__ = [
     'POOL_SIZE_MAX',
     'POOL_CONNECTIONS_MIN',
     'POOL_CONNECTIONS_MAX',
-    'RESERVATION_WINDOW_MICROS_MIN',
-    'RESERVATION_WINDOW_MICROS_MAX',
     'MANIFEST_VERSION_MIN',
     'MANIFEST_VERSION_MAX',
 ]
@@ -70,9 +68,6 @@ POOL_SIZE_MAX: Final = 10000
 
 POOL_CONNECTIONS_MIN: Final = 0
 POOL_CONNECTIONS_MAX: Final = 10000
-
-RESERVATION_WINDOW_MICROS_MIN: Final = 1
-RESERVATION_WINDOW_MICROS_MAX: Final = 2592000000000
 
 MANIFEST_VERSION_MIN: Final = 1
 MANIFEST_VERSION_MAX: Final = 1
@@ -221,13 +216,12 @@ class DatabaseManifest:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SendManifest:
-    """Send policy of a handle."""
+    """Send policy of a handle. The key horizon of a keyed send is not a
+    policy of the handle: each send carries its own (`SendKey`).
+    """
 
     retain_rerun_input_default: bool
     """Keep the rerun input at enqueue when the task does not choose."""
-
-    idempotency_reservation_window: int
-    """The reservation window of a keyed send, in microseconds."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

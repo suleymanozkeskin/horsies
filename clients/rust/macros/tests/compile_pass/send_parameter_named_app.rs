@@ -10,7 +10,8 @@ async fn app_parameter(app: String) -> Result<usize, TaskError<std::convert::Inf
 fn main() {
     let Ok(horsies_app) = Horsies::new(AppConfig::from_database_url(
         "postgresql://localhost/horsies",
-     horsies::OutageTolerance::none(),)) else {
+     horsies::OutageTolerance::none(),
+     horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),)) else {
         return;
     };
     let _now = app_parameter::send(&horsies_app, "billing".to_owned());

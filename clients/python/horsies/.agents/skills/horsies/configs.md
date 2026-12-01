@@ -10,12 +10,14 @@ Pydantic `BaseModel`, frozen after construction.
 Every config model (`AppConfig`, `PostgresConfig`, `RecoveryConfig`, `PayloadPolicy`, `CustomQueueConfig`, `RetentionConfig`, `WorkerResilienceConfig`, `ScheduleConfig`, `TaskSchedule`, the schedule patterns, and the worker profile types) refuses unknown keys: a misspelled field raises `ValidationError` with the type `extra_forbidden`.
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import Horsies, AppConfig, OutageTolerance, PostgresConfig
 
 app = Horsies(config=AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@host/db")),
 ))
 ```
@@ -32,6 +34,7 @@ string validates at runtime, but strict type checkers reject it — wrap with
 | `custom_queues` | `list[CustomQueueConfig] \| None` | `None` | Required if `CUSTOM` mode |
 | `database` | `PostgresConfig` | required | Database connection config |
 | `database_outage_tolerance` | `NoOutageTolerance \| ToleratedOutage` | required | `OutageTolerance.none()` (no result is held through an outage) or `OutageTolerance.tolerate(duration=timedelta(...), held_results_budget=ByteSize.mebibytes(n))`. See [Outage tolerance](#outage-tolerance) |
+| `idempotency_key_horizon` | `timedelta` | required | How long an idempotency key holds its task after the task ends: 1 microsecond to 1825 days, at most the retention period of each task's history record. `@app.task(..., idempotency_key_horizon=...)` and `IdempotencyKey(key, horizon=...)` replace it |
 | `cluster_wide_cap` | `ClusterCap \| NoClusterCap` | `NoClusterCap()` | Max RUNNING tasks across the cluster: `ClusterCap(tasks=N)`, N >= 1, or `NoClusterCap()` |
 | `prefetch_buffer` | `int` | `0` | 0 = hard cap; >0 = soft cap with lease |
 | `claim_lease_ms` | `int \| None` | `None` | Claim lease duration; None uses default 60s |
@@ -739,12 +742,14 @@ class QueueMode(Enum):
 ## CustomQueueConfig
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import AppConfig, OutageTolerance, CustomQueueConfig, PostgresConfig, QueueMode
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="critical", priority=1, max_concurrency=10),
@@ -782,12 +787,14 @@ only — results are never rejected. Subworkflow child-start kwargs are not
 yet checked.
 
 ```python
+from datetime import timedelta
 from pydantic import SecretStr
 
 from horsies import AppConfig, OutageTolerance, PayloadPolicy, PostgresConfig
 
 AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(database_url=SecretStr("postgresql://user:pass@host/db")),
     payload=PayloadPolicy(warn_bytes=1_048_576, reject_bytes=33_554_432),
 )
@@ -901,6 +908,7 @@ from horsies import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.CUSTOM,
     custom_queues=[
         CustomQueueConfig(name="emails"),

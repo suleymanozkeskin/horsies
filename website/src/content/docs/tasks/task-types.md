@@ -139,7 +139,7 @@ Models flowing through `args_from` ride through the same envelope. The downstrea
 
 ```python
 from pydantic import SecretStr
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pydantic import BaseModel
 from horsies import (
     Horsies,
@@ -157,6 +157,7 @@ from horsies import (
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     database=PostgresConfig(
         database_url=SecretStr("postgresql://user:password@localhost:5432/mydb"),
     ),

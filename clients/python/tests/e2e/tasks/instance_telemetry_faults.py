@@ -19,6 +19,7 @@ the worker snapshot follows the state of the endpoint and the handler child.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 import socket
@@ -177,6 +178,7 @@ def _tracing(fault: TelemetryFault) -> OtelTracing | NoTracing:
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=SecretStr(DB_URL),

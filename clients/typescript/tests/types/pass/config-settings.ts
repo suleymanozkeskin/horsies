@@ -32,10 +32,11 @@ export const broker: DatabaseConfigInput = {
 export const tolerated: AppConfigInput = {
   database: broker,
   databaseOutageTolerance: OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) }),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   workerProfiles: { io: { heldResultsBudget: ByteSize.mebibytes(64) } },
 };
 
-export const notTolerated: AppConfigInput = { database: broker, databaseOutageTolerance: OutageTolerance.none() };
+export const notTolerated: AppConfigInput = { database: broker, databaseOutageTolerance: OutageTolerance.none(), idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }) };
 
 export function heldBytes(tolerance: OutageTolerance): number {
   switch (tolerance.kind) {

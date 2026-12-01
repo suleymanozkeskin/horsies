@@ -40,6 +40,7 @@ const rebuildIndex = defineTask({
 const created = Horsies.create({
   database: { databaseUrl: DATABASE_URL },
   databaseOutageTolerance: OutageTolerance.none(),
+  idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
   queueMode: "custom",
   customQueues: [
     { name: "critical", priority: 1 },

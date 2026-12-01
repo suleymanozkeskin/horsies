@@ -17,9 +17,6 @@ export const KEEPALIVE_PROBES_MAX = 127;
 export const TCP_USER_TIMEOUT_MS_MIN = 1;
 export const TCP_USER_TIMEOUT_MS_MAX = 2_147_483_647;
 
-export const RESERVATION_WINDOW_MICROS_MIN = 1;
-export const RESERVATION_WINDOW_MICROS_MAX = 2_592_000_000_000;
-
 export const TASK_LIMIT_MIN = 1;
 export const TASK_LIMIT_MAX = 2_147_483_647;
 
@@ -143,6 +140,9 @@ export const OUTAGE_DURATION_MS_MAX = 3_600_000;
 export const MANIFEST_VERSION_MIN = 1;
 export const MANIFEST_VERSION_MAX = 1;
 
+export const KEY_HORIZON_MICROS_MIN = 1;
+export const KEY_HORIZON_MICROS_MAX = 157_680_000_000_000;
+
 export interface SessionDatabaseSameAsDatabaseUrl {
   readonly kind: "SAME_AS_DATABASE_URL";
 }
@@ -212,7 +212,6 @@ export interface WorkerDatabaseManifest {
 
 export interface SendManifest {
   readonly retain_rerun_input_default: boolean;
-  readonly idempotency_reservation_window: number;
 }
 
 export interface TaskLimitTasks {
@@ -712,6 +711,7 @@ export interface WorkerManifest {
   readonly resilience: ResilienceManifest;
   readonly payload: PayloadManifest;
   readonly outage_tolerance: OutageToleranceManifest;
+  readonly idempotency_key_horizon: number;
   readonly tasks: ReadonlyMap<string, TaskManifest>;
   readonly handlers: EventHandlers;
   readonly worker_ended_spans: WorkerEndedSpans;
@@ -812,10 +812,7 @@ export function workerDatabaseManifestToWire(value: WorkerDatabaseManifest): Rea
 }
 
 export function sendManifestToWire(value: SendManifest): ReadonlyMap<string, WireJson> {
-  return new Map<string, WireJson>([
-    ["retain_rerun_input_default", value.retain_rerun_input_default],
-    ["idempotency_reservation_window", integerToWire(value.idempotency_reservation_window, "SendManifest.idempotency_reservation_window")],
-  ]);
+  return new Map<string, WireJson>([["retain_rerun_input_default", value.retain_rerun_input_default]]);
 }
 
 export function taskLimitToWire(value: TaskLimit): ReadonlyMap<string, WireJson> {
@@ -1411,6 +1408,7 @@ export function workerManifestToWire(value: WorkerManifest): ReadonlyMap<string,
     ["resilience", resilienceManifestToWire(value.resilience)],
     ["payload", payloadManifestToWire(value.payload)],
     ["outage_tolerance", outageToleranceManifestToWire(value.outage_tolerance)],
+    ["idempotency_key_horizon", integerToWire(value.idempotency_key_horizon, "WorkerManifest.idempotency_key_horizon")],
     ["tasks", new Map(Array.from(value.tasks, ([key, item]) => [key, taskManifestToWire(item)] as const))],
     ["handlers", eventHandlersToWire(value.handlers)],
     ["worker_ended_spans", value.worker_ended_spans],

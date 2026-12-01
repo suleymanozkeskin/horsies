@@ -88,7 +88,7 @@ In `src/app.rs`:
 use std::collections::BTreeMap;
 
 use horsies::{
-    AppConfig, OutageTolerance, CustomQueueConfig, Horsies, HorsiesError, IsolatedChildren, QueueMode,
+    AppConfig, KeyHorizon, OutageTolerance, CustomQueueConfig, Horsies, HorsiesError, IsolatedChildren, QueueMode,
     WorkerProfile,
 };
 
@@ -118,7 +118,7 @@ pub fn build_app() -> Result<Horsies, HorsiesError> {
             queue("analytics", 90, 4),
         ]),
         worker_profiles: BTreeMap::from([("default".to_owned(), profile)]),
-        ..AppConfig::from_database_url(DATABASE_URL, OutageTolerance::none())
+        ..AppConfig::from_database_url(DATABASE_URL, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
     };
     let mut app = Horsies::new(config)?;
     app.discover([tasks::notify::register])?;
@@ -162,12 +162,12 @@ The second line of the block is the app of the next page, which adds the module 
 A transaction-pooled PgBouncer URL serves the ordinary statements. Schema setup and `LISTEN`/`NOTIFY` need a second URL, which is direct or session-pooled.
 
 ```rust
-use horsies::{AppConfig, OutageTolerance, Horsies, HorsiesError, PostgresConfig};
+use horsies::{AppConfig, KeyHorizon, OutageTolerance, Horsies, HorsiesError, PostgresConfig};
 
 pub fn build_pooled_app(pooled_url: &str, direct_url: &str) -> Result<Horsies, HorsiesError> {
     let config = AppConfig {
         database: PostgresConfig::from_pgbouncer_urls(pooled_url, direct_url),
-        ..AppConfig::from_database_url(pooled_url, OutageTolerance::none())
+        ..AppConfig::from_database_url(pooled_url, OutageTolerance::none(), KeyHorizon::from_days(1).expect("one day is a key horizon"))
     };
     Ok(Horsies::new(config)?)
 }

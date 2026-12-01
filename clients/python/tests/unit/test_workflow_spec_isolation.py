@@ -7,6 +7,7 @@ and validator preservation for invalid refs.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 from typing import Any
 from dataclasses import dataclass
@@ -516,7 +517,7 @@ _REAL_BROKER = PostgresConfig(
 
 
 def _real_app() -> Horsies:
-    return Horsies(config=AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_REAL_BROKER))
+    return Horsies(config=AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_REAL_BROKER))
 
 
 @pytest.mark.unit

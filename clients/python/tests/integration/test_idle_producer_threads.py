@@ -6,6 +6,7 @@ thread of its own for those calls.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import threading
@@ -50,6 +51,7 @@ def test_an_idle_producer_has_no_loop_thread(schema_ready: None) -> None:
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr(DB_URL)),
         ),

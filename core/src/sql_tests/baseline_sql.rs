@@ -19,9 +19,9 @@ use super::harness::{describe, BaselineDatabase};
 use crate::broker::migrations::{
     ATTEMPT_CANCELLED_MIGRATION_VERSION, BASELINE_MIGRATION_VERSION,
     CLAIM_GENERATION_BY_STATUS_MIGRATION_VERSION, INSTALLATION_MIGRATION_VERSION,
-    LATER_MIGRATION_FILES, LIFECYCLE_RECORD_MIGRATION_VERSION,
-    OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION, RELEASE_LINE_MIGRATION_VERSION,
-    RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
+    KEY_HORIZON_MIGRATION_VERSION, KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
+    LIFECYCLE_RECORD_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
+    RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
     RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
     START_COMMAND_FINGERPRINT_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
     TERMINALIZATION_MISS_CLAIM_GENERATION_MIGRATION_VERSION,
@@ -371,6 +371,23 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
         added_tables: &["horsies_installation"],
         dropped_tables: &[],
         added_functions: &["horsies_reset_installation"],
+        dropped_functions: &[],
+    },
+    // The key horizon: horsies_key_reservation_claim is replaced in place
+    // and the window CHECK is replaced; no object is added or dropped.
+    MigrationObjects {
+        version: KEY_HORIZON_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
+        dropped_functions: &[],
+    },
+    // The validation of the window CHECK of 1014.
+    MigrationObjects {
+        version: KEY_HORIZON_VALIDATE_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
         dropped_functions: &[],
     },
     // The release of an attempt whose child ran no task code.
