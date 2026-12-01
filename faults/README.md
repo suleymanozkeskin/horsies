@@ -30,6 +30,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L15-{python,rust,ts}-{cold,refuse,pause} | Observe-only mounted monitoring web UI (`/monitoring`) and standalone `horsies metrics` fleet collector under cold-boot `db.refuse`, warm `db.refuse` (`web-pg` disabled + 0 backends), and warm `db.pause` (`docker pause postgres` + unresponsive `SELECT 1` probe) — proves HTTP 503 within lower/upper bounds, `schema_state != ABSENT` (`UNKNOWN` when cold, retained `MATCH` when warm), zero DDL via PostgreSQL `ddl_command_start` event trigger, per-query fleet error counter growth, and zero-restart recovery | Python, Rust, TypeScript | No |
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
+| L18 | Shorter-threshold peer (`worker-l18-peer`, `running_stale=40s/120s`) recovers two `ISOLATED` tasks (no grace + `cancel_grace_ms=2000` ignoring cancel) from longer-threshold owner (`worker-l18-owner`, `running_stale=120s/300s`, `W=60s/150s`) while `LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE` blocks owner beats (`no-overlapping-attempts/peer-threshold`) — proves owner does not fail closed, kills no-grace child at once (`<= 22.1s/80.1s`), honors `CancelCause.CLAIM_LOST` + 2s grace (`[1.65s, 5s]`), and verifies distinct-peer attempt-2 execution during lock (`RED` on `default-bounds` exposing claim-budget over-claim when local slots are saturated) | Python | Yes (`default-bounds`, `RED` finding) |
 | L20 | `SIGTERM` 1s into a short `db.refuse` outage (fast 3s / default-bounds 15s) with 4 `ISOLATED` held ends (`task-end-survives-outage/sigterm-in-outage`) — proves worker enters stopping state without early exit, keeps held ends through outage, commits every result once with exact match, and exits `0` within derived `worker_stop_bound` | Python | Yes (`default-bounds`) |
 | L21 | `db.refuse` longer than derived `regain_bound` with only `ISOLATED` held ends (`task-end-survives-outage/past-regain-bound`) — strictly requires exit `79` within `RB` and peer `OWNER_GONE` recovery (`TaskError.data['liveness_lock_free_since']`) strictly after exit `79`, never before | Python | Yes (`default-bounds`) |
 | L22 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` and `docker pause postgres` shorter than declared tolerance (`O < fault < T < RB`; calibrated at `default-bounds` 45s vs `O=35s`, `T=60s`, `RB=95s`; `fast` runs 6s and reports `INCONCLUSIVE` when passing because `T=8s <= O=17s`) (`worker-fails-closed/below-tolerance`) — proves no fail-closed stop, blocked runner beats cancel within `[I - 0.25s, I + E]` with `cancel_to_reply = max(0, (gone_epoch - query_start_epoch) - I)` (includes 50ms poll lag), zero beats during fault, and resumption after lock/pause ends | Python | Yes (`default-bounds`) |
@@ -213,6 +214,24 @@ Select with `FAULT_PROFILE`:
     `liveness_lock_free_since`, `0/2` `BEAT_AGE`). `L7` on `default-bounds` is `GREEN` with
     zero overlap (`blackhole`: `exit=79@91.99s`, `gap=63.433s`; `frozen_server`:
     `exit=79@91.88s`, `gap=155.986s`).
+  - **Calibrated `default-bounds` `L18` (`RED` product finding; `fast` `GREEN` masked by `4s` claim lease):**
+    `worker-l18-owner` (`fault-reaper`, 2 `ISOLATED` seats, both occupied, `running_stale=300s`, `W=150s`)
+    and `worker-l18-peer` (`fault-reaper`, 2 `ISOLATED` seats, 0 in use, `running_stale=120s`) under
+    `LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE` held `140.24s` in `(120s, 150s)`:
+    - Owner lost-claim stop and survival hold (`owner_alive=True`, `restarts=0`, `livez_ok=10`,
+      `after=OK/OK`, `followup=True`; no-grace child `GONE` at `0.107s <= 80.1s`, attempt-1 history
+      unchanged; 2s-grace child `CancelCause.CLAIM_LOST`, `GONE` at `2.059s` in `[1.65s, 5s]`,
+      `2.09s <= 82.1s` after unlock, `0` invariant violations).
+    - **Finding (`RED`):** after peer recovers Task A (`FAILED`) and Task B (`PENDING`, `retry_count=1`)
+      during the lock, `owner` sends static in-service slot capacity (`ISOLATED=2`) while `horsies_claim`
+      subtracts only DB `horsies_claim_in_flight` (dropped `2 -> 0`), so `owner` over-claims Task B
+      attempt 2 into `CLAIMED` despite having `0` free local isolated slots (`grace_recovered_during_lock=True`,
+      `grace_attempt2_running_during_lock=False`, `grace_status_at_unlock=CLAIMED`,
+      `grace_attempt2_host == owner_host`, `grace_attempt2_distinct_host=False`), starving idle `peer`
+      until `claim_lease_ms=60s` expires.
+    - On `fast` (`claim_lease_ms=4s`), `L18` passes `GREEN` (`lock=45.169s`, `imm=GONE@0.747s`,
+      `grace=GONE@2.66s`, `after_cancel=2.062s`, `grace_attempt2_host == peer_host`) only because
+      the `4s` lease expires during the lock (or peer wins the initial claim race).
 
 Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
 children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;
