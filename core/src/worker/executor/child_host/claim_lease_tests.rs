@@ -2,24 +2,35 @@
 //! that the control thread fills, and, in probe processes, the exit with
 //! the claim-lease code at the end of a lease that no renewal moved.
 
-use std::io::Write;
+use std::future::Future;
+use std::io::{BufRead, Write};
 use std::os::unix::net::UnixStream;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use uuid::Uuid;
 
+use super::cancel_tests::{
+    async_task, async_work, blocking_task, context_with, dispatch, returns_one,
+    run_frame as cancel_run_frame, shared_run_frame, thread_work, LONG_TIMEOUT_MS,
+};
 use super::claim_lease::{
     lease_verdict, start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseState, LeaseVerdict,
     LEASE_WATCH_TICK,
 };
 use super::link::{start_control_thread, LeaseIntake};
+use super::seats::{serve_isolated, serve_shared_async, serve_shared_thread, PollWatch};
+use super::start_tests::{remove_task, seed_claimed};
 use crate::broker::OrphanSelfHeal;
+use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
 use crate::process_exit::{ExitDrain, ProcessExit};
+use crate::test_support::migrated_pool;
+use crate::test_support::sql::TestPool;
 use crate::worker::executor::protocol::{
     encode_parent_frame, ClaimLease, ClaimLeaseMs, FrameReader, IsolatedWork, ParentFrame,
-    RunFrame, TaskInputText, CLAIM_LEASE_ENDED_EXIT_CODE,
+    RunFrame, RunRef, TaskInputText, CLAIM_LEASE_ENDED_EXIT_CODE,
 };
 
 /// The lease of the probes that must end: short, and many watch ticks long.
@@ -34,6 +45,29 @@ const PROBE_LIVED_EXIT_CODE: i32 = 0;
 /// The longest run of a probe.
 const PROBE_WAIT: Duration = Duration::from_secs(20);
 const PROBE_ENV: &str = "HORSIES_TEST_CLAIM_LEASE_PROBE";
+/// The test database, the task and the claim generation of a serve probe.
+const PROBE_URL_ENV: &str = "HORSIES_TEST_CLAIM_LEASE_PROBE_URL";
+const PROBE_TASK_ID_ENV: &str = "HORSIES_TEST_CLAIM_LEASE_PROBE_TASK_ID";
+const PROBE_CLAIMED_AT_ENV: &str = "HORSIES_TEST_CLAIM_LEASE_PROBE_CLAIMED_AT";
+/// The text a probe prints right before it sends the lease that must end
+/// it; the test counts the probe's time from the line that holds it (the
+/// test harness writes the name of the test at the start of that line).
+const LEASE_SENT_MARKER: &str = "claim-lease-probe: lease sent";
+/// The lines of a probe's output that the test reads at most.
+const MAX_PROBE_LINES: usize = 1_000;
+/// The exit code of a serve probe that the lease watch did not end within
+/// [`PROBE_WAIT`].
+const PROBE_TIMED_OUT_EXIT_CODE: i32 = 3;
+/// The watch ticks after the end of a lease within which the tests accept
+/// the exit of the child.
+const EXIT_SLACK_TICKS: u32 = 10;
+/// The sleep of the bodies of the serve probes: past every bound here.
+const BODY_SLEEP: Duration = Duration::from_secs(600);
+/// The seats of the shared serve probes, the frames their control thread
+/// hands on ahead, and the threads of their runtime.
+const PROBE_SEATS: usize = 2;
+const PROBE_FRAME_BOUND: usize = 16;
+const PROBE_RUNTIME_THREADS: usize = 2;
 const PROBE_TEST: &str = "worker::executor::child_host::claim_lease_tests::claim_lease_probe";
 
 fn lease_ms(milliseconds: u64) -> ClaimLease {
@@ -275,6 +309,159 @@ fn start_probe_child(runs: usize) -> ProbeChild {
     }
 }
 
+/// Print [`LEASE_SENT_MARKER`]: the probe sends the lease that must end it
+/// right after, so the time the test counts from the line is no longer
+/// than the time from the receipt.
+fn mark_lease_sent() {
+    println!("{LEASE_SENT_MARKER}");
+    let _flushed = std::io::stdout().flush();
+}
+
+/// End the probe with [`PROBE_TIMED_OUT_EXIT_CODE`] after [`PROBE_WAIT`],
+/// for a probe whose main thread waits in a serve loop.
+fn start_probe_timeout() {
+    let _timeout = std::thread::spawn(|| {
+        std::thread::sleep(PROBE_WAIT);
+        std::process::exit(PROBE_TIMED_OUT_EXIT_CODE);
+    });
+}
+
+/// The serve loop of a serve probe.
+#[derive(Debug, Clone, Copy)]
+enum ServeKind {
+    Isolated,
+    SharedAsync,
+    SharedThread,
+}
+
+impl ServeKind {
+    fn case(self) -> &'static str {
+        match self {
+            Self::Isolated => "serve-isolated",
+            Self::SharedAsync => "serve-shared-async",
+            Self::SharedThread => "serve-shared-thread",
+        }
+    }
+}
+
+/// An async body that sleeps past every bound of the probes.
+struct SleepsAsync;
+
+impl AsyncTaskFn for SleepsAsync {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move {
+            tokio::time::sleep(BODY_SLEEP).await;
+            returns_one()
+        })
+    }
+}
+
+/// A blocking body that sleeps past every bound of the probes.
+struct SleepsBlocking;
+
+impl BlockingTaskFn for SleepsBlocking {
+    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        std::thread::sleep(BODY_SLEEP);
+        returns_one()
+    }
+}
+
+/// The claimed row that a serve probe runs: the test database, the task and
+/// its claim generation, from the probe's environment.
+struct ProbeRow {
+    url: String,
+    task_id: Uuid,
+    claimed_at: DateTime<Utc>,
+}
+
+fn probe_row() -> ProbeRow {
+    let read = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
+    ProbeRow {
+        url: read(PROBE_URL_ENV),
+        task_id: read(PROBE_TASK_ID_ENV).parse().expect("a task id"),
+        claimed_at: DateTime::parse_from_rfc3339(&read(PROBE_CLAIMED_AT_ENV))
+            .expect("a claim generation")
+            .with_timezone(&Utc),
+    }
+}
+
+/// The run frame of `row` for `kind`, with the lease of [`SHORT_LEASE_MS`].
+fn serve_run_frame(kind: ServeKind, row: &ProbeRow) -> ParentFrame {
+    let claim_lease = lease_ms(SHORT_LEASE_MS);
+    let run = RunRef {
+        dispatch: dispatch(1),
+        task_id: row.task_id,
+    };
+    match kind {
+        ServeKind::Isolated => ParentFrame::Run {
+            run: cancel_run_frame(row.task_id, row.claimed_at),
+            claim_lease,
+        },
+        ServeKind::SharedAsync => ParentFrame::SharedRun {
+            run: shared_run_frame(run, row.claimed_at, async_work(LONG_TIMEOUT_MS)),
+            claim_lease,
+        },
+        ServeKind::SharedThread => ParentFrame::SharedRun {
+            run: shared_run_frame(run, row.claimed_at, thread_work(LONG_TIMEOUT_MS)),
+            claim_lease,
+        },
+    }
+}
+
+/// The body of a serve probe: the real serve loop of `kind` takes the run
+/// frame of the claimed row through the real control thread, with the
+/// lease watch on the runs that the serve loop holds. No renewal follows,
+/// so the watch ends the probe at the end of the lease.
+fn serve_probe(kind: ServeKind) {
+    let row = probe_row();
+    start_probe_timeout();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(PROBE_RUNTIME_THREADS)
+        .enable_all()
+        .build()
+        .expect("the probe runtime starts");
+    runtime.block_on(async move {
+        let pool = TestPool::connect(&row.url)
+            .await
+            .expect("the probe reaches the test database");
+        let task = match kind {
+            ServeKind::Isolated | ServeKind::SharedAsync => async_task(SleepsAsync),
+            ServeKind::SharedThread => blocking_task(SleepsBlocking),
+        };
+        let (context, _child_frames) = context_with(&pool, task);
+        let exit = ProcessExit::Immediate(ExitDrain::OutputOnly);
+        let (ours, parent) = UnixStream::pair().unwrap();
+        let clock = ClaimLeaseClock::new();
+        start_lease_watch(clock.clone(), context.held_runs.clone(), exit.clone())
+            .expect("the lease watch starts");
+        let mut frames = start_control_thread(
+            ours,
+            FrameReader::new(),
+            PROBE_FRAME_BOUND,
+            exit,
+            LeaseIntake::Record(clock),
+        )
+        .expect("the control thread starts");
+        mark_lease_sent();
+        write_parent_frame(&parent, &serve_run_frame(kind, &row));
+        let end = match kind {
+            ServeKind::Isolated => serve_isolated(context, &mut frames).await,
+            ServeKind::SharedAsync => {
+                serve_shared_async(
+                    context,
+                    PollWatch::without_thread(Instant::now()),
+                    &mut frames,
+                    PROBE_SEATS,
+                )
+                .await
+            }
+            ServeKind::SharedThread => serve_shared_thread(context, &mut frames, PROBE_SEATS).await,
+        };
+        drop(parent);
+        panic!("the serve loop ended with {end:?} before the lease watch ended the probe");
+    });
+}
+
 /// The body of the probe processes. Without the variable it returns at
 /// once.
 ///
@@ -288,6 +475,8 @@ fn start_probe_child(runs: usize) -> ProbeChild {
 ///   [`NO_EXIT_WAIT`].
 /// - `not-enforced`: one run held; the lease is not enforced; the probe
 ///   exits 0 after [`NO_EXIT_WAIT`].
+/// - `serve-isolated`, `serve-shared-async`, `serve-shared-thread`: the
+///   serve loop of that kind holds the run ([`serve_probe`]).
 #[test]
 fn claim_lease_probe() {
     let Some(case) = std::env::var_os(PROBE_ENV) else {
@@ -296,6 +485,7 @@ fn claim_lease_probe() {
     let _alive = match case.to_str() {
         Some("lease-ends") => {
             let child = start_probe_child(1);
+            mark_lease_sent();
             write_parent_frame(
                 &child.parent,
                 &ParentFrame::ClaimLease(lease_ms(SHORT_LEASE_MS)),
@@ -304,11 +494,13 @@ fn claim_lease_probe() {
         }
         Some("run-frame-lease") => {
             let child = start_probe_child(1);
+            mark_lease_sent();
             write_parent_frame(&child.parent, &run_frame(lease_ms(SHORT_LEASE_MS)));
             child
         }
         Some("lease-renewed") => {
             let child = start_probe_child(1);
+            mark_lease_sent();
             let until = Instant::now() + RENEW_FOR;
             while Instant::now() < until {
                 write_parent_frame(
@@ -321,12 +513,14 @@ fn claim_lease_probe() {
         }
         Some("no-run") => {
             let child = start_probe_child(0);
+            mark_lease_sent();
             write_parent_frame(&child.parent, &ParentFrame::ClaimLease(lease_ms(1)));
             std::thread::sleep(NO_EXIT_WAIT);
             std::process::exit(PROBE_LIVED_EXIT_CODE);
         }
         Some("not-enforced") => {
             let child = start_probe_child(1);
+            mark_lease_sent();
             write_parent_frame(
                 &child.parent,
                 &ParentFrame::ClaimLease(ClaimLease::NotEnforced),
@@ -334,42 +528,118 @@ fn claim_lease_probe() {
             std::thread::sleep(NO_EXIT_WAIT);
             std::process::exit(PROBE_LIVED_EXIT_CODE);
         }
+        Some("serve-isolated") => return serve_probe(ServeKind::Isolated),
+        Some("serve-shared-async") => return serve_probe(ServeKind::SharedAsync),
+        Some("serve-shared-thread") => return serve_probe(ServeKind::SharedThread),
         other => panic!("unknown probe case {other:?}"),
     };
     std::thread::sleep(PROBE_WAIT);
     panic!("the lease watch did not end the process");
 }
 
-/// The exit code of the probe `case` and how long the probe ran.
-fn probe(case: &str) -> (Option<i32>, Duration) {
-    let started = Instant::now();
-    let status = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+/// How a probe process ended: its exit code, and the time from its
+/// [`LEASE_SENT_MARKER`] line to its exit.
+struct ProbeRun {
+    code: Option<i32>,
+    after_lease_sent: Duration,
+}
+
+/// Run the probe `case` with the extra environment `env`.
+fn probe_with(case: &str, env: &[(&str, String)]) -> ProbeRun {
+    let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    let _command = command
         .args(["--exact", PROBE_TEST, "--nocapture", "--test-threads=1"])
         .env(PROBE_ENV, case)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("the probe process runs");
-    (status.code(), started.elapsed())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    for (name, value) in env {
+        let _command = command.env(name, value);
+    }
+    let mut process = command.spawn().expect("the probe process runs");
+    let stdout = process.stdout.take().expect("the probe's output is piped");
+    let mut lines = std::io::BufReader::new(stdout).lines();
+    let mut sent = None;
+    for _ in 0..MAX_PROBE_LINES {
+        match lines.next() {
+            Some(Ok(line)) if line.contains(LEASE_SENT_MARKER) => {
+                sent = Some(Instant::now());
+                break;
+            }
+            Some(Ok(_other_line)) => {}
+            Some(Err(error)) => panic!("cannot read the output of the probe {case}: {error}"),
+            None => break,
+        }
+    }
+    let Some(sent) = sent else {
+        panic!(
+            "the probe {case} ended or wrote {MAX_PROBE_LINES} lines before it sent its lease: \
+             {:?}",
+            process.wait()
+        );
+    };
+    // The rest of the output is read on a thread of its own, so the probe
+    // never waits on a full pipe.
+    let drain = std::thread::spawn(move || lines.take(MAX_PROBE_LINES).for_each(drop));
+    let status = process.wait().expect("the probe process ends");
+    let after_lease_sent = sent.elapsed();
+    let _drained = drain.join();
+    ProbeRun {
+        code: status.code(),
+        after_lease_sent,
+    }
+}
+
+/// The exit code of the probe `case` and the time from its lease to its
+/// exit.
+fn probe(case: &str) -> ProbeRun {
+    probe_with(case, &[])
+}
+
+/// The longest time from the end of a lease to the exit of the child that
+/// the tests accept.
+fn exit_slack() -> Duration {
+    LEASE_WATCH_TICK * EXIT_SLACK_TICKS
+}
+
+/// The probe ended with the claim-lease code, no earlier than `lease_end`
+/// after its lease was sent and at most [`exit_slack`] after it.
+fn assert_ended_at_lease(case: &str, run: &ProbeRun, lease_end: Duration) {
+    assert_eq!(run.code, Some(CLAIM_LEASE_ENDED_EXIT_CODE), "{case}");
+    assert!(
+        run.after_lease_sent >= lease_end,
+        "{case}: the child ended {:?} after its lease was sent, before its lease end {lease_end:?}",
+        run.after_lease_sent,
+    );
+    assert!(
+        run.after_lease_sent <= lease_end + exit_slack(),
+        "{case}: the child ended {:?} after its lease was sent, more than {:?} after its lease \
+         end {lease_end:?}",
+        run.after_lease_sent,
+        exit_slack(),
+    );
 }
 
 /// A missed renewal: the child that holds a run ends itself at the end of
-/// its lease with the claim-lease exit code.
+/// its lease with the claim-lease exit code, within a few watch ticks.
 #[test]
 fn a_child_whose_lease_ends_while_it_holds_a_run_exits_with_the_lease_code() {
-    let (code, ran) = probe("lease-ends");
-    assert_eq!(code, Some(CLAIM_LEASE_ENDED_EXIT_CODE));
     assert_eq!(CLAIM_LEASE_ENDED_EXIT_CODE, 83);
-    assert!(ran >= Duration::from_millis(SHORT_LEASE_MS), "{ran:?}");
+    assert_ended_at_lease(
+        "lease-ends",
+        &probe("lease-ends"),
+        Duration::from_millis(SHORT_LEASE_MS),
+    );
 }
 
 /// The run frame brings the first lease: a parent that sends no renewal
 /// after the run frame still has its child end at that lease.
 #[test]
 fn the_lease_of_the_run_frame_ends_the_child_with_no_renewal() {
-    let (code, ran) = probe("run-frame-lease");
-    assert_eq!(code, Some(CLAIM_LEASE_ENDED_EXIT_CODE));
-    assert!(ran >= Duration::from_millis(SHORT_LEASE_MS), "{ran:?}");
+    assert_ended_at_lease(
+        "run-frame-lease",
+        &probe("run-frame-lease"),
+        Duration::from_millis(SHORT_LEASE_MS),
+    );
 }
 
 /// Renewals keep the child running past many lease lengths; once they stop,
@@ -377,23 +647,61 @@ fn the_lease_of_the_run_frame_ends_the_child_with_no_renewal() {
 /// at most one renewal step before the renewals stop.
 #[test]
 fn renewals_keep_the_child_running_until_they_stop() {
-    let (code, ran) = probe("lease-renewed");
-    assert_eq!(code, Some(CLAIM_LEASE_ENDED_EXIT_CODE));
-    let last_renewal_end = RENEW_FOR - RENEW_EVERY + Duration::from_millis(SHORT_LEASE_MS);
+    let run = probe("lease-renewed");
+    assert_eq!(run.code, Some(CLAIM_LEASE_ENDED_EXIT_CODE));
+    let short_lease = Duration::from_millis(SHORT_LEASE_MS);
+    let earliest = RENEW_FOR - RENEW_EVERY + short_lease;
+    let latest = RENEW_FOR + short_lease + exit_slack();
     assert!(
-        ran >= last_renewal_end,
-        "the child ended before its last renewal ended: {ran:?}",
+        run.after_lease_sent >= earliest && run.after_lease_sent <= latest,
+        "the child ended {:?} after the first renewal, outside {earliest:?}..={latest:?}",
+        run.after_lease_sent,
     );
 }
 
 #[test]
 fn a_child_with_no_run_lives_past_its_lease() {
-    assert_eq!(probe("no-run").0, Some(PROBE_LIVED_EXIT_CODE));
+    assert_eq!(probe("no-run").code, Some(PROBE_LIVED_EXIT_CODE));
 }
 
 #[test]
 fn a_child_whose_lease_is_not_enforced_lives_on() {
-    assert_eq!(probe("not-enforced").0, Some(PROBE_LIVED_EXIT_CODE));
+    assert_eq!(probe("not-enforced").code, Some(PROBE_LIVED_EXIT_CODE));
+}
+
+/// A run that the real serve loop of `kind` took counts for the lease: with
+/// no renewal, the child ends at the end of the lease of its run frame.
+async fn a_run_of_the_serve_loop_ends_the_child_at_its_lease(kind: ServeKind) {
+    let pool = migrated_pool().await;
+    let (task_id, claimed_at) = seed_claimed(&pool, false).await;
+    let env = [
+        (PROBE_URL_ENV, pool.url().to_owned()),
+        (PROBE_TASK_ID_ENV, task_id.to_string()),
+        (
+            PROBE_CLAIMED_AT_ENV,
+            claimed_at.to_rfc3339_opts(SecondsFormat::Micros, true),
+        ),
+    ];
+    let run = tokio::task::spawn_blocking(move || probe_with(kind.case(), &env))
+        .await
+        .expect("the probe runner does not panic");
+    assert_ended_at_lease(kind.case(), &run, Duration::from_millis(SHORT_LEASE_MS));
+    remove_task(&pool, task_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_of_the_isolated_serve_loop_ends_the_child_at_its_lease() {
+    a_run_of_the_serve_loop_ends_the_child_at_its_lease(ServeKind::Isolated).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_of_the_shared_async_serve_loop_ends_the_child_at_its_lease() {
+    a_run_of_the_serve_loop_ends_the_child_at_its_lease(ServeKind::SharedAsync).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_of_the_shared_thread_serve_loop_ends_the_child_at_its_lease() {
+    a_run_of_the_serve_loop_ends_the_child_at_its_lease(ServeKind::SharedThread).await;
 }
 
 /// The watch reads the lease often enough that its exit comes within a few
@@ -407,5 +715,17 @@ fn the_watch_tick_is_a_small_part_of_the_shortest_window() {
     assert!(
         LEASE_WATCH_TICK * 10 <= shortest_window,
         "{shortest_window:?}"
+    );
+}
+
+/// The time budget of the exit: the watch tick takes at most a fifth of the
+/// kill margin that separates the parent's fail-closed window from the
+/// reaper, so the rest is left for the delivery of the lease frame and the
+/// exit of the child.
+#[test]
+fn the_watch_tick_leaves_most_of_the_kill_margin_for_delivery_and_exit() {
+    assert!(
+        LEASE_WATCH_TICK * 5 <= crate::worker::runner_beats::FAIL_CLOSED_KILL_MARGIN,
+        "{LEASE_WATCH_TICK:?}",
     );
 }

@@ -26,10 +26,15 @@ use std::time::{Duration, Instant};
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{ClaimLease, CLAIM_LEASE_ENDED_EXIT_CODE};
 
-/// How often the watch thread reads the lease. The lease ends at the
-/// parent's fail-closed window, half of the stale threshold before the
-/// reaper may act, so a tick of this size moves the exit by a small part of
-/// that margin.
+/// How often the watch thread reads the lease.
+///
+/// Time budget: the child exits at most one tick, plus the delivery of its
+/// lease frame (the receipt follows the send), plus its own exit, after the
+/// parent's fail-closed window ends. In the common case the reaper may act
+/// about half of the stale threshold after that end. When the last beat
+/// write was slow, the window ends only `FAIL_CLOSED_KILL_MARGIN` (500 ms,
+/// `runner_beats`) before the reaper may act, so tick + delivery + exit must
+/// stay under 500 ms; this tick takes 100 ms of it.
 pub(super) const LEASE_WATCH_TICK: Duration = Duration::from_millis(100);
 const LEASE_WATCH_THREAD_NAME: &str = "horsies-child-lease";
 

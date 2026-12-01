@@ -45,10 +45,15 @@ CLAIM_LEASE_ENDED_EXIT_CODE: Final = PROTOCOL_NUMBERS.claim_lease_ended_exit_cod
 """The exit code of a child whose claim lease ended while it held a run."""
 
 LEASE_WATCH_TICK_S: Final = 0.1
-"""How often the watch thread reads the lease. The lease ends at the
-worker's fail-closed window, half of the stale threshold before the reaper
-may act, so a tick of this size moves the end by a small part of that
-margin."""
+"""How often the watch thread reads the lease.
+
+Time budget: the child exits at most one tick, plus the delivery of its lease
+frame (the receipt follows the send), plus its own exit, after the worker's
+fail-closed window ends. In the common case the reaper may act about half of
+the stale threshold after that end. When the last beat write was slow, the
+window ends only 500 ms (the kill margin of the worker) before the reaper may
+act, so tick + delivery + exit must stay under 500 ms; this tick takes 100 ms
+of it."""
 
 _MS_PER_S: Final = 1000.0
 

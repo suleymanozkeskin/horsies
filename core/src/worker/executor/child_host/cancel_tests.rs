@@ -59,7 +59,7 @@ use crate::worker::executor::protocol::{
 };
 
 /// The task of the row that `seed_claimed` writes.
-const TASK_NAME: &str = "app.tasks.start";
+pub(super) const TASK_NAME: &str = "app.tasks.start";
 /// The longest wait for one child frame.
 const FRAME_WAIT: Duration = Duration::from_secs(20);
 /// The polls of a wait for a body to start, and the time between two.
@@ -70,7 +70,7 @@ const START_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const STATE_POLLS: u32 = 400;
 const STATE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// The deadline of a run that must not reach it.
-const LONG_TIMEOUT_MS: u64 = 600_000;
+pub(super) const LONG_TIMEOUT_MS: u64 = 600_000;
 /// The deadline of a run that reaches it: the smallest stored timeout.
 const SHORT_TIMEOUT_MS: u64 = 1_000;
 /// The smallest cancel grace.
@@ -133,7 +133,7 @@ impl BodyLog {
     }
 }
 
-fn returns_one() -> RawTaskResult {
+pub(super) fn returns_one() -> RawTaskResult {
     TaskResult::Ok(b"1".to_vec())
 }
 
@@ -321,14 +321,14 @@ fn names_of(names: &[crate::worker::executor::protocol::LeftoverName]) -> Vec<&s
     names.iter().map(|name| name.as_str()).collect()
 }
 
-fn async_task(task: impl AsyncTaskFn) -> RegisteredTask {
+pub(super) fn async_task(task: impl AsyncTaskFn) -> RegisteredTask {
     RegisteredTask::Async {
         task: Arc::new(task),
         metadata: TaskMetadata::default(),
     }
 }
 
-fn blocking_task(task: impl BlockingTaskFn) -> RegisteredTask {
+pub(super) fn blocking_task(task: impl BlockingTaskFn) -> RegisteredTask {
     RegisteredTask::Blocking {
         task: Arc::new(task),
         metadata: TaskMetadata::default(),
@@ -337,7 +337,7 @@ fn blocking_task(task: impl BlockingTaskFn) -> RegisteredTask {
 
 /// The child frames that the serve loop writes, read on a thread of their
 /// own.
-struct ChildFrames {
+pub(super) struct ChildFrames {
     frames: mpsc::Receiver<ChildFrame>,
 }
 
@@ -375,7 +375,7 @@ impl ChildFrames {
 
 /// A child context on `pool` with the task `task` of [`TASK_NAME`], and the
 /// frames that it writes.
-fn context_with(pool: &TestPool, task: RegisteredTask) -> (HostContext, ChildFrames) {
+pub(super) fn context_with(pool: &TestPool, task: RegisteredTask) -> (HostContext, ChildFrames) {
     context_with_core(pool, task, HostCoreWatch::NoHostCore)
 }
 
@@ -417,7 +417,7 @@ fn context_with_core(
     (context, ChildFrames::start(theirs))
 }
 
-fn run_frame(task_id: Uuid, claimed_at: DateTime<Utc>) -> RunFrame {
+pub(super) fn run_frame(task_id: Uuid, claimed_at: DateTime<Utc>) -> RunFrame {
     RunFrame {
         task_id,
         task_name: TASK_NAME.to_owned(),
@@ -433,11 +433,15 @@ fn run_frame(task_id: Uuid, claimed_at: DateTime<Utc>) -> RunFrame {
     }
 }
 
-fn dispatch(number: u64) -> DispatchNumber {
+pub(super) fn dispatch(number: u64) -> DispatchNumber {
     DispatchNumber::new(number).expect("a dispatch number")
 }
 
-fn shared_run_frame(run: RunRef, claimed_at: DateTime<Utc>, work: SharedWork) -> SharedRunFrame {
+pub(super) fn shared_run_frame(
+    run: RunRef,
+    claimed_at: DateTime<Utc>,
+    work: SharedWork,
+) -> SharedRunFrame {
     SharedRunFrame {
         dispatch: run.dispatch,
         task_id: run.task_id,
@@ -454,7 +458,7 @@ fn shared_run_frame(run: RunRef, claimed_at: DateTime<Utc>, work: SharedWork) ->
     }
 }
 
-fn async_work(timeout_ms: u64) -> SharedWork {
+pub(super) fn async_work(timeout_ms: u64) -> SharedWork {
     async_work_with_grace(timeout_ms, SHORT_GRACE_MS)
 }
 
@@ -465,7 +469,7 @@ fn async_work_with_grace(timeout_ms: u64, grace_ms: u64) -> SharedWork {
     }
 }
 
-fn thread_work(timeout_ms: u64) -> SharedWork {
+pub(super) fn thread_work(timeout_ms: u64) -> SharedWork {
     SharedWork::ThreadTask {
         timeout_ms: TaskTimeoutMs::new(timeout_ms).expect("a task timeout"),
     }
