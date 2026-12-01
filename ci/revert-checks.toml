@@ -1986,3 +1986,179 @@ replace = 'const RELEASE_LINE_SLOTS: &[&str] = &["own_line"];'
 command = "cargo test -p horsies-typescript-codegen -- error_catalogs::tests::the_model_s_release_line_slots_are_numbers_with_checked_bounds"
 expect = "fail"
 timeout_minutes = 45
+
+# ---- recovery: a database failover heals itself ----
+
+[[check]]
+id = "recovery-a-server-state-permanent"
+file = "core/src/db/failure.rs"
+find = "(SqlStateSubject::ServerState(_), _) => Transience::Transient,"
+replace = "(SqlStateSubject::ServerState(_), _) => Transience::Permanent,"
+command = "cargo test -p horsies-core --lib -- db::failure::tests::the_server_state_codes_are_transient_and_their_classes_stay_permanent broker::error::tests::every_server_state_sqlstate_is_retryable broker::start_failure::tests::a_server_state_refusal_and_a_refusal_that_may_clear_are_unconfirmed"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-login-in-server-state-table"
+file = "core/src/db/failure.rs"
+find = '("58030", ServerState::StorageFailed),'
+replace = '("28P01", ServerState::StorageFailed),'
+command = "cargo test -p horsies-core --lib -- db::failure::tests::a_refused_login_stays_permanent"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-read-only-connection-kept"
+file = "core/src/db/pool.rs"
+find = "SessionAfterRefusal::OnServerThatTakesNoWrites => self.discard(),"
+replace = "SessionAfterRefusal::OnServerThatTakesNoWrites => {}"
+command = "cargo test -p horsies-core --test db_statement_layer -- a_read_only_refusal_discards_the_connection"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-no-read-write-default"
+file = "core/src/db/connect.rs"
+find = "target_session_attrs(settings.target_session(), purpose)"
+replace = "target_session_attrs(settings.target_session(), ConnectPurpose::MonitoringReads)"
+command = "cargo test -p horsies-core --test db_statement_layer -- a_url_without_a_target_refuses_a_server_that_takes_no_writes"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-liveness-read-only-confirmed"
+file = "core/src/worker/liveness.rs"
+find = '})) => ProbeStep::Lost(format!("the session takes no writes: {reason}")),'
+replace = '})) => ProbeStep::Confirmed(Err(RowDecodeError::NoRow { statement: "liveness_probe" })),'
+command = "cargo test -p horsies-core --lib -- worker::liveness::tests::a_probe_of_a_session_whose_server_takes_no_writes_is_a_loss"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-listener-read-only-stays-up"
+file = "core/src/db/listener.rs"
+find = "            Ok(ProbeVerdict::Keep) => {"
+replace = "            Ok(ProbeVerdict::Keep | ProbeVerdict::ConnectAgain(_)) => {"
+command = "cargo test -p horsies-core --test db_statement_layer -- the_listener_connects_again_when_its_server_takes_no_writes"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-send-in-server-state-driver-rule"
+file = "core/src/core/task/send_in.rs"
+find = '''                sqlstate_subject(state.as_str()),
+                SqlStateSubject::ServerState(_)'''
+replace = '''                sqlstate_subject(state.as_str()),
+                SqlStateSubject::Request'''
+command = "cargo test -p horsies-core --lib -- core::task::send_in::tests::a_server_state_answer_retries_the_whole_transaction core::history::rerun::rerun_in::tests::a_statement_that_meets_a_server_that_takes_no_writes_retries_the_whole_transaction"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-detached-leaf-passes-the-check"
+file = "core/migrations/1023_history_leaf_detached.sql"
+find = "IF NOT FOUND OR v_attached_parent <> v_partition_oid THEN"
+replace = "IF FALSE THEN"
+command = "cargo test -p horsies-core --lib -- sql_tests::history_leaf_detached_sql::"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-pending-detach-passes-the-check"
+file = "core/migrations/1023_history_leaf_detached.sql"
+find = "ELSIF v_detach_pending THEN"
+replace = "ELSIF FALSE THEN"
+command = "cargo test -p horsies-core --lib -- core::history::partitions::tests::the_leaf_check_refuses_a_leaf_whose_detach_is_pending_with_55h01"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-reads-ask-for-read-write"
+file = "core/src/db/connect.rs"
+find = "target_session_attrs(settings.target_session(), purpose)"
+replace = "target_session_attrs(settings.target_session(), ConnectPurpose::Writes)"
+command = "cargo test -p horsies-core --test db_statement_layer -- a_monitoring_plan_without_a_target_reads_from_a_server_that_takes_no_writes"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-read-only-target-for-writes-kept"
+file = "core/src/db/connect.rs"
+find = "            Err(ReadOnlyTargetForWrites)"
+replace = "            Ok(TargetSessionAttrs::ReadOnly)"
+command = "cargo test -p horsies-core --lib -- db::connect::tests::a_plan_that_writes_refuses_a_read_only_target"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-profile-writes"
+file = "core/src/broker/pools.rs"
+find = "            Self::Monitoring => ConnectPurpose::MonitoringReads,"
+replace = "            Self::Monitoring => ConnectPurpose::Writes,"
+command = "cargo test -p horsies-core --lib -- broker::pools::tests::a_monitoring_handle_has_producer_pools_whose_plans_are_monitoring_reads"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-monitoring-listener-read-only-loss"
+file = "core/src/db/listener.rs"
+find = '''        (_, ServerWrites::Accepted)
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(ReadOnlyServer::ReadOnlyTransactions),
+        ) => ProbeVerdict::Keep,
+        (ConnectPurpose::Writes, ServerWrites::Refused(reason))
+        | (
+            ConnectPurpose::MonitoringReads,
+            ServerWrites::Refused(reason @ ReadOnlyServer::InRecovery),
+        ) => ProbeVerdict::ConnectAgain(reason),'''
+replace = '''        (_, ServerWrites::Accepted) => ProbeVerdict::Keep,
+        (_, ServerWrites::Refused(reason)) => ProbeVerdict::ConnectAgain(reason),'''
+command = "cargo test -p horsies-core --test db_statement_layer -- a_monitoring_listener_keeps_its_connection_on_a_read_only_session"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-rust-monitoring-command-producer-pools"
+file = "clients/rust/horsies/src/app.rs"
+find = "        Self::with_schema_mode_and_profile(config, mode, PoolProfile::Monitoring)"
+replace = "        Self::with_schema_mode_and_profile(config, mode, PoolProfile::Producer)"
+command = "cargo test -p horsies --lib -- app::tests::only_the_app_of_a_monitoring_command_has_monitoring_pools"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-ts-web-command-app-connections"
+file = "clients/typescript/bridge/src/facades/web_handler.rs"
+find = "        HandlerConnections::MonitoringReads => connection.for_monitoring_command(),"
+replace = "        HandlerConnections::MonitoringReads => connection,"
+command = "cargo test -p horsies-typescript --lib -- facades::web_handler::tests::the_web_command_reads_through_monitoring_connections"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-ts-metrics-app-profile"
+file = "clients/typescript/bridge/src/facades/fleet_metrics.rs"
+find = "            PoolProfile::Monitoring,"
+replace = "            lazy.pool_profile(),"
+command = "cargo test -p horsies-typescript --lib -- facades::fleet_metrics::tests::a_server_reads_through_its_own_handle_with_no_schema_step"
+expect = "fail"
+timeout_minutes = 45
+
+[[check]]
+id = "recovery-a-python-monitoring-command-library-broker"
+file = "clients/python/horsies/core/app.py"
+find = "                                broker_class = MonitoringCommandBroker"
+replace = "                                broker_class = PostgresBroker"
+command = "cd clients/python && uv run pytest tests/unit/test_monitoring_connections.py::TestMonitoringConnections::test_a_monitoring_command_app_builds_a_monitoring_broker -q"
+expect = "fail"
+timeout_minutes = 20
+
+[[check]]
+id = "recovery-a-liveness-unreadable-answer-lost"
+file = "core/src/worker/liveness.rs"
+find = "        Ok(Err(unreadable)) => ProbeStep::AnswerUnreadable(unreadable),"
+replace = "        Ok(Err(unreadable)) => ProbeStep::Lost(unreadable.to_string()),"
+command = "cargo test -p horsies-core --lib -- worker::liveness::tests::a_probe_answer_that_does_not_decode_keeps_the_lock_confirmed"
+expect = "fail"
+timeout_minutes = 45

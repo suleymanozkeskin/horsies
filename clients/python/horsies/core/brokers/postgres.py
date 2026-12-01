@@ -724,10 +724,14 @@ SIGNED_64_BIT_MAX: Final = 2**63 - 1
 """The range of an integer argument of a core operation. A value outside it
 raises ``OverflowError`` at the call, so a facade refuses it first."""
 
-type CorePoolProfile = Literal['PRODUCER', 'WORKER']
-"""The pool profile of a broker's core handle. ``PRODUCER``: no reserve.
-``WORKER``: the worker process; batch checkouts leave connections of the main
-core pool free for the per-task writes."""
+type CorePoolProfile = Literal['PRODUCER', 'WORKER', 'MONITORING']
+"""The pool profile of a broker's core handle. ``PRODUCER``: no reserve; every
+library broker, whatever its schema mode. ``WORKER``: the worker process;
+batch checkouts leave connections of the main core pool free for the per-task
+writes. ``MONITORING``: the pools of ``PRODUCER`` for the ``web`` and
+``metrics`` commands only; a database URL with no ``target_session_attrs``
+connects to the first host that answers, a read replica included, where every
+other profile connects only to a server that takes writes."""
 
 
 def _task_info_core_error(
@@ -2840,3 +2844,13 @@ class PostgresBroker:
         except CoreError as exc:
             return _close_answer(call_refusal_or_raise(exc))
         return _close_answer(None)
+
+
+class MonitoringCommandBroker(PostgresBroker):
+    """The broker of the ``web`` and ``metrics`` commands
+    (``Horsies._use_monitoring_connections``): a ``PostgresBroker`` whose core
+    handle has the pools of the ``MONITORING`` profile. A database URL with
+    no ``target_session_attrs`` connects to the first host that answers, a
+    read replica included; its listener reconnects only on a standby."""
+
+    _CORE_POOL_PROFILE: ClassVar[CorePoolProfile] = 'MONITORING'

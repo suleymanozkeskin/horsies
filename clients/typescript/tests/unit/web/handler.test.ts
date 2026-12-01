@@ -363,8 +363,9 @@ describe("the settings of the core handler", () => {
   };
 
   test("the defaults: actions enabled, no stylesheet, no trace link", () => {
-    assert.deepEqual(handlerSettings(app, { authorizationPolicy: viewOnly() }, EVENT_HEARTBEAT_MS), {
+    assert.deepEqual(handlerSettings(app, { authorizationPolicy: viewOnly() }, EVENT_HEARTBEAT_MS, "appHandle"), {
       actions: "enabled",
+      connections: "appHandle",
       clientVersion: "0.1.0",
       heartbeatMs: 15_000,
       queueNames: ["default"],
@@ -385,11 +386,13 @@ describe("the settings of the core handler", () => {
         ui: { customCssUrl: "/theme.css", traceLink: template.value },
       },
       200,
+      "monitoringReads",
     );
 
     assert.equal(settings.actions, "disabled");
     assert.equal(settings.customCssUrl, "/theme.css");
     assert.equal(settings.traceLinkTemplate, "https://grafana.test/explore?traceId={trace_id}");
     assert.equal(settings.heartbeatMs, 200);
+    assert.equal(settings.connections, "monitoringReads");
   });
 });

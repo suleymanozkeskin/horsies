@@ -52,7 +52,7 @@ from horsies.core.models.workflow import (
     WorkflowHandle,
     WorkflowHandleInvalidWorkflowId,
 )
-from horsies.core.brokers.postgres import PostgresBroker
+from horsies.core.brokers.postgres import MonitoringCommandBroker, PostgresBroker
 from horsies.core.logging import get_logger
 from horsies.core.registry.tasks import TaskRegistry
 from horsies.core.exception_mapper import (
@@ -648,6 +648,10 @@ class Horsies:
         self.schema_mode: SchemaMode = schema_mode
         self._broker: Optional['PostgresBroker'] = None
         self._broker_init_lock = threading.Lock()
+        # The connections of the broker that get_broker() builds:
+        # APP_HANDLE for every library use, MONITORING_READS for the web and
+        # metrics commands (_use_monitoring_connections).
+        self._broker_connections: Literal['APP_HANDLE', 'MONITORING_READS'] = 'APP_HANDLE'
         # The spans and producer metrics of the sends and workflow starts,
         # chosen once from config.tracing. NoTracing imports no
         # opentelemetry module.
@@ -2302,6 +2306,24 @@ class Horsies:
         """The awaitable form of `command_result`."""
         return await command_id.answers.read_async(self.get_broker(), command_id.value)
 
+    def _use_monitoring_connections(self) -> Literal['SET', 'BROKER_ALREADY_BUILT']:
+        """Make the broker that ``get_broker`` builds the broker of a
+        monitoring command (``MonitoringCommandBroker``): its core handle has
+        the pools of the ``MONITORING`` profile, so a database URL with no
+        ``target_session_attrs`` connects to the first host that answers, a
+        read replica included. Only the ``web`` and ``metrics`` commands call
+        it, before their first ``get_broker``. ``SET``: the next
+        ``get_broker`` builds that broker. ``BROKER_ALREADY_BUILT``: a broker
+        exists (code of the app module built it at import); it keeps its
+        connections, which ask for a server that takes writes."""
+        with self._broker_init_lock:
+            match self._broker:
+                case None:
+                    self._broker_connections = 'MONITORING_READS'
+                    return 'SET'
+                case _:
+                    return 'BROKER_ALREADY_BUILT'
+
     def get_broker(self) -> 'PostgresBroker':
         """Get the configured PostgreSQL broker for this app.
 
@@ -2326,7 +2348,13 @@ class Horsies:
                 with self._broker_init_lock:
                     if self._broker is None:
                         broker_config = self._broker_config()
-                        broker = PostgresBroker(
+                        broker_class: type[PostgresBroker]
+                        match self._broker_connections:
+                            case 'APP_HANDLE':
+                                broker_class = PostgresBroker
+                            case 'MONITORING_READS':
+                                broker_class = MonitoringCommandBroker
+                        broker = broker_class(
                             broker_config,
                             schema_mode=self.schema_mode,
                             retention=self.config.retention,

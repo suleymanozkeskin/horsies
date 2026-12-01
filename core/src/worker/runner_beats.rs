@@ -72,9 +72,10 @@ use crate::broker::run_claim_states::{LostEvidence, RunClaim};
 use crate::core::config::recovery::{RecoveryConfig, FAIL_CLOSED_WINDOW_DIVISOR};
 use crate::core::PostgresConfig;
 use crate::db::{
-    parse_connection_url, CheckoutClass, ConnectPlan, ConnectionAge, ConnectionEnvironment,
-    CorePool, IdlePing, ParameterType, PoolPlan, PoolRole, PoolSizing, Reserve, Row,
-    SocketSettings, StatementFailure, StatementProtocol, TypedStatement, WorkDeadline,
+    parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
+    ConnectionEnvironment, CorePool, IdlePing, ParameterType, PoolPlan, PoolRole, PoolSizing,
+    Reserve, Row, SocketSettings, StatementFailure, StatementProtocol, TypedStatement,
+    WorkDeadline,
 };
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{ClaimLease, ClaimLeaseMs, ProcessId, MAX_CLAIM_LEASE_MS};
@@ -1162,7 +1163,7 @@ pub(crate) fn runner_beat_pool_on(
     let settings = parse_connection_url(url, environment)
         .map_err(|cause| PoolSettingsError::Url { role, cause })?
         .with_connect_timeout(BEAT_CONNECT_TIMEOUT);
-    let connect = ConnectPlan::load(&settings, environment, socket)
+    let connect = ConnectPlan::load(&settings, environment, socket, ConnectPurpose::Writes)
         .map_err(|cause| PoolSettingsError::Plan { role, cause })?;
     let plan = PoolPlan {
         role,

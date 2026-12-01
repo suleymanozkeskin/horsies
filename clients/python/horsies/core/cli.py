@@ -878,6 +878,23 @@ def upgrade_command(args: argparse.Namespace) -> None:
     sys.exit(ended.status)
 
 
+def use_monitoring_connections(app: Horsies, logger: logging.Logger) -> None:
+    """Make the broker of ``app`` the broker of a monitoring command: a
+    database URL with no ``target_session_attrs`` connects to the first host
+    that answers, a read replica included. The ``web`` and ``metrics``
+    commands call it before their first ``get_broker``. A broker that the app
+    module built at import keeps its connections, which ask for a server that
+    takes writes; the command logs one WARNING line and serves through it."""
+    match app._use_monitoring_connections():  # pyright: ignore[reportPrivateUsage]
+        case 'SET':
+            return
+        case 'BROKER_ALREADY_BUILT':
+            logger.warning(
+                'the app module built its broker at import: the command reads through it, and '
+                'its connections ask for a server that takes writes',
+            )
+
+
 def metrics_command(args: argparse.Namespace) -> None:
     """Handle the metrics command: serve the fleet metrics of the app's
     database at `GET /metrics` on `--metrics-listen`.
@@ -900,6 +917,7 @@ def metrics_command(args: argparse.Namespace) -> None:
     except Exception as e:
         logger.error(f'Failed to discover app: {e}')
         sys.exit(1)
+    use_monitoring_connections(app, logger)
     sys.exit(run_fleet_metrics(app, args.metrics_listen, logger))
 
 
@@ -1240,6 +1258,7 @@ def web_command(args: argparse.Namespace) -> None:
     except Exception as e:
         logger.error(f'Failed to resolve app: {e}')
         sys.exit(1)
+    use_monitoring_connections(app, logger)
 
     # An app path carries a registry, and the same strict startup validation
     # `worker` and `scheduler` run also imports the discovered task modules.

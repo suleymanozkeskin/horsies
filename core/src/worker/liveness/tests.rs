@@ -486,8 +486,13 @@ fn a_lock_held_elsewhere_confirms_only_while_every_acquisition_is_recorded() {
 fn test_plan(url: &str) -> ConnectPlan {
     let environment = ConnectionEnvironment::isolated();
     let settings = parse_connection_url(url, &environment).expect("the test URL parses");
-    ConnectPlan::load(&settings, &environment, &DEFAULT_SOCKET_SETTINGS)
-        .expect("the test connection plan loads")
+    ConnectPlan::load(
+        &settings,
+        &environment,
+        &DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    )
+    .expect("the test connection plan loads")
 }
 
 /// The body of a probe process: the liveness lock of the worker id that the
@@ -2042,6 +2047,139 @@ async fn a_server_refusal_of_the_line_read_keeps_the_lock_confirmed() {
     let ended = started.running.stop(StopOutcome::Clean).await;
     assert_eq!(ended, LivenessEnd::Released);
     drop(started.holder);
+}
+
+/// A lock statement that only tries an advisory lock and writes nothing: a
+/// session for the probe on a server whose transactions are read-only,
+/// where the take of the liveness lock (which writes its generation) is
+/// refused.
+struct TryLockOnly;
+
+impl LockStatement for TryLockOnly {
+    type Answer = bool;
+
+    fn sql(&self) -> &'static str {
+        "SELECT pg_try_advisory_lock(hashtextextended('horsies-liveness-probe-test', 0)) AS taken"
+    }
+
+    fn parameters(&self) -> Vec<&(dyn tokio_postgres::types::ToSql + Sync)> {
+        Vec::new()
+    }
+
+    fn decode(&self, row: &Row) -> Result<bool, String> {
+        row.try_get("taken").map_err(|error| error.to_string())
+    }
+}
+
+/// `url` with more query parameters.
+fn with_query(url: &str, query: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}{query}")
+}
+
+/// The probe of a session whose server takes writes confirms the lock and
+/// reads the stored line. The probe of a session whose server runs
+/// read-only transactions (an old primary that a failover fenced with
+/// `default_transaction_read_only`) is a loss: the lock of that server says
+/// nothing about the primary where the peers look for it.
+#[tokio::test]
+async fn a_probe_of_a_session_whose_server_takes_no_writes_is_a_loss() {
+    let url = migrated_database_url().await;
+
+    let (writable, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+    let confirmed = probe_step(read_probe(&writable).await);
+    assert!(
+        matches!(
+            &confirmed,
+            ProbeStep::Confirmed(Ok(LineStage::Settled { line })) if *line == crate::broker::release_line::RELEASE_LINE
+        ),
+        "{confirmed:?}"
+    );
+    drop(writable);
+
+    let read_only_url = with_query(
+        &url,
+        "target_session_attrs=any&options=-c%20default_transaction_read_only%3Don",
+    );
+    let (read_only, _taken) = LockSession::open(&test_plan(&read_only_url), TryLockOnly)
+        .await
+        .expect("a session with read-only transactions, asked for by the URL");
+    let lost = probe_step(read_probe(&read_only).await);
+    assert!(
+        matches!(
+            &lost,
+            ProbeStep::Lost(cause) if cause.contains("transaction_read_only is on")
+        ),
+        "{lost:?}"
+    );
+}
+
+/// The statement of the liveness probe reads the stage function, whose body
+/// reads no lock table, and names neither the state function (which reads
+/// the advance holder in `pg_locks`) nor `pg_locks`: the probe of every
+/// worker every 5 s scans no lock table.
+#[test]
+fn the_liveness_probe_reads_no_lock_table() {
+    let sql = LIVENESS_PROBE.sql();
+    assert!(sql.contains("horsies_release_line_stage()"), "{sql}");
+    assert!(!sql.contains("horsies_release_line_state"), "{sql}");
+    assert!(!sql.contains("pg_locks"), "{sql}");
+}
+
+/// An answer whose server columns do not decode: whether the server takes
+/// writes is not known, and the server answered, so the lock stays
+/// confirmed and the probe logs an error (`ProbeStep::AnswerUnreadable`);
+/// it is not a loss.
+#[tokio::test]
+async fn a_probe_answer_that_does_not_decode_keeps_the_lock_confirmed() {
+    let url = migrated_database_url().await;
+    let (session, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+    let rows = session
+        .query_within(
+            "unreadable_probe",
+            "SELECT 'maybe'::text AS in_recovery, 'off'::text AS transaction_read_only, \
+             NULL::text AS state, NULL::integer AS settled_line, NULL::integer AS target_line",
+            &[],
+            SESSION_LOCK_STATEMENT_BOUND,
+        )
+        .await;
+
+    let step = probe_step(rows);
+
+    assert!(
+        matches!(
+            &step,
+            ProbeStep::AnswerUnreadable(RowDecodeError::Shape { .. })
+        ),
+        "{step:?}"
+    );
+}
+
+/// A database with no stored release line: the stage function answers no
+/// row, and the probe's all-NULL line columns read as no settled line. The
+/// lock is confirmed.
+#[tokio::test]
+async fn a_probe_of_a_database_with_no_stored_line_reads_no_settled_line() {
+    let pool = migrated_pool().await;
+    let url = migrated_database_url().await;
+    let _deleted = sql::query("DELETE FROM horsies_release_line")
+        .execute(&pool)
+        .await
+        .expect("delete the stored line of the test database");
+    let (session, _taken) = LockSession::open(&test_plan(&url), TryLockOnly)
+        .await
+        .expect("a session on the test server");
+
+    let step = probe_step(read_probe(&session).await);
+
+    assert!(
+        matches!(&step, ProbeStep::Confirmed(Ok(LineStage::NotSettled))),
+        "{step:?}"
+    );
 }
 
 /// A probe that reads a line below the worker's (the line moved back, as

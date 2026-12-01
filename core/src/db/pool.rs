@@ -17,7 +17,10 @@
 //!   (`pooling_check`), the session pool included.
 //! - A connection that a failure discarded runs nothing more; a dropped open
 //!   transaction discards its connection (the server rolls the transaction
-//!   back when the socket closes).
+//!   back when the socket closes). A refusal with `read_only_sql_transaction`
+//!   (25006) discards its connection too: its server takes no writes, and
+//!   the pool hands the newest returned connection out first, so a kept
+//!   connection would meet the same refusal at the next write.
 //! - A connection of a pool that keeps its session
 //!   ([`StatementProtocol::PreparedPerConnection`]) runs
 //!   [`KEPT_SESSION_SETUP_SQL`] once when it opens.
@@ -49,8 +52,9 @@ use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
 use super::deadline::{PartitionDdlBound, WorkDeadline};
 use super::failure::{
-    error_scope, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure, ErrorScope,
-    NotSentCause, RefusalCause, StatementFailure, UnknownOutcomeCause,
+    error_scope, sqlstate_subject, CancelRequestOutcome, CheckoutFailure, ConnectError,
+    ConnectFailure, ErrorScope, NotSentCause, RefusalCause, ServerState, SqlStateSubject,
+    StatementFailure, UnknownOutcomeCause,
 };
 use super::notice::{ConnectionNotices, NoticeSlot};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
@@ -1358,7 +1362,9 @@ impl PooledConnection {
 
     /// Sorts a driver error into the three outcomes.
     ///
-    /// - A server ERROR: refused; the connection stays usable.
+    /// - A server ERROR: refused. The connection stays usable, unless its
+    ///   server takes no writes ([`session_after_refusal`]): then it is
+    ///   discarded.
     /// - A server FATAL or PANIC: the session ended. Before the run it is
     ///   `NotSent`; during the run the outcome is unknown.
     /// - Any other driver error: the connection is discarded. Before the run
@@ -1373,6 +1379,10 @@ impl PooledConnection {
         let scope = server_error.as_ref().map(error_scope);
         match (attempt.stage, server_error, scope) {
             (Stage::Prepare | Stage::Run, Some(error), Some(ErrorScope::Statement)) => {
+                match session_after_refusal(error.code()) {
+                    SessionAfterRefusal::Usable => {}
+                    SessionAfterRefusal::OnServerThatTakesNoWrites => self.discard(),
+                }
                 let cause = match (cancel, error.code() == &SqlState::QUERY_CANCELED) {
                     (CancelContext::CancelledAfter(bound), true) => {
                         RefusalCause::CancelledAfterBound {
@@ -1409,6 +1419,35 @@ impl PooledConnection {
                 StatementFailure::OutcomeUnknown { statement, cause }
             }
         }
+    }
+}
+
+/// What a refusal of statement scope leaves of the session that met it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionAfterRefusal {
+    /// The session runs the next statement.
+    Usable,
+    /// The server of the session takes no writes (25006): a standby, or a
+    /// primary whose transactions are read-only. Every later write of the
+    /// session meets the same refusal, and the pool hands the newest
+    /// returned connection out first, so the connection is discarded. A new
+    /// connection asks for a server that takes writes
+    /// (`target_session_attrs`, [`super::connect`]).
+    OnServerThatTakesNoWrites,
+}
+
+/// What a refusal of statement scope with SQLSTATE `code` leaves of its
+/// session. `idle_in_transaction_session_timeout` (25P03) comes with
+/// severity FATAL, whose scope discards the connection on its own. Pure.
+fn session_after_refusal(code: &SqlState) -> SessionAfterRefusal {
+    match sqlstate_subject(code.code()) {
+        SqlStateSubject::ServerState(ServerState::TakesNoWrites) => {
+            SessionAfterRefusal::OnServerThatTakesNoWrites
+        }
+        SqlStateSubject::ServerState(
+            ServerState::IdleSessionEnded | ServerState::StorageFailed,
+        )
+        | SqlStateSubject::Request => SessionAfterRefusal::Usable,
     }
 }
 
@@ -1779,6 +1818,29 @@ mod tests {
             hand_out(IdlePing::Off, ConnectionState::Discarded, later),
             HandOut::Replace
         );
+    }
+
+    #[test]
+    fn only_a_server_that_takes_no_writes_ends_the_use_of_a_refused_session() {
+        assert_eq!(
+            session_after_refusal(&SqlState::READ_ONLY_SQL_TRANSACTION),
+            SessionAfterRefusal::OnServerThatTakesNoWrites
+        );
+        for code in [
+            SqlState::IO_ERROR,
+            SqlState::IDLE_IN_TRANSACTION_SESSION_TIMEOUT,
+            SqlState::T_R_SERIALIZATION_FAILURE,
+            SqlState::LOCK_NOT_AVAILABLE,
+            SqlState::UNIQUE_VIOLATION,
+            SqlState::CHECK_VIOLATION,
+        ] {
+            assert_eq!(
+                session_after_refusal(&code),
+                SessionAfterRefusal::Usable,
+                "{}",
+                code.code()
+            );
+        }
     }
 
     #[test]

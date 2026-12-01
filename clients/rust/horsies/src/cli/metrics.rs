@@ -50,8 +50,9 @@ pub(super) async fn serve(
         folded,
     } = FleetLabels::of_config(app.config());
     warn_folded_names(&"the fleet metrics", &folded);
-    let reader = Horsies::with_schema_mode(app.config().clone(), SchemaMode::AssumeInitialized)
-        .map_err(MetricsFailed::Config)?;
+    let reader =
+        Horsies::for_monitoring_command(app.config().clone(), SchemaMode::AssumeInitialized)
+            .map_err(MetricsFailed::Config)?;
     let endpoint = bind_endpoint(metrics_listen)
         .await
         .map_err(MetricsFailed::Endpoint)?;
