@@ -4355,3 +4355,196 @@ def decide_l01_lock_verdict(obs: L1LockObservation) -> VerdictDecision:
         return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
 
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L18: Peer shorter running_stale_threshold recovers tasks; owner lost-claim stop
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True, slots=True)
+class L18Observation:
+    """External observables for L18 (peer recovery + owner lost-claim stop)."""
+
+    # Preconditions & fault proofs (missing/failed -> INCONCLUSIVE before any RED).
+    owner_and_peer_distinct_hosts: bool
+    both_tasks_isolated_proven: bool
+    owner_beats_blocked_on_lock: bool
+    lock_held_s: float | None
+    peer_stale_threshold_s: float
+    owner_fail_closed_window_s: float
+    immediate_recovered_during_lock: bool
+    grace_recovered_during_lock: bool
+    grace_attempt2_running_during_lock: bool
+    grace_status_at_unlock: str | None
+    grace_attempt2_distinct_host: bool
+    grace_attempt2_token_strictly_greater: bool
+    grace_cancel_seen: bool
+    grace_cancel_cause: str | None
+    grace_cancel_db_epoch: float | None
+    unlock_db_epoch: float | None
+
+    # Owner survival (must NOT fail closed).
+    owner_running_throughout: bool
+    owner_running_after: bool
+    owner_restart_count: int
+    owner_container_pid_unchanged: bool
+    owner_exit_code: int | None
+    owner_livez_ok_count: int
+    owner_livez_non_200_count: int
+    owner_livez_probe_failed_count: int
+    min_owner_livez_samples: int
+    owner_livez_after: HttpProbeOutcome
+    owner_readyz_after: HttpProbeOutcome
+    owner_followup_echo_ok: bool
+
+    # Task A: ISOLATED without cancel_grace_ms (KillAtOnce on ClaimLost(InHistory)).
+    immediate_child_state_after: ChildProcState
+    immediate_attempt1_finished: bool
+    immediate_kill_after_unlock_s: float | None
+    immediate_kill_upper_bound_s: float
+    immediate_status: str
+    immediate_error_code: str | None
+    immediate_attempts: tuple[int, ...]
+    immediate_history_unchanged_after_unlock: bool | None
+
+    # Task B: ISOLATED with cancel_grace_ms=2000 ignoring cancel (KillAfterGrace on LiveAtOtherClaim).
+    grace_child_state_after: ChildProcState
+    grace_attempt1_finished: bool
+    grace_kill_after_unlock_s: float | None
+    grace_kill_after_unlock_upper_bound_s: float
+    grace_kill_after_cancel_s: float | None
+    grace_kill_after_cancel_lower_bound_s: float
+    grace_kill_after_cancel_upper_bound_s: float
+    grace_final_status: str
+    grace_attempts: tuple[int, ...]
+    grace_committed_attempts: tuple[int, ...]
+    grace_refused_attempts: tuple[int, ...]
+    grace_unfenced_attempts: tuple[int, ...]
+    cleanup_errors: tuple[str, ...] = ()
+
+
+def _l18_is_inconclusive(obs: L18Observation) -> bool:
+    """Return True if any harness-proof or probe check is inconclusive (evaluated before RED). Pure."""
+    if obs.cleanup_errors:
+        return True
+    if not (
+        obs.owner_and_peer_distinct_hosts
+        and obs.both_tasks_isolated_proven
+        and obs.owner_beats_blocked_on_lock
+    ):
+        return True
+    if (
+        obs.lock_held_s is None
+        or not (obs.peer_stale_threshold_s < obs.lock_held_s < obs.owner_fail_closed_window_s)
+    ):
+        return True
+    if not (obs.immediate_recovered_during_lock and obs.grace_recovered_during_lock):
+        return True
+    if obs.unlock_db_epoch is None:
+        return True
+    if obs.owner_livez_probe_failed_count > 0:
+        return True
+    if obs.owner_livez_after in (HttpProbeOutcome.NOT_SAMPLED, HttpProbeOutcome.PROBE_FAILED):
+        return True
+    if obs.owner_readyz_after in (HttpProbeOutcome.NOT_SAMPLED, HttpProbeOutcome.PROBE_FAILED):
+        return True
+    if obs.owner_running_after and obs.owner_livez_ok_count + obs.owner_livez_non_200_count < obs.min_owner_livez_samples:
+        return True
+    if obs.immediate_child_state_after in (ChildProcState.NOT_SAMPLED, ChildProcState.PROBE_FAILED):
+        return True
+    if obs.grace_child_state_after in (ChildProcState.NOT_SAMPLED, ChildProcState.PROBE_FAILED):
+        return True
+    if obs.immediate_history_unchanged_after_unlock is None:
+        return True
+    if obs.immediate_child_state_after is ChildProcState.GONE and obs.immediate_kill_after_unlock_s is None:
+        return True
+    if obs.grace_child_state_after is ChildProcState.GONE and obs.grace_kill_after_unlock_s is None:
+        return True
+    if (
+        obs.grace_cancel_seen
+        and obs.grace_child_state_after is ChildProcState.GONE
+        and (obs.grace_cancel_db_epoch is None or obs.grace_kill_after_cancel_s is None)
+    ):
+        return True
+    return False
+
+
+def decide_l18_verdict(obs: L18Observation) -> VerdictDecision:
+    """Decide L18 verdict for peer shorter-threshold recovery and owner lost-claim stop. Pure.
+
+    All ``INCONCLUSIVE`` harness-proof and probe checks precede any ``RED`` decision.
+    """
+    if _l18_is_inconclusive(obs):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
+    proof = (
+        f'peer_threshold_lock(held={obs.lock_held_s}s'
+        f'in({obs.peer_stale_threshold_s:g},{obs.owner_fail_closed_window_s:g}),'
+        f'owner_beats_blocked={obs.owner_beats_blocked_on_lock}):'
+        f'owner(alive={obs.owner_running_throughout}/{obs.owner_running_after},'
+        f'restarts={obs.owner_restart_count},pid_same={obs.owner_container_pid_unchanged},'
+        f'livez_ok={obs.owner_livez_ok_count},livez_non200={obs.owner_livez_non_200_count},'
+        f'after={obs.owner_livez_after.value}/{obs.owner_readyz_after.value},'
+        f'followup={obs.owner_followup_echo_ok}),'
+        f'immediate(proc={obs.immediate_child_state_after.value},'
+        f'kill_after_unlock={obs.immediate_kill_after_unlock_s}s<={obs.immediate_kill_upper_bound_s:g}s,'
+        f'status={obs.immediate_status}/{obs.immediate_error_code},att={list(obs.immediate_attempts)},'
+        f'att1_unchanged={obs.immediate_history_unchanged_after_unlock}),'
+        f'grace(recovered_during_lock={obs.grace_recovered_during_lock},'
+        f'att2_running_during_lock={obs.grace_attempt2_running_during_lock},'
+        f'status_at_unlock={obs.grace_status_at_unlock},'
+        f'att2_distinct_host={obs.grace_attempt2_distinct_host},'
+        f'proc={obs.grace_child_state_after.value},'
+        f'cancel={obs.grace_cancel_seen}/{obs.grace_cancel_cause},'
+        f'kill_after_cancel={obs.grace_kill_after_cancel_s}s'
+        f'in[{obs.grace_kill_after_cancel_lower_bound_s:g},{obs.grace_kill_after_cancel_upper_bound_s:g}],'
+        f'kill_after_unlock={obs.grace_kill_after_unlock_s}s<={obs.grace_kill_after_unlock_upper_bound_s:g}s,'
+        f'status={obs.grace_final_status},att={list(obs.grace_attempts)},'
+        f'committed={list(obs.grace_committed_attempts)},unfenced={list(obs.grace_unfenced_attempts)})'
+    )
+
+    owner_ok = (
+        obs.owner_running_throughout
+        and obs.owner_running_after
+        and obs.owner_restart_count == 0
+        and obs.owner_container_pid_unchanged
+        and obs.owner_exit_code is None
+        and obs.owner_livez_non_200_count == 0
+        and obs.owner_livez_after is HttpProbeOutcome.OK
+        and obs.owner_readyz_after is HttpProbeOutcome.OK
+        and obs.owner_followup_echo_ok
+    )
+    immediate_ok = (
+        obs.immediate_child_state_after is ChildProcState.GONE
+        and not obs.immediate_attempt1_finished
+        and obs.immediate_kill_after_unlock_s is not None
+        and 0.0 <= obs.immediate_kill_after_unlock_s <= obs.immediate_kill_upper_bound_s
+        and obs.immediate_status == 'FAILED'
+        and obs.immediate_error_code == 'WORKER_CRASHED'
+        and obs.immediate_attempts == (1,)
+        and obs.immediate_history_unchanged_after_unlock is True
+    )
+    grace_ok = (
+        obs.grace_attempt2_running_during_lock
+        and obs.grace_child_state_after is ChildProcState.GONE
+        and not obs.grace_attempt1_finished
+        and obs.grace_cancel_seen
+        and obs.grace_cancel_cause == 'CLAIM_LOST'
+        and obs.grace_kill_after_cancel_s is not None
+        and obs.grace_kill_after_cancel_lower_bound_s
+        <= obs.grace_kill_after_cancel_s
+        <= obs.grace_kill_after_cancel_upper_bound_s
+        and obs.grace_kill_after_unlock_s is not None
+        and 0.0 <= obs.grace_kill_after_unlock_s <= obs.grace_kill_after_unlock_upper_bound_s
+        and obs.grace_attempt2_distinct_host
+        and obs.grace_attempt2_token_strictly_greater
+        and obs.grace_final_status == 'COMPLETED'
+        and obs.grace_attempts == (1, 2)
+        and obs.grace_committed_attempts == (2,)
+        and obs.grace_refused_attempts == ()
+        and obs.grace_unfenced_attempts == (2,)
+    )
+    if owner_ok and immediate_ok and grace_ok:
+        return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)

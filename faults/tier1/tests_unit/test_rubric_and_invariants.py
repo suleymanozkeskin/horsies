@@ -6636,3 +6636,196 @@ def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
     assert _extract_error_code_str(err_enum) == 'WORKER_CRASHED'
     err_str = TaskError(code='CUSTOM_CODE', message='custom')
     assert _extract_error_code_str(err_str) == 'CUSTOM_CODE'
+
+
+def test_l18_constants_roles_and_bounds_match_core() -> None:
+    import re
+
+    from horsies import Horsies
+
+    from faults.tier1.app.config import (
+        DEFAULT_BOUNDS_TIMING,
+        FAST_TIMING,
+        L18_CANCEL_GRACE_MS,
+        RUN_CLAIM_STATES_CHECKOUT_WAIT_MS,
+        RUN_CLAIM_STATES_STATEMENT_BOUND_MS,
+        build_app_config,
+        resolve_l18_role_config,
+    )
+    from faults.tier1.tests.test_l18_peer_threshold_claim_lost import (
+        derive_l18_detection_bound_s,
+        derive_l18_grace_kill_after_cancel_bounds_s,
+        derive_l18_grace_kill_after_unlock_upper_bound_s,
+        derive_l18_immediate_kill_upper_bound_s,
+        derive_l18_lock_hold_bounds_s,
+        derive_l18_row_total_timeout_s,
+    )
+
+    claim_states_rs = (
+        REPO_ROOT / 'core' / 'src' / 'broker' / 'run_claim_states.rs'
+    ).read_text(encoding='utf-8')
+    co_match = re.search(
+        r'const RUN_CLAIM_STATES_CHECKOUT_WAIT:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        claim_states_rs,
+    )
+    stmt_match = re.search(
+        r'const RUN_CLAIM_STATES_STATEMENT_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        claim_states_rs,
+    )
+    assert co_match is not None and int(co_match.group(1)) * 1_000 == RUN_CLAIM_STATES_CHECKOUT_WAIT_MS
+    assert stmt_match is not None and int(stmt_match.group(1)) * 1_000 == RUN_CLAIM_STATES_STATEMENT_BOUND_MS
+    assert L18_CANCEL_GRACE_MS == 2_000
+
+    # Every (profile, role) pair must pass Horsies static check(live=False) with zero refusals.
+    for timing in (FAST_TIMING, DEFAULT_BOUNDS_TIMING):
+        peer_stale, target_hold, max_hold, owner_w = derive_l18_lock_hold_bounds_s(timing)
+        assert peer_stale < target_hold < max_hold < owner_w
+        det = derive_l18_detection_bound_s(timing)
+        imm_up = derive_l18_immediate_kill_upper_bound_s(timing)
+        grace_up = derive_l18_grace_kill_after_unlock_upper_bound_s(timing)
+        assert 0.0 < det < imm_up < grace_up < derive_l18_row_total_timeout_s(timing)
+        for role in ('owner', 'peer'):
+            cfg = resolve_l18_role_config(timing, role)
+            assert cfg.role == role
+            app_cfg = build_app_config(
+                db_url='postgresql://u:p@postgres:5432/horsies_faults',
+                session_db_url='postgresql://u:p@postgres:5432/horsies_faults',
+                profile_name=timing.name,
+                l18_role=role,
+            )
+            report = Horsies(app_cfg).check(live=False)
+            assert not report.refusals, f'L18 {timing.name}/{role} refused: {report.refusals}'
+
+    lo, hi = derive_l18_grace_kill_after_cancel_bounds_s()
+    assert 0.0 < lo < 2.0 < hi
+    with pytest.raises(ValueError, match='FAULT_L18_ROLE'):
+        resolve_l18_role_config(FAST_TIMING, 'unknown')
+
+
+def test_decide_l18_verdict_all_paths() -> None:
+    from faults.tier1.harness.verdicts import HttpProbeOutcome, L18Observation, decide_l18_verdict
+
+    clean = L18Observation(
+        owner_and_peer_distinct_hosts=True,
+        both_tasks_isolated_proven=True,
+        owner_beats_blocked_on_lock=True,
+        lock_held_s=45.2,
+        peer_stale_threshold_s=40.0,
+        owner_fail_closed_window_s=60.0,
+        immediate_recovered_during_lock=True,
+        grace_recovered_during_lock=True,
+        grace_attempt2_running_during_lock=True,
+        grace_status_at_unlock='RUNNING',
+        grace_attempt2_distinct_host=True,
+        grace_attempt2_token_strictly_greater=True,
+        grace_cancel_seen=True,
+        grace_cancel_cause='CLAIM_LOST',
+        grace_cancel_db_epoch=1046.0,
+        unlock_db_epoch=1045.2,
+        owner_running_throughout=True,
+        owner_running_after=True,
+        owner_restart_count=0,
+        owner_container_pid_unchanged=True,
+        owner_exit_code=None,
+        owner_livez_ok_count=5,
+        owner_livez_non_200_count=0,
+        owner_livez_probe_failed_count=0,
+        min_owner_livez_samples=3,
+        owner_livez_after=HttpProbeOutcome.OK,
+        owner_readyz_after=HttpProbeOutcome.OK,
+        owner_followup_echo_ok=True,
+        immediate_child_state_after=ChildProcState.GONE,
+        immediate_attempt1_finished=False,
+        immediate_kill_after_unlock_s=1.1,
+        immediate_kill_upper_bound_s=22.1,
+        immediate_status='FAILED',
+        immediate_error_code='WORKER_CRASHED',
+        immediate_attempts=(1,),
+        immediate_history_unchanged_after_unlock=True,
+        grace_child_state_after=ChildProcState.GONE,
+        grace_attempt1_finished=False,
+        grace_kill_after_unlock_s=3.2,
+        grace_kill_after_unlock_upper_bound_s=24.1,
+        grace_kill_after_cancel_s=2.05,
+        grace_kill_after_cancel_lower_bound_s=1.65,
+        grace_kill_after_cancel_upper_bound_s=5.0,
+        grace_final_status='COMPLETED',
+        grace_attempts=(1, 2),
+        grace_committed_attempts=(2,),
+        grace_refused_attempts=(),
+        grace_unfenced_attempts=(2,),
+    )
+    res = decide_l18_verdict(clean)
+    assert res.verdict is Verdict.GREEN
+    assert res.fault_proof is not None and 'peer_threshold_lock' in res.fault_proof
+
+    # INCONCLUSIVE paths (including probe failures, not sampled, lock out of window, cleanup errors).
+    inconclusive_cases = [
+        replace(clean, cleanup_errors=('lock release failed',)),
+        replace(clean, owner_beats_blocked_on_lock=False),
+        replace(clean, lock_held_s=39.0),
+        replace(clean, lock_held_s=60.5),
+        replace(clean, immediate_recovered_during_lock=False),
+        replace(clean, grace_recovered_during_lock=False),
+        replace(clean, owner_livez_probe_failed_count=1),
+        replace(clean, owner_livez_after=HttpProbeOutcome.PROBE_FAILED),
+        replace(clean, owner_readyz_after=HttpProbeOutcome.NOT_SAMPLED),
+        replace(clean, owner_livez_ok_count=1),
+        replace(clean, immediate_child_state_after=ChildProcState.PROBE_FAILED),
+        replace(clean, grace_child_state_after=ChildProcState.NOT_SAMPLED),
+        replace(clean, immediate_history_unchanged_after_unlock=None),
+        replace(clean, grace_cancel_db_epoch=None),
+        # INCONCLUSIVE strictly precedes RED even when owner exited or grace killed early.
+        replace(clean, owner_running_after=False, owner_exit_code=77, grace_child_state_after=ChildProcState.PROBE_FAILED),
+    ]
+    for case in inconclusive_cases:
+        assert decide_l18_verdict(case).verdict is Verdict.INCONCLUSIVE
+
+    # RED paths: owner fail-closed/restart/non-200, kill-at-once missed, grace killed too early/late or wrong cause, overlap.
+    red_cases = [
+        replace(clean, owner_running_after=False, owner_exit_code=77),
+        replace(clean, owner_restart_count=1),
+        replace(clean, owner_livez_non_200_count=1),
+        replace(clean, owner_livez_after=HttpProbeOutcome.NOT_OK_STATUS),
+        replace(clean, owner_readyz_after=HttpProbeOutcome.NOT_OK_STATUS),
+        replace(clean, owner_followup_echo_ok=False),
+        replace(clean, immediate_child_state_after=ChildProcState.RUNNING, immediate_kill_after_unlock_s=None),
+        replace(clean, immediate_attempt1_finished=True),
+        replace(clean, immediate_kill_after_unlock_s=25.0),
+        replace(clean, immediate_history_unchanged_after_unlock=False),
+        replace(clean, grace_child_state_after=ChildProcState.RUNNING, grace_kill_after_unlock_s=None),
+        replace(clean, grace_cancel_seen=False, grace_cancel_cause=None, grace_cancel_db_epoch=None, grace_kill_after_cancel_s=None),
+        replace(clean, grace_cancel_cause='OPERATOR'),
+        replace(clean, grace_kill_after_cancel_s=0.5),
+        replace(clean, grace_kill_after_cancel_s=6.0),
+        replace(clean, grace_kill_after_unlock_s=30.0),
+        replace(clean, grace_attempt2_running_during_lock=False, grace_status_at_unlock='CLAIMED'),
+        replace(clean, grace_attempt2_distinct_host=False),
+        replace(clean, grace_unfenced_attempts=(1, 2)),
+        replace(clean, grace_committed_attempts=(1,)),
+    ]
+    for case in red_cases:
+        assert decide_l18_verdict(case).verdict is Verdict.RED
+
+
+def test_l18_manifest_and_compose_registered() -> None:
+    import tomllib
+
+    from faults.runner.resolve import _extract_fault_row_markers
+
+    manifest_path = Path(__file__).resolve().parents[2] / 'manifest.toml'
+    entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
+    by_cell_id = {(str(e['cell']), str(e['id'])): e for e in entries}
+    l18 = by_cell_id[('no-overlapping-attempts/peer-threshold', 'L18')]
+    assert l18['runner'] == 'harness-row'
+    assert l18['client'] == 'python'
+    assert l18['kind'] == 'ROW'
+    assert l18['requires'] == ['docker-toxiproxy']
+    assert 'L18' in _extract_fault_row_markers(REPO_ROOT)
+
+    compose_text = (TIER1_DIR / 'compose.yaml').read_text(encoding='utf-8')
+    assert 'worker-l18-owner:' in compose_text
+    assert 'worker-l18-peer:' in compose_text
+    assert 'FAULT_L18_ROLE: owner' in compose_text
+    assert 'FAULT_L18_ROLE: peer' in compose_text
+    assert not any(line.lstrip().startswith('ports:') for line in compose_text.splitlines())

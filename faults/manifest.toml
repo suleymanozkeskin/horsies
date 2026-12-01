@@ -666,11 +666,11 @@ note = "Direct worker docker network disconnect with server keepalive off/on; pr
 cell = "no-overlapping-attempts/peer-threshold"
 guarantee = "no-overlapping-attempts"
 client = "python"
-runner = "missing"
+runner = "harness-row"
 id = "L18"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L18 (gha host) not built yet"
+note = "Two workers with mismatched running_stale_threshold_ms (peer 40s/120s vs owner 120s/300s) and LOCK TABLE horsies_heartbeats IN EXCLUSIVE MODE held in (peer_stale, owner_W): proves peer recovers both ISOLATED tasks, owner stays alive (0 restarts, /livez+/readyz 200, follow-up OK), kills no-grace child at once (ClaimLost/InHistory), and kills 2s-grace ignoring child within [grace-tol, grace+slack] after CancelCause.CLAIM_LOST (ClaimLost/LiveAtOtherClaim)"
 
 [[entry]]
 cell = "no-overlapping-attempts/db-clock-forward"
