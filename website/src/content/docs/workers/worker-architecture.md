@@ -507,7 +507,7 @@ docker run --restart unless-stopped --stop-timeout 720 myorg/myapp \
 
 - Run the workers in a Deployment (or StatefulSet). The pod restart policy of these is `Always`, so the kubelet starts a container again after every exit. It waits longer after each fast failure, up to 5 minutes (`CrashLoopBackOff`). A worker that exits 82 during an upgrade waits in this back-off and starts when the upgrade ends.
 - Set `terminationGracePeriodSeconds` to at least the worker stop bound. See [Observability Deployment](/horsies/observability/deployment/#workers).
-- Do not run a worker as a Job with `restartPolicy: Never`. A Job pod that exits is not replaced for ever. Use a Job only for `horsies upgrade`: see [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/#run-the-upgrade-as-a-kubernetes-job).
+- Do not run a worker as a Job with `restartPolicy: Never`. A Job stops after `backoffLimit` failed pods. Use a Job only for `horsies upgrade`: see [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/#run-the-upgrade-as-a-kubernetes-job).
 
 ### The Stop Bound at Start
 

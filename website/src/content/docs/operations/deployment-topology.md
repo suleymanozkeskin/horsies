@@ -160,7 +160,7 @@ When the horsies instance uses asynchronous replication, design for a task body 
 
 Every statement of the core has a deadline on the client. At the deadline, the client sends a cancel request on a second connection and waits for the reply for at most 5 seconds. The cancel request takes at most 5 seconds. When no reply comes, the client discards the connection, and the outcome of the statement is unknown. So a statement ends at most 10 seconds after its deadline. A connection that a cancel request touched is never used again.
 
-The client deadline bounds a lock wait, a frozen server and a black-holed network. A server timer does not: it cannot run on a frozen server, and its reply is lost behind a cut network. So you set no `statement_timeout` for the horsies role. For a schema change that runs outside a transaction (an index build or drop), the core sets the session `statement_timeout` to 0 and sets it back after, so that a default of your role or database does not cancel the change. Migrations run with their own `lock_timeout`.
+The client deadline bounds a lock wait, a frozen server and a black-holed network. A server timer does not: it cannot run on a frozen server, and its reply is lost behind a cut network. A server timer cannot run on a frozen server, so horsies does not use one. Do not set a `statement_timeout` for the horsies role: the core resets the session value to 0 only for a schema change outside a transaction, so every other statement would meet the role timeout. For a schema change that runs outside a transaction (an index build or drop), the core sets the session `statement_timeout` to 0 and sets it back after, so that a default of your role or database does not cancel the change. Migrations run with their own `lock_timeout`.
 
 ### PgBouncer and the Cancel Request
 
@@ -190,7 +190,7 @@ See the PgBouncer documentation for the exact keys of your version. The rules fo
 
 When the client discards a connection, the server can keep working on its last statement until the statement ends or the server next writes to the dead socket. Set `client_connection_check_interval` (PostgreSQL 14 and later) on the server. The server then checks the client socket during a statement and stops the statement when the client has gone. The default is 0 (off). Horsies does not require the setting.
 
-The setting also ends the session of a process that died with a long statement open. The session ends the advisory locks of that session, such as the advance lock of `horsies upgrade`. See [An Abandoned Drain](/horsies/operations/upgrading-the-release-line/#an-abandoned-drain).
+The setting acts only while a statement runs. A session that is idle between statements, such as the session of `horsies upgrade` that holds the advance lock, needs the TCP settings `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` or `tcp_user_timeout` on the server. See [An Abandoned Drain](/horsies/operations/upgrading-the-release-line/#an-abandoned-drain).
 
 ## Choose the Outage Tolerance
 

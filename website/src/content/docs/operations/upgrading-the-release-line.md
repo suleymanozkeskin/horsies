@@ -82,7 +82,7 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 | `SESSION_POOL_TOO_SMALL` | The pool admits fewer than 2 connections for this work. Nothing was written | After you raise `pool_size + max_overflow` |
 | `POOL_SETTINGS_REFUSED` | The pools could not open. Nothing was written | After you fix the pool settings |
 | `CONNECT_FAILED` | The command did not connect. Nothing was written | After you fix the connection |
-| `WORKERS_WITHOUT_RELEASE_LINE` | Workers of a build before the release line hold their lock. They never drain for an advance | After they stop |
+| `WORKERS_WITHOUT_RELEASE_LINE` | Workers of a build before the release line hold their lock. They never drain for an advance. The run can end this way before it writes anything, or during the drain after it wrote the request. The report names what stays | After they stop |
 | `OLDER_LINE_WORKERS_LIVE` | The advance wait ended with workers of the older line still live. The request stays | Yes. A rerun continues the drain |
 | `LINE_TABLE_LOCK_WAIT_EXHAUSTED` | The step that writes `MIGRATING` met a lock wait on the line table 3 times. The request stays | Yes. A rerun continues |
 | `LOCK_WAIT_EXHAUSTED` | A migration waited for a lock longer than its lock wait on every run of the install. It rolled back each time. The migrations before it stay | Yes. A rerun continues |
@@ -90,6 +90,7 @@ The report is one line: `horsies upgrade: <OUTCOME>: <text>`. The text names wha
 | `LINE_CHANGED` | The stored line changed while the run held the advance | Yes. A rerun reads the line again |
 | `DATABASE_UNAVAILABLE` | A statement of the run failed. The report names what stays | When the named cause is transient |
 | `INTERRUPTED` | `SIGTERM` or `SIGINT` cancelled the run. The report names what stays | Yes. A rerun continues |
+| `LEFT` (Python) | A second signal left the run. The process ends, and its session with it. The report is on stderr | Yes. A rerun continues from the stored state |
 | `ROW_DECODE` | A stored row did not have the shape that the reader requires | No |
 | `CORE_CALL_REFUSED` (TypeScript and Python) | The core of the process could not run the call | Start the command again |
 
@@ -114,7 +115,7 @@ The advance wait is the largest worker wait that the run has seen, plus an obser
 | Owner-gone span | The regain bound of the worker plus 15 s. See [Formulas of the Outage Tolerance](/horsies/workers/heartbeats-recovery/#formulas-of-the-outage-tolerance). It counts for a worker that loses its session late in its drain: it cannot take its lock again, and it exits within its regain bound |
 | Slack | The last read before the bound, and the read that judges a worker gone after its span |
 
-With the default recovery config, one host in the session URL, `drain_timeout` of 300 s, `OutageTolerance.tolerate` of 60 s and `pool_timeout_seconds` of 30 s: lock release bound 632.5 s, owner-gone span 110 s. The worker wait is 747.5 s, and the advance wait is 787.5 s. A drain with no failure ends when the last task ends, which is much sooner.
+With the default recovery config, one host in the session URL, `drain_timeout` of 300 s, `OutageTolerance.tolerate` of 60 s and `pool_timeout_seconds` of 30 s: lock release bound 632.5 s (for a claim budget up to 1,000 tasks; read the bound that the worker logs at start for yours), owner-gone span 110 s. The worker wait is 747.5 s, and the advance wait is 787.5 s. A drain with no failure ends when the last task ends, which is much sooner.
 
 Set the time limit of your job above the advance wait plus the time of the migrations.
 
@@ -131,7 +132,7 @@ Order of events for your producers:
 
 - Step 2 starts the drain. Older producers send as before.
 - When the run writes `MIGRATING`, sends of older producers fail with `RELEASE_LINE_ADVANCED`. Nothing is written. Hold back or buffer sends that must not fail, or accept the failure in this period. The period is as long as the migrations plus your producer rollout.
-- A send of a new producer before the settle fails with `RELEASE_LINE_NOT_YET_ADVANCED`. `resend_on_transient_error` sends it again.
+- A send of a new producer before the settle fails with `RELEASE_LINE_NOT_YET_ADVANCED`. `resend_on_transient_error` makes at most 3 resends, after 200, 400 and 800 ms (about 1.4 s). A settle takes much longer, so the send still fails. Start the new producers only after the command exits 0.
 
 If you roll out the new workers before step 2 ends, they exit 1 with `RELEASE_LINE_NOT_YET_ADVANCED`. Your supervisor starts them again with a wait, and they start after the settle. This costs only restarts.
 
@@ -146,11 +147,12 @@ metadata:
   name: horsies-upgrade-2026-12-01
 spec:
   backoffLimit: 6
-  activeDeadlineSeconds: 3600
+  activeDeadlineSeconds: 7200
   ttlSecondsAfterFinished: 86400
   template:
     spec:
       restartPolicy: Never
+      terminationGracePeriodSeconds: 600
       containers:
         - name: upgrade
           image: myorg/myapp:NEW_VERSION
@@ -166,7 +168,8 @@ spec:
 | Field | Rule |
 | ----- | ---- |
 | `backoffLimit` | The number of new pods after a failed pod. A pod that ends with a retryable outcome continues the run. A pod that ends with `RELEASE_LINE_NEWER`, `ADVANCE_CONFLICT` or `ROW_DECODE` fails again at the same point. Read the outcome name in the log of the pod |
-| `activeDeadlineSeconds` | Above the advance wait plus the time of the migrations. The default values give 787.5 s for the wait |
+| `activeDeadlineSeconds` | Counts the whole Job, all retries included. A rerun can need another full advance wait. Set it above the advance wait plus the time of the migrations, times the runs that you allow. The default values give 787.5 s for one wait |
+| `terminationGracePeriodSeconds` | The default is 30 s. A migration that started runs to its end after `SIGTERM`, and a pod that outlives the grace gets `SIGKILL`. Set the grace above your longest migration step |
 | `restartPolicy: Never` | A failed pod stays for its log. Kubernetes starts a new pod for each retry |
 | Name | Give each release its own Job name. A Job with the name of a finished Job is not run again |
 
@@ -175,7 +178,7 @@ A deleted pod gets `SIGTERM`. The first signal cancels the run at its next safe 
 Order the Job before the rollout:
 
 - With Helm, run the Job as a `pre-upgrade` hook, and wait for it to complete.
-- With a pipeline, run `kubectl wait --for=condition=complete job/<name> --timeout=<seconds>` before `kubectl rollout`.
+- With a pipeline, wait for the Job, and start the rollout only when it completed. `kubectl wait --for=condition=complete` does not return when the Job fails: it ends at its `--timeout`. Run a second wait with `--for=condition=failed` at the same time, and stop the pipeline when that one returns.
 - Do not start the rollout while the Job runs. The new workers would only restart until the settle.
 
 ## Exit Code 82 and the Restart Rule
@@ -203,7 +206,7 @@ There are two ways out:
 
 An advance that died after `MIGRATING` has only the first way out. No worker of either line starts until a run installs the rest of the chain and settles. Run `horsies upgrade` again.
 
-When the host of the command dies with no close of its connection (a lost node), the server keeps its session, and so the advance lock, until the server ends the session. In that time a rerun ends `ADVANCE_IN_PROGRESS`, and the older workers exit 82. Set the keepalive settings of the server, or `client_connection_check_interval`, to bound this time. See [Stop Work for a Client That Left](/horsies/operations/deployment-topology/#stop-work-for-a-client-that-left).
+When the host of the command dies with no close of its connection (a lost node), the server keeps its session, and so the advance lock, until the server ends the session. In that time a rerun ends `ADVANCE_IN_PROGRESS`, and the older workers exit 82. The session of the command is idle between its short reads, so only a TCP setting ends it: set `tcp_keepalives_idle`, `tcp_keepalives_interval`, `tcp_keepalives_count` or `tcp_user_timeout` on the server to bound this time. `client_connection_check_interval` does not help here: the server checks the client socket only while a statement runs.
 
 If the cause of the death repeats (for example a migration that fails), a rerun fails at the same point. Fix the cause. A failed migration leaves `MIGRATING` as it is: a failed migration transaction rolls back, and the migrations before it stay.
 
@@ -215,7 +218,7 @@ Workers and producers of a build before the release line do not record a line an
 2. Run `horsies upgrade` with the new build. The database has no release line, so the command installs the chain and settles the line (`FIRST_LINE_SETTLED`).
 3. Start the new workers, the scheduler, the producers and the web process.
 
-While a worker of an earlier build is live, the command ends `WORKERS_WITHOUT_RELEASE_LINE` and names each worker id. It migrates nothing. A producer of an earlier build cannot be found. Its sends fail after the migration that changes the signatures that it calls.
+While a worker of an earlier build is live, the command ends `WORKERS_WITHOUT_RELEASE_LINE` and names each worker id. It installs nothing, and the report names what stays. A producer of an earlier build cannot be found. Its sends fail after the migration that changes the signatures that it calls.
 
 Later changes of the line need only the steps of [Deploy Order](#deploy-order).
 
