@@ -82,3 +82,13 @@ class DatabaseErrorCode(StrEnum):
     """A result wait was called in a process that runs task bodies. A wait
     there can hold the slot that the awaited task needs, so nothing ran.
     """
+
+    RELEASE_LINE_ADVANCED = 'RELEASE_LINE_ADVANCED'
+    """The database admits a newer release line than this build's; nothing
+    was written. Not retryable for this build.
+    """
+
+    RELEASE_LINE_NOT_YET_ADVANCED = 'RELEASE_LINE_NOT_YET_ADVANCED'
+    """The database does not admit this build's release line yet; nothing
+    was written. Retryable after the advance settles.
+    """

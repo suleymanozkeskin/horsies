@@ -94,7 +94,10 @@ fn run_worker(app: Horsies) -> ExitCode {
         Ok(_stopped) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
-            ExitCode::FAILURE
+            // 82 for a worker that an advance of the release line superseded
+            // ("do not restart"), 1 for every other end.
+            let code = error.exit().code();
+            ExitCode::from(u8::try_from(code).expect("a worker exit code is 0, 1 or 82"))
         }
     }
 }
@@ -274,10 +277,11 @@ The exit codes of `run`, the codes of the app's own binary:
 | Code | Meaning |
 |------|---------|
 | 0 | The worker or the scheduler stopped at `SIGTERM` or `SIGINT`, the check passed, `installation reset` wrote a new id, or `--help` printed the usage |
-| 1 | Any other end: a refused check, a refused profile, a start that failed, a worker or a scheduler that failed, or `run` inside a tokio runtime |
+| 1 | Any other end: a refused check, a refused profile, a start that failed (other than the two causes of 82), a worker or a scheduler that failed, or `run` inside a tokio runtime |
 | 2 | Arguments that do not parse, or a removed flag |
 | 77 | `worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| 82 | `worker`: superseded, do not restart. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). A build of the newer line replaces it. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](/horsies/cli/#exit-code-82) |
 
 A worker child exits with the code of `ChildHostExit`. The worker reads it to name how the child ended.
 

@@ -35,6 +35,7 @@ use super::handler::{
     refusal_by_policy, AccessGrant, AccessNeed, Actions, GrantedAccess, MonitoringHandler,
     MonitoringHandlerConfig, RequestParts, ResponseForm, ResponseParts, Verdict,
 };
+use super::line::{web_line_verdict, WebLineVerdict, RELEASE_LINE_INCOMPATIBLE};
 use super::request_body::WorkflowActionBody;
 use super::routes::task_not_found_text;
 use super::schema::{
@@ -128,7 +129,11 @@ fn status(state: SchemaState, version: Option<i64>) -> SchemaStatus {
 }
 
 enum ReaderAnswer {
+    /// The schema verdict; a matching schema reads the line of a database
+    /// settled at this build's line.
     Status(SchemaStatus),
+    /// A whole probe reading.
+    Reading(super::schema::ProbeReading),
     Failure,
 }
 
@@ -151,10 +156,20 @@ impl SchemaReader for SequenceReader {
     async fn read(
         &self,
         _expected_version: i64,
-    ) -> Result<SchemaStatus, crate::broker::BrokerError> {
+    ) -> Result<super::schema::ProbeReading, crate::broker::BrokerError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         match self.answers.lock().await.pop_front() {
-            Some(ReaderAnswer::Status(status)) => Ok(status),
+            Some(ReaderAnswer::Status(status)) => Ok(super::schema::ProbeReading {
+                status,
+                line: match status.state {
+                    SchemaState::Match => WebLineVerdict::Admitted,
+                    SchemaState::Mismatch
+                    | SchemaState::Absent
+                    | SchemaState::ZeroX
+                    | SchemaState::Unknown => WebLineVerdict::Unread,
+                },
+            }),
+            Some(ReaderAnswer::Reading(reading)) => Ok(reading),
             Some(ReaderAnswer::Failure) | None => Err(
                 crate::broker::BrokerError::ConnectionFailed("the test reader fails".to_owned()),
             ),
@@ -162,10 +177,25 @@ impl SchemaReader for SequenceReader {
     }
 }
 
+/// A probe of a matching schema whose release line verdict is `line`.
+fn probe_with_line(line: WebLineVerdict) -> Arc<SchemaProbe> {
+    let reading = super::schema::ProbeReading {
+        status: status(SchemaState::Match, Some(crate::expected_schema_version())),
+        line,
+    };
+    Arc::new(SchemaProbe::with_reader(
+        SequenceReader::new([ReaderAnswer::Reading(reading)]),
+        crate::expected_schema_version(),
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    ))
+}
+
 fn fixed_probe(schema: SchemaStatus) -> Arc<SchemaProbe> {
     Arc::new(SchemaProbe::with_reader(
         SequenceReader::new([ReaderAnswer::Status(schema)]),
         schema.expected_version,
+        Duration::from_secs(60),
         Duration::from_secs(60),
     ))
 }
@@ -862,6 +892,157 @@ async fn schema_state_matrix_controls_meta_and_actions_without_blocking_reads() 
     }
 }
 
+/// A database whose release line does not admit this build disables the
+/// actions in `/api/meta` with `RELEASE_LINE_INCOMPATIBLE`, refuses every
+/// action route with 503 and that code, and still serves the reads.
+#[tokio::test]
+async fn a_release_line_that_does_not_admit_this_build_refuses_actions_with_503() {
+    let own = crate::broker::release_line::RELEASE_LINE;
+    let newer = crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
+        .expect("the line after this build's line");
+    let router = build_router(test_state(
+        &lazy_pool(),
+        Arc::new(AllowAll),
+        probe_with_line(WebLineVerdict::Incompatible(
+            crate::broker::release_line::ReleaseLineRefusal::Superseded { own, to: newer },
+        )),
+        Actions::Enabled,
+        MemoryAssets::standard(),
+    ));
+
+    let meta = json(
+        router
+            .clone()
+            .oneshot(request(Method::GET, "/api/meta"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(meta["actions"], "DISABLED");
+    assert_eq!(meta["schema_compatible"], true);
+    assert_eq!(meta["actions_disabled_reason"], RELEASE_LINE_INCOMPATIBLE);
+    for path in [
+        "/api/tasks/id/cancel",
+        "/api/workflows/id/pause",
+        "/api/workflows/id/resume",
+        "/api/workflows/id/cancel",
+    ] {
+        let response = router.clone().oneshot(action_request(path)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let body = json(response).await;
+        assert_eq!(body["code"], RELEASE_LINE_INCOMPATIBLE, "{path}");
+        assert!(
+            body["detail"].as_str().unwrap().contains("superseded"),
+            "{body}"
+        );
+    }
+    let read = router
+        .oneshot(request(Method::GET, "/api/tasks/not-a-uuid"))
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A drain away from this build's line still admits the actions of the
+/// app: producers of the line are admitted until the advance migrates.
+#[tokio::test]
+async fn a_drain_away_from_this_build_still_admits_actions() {
+    let own = crate::broker::release_line::RELEASE_LINE;
+    let newer = crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
+        .expect("the line after this build's line");
+    let drain = web_line_verdict(
+        crate::broker::release_line::LineReading::Stored {
+            stage: crate::broker::release_line::LineStage::AdvanceRequested {
+                from: own,
+                to: newer,
+            },
+            holder: crate::broker::release_line::AdvanceHolder::Live,
+        },
+        own,
+    );
+    let router = build_router(test_state(
+        &lazy_pool(),
+        Arc::new(AllowAll),
+        probe_with_line(drain),
+        Actions::Enabled,
+        MemoryAssets::standard(),
+    ));
+    let action = router
+        .oneshot(action_request("/api/tasks/not-a-uuid/cancel"))
+        .await
+        .unwrap();
+    assert_eq!(action.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A release line that the probe could not read (`Unread`) refuses no
+/// action and leaves the actions enabled in `/api/meta`: every write of the
+/// app goes through the fenced producer functions.
+#[tokio::test]
+async fn an_unread_release_line_admits_actions() {
+    let router = build_router(test_state(
+        &lazy_pool(),
+        Arc::new(AllowAll),
+        probe_with_line(WebLineVerdict::Unread),
+        Actions::Enabled,
+        MemoryAssets::standard(),
+    ));
+    let meta = json(
+        router
+            .clone()
+            .oneshot(request(Method::GET, "/api/meta"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(meta["actions"], "ENABLED");
+    assert_eq!(meta["actions_disabled_reason"], serde_json::Value::Null);
+    let action = router
+        .oneshot(action_request("/api/tasks/not-a-uuid/cancel"))
+        .await
+        .unwrap();
+    assert_eq!(action.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A failed probe read is kept for the failure hold: the requests within
+/// it answer from the kept reading at once, with no second read. A reading
+/// whose line read failed is kept only for the hold, not for the TTL.
+#[tokio::test]
+async fn a_failed_probe_read_is_kept_for_the_failure_hold() {
+    let expected = crate::expected_schema_version();
+    let reader = SequenceReader::new([
+        ReaderAnswer::Failure,
+        ReaderAnswer::Status(status(SchemaState::Match, Some(expected))),
+    ]);
+    let probe = SchemaProbe::with_reader(
+        Arc::<SequenceReader>::clone(&reader),
+        expected,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    for _ in 0..3 {
+        assert_eq!(probe.status().await.state, SchemaState::Unknown);
+    }
+    assert_eq!(reader.reads.load(Ordering::Relaxed), 1);
+
+    let unread_line = SequenceReader::new([
+        ReaderAnswer::Reading(super::schema::ProbeReading {
+            status: status(SchemaState::Match, Some(expected)),
+            line: WebLineVerdict::Unread,
+        }),
+        ReaderAnswer::Status(status(SchemaState::Match, Some(expected))),
+    ]);
+    let probe = SchemaProbe::with_reader(
+        Arc::<SequenceReader>::clone(&unread_line),
+        expected,
+        Duration::from_secs(60),
+        Duration::ZERO,
+    );
+    assert_eq!(probe.reading().await.line, WebLineVerdict::Unread);
+    assert_eq!(probe.reading().await.line, WebLineVerdict::Admitted);
+    assert_eq!(probe.reading().await.line, WebLineVerdict::Admitted);
+    assert_eq!(unread_line.reads.load(Ordering::Relaxed), 2);
+}
+
 #[tokio::test]
 async fn every_action_route_inherits_the_schema_gate() {
     let router = test_router(
@@ -890,7 +1071,7 @@ async fn every_action_route_inherits_the_schema_gate() {
 }
 
 #[tokio::test]
-async fn schema_probe_caches_successes_and_never_caches_a_cold_failure() {
+async fn schema_probe_caches_successes_and_with_no_failure_hold_reads_again_after_a_failure() {
     let expected = crate::expected_schema_version();
     let reader = SequenceReader::new([
         ReaderAnswer::Failure,
@@ -900,6 +1081,7 @@ async fn schema_probe_caches_successes_and_never_caches_a_cold_failure() {
     let probe = SchemaProbe::with_reader(
         Arc::<SequenceReader>::clone(&reader),
         expected,
+        Duration::ZERO,
         Duration::ZERO,
     );
 
@@ -916,6 +1098,7 @@ async fn schema_probe_caches_successes_and_never_caches_a_cold_failure() {
         Arc::<SequenceReader>::clone(&cached_reader),
         expected,
         Duration::from_secs(60),
+        Duration::ZERO,
     );
     for _ in 0..5 {
         assert_eq!(cached.status().await.state, SchemaState::Match);

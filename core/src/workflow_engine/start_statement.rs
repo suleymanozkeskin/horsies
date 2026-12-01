@@ -1157,7 +1157,10 @@ fn start_statement<'a>(
 /// Errors: [`WorkflowError::Broker`] when a statement failed (nothing
 /// committed, or `OutcomeUnknown`: a resend with the same id and the same
 /// command meets `EXISTS`; `HR001` when the database admits a newer release
-/// line, `55H02` when an older one or the advance migrations run;
+/// line, `55H02` when an older one or the advance migrations run; the
+/// producer write of the start reads the line after either
+/// ([`crate::broker::BrokerError::ReleaseLineAdvanced`],
+/// [`crate::broker::BrokerError::ReleaseLineNotYetAdvanced`]);
 /// `ReleaseLineAdvanced` when an advance dropped the function that this
 /// build calls); [`WorkflowError::StepContract`] for a row outside
 /// the contract (owed child starts of the one-statement form included, and an

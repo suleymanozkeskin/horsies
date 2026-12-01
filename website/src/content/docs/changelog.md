@@ -38,6 +38,60 @@ there is no migration contract between pre-1.0 versions.
   only: no surge flusher starts, and a running surge flusher takes no new
   batch.
 
+- **Release line: run end, exit code 82, send and start errors, web
+  code (Python, Rust).** A worker whose release line an advance superseded
+  no longer ends the process in the core: its run returns
+  `WorkerRunEnd::Superseded { to_line, reason }`, where `to_line` is the
+  line that superseded it (Python `WorkerSuperseded`, Rust
+  `WorkerRunError::Superseded`; `SupersededReason` is `ADVANCE_REQUESTED`
+  or `ADVANCED_WHILE_RUNNING`), and `horsies worker` writes its logs, then
+  exits 82 ("superseded, do not restart"). A worker that finds the database
+  moved past its line while it runs exits 82 at once from its liveness
+  watchdog, with no drain; when its stop ends first, the run ends
+  `Superseded` with `ADVANCED_WHILE_RUNNING`, also after a stop error. New
+  start causes `RELEASE_LINE_NEWER` and `RELEASE_LINE_SUPERSEDED` (exit 82)
+  and `RELEASE_LINE_NOT_YET_ADVANCED` (exit 1) replace `DATABASE_REFUSED`
+  for a start that the release line refuses; a line that moved back while
+  the worker ran ends it with the new fail cause
+  `RELEASE_LINE_NOT_YET_ADVANCED` (exit 1). The core gives the exit code
+  of each run end (`WorkerRunEnd::exit`, `WorkerExit`; Python
+  `exit_code` on each run end record), and each CLI exits with it;
+  `RELEASE_LINE_SUPERSEDED_EXIT_CODE` (82) is in the exit-code catalog. A
+  send or a workflow start that the release line refuses is
+  `RELEASE_LINE_ADVANCED` (the database moved past this build; never
+  retryable; the resend methods refuse it) or
+  `RELEASE_LINE_NOT_YET_ADVANCED` (retryable; `resend` and `resend_start`
+  accept it), each with `stored` (the stored line that the refusal read:
+  `StoredLine` in Rust, its text in Python) and `own_line`:
+  `TaskSendError::ReleaseLineAdvanced` / `ReleaseLineNotYetAdvanced`,
+  `WorkflowStartError::ReleaseLineAdvanced` / `ReleaseLineNotYetAdvanced`,
+  Python `TaskSendReleaseLineAdvanced`, `TaskSendReleaseLineNotYetAdvanced`,
+  `WorkflowStartReleaseLineAdvanced`,
+  `WorkflowStartReleaseLineNotYetAdvanced`, `DatabaseReleaseLineAdvanced`
+  and `DatabaseReleaseLineNotYetAdvanced`. A producer write or a schedule
+  fire that the write fence refuses (`HR001`, `55H02`) reads the stored
+  stage once within the deadline of the write (`horsies_release_line_stage()`,
+  no `pg_locks` read) and is `BrokerError::ReleaseLineAdvanced` or the new
+  `BrokerError::ReleaseLineNotYetAdvanced`; a failed read keeps the
+  statement refusal. A refused schedule fire keeps the schedule due; it no
+  longer moves the schedule past its slot. A line that the database does
+  not admit yet is retryable wherever it is found; a worker start still
+  refuses it at once. The monitoring app refuses an action with HTTP 503
+  and code `RELEASE_LINE_INCOMPATIBLE` when the stored release line does not
+  admit this build, and `/api/meta` shows the actions disabled with that
+  reason; the schema version and the line are read in one probe read
+  (kept for 60 s, a failed read for 5 s). Breaking: new variants in
+  `WorkerRunEnd`, `WorkerBootCause`, `WorkerFailCause`, `WorkerRunError`,
+  `TaskSendError`, `TaskSendErrorCode`, `WorkflowStartError`,
+  `WorkflowStartErrorCode`, `DatabaseOperationError`, `DatabaseErrorCode`,
+  `ScheduleFireError` and `BrokerError`; `BrokerError::ReleaseLineAdvanced`
+  carries `stored: StoredLine` and `own_line`; `Worker::run` returns
+  `WorkerRunCompleted`; the documented exit contract of `horsies worker`
+  was 0 or 1. With systemd, set `RestartPreventExitStatus=82`. An abandoned
+  advance request (the upgrade run died during the drain) keeps the older
+  workers stopped until an operator runs the upgrade again or starts one
+  older worker, which withdraws the request.
+
 - **`horsies upgrade`: the operator command that advances the release line
   (Python, Rust). Breaking: an install into a schema before the release line
   is refused.** `horsies upgrade` (Python) and `<binary> upgrade` (Rust)

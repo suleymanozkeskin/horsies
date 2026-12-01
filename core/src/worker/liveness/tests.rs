@@ -2080,3 +2080,63 @@ async fn a_probe_that_reads_a_line_below_the_worker_stops_it_and_keeps_its_row()
     wait_for_release(&pool, &worker_id).await;
     drop(started.holder);
 }
+
+/// The end of a stopped lock for each state of its line watch: at its own
+/// line, released (exit 0); an advance requested from its line, superseded
+/// to the target; a database past its line, advanced while running to the
+/// settled line or the target (exit 82: before this rule the stop gave
+/// `Released`, exit 0); a line that does not admit it, not admitted.
+#[test]
+fn the_end_of_a_stopped_lock_follows_what_its_line_watch_saw() {
+    use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
+
+    let next = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line");
+    let after = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 2).expect("the line after");
+    assert_eq!(liveness_end_of(LineSeen::AtOwnLine), LivenessEnd::Released);
+    assert_eq!(
+        liveness_end_of(LineSeen::Draining { to: next }),
+        LivenessEnd::Superseded { to: next }
+    );
+    let settled_past = LineStage::Settled { line: next };
+    assert_eq!(
+        liveness_end_of(LineSeen::AdvancedWhileRunning {
+            stored: settled_past
+        }),
+        LivenessEnd::AdvancedWhileRunning {
+            stored: settled_past,
+            to_line: next,
+        }
+    );
+    let migrating = LineStage::Migrating {
+        from: RELEASE_LINE,
+        to: next,
+    };
+    assert_eq!(
+        liveness_end_of(LineSeen::AdvancedWhileRunning { stored: migrating }),
+        LivenessEnd::AdvancedWhileRunning {
+            stored: migrating,
+            to_line: next,
+        }
+    );
+    let requested_above = LineStage::AdvanceRequested {
+        from: next,
+        to: after,
+    };
+    assert_eq!(
+        liveness_end_of(LineSeen::AdvancedWhileRunning {
+            stored: requested_above
+        }),
+        LivenessEnd::AdvancedWhileRunning {
+            stored: requested_above,
+            to_line: after,
+        }
+    );
+    assert_eq!(
+        liveness_end_of(LineSeen::NotAdmitted {
+            stored: LineStage::NotSettled
+        }),
+        LivenessEnd::LineNotAdmitted {
+            stored: LineStage::NotSettled
+        }
+    );
+}

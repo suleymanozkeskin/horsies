@@ -73,6 +73,8 @@ from horsies._catalog.broker_errors import (
     DatabaseOperationFailed as DatabaseOperationFailed,
     DatabaseOperationFailedCode as DatabaseOperationFailedCode,
     DatabasePayloadMismatch as DatabasePayloadMismatch,
+    DatabaseReleaseLineAdvanced as DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNotYetAdvanced as DatabaseReleaseLineNotYetAdvanced,
     DatabaseWaitInsideTask as DatabaseWaitInsideTask,
 )
 from horsies.core.types.error_detail import NoCause

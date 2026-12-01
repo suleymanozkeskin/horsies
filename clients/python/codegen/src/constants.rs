@@ -23,7 +23,7 @@ use horsies_core::{
     DEFAULT_SCHEDULE_CHECK_INTERVAL_SECONDS, DEFAULT_SCHEDULE_ENABLED, DEFAULT_SCHEDULE_TIMEZONE,
     IDEMPOTENCY_KEY_MAX_BYTES, LIVENESS_LOCK_LOST_EXIT_CODE, MAX_CHECK_SUBWORKFLOW_BUILDS,
     MAX_SUBWORKFLOW_DEPTH, MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS,
-    RUNNER_HEARTBEAT_LOST_EXIT_CODE, TASK_LIST_BOUND,
+    RELEASE_LINE_SUPERSEDED_EXIT_CODE, RUNNER_HEARTBEAT_LOST_EXIT_CODE, TASK_LIST_BOUND,
 };
 
 use crate::python_text::{docstring, string_literal, GENERATED_HEADER};
@@ -159,7 +159,7 @@ pub const BROKER_POOL_DEFAULTS: ConstantModule = ConstantModule {
     constants: &BROKER_POOL_DEFAULT_CONSTANTS,
 };
 
-const EXIT_CODE_CONSTANTS: [CoreConstant; 13] = [
+const EXIT_CODE_CONSTANTS: [CoreConstant; 14] = [
     CoreConstant {
         name: "PARENT_GONE_EXIT_CODE",
         doc: "A child: the parent is gone (the socket reached EOF, or the parent-death\n\
@@ -223,6 +223,12 @@ const EXIT_CODE_CONSTANTS: [CoreConstant; 13] = [
         value: CoreValue::Integer(MEMORY_LIMIT_EXIT_CODE as i64),
     },
     CoreConstant {
+        name: "RELEASE_LINE_SUPERSEDED_EXIT_CODE",
+        doc: "The worker process: an advance superseded its release line (superseded,\n\
+              do not restart); a build of the newer line replaces it.",
+        value: CoreValue::Integer(RELEASE_LINE_SUPERSEDED_EXIT_CODE as i64),
+    },
+    CoreConstant {
         name: "CLAIM_LEASE_ENDED_EXIT_CODE",
         doc: "A child: its claim lease ended while it held a run (the worker confirmed\n\
               none of their claims within its fail-closed window); the child ended\n\
@@ -241,7 +247,7 @@ pub const EXIT_CODES: ConstantModule = ConstantModule {
     file: "exit_codes.py",
     doc: "The exit codes of the worker process and of its children, generated from the\n\
           constants of horsies-core. The code of a child names how the child ended;\n\
-          77 and 79 are codes of the worker process.",
+          77, 79 and 82 are codes of the worker process.",
     constants: &EXIT_CODE_CONSTANTS,
 };
 
@@ -506,6 +512,10 @@ mod tests {
             ("LIVENESS_LOCK_LOST_EXIT_CODE", LIVENESS_LOCK_LOST_EXIT_CODE),
             ("CORE_STOPPED_EXIT_CODE", CORE_STOPPED_EXIT_CODE),
             ("MEMORY_LIMIT_EXIT_CODE", MEMORY_LIMIT_EXIT_CODE),
+            (
+                "RELEASE_LINE_SUPERSEDED_EXIT_CODE",
+                RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+            ),
             ("CLAIM_LEASE_ENDED_EXIT_CODE", CLAIM_LEASE_ENDED_EXIT_CODE),
             ("CHILD_HOOK_FAILED_EXIT_CODE", CHILD_HOOK_FAILED_EXIT_CODE),
         ] {
@@ -517,7 +527,7 @@ mod tests {
     }
 
     /// The exit code module names every code of a child of the protocol,
-    /// once, and the two codes of the worker process.
+    /// once, and the three codes of the worker process.
     #[test]
     fn the_exit_codes_are_every_code_of_the_core_and_distinct() {
         let values: BTreeSet<CoreValue> = EXIT_CODES
@@ -534,6 +544,9 @@ mod tests {
             RUNNER_HEARTBEAT_LOST_EXIT_CODE,
         )));
         expected.insert(CoreValue::Integer(i64::from(LIVENESS_LOCK_LOST_EXIT_CODE)));
+        expected.insert(CoreValue::Integer(i64::from(
+            RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+        )));
         assert_eq!(values, expected);
     }
 

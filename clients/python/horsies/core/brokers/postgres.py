@@ -108,6 +108,8 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
     DatabasePayloadMismatch,
+    DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNotYetAdvanced,
     DatabaseResult,
     DatabaseSyncCallError,
     DatabaseWaitInsideTask,
@@ -1084,6 +1086,8 @@ def _enqueue_result(outcome: CoreSendOutcome) -> Result[UUID, DatabaseEnqueueErr
             | DatabaseEnqueueFailed()
             | DatabasePayloadMismatch()
             | DatabaseIdempotencyKeyConflict()
+            | DatabaseReleaseLineAdvanced()
+            | DatabaseReleaseLineNotYetAdvanced()
         ):
             return Err(outcome)
         case _ as unreachable:
@@ -1142,7 +1146,12 @@ def _send_in_prepare_answer(
             | SendInHandleFailed()
         ):
             return answer
-        case DatabasePayloadMismatch() | DatabaseIdempotencyKeyConflict():
+        case (
+            DatabasePayloadMismatch()
+            | DatabaseIdempotencyKeyConflict()
+            | DatabaseReleaseLineAdvanced()
+            | DatabaseReleaseLineNotYetAdvanced()
+        ):
             raise AssertionError(
                 f'the check of a send in the caller\'s transaction gave {type(answer).__name__}',
             )

@@ -1674,6 +1674,50 @@ impl PostgresBroker {
         self.statement_log
     }
 
+    /// The caller deadline of one unit of work on the main core pool, from
+    /// now: the deadline that the statements of one monitoring probe share.
+    ///
+    /// Errors: [`BrokerError::PoolSettings`] when a closed handle cannot open
+    /// its pools again.
+    #[cfg(feature = "web")]
+    pub(crate) fn main_caller_deadline(&self) -> Result<crate::db::WorkDeadline, BrokerError> {
+        Ok(self.core.pools()?.main().caller_work_deadline())
+    }
+
+    /// Runs one statement on the main core pool before `deadline` and reads
+    /// every row, as [`Self::query_main`] with a deadline that the caller
+    /// shares across the statements of one unit.
+    ///
+    /// Errors: as [`Self::query_main`].
+    #[cfg(feature = "web")]
+    pub(crate) async fn query_main_within(
+        &self,
+        statement: &BoundStatement<'_>,
+        deadline: crate::db::WorkDeadline,
+    ) -> Result<Vec<Row>, BrokerError> {
+        let open = self.core.pools()?;
+        self.log_statement(statement.statement());
+        Ok(open
+            .main()
+            .query(CheckoutClass::Batch, statement, deadline)
+            .await?)
+    }
+
+    /// One read of the stored release line on the main core pool before
+    /// `deadline`: the reading of the monitoring app. Reads only; withdraws
+    /// nothing.
+    ///
+    /// Errors: the broker errors of a failed read ([`BrokerError::Statement`],
+    /// [`BrokerError::RowDecode`]), or of pools that cannot be built.
+    #[cfg(feature = "web")]
+    pub(crate) async fn read_release_line_within(
+        &self,
+        deadline: crate::db::WorkDeadline,
+    ) -> Result<crate::broker::release_line::LineReading, BrokerError> {
+        let open = self.core.pools()?;
+        crate::broker::release_line::read_line_reading(open.main(), deadline).await
+    }
+
     /// Runs one statement on the main core pool and reads every row.
     ///
     /// The checkout passes the reserve gate ([`CheckoutClass::Batch`]): the
@@ -1805,7 +1849,7 @@ impl PostgresBroker {
                 return Err(
                     match classify_missing_function(open.main(), failure, deadline).await {
                         ProducerFailure::Statement(failure) => RerunError::Statement(failure),
-                        ProducerFailure::LineAdvanced { stored, cause } => {
+                        ProducerFailure::LineAdvanced { stored, cause, .. } => {
                             RerunError::ReleaseLineAdvanced {
                                 stored,
                                 own: RELEASE_LINE,
@@ -1909,10 +1953,11 @@ impl PostgresBroker {
     /// Errors: those of [`PostgresBroker::enqueue`] after its check:
     /// `IdempotencyKeyConflict`, `PayloadMismatch`,
     /// `EnqueueConflictUnverifiable`, the client family check's errors,
-    /// `PoolSettings`, `Statement` (`HR001` when the database admits a newer
-    /// release line, `55H02` when an older one or the advance migrations
-    /// run), `ReleaseLineAdvanced` (an advance dropped the function this
-    /// build calls), `RowDecode`.
+    /// `PoolSettings`, `ReleaseLineAdvanced` (the database admits a newer
+    /// release line, or an advance dropped the function this build calls),
+    /// `ReleaseLineNotYetAdvanced` (it admits an older one, or the advance
+    /// migrations run), `Statement` (`HR001` or `55H02` when the line read
+    /// after the refusal failed), `RowDecode`.
     ///
     /// Panics: as [`PostgresBroker::enqueue`].
     pub async fn enqueue_checked(

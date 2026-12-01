@@ -29,8 +29,9 @@
 //!   session and is logged; a connection failure or a timeout is a loss. An
 //!   advance requested from the worker's line stops the worker: it drains,
 //!   deletes its own liveness row while it holds the lock when its stop was
-//!   clean ([`StopOutcome`]), and exits with
-//!   [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]. A database at no settled line or
+//!   clean ([`StopOutcome`]), and its run completes superseded
+//!   ([`LivenessEnd::Superseded`]): the client exits with
+//!   [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`] after its log flush. A database at no settled line or
 //!   at a line below the worker's stops it the same way, keeps its row, and
 //!   ends it with the refusal of that line ([`LivenessEnd::LineNotAdmitted`]).
 //!   A database that moved past the worker's line while it ran makes the
@@ -74,7 +75,8 @@ mod ride_through;
 mod take;
 
 use line_watch::LineSeen;
-pub(crate) use line_watch::{LineWatcher, RELEASE_LINE_SUPERSEDED_EXIT_CODE};
+pub(crate) use line_watch::LineWatcher;
+pub use line_watch::RELEASE_LINE_SUPERSEDED_EXIT_CODE;
 pub use ride_through::RideThrough;
 pub use take::LivenessLineRefusal;
 pub(crate) use take::{CapabilityTooLarge, LivenessRecord, WorkerCapability};
@@ -577,9 +579,19 @@ pub(crate) enum LivenessEnd {
     Released,
     /// An advance of the release line from the worker's line to `to` was
     /// requested: after a clean stop the holder tried to end the liveness
-    /// row before the lock was released. The worker exits with
-    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
+    /// row before the lock was released. The run completes superseded; the
+    /// client exits with [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
     Superseded { to: ReleaseLine },
+    /// The line watch read `stored`, a database that moved past the worker's
+    /// line to `to_line` (the settled line, or the target of the advance),
+    /// and the stop ended before the watchdog ended the process. The lock
+    /// was released and the liveness row stays for the sweep. The run
+    /// completes superseded, also after a stop error; the client exits with
+    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
+    AdvancedWhileRunning {
+        stored: LineStage,
+        to_line: ReleaseLine,
+    },
     /// The line watch read `stored`, a database at no settled line or at a
     /// line below the worker's: the worker stopped claiming and drained. The
     /// lock was released and the liveness row stays for the sweep. The
@@ -784,11 +796,36 @@ impl RunningLivenessLock {
                 );
             }
         }
-        match self.line.seen() {
-            LineSeen::Draining { to } => LivenessEnd::Superseded { to },
-            LineSeen::NotAdmitted { stored } => LivenessEnd::LineNotAdmitted { stored },
-            LineSeen::AtOwnLine | LineSeen::AdvancedWhileRunning { .. } => LivenessEnd::Released,
-        }
+        liveness_end_of(self.line.seen())
+    }
+}
+
+/// The end of a stopped liveness lock whose line watch saw `seen`. Pure.
+///
+/// - At its own line: released.
+/// - An advance requested from its line: superseded, to the target.
+/// - A database past its line: advanced while running, to the settled line
+///   or the target of the advance. The line watch never gives this state for
+///   a database with no settled line; such a stage is not admitted.
+/// - A line that does not admit it: not admitted.
+pub(crate) fn liveness_end_of(seen: LineSeen) -> LivenessEnd {
+    match seen {
+        LineSeen::AtOwnLine => LivenessEnd::Released,
+        LineSeen::Draining { to } => LivenessEnd::Superseded { to },
+        LineSeen::NotAdmitted { stored } => LivenessEnd::LineNotAdmitted { stored },
+        LineSeen::AdvancedWhileRunning { stored } => match stored {
+            LineStage::Settled { line } => LivenessEnd::AdvancedWhileRunning {
+                stored,
+                to_line: line,
+            },
+            LineStage::AdvanceRequested { to, .. } | LineStage::Migrating { to, .. } => {
+                LivenessEnd::AdvancedWhileRunning {
+                    stored,
+                    to_line: to,
+                }
+            }
+            LineStage::NotSettled => LivenessEnd::LineNotAdmitted { stored },
+        },
     }
 }
 

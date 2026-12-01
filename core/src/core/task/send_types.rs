@@ -6,6 +6,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::release_line::{
+    write_line_refusal, RefusedWriteLine, ReleaseLine, StoredLine, WriteLineRefusal,
+};
 use crate::broker::{BrokerError, BrokerRefusalCause};
 use crate::core::config::EnqueueRetention;
 use crate::core::history::identity::key_horizon::{KeyHorizon, SendKey};
@@ -45,6 +48,14 @@ pub enum TaskSendErrorCode {
     /// written. Non-retryable — shrink the payload (pass a reference to
     /// external storage) or raise the configured limit.
     PayloadTooLarge,
+    /// The database admits a newer release line than this build's; nothing
+    /// was written. Non-retryable for this build: a build of the database's
+    /// line sends. The resend methods refuse it.
+    ReleaseLineAdvanced,
+    /// The database does not admit this build's release line yet (an older
+    /// line, or the advance migrations run); nothing was written. Retryable:
+    /// the send can succeed after the advance settles.
+    ReleaseLineNotYetAdvanced,
 }
 
 impl std::fmt::Display for TaskSendErrorCode {
@@ -57,6 +68,8 @@ impl std::fmt::Display for TaskSendErrorCode {
             Self::PayloadMismatch => write!(f, "PAYLOAD_MISMATCH"),
             Self::IdempotencyKeyConflict => write!(f, "IDEMPOTENCY_KEY_CONFLICT"),
             Self::PayloadTooLarge => write!(f, "PAYLOAD_TOO_LARGE"),
+            Self::ReleaseLineAdvanced => write!(f, "RELEASE_LINE_ADVANCED"),
+            Self::ReleaseLineNotYetAdvanced => write!(f, "RELEASE_LINE_NOT_YET_ADVANCED"),
         }
     }
 }
@@ -294,6 +307,53 @@ pub enum TaskSendError {
         #[error_slot(slot_type = "Uuid")]
         owner_task_id: Uuid,
     },
+    /// The database admits a newer release line than this build's. Nothing was written.
+    ///
+    /// ``stored`` is the stored release line as text, as the read after the
+    /// refusal found it; ``own_line`` is the release line of this build. The
+    /// same send is refused again until a build of the database's line
+    /// replaces this one. The resend methods refuse this error.
+    #[error_class(
+        class = "TaskSendReleaseLineAdvanced",
+        code = "ReleaseLineAdvanced",
+        never_retryable
+    )]
+    ReleaseLineAdvanced {
+        #[error_slot(slot_type = "Uuid")]
+        task_id: Uuid,
+        #[error_slot(slot_type = "TaskSendPayload", hidden)]
+        payload: Box<TaskSendPayload>,
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+    },
+    /// The database does not admit this build's release line yet. Nothing was written.
+    ///
+    /// The database is at an older line, or the migrations of the advance to
+    /// this build's line run. ``stored`` is the stored release line as text,
+    /// as the read found it; ``own_line`` is the release line of this build.
+    /// ``resend(err)`` sends the same task id and payload again; it succeeds
+    /// after the advance settles.
+    #[error_class(
+        class = "TaskSendReleaseLineNotYetAdvanced",
+        code = "ReleaseLineNotYetAdvanced",
+        always_retryable
+    )]
+    ReleaseLineNotYetAdvanced {
+        #[error_slot(slot_type = "Uuid")]
+        task_id: Uuid,
+        #[error_slot(slot_type = "TaskSendPayload", hidden)]
+        payload: Box<TaskSendPayload>,
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str", display)]
+        stored: StoredLine,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+    },
 }
 
 /// What a resend needs: the task id and the payload of the first send.
@@ -318,7 +378,9 @@ impl TaskSendError {
     pub fn retryable(&self) -> bool {
         match self {
             Self::EnqueueFailed { retryable, .. } => *retryable,
+            Self::ReleaseLineNotYetAdvanced { .. } => true,
             Self::AsyncContext { .. }
+            | Self::ReleaseLineAdvanced { .. }
             | Self::IdempotencyKeyConflict { .. }
             | Self::Suppressed { .. }
             | Self::ValidationFailed { .. }
@@ -336,7 +398,9 @@ impl TaskSendError {
             | Self::EnqueueFailed { message, .. }
             | Self::PayloadMismatch { message, .. }
             | Self::PayloadTooLarge { message, .. }
-            | Self::IdempotencyKeyConflict { message, .. } => message.as_str(),
+            | Self::IdempotencyKeyConflict { message, .. }
+            | Self::ReleaseLineAdvanced { message, .. }
+            | Self::ReleaseLineNotYetAdvanced { message, .. } => message.as_str(),
         }
     }
 
@@ -351,7 +415,9 @@ impl TaskSendError {
             | Self::AsyncContext { .. }
             | Self::PayloadMismatch { .. }
             | Self::PayloadTooLarge { .. }
-            | Self::IdempotencyKeyConflict { .. } => FailureCause::PreconditionFailed,
+            | Self::IdempotencyKeyConflict { .. }
+            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNotYetAdvanced { .. } => FailureCause::PreconditionFailed,
         }
     }
 
@@ -361,7 +427,9 @@ impl TaskSendError {
             Self::AsyncContext { task_id, .. }
             | Self::EnqueueFailed { task_id, .. }
             | Self::PayloadMismatch { task_id, .. }
-            | Self::IdempotencyKeyConflict { task_id, .. } => Some(*task_id),
+            | Self::IdempotencyKeyConflict { task_id, .. }
+            | Self::ReleaseLineAdvanced { task_id, .. }
+            | Self::ReleaseLineNotYetAdvanced { task_id, .. } => Some(*task_id),
             Self::Suppressed { .. }
             | Self::ValidationFailed { .. }
             | Self::PayloadTooLarge { .. } => None,
@@ -370,17 +438,23 @@ impl TaskSendError {
 
     /// The task id and payload when the resend methods accept this error,
     /// else `None`. Python's accepted set (`TaskSendResendable`,
-    /// `clients/python/horsies/core/models/task_send_types.py`): an async context
-    /// and an enqueue failure. A refusal is never replayed, because the same
-    /// input meets the same refusal. A key conflict is a refusal: a repeat of
-    /// the same send meets the same conflict, or starts a second task under
-    /// the key once the reservation ends.
+    /// `clients/python/horsies/core/models/task_send_types.py`): an async
+    /// context, an enqueue failure, and a release line that the database does
+    /// not admit yet (the resend succeeds after the advance settles). A
+    /// refusal is never replayed, because the same input meets the same
+    /// refusal. A key conflict is a refusal: a repeat of the same send meets
+    /// the same conflict, or starts a second task under the key once the
+    /// reservation ends. A release line that the database moved past refuses
+    /// every send of this build.
     pub fn resend_target(&self) -> Option<ResendTarget<'_>> {
         match self {
             Self::AsyncContext {
                 task_id, payload, ..
             }
             | Self::EnqueueFailed {
+                task_id, payload, ..
+            }
+            | Self::ReleaseLineNotYetAdvanced {
                 task_id, payload, ..
             } => Some(ResendTarget {
                 task_id: *task_id,
@@ -390,7 +464,8 @@ impl TaskSendError {
             | Self::ValidationFailed { .. }
             | Self::PayloadMismatch { .. }
             | Self::PayloadTooLarge { .. }
-            | Self::IdempotencyKeyConflict { .. } => None,
+            | Self::IdempotencyKeyConflict { .. }
+            | Self::ReleaseLineAdvanced { .. } => None,
         }
     }
 }
@@ -481,6 +556,10 @@ impl ExceptionCause for EnqueueFailureCause {
 ///   `PAYLOAD_MISMATCH`;
 /// - a key reserved by another task is `IDEMPOTENCY_KEY_CONFLICT`, naming
 ///   the owner;
+/// - a write that the release line refused is `RELEASE_LINE_ADVANCED` (the
+///   database moved past this build's line) or
+///   `RELEASE_LINE_NOT_YET_ADVANCED` (it does not admit the line yet), with
+///   the stored line that the refusal read;
 /// - every other error is `ENQUEUE_FAILED` with the error's own retryable
 ///   flag; a conflict whose row vanished before the compare and a retention
 ///   class key that no class derives are not retryable.
@@ -503,6 +582,16 @@ pub fn send_error_from_enqueue(
         BrokerError::Serialization(_) => TaskSendError::ValidationFailed {
             message,
             cause: BrokerRefusalCause::Check,
+        },
+        BrokerError::ReleaseLineAdvanced { .. }
+        | BrokerError::ReleaseLineNotYetAdvanced { .. }
+        | BrokerError::ReleaseLine(_) => match write_line_refusal(error) {
+            WriteLineRefusal::Refused(refused) => {
+                release_line_send_error(task_id, payload, message, refused)
+            }
+            WriteLineRefusal::NotLineRefusal => {
+                unreachable!("a release line error of the broker is a line refusal: {error}")
+            }
         },
         BrokerError::EnqueueConflictUnverifiable { .. } => TaskSendError::EnqueueFailed {
             task_id,
@@ -545,8 +634,6 @@ pub fn send_error_from_enqueue(
         | BrokerError::Statement(_)
         | BrokerError::PoolSettings(_)
         | BrokerError::ProcessRuntime(_)
-        | BrokerError::ReleaseLineAdvanced { .. }
-        | BrokerError::ReleaseLine(_)
         | BrokerError::ReleaseLineChanged
         | BrokerError::RowDecode(_) => TaskSendError::EnqueueFailed {
             task_id,
@@ -555,6 +642,33 @@ pub fn send_error_from_enqueue(
             retryable: error.is_retryable(),
             cause: Box::new(EnqueueFailureCause::of_error(error)),
         },
+    }
+}
+
+/// The send error of a write that the release line refused. Pure.
+fn release_line_send_error(
+    task_id: Uuid,
+    payload: TaskSendPayload,
+    message: String,
+    refused: RefusedWriteLine,
+) -> TaskSendError {
+    match refused {
+        RefusedWriteLine::Advanced { stored, own_line } => TaskSendError::ReleaseLineAdvanced {
+            task_id,
+            payload: Box::new(payload),
+            message,
+            stored,
+            own_line,
+        },
+        RefusedWriteLine::NotYetAdvanced { stored, own_line } => {
+            TaskSendError::ReleaseLineNotYetAdvanced {
+                task_id,
+                payload: Box::new(payload),
+                message,
+                stored,
+                own_line,
+            }
+        }
     }
 }
 
@@ -1399,5 +1513,156 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    fn line(value: i32) -> ReleaseLine {
+        ReleaseLine::from_stored(value).expect("a line is 1 to 65535")
+    }
+
+    fn statement_not_sent() -> crate::db::StatementFailure {
+        crate::db::StatementFailure::NotSent {
+            statement: "enqueue_task",
+            cause: crate::db::NotSentCause::TransactionAborted {
+                failed_statement: "earlier",
+            },
+        }
+    }
+
+    fn migrating(from: i32, to: i32) -> StoredLine {
+        StoredLine::Stage(crate::broker::release_line::LineStage::Migrating {
+            from: line(from),
+            to: line(to),
+        })
+    }
+
+    fn settled(value: i32) -> StoredLine {
+        StoredLine::Stage(crate::broker::release_line::LineStage::Settled { line: line(value) })
+    }
+
+    /// Each release line refusal of a write is `RELEASE_LINE_ADVANCED`:
+    /// the fence or a dropped function after the line read, a newer
+    /// database at the first operation, and an advance away from this
+    /// build's line (which a producer meets only while it migrates). Never
+    /// retryable; the resend methods refuse it; it keeps the task id, the
+    /// stored line that the refusal read, and this build's line.
+    #[test]
+    fn a_write_that_the_database_moved_past_is_release_line_advanced() {
+        use crate::broker::release_line::{LineStage, ReleaseLineRefusal};
+        let own = line(2);
+        let cases = [
+            (
+                BrokerError::ReleaseLineAdvanced {
+                    stored: migrating(2, 3),
+                    own_line: own,
+                    cause: statement_not_sent(),
+                },
+                migrating(2, 3),
+            ),
+            (
+                BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
+                    stored: LineStage::Settled { line: line(3) },
+                    own,
+                }),
+                settled(3),
+            ),
+            (
+                BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own, to: line(3) }),
+                migrating(2, 3),
+            ),
+        ];
+        for (error, expected) in cases {
+            let sent = send_error_from_enqueue(Uuid::from_u128(7), sample_payload(), &error);
+            assert_eq!(
+                sent.code(),
+                TaskSendErrorCode::ReleaseLineAdvanced,
+                "{error}"
+            );
+            assert!(!sent.retryable(), "{error}");
+            assert!(sent.resend_target().is_none(), "{error}");
+            assert_eq!(sent.task_id(), Some(Uuid::from_u128(7)));
+            assert_eq!(sent.failure_cause(), FailureCause::PreconditionFailed);
+            match &sent {
+                TaskSendError::ReleaseLineAdvanced {
+                    stored, own_line, ..
+                } => {
+                    assert_eq!(*stored, expected);
+                    assert_eq!(*own_line, own);
+                }
+                other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
+            }
+        }
+    }
+
+    /// Each refusal of a line that the database does not admit yet is
+    /// `RELEASE_LINE_NOT_YET_ADVANCED`: the fence after the line read, and
+    /// the check at the first operation. Retryable; the resend methods
+    /// accept it with the task id and payload of the send.
+    #[test]
+    fn a_write_of_a_line_not_admitted_yet_is_release_line_not_yet_advanced() {
+        use crate::broker::release_line::ReleaseLineRefusal;
+        let own = line(3);
+        let cases = [
+            BrokerError::ReleaseLineNotYetAdvanced {
+                stored: settled(2),
+                own_line: own,
+                cause: statement_not_sent(),
+            },
+            BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                stored: settled(2),
+                own,
+            }),
+        ];
+        for error in cases {
+            let sent = send_error_from_enqueue(Uuid::from_u128(8), sample_payload(), &error);
+            assert_eq!(
+                sent.code(),
+                TaskSendErrorCode::ReleaseLineNotYetAdvanced,
+                "{error}"
+            );
+            assert!(sent.retryable(), "{error}");
+            assert!(error.is_retryable(), "one retry rule: {error}");
+            let target = sent.resend_target().expect("the resend methods accept it");
+            assert_eq!(target.task_id, Uuid::from_u128(8));
+            match &sent {
+                TaskSendError::ReleaseLineNotYetAdvanced {
+                    stored, own_line, ..
+                } => {
+                    assert_eq!(*stored, settled(2));
+                    assert_eq!(*own_line, own);
+                }
+                other => panic!("expected ReleaseLineNotYetAdvanced, got {other:?}"),
+            }
+        }
+    }
+
+    /// The release line classes show the stored line as the text of its
+    /// stage (one form, `MIGRATING` included) and this build's line, and no
+    /// `cause` slot.
+    #[test]
+    fn the_release_line_classes_show_the_stored_stage_and_own_line() {
+        let sent = send_error_from_enqueue(
+            Uuid::from_u128(9),
+            sample_payload(),
+            &BrokerError::ReleaseLineAdvanced {
+                stored: migrating(2, 3),
+                own_line: line(2),
+                cause: statement_not_sent(),
+            },
+        );
+        let slots = sent.slot_values();
+        assert!(slots.iter().any(|slot| slot.name == "stored"
+            && slot.value == SlotData::Text("release line 2, migrating to 3".to_owned())));
+        assert!(slots
+            .iter()
+            .any(|slot| slot.name == "own_line" && slot.value == SlotData::Int(2)));
+        assert!(slots.iter().all(|slot| slot.name != "cause"));
+        assert_eq!(
+            TaskSendErrorCode::ReleaseLineAdvanced.to_string(),
+            "RELEASE_LINE_ADVANCED"
+        );
+        assert_eq!(
+            TaskSendErrorCode::ReleaseLineNotYetAdvanced.to_string(),
+            "RELEASE_LINE_NOT_YET_ADVANCED"
+        );
     }
 }

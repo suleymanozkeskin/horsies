@@ -158,6 +158,7 @@ fn slot_value(subject: &str, value: SlotData<'_>) -> RawSlotValue {
         SlotData::Str(text) => RawSlotValue::Text {
             text: text.to_owned(),
         },
+        SlotData::Text(text) => RawSlotValue::Text { text },
         SlotData::Bool(flag) => RawSlotValue::Flag { value: flag },
         SlotData::Int(number) => RawSlotValue::Integer {
             value: BigInt::from(number),

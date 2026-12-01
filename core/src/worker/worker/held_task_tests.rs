@@ -315,6 +315,73 @@ async fn a_task_held_in_a_child_gets_the_runner_beats_of_the_worker() {
     std::fs::remove_dir_all(&dir).expect("remove the test folder");
 }
 
+/// A worker whose line watch reads an advance request of its own release
+/// line stops claiming, drains, deletes its liveness row, and its run
+/// returns `Superseded` with `AdvanceRequested`: the core does not end the
+/// process (the test process runs on), and the client maps the end to exit
+/// 82 after its log flush.
+#[tokio::test]
+#[serial_test::serial(timing)]
+async fn an_advance_request_of_the_worker_s_line_ends_its_run_superseded() {
+    use crate::worker::run_end::{SupersededReason, WorkerRunCompleted};
+
+    let (database, pool) = database().await;
+    let dir = test_dir("superseded-run");
+    let pid_file = dir.join("child.pid");
+    let config = config_with_fast_beats(database.url());
+    let worker = worker_holding_one_task(config, &pid_file, SHORT_DRAIN_SECS).await;
+    let worker_id = worker.worker_id().to_owned();
+    let run = tokio::spawn(async move { worker.run().await });
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let rows: i64 = sql::query_scalar(
+                "SELECT count(*) FROM horsies_worker_liveness WHERE worker_id = $1",
+            )
+            .bind(&worker_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the liveness row of the worker");
+            if rows == 1 {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the worker takes its liveness lock");
+
+    let to = crate::test_support::request_advance_past_this_build(&pool).await;
+    let ended = tokio::time::timeout(STOP_BOUND, run)
+        .await
+        .expect("the superseded worker stops within the bound")
+        .expect("the worker task joins");
+    let rows: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_worker_liveness WHERE worker_id = $1")
+            .bind(&worker_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the liveness row of the worker");
+
+    assert!(
+        matches!(
+            ended,
+            Ok(WorkerRunCompleted::Superseded {
+                to_line,
+                reason: SupersededReason::AdvanceRequested,
+            }) if to_line == to
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        run_end_of(ended, RunPhase::Serving).exit().code(),
+        crate::worker::liveness::RELEASE_LINE_SUPERSEDED_EXIT_CODE
+    );
+    assert_eq!(rows, 0, "the superseded worker ends its liveness row");
+    pool.close().await;
+    database.drop().await;
+    std::fs::remove_dir_all(&dir).expect("remove the test folder");
+}
+
 /// A trigger refuses every runner beat of the worker, so no beat lands for
 /// the RUNNING task that the child holds. Past the fail-closed window the
 /// watchdog kills the child and stops the worker: the run ends with

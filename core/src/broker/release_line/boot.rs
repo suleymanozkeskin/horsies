@@ -495,6 +495,20 @@ async fn read_line(pool: &CorePool, deadline: WorkDeadline) -> Result<LineReadin
     }
 }
 
+/// One read of the stored line on `pool` before `deadline`, for a reader
+/// that only reports it (the monitoring app): as [`read_line`], with its
+/// errors as broker errors. Reads only.
+///
+/// Errors: [`crate::broker::BrokerError::Statement`],
+/// [`crate::broker::BrokerError::RowDecode`].
+#[cfg(feature = "web")]
+pub(crate) async fn read_line_reading(
+    pool: &CorePool,
+    deadline: WorkDeadline,
+) -> Result<LineReading, crate::broker::error::BrokerError> {
+    read_line(pool, deadline).await.map_err(Into::into)
+}
+
 /// One read of the stored line on `connection` before `deadline`: the read
 /// of [`read_line`] on a connection that the caller holds (the install
 /// lock session, the advance holder session).

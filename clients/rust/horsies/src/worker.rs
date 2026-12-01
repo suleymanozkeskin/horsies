@@ -13,13 +13,13 @@ use std::sync::Arc;
 use horsies_core::core::config::worker_profile::ProfileRequest;
 use horsies_core::worker_manifest::{MetricsEndpoint, WorkerManifest};
 use horsies_core::{
-    child_command, run_end_of, ClientFamily, ProcessExit, RunPhase, Worker, WorkerPlan,
-    WorkerPlanRefused, WorkerRunEnd, WorkerStop,
+    child_command, run_end_of, ClientFamily, ProcessExit, ReleaseLine, RunPhase, Worker,
+    WorkerPlan, WorkerPlanRefused, WorkerRunEnd, WorkerStop,
 };
 
 pub use horsies_core::telemetry::listen::{ListenAddress, ListenAddressRefused};
 pub use horsies_core::worker_manifest::WorkerLogLevel;
-pub use horsies_core::{WorkerBootCause, WorkerFailCause};
+pub use horsies_core::{SupersededReason, WorkerBootCause, WorkerExit, WorkerFailCause};
 
 use crate::check::{CheckScope, WORKER_STARTUP};
 use crate::config::{rust_child_launch, worker_manifest};
@@ -86,8 +86,10 @@ impl WorkerRunOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerStopped;
 
-/// Why a worker run ended without a stop request. Python's `horsies
-/// worker` exits 1 for each.
+/// Why a worker run ended without a stop request. `horsies worker` exits
+/// 82 ("superseded, do not restart") for `Superseded` and for a `BootFailed`
+/// whose cause is `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`
+/// ([`WorkerRunError::exit`]), and 1 for every other variant.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum WorkerRunError {
     /// The static check refused the app (Python's `worker-startup` report).
@@ -130,6 +132,37 @@ pub enum WorkerRunError {
         cause: WorkerFailCause,
         message: String,
     },
+    /// An advance to the release line `to_line` superseded the worker's
+    /// line: the worker stopped. Do not restart it with this build: a build
+    /// of `to_line` replaces it.
+    #[error(
+        "worker superseded ({}): an advance to release line {to_line} superseded this build; do \
+         not restart it",
+        .reason.as_str()
+    )]
+    Superseded {
+        to_line: ReleaseLine,
+        reason: SupersededReason,
+    },
+}
+
+impl WorkerRunError {
+    /// The exit of `horsies worker` for this end: superseded for
+    /// `Superseded` and for the boot causes of a line that moved past this
+    /// build, failed for every other variant. Pure.
+    pub fn exit(&self) -> WorkerExit {
+        match self {
+            Self::Superseded { .. } => WorkerExit::Superseded,
+            Self::BootFailed { cause, .. } => cause.exit(),
+            Self::CheckRefused(_)
+            | Self::ManifestBound { .. }
+            | Self::ChildCommandRefused { .. }
+            | Self::ProfileRefused { .. }
+            | Self::ConnectionSettingsRefused { .. }
+            | Self::RuntimeStartFailed(_)
+            | Self::Failed { .. } => WorkerExit::Failed,
+        }
+    }
 }
 
 impl Horsies {
@@ -149,7 +182,9 @@ impl Horsies {
     /// claim, and a handler child that fails never stops the worker.
     ///
     /// Errors: [`WorkerRunError`]. The run returns `Ok` only at a stop
-    /// request.
+    /// request. An advance of the release line ends it with
+    /// [`WorkerRunError::Superseded`] after the drain; the core does not end
+    /// the process for it.
     ///
     /// # Panics
     ///
@@ -259,6 +294,9 @@ fn outcome_of(end: WorkerRunEnd) -> Result<WorkerStopped, WorkerRunError> {
             Err(WorkerRunError::BootFailed { cause, message })
         }
         WorkerRunEnd::Failed { cause, message } => Err(WorkerRunError::Failed { cause, message }),
+        WorkerRunEnd::Superseded { to_line, reason } => {
+            Err(WorkerRunError::Superseded { to_line, reason })
+        }
     }
 }
 
@@ -511,5 +549,50 @@ isolated = { kind = "isolated_children", count = 2 }
                 ..
             }
         ));
+    }
+
+    fn this_line() -> ReleaseLine {
+        horsies_core::RELEASE_LINE
+    }
+
+    /// A superseded run is `WorkerRunError::Superseded` with its line and
+    /// reason, and its exit is superseded (82).
+    #[test]
+    fn a_superseded_run_end_is_superseded_with_exit_82() {
+        let superseded = outcome_of(WorkerRunEnd::Superseded {
+            to_line: this_line(),
+            reason: SupersededReason::AdvanceRequested,
+        })
+        .unwrap_err();
+        assert!(matches!(
+            superseded,
+            WorkerRunError::Superseded {
+                reason: SupersededReason::AdvanceRequested,
+                ..
+            }
+        ));
+        assert_eq!(superseded.exit(), WorkerExit::Superseded);
+        assert_eq!(superseded.exit().code(), 82);
+        assert!(superseded.to_string().contains("ADVANCE_REQUESTED"));
+    }
+
+    /// A start refused by a newer or superseding line exits 82; a start
+    /// refused because the line is not advanced yet exits 1, as every other
+    /// failed start.
+    #[test]
+    fn each_release_line_boot_cause_has_its_exit() {
+        for (cause, code) in [
+            (WorkerBootCause::ReleaseLineNewer, 82),
+            (WorkerBootCause::ReleaseLineSuperseded, 82),
+            (WorkerBootCause::ReleaseLineNotYetAdvanced, 1),
+            (WorkerBootCause::SchemaRefused, 1),
+        ] {
+            let refused = outcome_of(WorkerRunEnd::BootFailed {
+                cause,
+                message: "line".to_owned(),
+            })
+            .unwrap_err();
+            assert_eq!(refused.exit().code(), code, "{}", cause.as_str());
+        }
     }
 }

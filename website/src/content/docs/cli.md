@@ -436,6 +436,7 @@ Workers wait up to the `drain_timeout` of their profile for running tasks. See [
 | 2 | Invalid `horsies web` arguments, a removed worker flag, or an argparse error (for example, an `installation reset --current` that is not a UUID) |
 | 77 | `horsies worker`: the worker could not write runner heartbeats, and it had not stopped 120 seconds after it started to stop. See [When the Worker Cannot Write Heartbeats](/horsies/workers/heartbeats-recovery/#when-the-worker-cannot-write-heartbeats) |
 | 79 | `horsies worker`: the worker held a task, and its liveness lock was not held for its regain bound. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#worker-liveness-lock) |
+| 82 | `horsies worker`: superseded, do not restart. An advance of the release line superseded the worker: it stopped claiming, drained and stopped; or its start met a database whose release line moved past this build (start cause `RELEASE_LINE_NEWER` or `RELEASE_LINE_SUPERSEDED`). A build of the newer line replaces it. A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1. See [Exit Code 82](#exit-code-82) |
 
 A worker child exits with one of these codes; the worker reads it to name how the child ended.
 
@@ -453,6 +454,22 @@ A worker child exits with one of these codes; the worker reads it to name how th
 | 81 | A shared-thread child: its resident memory reached `recycle_above` during a run. The child ended itself; the worker replaces it, and a run it held takes the lost-child path and the retry policy |
 | 83 | The claim lease of the child ended while it held a run: with `fail_stale_running` on, the worker confirmed none of the claims of its runs within its fail-closed window (half of `running_stale_threshold_ms`), for example because the worker process was stopped. The child ended itself with every run it held; the worker writes the crash end of each run, and the claim fence decides whether it applies |
 | 173 | A child start hook failed or ran past its bound |
+
+### Exit Code 82
+
+Exit code 82 means "superseded, do not restart". `horsies worker` exits with it in two cases:
+
+- A running worker: `horsies upgrade` of a newer build requested an advance of the release line. The worker stopped claiming, drained its tasks, ended its liveness row, and returned. The client wrote its logs and exited 82. A worker that finds the database moved past its line while it runs (it missed the request, for example after a lost session) kills the children that hold a task and exits 82 at once, with no drain; if its stop ends first, it exits 82 too, also after a failed stop.
+- A starting worker: the database is at a newer release line (`RELEASE_LINE_NEWER`), or an advance away from this build's line runs (`RELEASE_LINE_SUPERSEDED`).
+
+A build of the newer line replaces the worker. Do not restart the same build:
+
+- systemd: set `RestartPreventExitStatus=82`.
+- Kubernetes: the pod restarts and exits 82 again until the rollout replaces it. Such a restart takes no lock and does not delay the advance.
+
+A start of a newer build before the advance settles (`RELEASE_LINE_NOT_YET_ADVANCED`) exits 1: run `horsies upgrade` with that build, and the same build starts after the settle.
+
+An abandoned advance request stops the whole older fleet until an operator acts. When the `horsies upgrade` run dies during the drain, the request stays with no holder. Every worker of the older line has stopped with 82, and a supervisor that does not restart on 82 keeps them stopped. To resume, run `horsies upgrade` with the newer build again (it continues the drain), or start one worker of the older line: a worker that finds an abandoned request of its own line withdraws it, and the fleet resumes on the older line.
 
 ## Environment Variables
 

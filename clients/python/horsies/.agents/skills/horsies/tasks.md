@@ -587,12 +587,14 @@ type TaskSendError = (
     | TaskSendPayloadMismatch        # task_id, payload, message
     | TaskSendPayloadTooLarge        # message, size_bytes, limit_bytes
     | TaskSendIdempotencyKeyConflict # task_id, payload, message, owner_task_id; retryable is False
+    | TaskSendReleaseLineAdvanced    # task_id, payload, message, stored, own_line; retryable is False
+    | TaskSendReleaseLineNotYetAdvanced  # task_id, payload, message, stored, own_line; retryable is True
 )
 type TaskSendResendable = (
     TaskSendEnqueueFailed
     | TaskSendAsyncContext
+    | TaskSendReleaseLineNotYetAdvanced
 )
-type TaskSendResendable = TaskSendEnqueueFailed | TaskSendAsyncContext
 ```
 
 `cause` is `BaseException | NoCause` on `TaskSendValidationFailed` and `TaskSendEnqueueFailed`. `NoCause()` means a check found the failure without a Python exception. `NoCause` is not an exception: match on `exception` before `raise ... from`, `exc_info=` or an error tracker call.
@@ -611,6 +613,8 @@ Validation failure text never contains the refused value: each failure is `<loc>
 | `PAYLOAD_MISMATCH` | Refused | The task id exists, and the command or the idempotency key differs from the original send — the payload was altered between send and resend |
 | `IDEMPOTENCY_KEY_CONFLICT` | Refused | The idempotency key is reserved by another task with a different command; nothing was enqueued. `owner_task_id` names the owner task. `retryable` is `False`: a repeat of the same send does not complete it; send the same command, or use another key |
 | `PAYLOAD_TOO_LARGE` | Refused | The serialized input exceeded `payload.reject_bytes` bytes of UTF-8 text (off by default); nothing was enqueued — shrink the payload (pass a reference to external storage) or raise the limit |
+| `RELEASE_LINE_ADVANCED` | Refused | The database admits a newer release line than this build's; nothing was enqueued. `retryable` is `False`: a build of the database's line sends. `stored` is the stored line as text, `own_line` this build's line |
+| `RELEASE_LINE_NOT_YET_ADVANCED` | Accepted | The database does not admit this build's release line yet (an older line, or an advance that has not settled); nothing was enqueued. `retryable` is `True`: the resend succeeds after the advance settles |
 
 ### `TaskSendPayload`
 
