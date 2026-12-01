@@ -519,6 +519,16 @@ def test_column_type_names_parse_to_known_and_unknown_types() -> None:
     assert parse_column_type('numeric') == UnknownType(name='numeric')
 
 
+def test_a_text_array_column_reads_with_an_exact_rule() -> None:
+    """A ``text[]`` column (``pg_type.typname`` ``_text``, as the task names,
+    queues and classes of ``horsies_worker_capabilities``) has a reader: an
+    exact rule covers it with no gap."""
+    schema = _schema(**(FULL_SCHEMA | {'note': parse_column_type('_text')}))
+
+    assert parse_column_type('_text') is DatabaseType.TEXT_ARRAY
+    assert check_coverage(schema, COVERED) == ()
+
+
 # ---- Clock text and the run window ----
 
 
