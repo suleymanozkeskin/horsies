@@ -644,10 +644,11 @@ SELECT lc_expect_sqlstate('enqueue: a NULL input', $q$SELECT * FROM horsies_enqu
     gen_random_uuid(), 'lc.task', 'q_lc', 100, NULL, NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
     'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
-SELECT lc_expect_sqlstate('enqueue: a window over 30 days (key claim)', $q$SELECT * FROM horsies_enqueue_task(
+-- 43800 hours is 1825 days, the longest key horizon.
+SELECT lc_expect_sqlstate('enqueue: a window over 1825 days (key claim)', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
-    'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'KEYED', sha256('k31'::bytea),
-    1::smallint, interval '720:00:00.000001', 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
+    'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'KEYED', sha256('kover'::bytea),
+    1::smallint, interval '43800:00:00.000001', 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a window with a day field (key claim)', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'KEYED', sha256('kday'::bytea),

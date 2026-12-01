@@ -6,6 +6,7 @@ mod frame_steps;
 mod python_vectors;
 mod version_five;
 mod version_four;
+mod version_six;
 mod version_three;
 
 use std::num::NonZeroU64;
@@ -349,13 +350,13 @@ fn a_version_one_init_frame_is_a_protocol_mismatch() {
 #[test]
 fn another_version_is_named_before_the_fields_are_read() {
     let init = framed(
-        r#"{"kind":"init","protocol":6,"a_field_of_version_6":true}"#,
+        r#"{"kind":"init","protocol":7,"a_field_of_version_7":true}"#,
         b"",
     );
     assert_eq!(
         decode_parent_bytes(&init),
         Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
-            received: ReceivedProtocol::Named(6),
+            received: ReceivedProtocol::Named(7),
         })),
     );
     let ready = framed(r#"{"kind":"ready","protocol":1,"pid":5}"#, b"");
@@ -394,7 +395,7 @@ fn the_ready_frame_names_the_protocol() {
             rss: rss(27.25),
         }),
         &framed(
-            r#"{"kind":"ready","protocol":5,"pid":4242,"rss_mb":27.25}"#,
+            r#"{"kind":"ready","protocol":6,"pid":4242,"rss_mb":27.25}"#,
             b"",
         ),
     );
@@ -413,7 +414,7 @@ fn the_init_frame_of_a_host_child() {
         }),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":5,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":6,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
@@ -451,7 +452,7 @@ fn the_init_frame_of_a_python_child() {
         }),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":5,"program":{"kind":"python","#,
+                r#"{"kind":"init","protocol":6,"program":{"kind":"python","#,
                 r#""app_locator":"app:app","imports":["app.tasks"],"sys_path_roots":["/srv"],"#,
                 r#""parent_sys_path":["/srv","/usr/lib"],"parent_argv":["horsies","worker"]},"#,
                 r#""log_level":"warning","database_url":"postgresql://u@h/db","#,
@@ -492,7 +493,7 @@ fn shared_thread_init_bytes(recycle_above: Option<&str>) -> Vec<u8> {
     framed(
         &format!(
             concat!(
-                r#"{{"kind":"init","protocol":5,"program":{{"kind":"host"}},"log_level":"info","#,
+                r#"{{"kind":"init","protocol":6,"program":{{"kind":"host"}},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{{"tcp_keepalives":{{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3}},"tcp_user_timeout":{{"kind":"after","#,
@@ -574,7 +575,7 @@ fn the_init_frame_carries_keepalives_off_and_transaction_mode() {
         &ParentFrame::Init(init_with(transaction_mode_connection())),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":5,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":6,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@pooler/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"off"},"#,
                 r#""tcp_user_timeout":{"kind":"system_default"},"#,
@@ -625,7 +626,7 @@ fn init_bytes_with_connection(connection: &str) -> Vec<u8> {
     framed(
         &format!(
             concat!(
-                r#"{{"kind":"init","protocol":5,"program":{{"kind":"host"}},"#,
+                r#"{{"kind":"init","protocol":6,"program":{{"kind":"host"}},"#,
                 r#""log_level":"info","database_url":"postgresql://u@h/db","#,
                 r#""connection":{},"process_name":"c","#,
                 r#""child_kind":{{"kind":"isolated","pool":{{"min_size":0,"max_size":1,"#,
@@ -671,7 +672,7 @@ fn a_keepalive_value_outside_its_bounds_is_refused() {
 fn an_init_frame_without_its_connection_settings_is_refused() {
     let init = framed(
         concat!(
-            r#"{"kind":"init","protocol":5,"program":{"kind":"host"},"log_level":"info","#,
+            r#"{"kind":"init","protocol":6,"program":{"kind":"host"},"log_level":"info","#,
             r#""database_url":"postgresql://u@h/db","process_name":"c","#,
             r#""child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"#,
             r#""check":true},"task_send_pool":2}}"#,
@@ -729,19 +730,22 @@ fn a_config_that_does_not_validate_has_no_child_connection() {
 #[test]
 fn the_isolated_run_frame_carries_the_input_as_its_body() {
     assert_parent_bytes(
-        &ParentFrame::Run(RunFrame {
-            task_id: task_id(T5),
-            task_name: "app.tasks.add".to_owned(),
-            queue_name: default_queue(),
-            attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: claim_time(),
-            orphan_self_heal: OrphanSelfHeal::On,
-            work: IsolatedWork::Run,
-            trace: crate::events::RunTrace::NoCarrier,
-            input: TaskInputText::new(r#"{"a":1,"b":2}"#.to_owned()),
-        }),
+        &ParentFrame::Run {
+            run: RunFrame {
+                task_id: task_id(T5),
+                task_name: "app.tasks.add".to_owned(),
+                queue_name: default_queue(),
+                attempt: AttemptNumber::SMALLEST,
+                max_retries: crate::events::MaxRetries::SMALLEST,
+                worker_id: "worker-1".to_owned(),
+                claimed_at: claim_time(),
+                orphan_self_heal: OrphanSelfHeal::On,
+                work: IsolatedWork::Run,
+                trace: crate::events::RunTrace::NoCarrier,
+                input: TaskInputText::new(r#"{"a":1,"b":2}"#.to_owned()),
+            },
+            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        },
         &framed(
             concat!(
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
@@ -749,7 +753,7 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00.123456Z","orphan_self_heal":true,"#,
                 r#""work":{"kind":"run"},"#,
-                r#""trace":{"kind":"no_carrier"}}"#,
+                r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
             ),
             br#"{"a":1,"b":2}"#,
         ),
@@ -759,21 +763,24 @@ fn the_isolated_run_frame_carries_the_input_as_its_body() {
 #[test]
 fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
     assert_parent_bytes(
-        &ParentFrame::Run(RunFrame {
-            task_id: task_id(T5),
-            task_name: "app.tasks.add".to_owned(),
-            queue_name: default_queue(),
-            attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "worker-1".to_owned(),
-            claimed_at: whole_second_claim_time(),
-            orphan_self_heal: OrphanSelfHeal::Off,
-            work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(
-                RefusalReason::new("timeout_ms is below 1000".to_owned()).unwrap(),
-            )),
-            trace: crate::events::RunTrace::NoCarrier,
-            input: TaskInputText::new("null".to_owned()),
-        }),
+        &ParentFrame::Run {
+            run: RunFrame {
+                task_id: task_id(T5),
+                task_name: "app.tasks.add".to_owned(),
+                queue_name: default_queue(),
+                attempt: AttemptNumber::SMALLEST,
+                max_retries: crate::events::MaxRetries::SMALLEST,
+                worker_id: "worker-1".to_owned(),
+                claimed_at: whole_second_claim_time(),
+                orphan_self_heal: OrphanSelfHeal::Off,
+                work: IsolatedWork::Refusal(StoredOptionsRefusal::TimeoutValueInvalid(
+                    RefusalReason::new("timeout_ms is below 1000".to_owned()).unwrap(),
+                )),
+                trace: crate::events::RunTrace::NoCarrier,
+                input: TaskInputText::new("null".to_owned()),
+            },
+            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        },
         &framed(
             concat!(
                 r#"{"kind":"run","task_id":"0190f5a2-7b1c-7d3e-8f00-000000000005","#,
@@ -782,7 +789,7 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"#,
                 r#""work":{"kind":"refusal","#,
                 r#""refusal":{"kind":"value_invalid","reason":"timeout_ms is below 1000"}},"#,
-                r#""trace":{"kind":"no_carrier"}}"#,
+                r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
             ),
             b"null",
         ),
@@ -791,8 +798,8 @@ fn the_isolated_run_frame_carries_a_refusal_of_stored_options() {
 
 #[test]
 fn the_shared_run_frame_carries_the_seat_work() {
-    let frame = |work: SharedWork| {
-        ParentFrame::SharedRun(SharedRunFrame {
+    let frame = |work: SharedWork| ParentFrame::SharedRun {
+        run: SharedRunFrame {
             dispatch: DispatchNumber::new(9).unwrap(),
             task_id: task_id(T5),
             task_name: "app.tasks.fetch".to_owned(),
@@ -805,7 +812,8 @@ fn the_shared_run_frame_carries_the_seat_work() {
             work,
             trace: crate::events::RunTrace::NoCarrier,
             input: TaskInputText::new("{}".to_owned()),
-        })
+        },
+        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
     };
     let meta = |work: &str| {
         format!(
@@ -815,7 +823,7 @@ fn the_shared_run_frame_carries_the_seat_work() {
                 r#""task_name":"app.tasks.fetch","queue_name":"default","attempt":1,"max_retries":0,"#,
                 r#""worker_id":"worker-1","#,
                 r#""claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{},"#,
-                r#""trace":{{"kind":"no_carrier"}}}}"#,
+                r#""trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#,
             ),
             work
         )
@@ -1224,22 +1232,25 @@ fn a_stop_without_its_reason_is_refused() {
 #[test]
 fn the_claim_generation_round_trips_exactly() {
     let claimed_at = claim_time() + chrono::Duration::nanoseconds(789);
-    let frame = ParentFrame::Run(RunFrame {
-        task_id: task_id(T5),
-        task_name: "t".to_owned(),
-        queue_name: default_queue(),
-        attempt: AttemptNumber::SMALLEST,
-        max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: "w".to_owned(),
-        claimed_at,
-        orphan_self_heal: OrphanSelfHeal::Off,
-        work: IsolatedWork::Run,
-        trace: crate::events::RunTrace::NoCarrier,
-        input: TaskInputText::new("{}".to_owned()),
-    });
+    let frame = ParentFrame::Run {
+        run: RunFrame {
+            task_id: task_id(T5),
+            task_name: "t".to_owned(),
+            queue_name: default_queue(),
+            attempt: AttemptNumber::SMALLEST,
+            max_retries: crate::events::MaxRetries::SMALLEST,
+            worker_id: "w".to_owned(),
+            claimed_at,
+            orphan_self_heal: OrphanSelfHeal::Off,
+            work: IsolatedWork::Run,
+            trace: crate::events::RunTrace::NoCarrier,
+            input: TaskInputText::new("{}".to_owned()),
+        },
+        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+    };
     let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
     match decode_parent_bytes(&bytes).unwrap() {
-        ParentFrame::Run(run) => assert_eq!(run.claimed_at, claimed_at),
+        ParentFrame::Run { run, .. } => assert_eq!(run.claimed_at, claimed_at),
         other => panic!("expected a run frame, got {other:?}"),
     }
 }
@@ -1249,35 +1260,41 @@ fn the_claim_generation_round_trips_exactly() {
 #[test]
 fn the_orphan_self_heal_round_trips_in_both_run_frames() {
     for self_heal in [OrphanSelfHeal::On, OrphanSelfHeal::Off] {
-        let run = ParentFrame::Run(RunFrame {
-            task_id: task_id(T5),
-            task_name: "t".to_owned(),
-            queue_name: default_queue(),
-            attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "w".to_owned(),
-            claimed_at: claim_time(),
-            orphan_self_heal: self_heal,
-            work: IsolatedWork::Run,
-            trace: crate::events::RunTrace::NoCarrier,
-            input: TaskInputText::new("{}".to_owned()),
-        });
-        let shared = ParentFrame::SharedRun(SharedRunFrame {
-            dispatch: DispatchNumber::new(3).unwrap(),
-            task_id: task_id(T5),
-            task_name: "t".to_owned(),
-            queue_name: default_queue(),
-            attempt: AttemptNumber::SMALLEST,
-            max_retries: crate::events::MaxRetries::SMALLEST,
-            worker_id: "w".to_owned(),
-            claimed_at: claim_time(),
-            orphan_self_heal: self_heal,
-            work: SharedWork::ThreadTask {
-                timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+        let run = ParentFrame::Run {
+            run: RunFrame {
+                task_id: task_id(T5),
+                task_name: "t".to_owned(),
+                queue_name: default_queue(),
+                attempt: AttemptNumber::SMALLEST,
+                max_retries: crate::events::MaxRetries::SMALLEST,
+                worker_id: "w".to_owned(),
+                claimed_at: claim_time(),
+                orphan_self_heal: self_heal,
+                work: IsolatedWork::Run,
+                trace: crate::events::RunTrace::NoCarrier,
+                input: TaskInputText::new("{}".to_owned()),
             },
-            trace: crate::events::RunTrace::NoCarrier,
-            input: TaskInputText::new("{}".to_owned()),
-        });
+            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        };
+        let shared = ParentFrame::SharedRun {
+            run: SharedRunFrame {
+                dispatch: DispatchNumber::new(3).unwrap(),
+                task_id: task_id(T5),
+                task_name: "t".to_owned(),
+                queue_name: default_queue(),
+                attempt: AttemptNumber::SMALLEST,
+                max_retries: crate::events::MaxRetries::SMALLEST,
+                worker_id: "w".to_owned(),
+                claimed_at: claim_time(),
+                orphan_self_heal: self_heal,
+                work: SharedWork::ThreadTask {
+                    timeout_ms: TaskTimeoutMs::new(5_000).unwrap(),
+                },
+                trace: crate::events::RunTrace::NoCarrier,
+                input: TaskInputText::new("{}".to_owned()),
+            },
+            claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+        };
         for frame in [run, shared] {
             let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
             assert_eq!(decode_parent_bytes(&bytes).unwrap(), frame);
@@ -1289,7 +1306,7 @@ fn the_orphan_self_heal_round_trips_in_both_run_frames() {
 #[test]
 fn a_run_frame_without_its_orphan_self_heal_is_refused() {
     let run = format!(
-        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}}}}"#
+        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&run, b"{}")),
@@ -1298,7 +1315,7 @@ fn a_run_frame_without_its_orphan_self_heal_is_refused() {
         },
     );
     let shared = format!(
-        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","work":{{"kind":"thread_task","timeout_ms":5000}},"trace":{{"kind":"no_carrier"}}}}"#
+        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","work":{{"kind":"thread_task","timeout_ms":5000}},"trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&shared, b"{}")),
@@ -1317,12 +1334,12 @@ fn a_claim_generation_with_an_offset_is_read() {
             r#""task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","#,
             r#""claimed_at":"2026-11-16T09:30:00.123456+00:00","orphan_self_heal":false,"#,
             r#""work":{"kind":"run"},"#,
-            r#""trace":{"kind":"no_carrier"}}"#,
+            r#""trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#,
         ),
         b"{}",
     );
     match decode_parent_bytes(&run).unwrap() {
-        ParentFrame::Run(run) => assert_eq!(run.claimed_at, claim_time()),
+        ParentFrame::Run { run, .. } => assert_eq!(run.claimed_at, claim_time()),
         other => panic!("expected a run frame, got {other:?}"),
     }
 }
@@ -1346,7 +1363,7 @@ fn an_unknown_kind_is_malformed() {
 fn the_program_kind_rust_is_an_unknown_kind() {
     let init = framed(
         concat!(
-            r#"{"kind":"init","protocol":5,"program":{"kind":"rust"},"log_level":"info","#,
+            r#"{"kind":"init","protocol":6,"program":{"kind":"rust"},"log_level":"info","#,
             r#""database_url":"postgresql://u@h/db","process_name":"c"}"#,
         ),
         b"",
@@ -1431,7 +1448,7 @@ fn a_body_on_a_frame_without_one_is_refused() {
 #[test]
 fn input_that_is_not_utf8_is_refused() {
     let meta = format!(
-        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}}}}"#
+        r#"{{"kind":"run","task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{{"kind":"run"}},"trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, &[0x7b, 0xff])),
@@ -1507,7 +1524,7 @@ fn a_stuck_report_names_live_work() {
 #[test]
 fn seat_work_outside_its_bounds_is_refused() {
     let meta = format!(
-        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{{"kind":"task","timeout_ms":999,"cancel_grace_ms":1000}},"trace":{{"kind":"no_carrier"}}}}"#
+        r#"{{"kind":"shared_run","dispatch":1,"task_id":"{T1}","task_name":"t","queue_name":"default","attempt":1,"max_retries":0,"worker_id":"w","claimed_at":"2026-11-16T09:30:00Z","orphan_self_heal":false,"work":{{"kind":"task","timeout_ms":999,"cancel_grace_ms":1000}},"trace":{{"kind":"no_carrier"}},"claim_lease":{{"kind":"not_enforced"}}}}"#
     );
     assert_eq!(
         malformed_parent(&framed(&meta, b"{}")),
@@ -1520,7 +1537,7 @@ fn seat_work_outside_its_bounds_is_refused() {
 #[test]
 fn a_negative_or_fractional_number_is_refused() {
     let negative = framed(
-        r#"{"kind":"ready","protocol":5,"pid":-1,"rss_mb":null}"#,
+        r#"{"kind":"ready","protocol":6,"pid":-1,"rss_mb":null}"#,
         b"",
     );
     assert_eq!(
@@ -1530,7 +1547,7 @@ fn a_negative_or_fractional_number_is_refused() {
         },
     );
     let fraction = framed(
-        r#"{"kind":"ready","protocol":5,"pid":1.5,"rss_mb":null}"#,
+        r#"{"kind":"ready","protocol":6,"pid":1.5,"rss_mb":null}"#,
         b"",
     );
     assert_eq!(
@@ -1541,7 +1558,7 @@ fn a_negative_or_fractional_number_is_refused() {
         },
     );
     let negative_rss = framed(
-        r#"{"kind":"ready","protocol":5,"pid":1,"rss_mb":-1.0}"#,
+        r#"{"kind":"ready","protocol":6,"pid":1,"rss_mb":-1.0}"#,
         b"",
     );
     assert_eq!(

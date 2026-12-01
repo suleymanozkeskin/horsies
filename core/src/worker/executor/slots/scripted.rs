@@ -167,19 +167,22 @@ pub(super) fn shared_thread_init(seats: u64) -> InitFrame {
 
 /// The run frame that an isolated pool sends for `task`.
 pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
-    ParentFrame::Run(RunFrame {
-        task_id: task.task_id,
-        task_name: task.task_name.clone(),
-        queue_name: crate::events::QueueName::cut(&task.queue_name),
-        attempt: task.retry.attempt(),
-        max_retries: task.retry.max_retries_allowed(),
-        worker_id: WORKER_ID.to_owned(),
-        claimed_at: task.claimed_at,
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
-        work: IsolatedWork::Run,
-        input: input(),
-        trace: crate::events::RunTrace::NoCarrier,
-    })
+    ParentFrame::Run {
+        run: RunFrame {
+            task_id: task.task_id,
+            task_name: task.task_name.clone(),
+            queue_name: crate::events::QueueName::cut(&task.queue_name),
+            attempt: task.retry.attempt(),
+            max_retries: task.retry.max_retries_allowed(),
+            worker_id: WORKER_ID.to_owned(),
+            claimed_at: task.claimed_at,
+            orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+            work: IsolatedWork::Run,
+            input: input(),
+            trace: crate::events::RunTrace::NoCarrier,
+        },
+        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+    }
 }
 
 /// The run of `task` as a shared pool numbers it.

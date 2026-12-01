@@ -1,6 +1,6 @@
 """Child program: ``python -m horsies.core.worker.child_main <fd> <parent pid>``.
 
-The child speaks the core frame codec at version 4 (``horsies._core``,
+The child speaks the core frame codec at version 6 (``horsies._core``,
 ``child_frames``). The init frame names the protocol version first: a frame
 of another version ends the child with ``PROTOCOL_MISMATCH_EXIT_CODE``, after
 a log line with both numbers. The init frame names the kind of the child. An isolated child has two
@@ -28,6 +28,14 @@ child on its control thread, while the main thread runs the task: the
 control thread gives it to the run (``run_cancel.IsolatedRuns``), and the run
 reports ``RunCancelledFrame`` in place of ``ResultFrame``. A shared child
 reads the cancel frame in its serve loop.
+
+The child reads the parent's frames through the core's frame link
+(``NativeParentFrames``, ``core.ChildFrameLink``): a native thread reads the
+socket, so the claim lease of a task child (``claim_lease``) is recorded at
+the receipt of its frame, and the native lease watch ends the child with
+``CLAIM_LEASE_ENDED_EXIT_CODE`` when the lease ended while the child holds a
+run (the worker confirmed none of their claims within its fail-closed
+window, also when the worker is stopped), none of it under the GIL.
 """
 
 # pyright: reportPrivateUsage=false
@@ -99,6 +107,7 @@ from horsies.core.worker.child_frames import (
     run_trace_of,
 )
 from horsies.core.worker.child_inbox import ParentFrameInbox
+from horsies.core.worker.claim_lease import RunCount
 from horsies.core.worker.run_return import (
     CoreRefusal,
     CoreStoppedAfterBody,
@@ -303,6 +312,86 @@ class ParentFrameReader:
         return self._ready.popleft()
 
 
+class NativeParentFrames:
+    """Reads the parent frames through the core's frame link
+    (``core.ChildFrameLink``): a native thread reads the socket, so a body
+    that holds the GIL delays neither the receipt of a claim lease nor the
+    lease watch. ``next_frame`` waits with the GIL released.
+
+    A refused frame ends the process as with ``ParentFrameReader``. The link
+    counts the runs of the serve loops (``RunCount``) and runs the lease
+    watch (``start_lease_watch``).
+    """
+
+    def __init__(self, link: core.ChildFrameLink) -> None:
+        self.link = link
+
+    def next_frame(self) -> ParentFrame:
+        """The next parent frame.
+
+        Raises:
+            EOFError: the parent closed the socket.
+            OSError: the socket failed.
+        """
+        return _frame_or_exit(self.link.next_frame(None))
+
+    def next_frame_within(self, timeout_s: float) -> ParentFrame:
+        """``next_frame``, bounded by ``timeout_s``.
+
+        Raises:
+            EOFError: the parent closed the socket.
+            TimeoutError: no frame came within ``timeout_s``.
+            OSError: the socket failed.
+        """
+        return _frame_or_exit(self.link.next_frame(timeout_s))
+
+
+def _frame_or_exit(
+    item: ParentFrame | core.FrameOverBound | core.FrameRefused | core.ParentProtocolMismatch,
+) -> ParentFrame:
+    """The frame of a link item; a refused frame ends the process: a header
+    over the bounds or a malformed frame with the bad-frame code, an init
+    frame of another protocol version with the protocol-mismatch code."""
+    match item:
+        case core.FrameOverBound(meta_bytes=meta_bytes, body_bytes=body_bytes):
+            _exit_bad_parent_frame(
+                f'Parent sent a frame over the bounds: {meta_bytes} metadata '
+                f'bytes, {body_bytes} body bytes',
+            )
+        case core.FrameRefused(reason=reason):
+            _exit_bad_parent_frame(f'Parent sent a bad frame: {reason}')
+        case core.ParentProtocolMismatch() as mismatch:
+            _exit_protocol_mismatch(mismatch)
+        case (
+            core.InitFrame()
+            | core.RunFrame()
+            | core.SharedRunFrame()
+            | core.CancelRunFrame()
+            | core.ClaimLeaseFrame()
+            | core.EventsFrame()
+            | core.StopFrame()
+        ):
+            return item
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+type ParentFrames = ParentFrameReader | NativeParentFrames
+"""A reader of the parent frames: the core's frame link in a child that the
+worker started, the Python reader in the preload process."""
+
+
+def start_native_parent_frames(sock: socket.socket) -> NativeParentFrames:
+    """Start the frame link on a copy of the descriptor of ``sock``. A link
+    that cannot start (the descriptor cannot be copied, or the OS refuses
+    its thread) fails the boot with ``ThreadStartRefused``."""
+    try:
+        link = core.ChildFrameLink(sock.fileno())
+    except OSError as exc:
+        fail_boot(sock, boot_failed_frame(ThreadStartRefused(), type(exc).__name__, str(exc)))
+    return NativeParentFrames(link)
+
+
 def _send_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
     """Write one frame in one write. A failed write means the parent is
     gone. A frame over a bound of the header is a defect of the child: every
@@ -331,10 +420,15 @@ def _send_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
 
 
 def _read_parent_frames(
-    reader: ParentFrameReader,
+    reader: ParentFrames,
     work: ParentFrameInbox,
 ) -> None:
-    """Control thread body. Ends the process when the parent is gone."""
+    """Control thread body. Ends the process when the parent is gone.
+
+    The frame link recorded the claim lease of each run frame before the
+    frame reaches this thread, and keeps every claim lease frame of a task
+    child: one that reaches it is a defect of the link, and ends the child
+    with the bad-frame code."""
     try:
         while True:
             match reader.next_frame():
@@ -344,6 +438,8 @@ def _read_parent_frames(
                     _exit_bad_parent_frame('Parent sent an events frame to a task child')
                 case core.CancelRunFrame() as frame:
                     work.put_cancel(frame)
+                case core.ClaimLeaseFrame():
+                    _exit_bad_parent_frame('A claim lease frame reached the serve loop of a task child')
                 case core.RunFrame() | core.SharedRunFrame() | core.StopFrame() as frame:
                     work.put(frame)
                 case _ as unreachable:
@@ -380,20 +476,38 @@ def ignore_stop_signals() -> None:
     signal.signal(signal.SIGTERM, lambda _signum, _frame: None)
 
 
+def _first_frame(sock: socket.socket, reader: ParentFrames) -> ParentFrame:
+    """The first parent frame, bounded by ``INIT_FRAME_TIMEOUT_S``: the link
+    bounds its own wait; the Python reader reads ``sock`` with a timeout.
+
+    Raises:
+        EOFError: the parent closed the socket.
+        OSError: the socket failed, or no frame came in time.
+    """
+    match reader:
+        case NativeParentFrames():
+            return reader.next_frame_within(INIT_FRAME_TIMEOUT_S)
+        case ParentFrameReader():
+            sock.settimeout(INIT_FRAME_TIMEOUT_S)
+            frame = reader.next_frame()
+            sock.settimeout(None)
+            return frame
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def read_python_init_frame(
     sock: socket.socket,
-    reader: ParentFrameReader,
+    reader: ParentFrames,
 ) -> core.InitFrame:
     """Read the first frame with ``reader``, bounded, for a child of any
     kind. Exits when the parent never sends it, when it is another frame,
     and when it names a program other than the Python child
     (``python_program_of``)."""
-    sock.settimeout(INIT_FRAME_TIMEOUT_S)
     try:
-        frame = reader.next_frame()
+        frame = _first_frame(sock, reader)
     except (EOFError, OSError):
         os._exit(PARENT_GONE_EXIT_CODE)
-    sock.settimeout(None)
     match frame:
         case core.InitFrame(program=core.PythonProgram()):
             return frame
@@ -403,6 +517,7 @@ def read_python_init_frame(
             core.RunFrame()
             | core.SharedRunFrame()
             | core.CancelRunFrame()
+            | core.ClaimLeaseFrame()
             | core.EventsFrame()
             | core.StopFrame()
         ):
@@ -411,7 +526,7 @@ def read_python_init_frame(
             assert_never(unreachable)
 
 
-def read_init_frame(sock: socket.socket, reader: ParentFrameReader) -> core.InitFrame:
+def read_init_frame(sock: socket.socket, reader: ParentFrames) -> core.InitFrame:
     """Read the init frame of a task child (``read_python_init_frame``).
     Exits also when it names the kind of a handler child: a forked child and
     the preload process serve task children only (``task_child_kind_of``);
@@ -848,7 +963,7 @@ def boot_failure_from_exception(
 
 
 def start_control_thread(
-    reader: ParentFrameReader,
+    reader: ParentFrames,
     work: ParentFrameInbox,
 ) -> Result[None, BootFailedFrame]:
     """Start the thread that reads parent frames into ``work``.
@@ -914,15 +1029,28 @@ def fail_boot(sock: socket.socket, failed: BootFailedFrame) -> NoReturn:
     os._exit(BOOT_FAILED_EXIT_CODE)
 
 
+def start_lease_watch(link: core.ChildFrameLink) -> Result[None, BootFailedFrame]:
+    """Start the native claim lease watch of ``link``.
+
+    ``Err``: the OS refused the thread (``OSError``), so the cause is
+    ``ThreadStartRefused``.
+    """
+    try:
+        link.start_lease_watch()
+    except OSError as exc:
+        return Err(boot_failed_frame(ThreadStartRefused(), type(exc).__name__, str(exc)))
+    return Ok(None)
+
+
 def _boot_or_exit(
     sock: socket.socket,
-    reader: ParentFrameReader,
+    reader: NativeParentFrames,
     init: core.InitFrame,
     boot: BootFn,
     work: ParentFrameInbox,
 ) -> TaskLoop:
-    """Start the control thread that fills ``work``, boot the app, and open
-    the task loop.
+    """Start the control thread that fills ``work``, start the claim lease
+    watch of the frame link, boot the app, and open the task loop.
 
     An isolated child opens the loop when its app has an ``async def`` task.
     A shared async child always opens it: its tasks run on it. A shared
@@ -931,6 +1059,11 @@ def _boot_or_exit(
     that step.
     """
     match start_control_thread(reader, work):
+        case Ok():
+            pass
+        case Err(failed):
+            fail_boot(sock, failed)
+    match start_lease_watch(reader.link):
         case Ok():
             pass
         case Err(failed):
@@ -1128,7 +1261,7 @@ def serve(
     """
     ignore_stop_signals()
     bind_to_parent(parent_pid)
-    reader = ParentFrameReader(sock)
+    reader = start_native_parent_frames(sock)
     init = read_init_frame(sock, reader)
     _serve_task_child(sock, reader, init, boot, runners)
 
@@ -1146,7 +1279,7 @@ def serve_program(
     which boots the app with ``handler_boot``). Ends the process."""
     ignore_stop_signals()
     bind_to_parent(parent_pid)
-    reader = ParentFrameReader(sock)
+    reader = start_native_parent_frames(sock)
     init = read_python_init_frame(sock, reader)
     match init.child_kind:
         case core.HandlerChildKind() as kind:
@@ -1161,7 +1294,7 @@ def serve_program(
 
 def _serve_task_child(
     sock: socket.socket,
-    reader: ParentFrameReader,
+    reader: NativeParentFrames,
     init: core.InitFrame,
     boot: BootFn,
     runners: TaskRunners,
@@ -1170,17 +1303,18 @@ def _serve_task_child(
     frame (``serve``)."""
     work = ParentFrameInbox()
     task_loop = _boot_or_exit(sock, reader, init, boot, work)
+    runs = reader.link
     match task_child_kind_of(init):
         case core.IsolatedChildKind():
-            _serve_isolated(sock, init, work, task_loop, runners)
+            _serve_isolated(sock, init, work, task_loop, runners, runs)
         case core.SharedAsyncChildKind() as kind:
             from horsies.core.worker.shared_child import serve_shared
 
-            serve_shared(sock, init, work, task_loop, kind, runners.seats)
+            serve_shared(sock, init, work, task_loop, kind, runners.seats, runs)
         case core.SharedThreadChildKind(seats=seats):
             from horsies.core.worker.thread_child import serve_thread
 
-            serve_thread(sock, init, work, task_loop, seats, runners.threads)
+            serve_thread(sock, init, work, task_loop, seats, runners.threads, runs)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1191,6 +1325,7 @@ def _serve_isolated(
     work: ParentFrameInbox,
     task_loop: TaskLoop,
     runners: TaskRunners,
+    held: RunCount,
 ) -> NoReturn:
     """Run tasks one at a time until the stop frame, then end the process.
 
@@ -1203,7 +1338,8 @@ def _serve_isolated(
 
     The control thread gives each cancel frame to the run in flight
     (``_cancel_isolated_run``), before the ready frame goes out, so no
-    cancel waits in the queue while a task runs.
+    cancel waits in the queue while a task runs. Each run counts for the
+    claim lease (``held``) from its frame to its report.
     """
     runs = IsolatedRuns()
     work.route_cancels(functools.partial(_cancel_isolated_run, runs))
@@ -1214,6 +1350,8 @@ def _serve_isolated(
         match work.get():
             case core.RunFrame() as frame:
                 _refuse_run_on_a_child_to_retire(after_run, frame)
+                # The run counts for the claim lease until its report is sent.
+                held.begin_run()
                 cancel = runs.begin(frame.task_id)
                 returned = _run_or_exit(runners.run_task, frame, init, task_loop, cancel)
                 after_run = _report_run(
@@ -1224,6 +1362,7 @@ def _serve_isolated(
                     runners.mark_finalizing,
                 )
                 runs.end()
+                held.end_run()
             case core.CancelRunFrame():
                 # Cancels go to the route, never to the queue, once it is set.
                 _exit_bad_parent_frame('A cancel frame reached the queue of an isolated child')

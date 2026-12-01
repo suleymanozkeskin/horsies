@@ -1,4 +1,4 @@
-"""Version-4 parent frames for tests of the Python child.
+"""Version-6 parent frames for tests of the Python child.
 
 The core gives a child its parent frames as core classes, which Python
 cannot build: each helper here writes the wire bytes of one frame (the
@@ -32,6 +32,15 @@ TRACEPARENT: Final = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'
 
 QUEUE_NAME: Final = 'default'
 """The queue of the run frames of the tests."""
+
+NOT_ENFORCED_LEASE: Final[dict[str, object]] = {'kind': 'not_enforced'}
+"""The claim lease of a run frame of a worker with no stale running
+recovery."""
+
+
+def lease_until(remaining_ms: int) -> dict[str, object]:
+    """A claim lease that ends ``remaining_ms`` after the receipt."""
+    return {'kind': 'until', 'remaining_ms': remaining_ms}
 
 
 def carrier_trace(carrier: dict[str, str]) -> dict[str, object]:
@@ -69,6 +78,7 @@ def run_meta(
     orphan_self_heal: bool = False,
     work: dict[str, object] | None = None,
     trace: dict[str, object] = NO_CARRIER,
+    claim_lease: dict[str, object] = NOT_ENFORCED_LEASE,
 ) -> dict[str, object]:
     """The metadata of an isolated run frame; ``work`` defaults to the run,
     ``trace`` to no carrier."""
@@ -84,6 +94,7 @@ def run_meta(
         'orphan_self_heal': orphan_self_heal,
         'work': work if work is not None else {'kind': 'run'},
         'trace': trace,
+        'claim_lease': claim_lease,
     }
 
 
@@ -100,6 +111,7 @@ def run_frame(
     work: dict[str, object] | None = None,
     trace: dict[str, object] = NO_CARRIER,
     input_json: str = '{}',
+    claim_lease: dict[str, object] = NOT_ENFORCED_LEASE,
 ) -> core.RunFrame:
     """An isolated run frame, as the core decodes it."""
     frame = _decoded(
@@ -114,6 +126,7 @@ def run_frame(
             orphan_self_heal=orphan_self_heal,
             work=work,
             trace=trace,
+            claim_lease=claim_lease,
         ),
         input_json.encode('utf-8'),
     )
@@ -144,6 +157,7 @@ def shared_run_meta(
     claimed_at: datetime = CLAIMED_AT,
     orphan_self_heal: bool = False,
     trace: dict[str, object] = NO_CARRIER,
+    claim_lease: dict[str, object] = NOT_ENFORCED_LEASE,
 ) -> dict[str, object]:
     """The metadata of a shared run frame; ``trace`` defaults to no
     carrier."""
@@ -160,6 +174,7 @@ def shared_run_meta(
         'orphan_self_heal': orphan_self_heal,
         'work': work,
         'trace': trace,
+        'claim_lease': claim_lease,
     }
 
 
@@ -177,6 +192,7 @@ def shared_run_frame(
     orphan_self_heal: bool = False,
     trace: dict[str, object] = NO_CARRIER,
     input_json: str = '{}',
+    claim_lease: dict[str, object] = NOT_ENFORCED_LEASE,
 ) -> core.SharedRunFrame:
     """A shared run frame, as the core decodes it."""
     frame = _decoded(
@@ -192,6 +208,7 @@ def shared_run_frame(
             claimed_at=claimed_at,
             orphan_self_heal=orphan_self_heal,
             trace=trace,
+            claim_lease=claim_lease,
         ),
         input_json.encode('utf-8'),
     )
@@ -233,6 +250,13 @@ def shared_cancel_frame(
         },
     )
     assert isinstance(frame, core.CancelRunFrame), frame
+    return frame
+
+
+def claim_lease_frame(lease: dict[str, object]) -> core.ClaimLeaseFrame:
+    """A claim lease frame of ``lease``, as the core decodes it."""
+    frame = _decoded({'kind': 'claim_lease', 'lease': lease})
+    assert isinstance(frame, core.ClaimLeaseFrame), frame
     return frame
 
 
@@ -300,7 +324,7 @@ def init_meta(
     imports: tuple[str, ...] = (),
     log_level: str = 'info',
     database_url: str = 'postgresql://user:secret@127.0.0.1:1/none',
-    protocol: int = 5,
+    protocol: int = 6,
     parent_sys_path: tuple[str, ...] = (),
 ) -> dict[str, object]:
     """The metadata of an init frame of a Python child. A child replaces its

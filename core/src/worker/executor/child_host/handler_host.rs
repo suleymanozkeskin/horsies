@@ -48,7 +48,7 @@ use super::host::{
     boot_failed, run_start_hook, shortage_or, start_child_runtime, AfterHookFailure, ChildHostExit,
     ChildStartFacts, CHILD_START_HOOK_BOUND,
 };
-use super::link::{start_control_thread, Flushed, FrameWriter};
+use super::link::{start_control_thread, Flushed, FrameWriter, LeaseIntake};
 use super::rss::read_rss;
 use super::seats::ServeEnd;
 use crate::events::{decode_event, AnyEvent, EventDecodeError, WireValue};
@@ -192,6 +192,7 @@ fn start_links(
         reader,
         HANDLER_CHILD_FRAMES.get(),
         exit,
+        LeaseIntake::HandOnAll,
     )?;
     Ok((writer, frames))
 }
@@ -278,10 +279,15 @@ async fn dispatch_frames(
                     "the handler child got a cancel_run; it runs no task, so the cancel is ignored",
                 );
             }
-            Some(ParentFrame::Init(_) | ParentFrame::Run(_) | ParentFrame::SharedRun(_)) => {
+            Some(
+                ParentFrame::Init(_)
+                | ParentFrame::Run { .. }
+                | ParentFrame::SharedRun { .. }
+                | ParentFrame::ClaimLease(_),
+            ) => {
                 tracing::error!(
-                    "the handler child got an init or a run frame, which it does not take; it \
-                     exits",
+                    "the handler child got an init, a run or a claim lease frame, which it does \
+                     not take; it exits",
                 );
                 return ServeEnd::BadParentFrame;
             }

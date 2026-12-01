@@ -66,6 +66,7 @@ from horsies.core.worker.shared_child import (
     StoppedBeforeRunning,
 )
 from horsies.core.worker.stored_timeout import CancelGraceInvalid
+from tests.fixtures.run_count import CountedRuns
 from tests.fixtures.core_frames import (
     CLAIMED_AT,
     async_work,
@@ -643,6 +644,7 @@ def _on_seat_loop(seats: int, scenario: _Scenario) -> _RecordingWriter:
             EXECUTOR_THREADS,
             writer,  # type: ignore[arg-type]
             lambda: RssMb(1.0),
+            CountedRuns(),
         )
         seat_loop.install_marks()
         serving = asyncio.ensure_future(seat_loop.serve(inbox, _RealSeatRunner()))

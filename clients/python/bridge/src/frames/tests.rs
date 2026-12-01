@@ -22,15 +22,15 @@ use super::add_frames;
 
 const TASK_ID: &str = "0190f2d8-7c1e-7a3b-9f00-000000000001";
 
-const RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00.123456Z","orphan_self_heal":true,"work":{"kind":"run"},"trace":{"kind":"no_carrier"}}"#;
+const RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00.123456Z","orphan_self_heal":true,"work":{"kind":"run"},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"until","remaining_ms":25000}}"#;
 
-const TRACED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"run"},"trace":{"kind":"carrier","text":"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"}}"#;
+const TRACED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"run"},"trace":{"kind":"carrier","text":"{\"traceparent\":\"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\"}"},"claim_lease":{"kind":"not_enforced"}}"#;
 
-const REFUSED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"refusal","refusal":{"kind":"value_invalid","reason":"timeout_ms is -1"}},"trace":{"kind":"no_carrier"}}"#;
+const REFUSED_RUN_META: &str = r#"{"kind":"run","task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.add","queue_name":"default","attempt":1,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"refusal","refusal":{"kind":"value_invalid","reason":"timeout_ms is -1"}},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#;
 
-const SHARED_RUN_META: &str = r#"{"kind":"shared_run","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.fetch","queue_name":"emails","attempt":2,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"task","timeout_ms":5000,"cancel_grace_ms":250},"trace":{"kind":"no_carrier"}}"#;
+const SHARED_RUN_META: &str = r#"{"kind":"shared_run","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001","task_name":"app.fetch","queue_name":"emails","attempt":2,"max_retries":3,"worker_id":"w-1","claimed_at":"2026-11-17T10:00:00Z","orphan_self_heal":false,"work":{"kind":"task","timeout_ms":5000,"cancel_grace_ms":250},"trace":{"kind":"no_carrier"},"claim_lease":{"kind":"not_enforced"}}"#;
 
-const INIT_META: &str = r#"{"kind":"init","protocol":5,"program":{"kind":"python","app_locator":"app.main:app","imports":["app.tasks"],"sys_path_roots":["/srv/app"],"parent_sys_path":["/srv/app"],"parent_argv":["horsies","worker"]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-child-1","child_kind":{"kind":"shared_async","seats":4,"pool":{"min_size":0,"max_size":2,"check":false},"executor_threads":3,"task_send_pool":1}}"#;
+const INIT_META: &str = r#"{"kind":"init","protocol":6,"program":{"kind":"python","app_locator":"app.main:app","imports":["app.tasks"],"sys_path_roots":["/srv/app"],"parent_sys_path":["/srv/app"],"parent_argv":["horsies","worker"]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-child-1","child_kind":{"kind":"shared_async","seats":4,"pool":{"min_size":0,"max_size":2,"check":false},"executor_threads":3,"task_send_pool":1}}"#;
 
 const VERSION_ONE_INIT_META: &str = r#"{"kind":"init","app_locator":"app.main:app"}"#;
 
@@ -42,7 +42,7 @@ const ISOLATED_CANCEL_META: &str = r#"{"kind":"cancel_run","target":{"kind":"iso
 
 const SHARED_CANCEL_META: &str = r#"{"kind":"cancel_run","target":{"kind":"shared","dispatch":7,"task_id":"0190f2d8-7c1e-7a3b-9f00-000000000001"},"cause":"claim_lost"}"#;
 
-const HANDLER_INIT_META: &str = r#"{"kind":"init","protocol":5,"program":{"kind":"python","app_locator":"app.main:app","imports":[],"sys_path_roots":[],"parent_sys_path":[],"parent_argv":[]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-handlers","child_kind":{"kind":"handler","task_send_pool":2}}"#;
+const HANDLER_INIT_META: &str = r#"{"kind":"init","protocol":6,"program":{"kind":"python","app_locator":"app.main:app","imports":[],"sys_path_roots":[],"parent_sys_path":[],"parent_argv":[]},"log_level":"info","database_url":"postgresql://user:secret@db/app","connection":{"tcp_keepalives":{"kind":"off"},"tcp_user_timeout":{"kind":"system_default"},"server_sessions":{"kind":"kept"}},"process_name":"horsies-handlers","child_kind":{"kind":"handler","task_send_pool":2}}"#;
 
 /// Two event wire forms of `core/tests/fixtures/event_wire/vectors.json`.
 const CLAIM_RELEASED: &str = r#"["ClaimReleased",1700000000123456789,"0192f6a1-7b3c-7d4e-8f00-0123456789ab","send_email","default","QUEUE_FULL"]"#;
@@ -129,6 +129,8 @@ assert frame.orphan_self_heal is True
 assert frame.work == 'RUN'
 assert frame.trace == 'NO_CARRIER'
 assert frame.input == '{\"x\":1}'
+assert isinstance(frame.claim_lease, core.ClaimLeaseUntil), frame.claim_lease
+assert frame.claim_lease.remaining_ms == 25000
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -225,7 +227,7 @@ fn an_init_frame_of_version_three_is_a_named_mismatch() {
 assert isinstance(refused, core.ParentProtocolMismatch), refused
 assert refused.received == 3
 assert refused.expected == core.protocol_numbers().protocol_version
-assert refused.expected == 5
+assert refused.expected == 6
 ",
             &[("meta", meta), ("body", body)],
         )
@@ -266,6 +268,51 @@ assert [type(frame).__name__ for frame in frames] == ['CancelRunFrame', 'CancelR
                 ("shared_body", shared_body),
                 ("isolated_frame", isolated.as_slice()),
                 ("shared_frame", shared.as_slice()),
+            ],
+        )
+        .map(drop)
+    })
+    .expect("the checks pass");
+}
+
+/// A claim lease frame gives its lease; a run frame whose lease is not
+/// enforced gives `'NOT_ENFORCED'`.
+#[test]
+fn a_claim_lease_frame_gives_its_lease() {
+    Python::initialize();
+    let until = framed(
+        r#"{"kind":"claim_lease","lease":{"kind":"until","remaining_ms":149250}}"#,
+        b"",
+    );
+    let not_enforced = framed(
+        r#"{"kind":"claim_lease","lease":{"kind":"not_enforced"}}"#,
+        b"",
+    );
+    let shared = framed(SHARED_RUN_META, b"{}");
+    let (until_meta, until_body) = split_meta(&until);
+    let (not_enforced_meta, not_enforced_body) = split_meta(&not_enforced);
+    let (shared_meta, shared_body) = split_meta(&shared);
+    Python::attach(|py| {
+        run_python(
+            py,
+            c"frame = core.decode_parent_frame(until_meta, until_body)
+assert isinstance(frame, core.ClaimLeaseFrame), frame
+assert isinstance(frame.lease, core.ClaimLeaseUntil), frame.lease
+assert frame.lease.remaining_ms == 149250
+frame = core.decode_parent_frame(not_enforced_meta, not_enforced_body)
+assert isinstance(frame, core.ClaimLeaseFrame), frame
+assert frame.lease == 'NOT_ENFORCED'
+shared = core.decode_parent_frame(shared_meta, shared_body)
+assert shared.claim_lease == 'NOT_ENFORCED'
+assert core.protocol_numbers().claim_lease_ended_exit_code == 83
+",
+            &[
+                ("until_meta", until_meta),
+                ("until_body", until_body),
+                ("not_enforced_meta", not_enforced_meta),
+                ("not_enforced_body", not_enforced_body),
+                ("shared_meta", shared_meta),
+                ("shared_body", shared_body),
             ],
         )
         .map(drop)

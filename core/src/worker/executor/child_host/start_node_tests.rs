@@ -53,6 +53,7 @@ fn context(pool: &TestPool) -> (HostContext, UnixStream) {
         }),
         pid: 1,
         writer,
+        held_runs: super::claim_lease::HeldRuns::default(),
     };
     (context, theirs)
 }
@@ -497,4 +498,79 @@ async fn an_unlinked_task_stays_claimed_when_the_self_heal_is_off() {
             .expect("read the history row");
     assert_eq!(history, None);
     remove_case(&pool, None, task_id).await;
+}
+
+/// A node update that the server refuses with a cause that no resend clears
+/// (`P0001`, raised by a trigger of the test on the node of this task) makes
+/// the start a defect ([`Started::Defect`]), not an unconfirmed start: the
+/// caller ends the child. The start statement rolled back, so the row stays
+/// CLAIMED at its claim, the node keeps its state, and no attempt row is
+/// written.
+#[tokio::test]
+async fn a_node_update_refused_for_good_is_a_start_defect() {
+    let pool = crate::test_support::migrated_pool().await;
+    let workflow_id = Uuid::new_v4();
+    let task_id = Uuid::new_v4();
+    let node_id = Uuid::new_v4();
+    seed_workflow(&pool, workflow_id).await;
+    seed_node(&pool, node_id, workflow_id, task_id, "ENQUEUED", None).await;
+    let claimed_at = seed_claimed(&pool, task_id, true).await;
+    let _refusal = sql::raw_sql(&format!(
+        "CREATE FUNCTION test_refuse_node_running() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.id = '{node_id}'::uuid AND NEW.status = 'RUNNING' THEN
+                 RAISE EXCEPTION 'the node update is refused by the test';
+             END IF;
+             RETURN NEW;
+         END
+         $$;
+         CREATE TRIGGER test_refuse_node_running BEFORE UPDATE ON horsies_workflow_tasks
+             FOR EACH ROW EXECUTE FUNCTION test_refuse_node_running();"
+    ))
+    .execute(&pool)
+    .await
+    .expect("install the refusal of the node update");
+    let (context, _peer) = context(&pool);
+
+    let started = start_attempt(&context, &facts(task_id, claimed_at)).await;
+
+    let Started::Defect(defect) = started else {
+        panic!("a start refused for good is a defect");
+    };
+    assert_eq!(defect.task_id, task_id);
+    assert!(
+        matches!(defect.error, crate::broker::BrokerError::Statement(_)),
+        "{}",
+        defect.error,
+    );
+    assert!(!defect.error.is_retryable(), "{}", defect.error);
+    let claim: (String, Option<String>, Option<DateTime<Utc>>) = sql::query_as(
+        "SELECT status::text, claimed_by_worker_id, claimed_at FROM horsies_tasks WHERE id = $1",
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read the claim of the row");
+    assert_eq!(
+        claim,
+        (
+            "CLAIMED".to_owned(),
+            Some(WORKER_ID.to_owned()),
+            Some(claimed_at),
+        ),
+    );
+    let node_status: String =
+        sql::query_scalar("SELECT status FROM horsies_workflow_tasks WHERE id = $1")
+            .bind(node_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the node");
+    assert_eq!(node_status, "ENQUEUED");
+    let attempts: i64 =
+        sql::query_scalar("SELECT count(*) FROM horsies_task_attempts WHERE task_id = $1")
+            .bind(task_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count the attempt rows");
+    assert_eq!(attempts, 0);
 }

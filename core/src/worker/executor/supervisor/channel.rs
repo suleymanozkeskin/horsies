@@ -16,7 +16,7 @@ use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -28,9 +28,9 @@ use tokio::time::Instant;
 use super::exit::{ChildExit, ExitState};
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
 use crate::worker::executor::protocol::{
-    decode_child_frame, encode_parent_frame, ChildFrame, ChildFrameRefusal, EncodedFrame,
-    FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame, ProcessId,
-    ReceivedProtocol,
+    decode_child_frame, encode_parent_frame, ChildFrame, ChildFrameRefusal, ClaimLease,
+    EncodedFrame, FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame,
+    ProcessId, ReceivedProtocol,
 };
 
 /// After an EOF, the wait for the child's exit before it is killed.
@@ -51,6 +51,12 @@ pub const JOINED_WRITE_BODY_BYTES: usize = 1 << 16;
 /// The longest write of one frame. A child that takes none of a frame's
 /// bytes for this long is frozen; the caller kills it.
 pub const FRAME_WRITE_BOUND: Duration = Duration::from_secs(30);
+
+/// The write half of the socket of one child. The slot that owns the child
+/// and the renewal of its claim lease ([`ClaimLeaseLine`]) both write
+/// frames to it; each holds the lock for one whole frame, so frames never
+/// interleave.
+type SharedWriter = Arc<tokio::sync::Mutex<OwnedWriteHalf>>;
 
 /// Why a child ended without a result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,7 +402,7 @@ impl Drop for KillOnDrop {
 pub struct ChildChannel {
     id: ChildId,
     pid: ProcessId,
-    writer: OwnedWriteHalf,
+    writer: SharedWriter,
     shared: Arc<InboxShared>,
     reader_task: JoinHandle<()>,
     exit: watch::Receiver<ExitState>,
@@ -443,7 +449,7 @@ impl ChildChannel {
         Ok(Self {
             id: spawned.id,
             pid: spawned.pid,
-            writer,
+            writer: Arc::new(tokio::sync::Mutex::new(writer)),
             shared,
             reader_task,
             exit: spawned.exit,
@@ -472,6 +478,15 @@ impl ChildChannel {
         self.kill_mark.clone()
     }
 
+    /// The line on which the runner beats renew the claim lease of this
+    /// child while it holds a run. It does not keep the socket open: once
+    /// the channel is disposed of, a renewal finds the child gone.
+    pub fn claim_lease_line(&self) -> ClaimLeaseLine {
+        ClaimLeaseLine {
+            writer: Arc::downgrade(&self.writer),
+        }
+    }
+
     /// The process state of the child, for the runner heartbeat: it beats
     /// only children that run.
     pub fn exit_watch(&self) -> watch::Receiver<ExitState> {
@@ -493,8 +508,11 @@ impl ChildChannel {
     /// larger one in a write of its own, so it is not copied.
     pub async fn send(&mut self, frame: &ParentFrame) -> Result<(), SendFailure> {
         let encoded = encode_parent_frame(frame).map_err(SendFailure::Encode)?;
-        match tokio::time::timeout(FRAME_WRITE_BOUND, write_frame(&mut self.writer, &encoded)).await
-        {
+        let written = async {
+            let mut writer = self.writer.lock().await;
+            write_frame(&mut writer, &encoded).await
+        };
+        match tokio::time::timeout(FRAME_WRITE_BOUND, written).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(SendFailure::Write(error.kind())),
             Err(_) => Err(SendFailure::TimedOut),
@@ -510,7 +528,8 @@ impl ChildChannel {
     /// [`SendFailure::TimedOut`].
     pub async fn send_unbounded(&mut self, frame: &ParentFrame) -> Result<(), SendFailure> {
         let encoded = encode_parent_frame(frame).map_err(SendFailure::Encode)?;
-        write_frame(&mut self.writer, &encoded)
+        let mut writer = self.writer.lock().await;
+        write_frame(&mut writer, &encoded)
             .await
             .map_err(|error| SendFailure::Write(error.kind()))
     }
@@ -758,6 +777,100 @@ impl ChildChannel {
     /// Write raw bytes to the child, for tests of the reader rules.
     #[cfg(test)]
     pub(super) async fn send_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.writer.write_all(bytes).await
+        self.writer.lock().await.write_all(bytes).await
     }
+}
+
+/// How one renewal of a claim lease on a [`ClaimLeaseLine`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseRenewal {
+    /// The whole `claim_lease` frame is written.
+    Sent,
+    /// The slot of the child held the socket past the wait of the renewal
+    /// ([`line_wait_bound`]): nothing of the renewal was written.
+    LineBusy,
+    /// The channel of the child was disposed of: nothing was written.
+    ChildGone,
+    /// The write failed: the child closed its socket. The slot sees the
+    /// loss of the child.
+    WriteFailed(io::ErrorKind),
+    /// The frame was not written within the write bound of the renewal
+    /// ([`FRAME_WRITE_BOUND`] in the worker): part of the frame may be on
+    /// the socket, so the caller kills the child.
+    WriteStalled,
+}
+
+/// The longest wait of a renewal for the socket of its child: the time
+/// that the lease of the renewal, computed at the start of the wait, has
+/// left, and at most [`FRAME_WRITE_BOUND`]. A renewal that gets the socket
+/// after that lease ended has no value: the child's own lease, which an
+/// earlier coverage set, ended no later, and the child ended itself. Pure.
+fn line_wait_bound(lease: ClaimLease) -> Duration {
+    match lease.remaining() {
+        Some(left) => left.min(FRAME_WRITE_BOUND),
+        None => FRAME_WRITE_BOUND,
+    }
+}
+
+/// The renewal line of the claim lease of one child: a weak hold on the
+/// write half of its socket.
+#[derive(Clone)]
+pub struct ClaimLeaseLine {
+    writer: Weak<tokio::sync::Mutex<OwnedWriteHalf>>,
+}
+
+impl ClaimLeaseLine {
+    /// Write a `claim_lease` frame to the child: one whole frame, after any
+    /// frame that the slot writes now. `lease_now` gives the lease at the
+    /// call: once before the wait for the socket, which it bounds
+    /// ([`line_wait_bound`]), and once the socket is held, for the frame,
+    /// so a wait for the socket never makes the lease reach past the
+    /// parent's window. The write is bounded by `write_bound`. It does not
+    /// kill the child; the caller acts on [`LeaseRenewal::WriteStalled`].
+    pub async fn renew(
+        &self,
+        lease_now: impl Fn() -> ClaimLease,
+        write_bound: Duration,
+    ) -> LeaseRenewal {
+        let Some(writer) = self.writer.upgrade() else {
+            return LeaseRenewal::ChildGone;
+        };
+        let wait = line_wait_bound(lease_now());
+        let Ok(mut held) = tokio::time::timeout(wait, writer.lock()).await else {
+            return LeaseRenewal::LineBusy;
+        };
+        let frame = ParentFrame::ClaimLease(lease_now());
+        let encoded = encode_parent_frame(&frame)
+            .expect("a claim_lease frame is far below every bound of the header");
+        match tokio::time::timeout(write_bound, write_frame(&mut held, &encoded)).await {
+            Ok(Ok(())) => LeaseRenewal::Sent,
+            Ok(Err(error)) => LeaseRenewal::WriteFailed(error.kind()),
+            Err(_) => LeaseRenewal::WriteStalled,
+        }
+    }
+
+    /// A line with no child behind it: every renewal finds the child gone.
+    /// For registry tests whose children have no channel.
+    #[cfg(test)]
+    pub fn detached() -> Self {
+        Self {
+            writer: Weak::new(),
+        }
+    }
+
+    /// A line on the write half `writer`, for tests that read the renewal
+    /// on the other end of a socket pair. The caller keeps `writer`.
+    #[cfg(test)]
+    pub(crate) fn on(writer: &SharedWriter) -> Self {
+        Self {
+            writer: Arc::downgrade(writer),
+        }
+    }
+}
+
+/// A shared write half of `stream`, for tests of [`ClaimLeaseLine`].
+#[cfg(test)]
+pub(crate) fn test_shared_writer(stream: tokio::net::UnixStream) -> SharedWriter {
+    let (_read_half, writer) = stream.into_split();
+    Arc::new(tokio::sync::Mutex::new(writer))
 }
