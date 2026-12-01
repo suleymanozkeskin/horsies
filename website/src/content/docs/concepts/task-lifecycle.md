@@ -78,7 +78,7 @@ Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
 ### PENDING → CLAIMED
 
 - Worker executes claim query with `FOR UPDATE SKIP LOCKED`
-- Sets `claimed=TRUE`, `claimed_at=NOW()`, `claimed_by_worker_id`
+- Sets `status=CLAIMED`, `claimed_at=NOW()`, `claimed_by_worker_id` and `claim_expires_at`
 - Task is reserved for this worker
 
 ### CLAIMED → RUNNING
@@ -95,8 +95,8 @@ Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
 
 - Task returns `Ok(value)`
 - Child marks the row with `finalizing_at` as it exits user code
-- Worker stores serialized result
-- Sets `completed_at=NOW()`
+- One statement writes the `COMPLETED` attempt row and moves the task from `horsies_tasks` to `horsies_task_history`
+- The history row holds the serialized result in `result_payload` and the end time in `terminal_at`
 
 `COMPLETED` means the task succeeded (returned `Ok`). Execution that ends with `Err` or an exception is `FAILED`, not `COMPLETED`.
 
@@ -105,7 +105,7 @@ Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
 - Task returns `Err(TaskError(...))` **or**
 - Task raises unhandled exception **or**
 - A child process died (the worker sees it at once), or the worker died (detected via missing heartbeats)
-- Sets `failed_at=NOW()`, stores error in `result`
+- The task moves to `horsies_task_history` with `status=FAILED`, `terminal_at`, `error_code` and the error in `result_payload`
 - Worker/process failures synthesize an error result (`TaskError`) where
   possible so downstream workflow completion and capacity notifications still run
 
@@ -128,8 +128,8 @@ Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
 ### RUNNING → PENDING (retry)
 
 - Only if retry policy configured and retries remaining
-- Sets `status=PENDING`, increments `retry_count`
-- Sets `next_retry_at` based on retry policy intervals
+- Sets `status=PENDING`, increments `retry_count`, and clears the claim and run columns
+- Sets `next_retry_at` based on retry policy intervals, and sets `enqueued_at` to the same time
 - A RUNNING row goes back to PENDING only with `retry_count + 1`, so the next attempt that runs has a greater [fencing token](/horsies/concepts/fencing-token/)
 
 ### PENDING → EXPIRED
@@ -144,7 +144,7 @@ Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
 - Task was claimed by a worker but `good_until` passed before execution started
 - Detected at two points: the preflight check and the ownership confirmation (`CLAIMED → RUNNING` transition)
 - Worker marks task EXPIRED with `TASK_EXPIRED` outcome code and a result payload containing `task_id` and `worker_id`
-- Claim metadata (`claimed_by_worker_id`, `claimed_at`) is preserved for forensics
+- Claim metadata is preserved for forensics in the history row (`claimed_at`, `last_claimed_worker_id`)
 - No attempt row is written (user code never ran)
 - Takes precedence over workflow PAUSED/CANCELLED handling — an expired task is not put back to PENDING
 
@@ -152,7 +152,7 @@ Not drawn: an operator cancel moves a `PENDING` or `CLAIMED` task to
 
 - Claimer heartbeat missing for `claimed_stale_threshold_ms`
 - Reaper automatically requeues (safe - user code never ran)
-- Sets `claimed=FALSE`, `claimed_at=NULL`
+- Sets `status=PENDING` and clears `claimed_at`, `claimed_by_worker_id` and `claim_expires_at`
 
 ## Timestamps
 
@@ -164,9 +164,8 @@ Each task records timing information:
 | `enqueued_at` | When task becomes eligible for claiming (updated on retry) |
 | `claimed_at` | Worker claims task |
 | `started_at` | Execution begins in child process |
-| `completed_at` | Successful completion |
-| `failed_at` | Failure |
 | `next_retry_at` | Scheduled retry time |
+| `terminal_at` | The task moved to history in a terminal status (`horsies_task_history`) |
 
 ## Heartbeats
 
