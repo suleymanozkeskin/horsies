@@ -1290,7 +1290,7 @@ mod tests {
         let not_yet = DatabaseOperationError::enqueue_error(
             "task",
             BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-                stored: StoredLine::NoLineTable,
+                stored: StoredLine::SchemaBeforeLine,
                 own: line(3),
             }),
         );

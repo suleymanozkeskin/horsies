@@ -155,6 +155,11 @@ class CoreHandle:
         """Give the database a new installation id when it stores current. Writes only the
         installation row; no schema step.
         """
+    def upgrade(self) -> UpgradeDone | UpgradeRefused:
+        """horsies upgrade: advance the release line of the database to this build's line. The
+        first signal cancels the run at its next safe point (outcome INTERRUPTED); a second one
+        leaves it.
+        """
     def check_worker_connections(self, profiles_json: str) -> list[WorkerConnectionError]:
         """The worker connection step of the live check: each profile against the server connection
         limit. No profile, or PgBouncer transaction mode, connects nothing. Reads only.
@@ -746,6 +751,24 @@ class InstallationResetOutcomeUnknown:
     """
     @property
     def message(self) -> str: ...
+
+
+@final
+class UpgradeDone:
+    """The database is at this build's release line: the text for stdout."""
+    @property
+    def outcome(self) -> str: ...
+    @property
+    def text(self) -> str: ...
+
+
+@final
+class UpgradeRefused:
+    """The run did not settle this build's line: the text, which names what stays, for stderr."""
+    @property
+    def outcome(self) -> str: ...
+    @property
+    def text(self) -> str: ...
 
 
 @final

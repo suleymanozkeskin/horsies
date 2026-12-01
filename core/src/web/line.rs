@@ -111,9 +111,9 @@ mod tests {
                 },
             ),
             (
-                LineReading::NoLineTable,
+                LineReading::SchemaBeforeLine,
                 ReleaseLineRefusal::NotYetAdvanced {
-                    stored: StoredLine::NoLineTable,
+                    stored: StoredLine::SchemaBeforeLine,
                     own,
                 },
             ),

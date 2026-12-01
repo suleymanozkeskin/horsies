@@ -550,7 +550,7 @@ mod tests {
             ),
             (
                 ReleaseLineRefusal::NotYetAdvanced {
-                    stored: StoredLine::NoLineTable,
+                    stored: StoredLine::SchemaBeforeLine,
                     own: RELEASE_LINE,
                 },
                 WorkerBootCause::ReleaseLineNotYetAdvanced,
