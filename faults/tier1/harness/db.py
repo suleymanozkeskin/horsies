@@ -1494,3 +1494,27 @@ def reset_server_tcp_keepalives(db_url: str) -> ServerTcpKeepaliveSettings:
             f'(expected idle_ms >= {DEFAULT_OS_TCP_KEEPALIVE_MIN_IDLE_MS} and user_timeout_ms == 0)',
         )
     return effective
+
+
+def fetch_plpgsql_function_calls(db_url: str, *, funcname: str) -> tuple[bool, int]:
+    """Read PostgreSQL ``pg_stat_user_functions`` call count for a PL/pgSQL function.
+
+    Returns ``(tracking_enabled, total_calls)``. Calls ``pg_stat_clear_snapshot()``
+    first so the session reads fresh shared-memory stats without stale caching.
+    """
+    with psycopg.connect(db_url, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute('SHOW track_functions')
+            setting_row = cur.fetchone()
+            setting = str(setting_row[0]).strip().lower() if setting_row is not None else 'none'
+            enabled = setting in ('pl', 'all')
+            cur.execute('SELECT pg_stat_clear_snapshot()')
+            cur.execute(
+                'SELECT COALESCE(SUM(calls), 0)::bigint '
+                'FROM pg_stat_user_functions '
+                'WHERE funcname = %s',
+                (funcname,),
+            )
+            calls_row = cur.fetchone()
+            calls = int(calls_row[0]) if (calls_row is not None and calls_row[0] is not None) else 0
+    return enabled, calls

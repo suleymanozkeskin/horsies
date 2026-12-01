@@ -925,6 +925,7 @@ class L7SubcaseObservation:
     recovered_status: str
     attempts: tuple[int, ...]
     zero_overlap: bool
+    child_state_during_fault: ChildProcState = ChildProcState.GONE
 
 
 @dataclass(frozen=True, slots=True)
@@ -954,12 +955,19 @@ def decide_l07_verdict(obs: L7Observation) -> VerdictDecision:
     if any(not sub.fault_proven for sub in obs.subcases):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
+    if any(
+        sub.child_state_during_fault in (ChildProcState.PROBE_FAILED, ChildProcState.NOT_SAMPLED)
+        for sub in obs.subcases
+    ):
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+
     proof = ';'.join(_l7_subcase_proof_label(sub) for sub in obs.subcases)
     saw_inconclusive = False
 
     for sub in obs.subcases:
         child_killed_in_bounds = (
             sub.child_process_gone_during_fault
+            and sub.child_state_during_fault in (ChildProcState.GONE, ChildProcState.STOPPED_OR_ZOMBIE)
             and not sub.attempt1_finished_normally
             and sub.child_stopped_after_fault_s is not None
             and 0.0 <= sub.child_stopped_after_fault_s <= sub.child_kill_upper_bound_s
@@ -1091,6 +1099,8 @@ class L16Observation:
     cancel_cause_b: str | None
     latency_b_s: float
     allowed_latency_s: float
+    track_functions_enabled_b: bool = True
+    claim_state_reads_delta_b: int = 1
 
 
 def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
@@ -1108,11 +1118,17 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
         and obs.listener_dropped_b
         and obs.proxy_disabled_at_delivery_b
         and obs.session_backends_at_delivery_b == 0
+        and obs.track_functions_enabled_b
     )
     if not (fault_proven_a and beat_miss_isolated_b):
         return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
 
-    proof = '16a_listen_zero_before_cancel=True,16b_proxy_disabled=True,16b_session_backends=0'
+    proof = (
+        '16a_listen_zero_before_cancel=True,'
+        '16b_proxy_disabled=True,'
+        '16b_session_backends=0,'
+        f'16b_claim_state_reads_delta={obs.claim_state_reads_delta_b}'
+    )
     ok_a = (
         obs.status_a == 'CANCELLED'
         and obs.error_code_a == 'TASK_CANCELLED'
@@ -1124,6 +1140,7 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
         and obs.error_code_b == 'TASK_CANCELLED'
         and obs.cancel_cause_b == 'OPERATOR'
         and obs.latency_b_s <= obs.allowed_latency_s
+        and obs.claim_state_reads_delta_b >= 1
     )
     return VerdictDecision(
         verdict=Verdict.GREEN if (ok_a and ok_b) else Verdict.RED,

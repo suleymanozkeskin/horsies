@@ -21,6 +21,7 @@ Proves both cancel-delivery fallback paths strictly from external observables
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Final
 
@@ -31,6 +32,7 @@ from horsies.monitoring import CancelPolicy, cancel_task
 
 from faults.tier1.app import instance
 from faults.tier1.harness.db import (
+    fetch_plpgsql_function_calls,
     find_worker_listen_backends,
     terminate_backends,
     wait_listen_backends_gone,
@@ -51,6 +53,12 @@ MAX_DURATION_MARGIN_S: Final = 30.0
 SEEN_TIMEOUT_MIN_S: Final = 20.0
 SEEN_TIMEOUT_HB_MULTIPLIER: Final = 3
 SEEN_TIMEOUT_MARGIN_S: Final = 15.0
+CLAIM_STATES_FUNC_NAME: Final = 'horsies_run_claim_states'
+CLAIM_STATE_PRE_CANCEL_SETTLE_S: Final = 0.2
+# PostgreSQL 16 flushes per-backend pg_stat_user_functions counters after
+# IDLE_STATS_UPDATE_TIMEOUT (10 s) when a pooled backend stays idle after a burst.
+CLAIM_STATE_STATS_SETTLE_S: Final = 12.0
+CLAIM_STATE_STATS_POLL_S: Final = 0.1
 
 
 @pytest.mark.fault_row('L16')
@@ -109,6 +117,8 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
                 cancel_cause_b=None,
                 latency_b_s=0.0,
                 allowed_latency_s=allowed_latency_s,
+                track_functions_enabled_b=False,
+                claim_state_reads_delta_b=0,
             ),
         )
         record = RowRecord(
@@ -199,6 +209,9 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     listener_dropped_b = False
     proxy_disabled_at_delivery_b = False
     session_backends_at_delivery_b: list[dict[str, object]] = []
+    track_functions_enabled_b = False
+    claim_state_calls_before_b = 0
+    claim_state_calls_after_b = 0
     try:
         fault_env.toxiproxy.set_enabled('worker-session-pg', False)
         fault_env.mark_fault_injected('L16B BeatMisses isolation with worker-session-pg disabled')
@@ -206,6 +219,12 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
             fault_env.direct_db_url,
             session_app_name='fault_worker_session',
             timeout_s=LISTENER_DROP_WAIT_S,
+        )
+        await asyncio.sleep(CLAIM_STATE_PRE_CANCEL_SETTLE_S)
+        track_functions_enabled_b, claim_state_calls_before_b = await asyncio.to_thread(
+            fetch_plpgsql_function_calls,
+            fault_env.direct_db_url,
+            funcname=CLAIM_STATES_FUNC_NAME,
         )
 
         t_cancel_b_wall = time.time()
@@ -217,7 +236,12 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
         assert is_ok(cancelled_b), f'16B cancel_task refused: {cancelled_b!r}'
 
         # Wait for cancel delivery while worker-session-pg remains disabled.
-        seen_b = fault_env.wait_marker(run_id_b, 'cancelled_seen.json', timeout_s=seen_timeout_s)
+        seen_b = await asyncio.to_thread(
+            fault_env.wait_marker,
+            run_id_b,
+            'cancelled_seen.json',
+            timeout_s=seen_timeout_s,
+        )
         latency_b_s = round(float(seen_b['ts_wall']) - t_cancel_b_wall, 3)
 
         proxy_info_b = fault_env.toxiproxy.get_proxy('worker-session-pg')
@@ -227,8 +251,24 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
             session_app_name='fault_worker_session',
             require_listen_query=False,
         )
+
+        # Poll pg_stat_user_functions briefly so PostgreSQL flushes shared-memory function stats.
+        stats_deadline = time.monotonic() + CLAIM_STATE_STATS_SETTLE_S
+        claim_state_calls_after_b = claim_state_calls_before_b
+        while True:
+            track_after, claim_state_calls_after_b = await asyncio.to_thread(
+                fetch_plpgsql_function_calls,
+                fault_env.direct_db_url,
+                funcname=CLAIM_STATES_FUNC_NAME,
+            )
+            track_functions_enabled_b = track_functions_enabled_b and track_after
+            if claim_state_calls_after_b > claim_state_calls_before_b or time.monotonic() >= stats_deadline:
+                break
+            await asyncio.sleep(CLAIM_STATE_STATS_POLL_S)
     finally:
         fault_env.toxiproxy.set_enabled('worker-session-pg', True)
+
+    claim_state_reads_delta_b = claim_state_calls_after_b - claim_state_calls_before_b
 
     _, detail_b = await wait_task_handle_detail(
         instance.app,
@@ -255,6 +295,8 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
             cancel_cause_b=str(seen_b.get('cause')) if seen_b.get('cause') is not None else None,
             latency_b_s=latency_b_s,
             allowed_latency_s=allowed_latency_s,
+            track_functions_enabled_b=track_functions_enabled_b,
+            claim_state_reads_delta_b=claim_state_reads_delta_b,
         ),
     )
 
@@ -262,9 +304,10 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
         f'16A (pg_terminate_backend LISTEN pid={killed_pids_a}): '
         f'pid_gone={killed_pids_gone_a} listen_before_cancel={len(listen_backends_before_cancel_a)} '
         f'new_listen_pids={post_listen_pids_a} cancel={latency_a_s}s (<= {allowed_latency_s}s); '
-        f'16B (session proxy disabled, pg_stat_activity verified): '
+        f'16B (session proxy disabled, pg_stat_activity + pg_stat_user_functions verified): '
         f'dropped={listener_dropped_b} proxy_disabled={proxy_disabled_at_delivery_b} '
         f'session_backends_at_delivery={len(session_backends_at_delivery_b)} '
+        f'claim_state_reads_delta={claim_state_reads_delta_b} '
         f'cancel={latency_b_s}s (<= {allowed_latency_s}s, hb={fault_env.timing.runner_heartbeat_s}s)'
     )
     record = RowRecord(
@@ -303,6 +346,10 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
                 'listener_dropped': listener_dropped_b,
                 'proxy_disabled_at_delivery': proxy_disabled_at_delivery_b,
                 'session_backends_at_delivery': len(session_backends_at_delivery_b),
+                'track_functions_enabled': track_functions_enabled_b,
+                'claim_state_reads_before': claim_state_calls_before_b,
+                'claim_state_reads_after': claim_state_calls_after_b,
+                'claim_state_reads_delta': claim_state_reads_delta_b,
                 'delivery_latency_s': latency_b_s,
                 'cancel_cause': seen_b.get('cause'),
                 'status': detail_b.task_row.status,

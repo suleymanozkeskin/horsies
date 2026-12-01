@@ -1043,6 +1043,51 @@ def test_decide_l07_verdict_all_outcomes() -> None:
         L7Observation((bh_default, replace(pause_default, child_stopped_after_fault_s=115.0))),
     ).verdict is Verdict.RED
 
+    # Probe failure on a still-running container -> INCONCLUSIVE strictly before RED.
+    assert decide_l07_verdict(
+        L7Observation((
+            bh_default,
+            replace(
+                pause_default,
+                child_state_during_fault=ChildProcState.PROBE_FAILED,
+                reaper_running_after_fault=False,
+            ),
+        )),
+    ).verdict is Verdict.INCONCLUSIVE
+
+
+def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
+    from faults.tier1.harness.docker_ctl import ContainerState
+    from faults.tier1.tests.test_l07_network_blackhole import _sample_worker_and_child_state
+
+    class _FakeDocker:
+        def __init__(self, states: list[ContainerState], sample: ChildProcState) -> None:
+            self._states = list(states)
+            self._sample = sample
+
+        def inspect(self, service: str) -> ContainerState:
+            return self._states.pop(0)
+
+        def sample_proc_state(self, service: str, pid: int) -> ChildProcState:
+            return self._sample
+
+    running = ContainerState(
+        container_id='c1', name='w', hostname='h1', status='running',
+        running=True, paused=False, exit_code=0, pid=10, started_at='', finished_at='',
+    )
+    exited79 = ContainerState(
+        container_id='c1', name='w', hostname='h1', status='exited',
+        running=False, paused=False, exit_code=79, pid=0, started_at='', finished_at='',
+    )
+
+    # Worker exited fail-closed between inspect() and exec() (Docker HTTP 409 -> PROBE_FAILED).
+    st, exited, child_st = _sample_worker_and_child_state(_FakeDocker([running, exited79], ChildProcState.PROBE_FAILED), 42)  # type: ignore[arg-type]
+    assert st is exited79 and exited is True and child_st is ChildProcState.GONE
+
+    # Genuine probe failure while container stays running -> stays PROBE_FAILED (INCONCLUSIVE).
+    st2, exited2, child_st2 = _sample_worker_and_child_state(_FakeDocker([running, running], ChildProcState.PROBE_FAILED), 42)  # type: ignore[arg-type]
+    assert st2 is running and exited2 is False and child_st2 is ChildProcState.PROBE_FAILED
+
 
 def test_profile_timing_derives_regain_bound_owner_gone_and_liveness_isolation() -> None:
     from faults.tier1.app import config as cfg
@@ -1218,12 +1263,27 @@ def test_decide_l16_verdict_all_outcomes() -> None:
         cancel_cause_b='OPERATOR',
         latency_b_s=0.8,
         allowed_latency_s=3.5,
+        track_functions_enabled_b=True,
+        claim_state_reads_delta_b=1,
     )
-    assert decide_l16_verdict(base).verdict is Verdict.GREEN
+    green = decide_l16_verdict(base)
+    assert green.verdict is Verdict.GREEN
+    assert green.fault_proof is not None and '16b_claim_state_reads_delta=1' in green.fault_proof
     assert decide_l16_verdict(replace(base, found_listen_backend_a=False)).verdict is Verdict.NOT_EXERCISED
     # 16A listener already reconnected before cancel_task -> INCONCLUSIVE
     assert decide_l16_verdict(replace(base, listen_backends_before_cancel_a=1)).verdict is Verdict.INCONCLUSIVE
+    # Missing track_functions -> INCONCLUSIVE strictly before RED (even with delta=0 or late cancel).
+    assert decide_l16_verdict(
+        replace(base, track_functions_enabled_b=False, claim_state_reads_delta_b=0, latency_b_s=9.0),
+    ).verdict is Verdict.INCONCLUSIVE
+    # Tracking enabled + isolated session down + zero claim-state reads -> RED with proof.
+    no_read = decide_l16_verdict(replace(base, claim_state_reads_delta_b=0))
+    assert no_read.verdict is Verdict.RED
+    assert no_read.fault_proof is not None and '16b_claim_state_reads_delta=0' in no_read.fault_proof
     assert decide_l16_verdict(replace(base, latency_b_s=9.0)).verdict is Verdict.RED
+
+    compose_text = (TIER1_DIR / 'compose.yaml').read_text(encoding='utf-8')
+    assert 'track_functions=pl' in compose_text
 
 
 def test_decide_l17_verdict_all_outcomes() -> None:
