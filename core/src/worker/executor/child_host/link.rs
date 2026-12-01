@@ -89,7 +89,7 @@ pub(super) enum LeaseIntake {
 }
 
 /// The claim lease that a parent frame carries.
-enum FrameLease {
+pub(super) enum FrameLease {
     /// The first lease of a run, in its run frame.
     OfRun(ClaimLease),
     /// A `claim_lease` frame: the renewed lease.
@@ -98,7 +98,7 @@ enum FrameLease {
 }
 
 /// The claim lease of `frame`. Pure.
-fn frame_lease(frame: &ParentFrame) -> FrameLease {
+pub(super) fn frame_lease(frame: &ParentFrame) -> FrameLease {
     match frame {
         ParentFrame::Run { claim_lease, .. } | ParentFrame::SharedRun { claim_lease, .. } => {
             FrameLease::OfRun(*claim_lease)

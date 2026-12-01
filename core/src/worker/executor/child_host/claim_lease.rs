@@ -18,6 +18,7 @@
 //! - Across a host suspend the monotonic clock stops with the child: the
 //!   child keeps the time its lease had at the suspend.
 
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -144,25 +145,38 @@ impl Drop for HeldRun {
     }
 }
 
+/// Where the watch writes the cause of its exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LeaseEndLog {
+    /// A `tracing` event: the core child host, whose log setup the process
+    /// installed.
+    Tracing,
+    /// One line on the standard error: a host whose log needs a runtime
+    /// that a body can hold (the GIL of the Python child).
+    StandardError,
+}
+
 /// Start the watch thread of `clock` and `held`: it ends the process
 /// through `exit` with [`CLAIM_LEASE_ENDED_EXIT_CODE`] when the lease ended
-/// while a run is held. The thread runs until the process ends.
+/// while a run is held, after it wrote the cause per `log`. The thread runs
+/// until the process ends.
 ///
 /// Errors: the OS refused the thread.
 pub(super) fn start_lease_watch(
     clock: ClaimLeaseClock,
     held: HeldRuns,
     exit: ProcessExit,
+    log: LeaseEndLog,
 ) -> std::io::Result<()> {
     let _watch = thread::Builder::new()
         .name(LEASE_WATCH_THREAD_NAME.to_owned())
-        .spawn(move || watch_lease(&clock, &held, &exit))?;
+        .spawn(move || watch_lease(&clock, &held, &exit, log))?;
     Ok(())
 }
 
 /// The body of the watch thread: read the lease every tick; end the process
 /// once it ended while a run is held. Returns only through that exit.
-fn watch_lease(clock: &ClaimLeaseClock, held: &HeldRuns, exit: &ProcessExit) {
+fn watch_lease(clock: &ClaimLeaseClock, held: &HeldRuns, exit: &ProcessExit, log: LeaseEndLog) {
     loop {
         thread::sleep(LEASE_WATCH_TICK);
         match lease_verdict(clock.read(), held.count(), Instant::now()) {
@@ -171,17 +185,38 @@ fn watch_lease(clock: &ClaimLeaseClock, held: &HeldRuns, exit: &ProcessExit) {
             | LeaseVerdict::NotEnforced
             | LeaseVerdict::Holds { .. } => {}
             LeaseVerdict::Ended { runs, overdue } => {
-                tracing::error!(
-                    runs,
-                    overdue_ms = u64::try_from(overdue.as_millis()).unwrap_or(u64::MAX),
-                    exit_code = CLAIM_LEASE_ENDED_EXIT_CODE,
-                    "the claim lease of the child ended while it holds {runs} run(s): the \
-                     worker confirmed none of their claims within its fail-closed window, so \
-                     the reaper may soon recover their rows; the child ends itself with exit \
-                     code {CLAIM_LEASE_ENDED_EXIT_CODE}",
-                );
+                log_lease_end(log, runs, overdue);
                 exit.end(CLAIM_LEASE_ENDED_EXIT_CODE)
             }
+        }
+    }
+}
+
+/// Write the cause of the exit of a child whose lease ended `overdue` ago
+/// while it holds `runs` runs.
+fn log_lease_end(log: LeaseEndLog, runs: usize, overdue: Duration) {
+    let overdue_ms = u64::try_from(overdue.as_millis()).unwrap_or(u64::MAX);
+    match log {
+        LeaseEndLog::Tracing => tracing::error!(
+            runs,
+            overdue_ms,
+            exit_code = CLAIM_LEASE_ENDED_EXIT_CODE,
+            "the claim lease of the child ended while it holds {runs} run(s): the worker \
+             confirmed none of their claims within its fail-closed window, so the reaper may \
+             soon recover their rows; the child ends itself with exit code \
+             {CLAIM_LEASE_ENDED_EXIT_CODE}",
+        ),
+        LeaseEndLog::StandardError => {
+            // A failed write (a closed stream) is no failure: the process
+            // ends either way.
+            let _written = writeln!(
+                std::io::stderr(),
+                "horsies child {}: the claim lease ended {overdue_ms} ms ago while the child \
+                 holds {runs} run(s): the worker confirmed none of their claims within its \
+                 fail-closed window, so the reaper may soon recover their rows; the child \
+                 ends itself with exit code {CLAIM_LEASE_ENDED_EXIT_CODE}",
+                std::process::id(),
+            );
         }
     }
 }

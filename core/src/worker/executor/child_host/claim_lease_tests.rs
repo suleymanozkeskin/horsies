@@ -16,9 +16,11 @@ use super::cancel_tests::{
     run_frame as cancel_run_frame, shared_run_frame, thread_work, LONG_TIMEOUT_MS,
 };
 use super::claim_lease::{
-    lease_verdict, start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseState, LeaseVerdict,
-    LEASE_WATCH_TICK,
+    lease_verdict, start_lease_watch, ClaimLeaseClock, HeldRuns, LeaseEndLog, LeaseState,
+    LeaseVerdict, LEASE_WATCH_TICK,
 };
+use super::host_link::{start_host_frame_link, HostLinkItem};
+use super::host_link_tests::{init_bytes, ISOLATED_KIND};
 use super::link::{start_control_thread, LeaseIntake};
 use super::seats::{serve_isolated, serve_shared_async, serve_shared_thread, PollWatch};
 use super::start_tests::{remove_task, seed_claimed};
@@ -293,7 +295,8 @@ fn start_probe_child(runs: usize) -> ProbeChild {
     let clock = ClaimLeaseClock::new();
     let held = HeldRuns::default();
     let runs = (0..runs).map(|_| held.hold_one()).collect();
-    start_lease_watch(clock.clone(), held, exit.clone()).expect("the lease watch starts");
+    start_lease_watch(clock.clone(), held, exit.clone(), LeaseEndLog::Tracing)
+        .expect("the lease watch starts");
     let frames = start_control_thread(
         ours,
         FrameReader::new(),
@@ -432,8 +435,13 @@ fn serve_probe(kind: ServeKind) {
         let exit = ProcessExit::Immediate(ExitDrain::OutputOnly);
         let (ours, parent) = UnixStream::pair().unwrap();
         let clock = ClaimLeaseClock::new();
-        start_lease_watch(clock.clone(), context.held_runs.clone(), exit.clone())
-            .expect("the lease watch starts");
+        start_lease_watch(
+            clock.clone(),
+            context.held_runs.clone(),
+            exit.clone(),
+            LeaseEndLog::Tracing,
+        )
+        .expect("the lease watch starts");
         let mut frames = start_control_thread(
             ours,
             FrameReader::new(),
@@ -462,6 +470,30 @@ fn serve_probe(kind: ServeKind) {
     });
 }
 
+/// The body of the `host-link` probe: the link records the lease, the host
+/// holds one run, and the watch of the link ends the process.
+fn host_link_probe() {
+    let (ours, parent) = UnixStream::pair().unwrap();
+    let link = start_host_frame_link(ours).expect("the link starts");
+    write_parent_bytes(&parent, &init_bytes(ISOLATED_KIND));
+    match link.next_item() {
+        HostLinkItem::Frame(frame) => assert!(matches!(*frame, ParentFrame::Init(_))),
+        other => panic!("expected the init frame, got {other:?}"),
+    }
+    link.start_lease_watch(ProcessExit::Immediate(ExitDrain::OutputOnly))
+        .expect("the lease watch starts");
+    link.begin_run();
+    mark_lease_sent();
+    write_parent_frame(&parent, &ParentFrame::ClaimLease(lease_ms(SHORT_LEASE_MS)));
+    std::thread::sleep(PROBE_WAIT);
+    drop(parent);
+    panic!("the watch of the link did not end the process");
+}
+
+fn write_parent_bytes(mut parent: &UnixStream, bytes: &[u8]) {
+    parent.write_all(bytes).expect("the parent side writes");
+}
+
 /// The body of the probe processes. Without the variable it returns at
 /// once.
 ///
@@ -475,6 +507,9 @@ fn serve_probe(kind: ServeKind) {
 ///   [`NO_EXIT_WAIT`].
 /// - `not-enforced`: one run held; the lease is not enforced; the probe
 ///   exits 0 after [`NO_EXIT_WAIT`].
+/// - `host-link`: the frame link of a host that reads its own frames, after
+///   the init frame of a task child, with one run begun and the watch
+///   started; one `claim_lease` frame of [`SHORT_LEASE_MS`]; no renewal.
 /// - `serve-isolated`, `serve-shared-async`, `serve-shared-thread`: the
 ///   serve loop of that kind holds the run ([`serve_probe`]).
 #[test]
@@ -528,6 +563,7 @@ fn claim_lease_probe() {
             std::thread::sleep(NO_EXIT_WAIT);
             std::process::exit(PROBE_LIVED_EXIT_CODE);
         }
+        Some("host-link") => return host_link_probe(),
         Some("serve-isolated") => return serve_probe(ServeKind::Isolated),
         Some("serve-shared-async") => return serve_probe(ServeKind::SharedAsync),
         Some("serve-shared-thread") => return serve_probe(ServeKind::SharedThread),
@@ -656,6 +692,18 @@ fn renewals_keep_the_child_running_until_they_stop() {
         run.after_lease_sent >= earliest && run.after_lease_sent <= latest,
         "the child ended {:?} after the first renewal, outside {earliest:?}..={latest:?}",
         run.after_lease_sent,
+    );
+}
+
+/// The frame link of a host that reads its own frames: its watch ends the
+/// process at the end of the lease that the link recorded, within a few
+/// watch ticks.
+#[test]
+fn the_watch_of_a_host_frame_link_ends_the_child_at_its_lease() {
+    assert_ended_at_lease(
+        "host-link",
+        &probe("host-link"),
+        Duration::from_millis(SHORT_LEASE_MS),
     );
 }
 
