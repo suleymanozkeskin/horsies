@@ -33,6 +33,8 @@ from horsies.core.brokers.result_types import (
     DatabaseOperationFailed,
     DatabaseOperationFailedCode,
     DatabasePayloadMismatch,
+    DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNotYetAdvanced,
     DatabaseSyncCallError,
 )
 from horsies.core.cli import _raise_schema_error  # pyright: ignore[reportPrivateUsage]
@@ -43,6 +45,8 @@ from horsies.core.models.task_send_types import (
     TaskSendError,
     TaskSendIdempotencyKeyConflict,
     TaskSendPayloadMismatch,
+    TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineNotYetAdvanced,
     TaskSendValidationFailed,
 )
 from horsies.core.models.outcome import (
@@ -86,6 +90,12 @@ def _every_variant(cause: BaseException) -> list[DatabaseOperationError]:
         DatabaseAsyncContext(message=message),
         DatabaseListenerDisabled(message=message),
         DatabaseWaitInsideTask(message=message),
+        DatabaseReleaseLineAdvanced(
+            message=message, stored='release line 3', own_line=2,
+        ),
+        DatabaseReleaseLineNotYetAdvanced(
+            message=message, stored='release line 2, settled', own_line=3,
+        ),
     ]
 
 
@@ -231,6 +241,8 @@ SEND_VARIANT_OF: dict[type[Any], type[Any]] = {
     DatabaseAsyncContext: TaskSendAsyncContext,
     DatabaseInvalidTaskOptions: TaskSendValidationFailed,
     DatabaseInvalidInput: TaskSendValidationFailed,
+    DatabaseReleaseLineAdvanced: TaskSendReleaseLineAdvanced,
+    DatabaseReleaseLineNotYetAdvanced: TaskSendReleaseLineNotYetAdvanced,
 }
 
 

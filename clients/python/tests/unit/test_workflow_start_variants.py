@@ -26,6 +26,8 @@ from horsies.core.workflows.start_types import (
     WorkflowStartError,
     WorkflowStartErrorCode,
     WorkflowStartIdConflict,
+    WorkflowStartReleaseLineAdvanced,
+    WorkflowStartReleaseLineNotYetAdvanced,
     WorkflowStartResendable,
     WorkflowStartValidationFailed,
 )
@@ -53,6 +55,12 @@ def _every_variant(cause: BaseException) -> list[WorkflowStartError]:
             message=message, retryable=True, cause=cause, **ids,
         ),
         WorkflowStartAsyncContext(message=message, **ids),
+        WorkflowStartReleaseLineAdvanced(
+            message=message, stored='release line 3', own_line=2, **ids,
+        ),
+        WorkflowStartReleaseLineNotYetAdvanced(
+            message=message, stored='release line 2, settled', own_line=3, **ids,
+        ),
     ]
 
 
@@ -76,6 +84,7 @@ class TestVariantCatalog:
         assert set(get_args(WorkflowStartResendable.__value__)) == {
             WorkflowStartEnqueueFailed,
             WorkflowStartAsyncContext,
+            WorkflowStartReleaseLineNotYetAdvanced,
         }
 
     @pytest.mark.parametrize(
@@ -103,12 +112,12 @@ class TestVariantCatalog:
     @pytest.mark.parametrize(
         'error', _every_variant(RuntimeError('x')), ids=_variant_id,
     )
-    def test_only_an_enqueue_failure_can_be_retryable(
+    def test_only_an_enqueue_failure_and_a_line_not_admitted_yet_can_be_retryable(
         self,
         error: WorkflowStartError,
     ) -> None:
         match error:
-            case WorkflowStartEnqueueFailed():
+            case WorkflowStartEnqueueFailed() | WorkflowStartReleaseLineNotYetAdvanced():
                 assert error.retryable is True
             case _:
                 assert error.retryable is False

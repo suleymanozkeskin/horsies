@@ -35,6 +35,8 @@ from horsies.core.models.task_send_types import (
     TaskSendPayload,
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
+    TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineNotYetAdvanced,
     TaskSendResendable,
     TaskSendSuppressed,
     TaskSendValidationFailed,
@@ -87,6 +89,20 @@ def _every_variant() -> list[TaskSendError]:
             message=message,
             owner_task_id=OWNER_TASK_ID,
         ),
+        TaskSendReleaseLineAdvanced(
+            task_id=TASK_ID,
+            payload=payload,
+            message=message,
+            stored='release line 3',
+            own_line=2,
+        ),
+        TaskSendReleaseLineNotYetAdvanced(
+            task_id=TASK_ID,
+            payload=payload,
+            message=message,
+            stored='release line 2, settled',
+            own_line=3,
+        ),
     ]
 
 
@@ -137,6 +153,7 @@ class TestVariantCatalog:
         assert set(get_args(TaskSendResendable.__value__)) == {
             TaskSendEnqueueFailed,
             TaskSendAsyncContext,
+            TaskSendReleaseLineNotYetAdvanced,
         }
 
     @pytest.mark.parametrize(
@@ -253,8 +270,8 @@ class TestEnqueueFailedCause:
 class TestResendRefusesOtherVariants:
     """A caller without a type checker can pass a refused variant."""
 
-    def test_the_fixture_has_five_refused_variants(self) -> None:
-        assert len(_refused_variants()) == 5
+    def test_the_fixture_has_six_refused_variants(self) -> None:
+        assert len(_refused_variants()) == 6
 
     @pytest.mark.parametrize(
         'error', _refused_variants(), ids=lambda error: type(error).__name__,

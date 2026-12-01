@@ -144,11 +144,14 @@ def _blocking_mock(
     in_transaction: bool = True,
     closed: bool = False,
 ) -> MagicMock:
-    '''A SQLAlchemy `Connection` stand-in with the state that the check reads.'''
+    '''A SQLAlchemy `Connection` stand-in with the state that the check reads.
+
+    `Connection` sets `dialect` in `__init__`, so the spec has no such
+    attribute to read: the stand-in is given one.'''
     connection = MagicMock(spec=Connection)
     connection.closed = False
     connection.invalidated = False
-    connection.dialect.name = "postgresql"
+    connection.dialect = SimpleNamespace(name="postgresql")
     connection.in_transaction.return_value = in_transaction
     connection.get_transaction.return_value = None
     if closed:
