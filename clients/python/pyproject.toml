@@ -79,6 +79,9 @@ include = [
 [dependency-groups]
 dev = [
     "psycopg[binary]>=3.3.7",
+    # The SQLSTATE of a send in the caller's transaction through SQLAlchemy's
+    # asyncpg dialect.
+    "asyncpg>=0.30.0",
     "pyright>=1.1.409",
     "ty>=0.0.34",
     "python-dotenv>=1.2.1",

@@ -646,6 +646,17 @@ match my_task.send(**kwargs):
 
 `resend` takes the error of a send with a delay too, and sends it again with the same delay. The error of another task returns `VALIDATION_FAILED`.
 
+## `send_in` — Send in the Caller's Transaction
+
+`task.send_in(AppTransaction(connection, database="core"), **kwargs)` (and `send_in_async`) writes the task with one statement in the caller's open transaction on a SQLAlchemy `Connection` / `AsyncConnection` or a psycopg 3 connection. The task commits or rolls back with the caller's writes; the call never commits. `database` names an entry of `AppConfig.app_databases` (`{"core": SameAsHorsiesDatabase()}`).
+
+- `Ok(Queued(command_id))`: the task exists after the caller's commit. `app.command_result(command_id)` reads `CommandApplied(TaskEnqueued(handle))`, `CommandApplied(TaskKeyReplayed(handle))`, `CommandRefused(TaskKeyConflict(...))` or `CommandNotRecorded()` (not committed, or rolled back).
+- `Err(TaskSendInError[T, C])`: every class has `code`, `message` and `failure_cause()`; a `TaskSendIn...` class also has `transaction_after` (`CallerTransactionAfter`) and `retry` (`SendInRetry`). After `ABORTED` or `MAY_HAVE_WRITTEN`, roll back; `WHOLE_TRANSACTION` means run the whole transaction again.
+- `TaskSendInRefused(command_id, TaskKeyConflict(...))` leaves the transaction usable; its commit records the refusal under `command_id`.
+- Store `str(command_id)`; `task.parse_command_id(text)` reads it back.
+
+Full contract: the "Send in Your Transaction" docs page.
+
 ## `RetryPolicy`
 
 Always use the class methods:

@@ -543,8 +543,13 @@ pub enum SqlStateOf {
     /// ASCII digits or uppercase letters. The caller still holds the driver
     /// error with the text.
     DatabaseCodeMalformed,
-    /// The error did not come from a server reply (connection, encoding,
-    /// decoding).
+    /// The connection of the transaction is gone, and the driver gave no
+    /// SQLSTATE: the driver reports its connection closed or broken after
+    /// the error. The server rolls back the transaction of a lost
+    /// connection.
+    ConnectionLost,
+    /// The error did not come from a server reply, and the connection is
+    /// not known to be gone (encoding, decoding, another driver failure).
     NotADatabaseError,
 }
 
@@ -618,7 +623,8 @@ impl CallerTransaction for OwnTransaction<'_, '_> {
     }
 }
 
-/// The SQLSTATE of a statement failure that carries a server error. The
+/// The SQLSTATE of a statement failure that carries a server error; a lost,
+/// closed or discarded connection is `ConnectionLost`. The
 /// `NotSentCause::TransactionAborted` and `NotSentCause::Checkout` arms are
 /// `NotADatabaseError` by design: a transaction that is open and running
 /// this statement has passed its checkout and is not yet aborted, so they
@@ -641,19 +647,22 @@ fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
             None => SqlStateOf::NotADatabaseError,
         },
         StatementFailure::OutcomeUnknown {
+            cause: UnknownOutcomeCause::ConnectionLost(_),
+            ..
+        }
+        | StatementFailure::NotSent {
+            cause: NotSentCause::ConnectionClosed | NotSentCause::ConnectionDiscarded,
+            ..
+        } => SqlStateOf::ConnectionLost,
+        StatementFailure::OutcomeUnknown {
             cause:
-                UnknownOutcomeCause::ConnectionLost(_)
-                | UnknownOutcomeCause::DriverFailed(_)
+                UnknownOutcomeCause::DriverFailed(_)
                 | UnknownOutcomeCause::NoReplyWithinBound { .. }
                 | UnknownOutcomeCause::ReplicationWaitCancelled,
             ..
         }
         | StatementFailure::NotSent {
-            cause:
-                NotSentCause::Checkout(_)
-                | NotSentCause::ConnectionClosed
-                | NotSentCause::ConnectionDiscarded
-                | NotSentCause::TransactionAborted { .. },
+            cause: NotSentCause::Checkout(_) | NotSentCause::TransactionAborted { .. },
             ..
         } => SqlStateOf::NotADatabaseError,
     }
@@ -804,6 +813,26 @@ mod tests {
             <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
             SqlStateOf::NotADatabaseError
         );
+    }
+
+    /// The core's own transaction: a closed or discarded connection is a
+    /// lost connection, the one variant after which every client retries the
+    /// whole transaction.
+    #[test]
+    fn own_transaction_closed_connection_is_a_lost_connection() {
+        for cause in [
+            NotSentCause::ConnectionClosed,
+            NotSentCause::ConnectionDiscarded,
+        ] {
+            let error = OwnTransactionError::Statement(StatementFailure::NotSent {
+                statement: "s",
+                cause,
+            });
+            assert_eq!(
+                <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+                SqlStateOf::ConnectionLost
+            );
+        }
     }
 
     static READ: TypedStatement = TypedStatement::new(

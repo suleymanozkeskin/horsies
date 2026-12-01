@@ -22,10 +22,11 @@ use crate::monitoring::{
     MonitoringQueryErrorCode, MonitoringQueryRefusalCode, TaskActionErrorCode,
 };
 use crate::{
-    ContractCode, DatabaseErrorCode, HorsiesErrorCode, OperationalCode, OutcomeCode,
-    RerunErrorCode, RetrievalCode, TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode,
-    TaskStatus, WorkflowHandleErrorCode, WorkflowNodeStatus, WorkflowStartErrorCode,
-    WorkflowStatus,
+    CallerTransactionAfter, CommandReadErrorCode, ContractCode, DatabaseErrorCode,
+    HorsiesErrorCode, OperationalCode, OutcomeCode, RerunErrorCode, RetrievalCode, SendInRetry,
+    TaskAbsenceReason, TaskAttemptOutcome, TaskSendErrorCode, TaskSendInErrorCode, TaskStatus,
+    TransactionNotUsableReason, WorkflowHandleErrorCode, WorkflowNodeStatus,
+    WorkflowStartErrorCode, WorkflowStatus,
 };
 
 /// What the value of a member of a catalog is.
@@ -138,6 +139,11 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     <MonitoringQueryRefusalCode as CodeEnum>::CATALOG,
     <TaskAbsenceReason as CodeEnum>::CATALOG,
     <RerunErrorCode as CodeEnum>::CATALOG,
+    <TransactionNotUsableReason as CodeEnum>::CATALOG,
+    <CallerTransactionAfter as CodeEnum>::CATALOG,
+    <SendInRetry as CodeEnum>::CATALOG,
+    <TaskSendInErrorCode as CodeEnum>::CATALOG,
+    <CommandReadErrorCode as CodeEnum>::CATALOG,
     <HorsiesErrorCode as CodeEnum>::CATALOG,
 ];
 
@@ -253,6 +259,100 @@ mod tests {
                 "TASK_NOT_REGISTERED",
             ]
         );
+    }
+
+    #[test]
+    fn send_in_catalogs_match_their_text() {
+        assert_wire_values::<TransactionNotUsableReason>(|reason| reason.as_str().to_owned());
+        let after: Vec<&str> = <CallerTransactionAfter as CodeEnum>::CATALOG
+            .members
+            .iter()
+            .map(|member| member.value)
+            .collect();
+        assert_eq!(
+            after,
+            [
+                "UNCHANGED",
+                "USABLE_NOTHING_WRITTEN",
+                "USABLE_ANSWER_WRITTEN",
+                "ABORTED",
+                "MAY_HAVE_WRITTEN",
+            ]
+        );
+        let retry: Vec<&str> = <SendInRetry as CodeEnum>::CATALOG
+            .members
+            .iter()
+            .map(|member| member.value)
+            .collect();
+        assert_eq!(
+            retry,
+            [
+                "NEVER",
+                "USE_ASYNC_FORM",
+                "WHEN_CAUSE_CLEARS",
+                "AFTER_LINE_SETTLES",
+                "IN_NEW_TRANSACTION",
+                "WHOLE_TRANSACTION",
+                "DRIVER_RULE",
+            ]
+        );
+        let send_codes: Vec<&str> = <TaskSendInErrorCode as CodeEnum>::CATALOG
+            .members
+            .iter()
+            .map(|member| member.value)
+            .collect();
+        assert_eq!(
+            send_codes,
+            [
+                "SEND_SUPPRESSED",
+                "ASYNC_CONTEXT",
+                "VALIDATION_FAILED",
+                "PAYLOAD_TOO_LARGE",
+                "APP_DATABASE_NOT_DECLARED",
+                "TRANSACTION_NOT_USABLE",
+                "HANDLE_CONNECT_FAILED",
+                "RELEASE_LINE_ADVANCED",
+                "RELEASE_LINE_NOT_YET_ADVANCED",
+                "TRANSACTION_ON_OTHER_DATABASE",
+                "REFUSED",
+                "HORSIES_SCHEMA_MISSING",
+                "RELEASE_LINE_NOT_READ",
+                "STATEMENT_FAILED",
+                "ROW_REFUSED",
+            ]
+        );
+        // The four failures that a plain send shares have its code text.
+        for shared in [
+            TaskSendErrorCode::SendSuppressed,
+            TaskSendErrorCode::AsyncContext,
+            TaskSendErrorCode::ValidationFailed,
+            TaskSendErrorCode::PayloadTooLarge,
+        ] {
+            assert!(send_codes.contains(&shared.wire_value()), "{shared}");
+        }
+        let read_codes: Vec<&str> = <CommandReadErrorCode as CodeEnum>::CATALOG
+            .members
+            .iter()
+            .map(|member| member.value)
+            .collect();
+        assert_eq!(
+            read_codes,
+            [
+                "ASYNC_CONTEXT",
+                "HANDLE_CONNECT_FAILED",
+                "READ_FAILED",
+                "ANSWER_UNREADABLE",
+            ]
+        );
+        for catalog in [
+            <TransactionNotUsableReason as CodeEnum>::CATALOG,
+            <CallerTransactionAfter as CodeEnum>::CATALOG,
+            <SendInRetry as CodeEnum>::CATALOG,
+            <TaskSendInErrorCode as CodeEnum>::CATALOG,
+            <CommandReadErrorCode as CodeEnum>::CATALOG,
+        ] {
+            assert_eq!(catalog.module, "send_in", "{}", catalog.type_name);
+        }
     }
 
     /// The core catalog holds exactly `python`, the members of the Python

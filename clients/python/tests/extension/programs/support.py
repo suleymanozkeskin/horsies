@@ -33,6 +33,7 @@ from horsies._core import (
     StartNow,
     mint_task_id,
 )
+from horsies.core.models.app_database import NO_APP_DATABASES
 from horsies.core.manifest import to_producer_manifest
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.utils.url import to_psycopg_url
@@ -90,6 +91,7 @@ def manifest_json(url: str, *, schema: SchemaMode, echo: bool) -> str:
     manifest = to_producer_manifest(
         config,
         schema=schema,
+        app_databases=NO_APP_DATABASES,
     )
     return dump_producer_manifest(manifest)
 

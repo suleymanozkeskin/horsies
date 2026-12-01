@@ -16,6 +16,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::error::HorsiesErrorCode;
 use crate::manifest_schema::{ItemType, ManifestValue, ValueType};
 
 /// The longest app database name in bytes: `NAMEDATALEN` − 1 of PostgreSQL.
@@ -141,6 +142,19 @@ pub enum AppDatabasesRefused {
     /// The entry at `position` repeats the name of an earlier entry.
     #[error("app database entry {position} repeats the name of an earlier entry")]
     Duplicate { position: usize },
+}
+
+impl AppDatabasesRefused {
+    /// The catalog code of the refusal: `HRS-235`
+    /// ([`HorsiesErrorCode::ConfigInvalidAppDatabases`]) for every rule. A
+    /// client refuses an app config with this code. Pure.
+    pub fn code(&self) -> HorsiesErrorCode {
+        match self {
+            Self::Name { .. } | Self::TooMany { .. } | Self::Duplicate { .. } => {
+                HorsiesErrorCode::ConfigInvalidAppDatabases
+            }
+        }
+    }
 }
 
 /// The app databases that an app declares: at most [`MAX_APP_DATABASES`],
@@ -421,6 +435,21 @@ mod tests {
             ]),
             Err(AppDatabasesRefused::Duplicate { position: 1 })
         );
+    }
+
+    /// Every refusal of a set of app databases has the code `HRS-235`.
+    #[test]
+    fn every_refusal_has_the_app_databases_config_code() {
+        for refused in [
+            AppDatabasesRefused::TooMany { given: 65 },
+            AppDatabasesRefused::Duplicate { position: 1 },
+            AppDatabasesRefused::Name {
+                position: 0,
+                cause: AppDatabaseNameRefused::FirstNotLowercaseLetter,
+            },
+        ] {
+            assert_eq!(refused.code().to_string(), "HRS-235", "{refused}");
+        }
     }
 
     #[test]

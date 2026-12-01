@@ -38,6 +38,7 @@ from horsies._core import (
 )
 from horsies.core.logging import get_logger
 from horsies.core.manifest import to_producer_manifest
+from horsies.core.models.app_database import NO_APP_DATABASES
 from horsies.core.models.broker import PostgresConfig
 from horsies.core.types.core_failure import CoreCallRefusal, call_refusal_or_raise
 
@@ -104,6 +105,7 @@ def observe_only_handle(database: PostgresConfig) -> CoreHandle:
             to_producer_manifest(
                 database,
                 schema='OBSERVE_ONLY',
+                app_databases=NO_APP_DATABASES,
             ),
         ),
         pool_profile='PRODUCER',

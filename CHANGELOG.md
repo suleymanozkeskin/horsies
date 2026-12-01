@@ -8,6 +8,74 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **Python: send a task in the caller's transaction.** The new
+  `AppConfig.app_databases` declares the databases whose transactions a
+  send joins (`{"core": SameAsHorsiesDatabase()}`; a name outside 1 to 63
+  bytes of `[a-z][a-z0-9_]*`, or more than 64 entries, is `HRS-235`
+  `CONFIG_INVALID_APP_DATABASES`, the code that the core's check gives);
+  the app's producer manifest carries them.
+  `task.send_in(AppTransaction(connection, database="core"), **inputs)` and
+  `send_in_async`, also after `with_options(...)`, run one statement in the
+  open transaction of a SQLAlchemy `Connection` / `AsyncConnection` or a
+  psycopg 3 `Connection` / `AsyncConnection`, and return
+  `Ok(Queued(command_id))`; they never commit, roll back or change a
+  setting. The transaction is a positional-only parameter, so a task input
+  named `transaction` is a keyword argument of the task. On psycopg 3,
+  directly or under SQLAlchemy, the statement runs unnamed
+  (`prepare=False`); SQLAlchemy over asyncpg runs it through the dialect,
+  which prepares named statements (behind PgBouncer in transaction mode the
+  engine needs `prepared_statement_cache_size=0`). A connection that cannot
+  hold the statement is refused before any statement
+  (`TaskSendInTransactionNotUsable` with a `TransactionNotUsableReason`:
+  `NO_OPEN_TRANSACTION`, `FAILED_TRANSACTION`, `AUTOCOMMIT`,
+  `AUTOCOMMIT_NOT_READABLE`, `NOT_CONNECTED` (also a SQLAlchemy connection
+  that was invalidated), `NOT_POSTGRESQL`). A refusal that the statement
+  knows returns at the call with the typed command id
+  (`TaskSendInRefused(command_id, TaskKeyConflict(holder_task_id))`, the
+  transaction usable; `app.command_result(command_id)` reads the refusal
+  after the commit and `CommandNotRecorded()` after a rollback), so
+  `TaskSendInError` and `TaskSendInRefused` take the task function's types
+  (`TaskSendInError[T, C]`). Every class of `TaskSendInError` has `code`
+  (`TaskSendInErrorCode`; the four `TaskSend...` classes keep their
+  `TaskSendErrorCode` of the same text), `message` and `failure_cause()`;
+  every `TaskSendIn...` class carries `transaction_after` (a
+  `CallerTransactionAfter`) and `retry` (a `SendInRetry`), as the core
+  decides them. A driver error keeps its SQLSTATE (psycopg `sqlstate`;
+  through SQLAlchemy the driver error's `sqlstate` or `pgcode`, asyncpg
+  included); a driver error with no SQLSTATE whose driver reports the
+  connection gone (psycopg `closed`, SQLAlchemy `connection_invalidated`)
+  is `ConnectionLostSqlState`, retried as the whole transaction.
+  `app.command_result(command_id)` and `command_result_async` read the
+  answer after the commit (`CommandApplied(TaskEnqueued(handle))`,
+  `CommandApplied(TaskKeyReplayed(handle))`, `CommandRefused(...)`,
+  `CommandNotRecorded()` before the commit or after a rollback); a read
+  error has `code` (`CommandReadErrorCode`), `message`, `retry` (a
+  `SendInRetry`) and `failure_cause()`. `task.parse_command_id(text)` reads a
+  stored id back. The rerun's `TransactionNotUsableReason` is now the core's
+  generated catalog (`horsies._catalog.send_in`): a `StrEnum`, not an
+  `Enum` (`str(reason)` is the member's text, a member equals its text), in
+  the core's member order, with three more members (`FAILED_TRANSACTION`,
+  `NOT_POSTGRESQL`, `RESULT_NOT_TEXT`) that the rerun does not give. The
+  new page "Send in Your Transaction" states the semantics.
+
+- **Core and Rust: one rule for a lost connection, and the codes of a send in
+  the caller's transaction.** Breaking (Rust): `SqlStateOf` gains
+  `ConnectionLost`: the driver gave no SQLSTATE and reports its connection
+  gone. Its retry rule is `SendInRetry::WholeTransaction`, as for SQLSTATE
+  class `08`; the caller's transaction is aborted. `SqlxCaller` gives it
+  for an I/O error and a crashed connection worker, `TokioPostgresCaller`
+  for an error on a closed connection, and the core's own transaction for a
+  lost, closed or discarded connection. `AppDatabasesRefused::code()` is
+  `HRS-235` for every refusal. New code catalogs of the clients (module
+  `send_in`): `TaskSendInErrorCode` (one member per class of
+  `TaskSendInError`, `TaskSendInError::code()`) and `CommandReadErrorCode`
+  (`CommandReadError::code()`, and `ASYNC_CONTEXT` for a blocking read);
+  `CommandReadError::retry()` gives the retry rule of a read in the
+  `SendInRetry` catalog. The server shutdown SQLSTATEs `57P01`
+  (`admin_shutdown`, the state after `pg_terminate_backend`), `57P02` and
+  `57P03` have the rule of class `08`: `WholeTransaction`, the caller's
+  transaction is aborted. `57014` keeps `DriverRule`.
+
 - **Rust: send a task in the caller's transaction.** The new
   `AppConfig::app_databases` declares the databases whose transactions a
   send joins (`AppDatabases::new([("core",
