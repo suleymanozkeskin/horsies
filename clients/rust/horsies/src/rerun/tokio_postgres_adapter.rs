@@ -56,16 +56,32 @@ impl CallerTransaction for TokioPostgresCaller<'_, '_> {
     }
 
     fn sql_state(error: &tokio_postgres::Error) -> SqlStateOf {
-        state_of_code(error.code())
+        let connection = match error.is_closed() {
+            true => ConnectionAfterError::Closed,
+            false => ConnectionAfterError::Open,
+        };
+        state_of_code(error.code(), connection)
     }
 }
 
+/// Whether `tokio_postgres` reports the connection of an error closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionAfterError {
+    Open,
+    Closed,
+}
+
 /// The classification of the code that `tokio_postgres` gives for an
-/// error: a code only when the server replied with an error. Pure.
-fn state_of_code(code: Option<&tokio_postgres::error::SqlState>) -> SqlStateOf {
-    match code {
-        Some(code) => SqlStateOf::of_database_error_code(Some(code.code())),
-        None => SqlStateOf::NotADatabaseError,
+/// error: a code only when the server replied with an error; with no code,
+/// a closed connection is a lost connection. Pure.
+fn state_of_code(
+    code: Option<&tokio_postgres::error::SqlState>,
+    connection: ConnectionAfterError,
+) -> SqlStateOf {
+    match (code, connection) {
+        (Some(code), _) => SqlStateOf::of_database_error_code(Some(code.code())),
+        (None, ConnectionAfterError::Closed) => SqlStateOf::ConnectionLost,
+        (None, ConnectionAfterError::Open) => SqlStateOf::NotADatabaseError,
     }
 }
 
@@ -176,10 +192,29 @@ mod tests {
         use tokio_postgres::error::SqlState as DriverState;
 
         assert_eq!(
-            state_of_code(Some(&DriverState::UNDEFINED_TABLE)),
+            state_of_code(
+                Some(&DriverState::UNDEFINED_TABLE),
+                ConnectionAfterError::Open
+            ),
             SqlStateOf::Database(horsies_core::SqlStateCode::parse("42P01").unwrap())
         );
-        assert_eq!(state_of_code(None), SqlStateOf::NotADatabaseError);
+        // A server code wins over a closed connection: class 08 has its own
+        // rule.
+        assert_eq!(
+            state_of_code(
+                Some(&DriverState::CONNECTION_FAILURE),
+                ConnectionAfterError::Closed
+            ),
+            SqlStateOf::Database(horsies_core::SqlStateCode::parse("08006").unwrap())
+        );
+        assert_eq!(
+            state_of_code(None, ConnectionAfterError::Open),
+            SqlStateOf::NotADatabaseError
+        );
+        assert_eq!(
+            state_of_code(None, ConnectionAfterError::Closed),
+            SqlStateOf::ConnectionLost
+        );
         assert_eq!(
             // `__private_api_timeout` is doc-hidden: it exists in the
             // `=0.7.18` pin of this crate; a bump must re-check it.

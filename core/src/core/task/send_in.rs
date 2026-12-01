@@ -23,9 +23,11 @@
 //!   wrote nothing, or outlived its retention is
 //!   [`CommandResult::NotRecorded`].
 //!
-//! The catalogs of this module ([`TaskSendInError`], [`CommandResult`],
-//! [`TaskSendApplied`], [`TaskSendRefused`], [`CommandReadError`] with
-//! [`CommandReadHandleError`], [`TransactionNotUsableReason`]) are defined once here for every client.
+//! The catalogs of this module ([`TaskSendInError`] with
+//! [`TaskSendInErrorCode`], [`CommandResult`], [`TaskSendApplied`],
+//! [`TaskSendRefused`], [`CommandReadError`] with [`CommandReadHandleError`]
+//! and [`CommandReadErrorCode`], [`TransactionNotUsableReason`]) are defined
+//! once here for every client.
 
 use std::fmt;
 
@@ -331,13 +333,57 @@ pub enum SendInRetry {
     AfterLineSettles,
     /// The send can succeed in a new transaction once its cause is fixed:
     /// the retention class of the send is registered. The statement wrote
-    /// nothing, so the same command id can be sent again.
+    /// nothing; send again in a new transaction.
     InNewTransaction,
-    /// A serialization failure, a deadlock or a lost connection: roll back
-    /// and run the whole transaction again.
+    /// A serialization failure, a deadlock (SQLSTATE class `40`), or a lost
+    /// connection (class `08`, or a driver that reports its connection gone
+    /// with no SQLSTATE): roll back and run the whole transaction again.
     WholeTransaction,
     /// The retry rule of the caller's driver for this SQLSTATE.
     DriverRule,
+}
+
+/// The code of each class of a failed send in the caller's transaction. The
+/// first four members have the text of the `TaskSendErrorCode` member of
+/// the same failure of a plain send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
+pub enum TaskSendInErrorCode {
+    /// Sends are suppressed in this process.
+    SendSuppressed,
+    /// The blocking form ran on a thread that runs an event loop or a tokio
+    /// runtime.
+    #[code_catalog(blocking_form_only)]
+    AsyncContext,
+    /// The arguments, the encoding, the options or the key were refused.
+    ValidationFailed,
+    /// The serialized input is over `payload.reject_bytes`.
+    PayloadTooLarge,
+    /// The app declares no app database of the given name.
+    AppDatabaseNotDeclared,
+    /// The caller's connection cannot hold the statement.
+    TransactionNotUsable,
+    /// The app's own handle could not give what the send needs.
+    HandleConnectFailed,
+    /// The database admits a newer release line than this build's.
+    ReleaseLineAdvanced,
+    /// The database does not admit this build's release line yet.
+    ReleaseLineNotYetAdvanced,
+    /// The statement ran on a horsies database of another installation.
+    TransactionOnOtherDatabase,
+    /// The statement refused the command: a key conflict, or a retention
+    /// class that is not registered.
+    Refused,
+    /// The database of the caller's transaction has no reachable horsies
+    /// schema.
+    HorsiesSchemaMissing,
+    /// The statement met a missing function or table, and the read of the
+    /// stored release line failed.
+    ReleaseLineNotRead,
+    /// The caller's driver failed the statement.
+    StatementFailed,
+    /// The row does not fit the statement.
+    RowRefused,
 }
 
 /// Why a send in the caller's transaction did not return `Queued`. `E` is
@@ -453,6 +499,31 @@ pub enum TaskSendInError<E, I = CommandId> {
 }
 
 impl<E, I> TaskSendInError<E, I> {
+    /// The code of this error's class. Pure.
+    pub fn code(&self) -> TaskSendInErrorCode {
+        match self {
+            Self::Suppressed => TaskSendInErrorCode::SendSuppressed,
+            Self::AsyncContext => TaskSendInErrorCode::AsyncContext,
+            Self::ValidationFailed { .. } => TaskSendInErrorCode::ValidationFailed,
+            Self::PayloadTooLarge { .. } => TaskSendInErrorCode::PayloadTooLarge,
+            Self::AppDatabaseNotDeclared(_) => TaskSendInErrorCode::AppDatabaseNotDeclared,
+            Self::TransactionNotUsable { .. } => TaskSendInErrorCode::TransactionNotUsable,
+            Self::HandleConnectFailed(_) => TaskSendInErrorCode::HandleConnectFailed,
+            Self::ReleaseLineAdvanced { .. } => TaskSendInErrorCode::ReleaseLineAdvanced,
+            Self::ReleaseLineNotYetAdvanced { .. } => {
+                TaskSendInErrorCode::ReleaseLineNotYetAdvanced
+            }
+            Self::TransactionOnOtherDatabase { .. } => {
+                TaskSendInErrorCode::TransactionOnOtherDatabase
+            }
+            Self::Refused { .. } => TaskSendInErrorCode::Refused,
+            Self::HorsiesSchemaMissing { .. } => TaskSendInErrorCode::HorsiesSchemaMissing,
+            Self::ReleaseLineNotRead { .. } => TaskSendInErrorCode::ReleaseLineNotRead,
+            Self::StatementFailed { .. } => TaskSendInErrorCode::StatementFailed,
+            Self::RowRefused { .. } => TaskSendInErrorCode::RowRefused,
+        }
+    }
+
     /// The caller's transaction after this error. Pure.
     pub fn transaction_after(&self) -> CallerTransactionAfter {
         match self {
@@ -635,11 +706,17 @@ impl LineReadFailure {
 const WHOLE_TRANSACTION_RETRY_CLASSES: [&str; 2] = ["40", "08"];
 
 /// The retry rule of a driver error of the statement. Pure.
+///
+/// A lost connection is one rule on every driver: a SQLSTATE of class `08`
+/// and [`SqlStateOf::ConnectionLost`] (no SQLSTATE, the driver reports its
+/// connection gone) both retry the whole transaction. The server rolled the
+/// transaction back.
 pub fn statement_retry(sql_state: SqlStateOf) -> SendInRetry {
     match sql_state {
         SqlStateOf::Database(state) if WHOLE_TRANSACTION_RETRY_CLASSES.contains(&state.class()) => {
             SendInRetry::WholeTransaction
         }
+        SqlStateOf::ConnectionLost => SendInRetry::WholeTransaction,
         SqlStateOf::Database(_)
         | SqlStateOf::DatabaseCodeAbsent
         | SqlStateOf::DatabaseCodeMalformed
@@ -672,6 +749,7 @@ pub fn classify_send_in_failure(sql_state: SqlStateOf) -> SendInFailure {
         SqlStateOf::Database(_)
         | SqlStateOf::DatabaseCodeAbsent
         | SqlStateOf::DatabaseCodeMalformed
+        | SqlStateOf::ConnectionLost
         | SqlStateOf::NotADatabaseError => SendInFailure::Statement { sql_state },
     }
 }
@@ -996,6 +1074,24 @@ impl CommandReadHandleError {
     }
 }
 
+/// The code of each class of a failed read of a command's answer. The
+/// first member is the refusal of a blocking read, which only a client
+/// gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[code_catalog(module = "send_in", values = "equal_text")]
+pub enum CommandReadErrorCode {
+    /// The blocking read ran on a thread that runs an event loop. Nothing
+    /// was read.
+    #[code_catalog(blocking_form_only)]
+    AsyncContext,
+    /// The app's handle could not give the read a connection.
+    HandleConnectFailed,
+    /// The read failed.
+    ReadFailed,
+    /// The stored answer does not decode.
+    AnswerUnreadable,
+}
+
 /// Why the answer of a command could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum CommandReadError {
@@ -1022,6 +1118,25 @@ impl CommandReadError {
             Self::HandleConnectFailed(cause) => cause.transience(),
             Self::ReadFailed(failure) => failure.transience(),
             Self::AnswerUnreadable { .. } => Transience::Permanent,
+        }
+    }
+
+    /// The retry rule of the read, in the catalog of a send's retry rules:
+    /// [`SendInRetry::WhenCauseClears`] when the cause may clear, else
+    /// [`SendInRetry::Never`]. Pure.
+    pub fn retry(&self) -> SendInRetry {
+        match self.transience() {
+            Transience::Transient => SendInRetry::WhenCauseClears,
+            Transience::Permanent => SendInRetry::Never,
+        }
+    }
+
+    /// The code of this error's class. Pure.
+    pub fn code(&self) -> CommandReadErrorCode {
+        match self {
+            Self::HandleConnectFailed(_) => CommandReadErrorCode::HandleConnectFailed,
+            Self::ReadFailed(_) => CommandReadErrorCode::ReadFailed,
+            Self::AnswerUnreadable { .. } => CommandReadErrorCode::AnswerUnreadable,
         }
     }
 }

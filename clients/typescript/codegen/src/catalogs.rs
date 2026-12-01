@@ -248,9 +248,9 @@ mod tests {
         );
     }
 
-    /// The nine modules of the model, in name order, each with the header.
+    /// The ten modules of the model, in name order, each with the header.
     #[test]
-    fn the_model_renders_the_nine_catalog_modules_in_name_order() {
+    fn the_model_renders_the_ten_catalog_modules_in_name_order() {
         let files = generated_files();
         let paths: Vec<String> = files
             .iter()
@@ -261,6 +261,7 @@ mod tests {
             "error_codes",
             "history",
             "monitoring",
+            "send_in",
             "status",
             "task_codes",
             "task_send",

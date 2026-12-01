@@ -52,6 +52,7 @@ def send_receipt(*, order_id: int) -> Result[None, TaskError]:
 ## Send in a SQLAlchemy Transaction
 
 ```python
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Column, Integer, MetaData, Table, Text, insert
@@ -70,7 +71,7 @@ class DuplicateOrder(Exception):
 
 
 class SendFailed(Exception):
-    def __init__(self, error: TaskSendInError) -> None:
+    def __init__(self, error: TaskSendInError[Any, Any]) -> None:
         super().__init__(repr(error))
 
 
@@ -91,7 +92,7 @@ async def place_order(engine: AsyncEngine, order_id: int) -> None:
                 raise SendFailed(error)
 ```
 
-A `Session` user passes `session.connection()`. The connection needs an open transaction (`engine.begin()`, `connection.begin()`, or a `Session` that has begun one).
+A `Session` user passes `session.connection()`. The connection needs an open transaction (`engine.begin()`, `connection.begin()`, or a `Session` that has begun one). `session.connection()` begins the session's transaction itself, so `NO_OPEN_TRANSACTION` never refuses a `Session`: your code owns the commit of that transaction.
 
 ## Send in a psycopg 3 Transaction
 
@@ -110,12 +111,18 @@ def place_order_blocking(order_id: int) -> None:
                     raise SendFailed(error)
 ```
 
-A `connection.transaction()` block holds the send also on a connection in autocommit mode. On psycopg the statement runs unnamed (`prepare=False`), so a PgBouncer transaction pool serves it. On SQLAlchemy it runs as the engine's driver runs every statement: the prepared statement settings of that driver apply.
+A `connection.transaction()` block holds the send also on a connection in autocommit mode.
+
+On psycopg 3, directly or under SQLAlchemy, the statement runs unnamed on the psycopg connection (`prepare=False`), so a PgBouncer transaction pool serves it. Under SQLAlchemy over asyncpg the statement runs through the dialect, which prepares a named statement and caches it on the connection. Behind PgBouncer in transaction mode, set `prepared_statement_cache_size=0` on the engine URL and a `prepared_statement_name_func` that gives unique names (see SQLAlchemy's asyncpg dialect), or run PgBouncer 1.21 or later with `max_prepared_statements` above 0. horsies does not check this setting.
 
 | Connection | Blocking form | Async form |
 |------------|---------------|------------|
-| SQLAlchemy | `Connection`, any PostgreSQL driver | `AsyncConnection` (psycopg, asyncpg) |
+| SQLAlchemy | `Connection` over psycopg 3 (psycopg2 is not tested) | `AsyncConnection` over psycopg 3 or asyncpg |
 | psycopg 3 | `psycopg.Connection` | `psycopg.AsyncConnection` |
+
+**Django.** Pass the psycopg 3 connection of Django (`django.db.connection.connection`, after `ensure_connection()`) inside `transaction.atomic()`. Django turns autocommit off and sends no `BEGIN`, so before the block's first statement the connection is `IDLE`: a send as the first statement of the block is `NO_OPEN_TRANSACTION`. Send after the block's first write; the connection is then `INTRANS` and holds the send.
+
+A cancelled `send_in_async` (`CancelledError` while the statement runs) may have run the statement: roll your transaction back.
 
 ## Send with Options
 
@@ -183,14 +190,16 @@ def receipt_answer(text: str) -> str:
 
 | Class | When | Retry |
 |-------|------|-------|
-| `CommandReadAsyncContext` | The blocking `command_result` ran on a thread that runs an event loop | Use `command_result_async` |
-| `CommandReadHandleConnectFailed(message, retryable)` | The app's handle could not connect, or the core of the process could not run the call | `retryable` |
-| `CommandReadFailed(message, retryable)` | The read failed | `retryable` |
-| `CommandAnswerUnreadable(command_id, detail)` | The stored answer does not decode | No |
+| `CommandReadAsyncContext(message)` | The blocking `command_result` ran on a thread that runs an event loop | `USE_ASYNC_FORM`: use `command_result_async` |
+| `CommandReadHandleConnectFailed(message, retry)` | The app's handle could not connect, or the core of the process could not run the call | `WHEN_CAUSE_CLEARS` or `NEVER` |
+| `CommandReadFailed(message, retry)` | The read failed | `WHEN_CAUSE_CLEARS` or `NEVER` |
+| `CommandAnswerUnreadable(command_id, detail)` | The stored answer does not decode | `NEVER` |
+
+Each class has `code` (a `CommandReadErrorCode`), `message`, `retry` (a `SendInRetry`) and `failure_cause()`.
 
 ## Errors
 
-`TaskSendInError` is a closed union. Each `TaskSendIn...` class states your transaction after it (`transaction_after`, a `CallerTransactionAfter`) and its retry rule (`retry`, a `SendInRetry`).
+`TaskSendInError[T, C]` is a closed union; `T` and `C` are the types of the task function, which the refused command id carries. Every class has `code`, `message` and `failure_cause()`: a `TaskSendIn...` class has a `TaskSendInErrorCode`, and the four `TaskSend...` classes keep their `TaskSendErrorCode`, whose text is the same. Each `TaskSendIn...` class also states your transaction after it (`transaction_after`, a `CallerTransactionAfter`) and its retry rule (`retry`, a `SendInRetry`).
 
 | Class | Cause | Your transaction after it | Retry |
 |-------|-------|---------------------------|-------|
@@ -204,25 +213,34 @@ def receipt_answer(text: str) -> str:
 | `TaskSendInReleaseLineAdvanced(stored, own_line, seen)` | The database admits a newer release line than this build's | `USABLE_NOTHING_WRITTEN`; `ABORTED` when `seen` is `MissingFunction` | `NEVER` for this build |
 | `TaskSendInReleaseLineNotYetAdvanced(stored, own_line)` | The database does not admit this build's line yet | `USABLE_NOTHING_WRITTEN` | `AFTER_LINE_SETTLES` |
 | `TaskSendInTransactionOnOtherDatabase(database, expected, found)` | Your transaction runs on a horsies database of another installation | `USABLE_NOTHING_WRITTEN` | `NEVER` |
-| `TaskSendInRefused(TaskKeyConflict(holder_task_id))` | The idempotency key holds another command's task | `USABLE_ANSWER_WRITTEN`: a commit records the refusal | `NEVER` |
-| `TaskSendInRefused(TaskRetentionClassNotRegistered(class_key))` | The database has no class row for the send's retention | `USABLE_NOTHING_WRITTEN` | `IN_NEW_TRANSACTION`, once the class is registered |
+| `TaskSendInRefused(command_id, TaskKeyConflict(holder_task_id))` | The idempotency key holds another command's task | `USABLE_ANSWER_WRITTEN`: a commit records the refusal under `command_id` | `NEVER` |
+| `TaskSendInRefused(command_id, TaskRetentionClassNotRegistered(class_key))` | The database has no class row for the send's retention | `USABLE_NOTHING_WRITTEN`: `command_result(command_id)` reads `CommandNotRecorded()` | `IN_NEW_TRANSACTION`: send again in a new transaction once the class is registered |
 | `TaskSendInHorsiesSchemaMissing(database, sql_state)` | `42883` or `42P01`: no horsies schema, a schema older than this build, or a `search_path` that does not reach it | `ABORTED`: roll back | `NEVER` |
 | `TaskSendInReleaseLineNotRead(database, sql_state, message)` | `42883` or `42P01`, and the read of the stored line on the app's handle failed | `ABORTED` | `WHEN_CAUSE_CLEARS` or `NEVER` |
-| `TaskSendInStatementFailed(database, sql_state, driver_error)` | Any other driver error | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`; else `DRIVER_RULE` |
+| `TaskSendInStatementFailed(database, sql_state, driver_error)` | Any other driver error | `ABORTED` | `WHOLE_TRANSACTION` for class `40` and `08`, and for a lost connection (`ConnectionLostSqlState`); else `DRIVER_RULE` |
 | `TaskSendInRowRefused(database, detail)` | The statement gave a row that does not fit it | `MAY_HAVE_WRITTEN`: roll back | `NEVER` |
 
 Retry means: run your whole transaction again. The send never sends again inside the call.
 
-`sql_state` of `TaskSendInStatementFailed` is `ServerSqlState(code)`, `MalformedSqlState(text)`, or `NoSqlState()` when the error did not come from a server reply. The SQLSTATE is read from psycopg's `Error.sqlstate`, and through SQLAlchemy from the driver error (`DBAPIError.orig`): `sqlstate` for psycopg and asyncpg, `pgcode` for psycopg2.
+`sql_state` of `TaskSendInStatementFailed` is one of:
+
+| `sql_state` | When |
+|-------------|------|
+| `ServerSqlState(code)` | The driver gave a SQLSTATE. psycopg's `Error.sqlstate`; through SQLAlchemy the driver error (`DBAPIError.orig`): `sqlstate` for asyncpg, `pgcode` for psycopg2 |
+| `MalformedSqlState(text)` | The driver gave a code that is not five ASCII digits or uppercase letters |
+| `ConnectionLostSqlState()` | No SQLSTATE, and the driver reports its connection gone: psycopg `connection.closed`, or SQLAlchemy `DBAPIError.connection_invalidated`. The server rolled the transaction back |
+| `NoSqlState()` | No SQLSTATE, and the connection is not known to be gone |
+
+A server that ends the session with an error code gives that code: after `pg_terminate_backend` psycopg reports `57P01` (`ServerSqlState`, `DRIVER_RULE`), though the connection is gone.
 
 <!-- members: TransactionNotUsableReason -->
 | `reason` | Connection |
 |----------|------------|
 | `NO_OPEN_TRANSACTION` | No open transaction: SQLAlchemy `in_transaction()` is false (autobegin would start a transaction that you may never commit); psycopg `IDLE` outside autocommit, or `ACTIVE` (another command runs) |
-| `FAILED_TRANSACTION` | The transaction failed: psycopg `INERROR`, or a SQLAlchemy transaction that is no longer active. Through SQLAlchemy over asyncpg, a failed transaction gives `TaskSendInStatementFailed` with `25P02` instead |
+| `FAILED_TRANSACTION` | The transaction failed: psycopg `INERROR` (also under SQLAlchemy), or a SQLAlchemy transaction that is no longer active. Through SQLAlchemy over asyncpg or psycopg2, a failed transaction gives `TaskSendInStatementFailed` with `25P02` instead |
 | `AUTOCOMMIT` | Each statement commits at once: SQLAlchemy isolation level `AUTOCOMMIT`; psycopg autocommit with no `transaction()` block |
 | `AUTOCOMMIT_NOT_READABLE` | The SQLAlchemy driver connection has no `autocommit` flag |
-| `NOT_CONNECTED` | The connection is closed |
+| `NOT_CONNECTED` | The connection is closed, or a SQLAlchemy connection was invalidated (its server connection is gone) |
 | `NOT_POSTGRESQL` | The SQLAlchemy dialect is not `postgresql`, or the value is not a supported connection |
 | `RESULT_NOT_TEXT` | Not given by the Python client |
 
@@ -244,11 +262,11 @@ Before the statement, the app's handle installs the schema once (by its schema m
 
 **Isolation.** Under `READ COMMITTED` the claim of a key reads committed state again, up to 3 rounds. Under `REPEATABLE READ` and `SERIALIZABLE`, a key that another transaction commits after your snapshot fails the statement with `40001` (`TaskSendInStatementFailed`, retry `WHOLE_TRANSACTION`); the retry answers the key replay or the key conflict. Under `SERIALIZABLE`, `40001` can also come at your `COMMIT`, outside the call.
 
-**Locks.** A keyed send that claims a new key holds that reservation until your transaction ends: another send of the key waits for your commit or rollback. A send that replays a key or is refused by it holds the found reservation `FOR KEY SHARE`. Your own `lock_timeout` and `statement_timeout` bound the wait; horsies sets none in your transaction.
+**Locks.** A keyed send that claims a new key holds that reservation until your transaction ends: another send of the key waits for your commit or rollback. A send that replays a key or is refused by it holds the found reservation `FOR KEY SHARE`: the end of the key's task and other sends of the key do not wait for it. A later claim that deletes an expired reservation of the key still waits for your transaction. Your own `lock_timeout` and `statement_timeout` bound the wait of your send; horsies sets none in your transaction. A plain `send` of a key that your transaction claimed waits up to its caller deadline (`PostgresConfig.pool_timeout_seconds`), then fails with a retryable error.
 
 **Release line.** The fence holds `ACCESS SHARE` on `horsies_release_line` until your transaction ends. A release-line transition waits for your transaction, and while it waits, every writer of the fleet queues behind it. Keep transactions that send short.
 
-**Time.** The due time of a delayed send counts from the statement, not from your commit. `good_until` is absolute. A worker claims the task only after your commit.
+**Time.** The due time of a delayed send counts from the statement, not from your commit. `good_until` is absolute. A worker claims the task only after your commit, so the queue wait of the task includes the rest of your transaction.
 
 **Wake-up.** The insert of the task notifies the workers at your commit. A transaction that ran `NOTIFY` cannot `PREPARE TRANSACTION`: a two-phase commit fails at `PREPARE`.
 
@@ -256,9 +274,13 @@ Before the statement, the app's handle installs the schema once (by its schema m
 
 **Installation id.** The app's handle reads the installation id once, and keeps it until the process restarts. After `horsies installation reset` (for a database restored from a dump of another one), restart every producer: until then its sends are `TaskSendInTransactionOnOtherDatabase`.
 
-**Answer rows.** A key replay and a key conflict each write one row of `horsies_command_answers`; a send that enqueued has the task row as its answer. An answer row expires after the retention period of the send's class. It never expires for the `forever` class.
+**Answer rows.** A key replay and a key conflict each write one row of `horsies_command_answers`; a send that enqueued has the task row as its answer. An answer row expires after the retention period of the send's class, and the reaper deletes it. The table holds about (key replays + key conflicts per second) × the class period rows. It never expires for the `forever` class: there each replay and each conflict adds one row for good.
 
-**Task bodies.** Send a follow-up with an idempotency key made from the task's own id: after a crash between your commit and the end of the task, the retried body gets `TaskKeyReplayed`, not a second follow-up.
+**Task bodies.** A worker child builds the app from the app's config, so the broker of a task body declares the same app databases. Send a follow-up with an idempotency key made from the task's own id (`TaskRuntime.task_id` of a `TaskRuntime` first parameter: the same on every attempt): after a crash between your commit and the end of the task, the retried body gets `TaskKeyReplayed`, not a second follow-up. Only the same input replays: a retried body that sends another input under the same key gets `TaskSendInRefused` with `TaskKeyConflict`.
+
+**Retention classes.** The schema install of the app's handle registers the class of each period in `retention.retention_periods`. The statement reads the classes in its snapshot: under `REPEATABLE READ` and `SERIALIZABLE` that is your transaction's snapshot, so a class that the handle's first install registers after your snapshot is not seen, and the send is `TaskSendInRefused` with `TaskRetentionClassNotRegistered`. Install the schema on the app's handle at startup, before the first transaction that sends: `await app.get_broker().ensure_schema_initialized()`.
+
+**The first send of a process.** It installs the schema on the handle's own connections while your transaction stays open. If your transaction already holds locks on horsies tables, the install waits for them up to its own lock wait, then the send is `TaskSendInHandleConnectFailed`. The same startup call avoids it.
 
 **Trace carrier.** With `OtelTracing`, the task stores the carrier of your current OpenTelemetry context, as `rerun_task_in` does. The send opens no span.
 

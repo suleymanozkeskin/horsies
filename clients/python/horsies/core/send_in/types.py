@@ -4,7 +4,7 @@ command.
 - `AppTransaction(connection, database=...)`: the caller's open transaction,
   on the app database `database` (an `AppConfig.app_databases` entry).
 - `send_in` / `send_in_async` return `Ok(Queued(command_id))`, or
-  `Err(TaskSendInError)`.
+  `Err(TaskSendInError[T, C])`.
 - `command_result` / `command_result_async` read the answer of a command:
   `CommandApplied`, `CommandRefused`, `CommandPending` or
   `CommandNotRecorded`, or `Err(CommandReadError)`.
@@ -18,7 +18,7 @@ error that a statement or the app's handle gives.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 from uuid import UUID
 
 import psycopg
@@ -27,7 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from horsies._catalog.send_in import (
     CallerTransactionAfter,
+    CommandReadErrorCode,
     SendInRetry,
+    TaskSendInErrorCode,
     TransactionNotUsableReason,
 )
 from horsies._catalog.task_send_errors import (
@@ -177,8 +179,8 @@ class TaskKeyConflict:
 @dataclass(frozen=True, slots=True)
 class TaskRetentionClassNotRegistered:
     '''The database has no retention class `class_key`. The send wrote
-    nothing; the same command id can be sent in a new transaction once the
-    class is registered.'''
+    nothing; send again in a new transaction once the class is
+    registered.'''
 
     class_key: str
 
@@ -192,6 +194,7 @@ class TaskSendInAppDatabaseNotDeclared:
     '''`database` is not an entry of `AppConfig.app_databases`; `declared`
     holds the entries in name order. No statement ran.'''
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.APP_DATABASE_NOT_DECLARED
     database: str
     declared: tuple[str, ...]
     message: str = field(repr=False)
@@ -208,6 +211,7 @@ class TaskSendInTransactionNotUsable:
     '''The connection cannot hold the statement (`reason`). No statement
     ran.'''
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.TRANSACTION_NOT_USABLE
     database: str
     reason: TransactionNotUsableReason
     message: str = field(repr=False)
@@ -226,12 +230,14 @@ class TaskSendInHandleConnectFailed:
     this process could not run the call. No statement ran. `retry` is
     `WHEN_CAUSE_CLEARS` when the cause may clear, else `NEVER`."""
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.HANDLE_CONNECT_FAILED
     message: str
     retry: SendInRetry
     transaction_after: CallerTransactionAfter = CallerTransactionAfter.UNCHANGED
 
     def failure_cause(self) -> BaseException | NoCause:
-        """The exception of the cause: the message holds the core's text."""
+        """The exception of the cause: none; the message holds the core's
+        text."""
         return NoCause()
 
 
@@ -259,12 +265,18 @@ class TaskSendInReleaseLineAdvanced:
     """The database admits a newer release line (`stored`, the stored line
     as text) than this build's (`own_line`). This build cannot write there."""
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.RELEASE_LINE_ADVANCED
     stored: str
     own_line: int
     seen: LineAdvanceSeen
     message: str = field(repr=False)
     transaction_after: CallerTransactionAfter
     retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the statement or a read found
+        it.'''
+        return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,11 +285,16 @@ class TaskSendInReleaseLineNotYetAdvanced:
     (`own_line`) yet. The statement wrote nothing; the send can succeed after
     the line settles."""
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED
     stored: str
     own_line: int
     message: str = field(repr=False)
     transaction_after: CallerTransactionAfter
     retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the statement found it.'''
+        return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,6 +318,7 @@ class TaskSendInTransactionOnOtherDatabase:
     """The statement ran on a horsies database of another installation
     (`found`) than the app's handle (`expected`). It wrote nothing."""
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.TRANSACTION_ON_OTHER_DATABASE
     database: str
     expected: UUID
     found: FoundInstallation
@@ -308,16 +326,31 @@ class TaskSendInTransactionOnOtherDatabase:
     transaction_after: CallerTransactionAfter
     retry: SendInRetry
 
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the statement found it.'''
+        return NoCause()
+
 
 @dataclass(frozen=True, slots=True)
-class TaskSendInRefused:
+class TaskSendInRefused[T, C]:
     """The statement refused the send (`refusal`). A key conflict wrote only
     its answer (a commit records it); a retention class that is not
-    registered wrote nothing. The caller's transaction is usable."""
+    registered wrote nothing. The caller's transaction is usable.
+    `command_id` is the id of the refused command: after a commit,
+    `command_result(command_id)` reads a key conflict as
+    `CommandRefused(TaskKeyConflict(...))`; after a rollback, and for a
+    class that is not registered, it reads `CommandNotRecorded()`."""
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.REFUSED
+    command_id: CommandId[TaskSendApplied[T, C], TaskSendRefused]
     refusal: TaskSendRefused
+    message: str = field(repr=False)
     transaction_after: CallerTransactionAfter
     retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the statement refused it.'''
+        return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,24 +359,37 @@ class TaskSendInHorsiesSchemaMissing:
     older one, or `search_path` does not reach it (`sql_state`, `42883` or
     `42P01`). The server aborted the transaction: roll it back."""
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.HORSIES_SCHEMA_MISSING
     database: str
     sql_state: str
+    message: str = field(repr=False)
     transaction_after: CallerTransactionAfter
     retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none; `sql_state` names the driver's
+        error, and a read of the stored line found no advance.'''
+        return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
 class TaskSendInReleaseLineNotRead:
     """The statement met a missing function or table (`sql_state`), and the
-    read of the stored line on the app's handle failed (`message`): whether
-    the schema is missing or the line advanced is not known. The server
-    aborted the transaction: roll it back."""
+    read of the stored line on the app's handle failed (`message` names the
+    cause): whether the schema is missing or the line advanced is not known.
+    The server aborted the transaction: roll it back."""
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.RELEASE_LINE_NOT_READ
     database: str
     sql_state: str
     message: str
     transaction_after: CallerTransactionAfter
     retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause: none; the message holds the core's
+        text of the failed read."""
+        return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,12 +408,21 @@ class MalformedSqlState:
 
 
 @dataclass(frozen=True, slots=True)
+class ConnectionLostSqlState:
+    '''The driver gave no SQLSTATE, and it reports its connection gone after
+    the error (psycopg: `connection.broken` or `connection.closed`;
+    SQLAlchemy: `DBAPIError.connection_invalidated`). The server rolls back
+    the transaction of a lost connection.'''
+
+
+@dataclass(frozen=True, slots=True)
 class NoSqlState:
-    '''The driver gave no SQLSTATE: the error did not come from a server
-    reply (a lost connection, an encoding error).'''
+    '''The driver gave no SQLSTATE, and its connection is not known to be
+    gone: the error did not come from a server reply (an encoding error,
+    another driver failure).'''
 
 
-type DriverSqlState = ServerSqlState | MalformedSqlState | NoSqlState
+type DriverSqlState = ServerSqlState | MalformedSqlState | ConnectionLostSqlState | NoSqlState
 """What the caller's driver said about the SQLSTATE of a failed statement."""
 
 
@@ -376,12 +431,14 @@ class TaskSendInStatementFailed:
     """The caller's driver failed the statement (`driver_error`, with
     `sql_state`). The server aborted the transaction, or the connection is
     gone: roll it back. `retry` is `WHOLE_TRANSACTION` for SQLSTATE class
-    `40` (a serialization failure, a deadlock) and `08` (the connection),
-    else `DRIVER_RULE`."""
+    `40` (a serialization failure, a deadlock), class `08` and
+    `ConnectionLostSqlState` (a lost connection), else `DRIVER_RULE`."""
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.STATEMENT_FAILED
     database: str
     sql_state: DriverSqlState
     driver_error: BaseException = field(repr=False)
+    message: str = field(repr=False)
     transaction_after: CallerTransactionAfter
     retry: SendInRetry
 
@@ -396,13 +453,20 @@ class TaskSendInRowRefused:
     of the row, or of the statement. The statement may have written: roll
     the transaction back.'''
 
+    code: ClassVar[TaskSendInErrorCode] = TaskSendInErrorCode.ROW_REFUSED
     database: str
     detail: str
+    message: str = field(repr=False)
     transaction_after: CallerTransactionAfter
     retry: SendInRetry
 
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the reader of the row found
+        it.'''
+        return NoCause()
 
-type TaskSendInError = (
+
+type TaskSendInCheckError = (
     TaskSendSuppressed
     | TaskSendAsyncContext
     | TaskSendValidationFailed
@@ -410,21 +474,36 @@ type TaskSendInError = (
     | TaskSendInAppDatabaseNotDeclared
     | TaskSendInTransactionNotUsable
     | TaskSendInHandleConnectFailed
-    | TaskSendInReleaseLineAdvanced
+)
+"""The errors of a send in the caller's transaction before any statement:
+the caller's transaction is unchanged."""
+
+
+type TaskSendInStatementError[T, C] = (
+    TaskSendInReleaseLineAdvanced
     | TaskSendInReleaseLineNotYetAdvanced
     | TaskSendInTransactionOnOtherDatabase
-    | TaskSendInRefused
+    | TaskSendInRefused[T, C]
     | TaskSendInHorsiesSchemaMissing
     | TaskSendInReleaseLineNotRead
     | TaskSendInStatementFailed
     | TaskSendInRowRefused
 )
-"""Why a send in the caller's transaction did not return `Queued`.
+"""The errors of a send in the caller's transaction after its statement
+ran."""
+
+
+type TaskSendInError[T, C] = TaskSendInCheckError | TaskSendInStatementError[T, C]
+"""Why a send in the caller's transaction did not return `Queued`. `T` and
+`C` are the ok and the error code types of the task function, as the
+refused command id carries them.
 
 The four send classes (`TaskSendSuppressed`, `TaskSendAsyncContext`,
 `TaskSendValidationFailed`, `TaskSendPayloadTooLarge`) come before any
 statement: the caller's transaction is unchanged, and the same send is
-refused again (`TaskSendAsyncContext`: use `send_in_async`)."""
+refused again (`TaskSendAsyncContext`: use `send_in_async`). Every class has
+`code`, `message` and `failure_cause()`; the classes of this module also
+have `transaction_after` and `retry`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -432,26 +511,44 @@ class CommandReadAsyncContext:
     '''The blocking `command_result` ran on a thread that runs an event loop.
     Nothing was read: use `command_result_async`.'''
 
+    code: ClassVar[CommandReadErrorCode] = CommandReadErrorCode.ASYNC_CONTEXT
     message: str
+    retry: SendInRetry = SendInRetry.USE_ASYNC_FORM
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, a check found it.'''
+        return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
 class CommandReadHandleConnectFailed:
     """The app's handle could not connect, or the core of this process could
-    not run the call. Nothing was read. `retryable` is true when the cause
-    may clear."""
+    not run the call. Nothing was read. `retry` is `WHEN_CAUSE_CLEARS` when
+    the cause may clear, else `NEVER`."""
 
+    code: ClassVar[CommandReadErrorCode] = CommandReadErrorCode.HANDLE_CONNECT_FAILED
     message: str
-    retryable: bool
+    retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause: none; the message holds the core's
+        text."""
+        return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
 class CommandReadFailed:
-    '''The read of the answer failed. `retryable` is true when the cause may
-    clear.'''
+    '''The read of the answer failed. `retry` is `WHEN_CAUSE_CLEARS` when the
+    cause may clear, else `NEVER`.'''
 
+    code: ClassVar[CommandReadErrorCode] = CommandReadErrorCode.READ_FAILED
     message: str
-    retryable: bool
+    retry: SendInRetry
+
+    def failure_cause(self) -> BaseException | NoCause:
+        """The exception of the cause: none; the message holds the core's
+        text."""
+        return NoCause()
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,8 +556,15 @@ class CommandAnswerUnreadable:
     '''The stored answer of `command_id` does not decode (`detail`): a defect
     of the stored row or of the reader. Not retryable.'''
 
+    code: ClassVar[CommandReadErrorCode] = CommandReadErrorCode.ANSWER_UNREADABLE
     command_id: UUID
     detail: str
+    message: str = field(repr=False)
+    retry: SendInRetry = SendInRetry.NEVER
+
+    def failure_cause(self) -> BaseException | NoCause:
+        '''The exception of the cause: none, the reader found it.'''
+        return NoCause()
 
 
 type CommandReadError = (
@@ -469,7 +573,8 @@ type CommandReadError = (
     | CommandReadFailed
     | CommandAnswerUnreadable
 )
-"""Why the answer of a command could not be read."""
+"""Why the answer of a command could not be read. Every class has `code`,
+`message`, `retry` and `failure_cause()`."""
 
 
 @dataclass(frozen=True, slots=True)

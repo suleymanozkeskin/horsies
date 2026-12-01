@@ -23,11 +23,21 @@ fn sql_state(text: &str) -> SqlStateCode {
 
 #[test]
 fn a_key_conflict_is_usable_with_its_answer_written_and_never_retried() {
-    match error_record(TaskSendInError::Refused(TaskSendRefused::KeyConflict {
-        holder_task_id: HOLDER,
-    })) {
+    let command_id = CommandId::mint().expect("the generator mints");
+    match error_record(TaskSendInError::Refused {
+        command_id,
+        refusal: TaskSendRefused::KeyConflict {
+            holder_task_id: HOLDER,
+        },
+    }) {
         SendInErrorRecord::KeyConflict(record) => {
+            assert_eq!(record.command_id, command_id.as_uuid());
             assert_eq!(record.holder_task_id, HOLDER);
+            assert!(
+                record.message.contains(&command_id.to_string()),
+                "{}",
+                record.message
+            );
             assert_eq!(record.transaction_after, "USABLE_ANSWER_WRITTEN");
             assert_eq!(record.retry, "NEVER");
         }
@@ -37,12 +47,15 @@ fn a_key_conflict_is_usable_with_its_answer_written_and_never_retried() {
 
 #[test]
 fn a_class_that_is_not_registered_writes_nothing_and_retries_in_a_new_transaction() {
-    match error_record(TaskSendInError::Refused(
-        TaskSendRefused::RetentionClassNotRegistered {
+    let command_id = CommandId::mint().expect("the generator mints");
+    match error_record(TaskSendInError::Refused {
+        command_id,
+        refusal: TaskSendRefused::RetentionClassNotRegistered {
             class_key: "standard_7d".to_owned(),
         },
-    )) {
+    }) {
         SendInErrorRecord::ClassNotRegistered(record) => {
+            assert_eq!(record.command_id, command_id.as_uuid());
             assert_eq!(record.class_key, "standard_7d");
             assert_eq!(record.transaction_after, "USABLE_NOTHING_WRITTEN");
             assert_eq!(record.retry, "IN_NEW_TRANSACTION");
@@ -112,28 +125,42 @@ fn an_unread_line_keeps_the_cause_text_and_its_retry_rule() {
 }
 
 #[test]
-fn a_driver_error_retries_the_whole_transaction_only_for_classes_40_and_08() {
-    for (code, kind, retry) in [
-        (Some("40001"), "DATABASE", "WHOLE_TRANSACTION"),
-        (Some("40P01"), "DATABASE", "WHOLE_TRANSACTION"),
-        (Some("08006"), "DATABASE", "WHOLE_TRANSACTION"),
-        (Some("23505"), "DATABASE", "DRIVER_RULE"),
-        (Some("bad"), "DATABASE_CODE_MALFORMED", "DRIVER_RULE"),
-        (None, "NOT_A_DATABASE_ERROR", "DRIVER_RULE"),
+fn a_driver_error_retries_the_whole_transaction_for_classes_40_and_08_and_a_lost_connection() {
+    use DriverConnection::{Lost, Open};
+    for (code, connection, kind, retry) in [
+        (Some("40001"), Open, "DATABASE", "WHOLE_TRANSACTION"),
+        (Some("40P01"), Open, "DATABASE", "WHOLE_TRANSACTION"),
+        (Some("08006"), Open, "DATABASE", "WHOLE_TRANSACTION"),
+        (Some("08003"), Lost, "DATABASE", "WHOLE_TRANSACTION"),
+        (Some("23505"), Open, "DATABASE", "DRIVER_RULE"),
+        (Some("bad"), Open, "DATABASE_CODE_MALFORMED", "DRIVER_RULE"),
+        (None, Lost, "CONNECTION_LOST", "WHOLE_TRANSACTION"),
+        (None, Open, "NOT_A_DATABASE_ERROR", "DRIVER_RULE"),
     ] {
         match error_record(TaskSendInError::StatementFailed {
             database: core(),
-            sql_state: driver_sql_state(code),
-            driver_error: (),
+            sql_state: driver_sql_state(code, connection),
+            driver_error: CallerDriverError,
         }) {
             SendInErrorRecord::StatementFailed(record) => {
-                assert_eq!(record.sql_state_kind, kind, "{code:?}");
-                assert_eq!(record.retry, retry, "{code:?}");
+                assert_eq!(record.sql_state_kind, kind, "{code:?} {connection:?}");
+                assert_eq!(record.retry, retry, "{code:?} {connection:?}");
                 assert_eq!(record.transaction_after, "ABORTED");
             }
             other => panic!("a driver error gave {}", record_name(&other)),
         }
     }
+}
+
+#[test]
+fn a_failed_handle_has_the_core_retry_rule() {
+    let transient = handle_failed(SendInHandleError::Connect(BrokerError::ConnectionFailed(
+        "refused".to_owned(),
+    )));
+    let permanent = handle_failed(SendInHandleError::NoInstallationTable);
+    assert_eq!(transient.retry, "WHEN_CAUSE_CLEARS");
+    assert_eq!(permanent.retry, "NEVER");
+    assert!(!permanent.message.is_empty());
 }
 
 #[test]
@@ -220,8 +247,35 @@ fn an_unreadable_answer_keeps_its_detail() {
         command_id,
         detail: "answer \"X\"".to_owned(),
     })) {
-        CommandResultRecord::AnswerUnreadable(record) => assert_eq!(record.detail, "answer \"X\""),
+        CommandResultRecord::AnswerUnreadable(record) => {
+            assert_eq!(record.detail, "answer \"X\"");
+            assert!(
+                record.message.contains("answer \"X\""),
+                "{}",
+                record.message
+            );
+        }
         _ => panic!("an unreadable answer gave another record"),
+    }
+}
+
+#[test]
+fn a_failed_read_has_the_core_retry_rule() {
+    let connect = command_result_record(Err(CommandReadError::HandleConnectFailed(
+        CommandReadHandleError::Open(BrokerError::ConnectionFailed("refused".to_owned())),
+    )));
+    match connect {
+        CommandResultRecord::HandleFailed(record) => {
+            assert_eq!(record.retry, "WHEN_CAUSE_CLEARS");
+        }
+        _ => panic!("a refused connect gave another record"),
+    }
+    let settings = command_result_record(Err(CommandReadError::HandleConnectFailed(
+        CommandReadHandleError::Open(BrokerError::InvalidStatus("refused".to_owned())),
+    )));
+    match settings {
+        CommandResultRecord::HandleFailed(record) => assert_eq!(record.retry, "NEVER"),
+        _ => panic!("a refused setting gave another record"),
     }
 }
 
@@ -258,7 +312,10 @@ fn app_database_names_follow_the_core_rule() {
         (0..65).map(|index| format!("db_{index}")).collect(),
     ] {
         match app_databases_check(&names) {
-            AppDatabasesCheck::Refused(record) => assert!(!record.message.is_empty()),
+            AppDatabasesCheck::Refused(record) => {
+                assert!(!record.message.is_empty());
+                assert_eq!(record.code, "HRS-235");
+            }
             AppDatabasesCheck::Accepted(_) => panic!("{names:?} was accepted"),
         }
     }

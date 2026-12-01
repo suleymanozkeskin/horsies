@@ -895,9 +895,10 @@ class _TaskFunctionMembers(Protocol[P, T, C]):
     def send_in(
         self,
         transaction: AppTransaction[BlockingCallerConnection],
+        /,
         *args: P.args,
         **kwargs: P.kwargs,
-    ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
         """Send the task in the caller's open transaction on
         `transaction.connection`: one statement, no commit. Returns
         `Ok(Queued(command_id))`; the task exists once the caller commits,
@@ -908,9 +909,10 @@ class _TaskFunctionMembers(Protocol[P, T, C]):
     async def send_in_async(
         self,
         transaction: AppTransaction[AsyncCallerConnection],
+        /,
         *args: P.args,
         **kwargs: P.kwargs,
-    ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
         """Async variant of send_in() on an async connection of the caller."""
         ...
 
@@ -1161,9 +1163,10 @@ class TaskFunctionWithOptions(Protocol[P, T, C]):
     def send_in(
         self,
         transaction: AppTransaction[BlockingCallerConnection],
+        /,
         *args: P.args,
         **kwargs: P.kwargs,
-    ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
         """send_in() with the options of with_options()."""
         ...
 
@@ -1171,9 +1174,10 @@ class TaskFunctionWithOptions(Protocol[P, T, C]):
     async def send_in_async(
         self,
         transaction: AppTransaction[AsyncCallerConnection],
+        /,
         *args: P.args,
         **kwargs: P.kwargs,
-    ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
         """send_in_async() with the options of with_options()."""
         ...
 
@@ -2621,7 +2625,7 @@ def create_task_wrapper(
         idempotency_key: str | IdempotencyKey | None = None,
         retention: SendRetention = _UNSET_RETENTION,
         delay_seconds: int | None = None,
-    ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
         """One blocking send in the caller's transaction. On a thread that
         runs an event loop it is `TaskSendAsyncContext`: the app's handle
         would block the loop."""
@@ -2655,7 +2659,7 @@ def create_task_wrapper(
         idempotency_key: str | IdempotencyKey | None = None,
         retention: SendRetention = _UNSET_RETENTION,
         delay_seconds: int | None = None,
-    ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+    ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
         """One async send in the caller's transaction."""
         checked = _checked_payload(
             args, kwargs_dict, good_until_override,
@@ -3009,9 +3013,10 @@ def create_task_wrapper(
         def send_in(
             self,
             transaction: AppTransaction[BlockingCallerConnection],
+            /,
             *args: P.args,
             **kwargs: P.kwargs,
-        ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+        ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
             return _send_in_with_options(
                 transaction, args, kwargs, self.good_until,
                 idempotency_key=self.idempotency_key,
@@ -3022,9 +3027,10 @@ def create_task_wrapper(
         async def send_in_async(
             self,
             transaction: AppTransaction[AsyncCallerConnection],
+            /,
             *args: P.args,
             **kwargs: P.kwargs,
-        ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+        ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
             return await _send_in_async_with_options(
                 transaction, args, kwargs, self.good_until,
                 idempotency_key=self.idempotency_key,
@@ -3172,17 +3178,19 @@ def create_task_wrapper(
         def send_in(
             self,
             transaction: AppTransaction[BlockingCallerConnection],
+            /,
             *args: P.args,
             **kwargs: P.kwargs,
-        ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+        ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
             return _send_in_with_options(transaction, args, kwargs, _UNSET)
 
         async def send_in_async(
             self,
             transaction: AppTransaction[AsyncCallerConnection],
+            /,
             *args: P.args,
             **kwargs: P.kwargs,
-        ) -> Result[TaskSendQueued[T, C], TaskSendInError]:
+        ) -> Result[TaskSendQueued[T, C], TaskSendInError[T, C]]:
             return await _send_in_async_with_options(transaction, args, kwargs, _UNSET)
 
         def parse_command_id(

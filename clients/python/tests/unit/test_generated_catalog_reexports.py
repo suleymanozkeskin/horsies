@@ -221,6 +221,32 @@ REEXPORTS: Final[tuple[tuple[type[enum.Enum], type[enum.Enum], tuple[str, ...]],
             'RESULT_NOT_TEXT',
         ),
     ),
+    (
+        horsies.TaskSendInErrorCode,
+        horsies._catalog.send_in.TaskSendInErrorCode,
+        (
+            'SEND_SUPPRESSED',
+            'ASYNC_CONTEXT',
+            'VALIDATION_FAILED',
+            'PAYLOAD_TOO_LARGE',
+            'APP_DATABASE_NOT_DECLARED',
+            'TRANSACTION_NOT_USABLE',
+            'HANDLE_CONNECT_FAILED',
+            'RELEASE_LINE_ADVANCED',
+            'RELEASE_LINE_NOT_YET_ADVANCED',
+            'TRANSACTION_ON_OTHER_DATABASE',
+            'REFUSED',
+            'HORSIES_SCHEMA_MISSING',
+            'RELEASE_LINE_NOT_READ',
+            'STATEMENT_FAILED',
+            'ROW_REFUSED',
+        ),
+    ),
+    (
+        horsies.CommandReadErrorCode,
+        horsies._catalog.send_in.CommandReadErrorCode,
+        ('ASYNC_CONTEXT', 'HANDLE_CONNECT_FAILED', 'READ_FAILED', 'ANSWER_UNREADABLE'),
+    ),
 )
 
 

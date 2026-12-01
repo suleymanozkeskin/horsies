@@ -57,7 +57,7 @@ use crate::operations::schema::{install_operation, schema_status_operation};
 use crate::operations::send_in::{
     app_database_record, command_id_of, first_send_command_id, prepare_send_in_operation,
     send_in_failure_operation, task_send_command_result_operation, AppDatabaseAnswer,
-    DeclaredAppDatabaseRecord,
+    DeclaredAppDatabaseRecord, DriverConnection,
 };
 use crate::operations::stale_claims::requeue_stale_claimed_operation;
 use crate::operations::stale_running::mark_stale_running_operation;
@@ -556,13 +556,16 @@ impl CoreHandle {
 
     /// The send error of a send statement that the caller's driver failed
     /// on `database`, with the SQLSTATE `sql_state` that the driver gave
-    /// (`None`: it gave none). A missing function or table reads the stored
-    /// release line once on the handle. Reads only.
+    /// (`None`: it gave none); `connection_lost` is true when the driver
+    /// reports its connection gone after the error. A missing function or
+    /// table reads the stored release line once on the handle. Reads only.
+    #[pyo3(signature = (database, sql_state, *, connection_lost))]
     fn send_in_failure(
         &self,
         py: Python<'_>,
         database: &Bound<'_, DeclaredAppDatabaseRecord>,
         sql_state: Option<String>,
+        connection_lost: bool,
     ) -> PyResult<Py<PyAny>> {
         let core = checked_core(py)?;
         call_blocking(
@@ -570,16 +573,23 @@ impl CoreHandle {
             core,
             "CoreHandle.send_in_failure",
             CallKind::Read,
-            send_in_failure_operation(self.connection(), database.get().declared(), sql_state),
+            send_in_failure_operation(
+                self.connection(),
+                database.get().declared(),
+                sql_state,
+                DriverConnection::of_lost(connection_lost),
+            ),
         )
     }
 
     /// The awaitable form of `send_in_failure`.
+    #[pyo3(signature = (database, sql_state, *, connection_lost))]
     fn send_in_failure_async<'py>(
         &self,
         py: Python<'py>,
         database: &Bound<'_, DeclaredAppDatabaseRecord>,
         sql_state: Option<String>,
+        connection_lost: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let core = checked_core(py)?;
         call_async(
@@ -587,7 +597,12 @@ impl CoreHandle {
             core,
             "CoreHandle.send_in_failure_async",
             CallKind::Read,
-            send_in_failure_operation(self.connection(), database.get().declared(), sql_state),
+            send_in_failure_operation(
+                self.connection(),
+                database.get().declared(),
+                sql_state,
+                DriverConnection::of_lost(connection_lost),
+            ),
         )
     }
 

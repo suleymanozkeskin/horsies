@@ -19,7 +19,7 @@ Covers cell ``beats-independent-of-task-code/cpu-starve``:
   heartbeat coverage (derived minimum beat count, head gap from attempt start
   to first beat, inter-beat gaps, tail gap from last beat to attempt finish,
   and margin ``W - max_gap_s``, returning ``AMBER`` with
-  ``website/src/content/docs/workers/heartbeats-recovery.md:223`` if
+  ``website/src/content/docs/workers/heartbeats-recovery.md#rule-thresholds-hold-the-heartbeats`` if
   ``max_gap_s >= AMBER_GAP_WINDOW_SHARE * W``).
 
 Heartbeat table clock and retention notes:

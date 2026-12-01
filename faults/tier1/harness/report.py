@@ -35,7 +35,50 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
-DOC_LIMIT_REF_RE: Final = re.compile(r'^[^\s:]+:\d+(?:-\d+)?$')
+DOC_LIMIT_REF_RE: Final = re.compile(r'^(?P<path>[^\s:#]+)#(?P<anchor>[a-z0-9][a-z0-9_-]*)$')
+_MD_FENCE_RE: Final = re.compile(r'^\s*(`{3,}|~{3,})')
+_MD_HEADING_RE: Final = re.compile(r'^(#{1,6})\s+(.+?)\s*#*\s*$')
+
+
+def slugify_markdown_heading(title: str) -> str:
+    """Convert a Markdown heading title to its GitHub/Starlight anchor slug. Pure."""
+    cleaned = re.sub(r'[^\w\s-]', '', title.strip().lower())
+    return re.sub(r'\s', '-', cleaned)
+
+
+def markdown_heading_anchors(text: str) -> dict[str, bool]:
+    """Return ``{anchor: has_non_empty_section_body}`` for every Markdown heading outside code fences. Pure."""
+    lines = text.splitlines()
+    headings: list[tuple[str, int]] = []
+    in_fence = False
+    fence_char = ''
+    fence_len = 0
+
+    for idx, line in enumerate(lines):
+        fence_match = _MD_FENCE_RE.match(line)
+        if fence_match is not None:
+            marker = fence_match.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                in_fence = False
+            continue
+        if in_fence:
+            continue
+        heading_match = _MD_HEADING_RE.match(line)
+        if heading_match is not None:
+            slug = slugify_markdown_heading(heading_match.group(2))
+            if slug:
+                headings.append((slug, idx))
+
+    anchors: dict[str, bool] = {}
+    for pos, (slug, start_idx) in enumerate(headings):
+        end_idx = headings[pos + 1][1] if (pos + 1) < len(headings) else len(lines)
+        has_body = any(lines[i].strip() for i in range(start_idx + 1, end_idx))
+        anchors[slug] = anchors.get(slug, False) or has_body
+    return anchors
 
 
 class Verdict(str, Enum):
@@ -77,8 +120,8 @@ def validate_row_record(entry: RowRecord) -> None:
 
     - ``GREEN``, ``AMBER``, and ``RED`` require a non-empty ``fault_proof``
       naming the external observable that proved the fault hit.
-    - ``AMBER`` additionally requires ``doc_limit_ref`` citing ``path:line``
-      (or ``path:start-end``) in the public docs.
+    - ``AMBER`` additionally requires ``doc_limit_ref`` citing ``path#heading-anchor``
+      in the public docs.
     """
     if not isinstance(entry.verdict, Verdict):
         raise TypeError(
@@ -95,9 +138,9 @@ def validate_row_record(entry: RowRecord) -> None:
         ref = (entry.doc_limit_ref or '').strip()
         if not ref or DOC_LIMIT_REF_RE.fullmatch(ref) is None:
             raise ValueError(
-                f'{entry.row}: AMBER verdict requires doc_limit_ref in "path:line" or '
-                f'"path:start-end" form citing the documentation line that states the '
-                f'limit, got {entry.doc_limit_ref!r} '
+                f'{entry.row}: AMBER verdict requires doc_limit_ref in '
+                f'"path#heading-anchor" form citing the documentation section that '
+                f'states the limit, got {entry.doc_limit_ref!r} '
                 '(undocumented limits must be recorded as RED)',
             )
 

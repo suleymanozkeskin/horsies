@@ -459,6 +459,7 @@ const SEND_IN_FAILURE_OUTCOME: &str = "SendInKeyConflict | SendInClassNotRegiste
 const SEND_IN_FAILURE_PARAMETERS: &[StubParameter] = &[
     positional("database", "DeclaredAppDatabase"),
     positional("sql_state", "str | None"),
+    keyword("connection_lost", "bool"),
 ];
 const COMMAND_RESULT_OUTCOME: &str = "CommandEnqueuedRecord | CommandKeyReplayedRecord | CommandKeyConflictRecord | CommandClassNotRegisteredRecord | CommandPendingRecord | CommandNotRecordedRecord | CommandReadHandleFailedRecord | CommandReadFailedRecord | CommandAnswerUnreadableRecord";
 const TASK_INFO_OUTCOME: &str =
@@ -763,7 +764,7 @@ const CORE_HANDLE_METHODS: &[StubFunction] = &[
         name: "send_in_failure",
         parameters: SEND_IN_FAILURE_PARAMETERS,
         returns: TypeText::Plain(SEND_IN_FAILURE_OUTCOME),
-        doc: "The send error of a send statement that the caller's driver failed on database, with the\nSQLSTATE that the driver gave (None: it gave none). A missing function or table reads the\nstored release line once on the handle. Reads only.",
+        doc: "The send error of a send statement that the caller's driver failed on database, with the\nSQLSTATE that the driver gave (None: it gave none); connection_lost is true when the driver\nreports its connection gone after the error. A missing function or table reads the stored\nrelease line once on the handle. Reads only.",
     },
     StubFunction {
         name: "send_in_failure_async",
@@ -3590,9 +3591,9 @@ const HISTORY_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SendInHandleFailed",
-        doc: "The app's handle could not give what the send needs: the schema install, the client\nfamily check or the installation id. Nothing was sent; the caller's transaction is\nunchanged.",
+        doc: "The app's handle could not give what the send needs: the schema install, the client\nfamily check or the installation id. Nothing was sent; the caller's transaction is\nunchanged. retry is the core's rule.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("message", "str"), property("retryable", "bool")],
+        properties: &[property("message", "str"), RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
@@ -3604,65 +3605,65 @@ const HISTORY_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SendInKeyConflict",
-        doc: "The statement refused the send: the idempotency key holds holder_task_id with another\ncommand. It wrote only its answer.",
+        doc: "The statement refused the command command_id: the idempotency key holds holder_task_id\nwith another command. It wrote only its answer.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("holder_task_id", "uuid.UUID"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("command_id", "uuid.UUID"), property("holder_task_id", "uuid.UUID"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "SendInClassNotRegistered",
-        doc: "The statement refused the send: the database has no retention class class_key. It wrote\nnothing.",
+        doc: "The statement refused the command command_id: the database has no retention class\nclass_key. It wrote nothing.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("class_key", "str"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("command_id", "uuid.UUID"), property("class_key", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "SendInLineAdvanced",
         doc: "The database admits a newer release line than this build's (own_line); stored is the\nstored line as text. missing_function_sql_state is None when the write fence of the\nstatement answered, else the SQLSTATE of the missing function or table.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("stored", "str"), property("own_line", "int"), property("missing_function_sql_state", "str | None"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("stored", "str"), property("own_line", "int"), property("missing_function_sql_state", "str | None"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "SendInLineNotYetAdvanced",
         doc: "The database does not admit this build's release line (own_line) yet; stored is the\nstored line as text. Nothing written.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("stored", "str"), property("own_line", "int"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("stored", "str"), property("own_line", "int"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "SendInOtherInstallation",
         doc: "The statement ran on a horsies database of another installation than the app's handle\n(expected); found is the id that the database holds, or None when it holds no row.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("database", "str"), property("expected", "uuid.UUID"), property("found", "uuid.UUID | None"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("database", "str"), property("expected", "uuid.UUID"), property("found", "uuid.UUID | None"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "SendInSchemaMissing",
         doc: "The database of the caller's transaction has no horsies schema, an older one, or\nsearch_path does not reach it (sql_state). The server aborted the transaction.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("database", "str"), property("sql_state", "str"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("database", "str"), property("sql_state", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "SendInLineNotRead",
-        doc: "The statement met a missing function or table (sql_state), and the read of the stored\nline on the app's handle failed (message). The server aborted the transaction.",
+        doc: "The statement met a missing function or table (sql_state), and the read of the stored\nline on the app's handle failed (message names the cause). The server aborted the\ntransaction.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("database", "str"), property("sql_state", "str"), property("message", "str"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("database", "str"), property("sql_state", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "SendInStatementFailed",
         doc: "The caller's driver failed the statement; sql_state_kind classifies the SQLSTATE that it\ngave.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("database", "str"), property("sql_state_kind", "Literal['DATABASE', 'DATABASE_CODE_ABSENT', 'DATABASE_CODE_MALFORMED', 'NOT_A_DATABASE_ERROR']"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("database", "str"), property("sql_state_kind", "Literal['DATABASE', 'DATABASE_CODE_ABSENT', 'DATABASE_CODE_MALFORMED', 'CONNECTION_LOST', 'NOT_A_DATABASE_ERROR']"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "SendInRowRefused",
         doc: "The row does not fit the statement (detail). The statement may have written.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("database", "str"), property("detail", "str"), TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
+        properties: &[property("database", "str"), property("detail", "str"), MESSAGE_PROPERTY, TRANSACTION_AFTER_PROPERTY, RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
@@ -3709,23 +3710,23 @@ const HISTORY_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "CommandReadHandleFailedRecord",
-        doc: "The app's handle could not connect, or its pools could not be opened again, so the answer\nwas not read. retryable is true when the cause may clear.",
+        doc: "The app's handle could not connect, or its pools could not be opened again, so the answer\nwas not read. retry is the core's rule.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("message", "str"), property("retryable", "bool")],
+        properties: &[property("message", "str"), RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "CommandReadFailedRecord",
-        doc: "The read of the answer failed. retryable is true when the cause may clear.",
+        doc: "The read of the answer failed. retry is the core's rule.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("message", "str"), property("retryable", "bool")],
+        properties: &[property("message", "str"), RETRY_PROPERTY],
         methods: &[],
     },
     StubClass {
         name: "CommandAnswerUnreadableRecord",
         doc: "The stored answer of the command does not decode (detail). Not retryable.",
         constructor: Constructor::NoConstructor,
-        properties: &[property("detail", "str")],
+        properties: &[property("detail", "str"), property("message", "str")],
         methods: &[],
     },
     StubClass {
@@ -3744,9 +3745,9 @@ const HISTORY_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "AppDatabasesRefusedRecord",
-        doc: "The app databases are refused; message names the entry and the rule.",
+        doc: "The app databases are refused; message names the entry and the rule, and code is the\ncore's catalog code of the refusal (HRS-235).",
         constructor: Constructor::NoConstructor,
-        properties: &[property("message", "str")],
+        properties: &[property("message", "str"), property("code", "str")],
         methods: &[],
     },
 ];
@@ -3757,6 +3758,9 @@ const TRANSACTION_AFTER_PROPERTY: StubProperty = StubProperty {
     name: "transaction_after",
     annotation: TypeText::WireValuesOf(<CallerTransactionAfter as CodeEnum>::CATALOG),
 };
+
+/// The core's text of a failed send.
+const MESSAGE_PROPERTY: StubProperty = property("message", "str");
 
 /// The retry rule of a failed send, a `SendInRetry` member.
 const RETRY_PROPERTY: StubProperty = StubProperty {
