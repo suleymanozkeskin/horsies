@@ -23,15 +23,16 @@
 //! (the liveness watch and the runner heartbeat watch of a worker can fail
 //! closed at once), runs no drain and no exit handler: the host's drain runs
 //! at most once, and no two threads run the exit handlers. It waits
-//! [`LATER_EXIT_WAIT`] for the first exit, then ends the process with its
-//! own code at once ([`exit_at_once`]). A later [`exit_after_within`] (the
-//! claim lease of a child) does not wait: it ends the process at once.
+//! [`LATER_EXIT_WAIT`] for the first exit, then ends the process at once
+//! ([`exit_at_once`]) with the code of the first exit, so the exit code is
+//! the first one whichever thread ends the process. A later
+//! [`exit_after_within`] (the claim lease of a child) does not wait: it ends
+//! the process at once, with the code of the first exit too.
 
 use std::fmt;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -49,35 +50,40 @@ const LATER_EXIT_MARGIN: Duration = Duration::from_secs(1);
 /// [`LATER_EXIT_MARGIN`]. Past it the later exit ends the process itself.
 pub(crate) const LATER_EXIT_WAIT: Duration = EXIT_DRAIN_BOUND.saturating_add(LATER_EXIT_MARGIN);
 
-/// Set by the first exit of the process. Process-wide: a process exits once,
-/// whatever value of [`ProcessExit`] the exit comes from.
-static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
+/// The code of the first exit of the process, set by it. Process-wide: a
+/// process exits once, whatever value of [`ProcessExit`] the exit comes
+/// from.
+static FIRST_EXIT_CODE: OnceLock<i32> = OnceLock::new();
 
 /// Which exit of the process a call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExitTurn {
     /// No exit started before: this call ends the process.
     First,
-    /// Another call started the exit of the process.
-    AlreadyEnding,
+    /// Another call started the exit of the process with `first_code`.
+    AlreadyEnding { first_code: i32 },
 }
 
-/// Claim the exit of the process on `started`: the first call is
-/// [`ExitTurn::First`], every later one [`ExitTurn::AlreadyEnding`]. Sets
-/// `started`.
-fn claim_exit(started: &AtomicBool) -> ExitTurn {
-    match started.swap(true, Ordering::AcqRel) {
-        false => ExitTurn::First,
-        true => ExitTurn::AlreadyEnding,
+/// Claim the exit of the process with `code` on `first`: the first call
+/// stores its code and is [`ExitTurn::First`]; every later one is
+/// [`ExitTurn::AlreadyEnding`] with the stored code.
+fn claim_exit(first: &OnceLock<i32>, code: i32) -> ExitTurn {
+    match first.set(code) {
+        Ok(()) => ExitTurn::First,
+        // The set failed, so the cell holds the first code: the closure
+        // never runs.
+        Err(_later) => ExitTurn::AlreadyEnding {
+            first_code: *first.get_or_init(|| code),
+        },
     }
 }
 
-/// A later exit with `code`: wait [`LATER_EXIT_WAIT`] for the first exit to
-/// end the process, then end it at once with `code`. Runs no drain and no
-/// exit handler. Does not return.
-fn wait_for_first_exit(code: i32) -> ! {
+/// A later exit: wait [`LATER_EXIT_WAIT`] for the first exit to end the
+/// process, then end it at once with `first_code`, the code of the first
+/// exit. Runs no drain and no exit handler. Does not return.
+fn wait_for_first_exit(first_code: i32) -> ! {
     thread::sleep(LATER_EXIT_WAIT);
-    exit_at_once(code)
+    exit_at_once(first_code)
 }
 
 const EXIT_DRAIN_THREAD_NAME: &str = "horsies-exit-drain";
@@ -134,9 +140,9 @@ impl ProcessExit {
     /// process drains and ends it; a later call waits for it (see the module
     /// documentation). Does not return.
     pub fn end(&self, code: i32) -> ! {
-        match claim_exit(&EXIT_STARTED) {
+        match claim_exit(&FIRST_EXIT_CODE, code) {
             ExitTurn::First => {}
-            ExitTurn::AlreadyEnding => wait_for_first_exit(code),
+            ExitTurn::AlreadyEnding { first_code } => wait_for_first_exit(first_code),
         }
         match self {
             Self::Standard => std::process::exit(code),
@@ -154,18 +160,18 @@ impl ProcessExit {
 /// a stream. `last_words` that block (a write to a full pipe that nobody
 /// reads) are left at the bound, so the exit comes at most `bound` after
 /// the call. After another exit of the process started, `last_words` do not
-/// run and the process ends at once.
+/// run and the process ends at once with the code of that exit.
 pub(crate) fn exit_after_within(
     last_words: impl FnOnce() + Send + 'static,
     bound: Duration,
     code: i32,
 ) -> ! {
-    match claim_exit(&EXIT_STARTED) {
+    match claim_exit(&FIRST_EXIT_CODE, code) {
         ExitTurn::First => {
             let _spoken = run_within(last_words, bound);
             exit_at_once(code)
         }
-        ExitTurn::AlreadyEnding => exit_at_once(code),
+        ExitTurn::AlreadyEnding { first_code } => exit_at_once(first_code),
     }
 }
 
@@ -371,13 +377,80 @@ mod tests {
     }
 
     /// The first claim of the exit is the first exit; every later claim
-    /// finds the exit started.
+    /// finds the exit started, with the code of the first claim.
     #[test]
-    fn only_the_first_claim_of_the_exit_is_the_first_exit() {
-        let started = AtomicBool::new(false);
-        assert_eq!(claim_exit(&started), ExitTurn::First);
-        assert_eq!(claim_exit(&started), ExitTurn::AlreadyEnding);
-        assert_eq!(claim_exit(&started), ExitTurn::AlreadyEnding);
+    fn only_the_first_claim_of_the_exit_is_the_first_exit_and_keeps_its_code() {
+        let first = OnceLock::new();
+        assert_eq!(claim_exit(&first, 79), ExitTurn::First);
+        assert_eq!(
+            claim_exit(&first, 77),
+            ExitTurn::AlreadyEnding { first_code: 79 }
+        );
+        assert_eq!(
+            claim_exit(&first, 82),
+            ExitTurn::AlreadyEnding { first_code: 79 }
+        );
+    }
+
+    /// Set only in the process that the blocked first exit test starts.
+    const BLOCKED_PROBE_ENV: &str = "HORSIES_TEST_PROCESS_EXIT_BLOCKED_PROBE";
+    const BLOCKED_PROBE_TEST: &str = "process_exit::tests::blocked_first_exit_probe";
+    /// The code of the first exit and of the later one in the blocked
+    /// probe.
+    const BLOCKED_FIRST_CODE: i32 = 74;
+    const BLOCKED_LATER_CODE: i32 = 75;
+    /// How long the exit handler of the blocked probe holds the first
+    /// standard exit: past the wait of the later exit.
+    const BLOCKED_HANDLER_RUN: Duration = Duration::from_secs(10);
+
+    /// An exit handler that blocks the standard exit past the wait of a
+    /// later exit.
+    extern "C" fn blocking_exit_handler() {
+        thread::sleep(BLOCKED_HANDLER_RUN);
+    }
+
+    /// The body of the blocked probe: a standard exit whose exit handler
+    /// blocks, then a later exit with another code on another thread.
+    /// Without the probe variable this test returns at once.
+    #[test]
+    fn blocked_first_exit_probe() {
+        if std::env::var_os(BLOCKED_PROBE_ENV).is_none() {
+            return;
+        }
+        // SAFETY: atexit takes a plain function with no argument; the
+        // handler only sleeps.
+        let registered = unsafe { libc::atexit(blocking_exit_handler) };
+        assert_eq!(registered, 0, "atexit refused the handler");
+        let first = thread::spawn(|| ProcessExit::Standard.end(BLOCKED_FIRST_CODE));
+        // The first exit claims the code before the later one starts.
+        thread::sleep(Duration::from_millis(500));
+        let _later = thread::spawn(|| ProcessExit::Standard.end(BLOCKED_LATER_CODE));
+        let _first = first.join();
+        panic!("no exit ended the process");
+    }
+
+    /// A first exit that its exit handlers hold past the wait of a later
+    /// exit: the later exit ends the process with the code of the first
+    /// exit, not its own, before the handler ends.
+    #[test]
+    fn a_later_exit_ends_the_process_with_the_code_of_the_first_exit() {
+        let started = Instant::now();
+        let status = Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                BLOCKED_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(BLOCKED_PROBE_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("the probe process runs");
+        let ran = started.elapsed();
+        assert_eq!(status.code(), Some(BLOCKED_FIRST_CODE));
+        assert!(ran < BLOCKED_HANDLER_RUN, "{ran:?}");
     }
 
     /// Set only in the process that the racing exit test starts.

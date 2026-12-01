@@ -441,6 +441,52 @@ fn the_decision_puts_the_line_before_the_lock_and_needs_a_held_task_for_79() {
     assert_eq!(within.decide(now()), WatchDecision::WithinBound);
 }
 
+/// The log line of the exit 79 names the time without a confirmed lock and,
+/// once the runner beats started, the time without a covered beat pass
+/// (`uncovered_s`); before that it says `runner_beats = "not started"`.
+#[test]
+fn the_exit_79_line_names_both_clocks_or_that_the_beats_have_not_started() {
+    let capture = crate::test_support::LogCapture::new();
+    let _guard = capture.set_default();
+    let facts = LivenessExitFacts::lock_lost_for_test(
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+        no_held_work(),
+    );
+    let line_start = "worker failed closed: its liveness lock is not held past its regain bound";
+
+    log_lock_lost(&facts, Duration::from_secs(5), "a scripted loss");
+    facts.attach_beat_coverage(
+        crate::worker::runner_beats::BeatCoverageView::covered_at_for_test(
+            Instant::now()
+                .checked_sub(Duration::from_secs(3))
+                .expect("the monotonic clock is past the test's span"),
+        ),
+    );
+    log_lock_lost(&facts, Duration::from_secs(5), "a scripted loss");
+
+    let lines = capture.lines_starting(tracing::Level::ERROR, line_start);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let (before, after) = (&lines[0], &lines[1]);
+    for line in [before, after] {
+        assert_eq!(line.field("exit_code"), Some("79"), "{line:?}");
+        assert_eq!(line.field("unconfirmed_s"), Some("5.0"), "{line:?}");
+    }
+    assert_eq!(
+        before.field("runner_beats"),
+        Some("not started"),
+        "{before:?}"
+    );
+    assert_eq!(before.field("uncovered_s"), None, "{before:?}");
+    let uncovered: f64 = after
+        .field("uncovered_s")
+        .expect("the line names the runner-beat clock")
+        .parse()
+        .expect("a number of seconds");
+    assert!(uncovered >= 3.0, "{uncovered}");
+    assert_eq!(after.field("runner_beats"), None, "{after:?}");
+}
+
 /// The worker fails closed by the same flag with which its peers recover
 /// the RUNNING rows of a gone owner, and the production bounds hold the
 /// probe interval well inside the regain bound.

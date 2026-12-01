@@ -1518,6 +1518,15 @@ pub(crate) fn end_lock_lost(
     unconfirmed: Duration,
     cause: &str,
 ) -> ! {
+    log_lock_lost(facts, unconfirmed, cause);
+    kill_then_end(facts, exit, LIVENESS_LOCK_LOST_EXIT_CODE)
+}
+
+/// The log line of the exit 79: the time without a confirmed lock
+/// (`unconfirmed_s`), and the time without a covered runner-beat pass
+/// (`uncovered_s`), or `runner_beats = "not started"` before the runner
+/// beats started.
+fn log_lock_lost(facts: &LivenessExitFacts, unconfirmed: Duration, cause: &str) {
     let regain_bound_s = facts.rule.regain_bound.as_secs_f64();
     let unconfirmed_s = unconfirmed.as_secs_f64();
     match facts.beats_uncovered(Instant::now()) {
@@ -1542,7 +1551,6 @@ pub(crate) fn end_lock_lost(
              that still runs",
         ),
     }
-    kill_then_end(facts, exit, LIVENESS_LOCK_LOST_EXIT_CODE)
 }
 
 /// The database moved past the worker's release line while it ran

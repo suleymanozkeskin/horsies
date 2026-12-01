@@ -888,6 +888,13 @@ impl BeatCoverageView {
     pub(crate) fn uncovered(&self, now: Instant) -> Duration {
         now.saturating_duration_since(self.0.read().covered_at)
     }
+
+    /// A coverage whose newest covered pass started at `covered_at`, for a
+    /// test.
+    #[cfg(test)]
+    pub(crate) fn covered_at_for_test(covered_at: Instant) -> Self {
+        Self(SharedCoverage::new(covered_at))
+    }
 }
 
 /// The coverage that the writer and the cancel router record and the

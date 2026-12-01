@@ -1240,6 +1240,24 @@ async fn exit_order_probe() {
             );
             (launched, None)
         }
+        Some("line-advanced") => {
+            let facts = LivenessExitFacts::without_exits_for_test(held_work);
+            let past = crate::broker::release_line::ReleaseLine::from_stored(
+                crate::broker::release_line::RELEASE_LINE.as_sql() + 1,
+            )
+            .expect("a line above this build's line");
+            facts
+                .line_for_test()
+                .note(crate::broker::release_line::LineStage::Settled { line: past });
+            let launched = launch_after_liveness(
+                refusing_pool(),
+                &live,
+                recovery_on(SHORT_WINDOW),
+                INTERVAL,
+                facts,
+            );
+            (launched, None)
+        }
         Some("line-during-grace") => {
             let facts = LivenessExitFacts::without_exits_for_test(held_work);
             let liveness_watch = spawn_watch_for_test(facts.clone(), ProcessExit::Standard);
@@ -1293,6 +1311,57 @@ fn beats_that_fail_closed_with_the_liveness_lock_lost_end_the_process_with_79() 
     let (code, ran) = run_order_probe("lock-lost");
     assert_eq!(code, Some(LIVENESS_LOCK_LOST_EXIT_CODE));
     assert!(ran < FAIL_CLOSED_EXIT_GRACE, "{ran:?}");
+}
+
+/// The fixed exit order: when the beats fail closed after the line watch saw
+/// the database move past the worker's line, the process ends with 82 at
+/// once, not 1 after the stop nor 77 after the grace.
+#[test]
+fn beats_that_fail_closed_after_the_line_moved_past_end_the_process_with_82() {
+    let (code, ran) = run_order_probe("line-advanced");
+    assert_eq!(code, Some(RELEASE_LINE_SUPERSEDED_EXIT_CODE));
+    assert!(ran < FAIL_CLOSED_EXIT_GRACE, "{ran:?}");
+}
+
+/// An idle worker past both bounds (no beat pass covered, the liveness lock
+/// lost past its regain bound, no task held) takes the path of the beats:
+/// it asks for the stop and waits its grace. It never exits 79: a 79 here
+/// would end the test process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_worker_past_both_bounds_takes_the_beat_path_and_never_exits_79() {
+    let live = LiveDispatches::default();
+    let worker_stop = CancellationToken::new();
+    let beats_cancel = CancellationToken::new();
+    let fail_closed_stop = FailClosedStop::new(worker_stop.clone());
+    let (watch, writer) = launch_with_writer(
+        INTERVAL,
+        recovery_on(SHORT_WINDOW),
+        live.clone(),
+        beats_cancel.clone(),
+        fail_closed_stop.clone(),
+        LivenessExitFacts::lock_lost_for_test(
+            ORDER_UNCONFIRMED,
+            ORDER_REGAIN_BOUND,
+            HeldWork::of_dispatches_for_test(live.clone()),
+        ),
+        ProcessExit::Standard,
+        // A writer that never covers a pass: the watchdog sees the beats
+        // overdue, as after a pause of the process.
+        |_coverage| std::future::pending::<()>(),
+    )
+    .expect("the watchdog thread starts");
+    let launched = Launched {
+        watch,
+        writer,
+        beats_cancel,
+        worker_stop,
+        fail_closed_stop,
+    };
+
+    let cause = launched.failed_closed().await;
+
+    assert!(cause.contains("no runner heartbeat landed"), "{cause}");
+    launched.stop().await;
 }
 
 /// The grace of the beats does not hold back the exit 82: after the beats
