@@ -13,6 +13,7 @@ Two timing profiles are supported via ``FAULT_PROFILE``:
 from __future__ import annotations
 
 import os
+import urllib.parse
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal
@@ -44,8 +45,19 @@ ProfileName = Literal['fast', 'default-bounds']
 DEFAULT_DB_URL: Final = (
     'postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_default'
 )
-LIVENESS_REGAIN_BOUND_S: Final = 60.0
-OWNER_GONE_SPAN_S: Final = 75.0
+# Mirror core/src/worker/liveness.rs, ride_through.rs, core/src/db/listener.rs, and url.rs.
+# Guarded against drift by core::worker::liveness::ride_through::tests::
+# tier1_fault_harness_profiles_match_core_bounds.
+LIVENESS_PROBE_INTERVAL_MS: Final = 5_000
+SESSION_CONNECTS_PER_REGAIN: Final = 2
+DEFAULT_CONNECT_TIMEOUT_MS: Final = 10_000
+SESSION_LOCK_RECONNECT_LIMIT_MS: Final = 5_000
+SESSION_LOCK_STATEMENT_BOUND_MS: Final = 5_000
+OWNER_GONE_MARGIN_MS: Final = 15_000
+# Reaper-side compiled constant until the liveness row records each worker's regain bound
+# (core/src/worker/liveness.rs:71,80; core/src/worker/recovery.rs:1241).
+REAPER_OWNER_GONE_SPAN_S: Final = 75.0
+ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +120,94 @@ class ProfileTiming:
     @property
     def check_interval_s(self) -> float:
         return self.check_interval_ms / 1000.0
+
+    @property
+    def crashed_worker_recovery_grace_s(self) -> float:
+        return self.crashed_worker_recovery_grace_ms / 1000.0
+
+    @property
+    def effective_connect_timeout_ms(self) -> int:
+        """Single-host session connect timeout in ms (defaults to 10 s in core/src/db/url.rs)."""
+        return (
+            self.connect_timeout_s * 1_000
+            if self.connect_timeout_s is not None
+            else DEFAULT_CONNECT_TIMEOUT_MS
+        )
+
+    @property
+    def effective_connect_timeout_s(self) -> float:
+        """Single-host session connect timeout in seconds."""
+        return self.effective_connect_timeout_ms / 1000.0
+
+    @property
+    def regain_overhead_ms(self) -> int:
+        """Single-host regain overhead ``O`` in ms (``core/src/worker/liveness/ride_through.rs``)."""
+        return (
+            LIVENESS_PROBE_INTERVAL_MS
+            + SESSION_CONNECTS_PER_REGAIN * self.effective_connect_timeout_ms
+            + SESSION_LOCK_RECONNECT_LIMIT_MS
+            + SESSION_LOCK_STATEMENT_BOUND_MS
+        )
+
+    @property
+    def regain_overhead_s(self) -> float:
+        """Single-host regain overhead ``O`` in seconds."""
+        return self.regain_overhead_ms / 1000.0
+
+    @property
+    def liveness_regain_bound_ms(self) -> int:
+        """Derived worker liveness regain bound ``RB = T + O`` in ms."""
+        return self.outage_tolerance_ms + self.regain_overhead_ms
+
+    @property
+    def liveness_regain_bound_s(self) -> float:
+        """Derived worker liveness regain bound ``RB = T + O`` in seconds."""
+        return self.liveness_regain_bound_ms / 1000.0
+
+    @property
+    def owner_gone_span_ms(self) -> int:
+        """Derived worker owner-gone span ``RB + OWNER_GONE_MARGIN`` in ms."""
+        return self.liveness_regain_bound_ms + OWNER_GONE_MARGIN_MS
+
+    @property
+    def owner_gone_span_s(self) -> float:
+        """Derived worker owner-gone span ``RB + OWNER_GONE_MARGIN`` in seconds."""
+        return self.owner_gone_span_ms / 1000.0
+
+    @property
+    def liveness_fail_closed_isolated(self) -> bool:
+        """Whether liveness exit-79 is deterministically isolated from runner-heartbeat fail-closed.
+
+        Liveness probes every 5 s (firing at ``[RB - 5, RB]``) while runner heartbeats beat every
+        ``I`` (firing at ``[W - I, W]``). When ``W == RB`` (as in ``fast``: 25 s == 25 s), a probe
+        that confirmed more recently than the last beat lets the heartbeat watchdog fire first,
+        empty ``LiveDispatches``, and exit 1/77 instead of 79. Requiring ``W - I > RB`` (computed
+        in exact integer milliseconds as ``running_stale_threshold_ms > 2 * (I + RB)``) isolates
+        exit 79 without phase-alignment races.
+        """
+        return self.running_stale_threshold_ms > 2 * (
+            self.runner_heartbeat_interval_ms + self.liveness_regain_bound_ms
+        )
+
+    def liveness_bounds_note(self) -> str:
+        """Human-readable summary of derived worker bounds and the reaper owner-gone constant."""
+        isolation = (
+            'isolated'
+            if self.liveness_fail_closed_isolated
+            else 'not isolated from runner-heartbeat fail-closed (W - I <= RB)'
+        )
+        return (
+            f'Profile {self.name}: derived worker regain_bound={self.liveness_regain_bound_s:g}s, '
+            f'worker owner_gone_span={self.owner_gone_span_s:g}s, '
+            f'fail_closed_window={self.fail_closed_window_s:g}s, '
+            f'runner_heartbeat={self.runner_heartbeat_s:g}s '
+            f'(liveness exit-79 {isolation}); reaper compiled '
+            f'OWNER_GONE_SPAN={REAPER_OWNER_GONE_SPAN_S:g}s '
+            '(core/src/worker/liveness.rs:71,80; core/src/worker/recovery.rs:1241). '
+            'Until the reaper reads each owner\'s recorded bound, default-bounds L7 expects '
+            'reaper-before-worker overlap (worker RB=95s > reaper OWNER_GONE_SPAN=75s, a 20s '
+            'window), so a RED there reflects that known product interim rather than a harness bug.'
+        )
 
 
 FAST_TIMING: Final = ProfileTiming(
@@ -181,6 +281,107 @@ def with_connect_timeout(url: str, seconds: int | None) -> str:
         return url
     separator = '&' if '?' in url else '?'
     return f'{url}{separator}connect_timeout={seconds}'
+
+
+def resolve_effective_session_url(
+    timing: ProfileTiming,
+    *,
+    db_url: str | None = None,
+    session_db_url: str | None = None,
+) -> str:
+    """Resolve the session URL a worker/runner uses for ``timing`` (including ``connect_timeout``)."""
+    raw_db = db_url if db_url is not None else os.environ.get('FAULT_DB_URL', DEFAULT_DB_URL)
+    raw_session = (
+        session_db_url
+        if session_db_url is not None
+        else os.environ.get('FAULT_SESSION_DB_URL', '')
+    )
+    chosen = raw_session if raw_session else raw_db
+    return with_connect_timeout(chosen, timing.connect_timeout_s)
+
+
+def validate_session_url_for_profile(
+    url: str,
+    timing: ProfileTiming,
+    *,
+    source: str = 'session_url',
+) -> None:
+    """Validate that ``url`` has exactly one host and matches ``timing.connect_timeout_s``.
+
+    The harness derives single-host ``regain_overhead`` / ``regain_bound`` from ``timing``,
+    while core multiplies ``connect_timeout`` by the URL's host count. Raising ``ValueError``
+    at startup fails the row with ``SETUP_FAILED`` rather than silently miscalibrating L7.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ACCEPTED_PG_SCHEMES:
+        raise ValueError(
+            f'{source} (profile={timing.name!r}) must use postgresql:// or postgres:// scheme, '
+            f'got {parsed.scheme!r}',
+        )
+
+    authority_hostspec = parsed.netloc.rsplit('@', 1)[-1]
+    query_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+
+    query_host_params = [v for k, v in query_pairs if k == 'host']
+    if len(query_host_params) > 1:
+        raise ValueError(
+            f'{source} (profile={timing.name!r}) repeats the query parameter "host"',
+        )
+    if authority_hostspec and query_host_params:
+        raise ValueError(
+            f'{source} (profile={timing.name!r}) sets hosts in both authority and query "host"',
+        )
+
+    raw_hosts = authority_hostspec if authority_hostspec else (
+        query_host_params[0] if query_host_params else ''
+    )
+    if not raw_hosts:
+        raise ValueError(
+            f'{source} (profile={timing.name!r}) names no host; expected exactly 1 host',
+        )
+    host_entries = raw_hosts.split(',')
+    if len(host_entries) != 1 or not host_entries[0].strip():
+        raise ValueError(
+            f'{source} (profile={timing.name!r}) lists {len(host_entries)} hosts; '
+            'Tier 1 profile bounds assume exactly 1 host (core scales by connect_timeout x host_count)',
+        )
+    entry = host_entries[0]
+    if entry.startswith('['):
+        if ']' not in entry or entry[1:entry.index(']')].strip() == '':
+            raise ValueError(
+                f'{source} (profile={timing.name!r}) has a malformed IPv6 host entry',
+            )
+    else:
+        host_only = entry.split(':', 1)[0]
+        if not host_only.strip():
+            raise ValueError(
+                f'{source} (profile={timing.name!r}) has an empty host entry',
+            )
+
+    ct_values = [v for k, v in query_pairs if k == 'connect_timeout']
+    if len(ct_values) > 1:
+        raise ValueError(
+            f'{source} (profile={timing.name!r}) repeats the query parameter "connect_timeout"',
+        )
+    if timing.connect_timeout_s is None:
+        if ct_values:
+            raise ValueError(
+                f'{source} (profile={timing.name!r}) sets connect_timeout={ct_values[0]!r}; '
+                'expected connect_timeout to be absent so core default (10s) applies',
+            )
+        return
+
+    if not ct_values:
+        raise ValueError(
+            f'{source} (profile={timing.name!r}) omits connect_timeout; '
+            f'expected connect_timeout={timing.connect_timeout_s}',
+        )
+    ct_raw = ct_values[0]
+    if not (ct_raw.isascii() and ct_raw.isdigit()) or int(ct_raw) != timing.connect_timeout_s:
+        raise ValueError(
+            f'{source} (profile={timing.name!r}) has connect_timeout={ct_raw!r}; '
+            f'expected connect_timeout={timing.connect_timeout_s}',
+        )
 
 
 def fault_worker_profiles(timing: ProfileTiming) -> dict[str, WorkerProfile]:
