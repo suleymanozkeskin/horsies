@@ -81,6 +81,12 @@ OPTIONAL_CLIENT_SERVICES: Final[tuple[str, ...]] = (
     'worker-ts',
     'reaper-ts',
     'client-ts',
+    'web-python',
+    'metrics-python',
+    'web-rust',
+    'metrics-rust',
+    'web-ts',
+    'metrics-ts',
 )
 DIRECT_NETWORK_SERVICES: Final[tuple[str, ...]] = (
     'worker-direct',
@@ -756,6 +762,7 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy.ensure_proxy('worker-pg', listen='0.0.0.0:15432', upstream='postgres:5432')
     toxiproxy.ensure_proxy('producer-pg', listen='0.0.0.0:15433', upstream='postgres:5432')
     toxiproxy.ensure_proxy('worker-session-pg', listen='0.0.0.0:15434', upstream='postgres:5432')
+    toxiproxy.ensure_proxy('web-pg', listen='0.0.0.0:15435', upstream='postgres:5432')
 
     check_report = instance.app.check(live=False)
     assert not check_report.refusals, (

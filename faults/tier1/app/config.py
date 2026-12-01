@@ -58,6 +58,8 @@ OWNER_GONE_MARGIN_MS: Final = 15_000
 # (core/src/worker/liveness.rs:71,80; core/src/worker/recovery.rs:1241).
 REAPER_OWNER_GONE_SPAN_S: Final = 75.0
 ACCEPTED_PG_SCHEMES: Final[frozenset[str]] = frozenset({'postgresql', 'postgres'})
+WEB_POOL_TIMEOUT_FAST_S: Final = 5
+WEB_POOL_TIMEOUT_DEFAULT_S: Final = 30
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,6 +432,23 @@ def fault_worker_profiles(timing: ProfileTiming) -> dict[str, WorkerProfile]:
     }
 
 
+def resolve_web_pool_timeout_s(timing: ProfileTiming) -> int:
+    """Resolve ``pool_timeout_seconds`` for monitoring web/metrics services under ``timing``. Pure."""
+    return WEB_POOL_TIMEOUT_DEFAULT_S if timing.name == 'default-bounds' else WEB_POOL_TIMEOUT_FAST_S
+
+
+def _resolve_pool_timeout_override(timing: ProfileTiming) -> int | None:
+    raw = os.environ.get('FAULT_POOL_TIMEOUT_S', '').strip()
+    if raw:
+        val = int(raw)
+        if val < 0:
+            raise ValueError(f'FAULT_POOL_TIMEOUT_S must be non-negative, got {raw!r}')
+        return val
+    if os.environ.get('FAULT_WEB_MODE', '').strip() == '1':
+        return resolve_web_pool_timeout_s(timing)
+    return None
+
+
 def build_app_config(
     *,
     db_url: str | None = None,
@@ -438,6 +457,7 @@ def build_app_config(
     pool_pre_ping: bool = True,
     pool_size: int = 5,
     max_overflow: int = 5,
+    pool_timeout_seconds: int | None = None,
 ) -> AppConfig:
     """Build an ``AppConfig`` for the Tier 1 harness without altering product code."""
     timing = load_profile_timing(profile_name)
@@ -454,20 +474,27 @@ def build_app_config(
         timing.connect_timeout_s,
     ) if (session_db_url or os.environ.get('FAULT_SESSION_DB_URL', '')) else ''
 
-
     session_db = (
         SessionDatabaseSeparate(url=SecretStr(resolved_session_url))
         if resolved_session_url and resolved_session_url != resolved_db_url
         else SessionDatabaseSameAsDatabaseUrl()
     )
 
-    database = PostgresConfig(
-        database_url=SecretStr(resolved_db_url),
-        session_database=session_db,
-        pool_pre_ping=pool_pre_ping,
-        pool_size=pool_size,
-        max_overflow=max_overflow,
+    resolved_pool_timeout = (
+        pool_timeout_seconds
+        if pool_timeout_seconds is not None
+        else _resolve_pool_timeout_override(timing)
     )
+    pg_kwargs: dict[str, object] = {
+        'database_url': SecretStr(resolved_db_url),
+        'session_database': session_db,
+        'pool_pre_ping': pool_pre_ping,
+        'pool_size': pool_size,
+        'max_overflow': max_overflow,
+    }
+    if resolved_pool_timeout is not None:
+        pg_kwargs['pool_timeout_seconds'] = resolved_pool_timeout
+    database = PostgresConfig(**pg_kwargs)  # type: ignore[arg-type]
 
     if timing.name == 'default-bounds':
         return AppConfig(

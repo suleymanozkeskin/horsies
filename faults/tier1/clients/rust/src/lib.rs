@@ -19,9 +19,9 @@ use horsies::monitoring::{
 };
 use horsies::{
     blocking_task, task, AppConfig, ByteSize, ChildPreload, CustomErrorCode, Horsies, HorsiesError,
-    IsolatedChildren, KeyHorizon, OutageTolerance, RecoveryConfig, RetryPolicy, SessionDatabase,
-    SharedAsyncChildren, SharedThreadChildren, TaskError, TaskFunction, TaskOutcome, TaskRuntime,
-    WaitLimit, WorkerProfile,
+    IsolatedChildren, KeyHorizon, OutageTolerance, RecoveryConfig, RetryPolicy, SchemaMode,
+    SessionDatabase, SharedAsyncChildren, SharedThreadChildren, TaskError, TaskFunction,
+    TaskOutcome, TaskRuntime, WaitLimit, WorkerProfile,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
@@ -725,7 +725,30 @@ pub struct FaultApp {
         TaskFunction<fault_l5_zombie_shared_thread::Input, AttemptOutcomePayload, FaultTaskCode>,
 }
 
-pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError> {
+const WEB_POOL_TIMEOUT_FAST_S: u32 = 5;
+const WEB_POOL_TIMEOUT_DEFAULT_S: u32 = 30;
+
+fn resolve_pool_timeout_override(is_default_bounds: bool) -> Option<u32> {
+    if let Ok(raw) = std::env::var("FAULT_POOL_TIMEOUT_S") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.parse::<u32>().ok();
+        }
+    }
+    if std::env::var("FAULT_WEB_MODE")
+        .ok()
+        .is_some_and(|v| v.trim() == "1")
+    {
+        return Some(if is_default_bounds {
+            WEB_POOL_TIMEOUT_DEFAULT_S
+        } else {
+            WEB_POOL_TIMEOUT_FAST_S
+        });
+    }
+    None
+}
+
+fn build_app_config(db_url_override: Option<&str>) -> AppConfig {
     let profile_raw = std::env::var("FAULT_PROFILE").unwrap_or_else(|_| "fast".to_owned());
     let is_default_bounds = profile_raw.trim().eq_ignore_ascii_case("default-bounds");
     let connect_timeout_s = if is_default_bounds { None } else { Some(1) };
@@ -760,6 +783,9 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
     config.database.pool_size = 5;
     config.database.max_overflow = 5;
     config.database.pool_pre_ping = true;
+    if let Some(pool_timeout) = resolve_pool_timeout_override(is_default_bounds) {
+        config.database.pool_timeout_seconds = pool_timeout;
+    }
     config.database.session_database =
         if !resolved_session_url.is_empty() && resolved_session_url != resolved_db_url {
             SessionDatabase::Separate {
@@ -815,6 +841,16 @@ pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError
             },
         ),
     ]);
+    config
+}
+
+pub fn build_observe_only_app(db_url_override: Option<&str>) -> Result<Horsies, HorsiesError> {
+    let config = build_app_config(db_url_override);
+    Ok(Horsies::with_schema_mode(config, SchemaMode::ObserveOnly)?)
+}
+
+pub fn build_app(db_url_override: Option<&str>) -> Result<FaultApp, HorsiesError> {
+    let config = build_app_config(db_url_override);
 
     let mut app = Horsies::new(config)?;
     let healthcheck = fault_healthcheck::register(&mut app)?;

@@ -3055,11 +3055,31 @@ note = "Planned fault row B4 (scale host) not built yet"
 cell = "web-under-db-failure/db-stop"
 guarantee = "web-under-db-failure"
 client = "python"
-runner = "missing"
-id = "L15"
+runner = "harness-row"
+id = "L15-python"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Planned fault row L15 (gha host) not built yet"
+note = "Python FastAPI web mount + horsies metrics collector under db.refuse and db.pause"
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "rust"
+runner = "harness-row"
+id = "L15-rust"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "Rust axum web mount + horsies metrics collector under db.refuse and db.pause"
+
+[[entry]]
+cell = "web-under-db-failure/db-stop"
+guarantee = "web-under-db-failure"
+client = "typescript"
+runner = "harness-row"
+id = "L15-ts"
+requires = ["docker-toxiproxy"]
+kind = "ROW"
+note = "TypeScript createMonitoringHandler web mount + horsies metrics collector under db.refuse and db.pause"
 
 [[entry]]
 cell = "web-under-db-failure/mapping"

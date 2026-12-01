@@ -2237,3 +2237,211 @@ def decide_l45_verdict(obs: L45Observation) -> VerdictDecision:
             all_doc_limit_refs=(L45_DOC_LIMIT_REF,),
         )
     return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)
+
+
+# --------------------------------------------------------------------------- #
+# L15: Mounted monitoring web UI & fleet collector under db.refuse and db.pause
+# --------------------------------------------------------------------------- #
+
+
+class L15FaultMechanism(str, Enum):
+    """Database outage injection mechanism exercised by L15."""
+
+    REFUSE = 'refuse'
+    PAUSE = 'pause'
+
+
+@dataclass(frozen=True, slots=True)
+class L15HttpRequestObservation:
+    """Observed HTTP result and runner-monotonic latency of one monitoring API request."""
+
+    route: str
+    method: str
+    status_code: int | None
+    elapsed_s: float
+    timed_out: bool = False
+    transport_error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class L15ColdBootObservation:
+    """Cold-started web mount against an unreachable database (``db.refuse``)."""
+
+    proxy_disabled_proven: bool
+    meta_status_code: int | None
+    meta_schema_state: str | None
+    meta_actions: str | None
+    meta_disabled_reason: str | None
+    meta_base_path: str | None
+    read_status_code: int | None
+    read_elapsed_s: float | None
+    read_upper_bound_s: float
+    recovered_meta_schema_state: str | None
+    recovered_meta_actions: str | None
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L15FaultSubcaseObservation:
+    """Warm mounted web UI and standalone fleet collector under ``db.refuse`` or ``db.pause``."""
+
+    mechanism: L15FaultMechanism
+    fault_proven_at_source: bool
+    pre_fault_backends_connected: bool
+    web_requests: tuple[L15HttpRequestObservation, ...]
+    request_upper_bound_s: float
+    meta_status_during_fault: int | None
+    meta_schema_state_during_fault: str | None
+    web_metrics_status: int | None
+    web_metrics_elapsed_s: float | None
+    web_metrics_upper_bound_s: float
+    web_metrics_failed_queries_count: int
+    expected_fleet_queries: int
+    collector_running_during_fault: bool
+    collector_status_during_fault: int | None
+    collector_failed_queries_during_fault: int
+    collector_errors_delta: int
+    collector_stale_gauge_absent: bool
+    web_running_after_fault: bool
+    collector_running_after_fault: bool
+    post_recovery_read_status: int | None
+    post_recovery_meta_schema_state: str | None
+    post_recovery_collector_failed_queries: int
+    post_recovery_collector_schema_gauge_present: bool
+    setup_failed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class L15Observation:
+    """Combined per-client L15 observation across cold-boot, ``db.refuse``, and ``db.pause``."""
+
+    client: str
+    cold_boot: L15ColdBootObservation | None
+    refuse: L15FaultSubcaseObservation | None
+    pause: L15FaultSubcaseObservation | None
+    cleanup_failed: bool = False
+
+
+def _evaluate_l15_cold_boot(c: L15ColdBootObservation | None) -> tuple[Verdict, str | None]:
+    if c is None or c.setup_failed:
+        return Verdict.SETUP_FAILED, None
+    # INCONCLUSIVE before RED: fault did not hold or no HTTP answer arrived from server.
+    if (
+        not c.proxy_disabled_proven
+        or c.meta_status_code is None
+        or c.meta_schema_state == 'MATCH'
+        or c.read_status_code == 200
+    ):
+        return Verdict.INCONCLUSIVE, None
+
+    frag = (
+        f'cold_boot:proxy_disabled=True,'
+        f'meta={c.meta_status_code}/{c.meta_schema_state}/{c.meta_actions}/'
+        f'{c.meta_disabled_reason},'
+        f'read={c.read_status_code}@{c.read_elapsed_s}s,'
+        f'recovered={c.recovered_meta_schema_state}/{c.recovered_meta_actions}'
+    )
+    ok = (
+        c.meta_status_code == 200
+        and c.meta_schema_state == 'UNKNOWN'
+        and c.meta_actions == 'DISABLED'
+        and c.meta_disabled_reason == 'SCHEMA_UNKNOWN'
+        and c.meta_base_path == '/monitoring'
+        and c.read_status_code == 503
+        and c.read_elapsed_s is not None
+        and 0.0 <= c.read_elapsed_s <= c.read_upper_bound_s
+        and c.recovered_meta_schema_state == 'MATCH'
+        and c.recovered_meta_actions == 'ENABLED'
+    )
+    return (Verdict.GREEN if ok else Verdict.RED), frag
+
+
+def _evaluate_l15_fault_subcase(
+    sub: L15FaultSubcaseObservation | None,
+) -> tuple[Verdict, str | None]:
+    if sub is None or sub.setup_failed:
+        return Verdict.SETUP_FAILED, None
+    if (
+        not sub.fault_proven_at_source
+        or not sub.pre_fault_backends_connected
+        or not sub.web_requests
+        or sub.expected_fleet_queries <= 0
+    ):
+        return Verdict.INCONCLUSIVE, None
+    # If any read/action request succeeded (HTTP 200) or returned 409 (DB answered
+    # ALREADY_TERMINAL on cancel) during the fault, the DB outage did not hold.
+    if any(r.status_code in (200, 409) for r in sub.web_requests):
+        return Verdict.INCONCLUSIVE, None
+
+    statuses = [r.status_code for r in sub.web_requests]
+    max_req_s = round(max(r.elapsed_s for r in sub.web_requests), 3)
+    frag = (
+        f'{sub.mechanism.value}:fault_proven=True,'
+        f'statuses={statuses},max_req_s={max_req_s}<={sub.request_upper_bound_s:g}s,'
+        f'meta={sub.meta_status_during_fault}/{sub.meta_schema_state_during_fault},'
+        f'web_metrics={sub.web_metrics_status}@{sub.web_metrics_elapsed_s}s'
+        f'(failed={sub.web_metrics_failed_queries_count}/{sub.expected_fleet_queries}),'
+        f'collector_alive={sub.collector_running_during_fault}/{sub.collector_running_after_fault},'
+        f'collector_failed={sub.collector_failed_queries_during_fault}/{sub.expected_fleet_queries},'
+        f'collector_err_delta={sub.collector_errors_delta},'
+        f'recovered_read={sub.post_recovery_read_status},'
+        f'recovered_collector_failed={sub.post_recovery_collector_failed_queries}'
+    )
+
+    requests_ok = all(
+        (not r.timed_out)
+        and r.transport_error is None
+        and r.status_code == 503
+        and 0.0 <= r.elapsed_s <= sub.request_upper_bound_s
+        for r in sub.web_requests
+    )
+    meta_ok = (
+        sub.meta_status_during_fault == 200
+        and sub.meta_schema_state_during_fault in ('MATCH', 'UNKNOWN')
+    )
+    web_metrics_ok = (
+        sub.web_metrics_status == 200
+        and sub.web_metrics_elapsed_s is not None
+        and 0.0 <= sub.web_metrics_elapsed_s <= sub.web_metrics_upper_bound_s
+        and sub.web_metrics_failed_queries_count == sub.expected_fleet_queries
+    )
+    collector_fault_ok = (
+        sub.collector_running_during_fault
+        and sub.collector_status_during_fault == 200
+        and sub.collector_failed_queries_during_fault == sub.expected_fleet_queries
+        and sub.collector_errors_delta >= sub.expected_fleet_queries
+        and sub.collector_stale_gauge_absent
+    )
+    recovery_ok = (
+        sub.web_running_after_fault
+        and sub.collector_running_after_fault
+        and sub.post_recovery_read_status == 200
+        and sub.post_recovery_meta_schema_state == 'MATCH'
+        and sub.post_recovery_collector_failed_queries == 0
+        and sub.post_recovery_collector_schema_gauge_present
+    )
+    ok = requests_ok and meta_ok and web_metrics_ok and collector_fault_ok and recovery_ok
+    return (Verdict.GREEN if ok else Verdict.RED), frag
+
+
+def decide_l15_verdict(obs: L15Observation) -> VerdictDecision:
+    """Decide per-client L15 verdict across cold-boot, ``db.refuse``, and ``db.pause``. Pure.
+
+    Evaluates every subcase independently so a proven RED in one subcase is never
+    hidden by an INCONCLUSIVE or SETUP_FAILED in a sibling subcase, and cleanup
+    errors never hide a proven RED.
+    """
+    cold_v, cold_frag = _evaluate_l15_cold_boot(obs.cold_boot)
+    refuse_v, refuse_frag = _evaluate_l15_fault_subcase(obs.refuse)
+    pause_v, pause_frag = _evaluate_l15_fault_subcase(obs.pause)
+    proof_parts = [p for p in (cold_frag, refuse_frag, pause_frag) if p is not None]
+    proof = f'client={obs.client};' + ';'.join(proof_parts) if proof_parts else None
+
+    verdicts = (cold_v, refuse_v, pause_v)
+    if Verdict.RED in verdicts:
+        return VerdictDecision(verdict=Verdict.RED, fault_proof=proof)
+    if obs.cleanup_failed or Verdict.SETUP_FAILED in verdicts:
+        return VerdictDecision(verdict=Verdict.SETUP_FAILED, fault_proof=proof)
+    if Verdict.INCONCLUSIVE in verdicts:
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, fault_proof=proof)
+    return VerdictDecision(verdict=Verdict.GREEN, fault_proof=proof)

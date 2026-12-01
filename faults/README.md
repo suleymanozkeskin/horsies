@@ -5,7 +5,7 @@ Reproducible black-box fault-injection suite for Horsies durability and recovery
 ## Scope
 
 The Compose stack runs one PostgreSQL instance, Toxiproxy (`worker-pg`, `worker-session-pg`,
-and `producer-pg`), and isolated worker containers (`init: true`) on a private Docker
+`producer-pg`, and `web-pg`), and isolated worker containers (`init: true`) on a private Docker
 Compose network with **zero host port bindings** and **no privileged network
 operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 
@@ -19,6 +19,7 @@ operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 | L7 | Network blackhole (Toxiproxy `timeout=0` on worker + session proxies) and frozen PostgreSQL server (`docker pause postgres`) | Python | Yes (`default-bounds`) |
 | L9 | Downstream `reset_peer` on producer `send()` (9A keyed+resend, 9B unkeyed+resend, 9C negative control) | Python | No |
 | L10 | Poison task (`os._exit(1)`) with `max_retries=20` | Python | No |
+| L15-python / L15-rust / L15-ts | Mounted monitoring web UI (`/monitoring`) and standalone `horsies metrics` fleet collector under cold-boot `db.refuse`, warm `db.refuse` (`web-pg` disabled), and `db.pause` (`docker pause postgres`) — proves HTTP 503 on retryable DB errors, bounded request latency, `schema_state != ABSENT`, zero DDL, and fleet collector survival & recovery | Python, Rust, TypeScript | No |
 | L16 | `pg_terminate_backend` on verified `LISTEN` backend + isolated beat-miss fallback (session proxy disabled) | Python | No |
 | L17 | `LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE` held past fail-closed window | Python | Yes |
 | L36 | Downstream `reset_peer` on worker finalize bursts (`ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD`, 64-row batch) and multi-mode diamond workflow phase-2 replies | Python | No |

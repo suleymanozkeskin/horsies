@@ -3387,3 +3387,229 @@ def test_decide_l44_socket_verdict(overrides: dict[str, Any], expected: Verdict)
         assert 'write_detect_s=30.25' in decision.fault_proof
         assert 'write_conn_err=True' in decision.fault_proof
         assert 'write_sock_gone=True' in decision.fault_proof
+
+
+def test_parse_fleet_metrics_healthy_and_failed() -> None:
+    from faults.tier1.harness.metrics import FLEET_QUERY_NAMES, parse_fleet_metrics
+
+    healthy_lines = [
+        '# HELP horsies_exporter_collect_failed 1 when the last read failed.',
+        '# TYPE horsies_exporter_collect_failed gauge',
+        *[f'horsies_exporter_collect_failed{{query="{q}"}} 0' for q in FLEET_QUERY_NAMES],
+        'horsies_schema_version 1016',
+    ]
+    healthy = parse_fleet_metrics('\n'.join(healthy_lines))
+    assert healthy.healthy_queries_count == 7
+    assert healthy.failed_queries_count == 0
+    assert healthy.total_errors == 0
+    assert healthy.schema_version_present is True
+    assert healthy.schema_version_value == 1016
+
+    failed_lines = [
+        *[f'horsies_exporter_collect_failed{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
+        *[f'horsies_exporter_collect_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
+    ]
+    failed = parse_fleet_metrics('\n'.join(failed_lines))
+    assert failed.failed_queries_count == 7
+    assert failed.healthy_queries_count == 0
+    assert failed.total_errors == 14
+    assert failed.schema_version_present is False
+    assert failed.schema_version_value is None
+
+
+def test_l15_derived_bounds_and_pool_timeout_parity() -> None:
+    from faults.tier1.app.config import (
+        DEFAULT_BOUNDS_TIMING,
+        FAST_TIMING,
+        WEB_POOL_TIMEOUT_DEFAULT_S,
+        WEB_POOL_TIMEOUT_FAST_S,
+    )
+    from faults.tier1.tests.test_l15_web_under_db_failure import derive_l15_bounds
+
+    fast = derive_l15_bounds(FAST_TIMING)
+    assert fast.pool_timeout_s == WEB_POOL_TIMEOUT_FAST_S == 5
+    assert fast.connect_timeout_s == 1.0
+    assert fast.cancel_bound_s == 1.0
+    assert fast.pause_request_upper_bound_s == pytest.approx(15.0)
+    assert fast.refuse_request_upper_bound_s == pytest.approx(14.0)
+
+    default_b = derive_l15_bounds(DEFAULT_BOUNDS_TIMING)
+    assert default_b.pool_timeout_s == WEB_POOL_TIMEOUT_DEFAULT_S == 30
+    assert default_b.connect_timeout_s == 10.0
+    assert default_b.cancel_bound_s == 5.0
+    assert default_b.pause_request_upper_bound_s == pytest.approx(44.0)
+
+    # Guard web pool-timeout parity across Rust and TypeScript fault apps.
+    rust_src = (TIER1_DIR / 'clients' / 'rust' / 'src' / 'lib.rs').read_text(encoding='utf-8')
+    ts_src = (TIER1_DIR / 'clients' / 'typescript' / 'app.ts').read_text(encoding='utf-8')
+    assert f'WEB_POOL_TIMEOUT_FAST_S: u32 = {WEB_POOL_TIMEOUT_FAST_S};' in rust_src
+    assert f'WEB_POOL_TIMEOUT_DEFAULT_S: u32 = {WEB_POOL_TIMEOUT_DEFAULT_S};' in rust_src
+    assert f'WEB_POOL_TIMEOUT_FAST_S = {WEB_POOL_TIMEOUT_FAST_S};' in ts_src
+    assert f'WEB_POOL_TIMEOUT_DEFAULT_S = {WEB_POOL_TIMEOUT_DEFAULT_S};' in ts_src
+
+
+def _sample_l15_base() -> tuple[Any, Any, Any]:
+    from faults.tier1.harness.verdicts import (
+        L15ColdBootObservation,
+        L15FaultMechanism,
+        L15FaultSubcaseObservation,
+        L15HttpRequestObservation,
+    )
+
+    cold = L15ColdBootObservation(
+        proxy_disabled_proven=True,
+        meta_status_code=200,
+        meta_schema_state='UNKNOWN',
+        meta_actions='DISABLED',
+        meta_disabled_reason='SCHEMA_UNKNOWN',
+        meta_base_path='/monitoring',
+        read_status_code=503,
+        read_elapsed_s=0.12,
+        read_upper_bound_s=14.0,
+        recovered_meta_schema_state='MATCH',
+        recovered_meta_actions='ENABLED',
+    )
+    reqs = (
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=503, elapsed_s=0.1),
+        L15HttpRequestObservation(route='/monitoring/api/tasks/1', method='GET', status_code=503, elapsed_s=0.11),
+        L15HttpRequestObservation(route='/monitoring/api/workers', method='GET', status_code=503, elapsed_s=0.12),
+        L15HttpRequestObservation(route='/monitoring/api/tasks/1/cancel', method='POST', status_code=503, elapsed_s=0.13),
+    )
+    refuse = L15FaultSubcaseObservation(
+        mechanism=L15FaultMechanism.REFUSE,
+        fault_proven_at_source=True,
+        pre_fault_backends_connected=True,
+        web_requests=reqs,
+        request_upper_bound_s=14.0,
+        meta_status_during_fault=200,
+        meta_schema_state_during_fault='MATCH',
+        web_metrics_status=200,
+        web_metrics_elapsed_s=0.25,
+        web_metrics_upper_bound_s=20.0,
+        web_metrics_failed_queries_count=7,
+        expected_fleet_queries=7,
+        collector_running_during_fault=True,
+        collector_status_during_fault=200,
+        collector_failed_queries_during_fault=7,
+        collector_errors_delta=7,
+        collector_stale_gauge_absent=True,
+        web_running_after_fault=True,
+        collector_running_after_fault=True,
+        post_recovery_read_status=200,
+        post_recovery_meta_schema_state='MATCH',
+        post_recovery_collector_failed_queries=0,
+        post_recovery_collector_schema_gauge_present=True,
+    )
+    pause = replace(
+        refuse,
+        mechanism=L15FaultMechanism.PAUSE,
+        request_upper_bound_s=15.0,
+        web_metrics_elapsed_s=14.5,
+        web_metrics_upper_bound_s=26.0,
+    )
+    return cold, refuse, pause
+
+
+@pytest.mark.parametrize(
+    ('case_id', 'cold_patch', 'refuse_patch', 'pause_patch', 'cleanup_failed', 'expected'),
+    [
+        ('green', {}, {}, {}, False, Verdict.GREEN),
+        ('cold_none', None, {}, {}, False, Verdict.SETUP_FAILED),
+        ('refuse_none', {}, None, {}, False, Verdict.SETUP_FAILED),
+        ('pause_none', {}, {}, None, False, Verdict.SETUP_FAILED),
+        ('cold_setup_failed', {'setup_failed': True}, {}, {}, False, Verdict.SETUP_FAILED),
+        ('refuse_setup_failed', {}, {'setup_failed': True}, {}, False, Verdict.SETUP_FAILED),
+        ('pause_setup_failed', {}, {}, {'setup_failed': True}, False, Verdict.SETUP_FAILED),
+        ('cleanup_failed_overrides_green', {}, {}, {}, True, Verdict.SETUP_FAILED),
+        ('cleanup_failed_does_not_hide_red', {'meta_schema_state': 'ABSENT'}, {}, {}, True, Verdict.RED),
+        ('cold_proxy_not_disabled', {'proxy_disabled_proven': False}, {}, {}, False, Verdict.INCONCLUSIVE),
+        ('cold_meta_missing', {'meta_status_code': None}, {}, {}, False, Verdict.INCONCLUSIVE),
+        ('cold_fault_did_not_hold_match', {'meta_schema_state': 'MATCH'}, {}, {}, False, Verdict.INCONCLUSIVE),
+        ('cold_fault_did_not_hold_read_200', {'read_status_code': 200}, {}, {}, False, Verdict.INCONCLUSIVE),
+        ('refuse_fault_not_proven', {}, {'fault_proven_at_source': False}, {}, False, Verdict.INCONCLUSIVE),
+        ('refuse_not_connected_before', {}, {'pre_fault_backends_connected': False}, {}, False, Verdict.INCONCLUSIVE),
+        ('refuse_empty_requests', {}, {'web_requests': ()}, {}, False, Verdict.INCONCLUSIVE),
+        ('pause_fault_not_proven', {}, {}, {'fault_proven_at_source': False}, False, Verdict.INCONCLUSIVE),
+        ('cold_reports_absent_red', {'meta_schema_state': 'ABSENT'}, {}, {}, False, Verdict.RED),
+        ('cold_read_500_red', {'read_status_code': 500}, {}, {}, False, Verdict.RED),
+        ('cold_read_timeout_red', {'read_status_code': None, 'read_elapsed_s': 24.0}, {}, {}, False, Verdict.RED),
+        ('cold_read_over_bound_red', {'read_elapsed_s': 20.0}, {}, {}, False, Verdict.RED),
+        ('cold_never_recovered_red', {'recovered_meta_schema_state': 'UNKNOWN'}, {}, {}, False, Verdict.RED),
+        ('refuse_meta_absent_red', {}, {'meta_schema_state_during_fault': 'ABSENT'}, {}, False, Verdict.RED),
+        ('refuse_web_metrics_500_red', {}, {'web_metrics_status': 500}, {}, False, Verdict.RED),
+        ('refuse_web_metrics_over_bound_red', {}, {'web_metrics_elapsed_s': 30.0}, {}, False, Verdict.RED),
+        ('refuse_web_metrics_partial_failed_red', {}, {'web_metrics_failed_queries_count': 5}, {}, False, Verdict.RED),
+        ('refuse_collector_crashed_red', {}, {'collector_running_during_fault': False}, {}, False, Verdict.RED),
+        ('refuse_collector_stale_gauge_present_red', {}, {'collector_stale_gauge_absent': False}, {}, False, Verdict.RED),
+        ('refuse_collector_no_error_increment_red', {}, {'collector_errors_delta': 0}, {}, False, Verdict.RED),
+        ('refuse_web_restarted_or_dead_red', {}, {'web_running_after_fault': False}, {}, False, Verdict.RED),
+        ('refuse_post_recovery_read_503_red', {}, {'post_recovery_read_status': 503}, {}, False, Verdict.RED),
+        ('refuse_post_recovery_collector_stuck_red', {}, {'post_recovery_collector_failed_queries': 1}, {}, False, Verdict.RED),
+        ('pause_red_not_hidden_by_refuse_inconclusive', {}, {'fault_proven_at_source': False}, {'collector_running_after_fault': False}, False, Verdict.RED),
+        ('refuse_red_not_hidden_by_pause_setup_failed', {}, {'post_recovery_meta_schema_state': 'UNKNOWN'}, {'setup_failed': True}, False, Verdict.RED),
+    ],
+    ids=lambda val: val if isinstance(val, str) else '',
+)
+def test_decide_l15_verdict_cases(
+    case_id: str,
+    cold_patch: dict[str, Any] | None,
+    refuse_patch: dict[str, Any] | None,
+    pause_patch: dict[str, Any] | None,
+    cleanup_failed: bool,
+    expected: Verdict,
+) -> None:
+    from faults.tier1.harness.verdicts import L15Observation, decide_l15_verdict
+
+    cold_ok, refuse_ok, pause_ok = _sample_l15_base()
+    dec = decide_l15_verdict(
+        L15Observation(
+            client='python',
+            cold_boot=None if cold_patch is None else replace(cold_ok, **cold_patch),
+            refuse=None if refuse_patch is None else replace(refuse_ok, **refuse_patch),
+            pause=None if pause_patch is None else replace(pause_ok, **pause_patch),
+            cleanup_failed=cleanup_failed,
+        ),
+    )
+    assert dec.verdict is expected, f'{case_id}: got {dec}'
+    if expected is Verdict.GREEN:
+        assert dec.fault_proof is not None
+        assert 'client=python;' in dec.fault_proof
+        assert 'cold_boot:' in dec.fault_proof
+        assert 'refuse:' in dec.fault_proof
+        assert 'pause:' in dec.fault_proof
+    if case_id == 'cleanup_failed_overrides_green':
+        assert dec.fault_proof is not None
+
+
+def test_decide_l15_request_edge_cases() -> None:
+    from faults.tier1.harness.verdicts import (
+        L15HttpRequestObservation,
+        L15Observation,
+        decide_l15_verdict,
+    )
+
+    cold_ok, refuse_ok, pause_ok = _sample_l15_base()
+
+    # A 200 or 409 during fault means DB answered -> fault didn't hold -> INCONCLUSIVE.
+    for leak_status in (200, 409):
+        leaked = replace(
+            refuse_ok,
+            web_requests=(
+                L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=leak_status, elapsed_s=0.1),
+            ),
+        )
+        assert decide_l15_verdict(
+            L15Observation(client='rust', cold_boot=cold_ok, refuse=leaked, pause=pause_ok),
+        ).verdict is Verdict.INCONCLUSIVE
+
+    # HTTP 500, timeout, transport error, or latency over bound during fault -> RED.
+    for bad_req in (
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=500, elapsed_s=0.1),
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=None, elapsed_s=25.0, timed_out=True, transport_error='timeout'),
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=None, elapsed_s=0.2, transport_error='connection reset'),
+        L15HttpRequestObservation(route='/monitoring/api/tasks', method='GET', status_code=503, elapsed_s=20.0),
+    ):
+        bad_pause = replace(pause_ok, web_requests=(bad_req,))
+        assert decide_l15_verdict(
+            L15Observation(client='typescript', cold_boot=cold_ok, refuse=refuse_ok, pause=bad_pause),
+        ).verdict is Verdict.RED

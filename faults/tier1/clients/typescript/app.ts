@@ -30,9 +30,26 @@ const DEFAULT_DB_URL =
   "postgresql://horsies:horsies@postgres:5432/horsies_faults_ts?application_name=fault_ts_default";
 const DEFAULT_SHARED_DIR = "/fault-shared";
 const GATE_POLL_MS = 20;
+const WEB_POOL_TIMEOUT_FAST_S = 5;
+const WEB_POOL_TIMEOUT_DEFAULT_S = 30;
 // Matches Python faults/tier1/app/instance.py::L5_SHARED_TIMEOUT_MS (600 s),
 // strictly exceeding the default-bounds L5 hold window (420 s).
 const L5_SHARED_TIMEOUT_MS = 600_000;
+
+function resolvePoolTimeoutOverride(isDefaultBounds: boolean): number | undefined {
+  const raw = process.env["FAULT_POOL_TIMEOUT_S"]?.trim();
+  if (raw && raw.length > 0) {
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new Error(`bad FAULT_POOL_TIMEOUT_S: ${JSON.stringify(raw)}`);
+    }
+    return parsed;
+  }
+  if (process.env["FAULT_WEB_MODE"]?.trim() === "1") {
+    return isDefaultBounds ? WEB_POOL_TIMEOUT_DEFAULT_S : WEB_POOL_TIMEOUT_FAST_S;
+  }
+  return undefined;
+}
 
 export interface NormalizedAttempt {
   readonly attempt: number;
@@ -410,6 +427,7 @@ export function buildApp(dbUrlOverride?: string): Result<Horsies, string> {
     },
   };
 
+  const poolTimeoutSeconds = resolvePoolTimeoutOverride(isDefaultBounds);
   const baseConfig: HorsiesConfig = {
     databaseOutageTolerance: tolerance,
     // A keyed send of a fault row and its resend fit in one day.
@@ -420,6 +438,7 @@ export function buildApp(dbUrlOverride?: string): Result<Horsies, string> {
       poolPrePing: true,
       poolSize: 5,
       maxOverflow: 5,
+      ...(poolTimeoutSeconds !== undefined ? { poolTimeoutSeconds } : {}),
     },
     workerProfiles,
     tasks: ALL_TASKS,
