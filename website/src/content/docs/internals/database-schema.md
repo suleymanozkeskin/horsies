@@ -1,7 +1,7 @@
 ---
 title: Database Schema
 section: shared
-summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1013).
+summary: PostgreSQL tables for live tasks, the task-history archive, workflows, heartbeats, worker states, and schedules (migration chain 1000 to 1016).
 related: [../../configuration/broker-config]
 tags: [internals, database, schema, PostgreSQL, task-history]
 ---
@@ -28,6 +28,7 @@ The schema is a chain of migrations. Each migration runs in its own transaction,
 | 1013 | `core/migrations/1013_installation.sql` | The installation id: the table `horsies_installation` (one row, an id from `gen_random_uuid()`) and its reset (`horsies_reset_installation`) |
 | 1014 | `core/migrations/1014_key_horizon.sql` | The key horizon: `horsies_key_reservation_claim` and the CHECK `horsies_key_reservations_window_range` admit a reservation window up to 1825 days (the CHECK added `NOT VALID`) |
 | 1015 | `core/migrations/1015_key_horizon_validate.sql` | Validates the CHECK `horsies_key_reservations_window_range` of 1014, in its own transaction |
+| 1016 | `core/migrations/1016_release_unstarted_attempt.sql` | The release of an attempt whose child ran no task code: `horsies_release_unstarted_attempt` returns the row to `PENDING` in its class from `CLAIMED` (`RELEASED_CLAIMED`) or from `RUNNING` with no finalizing marker (`RELEASED_STARTED`) at the caller's owner and claim generation, with no attempt row and the retry count kept; any other row is `NOT_HELD` |
 
 The files of migration 1000:
 

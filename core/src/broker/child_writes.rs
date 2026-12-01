@@ -5,7 +5,7 @@
 //!
 //! | Write | Bound | Python |
 //! |---|---|---|
-//! | one start attempt: the start, its miss path, the release after a failed start | [`START_ATTEMPT_BOUND`] | `RUNNING_ATTEMPT_TIMEOUT_S` |
+//! | one start attempt: the start and its miss path | [`START_ATTEMPT_BOUND`] | `RUNNING_ATTEMPT_TIMEOUT_S` |
 //! | the finalizing marker | [`FINALIZING_MARKER_BOUND`] | `FINALIZING_MARKER_TIMEOUT_S` |
 //!
 //! Within the bound of its write, each checkout waits at most
@@ -40,8 +40,8 @@ pub const CHILD_WRITE_CHECKOUT_WAIT: Duration = Duration::from_secs(30);
 pub const CHILD_STATEMENT_BOUND: Duration = Duration::from_secs(10);
 
 /// The bound of one start attempt: the wait for a connection and the
-/// statements (Python `RUNNING_ATTEMPT_TIMEOUT_S`). The start, its miss
-/// path and the release of the claim after a failed start share it.
+/// statements (Python `RUNNING_ATTEMPT_TIMEOUT_S`). The start and its miss
+/// path share it.
 pub const START_ATTEMPT_BOUND: Duration =
     CHILD_WRITE_CHECKOUT_WAIT.saturating_add(CHILD_STATEMENT_BOUND);
 

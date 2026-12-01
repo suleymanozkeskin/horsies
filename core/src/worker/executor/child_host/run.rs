@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde_json::value::RawValue;
@@ -12,14 +13,14 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use super::host::ChildApp;
-use super::link::FrameWriter;
+use super::host_core::CORE_STOPPED_FLUSH_BOUND;
+use super::link::{Flushed, FrameWriter};
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
 use super::role::as_blocking_body;
 use super::run_work::{in_blocking_run, RunCancelSignal};
 use crate::broker::child_writes::PRE_START_CONFIRM_ATTEMPTS;
 use crate::broker::claims::{
-    release_claims_within, start_attempt as start_statement, ReleaseBatch, ReleaseClaims,
-    ReleaseOutcome, ReleasePlacement, RunWorkflow, StartAttempt, StartMiss, StartOutcome,
+    start_attempt as start_statement, RunWorkflow, StartAttempt, StartMiss, StartOutcome,
 };
 use crate::broker::workflow_stop_before_start::stop_before_start;
 use crate::broker::{BrokerError, OrphanSelfHeal, PostgresBroker, PrestartExpiry, StopBeforeStart};
@@ -32,9 +33,7 @@ use crate::core::task::fn_trait::{RawTaskResult, RegisteredTask, TaskModule};
 use crate::core::task::result::TaskResult;
 use crate::db::WorkDeadline;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
-use crate::worker::execution::{
-    build_task_input, mark_task_finalizing, phase_retry_delay, FinalizingMark,
-};
+use crate::worker::execution::{build_task_input, mark_task_finalizing, FinalizingMark};
 use crate::worker::executor::protocol::{
     FailureDetail, ResultEnvelopeText, RunEnd, StopReason, StoredOptionsRefusal, TaskInputText,
     MAX_BODY_BYTES,
@@ -86,11 +85,37 @@ pub(super) enum Started {
         workflow: RunWorkflow,
     },
     Stopped(StopReason),
+    /// The start statement failed with an error that no resend clears: a
+    /// defect. The caller ends the child ([`flush_for_start_defect`],
+    /// [`exit_for_start_defect`]).
+    Defect(StartDefect),
 }
 
-/// Sends of the release of a claim after a database error of the start, the
-/// first included.
-const START_RELEASE_SENDS: u32 = 3;
+/// A start statement that failed with an error that no resend clears: an
+/// answer that does not decode, a row outside the function's contract, or
+/// a refusal that the same statement meets again. The start may have
+/// committed, so the row may be RUNNING. The child ends with
+/// [`CHILD_DEFECT_EXIT_CODE`] and sends no frame for the run: the worker
+/// reads the lost child as a crash and records the attempt
+/// `WORKER_CRASHED` under the retry policy of the task (a row that is
+/// still CLAIMED goes back to the queue in the same statement). A release
+/// with no attempt charged would take the row again at once, with no
+/// bound.
+pub(super) struct StartDefect {
+    pub(super) task_id: Uuid,
+    pub(super) error: BrokerError,
+}
+
+/// The exit code of a child that met a defect in its own code (Python
+/// `CHILD_DEFECT_EXIT_CODE`). It is not a code of the protocol: the worker
+/// reads the end as a lost child, and each run that the child held takes
+/// the crashed-child path.
+const CHILD_DEFECT_EXIT_CODE: i32 = 1;
+
+/// The longest wait for the frames queued before the end of a child that
+/// met a defect: the bound of the end after a stopped host core, for the
+/// same local socket.
+const DEFECT_FLUSH_BOUND: Duration = CORE_STOPPED_FLUSH_BOUND;
 
 /// What the path of a missed start ended with.
 enum MissedStart {
@@ -106,18 +131,22 @@ enum MissedStart {
 /// runner beat and, for a workflow task, its node. A miss runs the path of
 /// its reason (`after_missed_start`) and the run ends before any task code.
 /// A workflow resumed before the abandon starts the task again, at most
-/// [`PRE_START_CONFIRM_ATTEMPTS`] times; then the claim is left to its lease
-/// (`OWNERSHIP_UNCONFIRMED`).
+/// [`PRE_START_CONFIRM_ATTEMPTS`] times; then the run ends
+/// `OWNERSHIP_UNCONFIRMED`.
 ///
 /// Each attempt has its deadline ([`WorkDeadline::start_attempt`], Python
-/// `RUNNING_ATTEMPT_TIMEOUT_S`): the start, its miss path and the release
-/// below end by it, and a statement past it gets a cancel request, so the
-/// start does not commit after the bound. One attempt takes at most
+/// `RUNNING_ATTEMPT_TIMEOUT_S`): the start and its miss path end by it, and
+/// a statement past it gets a cancel request, so the start does not commit
+/// after the bound. One attempt takes at most
 /// [`crate::broker::child_writes::START_ATTEMPT_END`].
 ///
-/// A database error of the start or of its miss path, a cancel at the bound
-/// included, releases the claim with the fenced release in the time left of
-/// the attempt, and the run ends `OWNERSHIP_UNCONFIRMED`.
+/// A failed start statement ends by its error ([`start_failed`]): an error
+/// that may clear (a lost reply, a cancel at the bound, a failed checkout)
+/// ends the run `OWNERSHIP_UNCONFIRMED`; any other error is
+/// [`Started::Defect`]. A database error of the miss path ends the run
+/// `OWNERSHIP_UNCONFIRMED`: the miss wrote no RUNNING row. The child sends
+/// no write after a failed start: the worker releases the unstarted attempt
+/// of an `OWNERSHIP_UNCONFIRMED` stop, from CLAIMED or from RUNNING.
 pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> Started {
     let command = StartAttempt::of_process(
         facts.task_id,
@@ -155,7 +184,7 @@ pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> St
             Ok(StartOutcome::Missed(miss)) => {
                 after_missed_start(context, facts, miss, deadline).await
             }
-            Err(error) => Err(error),
+            Err(error) => return start_failed(facts.task_id, error),
         };
         match missed {
             Ok(MissedStart::Stop(reason)) => return Started::Stopped(reason),
@@ -163,10 +192,10 @@ pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> St
             Err(error) => {
                 tracing::error!(
                     task_id = %facts.task_id,
-                    "Failed to transition task {} to RUNNING: {error}",
+                    "Failed to transition task {} to RUNNING: the path after the missed start \
+                     failed: {error}",
                     facts.task_id,
                 );
-                release_after_start_error(context, facts, deadline).await;
                 return Started::Stopped(StopReason::OwnershipUnconfirmed);
             }
         }
@@ -174,10 +203,63 @@ pub(super) async fn start_attempt(context: &HostContext, facts: &RunFacts) -> St
     tracing::warn!(
         task_id = %facts.task_id,
         "Task {} workflow was resumed on each of {PRE_START_CONFIRM_ATTEMPTS} start attempts; \
-         leaving the claim to its lease",
+         the worker releases the claim",
         facts.task_id,
     );
     Started::Stopped(StopReason::OwnershipUnconfirmed)
+}
+
+/// The end of a start statement of `task_id` that failed with `error`, by
+/// whether a resend can clear it ([`BrokerError::is_retryable`]):
+///
+/// - It can (a lost reply, a cancel at the bound, a failed checkout): the
+///   start is unconfirmed, the run ends `OWNERSHIP_UNCONFIRMED`, and the
+///   worker releases the unstarted attempt. Logs an error.
+/// - It cannot: [`Started::Defect`].
+fn start_failed(task_id: Uuid, error: BrokerError) -> Started {
+    match error.is_retryable() {
+        true => {
+            tracing::error!(
+                task_id = %task_id,
+                "Failed to transition task {task_id} to RUNNING: {error}",
+            );
+            Started::Stopped(StopReason::OwnershipUnconfirmed)
+        }
+        false => Started::Defect(StartDefect { task_id, error }),
+    }
+}
+
+/// Before the end of this child after the start defect `defect`: log the
+/// task and the error, and wait for the frames queued before this call, at
+/// most [`DEFECT_FLUSH_BOUND`]. The caller then ends the child
+/// ([`exit_for_start_defect`]).
+pub(super) async fn flush_for_start_defect(context: &HostContext, defect: &StartDefect) {
+    tracing::error!(
+        task_id = %defect.task_id,
+        error = %defect.error,
+        "the start of task {} failed with an error that no resend clears: {}; the child ends \
+         with exit code {CHILD_DEFECT_EXIT_CODE}, and the worker records the attempt \
+         WORKER_CRASHED under the retry policy of the task",
+        defect.task_id,
+        defect.error,
+    );
+    match tokio::time::timeout(DEFECT_FLUSH_BOUND, context.writer.flush()).await {
+        Ok(Flushed::Written) => {}
+        // The writer thread exits the process when its write fails.
+        Ok(Flushed::WriterGone) => {}
+        Err(_elapsed) => tracing::warn!(
+            "the frames of a child that met a start defect were not written within {} ms; the \
+             child exits",
+            DEFECT_FLUSH_BOUND.as_millis(),
+        ),
+    }
+}
+
+/// End this child after a start defect, with [`CHILD_DEFECT_EXIT_CODE`],
+/// through the exit of the app. Sends no frame for the run. Does not
+/// return.
+pub(super) fn exit_for_start_defect(context: &HostContext) -> ! {
+    context.app.exit.end(CHILD_DEFECT_EXIT_CODE)
 }
 
 /// The path of a start that missed, by its reason (Python
@@ -301,91 +383,6 @@ fn node_not_linked(facts: &RunFacts) -> MissedStart {
         facts.task_id,
     );
     MissedStart::Stop(StopReason::NodeNotLinked)
-}
-
-/// Release the claim of a start that failed with a database error, at once,
-/// with the fenced release in its class (owner rule "Database error at the
-/// start"). A row the start set RUNNING before its reply was lost answers
-/// `NotHeld` and is left to stale recovery. An error that may clear sends the
-/// release again, at most [`START_RELEASE_SENDS`] sends in all.
-///
-/// Every send ends by `deadline`, the deadline of the start attempt, and
-/// no send or wait starts past it. A release that fails, or that has no
-/// time left, leaves the claim to the worker: its outcome writer releases
-/// the claim of an `OWNERSHIP_UNCONFIRMED` stop, and the claim lease
-/// returns the row otherwise.
-async fn release_after_start_error(
-    context: &HostContext,
-    facts: &RunFacts,
-    deadline: WorkDeadline,
-) {
-    let batch = match ReleaseBatch::new(&[(facts.task_id, facts.claimed_at)]) {
-        Ok(batch) => batch,
-        Err(refused) => unreachable!("one claim is a valid release batch: {refused}"),
-    };
-    let command = ReleaseClaims {
-        worker_id: facts.worker_id.clone(),
-        batch,
-        placement: ReleasePlacement::SameClass,
-    };
-    for send in 1..=START_RELEASE_SENDS {
-        let sent = match context.broker.core_pools_for_write() {
-            Ok((open, _write)) => {
-                release_claims_within(
-                    open.main(),
-                    context.broker.statement_log(),
-                    &command,
-                    deadline,
-                )
-                .await
-            }
-            Err(error) => Err(error),
-        };
-        match sent {
-            Ok(outcomes) => {
-                let released = matches!(outcomes.as_slice(), [(_, ReleaseOutcome::Released)]);
-                tracing::warn!(
-                    task_id = %facts.task_id,
-                    released,
-                    "the claim of a start that failed went back to the queue when held",
-                );
-                return;
-            }
-            Err(error) if error.is_retryable() && send < START_RELEASE_SENDS => {
-                let delay = std::time::Duration::from_secs_f64(phase_retry_delay(send));
-                match deadline.left() {
-                    Some(left) if left > delay => {
-                        tracing::warn!(
-                            task_id = %facts.task_id,
-                            send,
-                            error = %error,
-                            "the release after a failed start failed: {error}; sending it again",
-                        );
-                        tokio::time::sleep(delay).await;
-                    }
-                    Some(_) | None => {
-                        tracing::error!(
-                            task_id = %facts.task_id,
-                            send,
-                            error = %error,
-                            "the release after a failed start failed and the start attempt has \
-                             no time left: {error}; the worker releases the claim",
-                        );
-                        return;
-                    }
-                }
-            }
-            Err(error) => {
-                tracing::error!(
-                    task_id = %facts.task_id,
-                    error = %error,
-                    "the release after a failed start failed: {error}; the worker releases the \
-                     claim",
-                );
-                return;
-            }
-        }
-    }
 }
 
 /// The finalizing marker of a run that set its row RUNNING, within
