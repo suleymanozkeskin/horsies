@@ -43,6 +43,14 @@
 //!   itself: no body runs past the moment at which the reaper may recover
 //!   its row, also when this process is stopped (SIGSTOP) and no watchdog
 //!   thread runs.
+//! - On Linux the watchdog with stale running recovery on also sees a host
+//!   suspend: the boot clock moved more than the monotonic clock between
+//!   two watches (the `suspend` module). The beat writer then runs one pass
+//!   at once, and when the boot-clock time since the coverage is past the
+//!   window, a pass that started after the suspend must be confirmed within
+//!   the resume check bound ([`resume_check_bound`]), or the worker fails
+//!   closed. The windows stay on the monotonic clock. Other platforms see
+//!   no suspend ([`MonotonicOnlyCause`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -57,6 +65,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
+use crate::broker::child_writes::CANCELLED_WRITE_END;
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::run_claim_states::{LostEvidence, RunClaim};
@@ -359,7 +368,7 @@ pub struct BeatMisses {
 /// Dropped unconfirmed, it counts for nothing.
 pub struct PassCoverage {
     coverage: SharedCoverage,
-    counts_from: Instant,
+    times: PassTimes,
 }
 
 impl PassCoverage {
@@ -367,7 +376,28 @@ impl PassCoverage {
     /// sent got its beat, or the claim state of each miss was read. A
     /// coverage that a later pass moved further stays.
     pub fn confirm(self) {
-        self.coverage.record_confirmed(self.counts_from);
+        self.coverage.record_confirmed(self.times);
+    }
+}
+
+/// When a beat pass started, and from when it covers the held runs once
+/// confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PassTimes {
+    /// The start of the pass: it sent its beats after this time.
+    started_at: Instant,
+    /// The window start of the pass ([`window_start`]), or its start for a
+    /// pass that held no dispatch.
+    counts_from: Instant,
+}
+
+impl PassTimes {
+    /// A pass that covers from its start: a pass that held no dispatch.
+    fn from_start(started_at: Instant) -> Self {
+        Self {
+            started_at,
+            counts_from: started_at,
+        }
     }
 }
 
@@ -750,7 +780,7 @@ impl TestCoverage {
     pub(crate) fn pass_from(&self, counts_from: Instant) -> PassCoverage {
         PassCoverage {
             coverage: self.0.clone(),
-            counts_from,
+            times: PassTimes::from_start(counts_from),
         }
     }
 
@@ -764,6 +794,18 @@ impl TestCoverage {
 /// worker fails closed.
 pub(crate) fn fail_closed_window(threshold: Duration) -> Duration {
     threshold / FAIL_CLOSED_WINDOW_DIVISOR as u32
+}
+
+/// The time that a beat pass gets after a host suspend that put the
+/// boot-clock time since the coverage past the window: one connect of the
+/// beat connection ([`BEAT_CONNECT_TIMEOUT`]) and one beat attempt, which
+/// ends at the latest one beat interval (`interval`, the attempt's
+/// deadline) plus the worst end after a deadline ([`CANCELLED_WRITE_END`]).
+/// 21 s at a 1 s interval, 50 s at 30 s. Pure.
+fn resume_check_bound(interval: Duration) -> Duration {
+    BEAT_CONNECT_TIMEOUT
+        .saturating_add(interval)
+        .saturating_add(CANCELLED_WRITE_END)
 }
 
 /// Where the fail-closed window of a landed beat starts: at the landing,
@@ -800,17 +842,25 @@ struct Coverage {
     /// From when the watchdog counts: the window start of the last landed
     /// beat, or the time of a pass that held no dispatch.
     covered_at: Instant,
+    /// The start of the newest confirmed pass, or the start of the
+    /// coverage. The resume check after a host suspend reads it: only a
+    /// pass that started after the suspend was seen proves the claims after
+    /// it. Only the suspend watch of Linux reads it.
+    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+    newest_pass_start: Instant,
     consecutive_failures: u32,
     last_failure: LastFailure,
 }
 
 /// The coverage that the writer and the cancel router record and the
-/// watchdog reads, and the bell that each confirmed pass rings for the
-/// renewal of the claim leases.
+/// watchdog reads, the bell that each confirmed pass rings for the renewal
+/// of the claim leases, and the bell that the watchdog rings for a beat
+/// pass at once after a host suspend.
 #[derive(Clone)]
 struct SharedCoverage {
     coverage: Arc<Mutex<Coverage>>,
     confirmed: Arc<Notify>,
+    pass_now: Arc<Notify>,
 }
 
 impl SharedCoverage {
@@ -818,11 +868,26 @@ impl SharedCoverage {
         Self {
             coverage: Arc::new(Mutex::new(Coverage {
                 covered_at: now,
+                newest_pass_start: now,
                 consecutive_failures: 0,
                 last_failure: LastFailure::NoFailure,
             })),
             confirmed: Arc::new(Notify::new()),
+            pass_now: Arc::new(Notify::new()),
         }
+    }
+
+    /// Ask the writer for one beat pass at once. A ring while the writer
+    /// is in a pass starts the next pass at its end.
+    #[cfg(any(test, target_os = "linux"))]
+    fn ring_pass_now(&self) {
+        self.pass_now.notify_one();
+    }
+
+    /// Complete at the next ring of [`SharedCoverage::ring_pass_now`], or
+    /// at once when a ring came since the last wait completed.
+    async fn pass_now_rung(&self) {
+        self.pass_now.notified().await;
     }
 
     fn lock(&self) -> MutexGuard<'_, Coverage> {
@@ -853,13 +918,14 @@ impl SharedCoverage {
         ended
     }
 
-    /// Record a confirmed pass that covers from `covered_at`, and ring the
-    /// renewal. A coverage that is later already stays: a pass confirmed
-    /// after a later pass moves nothing back.
-    fn record_confirmed(&self, covered_at: Instant) {
+    /// Record a confirmed pass of `times`, and ring the renewal. A coverage
+    /// or a pass start that is later already stays: a pass confirmed after
+    /// a later pass moves nothing back.
+    fn record_confirmed(&self, times: PassTimes) {
         {
             let mut coverage = self.lock();
-            coverage.covered_at = coverage.covered_at.max(covered_at);
+            coverage.covered_at = coverage.covered_at.max(times.counts_from);
+            coverage.newest_pass_start = coverage.newest_pass_start.max(times.started_at);
         }
         self.confirmed.notify_one();
     }
@@ -1433,9 +1499,10 @@ impl RunnerBeatWatch {
 }
 
 /// The writer loop: wait one interval, then beat; a failed write is retried
-/// sooner. The start writes no beat: a task gets its first beat at the first
-/// pass after its start, and until then the stale RUNNING rule judges it
-/// from its `started_at`.
+/// sooner, and a ring of [`SharedCoverage::ring_pass_now`] (a host suspend)
+/// starts a pass at once. The start writes no beat: a task gets its first
+/// beat at the first pass after its start, and until then the stale RUNNING
+/// rule judges it from its `started_at`.
 async fn run_beats(
     pool: Arc<CorePool>,
     sender: BeatSender,
@@ -1451,6 +1518,7 @@ async fn run_beats(
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = tokio::time::sleep(delay) => {}
+            () = coverage.pass_now_rung() => {}
         }
         delay = beat_once(
             &pool,
@@ -1481,7 +1549,7 @@ async fn beat_once(
     if task_ids.is_empty() {
         // No held task, so none is at risk.
         let _ended = coverage.record_pass_ran();
-        coverage.record_confirmed(started_at);
+        coverage.record_confirmed(PassTimes::from_start(started_at));
         return interval;
     }
     match write_beats(
@@ -1512,7 +1580,10 @@ async fn beat_once(
             let ended = coverage.record_pass_ran();
             let pass = PassCoverage {
                 coverage: coverage.clone(),
-                counts_from,
+                times: PassTimes {
+                    started_at,
+                    counts_from,
+                },
             };
             live.note_pass(&sent, &answers, pass);
             if ended > 0 {
@@ -1615,16 +1686,121 @@ enum WatchEnd {
     Stopped,
     /// No beat landed within the fail-closed window: the process must end.
     FailClosed(WatchVerdict),
+    /// A host suspend put the boot-clock time since the coverage past the
+    /// window, and no pass that started after it was confirmed within the
+    /// resume check bound: the process must end.
+    #[cfg(any(test, target_os = "linux"))]
+    ResumeUnchecked(suspend::ResumeOverdue),
 }
 
-/// Check every [`WATCH_INTERVAL`] until a stop or an overdue beat.
-fn watch_until_end(window: Duration, coverage: &SharedCoverage, stop: &Receiver<()>) -> WatchEnd {
+/// How the fail-closed watchdog sees a host suspend.
+enum SuspendWatch {
+    /// Each watch reads the boot clock next to the monotonic clock
+    /// ([`suspend::BootClockWatch`]).
+    #[cfg(any(test, target_os = "linux"))]
+    BootClock(suspend::BootClockWatch),
+    /// Each watch reads the monotonic clock only, and no suspend is seen.
+    /// The windows hold on the monotonic clock; after a resume, the next
+    /// regular beat pass finds the lost runs.
+    MonotonicOnly(MonotonicOnlyCause),
+}
+
+/// Why the watchdog reads the monotonic clock only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MonotonicOnlyCause {
+    /// This platform is not Linux. Its monotonic clock and its boot clock
+    /// are not read as a pair here; such a host is a development host.
+    #[cfg(not(target_os = "linux"))]
+    NotLinux,
+    /// Linux, and the boot clock gave no first reading.
+    #[cfg(target_os = "linux")]
+    BootClockUnread(suspend::BootClockUnread),
+}
+
+impl SuspendWatch {
+    /// The suspend watch of this platform, with the coverage at
+    /// `covered_at` and the resume check bound `bound`. Logs when it reads
+    /// the monotonic clock only.
+    fn of_platform(covered_at: Instant, bound: Duration) -> Self {
+        #[cfg(target_os = "linux")]
+        let watch = match suspend::BootClockWatch::start(
+            Box::new(suspend::SystemClocks),
+            covered_at,
+            bound,
+        ) {
+            Ok(watch) => Self::BootClock(watch),
+            Err(cause) => Self::MonotonicOnly(MonotonicOnlyCause::BootClockUnread(cause)),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let watch = {
+            let _unused = (covered_at, bound);
+            Self::MonotonicOnly(MonotonicOnlyCause::NotLinux)
+        };
+        match &watch {
+            #[cfg(any(test, target_os = "linux"))]
+            Self::BootClock(_) => {}
+            Self::MonotonicOnly(cause) => log_monotonic_only(cause),
+        }
+        watch
+    }
+}
+
+#[cfg(test)]
+impl SuspendWatch {
+    /// A boot-clock watch whose clocks never show a suspend, with the
+    /// coverage at `covered_at`.
+    fn never_suspended(covered_at: Instant) -> Self {
+        Self::BootClock(
+            suspend::BootClockWatch::start(
+                Box::new(suspend::RealTimeClocks::never_suspended()),
+                covered_at,
+                resume_check_bound(Duration::from_secs(1)),
+            )
+            .expect("the scripted clocks always read"),
+        )
+    }
+}
+
+/// Log why the watchdog sees no host suspend.
+fn log_monotonic_only(cause: &MonotonicOnlyCause) {
+    match cause {
+        #[cfg(not(target_os = "linux"))]
+        MonotonicOnlyCause::NotLinux => tracing::debug!(
+            "the runner heartbeat watchdog does not detect a host suspend on this platform \
+             (Linux only); its windows count on the monotonic clock",
+        ),
+        #[cfg(target_os = "linux")]
+        MonotonicOnlyCause::BootClockUnread(cause) => tracing::error!(
+            %cause,
+            "the runner heartbeat watchdog cannot read the boot clock, so it does not detect a \
+             host suspend; its windows count on the monotonic clock: {cause}",
+        ),
+    }
+}
+
+/// Check every [`WATCH_INTERVAL`] until a stop, an overdue beat, or (with a
+/// boot-clock watch) a resume check that ran out.
+fn watch_until_end(
+    window: Duration,
+    coverage: &SharedCoverage,
+    suspend_watch: &mut SuspendWatch,
+    stop: &Receiver<()>,
+) -> WatchEnd {
     loop {
         match stop.recv_timeout(WATCH_INTERVAL) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return WatchEnd::Stopped,
             Err(RecvTimeoutError::Timeout) => {}
         }
-        match check_coverage(&coverage.read(), window, Instant::now()) {
+        let covered = coverage.read();
+        match suspend_watch {
+            #[cfg(any(test, target_os = "linux"))]
+            SuspendWatch::BootClock(watch) => match watch.watch(coverage, &covered, window) {
+                Ok(()) => {}
+                Err(overdue) => return WatchEnd::ResumeUnchecked(overdue),
+            },
+            SuspendWatch::MonotonicOnly(_) => {}
+        }
+        match check_coverage(&covered, window, Instant::now()) {
             WatchVerdict::Current => {}
             overdue @ WatchVerdict::Overdue { .. } => return WatchEnd::FailClosed(overdue),
         }
@@ -1636,9 +1812,17 @@ fn run_watch(context: &WatchContext, stop: &Receiver<()>) {
     match context.stale_running {
         StaleRunningRecovery::On { threshold } => {
             let window = fail_closed_window(threshold);
-            match watch_until_end(window, &context.coverage, stop) {
+            let mut suspend_watch = SuspendWatch::of_platform(
+                context.coverage.read().covered_at,
+                resume_check_bound(context.interval),
+            );
+            match watch_until_end(window, &context.coverage, &mut suspend_watch, stop) {
                 WatchEnd::Stopped => {}
-                WatchEnd::FailClosed(verdict) => fail_closed(context, &verdict, stop),
+                WatchEnd::FailClosed(verdict) => fail_closed(context, describe(&verdict), stop),
+                #[cfg(any(test, target_os = "linux"))]
+                WatchEnd::ResumeUnchecked(overdue) => {
+                    fail_closed(context, overdue.describe(), stop);
+                }
             }
         }
         StaleRunningRecovery::Off => watch_and_log(
@@ -1650,13 +1834,14 @@ fn run_watch(context: &WatchContext, stop: &Receiver<()>) {
     }
 }
 
-/// No runner beat landed within the fail-closed window, so the reaper may
-/// fail rows whose attempts still run here (Python `_fail_closed`). Close
-/// the registry, kill every child that held a task, ask the worker to stop,
-/// and exit through the worker's [`ProcessExit`] when it has not stopped
-/// within [`FAIL_CLOSED_EXIT_GRACE`]. A panic here also ends the process.
-fn fail_closed(context: &WatchContext, verdict: &WatchVerdict, stop: &Receiver<()>) {
-    let cause = describe(verdict);
+/// No runner beat landed within the fail-closed window, or no pass was
+/// confirmed within the resume check bound after a host suspend, so the
+/// reaper may fail rows whose attempts still run here (Python
+/// `_fail_closed`); `cause` says which. Close the registry, kill every
+/// child that held a task, ask the worker to stop, and exit through the
+/// worker's [`ProcessExit`] when it has not stopped within
+/// [`FAIL_CLOSED_EXIT_GRACE`]. A panic here also ends the process.
+fn fail_closed(context: &WatchContext, cause: String, stop: &Receiver<()>) {
     tracing::error!(
         cause = %cause,
         "worker failed closed: runner heartbeats stopped; every child that holds a task \
@@ -1858,6 +2043,9 @@ fn watch_and_log(
         }
     }
 }
+
+#[cfg(any(test, target_os = "linux"))]
+mod suspend;
 
 #[cfg(test)]
 mod claim_lease_tests;
@@ -2119,7 +2307,7 @@ mod tests {
             check_coverage(&coverage.read(), window, now + Duration::from_secs(12)),
             WatchVerdict::Overdue { .. }
         ));
-        coverage.record_confirmed(now + Duration::from_secs(11));
+        coverage.record_confirmed(PassTimes::from_start(now + Duration::from_secs(11)));
         assert_eq!(
             check_coverage(&coverage.read(), window, now + Duration::from_secs(12)),
             WatchVerdict::Current,
@@ -2138,11 +2326,11 @@ mod tests {
 
         let later = PassCoverage {
             coverage: coverage.clone(),
-            counts_from: now + Duration::from_secs(8),
+            times: PassTimes::from_start(now + Duration::from_secs(8)),
         };
         let earlier = PassCoverage {
             coverage: coverage.clone(),
-            counts_from: now + Duration::from_secs(4),
+            times: PassTimes::from_start(now + Duration::from_secs(4)),
         };
         later.confirm();
         earlier.confirm();
@@ -2160,7 +2348,13 @@ mod tests {
     fn the_watch_fails_closed_when_no_beat_lands_within_the_window() {
         let coverage = SharedCoverage::new(Instant::now());
         let (_stop_sender, stop_received) = std::sync::mpsc::channel::<()>();
-        let end = watch_until_end(Duration::from_millis(300), &coverage, &stop_received);
+        let mut suspend_watch = SuspendWatch::never_suspended(Instant::now());
+        let end = watch_until_end(
+            Duration::from_millis(300),
+            &coverage,
+            &mut suspend_watch,
+            &stop_received,
+        );
         assert!(matches!(
             end,
             WatchEnd::FailClosed(WatchVerdict::Overdue {
@@ -2172,7 +2366,12 @@ mod tests {
         let (stop_sender, stop_received) = std::sync::mpsc::channel::<()>();
         stop_sender.send(()).expect("watch receiver is alive");
         assert_eq!(
-            watch_until_end(Duration::from_secs(3_600), &coverage, &stop_received),
+            watch_until_end(
+                Duration::from_secs(3_600),
+                &coverage,
+                &mut suspend_watch,
+                &stop_received,
+            ),
             WatchEnd::Stopped,
         );
     }

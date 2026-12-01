@@ -291,7 +291,7 @@ async fn a_confirmed_pass_renews_the_lease_of_each_holding_child_once() {
         "no pass was confirmed, so no lease is renewed",
     );
     let confirmed_at = Instant::now();
-    coverage.record_confirmed(confirmed_at);
+    coverage.record_confirmed(PassTimes::from_start(confirmed_at));
     let lease = match read_parent_frame(&mut theirs).await {
         ParentFrame::ClaimLease(lease) => remaining_ms(lease),
         other => panic!("expected a claim_lease frame, got {other:?}"),
@@ -332,7 +332,7 @@ async fn a_stopped_dispatch_keeps_its_child_lease_renewed() {
     ));
     let renewal = tokio::spawn(renew_claim_leases(live.clone(), coverage.clone(), WINDOW));
 
-    coverage.record_confirmed(Instant::now());
+    coverage.record_confirmed(PassTimes::from_start(Instant::now()));
     assert!(matches!(
         read_parent_frame(&mut theirs).await,
         ParentFrame::ClaimLease(ClaimLease::Until { .. })
@@ -363,7 +363,7 @@ async fn a_child_with_no_dispatch_gets_no_renewal() {
     drop(held);
     let renewal = tokio::spawn(renew_claim_leases(live.clone(), coverage.clone(), WINDOW));
 
-    coverage.record_confirmed(Instant::now());
+    coverage.record_confirmed(PassTimes::from_start(Instant::now()));
     assert!(!any_byte_within_pause(&mut theirs).await);
 
     renewal.abort();
@@ -409,7 +409,7 @@ async fn a_child_whose_line_is_held_does_not_hold_back_the_renewal_of_another() 
     let renewal = tokio::spawn(renew_claim_leases(live.clone(), coverage.clone(), WINDOW));
 
     for pass in 0..PASSES {
-        coverage.record_confirmed(Instant::now());
+        coverage.record_confirmed(PassTimes::from_start(Instant::now()));
         match read_parent_frame(&mut healthy_theirs).await {
             ParentFrame::ClaimLease(ClaimLease::Until { .. }) => {}
             other => panic!("pass {pass}: expected a claim_lease frame, got {other:?}"),
