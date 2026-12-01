@@ -160,7 +160,7 @@ BEGIN
             ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[0], ARRAY['ISOLATED'],
             ARRAY[NULL::timestamptz], ARRAY['forever'], ARRAY[FALSE], ARRAY[NULL::text], ARRAY[NULL::text],
             ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[], 'NO_CARRIER', NULL, NULL,
-            1::smallint, sha256('arrays'::bytea), 2)
+            1::smallint, sha256('arrays'::bytea), build_release_line())
     $q$, '22023', 'start refuses node arrays of different lengths');
     PERFORM wft_refused($q$
         SELECT * FROM wft_start1('00000000-0000-7000-8000-000000000102', 'fail', '[{"idx":0},{"idx":0}]')
@@ -409,7 +409,7 @@ BEGIN
                       'start, pre-built child under a pause: the child and its subtree are not written');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'READY' AND (wft_node(v_wf, 2)).task_id IS NULL,
                       'start, pre-built child under a pause: the task root stays READY (the pause gate)');
-    PERFORM wft_check(EXISTS (SELECT 1 FROM horsies_workflow_resume(v_wf) AS r
+    PERFORM wft_check(EXISTS (SELECT 1 FROM horsies_workflow_resume(v_wf, build_release_line()) AS r
                               WHERE r.row_kind = 'CHILD_START' AND r.workflow_id = v_wf AND r.task_index = 1),
                       'start, pre-built child under a pause: the resume owes the child start of the node');
 END $$;
@@ -1144,7 +1144,7 @@ BEGIN
         NULL, NULL, NULL, NULL, NULL, 'NONE', 'READY', NULL,
         TRUE, NULL, 'child.wf', 'child.key', 'NOT_GIVEN',
         NULL, NULL, NULL, now(), NULL, NULL);
-    PERFORM wft_check((SELECT advance_child_workflow_id FROM horsies_workflow_resume(v_wf) WHERE row_kind = 'OUTCOME')
+    PERFORM wft_check((SELECT advance_child_workflow_id FROM horsies_workflow_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME')
                       = v_wf, 'depth limit: the resume that ends a child names it for the parent advance');
     PERFORM wft_check((wft_node(v_wf, 0)).status = 'FAILED'
                       AND ((wft_node(v_wf, 0)).result::json -> 'err' -> 'error_code' ->> '__builtin_task_code__')
@@ -1606,7 +1606,7 @@ BEGIN
     UPDATE horsies_tasks SET status = 'CLAIMED', claimed_at = now(), claimed_by_worker_id = 'worker-1',
         claim_expires_at = now() + interval '1 minute', attempt_claims = 1, first_claimed_at = now()
     WHERE id = v_claimed;
-    SELECT * INTO v_row FROM horsies_workflow_pause(v_wf);
+    SELECT * INTO v_row FROM horsies_workflow_pause(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'PAUSED' AND v_row.paused_workflow_ids = ARRAY[v_wf, v_child]
                       AND v_row.abandoned_task_ids = ARRAY[v_claimed], 'pause: tree PAUSED, claimed task abandoned');
     PERFORM wft_check((wft_workflow(v_child)).status = 'PAUSED'
@@ -1615,17 +1615,17 @@ BEGIN
                       'pause: abandoned node back to READY with no task');
     PERFORM wft_check(EXISTS (SELECT 1 FROM horsies_tasks WHERE id = wft_task_of(v_child, 1) AND status = 'PENDING'),
                       'pause: an unclaimed task stays for the claim-time check');
-    SELECT * INTO v_row FROM horsies_workflow_pause(v_wf);
+    SELECT * INTO v_row FROM horsies_workflow_pause(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'NOT_RUNNING' AND v_row.observed_status = 'PAUSED',
                       'pause: a PAUSED workflow is NOT_RUNNING');
-    SELECT * INTO v_row FROM horsies_workflow_pause('00000000-0000-7000-8000-0000000006ff');
+    SELECT * INTO v_row FROM horsies_workflow_pause('00000000-0000-7000-8000-0000000006ff', build_release_line());
     PERFORM wft_check(v_row.outcome = 'NOT_FOUND', 'pause: unknown id');
 
     -- Resume: the READY node is enqueued again, the PENDING node is judged, the child is resumed.
     PERFORM wft_phase1(wft_task_of(v_wf, 1), wft_ok('1'));
     PERFORM * FROM horsies_workflow_node_finish(wft_task_of(v_wf, 1), FALSE, 'READ');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'PENDING', 'resume setup: nothing promoted while PAUSED');
-    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume(v_wf) WHERE row_kind = 'OUTCOME') = 'RESUMED',
+    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME') = 'RESUMED',
                       'resume: RESUMED');
     PERFORM wft_check((wft_workflow(v_wf)).status = 'RUNNING' AND (wft_workflow(v_child)).status = 'RUNNING',
                       'resume: tree RUNNING');
@@ -1633,9 +1633,9 @@ BEGIN
                       AND wft_task_of(v_child, 0) <> v_claimed, 'resume: READY node enqueued with a new task');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'ENQUEUED' AND wft_task_of(v_wf, 2) IS NOT NULL,
                       'resume: PENDING node with a met join enqueued');
-    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume(v_wf) WHERE row_kind = 'OUTCOME')
+    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume(v_wf, build_release_line()) WHERE row_kind = 'OUTCOME')
                       = 'NOT_PAUSED', 'resume: a RUNNING workflow is NOT_PAUSED');
-    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume('00000000-0000-7000-8000-0000000006ff')
+    PERFORM wft_check((SELECT disposition FROM horsies_workflow_resume('00000000-0000-7000-8000-0000000006ff', build_release_line())
                        WHERE row_kind = 'OUTCOME') = 'NOT_FOUND', 'resume: unknown id');
 END $$;
 
@@ -1650,11 +1650,11 @@ BEGIN
             jsonb_build_object('id', v_child, 'on_error', 'fail', 'parent', v_wf, 'parent_index', 0, 'depth', 1)),
         jsonb_build_array(jsonb_build_object('idx', 0, 'sub', true), jsonb_build_object('wf', v_child, 'idx', 0))
     );
-    PERFORM horsies_workflow_pause(v_wf);
+    PERFORM horsies_workflow_pause(v_wf, build_release_line());
     PERFORM wft_phase1(wft_task_of(v_child, 0), wft_ok('4'));
     PERFORM * FROM horsies_workflow_node_finish(wft_task_of(v_child, 0), FALSE, 'READ');
     PERFORM wft_check((wft_workflow(v_child)).status = 'PAUSED', 'resume completion setup: child stays PAUSED');
-    PERFORM * FROM horsies_workflow_resume(v_wf);
+    PERFORM * FROM horsies_workflow_resume(v_wf, build_release_line());
     PERFORM wft_check((wft_workflow(v_child)).status = 'COMPLETED' AND (wft_node(v_wf, 0)).status = 'COMPLETED'
                       AND (wft_workflow(v_wf)).status = 'COMPLETED',
                       'resume: a resumed tree with every node terminal completes, child to parent');
@@ -1682,7 +1682,7 @@ BEGIN
         started_at = now(), attempt_claims = 1, first_claimed_at = now() WHERE id = v_running;
     UPDATE horsies_workflow_tasks SET status = 'RUNNING' WHERE workflow_id = v_wf AND task_index = 2;
     v_pending_task := wft_task_of(v_wf, 1);
-    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf);
+    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'CANCELLED' AND v_row.cancelled_workflow_ids = ARRAY[v_wf, v_child],
                       'cancel: the tree is CANCELLED');
     PERFORM wft_check((wft_workflow(v_wf)).completed_at IS NOT NULL AND (wft_workflow(v_child)).status = 'CANCELLED',
@@ -1694,10 +1694,10 @@ BEGIN
     PERFORM wft_check((wft_node(v_wf, 3)).status = 'SKIPPED', 'cancel: PENDING node SKIPPED');
     PERFORM wft_check((wft_node(v_wf, 2)).status = 'RUNNING' AND EXISTS (SELECT 1 FROM horsies_tasks WHERE id = v_running),
                       'cancel: a started task keeps its RUNNING node');
-    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf);
+    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'NOT_CANCELLABLE' AND v_row.observed_status = 'CANCELLED',
                       'cancel: a terminal workflow is NOT_CANCELLABLE');
-    SELECT * INTO v_row FROM horsies_workflow_cancel('00000000-0000-7000-8000-0000000006fe');
+    SELECT * INTO v_row FROM horsies_workflow_cancel('00000000-0000-7000-8000-0000000006fe', build_release_line());
     PERFORM wft_check(v_row.outcome = 'NOT_FOUND', 'cancel: unknown id');
 END $$;
 
@@ -1837,7 +1837,7 @@ BEGIN
             ARRAY['all'], ARRAY[NULL::integer], ARRAY[NULL::text], ARRAY[NULL::integer], ARRAY[NULL::text],
             ARRAY[NULL::timestamptz], ARRAY[NULL::text], ARRAY[TRUE], ARRAY['child.wf'], ARRAY['child.key'],
             ARRAY[NULL::text], ARRAY[]::uuid[], ARRAY[]::integer[], ARRAY[]::text[], 'NO_CARRIER', NULL, NULL,
-            1::smallint, sha256('params'::bytea), 2)
+            1::smallint, sha256('params'::bytea), build_release_line())
     $q$, '23514', 'start refuses a sub-workflow node with no params choice (table CHECK)');
 END $$;
 
@@ -2210,7 +2210,7 @@ BEGIN
                       AND (wft_node(v_wf, 2)).status = 'READY' AND (wft_node(v_wf, 2)).started_at IS NULL
                       AND NOT EXISTS (SELECT 1 FROM horsies_workflows WHERE id = '00000000-0000-7000-8000-000000000972'),
                       'child start in a paused workflow: the node goes back to READY with no child');
-    PERFORM wft_check((SELECT count(*) FROM horsies_workflow_resume(v_wf)
+    PERFORM wft_check((SELECT count(*) FROM horsies_workflow_resume(v_wf, build_release_line())
                        WHERE row_kind = 'CHILD_START' AND task_index = 2) = 1,
                       'child start in a paused workflow: the resume owes the child start again');
 END $$;
@@ -2451,7 +2451,7 @@ BEGIN
     UPDATE horsies_tasks SET status = 'RUNNING', claimed_at = now(), claimed_by_worker_id = 'worker-1',
         started_at = now(), attempt_claims = 1, first_claimed_at = now() WHERE id = v_running_task;
     UPDATE horsies_workflow_tasks SET status = 'RUNNING' WHERE workflow_id = v_wf AND task_index = 2;
-    PERFORM horsies_workflow_pause(v_wf);
+    PERFORM horsies_workflow_pause(v_wf, build_release_line());
     UPDATE horsies_workflows SET updated_at = now() - interval '2 hours' WHERE id IN (v_wf, v_child);
 
     SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_wf, 3600000000, v_error);
@@ -2473,12 +2473,12 @@ BEGIN
                       'expire paused: a terminal workflow is NOT_EXPIRED');
 
     PERFORM * FROM wft_start1(v_young, 'fail', '[{"idx":0}]');
-    PERFORM horsies_workflow_pause(v_young);
+    PERFORM horsies_workflow_pause(v_young, build_release_line());
     SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_young, 3600000000, v_error);
     PERFORM wft_check(v_row.outcome = 'NOT_EXPIRED' AND v_row.observed_status = 'PAUSED'
                       AND (wft_workflow(v_young)).status = 'PAUSED' AND wft_task_of(v_young, 0) IS NOT NULL,
                       'expire paused: a workflow paused for less than the age is NOT_EXPIRED, nothing written');
-    PERFORM horsies_workflow_resume(v_young);
+    PERFORM horsies_workflow_resume(v_young, build_release_line());
     SELECT * INTO v_row FROM horsies_workflow_expire_paused(v_young, 0, v_error);
     PERFORM wft_check(v_row.outcome = 'NOT_EXPIRED' AND v_row.observed_status = 'RUNNING',
                       'expire paused: a RUNNING workflow is NOT_EXPIRED');
@@ -2501,8 +2501,8 @@ DECLARE
 BEGIN
     PERFORM * FROM wft_start1(v_older, 'fail', '[{"idx":0}]');
     PERFORM * FROM wft_start1(v_younger, 'fail', '[{"idx":0}]');
-    PERFORM horsies_workflow_pause(v_older);
-    PERFORM horsies_workflow_pause(v_younger);
+    PERFORM horsies_workflow_pause(v_older, build_release_line());
+    PERFORM horsies_workflow_pause(v_younger, build_release_line());
     UPDATE horsies_workflows SET updated_at = now() - interval '600 microseconds' WHERE id = v_older;
     UPDATE horsies_workflows SET updated_at = now() - interval '400 microseconds' WHERE id = v_younger;
 
@@ -2537,8 +2537,8 @@ BEGIN
 
     PERFORM * FROM wft_start1(v_kept, 'fail', '[{"idx":0}]');
     PERFORM * FROM wft_start1(v_expired, 'fail', '[{"idx":0}]');
-    PERFORM horsies_workflow_pause(v_kept);
-    PERFORM horsies_workflow_pause(v_expired);
+    PERFORM horsies_workflow_pause(v_kept, build_release_line());
+    PERFORM horsies_workflow_pause(v_expired, build_release_line());
     UPDATE horsies_workflows SET updated_at = now() - interval '23 hours 30 minutes' WHERE id = v_kept;
     UPDATE horsies_workflows SET updated_at = now() - interval '24 hours 30 minutes' WHERE id = v_expired;
 
@@ -3214,7 +3214,7 @@ BEGIN
         v_carrier, v_trace_id
     );
     v_tasks := ARRAY[wft_task_of(v_wf, 0), wft_task_of(v_wf, 1)];
-    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf);
+    SELECT * INTO v_row FROM horsies_workflow_cancel(v_wf, build_release_line());
     PERFORM wft_check(v_row.outcome = 'CANCELLED', 'trace: the workflow is cancelled');
     PERFORM wft_check((SELECT count(*) FROM horsies_task_history
                        WHERE task_id = ANY(v_tasks) AND trace_id = v_trace_id) = 2,

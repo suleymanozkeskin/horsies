@@ -132,7 +132,7 @@ RETURNS text LANGUAGE sql AS $$
     SELECT outcome FROM horsies_enqueue_task(
         p_id, 'lc.task', 'q_lc', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
         p_sent_at, 'NOW', NULL, NULL, 1::smallint, sha256(p_fingerprint_seed::bytea),
-        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, p_send_kind, 'NO_CARRIER', NULL, NULL, 2
+        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, p_send_kind, 'NO_CARRIER', NULL, NULL, build_release_line()
     )
 $$;
 
@@ -143,7 +143,7 @@ RETURNS text LANGUAGE sql AS $$
         p_id, 'lc.task', 'q_lc', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
         p_sent_at, 'NOW', NULL, NULL, 1::smallint, sha256(p_fingerprint_seed::bytea),
         'FIRST_RUN', NULL, NULL, 'KEYED', sha256(p_key_seed::bytea), 1::smallint, interval '1 hour', 'FIRST',
-        'NO_CARRIER', NULL, NULL, 2
+        'NO_CARRIER', NULL, NULL, build_release_line()
     )
 $$;
 
@@ -154,7 +154,7 @@ RETURNS text LANGUAGE sql AS $$
         p_id, 'lc.task', 'q_lc', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
         now(), 'NOW', NULL, NULL, 1::smallint, sha256(p_id::text::bytea),
         'FIRST_RUN', NULL, NULL, 'KEYED', sha256(p_key_seed::bytea), 1::smallint, p_window, 'FIRST',
-        'NO_CARRIER', NULL, NULL, 2
+        'NO_CARRIER', NULL, NULL, build_release_line()
     )
 $$;
 
@@ -165,7 +165,7 @@ CREATE FUNCTION lc_send_traced(
     SELECT outcome FROM horsies_enqueue_task(
         p_id, 'lc.task', 'q_trace', 100, '{"x":1}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL,
         now(), 'NOW', NULL, NULL, 1::smallint, sha256(p_fingerprint_seed::bytea),
-        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', p_trace_kind, p_trace_carrier, p_trace_id, 2
+        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', p_trace_kind, p_trace_carrier, p_trace_id, build_release_line()
     )
 $$;
 
@@ -381,7 +381,7 @@ SELECT lc_expect(
     (SELECT outcome FROM horsies_enqueue_task(
         '00000000-0000-7000-8000-000000000b02', 'lc.task', 'q_lc', 100, '{"x":1}', NULL, 'ISOLATED', 'forever',
         TRUE, 3, NULL, now(), 'AT', now() + interval '1 hour', NULL, 1::smallint, sha256('b02'::bytea),
-        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)),
+        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())),
     'INSERTED'
 );
 SELECT lc_expect(
@@ -394,7 +394,7 @@ SELECT lc_expect(
     (SELECT outcome FROM horsies_enqueue_task(
         '00000000-0000-7000-8000-000000000b03', 'lc.task', 'q_lc', 100, '{"x":1}', NULL, 'ISOLATED', 'forever',
         TRUE, 3, NULL, now(), 'AFTER_DELAY', NULL, 30, 1::smallint, sha256('b03'::bytea),
-        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)),
+        'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())),
     'INSERTED'
 );
 SELECT lc_expect(
@@ -409,7 +409,7 @@ SELECT lc_expect(
         '00000000-0000-7000-8000-000000000b04', 'lc.task', 'q_lc', 100, '{"x":1}', NULL, 'ISOLATED', 'forever',
         TRUE, 3, NULL, now(), 'NOW', NULL, NULL, 1::smallint, sha256('b04'::bytea),
         'RERUN', '00000000-0000-7000-8000-000000000bf1', '00000000-0000-7000-8000-000000000bf0',
-        'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)),
+        'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())),
     'INSERTED'
 );
 SELECT lc_expect(
@@ -452,7 +452,7 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'enqueue: a cancel of a traced task applies',
-    (SELECT outcome FROM horsies_cancel_task('00000000-0000-7000-8000-000000000b31', FALSE, 2)),
+    (SELECT outcome FROM horsies_cancel_task('00000000-0000-7000-8000-000000000b31', FALSE, build_release_line())),
     'APPLIED'
 );
 SELECT lc_expect(
@@ -599,71 +599,71 @@ SELECT lc_expect(
 SELECT lc_expect_sqlstate('enqueue: unknown start kind', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'LATER', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
-    'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: start AT without a time', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'AT', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
-    'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: start NOW with a delay', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, 5, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
-    'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a negative delay', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'AFTER_DELAY', NULL, -1, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL,
-    NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a rerun without its root', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'RERUN', gen_random_uuid(), NULL, 'UNKEYED', NULL, NULL,
-    NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a first run with lineage', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', gen_random_uuid(), gen_random_uuid(),
-    'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    'UNKEYED', NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a keyed send without its window', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'KEYED', sha256('k'::bytea),
-    1::smallint, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    1::smallint, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: an unkeyed send with a digest', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', sha256('k'::bytea),
-    NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: unknown key kind', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'MAYBE', NULL, NULL, NULL,
-    'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: unknown send kind', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
-    'AGAIN', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    'AGAIN', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a fingerprint of 31 bytes', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, substring(sha256('x'::bytea) FROM 2), 'FIRST_RUN', NULL, NULL, 'UNKEYED',
-    NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a NULL input', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, NULL, NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
-    'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a window over 30 days (key claim)', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'KEYED', sha256('k31'::bytea),
-    1::smallint, interval '720:00:00.000001', 'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    1::smallint, interval '720:00:00.000001', 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 SELECT lc_expect_sqlstate('enqueue: a window with a day field (key claim)', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', 'q_lc', 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'KEYED', sha256('kday'::bytea),
-    1::smallint, interval '1 day', 'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '22023');
+    1::smallint, interval '1 day', 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '22023');
 -- A column shape that the table refuses: the queue name over 52 bytes (CHECK, 23514).
 SELECT lc_expect_sqlstate('enqueue: a queue name over 52 bytes', $q$SELECT * FROM horsies_enqueue_task(
     gen_random_uuid(), 'lc.task', repeat('q', 53), 100, '{}', NULL, 'ISOLATED', 'forever', TRUE, 3, NULL, now(),
     'NOW', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED', NULL, NULL, NULL,
-    'FIRST', 'NO_CARRIER', NULL, NULL, 2)$q$, '23514');
+    'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line())$q$, '23514');
 -- An error message carries no argument value.
 DO $$
 BEGIN
     PERFORM * FROM horsies_enqueue_task(
         gen_random_uuid(), 'lc.task', 'q_lc', 100, '{"secret":"s3cr3t"}', NULL, 'ISOLATED', 'forever', TRUE, 3,
         NULL, now(), 'AT', NULL, NULL, 1::smallint, sha256('x'::bytea), 'FIRST_RUN', NULL, NULL, 'UNKEYED',
-        NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, 2);
+        NULL, NULL, NULL, 'FIRST', 'NO_CARRIER', NULL, NULL, build_release_line());
     RAISE EXCEPTION 'case enqueue: error text: the refused call succeeded';
 EXCEPTION WHEN invalid_parameter_value THEN
     IF SQLERRM LIKE '%s3cr3t%' THEN
@@ -1790,11 +1790,11 @@ SELECT lc_expect(
 -- horsies_worker_liveness_generations and horsies_forget_ended_worker_liveness. Owners M-a to M-d sort after the L
 -- owners and before the w owners (C collation); the block deletes its rows and releases its locks at its end. The
 -- answer of a lock that another session holds is a two-session case (baseline_lifecycle_functions.rs). Each take
--- states release line 2 (the line that migration 1012 settles) and its bounds; the line answers are in
+-- states the line of this build (build_release_line()) and its bounds; the line answers are in
 -- release_line_cases.sql.
 SELECT lc_expect(
     'take liveness: a free lock is taken',
-    (SELECT outcome FROM horsies_take_worker_liveness('M-a', 2, 60000, 25000, 400000)),
+    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000)),
     'TAKEN'
 );
 CREATE TEMP TABLE lc_liveness_first AS
@@ -1813,7 +1813,7 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'take liveness: a lock that this session holds is taken again',
-    (SELECT outcome FROM horsies_take_worker_liveness('M-a', 2, 60000, 25000, 400000)),
+    (SELECT outcome FROM horsies_take_worker_liveness('M-a', build_release_line(), 60000, 25000, 400000)),
     'TAKEN'
 );
 SELECT lc_expect(
@@ -1823,7 +1823,7 @@ SELECT lc_expect(
     'true'
 );
 SELECT lc_expect_sqlstate('take liveness: a NULL worker id',
-    $q$SELECT * FROM horsies_take_worker_liveness(NULL, 2, 60000, 25000, 400000)$q$, '22023');
+    $q$SELECT * FROM horsies_take_worker_liveness(NULL, build_release_line(), 60000, 25000, 400000)$q$, '22023');
 -- The session took the lock of M-a twice: two releases free it.
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-a'));
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-a'));
@@ -1862,11 +1862,11 @@ SELECT lc_expect_sqlstate('liveness generations: more than 10000 ids',
     $q$SELECT * FROM horsies_worker_liveness_generations(array_fill('M-a'::text, ARRAY[10001]))$q$, '22023');
 
 -- M-c and M-d own no row and their locks are free; M-b takes its lock and holds it; M-a owns e001.
-SELECT * FROM horsies_take_worker_liveness('M-c', 2, 60000, 25000, 400000);
-SELECT * FROM horsies_take_worker_liveness('M-d', 2, 60000, 25000, 400000);
+SELECT * FROM horsies_take_worker_liveness('M-c', build_release_line(), 60000, 25000, 400000);
+SELECT * FROM horsies_take_worker_liveness('M-d', build_release_line(), 60000, 25000, 400000);
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-c'));
 SELECT pg_advisory_unlock(horsies_worker_liveness_key('M-d'));
-SELECT * FROM horsies_take_worker_liveness('M-b', 2, 60000, 25000, 400000);
+SELECT * FROM horsies_take_worker_liveness('M-b', build_release_line(), 60000, 25000, 400000);
 DELETE FROM horsies_tasks WHERE id = '00000000-0000-7000-8000-00000000e002';
 SELECT lc_expect(
     'forget liveness: the batch bound counts the deleted rows',
@@ -2093,7 +2093,7 @@ SELECT lc_task('00000000-0000-7000-8000-000000006004', 'RUNNING');
 SELECT lc_expect(
     'cancel: a PENDING task',
     (SELECT concat_ws('|', outcome, terminalization_kind, observed_status) FROM horsies_cancel_task(
-        '00000000-0000-7000-8000-000000006001', FALSE, 2)),
+        '00000000-0000-7000-8000-000000006001', FALSE, build_release_line())),
     'APPLIED|CANCEL_ADMIN|PENDING'
 );
 SELECT lc_expect(
@@ -2105,13 +2105,13 @@ SELECT lc_expect(
 SELECT lc_expect(
     'cancel: a CLAIMED task',
     (SELECT concat_ws('|', outcome, observed_status, observed_worker_id) FROM horsies_cancel_task(
-        '00000000-0000-7000-8000-000000006002', FALSE, 2)),
+        '00000000-0000-7000-8000-000000006002', FALSE, build_release_line())),
     'APPLIED|CLAIMED|w1'
 );
 SELECT lc_expect(
     'cancel: a RUNNING task needs the caller''s permission',
     (SELECT concat_ws('|', outcome, observed_status, coalesce(guard_kind, 'none')) FROM horsies_cancel_task(
-        '00000000-0000-7000-8000-000000006003', FALSE, 2)),
+        '00000000-0000-7000-8000-000000006003', FALSE, build_release_line())),
     'SOURCE_STATE_CONFLICT|RUNNING|none'
 );
 SELECT lc_expect(
@@ -2121,41 +2121,41 @@ SELECT lc_expect(
 );
 SELECT lc_expect(
     'cancel: a RUNNING task with permission',
-    (SELECT outcome || ':' || observed_status FROM horsies_cancel_task('00000000-0000-7000-8000-000000006004', TRUE, 2)),
+    (SELECT outcome || ':' || observed_status FROM horsies_cancel_task('00000000-0000-7000-8000-000000006004', TRUE, build_release_line())),
     'APPLIED:RUNNING'
 );
 SELECT lc_expect(
     'cancel: a second cancel is already applied',
     (SELECT concat_ws('|', outcome, observed_status, terminalization_kind) FROM horsies_cancel_task(
-        '00000000-0000-7000-8000-000000006001', TRUE, 2)),
+        '00000000-0000-7000-8000-000000006001', TRUE, build_release_line())),
     'ALREADY_APPLIED|CANCELLED|CANCEL_ADMIN'
 );
 SELECT lc_expect(
     'cancel: a task that ended another way',
     (SELECT concat_ws('|', outcome, observed_status, guard_kind) FROM horsies_cancel_task(
-        '00000000-0000-7000-8000-000000001011', TRUE, 2)),
+        '00000000-0000-7000-8000-000000001011', TRUE, build_release_line())),
     'SOURCE_STATE_CONFLICT|COMPLETED|FOREIGN_TERMINALIZATION'
 );
 SELECT lc_task('00000000-0000-7000-8000-000000006005', 'PENDING', NULL, TRUE);
 SELECT lc_expect(
     'cancel: a live workflow task is refused',
     (SELECT concat_ws('|', outcome, observed_status, guard_kind) FROM horsies_cancel_task(
-        '00000000-0000-7000-8000-000000006005', TRUE, 2)),
+        '00000000-0000-7000-8000-000000006005', TRUE, build_release_line())),
     'SOURCE_STATE_CONFLICT|PENDING|WORKFLOW_TASK'
 );
 SELECT lc_expect(
     'cancel: a finished workflow task is refused too',
     (SELECT concat_ws('|', outcome, observed_status, guard_kind) FROM horsies_cancel_task(
-        '00000000-0000-7000-8000-000000001021', TRUE, 2)),
+        '00000000-0000-7000-8000-000000001021', TRUE, build_release_line())),
     'SOURCE_STATE_CONFLICT|COMPLETED|WORKFLOW_TASK'
 );
 SELECT lc_expect(
     'cancel: an absent task',
-    (SELECT outcome FROM horsies_cancel_task('00000000-0000-7000-8000-0000000060ff', TRUE, 2)),
+    (SELECT outcome FROM horsies_cancel_task('00000000-0000-7000-8000-0000000060ff', TRUE, build_release_line())),
     'TASK_ABSENT'
 );
 SELECT lc_expect_sqlstate('cancel: a NULL running choice', $q$SELECT * FROM horsies_cancel_task(
-    gen_random_uuid(), NULL, 2)$q$, '22023');
+    gen_random_uuid(), NULL, build_release_line())$q$, '22023');
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The claim generation of the interim terminal functions (#697) and the history kind vocabulary (#695)

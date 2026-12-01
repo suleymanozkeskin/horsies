@@ -12,16 +12,17 @@
 //!   the class rule).
 //! - An advance can drop a producer function signature. A write that meets
 //!   a missing function (SQLSTATE `42883` or `42P01`) reads the stored line
-//!   once ([`classify_producer_failure`]): when the database moved past this
-//!   build's line, the failure is [`BrokerError::ReleaseLineAdvanced`]; else
-//!   it stays as it was.
+//!   once, before the deadline of the write ([`classify_producer_failure`]):
+//!   when the database moved past this build's line, the failure is
+//!   [`BrokerError::ReleaseLineAdvanced`] (`RerunError::ReleaseLineAdvanced`
+//!   for a rerun); else it stays as it was.
 
 use std::fmt;
 use std::num::NonZeroU16;
 
 use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::error::BrokerError;
-use crate::db::{CheckoutClass, CorePool, StatementFailure, TypedStatement};
+use crate::db::{CheckoutClass, CorePool, StatementFailure, TypedStatement, WorkDeadline};
 
 #[cfg(test)]
 mod tests;
@@ -221,15 +222,18 @@ pub(crate) enum StageReadError {
     RowDecode(RowDecodeError),
 }
 
-/// One read of the stored stage on `pool`, as caller work with the pool's
-/// caller deadline. Reads only.
+/// One read of the stored stage on `pool` before `deadline` (the deadline
+/// of the unit that reads it). Reads only.
 ///
 /// Errors: [`StageReadError`].
-pub(crate) async fn read_line_stage(pool: &CorePool) -> Result<LineStage, StageReadError> {
+pub(crate) async fn read_line_stage(
+    pool: &CorePool,
+    deadline: WorkDeadline,
+) -> Result<LineStage, StageReadError> {
     let statement = &RELEASE_LINE_STAGE;
     let bound = statement.bind().finish();
     let rows = pool
-        .query(CheckoutClass::Batch, &bound, pool.caller_work_deadline())
+        .query(CheckoutClass::Batch, &bound, deadline)
         .await
         .map_err(StageReadError::Statement)?;
     let [row] = rows.as_slice() else {
@@ -250,32 +254,51 @@ pub(crate) async fn read_line_stage(pool: &CorePool) -> Result<LineStage, StageR
     })
 }
 
-/// The error of a producer write of this build that failed with `failure`.
+/// What the failure of a producer write of this build means, after the
+/// read of the stored line.
+#[derive(Debug)]
+pub(crate) enum ProducerFailure {
+    /// The failure stays as the statement layer reported it.
+    Statement(StatementFailure),
+    /// The write met a missing function or table, and the database moved
+    /// past this build's line: `stored` is the line of
+    /// [`MissingFunctionVerdict::LineAdvanced`].
+    LineAdvanced {
+        stored: ReleaseLine,
+        cause: StatementFailure,
+    },
+}
+
+/// The meaning of `failure`, the failure of a producer write of this build.
 ///
 /// A refusal of a missing function or table (`42883`, `42P01`) reads the
-/// stored stage once on `pool`: [`BrokerError::ReleaseLineAdvanced`] when
-/// the database moved past [`RELEASE_LINE`]
-/// ([`missing_function_verdict`]). Every other failure, a stage that did
-/// not move past this line, and a stage read that failed keep
-/// [`BrokerError::Statement`] with `failure`; a failed read is logged.
+/// stored stage once on `pool`, before `deadline`, the deadline of the
+/// write's unit: the write and the read share one bound.
+/// [`ProducerFailure::LineAdvanced`] when the database moved past
+/// [`RELEASE_LINE`] ([`missing_function_verdict`]). Every other failure, a
+/// stage that did not move past this line, and a stage read that failed
+/// keep [`ProducerFailure::Statement`] with `failure`; a failed read is
+/// logged.
 ///
-/// Call it only after a write in autocommit: inside a caller's transaction
-/// the refusal aborted the transaction, and the read cannot run there.
-pub(crate) async fn classify_producer_failure(
+/// Call it only after the write's connection left the write (autocommit,
+/// or a transaction that was discarded): the read checks out a connection
+/// of its own, and inside a caller's transaction the refusal aborted the
+/// transaction.
+pub(crate) async fn classify_missing_function(
     pool: &CorePool,
     failure: StatementFailure,
-) -> BrokerError {
+    deadline: WorkDeadline,
+) -> ProducerFailure {
     if !names_a_missing_object(&failure) {
-        return BrokerError::Statement(failure);
+        return ProducerFailure::Statement(failure);
     }
-    match read_line_stage(pool).await {
+    match read_line_stage(pool, deadline).await {
         Ok(stage) => match missing_function_verdict(stage, RELEASE_LINE) {
-            MissingFunctionVerdict::LineAdvanced { stored } => BrokerError::ReleaseLineAdvanced {
+            MissingFunctionVerdict::LineAdvanced { stored } => ProducerFailure::LineAdvanced {
                 stored,
-                own: RELEASE_LINE,
                 cause: failure,
             },
-            MissingFunctionVerdict::NotAdvanced => BrokerError::Statement(failure),
+            MissingFunctionVerdict::NotAdvanced => ProducerFailure::Statement(failure),
         },
         Err(read) => {
             tracing::warn!(
@@ -283,7 +306,25 @@ pub(crate) async fn classify_producer_failure(
                 %read,
                 "a producer write met a missing function, and the release line read failed: {read}",
             );
-            BrokerError::Statement(failure)
+            ProducerFailure::Statement(failure)
         }
+    }
+}
+
+/// The broker error of a producer write of this build that failed with
+/// `failure` ([`classify_missing_function`] on `pool` before `deadline`):
+/// [`BrokerError::ReleaseLineAdvanced`] or [`BrokerError::Statement`].
+pub(crate) async fn classify_producer_failure(
+    pool: &CorePool,
+    failure: StatementFailure,
+    deadline: WorkDeadline,
+) -> BrokerError {
+    match classify_missing_function(pool, failure, deadline).await {
+        ProducerFailure::Statement(failure) => BrokerError::Statement(failure),
+        ProducerFailure::LineAdvanced { stored, cause } => BrokerError::ReleaseLineAdvanced {
+            stored,
+            own: RELEASE_LINE,
+            cause,
+        },
     }
 }

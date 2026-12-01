@@ -1,25 +1,24 @@
 //! The release line of migration 1012: the single-session cases
 //! (`cases/release_line_cases.sql`), and the two-session cases of the write
-//! fence: a transaction whose snapshot and prepared statement are older than
-//! a transition reads the answer of that transition, and a transition waits
-//! until every transaction that called the fence ended.
+//! fence and of the start of the advance migrations: a transaction whose
+//! snapshot and prepared statement are older than a transition reads the
+//! answer of that transition; a transition waits until every transaction
+//! that called the fence ended; a take that read the settled line before a
+//! request committed stops the start of the migrations; the start refuses a
+//! transaction that is not READ COMMITTED.
 
 use tokio_postgres::error::SqlState;
 
+use super::baseline_lifecycle_functions::wait_for_lock;
 use super::harness::{describe, BaselineDatabase, Session};
+use crate::broker::release_line::RELEASE_LINE;
 
 const CASES_SQL: &str = include_str!("cases/release_line_cases.sql");
 
-/// The fence answer of release line 2 (the line that migration 1012
-/// settles).
-const FENCE_OF_LINE_2_SQL: &str = "SELECT horsies_release_line_fence(2)";
-
-/// Requests the advance from line 2 to line 3; answers its outcome.
-const REQUEST_SQL: &str =
-    "SELECT outcome FROM horsies_request_line_advance(2, 3, 'release line sql test')";
-
-/// Starts the advance migrations to line 3; answers its outcome.
-const BEGIN_SQL: &str = "SELECT horsies_begin_line_migration(3)";
+/// The lock wait of a transition, as the operator command bounds it: long
+/// enough for a test that waits for another session, short enough to fail a
+/// test that never releases it.
+const TRANSITION_LOCK_WAIT_SQL: &str = "SET lock_timeout = '10s'";
 
 /// The lock wait of a transition that must give up while a fence caller is
 /// open: long enough to reach the lock queue, short enough for a test.
@@ -29,11 +28,61 @@ const SHORT_LOCK_WAIT_SQL: &str = "SET lock_timeout = '200ms'";
 /// session holds a cached plan and a compiled function of the old answer.
 const WARM_CALLS: usize = 6;
 
+/// The most rows that the drain read of a test reads.
+const DRAIN_BATCH: i32 = 10_000;
+
+/// The line that the database settles: the line of this build (the harness
+/// writes it as the install does).
+fn own_line() -> i32 {
+    RELEASE_LINE.as_sql()
+}
+
+/// The fence answer of this build's line.
+fn fence_sql() -> String {
+    format!("SELECT horsies_release_line_fence({})", own_line())
+}
+
+/// Requests the advance from this build's line to the next; answers its
+/// outcome.
+fn request_sql() -> String {
+    format!(
+        "SELECT outcome FROM horsies_request_line_advance({}, {}, 'release line sql test')",
+        own_line(),
+        own_line() + 1
+    )
+}
+
+/// Starts the advance migrations to the next line; answers its outcome.
+fn begin_sql() -> String {
+    format!("SELECT horsies_begin_line_migration({})", own_line() + 1)
+}
+
+/// The take of `worker_id` at this build's line; answers its outcome.
+fn take_sql(worker_id: &str) -> String {
+    format!(
+        "SELECT outcome FROM horsies_take_worker_liveness('{worker_id}', {}, 60000, 25000, 400000)",
+        own_line()
+    )
+}
+
+/// The count of workers below the next line whose liveness lock is held, as
+/// the drain read of the operator command sees them.
+fn held_below_next_line_sql() -> String {
+    format!(
+        "SELECT count(*)::text FROM horsies_live_workers_below_line({}, {DRAIN_BATCH}) \
+         WHERE liveness_lock = 'HELD'",
+        own_line() + 1
+    )
+}
+
+/// The state of the stored line.
+const STATE_SQL: &str = "SELECT state FROM horsies_release_line_state()";
+
 /// A failed case raises with its label, which fails this test with the case
-/// in the error.
+/// in the error. The case file records its own first line.
 #[tokio::test]
 async fn single_session_cases() {
-    let database = BaselineDatabase::create(&[]).await;
+    let database = BaselineDatabase::create_with_no_line(&[]).await;
     let session = database.session().await;
     session
         .run_script_rolled_back("release_line_cases.sql", CASES_SQL)
@@ -61,7 +110,7 @@ async fn a_snapshot_older_than_the_transition_reads_the_new_fence_answer() {
     let (writer, operator) = (database.session().await, database.session().await);
     let fence = writer
         .client()
-        .prepare(FENCE_OF_LINE_2_SQL)
+        .prepare(&fence_sql())
         .await
         .unwrap_or_else(|error| panic!("prepare the fence call: {}", describe(&error)));
     for _ in 0..WARM_CALLS {
@@ -80,8 +129,11 @@ async fn a_snapshot_older_than_the_transition_reads_the_new_fence_answer() {
         )
         .await;
 
-    assert_eq!(text_of(&operator, REQUEST_SQL).await, "REQUESTED");
-    assert_eq!(text_of(&operator, BEGIN_SQL).await, "MIGRATING");
+    operator
+        .run_script("a bounded lock wait", TRANSITION_LOCK_WAIT_SQL)
+        .await;
+    assert_eq!(text_of(&operator, &request_sql()).await, "REQUESTED");
+    assert_eq!(text_of(&operator, &begin_sql()).await, "MIGRATING");
 
     let answer: String = writer
         .client()
@@ -100,16 +152,16 @@ async fn a_snapshot_older_than_the_transition_reads_the_new_fence_answer() {
 async fn a_transition_waits_until_every_fence_caller_ended() {
     let database = BaselineDatabase::create(&[]).await;
     let (writer, operator) = (database.session().await, database.session().await);
-    assert_eq!(text_of(&operator, REQUEST_SQL).await, "REQUESTED");
+    assert_eq!(text_of(&operator, &request_sql()).await, "REQUESTED");
     writer.run_script("BEGIN", "BEGIN").await;
-    assert_eq!(text_of(&writer, FENCE_OF_LINE_2_SQL).await, "ADMITTED");
+    assert_eq!(text_of(&writer, &fence_sql()).await, "ADMITTED");
 
     operator
         .run_script("a short lock wait", SHORT_LOCK_WAIT_SQL)
         .await;
     let waited = operator
         .client()
-        .query_one(BEGIN_SQL, &[])
+        .query_one(&begin_sql(), &[])
         .await
         .expect_err("the transition waits for the open fence caller");
     assert_eq!(
@@ -117,9 +169,83 @@ async fn a_transition_waits_until_every_fence_caller_ended() {
         Some(&SqlState::LOCK_NOT_AVAILABLE),
         "{waited}"
     );
-    assert_eq!(text_of(&writer, FENCE_OF_LINE_2_SQL).await, "ADMITTED");
+    assert_eq!(text_of(&writer, &fence_sql()).await, "ADMITTED");
 
     writer.run_script("COMMIT", "COMMIT").await;
-    assert_eq!(text_of(&operator, BEGIN_SQL).await, "MIGRATING");
-    assert_eq!(text_of(&writer, FENCE_OF_LINE_2_SQL).await, "LINE_ADVANCED");
+    assert_eq!(text_of(&operator, &begin_sql()).await, "MIGRATING");
+    assert_eq!(text_of(&writer, &fence_sql()).await, "LINE_ADVANCED");
+}
+
+/// A worker's take reads the settled line, takes its lock and writes its
+/// row; before its transaction commits, the request commits and the drain
+/// read finds no held lock below the target (the take's row is not visible
+/// yet). The start of the migrations waits for the take's transaction (the
+/// take holds ACCESS SHARE on the line table), then sees the committed row
+/// with its held lock and answers WORKERS_LIVE: the migrations do not start
+/// while a worker of the drained line holds its lock.
+#[tokio::test]
+async fn a_take_that_read_the_line_before_the_request_stops_the_start_of_the_migrations() {
+    let database = BaselineDatabase::create(&[]).await;
+    let (worker, operator, observer) = (
+        database.session().await,
+        database.session().await,
+        database.session().await,
+    );
+    worker.run_script("BEGIN", "BEGIN").await;
+    assert_eq!(text_of(&worker, &take_sql("R-race")).await, "TAKEN");
+    assert_eq!(text_of(&operator, &request_sql()).await, "REQUESTED");
+    assert_eq!(
+        text_of(&operator, &held_below_next_line_sql()).await,
+        "0",
+        "the drain read does not see the take that has not committed"
+    );
+    operator
+        .run_script("a bounded lock wait", TRANSITION_LOCK_WAIT_SQL)
+        .await;
+
+    let begin = begin_sql();
+    let (began, ()) = tokio::join!(text_of(&operator, &begin), async {
+        wait_for_lock(
+            &observer,
+            operator.backend_pid(),
+            "relation",
+            "the start of the migrations waits for the take",
+        )
+        .await;
+        worker.run_script("COMMIT", "COMMIT").await;
+    });
+
+    assert_eq!(began, "WORKERS_LIVE");
+    assert_eq!(text_of(&observer, STATE_SQL).await, "ADVANCE_REQUESTED");
+    assert_eq!(text_of(&observer, &held_below_next_line_sql()).await, "1");
+}
+
+/// The start of the migrations refuses a transaction that is not READ
+/// COMMITTED (its check of the held locks would read a snapshot older than
+/// its lock), with 25000, and changes nothing.
+#[tokio::test]
+async fn the_start_of_the_migrations_refuses_a_repeatable_read_transaction() {
+    let database = BaselineDatabase::create(&[]).await;
+    let operator = database.session().await;
+    assert_eq!(text_of(&operator, &request_sql()).await, "REQUESTED");
+    operator
+        .run_script(
+            "a repeatable read transaction with a bounded lock wait",
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL lock_timeout = '10s';",
+        )
+        .await;
+
+    let refused = operator
+        .client()
+        .query_one(&begin_sql(), &[])
+        .await
+        .expect_err("the start refuses the isolation level");
+
+    assert_eq!(
+        refused.code(),
+        Some(&SqlState::INVALID_TRANSACTION_STATE),
+        "{refused}"
+    );
+    operator.run_script("ROLLBACK", "ROLLBACK").await;
+    assert_eq!(text_of(&operator, STATE_SQL).await, "ADVANCE_REQUESTED");
 }

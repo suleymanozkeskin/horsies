@@ -1,8 +1,13 @@
--- The release line of migration 1012 on a fresh install: the stored line, the write fence before and after each
--- transition, the fence of each producer write, each answer of each function of the line, the release line and the
--- bounds of the liveness rows, and the regain bound of the reaper's owner read. Single-session cases only; the
--- two-session cases (a held lock, a snapshot older than a transition, a transition that waits for a fence caller) are
--- in sql_tests/release_line_sql.rs. The caller runs the script in one transaction and rolls it back.
+-- The release line of migration 1012 on the migration chain with no line row (the state before the install writes
+-- the first line): the table before and after the first settle, the write fence before and after each transition,
+-- the fence of each producer write, each answer of each function of the line, the release line and the bounds of the
+-- liveness rows, and the regain bound of the reaper's owner read. Single-session cases only; the two-session cases (a
+-- held lock, a snapshot older than a transition, a transition that waits for a fence caller, a take that races the
+-- start of the migrations) are in sql_tests/release_line_sql.rs. The caller runs the script in one transaction and
+-- rolls it back.
+--
+-- The lines of this file are its own fixture: the first settle below records line 2, and every case reads lines
+-- relative to it. The line of the build is not read here.
 --
 -- Every check calls rl_expect or rl_expect_sqlstate, which raise on a mismatch with the case label.
 
@@ -51,10 +56,34 @@ CREATE FUNCTION rl_take(p_worker_id text, p_line integer) RETURNS text LANGUAGE 
 $$;
 
 ------------------------------------------------------------------------------------------------------------------------
--- The stored line and the fence at the seeded state
+-- The table before the first settle, and the first settle
 ------------------------------------------------------------------------------------------------------------------------
 
-SELECT rl_expect('state: the migration settles line 2 with no advance and no holder', rl_state(),
+SELECT rl_expect('table: the migration writes no line row',
+    (SELECT count(*)::text FROM horsies_release_line), '0');
+SELECT rl_expect_sqlstate('state: no line row is refused', $q$SELECT * FROM horsies_release_line_state()$q$,
+    'XX001');
+SELECT rl_expect('fence: no line settled: every line is not yet advanced',
+    rl_fence(), 'LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED,LINE_NOT_YET_ADVANCED');
+SELECT rl_expect_sqlstate('admit write: no line settled is 55H02',
+    $q$SELECT horsies_release_line_admit_write(2, 'rl')$q$, '55H02');
+SELECT rl_expect_sqlstate('take: no line row is refused',
+    $q$SELECT * FROM horsies_take_worker_liveness('R-z', 2, 60000, 25000, 400000)$q$, 'XX001');
+SELECT rl_expect_sqlstate('first settle: line 0', $q$SELECT horsies_settle_first_line(0)$q$, '22023');
+SELECT rl_expect_sqlstate('first settle: line 65536', $q$SELECT horsies_settle_first_line(65536)$q$, '22023');
+SELECT rl_expect('first settle: an empty table records the line', horsies_settle_first_line(2), 'SETTLED');
+SELECT rl_expect('first settle: the settle holds ACCESS EXCLUSIVE on the line table',
+    (SELECT count(*)::text FROM pg_locks l
+     WHERE l.locktype = 'relation' AND l.relation = 'horsies_release_line'::regclass AND l.pid = pg_backend_pid()
+       AND l.mode = 'AccessExclusiveLock' AND l.granted),
+    '1');
+SELECT rl_expect('first settle: a recorded line changes nothing', horsies_settle_first_line(3), 'LINE_RECORDED');
+
+------------------------------------------------------------------------------------------------------------------------
+-- The stored line and the fence after the first settle
+------------------------------------------------------------------------------------------------------------------------
+
+SELECT rl_expect('state: the first settle records line 2 with no advance and no holder', rl_state(),
     'SETTLED:2:-:false:false:false:ABANDONED');
 SELECT rl_expect('advance key: hashtextextended of the fixed text',
     (horsies_release_line_advance_key() = hashtextextended('horsies-release-line-advance', 0))::text, 'true');
@@ -111,11 +140,31 @@ SELECT rl_expect_sqlstate('workflow start: the admitted line reaches the argumen
     $q$SELECT * FROM horsies_workflow_start(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 2)$q$, '22023');
+SELECT rl_expect_sqlstate('workflow pause: an older line is HR001',
+    $q$SELECT * FROM horsies_workflow_pause(NULL, 1)$q$, 'HR001');
+SELECT rl_expect_sqlstate('workflow pause: a newer line is 55H02',
+    $q$SELECT * FROM horsies_workflow_pause(NULL, 3)$q$, '55H02');
+SELECT rl_expect_sqlstate('workflow pause: the admitted line reaches the argument checks',
+    $q$SELECT * FROM horsies_workflow_pause(NULL, 2)$q$, '22023');
+SELECT rl_expect_sqlstate('workflow resume: an older line is HR001',
+    $q$SELECT * FROM horsies_workflow_resume(NULL, 1)$q$, 'HR001');
+SELECT rl_expect_sqlstate('workflow resume: a newer line is 55H02',
+    $q$SELECT * FROM horsies_workflow_resume(NULL, 3)$q$, '55H02');
+SELECT rl_expect_sqlstate('workflow resume: the admitted line reaches the argument checks',
+    $q$SELECT * FROM horsies_workflow_resume(NULL, 2)$q$, '22023');
+SELECT rl_expect_sqlstate('workflow cancel: an older line is HR001',
+    $q$SELECT * FROM horsies_workflow_cancel(NULL, 1)$q$, 'HR001');
+SELECT rl_expect_sqlstate('workflow cancel: a newer line is 55H02',
+    $q$SELECT * FROM horsies_workflow_cancel(NULL, 3)$q$, '55H02');
+SELECT rl_expect_sqlstate('workflow cancel: the admitted line reaches the argument checks',
+    $q$SELECT * FROM horsies_workflow_cancel(NULL, 2)$q$, '22023');
 SELECT rl_expect('producers: the forms without the line are gone',
     (SELECT string_agg(p.proname || '/' || p.pronargs, ',' ORDER BY p.proname) FROM pg_proc p
      WHERE p.proname IN ('horsies_enqueue_task', 'horsies_cancel_task', 'horsies_fire_schedule',
-                         'horsies_workflow_start')),
-    'horsies_cancel_task/3,horsies_enqueue_task/29,horsies_fire_schedule/16,horsies_workflow_start/41');
+                         'horsies_workflow_start', 'horsies_workflow_pause', 'horsies_workflow_resume',
+                         'horsies_workflow_cancel')),
+    'horsies_cancel_task/3,horsies_enqueue_task/29,horsies_fire_schedule/16,horsies_workflow_cancel/2,'
+        || 'horsies_workflow_pause/2,horsies_workflow_resume/2,horsies_workflow_start/41');
 
 ------------------------------------------------------------------------------------------------------------------------
 -- The liveness take at the seeded state, and the recorded line and bounds
@@ -250,6 +299,13 @@ SELECT rl_expect_sqlstate('request: an empty requester',
 SELECT rl_expect_sqlstate('request: a requester over 512 characters',
     $q$SELECT * FROM horsies_request_line_advance(2, 3, repeat('h', 513))$q$, '22023');
 SELECT rl_expect('withdraw: no request', horsies_withdraw_line_advance(3), 'NOT_REQUESTED');
+SET LOCAL lock_timeout = 0;
+SELECT rl_expect_sqlstate('begin: an unbounded lock wait is refused', $q$SELECT horsies_begin_line_migration(3)$q$,
+    '25000');
+SELECT rl_expect_sqlstate('settle: an unbounded lock wait is refused', $q$SELECT horsies_settle_line_advance(3)$q$,
+    '25000');
+-- The transitions below run with a bounded lock wait, as the operator command runs them.
+SET LOCAL lock_timeout = '5s';
 SELECT rl_expect('begin: no request', horsies_begin_line_migration(3), 'NOT_REQUESTED');
 SELECT rl_expect('settle: not migrating', horsies_settle_line_advance(3), 'NOT_MIGRATING');
 
@@ -287,7 +343,19 @@ SELECT rl_expect('fence: the withdraw does not change the fence',
 -- Begin, settle
 ------------------------------------------------------------------------------------------------------------------------
 
+-- R-w, a worker of line 2, takes its lock before the request; R-v has no recorded line and holds its lock.
+SELECT rl_expect('take: a worker of the settled line before the request', rl_take('R-w', 2), 'TAKEN:SETTLED:2:-');
 SELECT r.outcome FROM horsies_request_line_advance(2, 3, 'host-a 7 t2') r;
+SELECT rl_expect('begin: a worker of the drained line holds its lock', horsies_begin_line_migration(3),
+    'WORKERS_LIVE');
+SELECT rl_expect('begin: a refused begin changes nothing', rl_state(), 'ADVANCE_REQUESTED:2:3:true:true:false:ABANDONED');
+SELECT pg_advisory_unlock(horsies_worker_liveness_key('R-w'));
+INSERT INTO horsies_worker_liveness (worker_id, generation)
+VALUES ('R-v', nextval('horsies_worker_liveness_generation'));
+SELECT pg_advisory_lock(horsies_worker_liveness_key('R-v'));
+SELECT rl_expect('begin: a worker with no recorded line holds its lock', horsies_begin_line_migration(3),
+    'WORKERS_LIVE');
+SELECT pg_advisory_unlock(horsies_worker_liveness_key('R-v'));
 SELECT rl_expect('begin: a request of another target', horsies_begin_line_migration(4), 'OTHER_TARGET');
 SELECT rl_expect_sqlstate('begin: line 0', $q$SELECT horsies_begin_line_migration(0)$q$, '22023');
 SELECT rl_expect('begin: the requested target starts the migrations', horsies_begin_line_migration(3), 'MIGRATING');
