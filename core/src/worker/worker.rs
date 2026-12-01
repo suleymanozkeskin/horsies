@@ -71,10 +71,10 @@ use crate::worker::finalize_batch::statement::WorkerPoolSuccessWrite;
 use crate::worker::finalize_batch::stop::drain_then_close;
 use crate::worker::finalize_batch::{FinalizeBatcher, FlusherBound, FINALIZE_BATCH_CLOSE_TIMEOUT};
 use crate::worker::heartbeat::spawn_claimer_heartbeat;
-use crate::worker::held_ends::{ClaimGate, HeldEnds, HeldEndsCapacity};
+use crate::worker::held_ends::{claim_gate, ClaimGate, HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{
     liveness_connect_plan, start_liveness_lock, HeldWork, LivenessRecord, LivenessRule,
-    LivenessStartError, RideThrough, StartedLivenessLock,
+    LivenessStartError, LockHoldView, RideThrough, StartedLivenessLock,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
@@ -397,6 +397,9 @@ enum ClaimWake {
     /// The listener reconnected: a notification may have been lost, so the
     /// loop claims at once.
     ListenerGap,
+    /// The liveness lock is confirmed held again after a loss: the gate that
+    /// it closed is open again.
+    LivenessRegained,
     ListenerClosed,
     PollElapsed,
 }
@@ -497,6 +500,15 @@ async fn wait_for_claim_wake(
     }
 }
 
+/// What the claim gate of the claim loop reads ([`claim_gate`]).
+#[derive(Clone, Copy)]
+struct ClaimGateInputs<'a> {
+    /// The liveness lock as its holder last found it.
+    lock: &'a LockHoldView,
+    /// The ends whose writes wait.
+    held_ends: &'a HeldEnds,
+}
+
 /// Whether the claim loop last found its gate open or closed: the gate is
 /// logged when it changes, not at each turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,8 +523,15 @@ fn note_claim_gate(previous: GateSeen, gate: ClaimGate) -> GateSeen {
     match (previous, gate) {
         (GateSeen::Open, ClaimGate::Open) => GateSeen::Open,
         (GateSeen::Closed, ClaimGate::Open) => {
-            tracing::info!("the held ends left room again; the worker claims again");
+            tracing::info!("the claim gate is open again; the worker claims again");
             GateSeen::Open
+        }
+        (GateSeen::Open, ClaimGate::LivenessNotHeld) => {
+            tracing::warn!(
+                "the worker liveness lock is not confirmed held; the worker claims nothing \
+                 until it holds the lock again",
+            );
+            GateSeen::Closed
         }
         (GateSeen::Open, ClaimGate::HeldEndsFull { held }) => {
             tracing::warn!(
@@ -534,9 +553,12 @@ fn note_claim_gate(previous: GateSeen, gate: ClaimGate) -> GateSeen {
             );
             GateSeen::Closed
         }
-        (GateSeen::Closed, ClaimGate::HeldEndsFull { .. } | ClaimGate::HeldBytesFull { .. }) => {
-            GateSeen::Closed
-        }
+        (
+            GateSeen::Closed,
+            ClaimGate::LivenessNotHeld
+            | ClaimGate::HeldEndsFull { .. }
+            | ClaimGate::HeldBytesFull { .. },
+        ) => GateSeen::Closed,
     }
 }
 
@@ -1835,10 +1857,12 @@ impl Worker {
     /// error backs off and claims again; any other error, or a retryable one
     /// after the backoff, is returned and stops the worker.
     ///
-    /// Each turn reads the gate of `held_ends` first. While it is closed the
-    /// turn runs no pass: no claim, and no start of a row held for its queue
-    /// cap. The end of an outcome write wakes the loop, so the gate is read
-    /// again when a held end leaves.
+    /// Each turn reads the claim gate first ([`claim_gate`]: the liveness
+    /// lock in `lock`, then the held ends in `held_ends`). While it is
+    /// closed the turn runs no pass: no claim, and no start of a row held
+    /// for its queue cap. The end of an outcome write wakes the loop, so the
+    /// gate is read again when a held end leaves; a confirmation of the lock
+    /// after a loss wakes it too.
     async fn claim_loop(
         &self,
         children: &WorkerChildren,
@@ -1846,8 +1870,9 @@ impl Worker {
         writes: &mut JoinSet<()>,
         hold: &mut QueueCapHold,
         claim_wakes: &ClaimWakes,
-        held_ends: &HeldEnds,
+        gate_inputs: ClaimGateInputs<'_>,
     ) -> Option<WorkerError> {
+        let ClaimGateInputs { lock, held_ends } = gate_inputs;
         let steps = BrokerClaimSteps::new(Arc::clone(&self.broker), self.worker_id.clone());
         let mut claim_backoff = RetryBackoff::from_config(&self.app_config.resilience);
         let mut short_passes: u32 = 0;
@@ -1860,7 +1885,7 @@ impl Worker {
             }
             self.endpoint.claim_turn_within(Duration::ZERO);
             reap_finished(writes);
-            let gate = held_ends.claim_gate();
+            let gate = claim_gate(lock, held_ends);
             gate_seen = note_claim_gate(gate_seen, gate);
             match gate {
                 ClaimGate::Open => {
@@ -1910,18 +1935,22 @@ impl Worker {
                         }
                     }
                 }
-                ClaimGate::HeldEndsFull { .. } | ClaimGate::HeldBytesFull { .. } => {}
+                ClaimGate::LivenessNotHeld
+                | ClaimGate::HeldEndsFull { .. }
+                | ClaimGate::HeldBytesFull { .. } => {}
             }
             self.endpoint.claim_turn_within(poll_interval);
-            match wait_for_claim_wake(
-                &self.cancel,
-                &self.capacity_released,
-                children.board(),
-                claim_wakes,
-                poll_interval,
-            )
-            .await
-            {
+            let wake = tokio::select! {
+                wake = wait_for_claim_wake(
+                    &self.cancel,
+                    &self.capacity_released,
+                    children.board(),
+                    claim_wakes,
+                    poll_interval,
+                ) => wake,
+                () = lock.regained() => ClaimWake::LivenessRegained,
+            };
+            match wake {
                 ClaimWake::Cancelled => return None,
                 ClaimWake::ListenerClosed => {
                     tracing::info!("the listener stopped, shutting down");
@@ -1933,6 +1962,7 @@ impl Worker {
                         .await;
                 }
                 ClaimWake::ListenerGap
+                | ClaimWake::LivenessRegained
                 | ClaimWake::CapacityReleased
                 | ClaimWake::ChildReady
                 | ClaimWake::PollElapsed => {}
@@ -2097,7 +2127,10 @@ impl Worker {
         // The handler child gets its ready bound; the worker claims after it
         // in every case.
         handler.first_boot(&self.cancel).await;
-        // The start ended: the first generation is in, and no claim ran.
+        // The start ended: the first generation is in, and no claim ran. The
+        // claim gate opens only while the liveness lock is confirmed held,
+        // which a start that found a stale session of this worker holding the
+        // lock does not yet confirm.
         self.serving.store(true, Ordering::Release);
         #[cfg(feature = "metrics-endpoint")]
         self.endpoint
@@ -2118,6 +2151,7 @@ impl Worker {
             self.app_config.prefetch_buffer,
             &self.worker_config.queue_max_concurrency,
         ));
+        let lock = liveness.hold_view();
         let fatal_claim_error = self
             .claim_loop(
                 &children,
@@ -2125,7 +2159,10 @@ impl Worker {
                 &mut writes,
                 &mut hold,
                 &claim_wakes,
-                &held_ends,
+                ClaimGateInputs {
+                    lock: &lock,
+                    held_ends: &held_ends,
+                },
             )
             .await;
         self.endpoint.stopping();
@@ -4024,9 +4061,10 @@ mod tests {
         assert!(beats < spawner);
     }
 
-    /// Each turn of the claim loop reads the gate of the held ends first,
-    /// and runs its pass only on an open gate; serve gives the loop the
-    /// registry that the liveness watchdog reads.
+    /// Each turn of the claim loop reads the claim gate (the liveness lock,
+    /// then the held ends) first, and runs its pass only on an open gate;
+    /// serve gives the loop the registry that the liveness watchdog reads
+    /// and the view of the started liveness lock.
     #[test]
     fn the_claim_loop_reads_the_held_ends_gate_before_each_pass() {
         let source = include_str!("worker.rs");
@@ -4042,10 +4080,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{text} in claim_loop"))
         };
         let turn = at("loop {");
-        let gate = at("let gate = held_ends.claim_gate();");
+        let gate = at("let gate = claim_gate(lock, held_ends);");
         let open = at("ClaimGate::Open => {");
         let pass = at(".claim_and_dispatch(");
-        let closed = at("ClaimGate::HeldEndsFull { .. } | ClaimGate::HeldBytesFull { .. } => {}");
+        let closed = at("ClaimGate::LivenessNotHeld");
         assert!(turn < gate);
         assert!(gate < open);
         assert!(open < pass);
@@ -4059,8 +4097,16 @@ mod tests {
             .find(".await")
             .map(|end| &serve[loop_call..loop_call + end])
             .expect("the claim loop call ends with its await");
-        assert!(loop_held_ends.contains("&held_ends,"), "{loop_held_ends}");
-        assert!(liveness < loop_call);
+        assert!(
+            loop_held_ends.contains("held_ends: &held_ends,"),
+            "{loop_held_ends}"
+        );
+        assert!(loop_held_ends.contains("lock: &lock,"), "{loop_held_ends}");
+        let view = serve
+            .find("let lock = liveness.hold_view();")
+            .expect("the claim loop gets the view of the started liveness lock");
+        assert!(liveness < view);
+        assert!(view < loop_call);
     }
 
     /// The handler child starts once the first generation of the task

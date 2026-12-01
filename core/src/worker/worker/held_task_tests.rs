@@ -478,3 +478,253 @@ async fn the_stop_waits_for_an_outcome_write_that_is_tried_again() {
     database.drop().await;
     std::fs::remove_dir_all(&dir).expect("remove the test folder");
 }
+
+/// The poll interval of the worker of the liveness gate test: the least
+/// that the config takes, so a claim that the gate lets through happens
+/// within a short wait.
+const GATE_POLL_INTERVAL_MS: u64 = 1_000;
+
+/// What the liveness gate test waits past the recorded regain bound of the
+/// worker before it enqueues its task: the watchdog then reads the lock as
+/// unconfirmed past the bound.
+const PAST_BOUND_MARGIN: Duration = Duration::from_secs(2);
+
+/// How long the liveness gate test keeps the enqueued task in front of a
+/// worker whose lock is not held: several poll intervals and many watches
+/// (every 250 ms) of the liveness watchdog.
+const GATE_CLOSED_WAIT: Duration = Duration::from_secs(5);
+
+/// How long the liveness gate test watches the worker after the task
+/// reached its child: many watches of the liveness watchdog.
+const AFTER_CLAIM_WAIT: Duration = Duration::from_secs(3);
+
+const GATE_PROBE_URL_ENV: &str = "HORSIES_TEST_LIVENESS_GATE_PROBE_URL";
+const GATE_PROBE_PID_FILE_ENV: &str = "HORSIES_TEST_LIVENESS_GATE_PROBE_PID_FILE";
+const GATE_PROBE_TEST: &str = "worker::worker::held_task_tests::liveness_gate_worker_process";
+
+/// The backend that holds the liveness lock of `$1` in this database.
+const LIVENESS_HOLDER_SQL: &str = "\
+SELECT l.pid
+FROM pg_locks l
+WHERE l.locktype = 'advisory'
+  AND l.granted
+  AND l.objsubid = 1
+  AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
+  AND ((l.classid::bigint << 32) | l.objid::bigint) = horsies_worker_liveness_key($1)";
+
+/// A trigger that refuses every write of a liveness generation: a new
+/// session of the worker cannot take its lock again until the test drops it.
+const REFUSE_LIVENESS_TAKES_SQL: &str = "\
+CREATE FUNCTION test_refuse_liveness_take() RETURNS trigger LANGUAGE plpgsql AS $body$
+BEGIN
+    RAISE EXCEPTION 'a liveness take refused by the test';
+END
+$body$;
+CREATE TRIGGER test_refuse_liveness_take BEFORE INSERT OR UPDATE ON horsies_worker_liveness
+    FOR EACH ROW EXECUTE FUNCTION test_refuse_liveness_take();";
+
+const ACCEPT_LIVENESS_TAKES_SQL: &str = "\
+DROP TRIGGER test_refuse_liveness_take ON horsies_worker_liveness;
+DROP FUNCTION test_refuse_liveness_take();";
+
+/// The body of the worker process of the liveness gate test: a worker of
+/// [`config_with_fast_beats`] with the poll interval
+/// [`GATE_POLL_INTERVAL_MS`] and one child that holds its first run. It runs
+/// until the test kills it; its liveness watchdog ends the process with
+/// `LIVENESS_LOCK_LOST_EXIT_CODE` when it fails closed. Without the probe
+/// variables this test returns at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn liveness_gate_worker_process() {
+    let Some(url) = std::env::var_os(GATE_PROBE_URL_ENV) else {
+        return;
+    };
+    let url = url.into_string().expect("the probe URL is UTF-8");
+    let pid_file = PathBuf::from(
+        std::env::var_os(GATE_PROBE_PID_FILE_ENV).expect("the probe names its pid file"),
+    );
+    let mut config = config_with_fast_beats(&url);
+    config.resilience.notify_poll_interval_ms = GATE_POLL_INTERVAL_MS;
+    let worker = worker_holding_one_task(config, &pid_file, SHORT_DRAIN_SECS).await;
+    let ended = worker.run().await;
+    panic!("the worker run ended while the test held it: {ended:?}");
+}
+
+/// The worker process of the liveness gate test: killed and reaped when
+/// dropped. Its standard error goes to a file that failures show.
+struct WorkerProcess {
+    child: std::process::Child,
+    stderr_file: PathBuf,
+}
+
+impl WorkerProcess {
+    fn start(url: &str, pid_file: &Path, stderr_file: PathBuf) -> WorkerProcess {
+        let stderr = std::fs::File::create(&stderr_file).expect("create the stderr file");
+        let child = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args([
+                "--exact",
+                GATE_PROBE_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(GATE_PROBE_URL_ENV, url)
+            .env(GATE_PROBE_PID_FILE_ENV, pid_file)
+            .stdout(std::process::Stdio::null())
+            .stderr(stderr)
+            .spawn()
+            .expect("the worker process starts");
+        WorkerProcess { child, stderr_file }
+    }
+
+    /// Panics with the exit code and the standard error of the process when
+    /// it ended; `when` names the step.
+    fn assert_running(&mut self, when: &str) {
+        match self
+            .child
+            .try_wait()
+            .expect("read the worker process state")
+        {
+            None => {}
+            Some(status) => panic!(
+                "the worker process ended {when} with exit code {:?} (79 is a fail-closed exit \
+                 of the liveness watchdog); stderr: {}",
+                status.code(),
+                std::fs::read_to_string(&self.stderr_file).unwrap_or_default(),
+            ),
+        }
+    }
+}
+
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        // The process may have ended already; then both calls fail.
+        let _killed = self.child.kill();
+        let _reaped = self.child.wait();
+    }
+}
+
+/// The worker id and the recorded regain bound of the only worker of the
+/// test database, once its first generation committed.
+async fn wait_for_liveness_row(pool: &TestPool, worker: &mut WorkerProcess) -> (String, Duration) {
+    let until = std::time::Instant::now() + WAIT;
+    loop {
+        let row: Option<(String, i64)> =
+            sql::query_as("SELECT worker_id, regain_bound_ms FROM horsies_worker_liveness")
+                .fetch_optional(pool)
+                .await
+                .expect("read the liveness row");
+        if let Some((worker_id, regain_bound_ms)) = row {
+            let regain_bound = Duration::from_millis(
+                u64::try_from(regain_bound_ms).expect("a recorded bound above zero"),
+            );
+            return (worker_id, regain_bound);
+        }
+        worker.assert_running("before its first liveness generation");
+        assert!(
+            std::time::Instant::now() < until,
+            "the worker took no liveness lock within {WAIT:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// The status and the claiming worker of `task_id`.
+async fn task_claim(pool: &TestPool, task_id: Uuid) -> (String, Option<String>) {
+    sql::query_as("SELECT status::text, claimed_by_worker_id FROM horsies_tasks WHERE id = $1")
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .expect("read the task row")
+}
+
+/// An idle worker whose liveness lock is lost past its regain bound runs on
+/// (no task is at risk). A task enqueued while its lock is still not held
+/// stays PENDING: the claim gate is closed, so the worker claims nothing
+/// that its lock does not cover, and the watchdog never fails closed. Once
+/// the lock is taken again, the worker claims the task and its child gets
+/// the run, and the worker keeps running with the task held.
+///
+/// The lock is lost by the end of its session; a trigger refuses every
+/// write of a new generation, so the worker cannot take the lock again
+/// while the claim pool works, until the test drops the trigger.
+#[tokio::test]
+#[serial_test::serial(timing)]
+async fn an_idle_worker_past_its_regain_bound_claims_only_after_it_holds_its_lock_again() {
+    let (database, pool) = database().await;
+    let dir = test_dir("liveness-gate");
+    let pid_file = dir.join("child.pid");
+    let mut worker = WorkerProcess::start(database.url(), &pid_file, dir.join("worker.stderr"));
+    let (worker_id, regain_bound) = wait_for_liveness_row(&pool, &mut worker).await;
+    let first_generation: i64 =
+        sql::query_scalar("SELECT generation FROM horsies_worker_liveness WHERE worker_id = $1")
+            .bind(&worker_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the first generation");
+
+    sql::raw_sql(REFUSE_LIVENESS_TAKES_SQL)
+        .execute(&pool)
+        .await
+        .expect("install the refusal of the liveness takes");
+    let holder: i32 = sql::query_scalar(LIVENESS_HOLDER_SQL)
+        .bind(&worker_id)
+        .fetch_one(&pool)
+        .await
+        .expect("a backend holds the liveness lock of the worker");
+    let ended: bool = sql::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(holder)
+        .fetch_one(&pool)
+        .await
+        .expect("end the session of the liveness lock");
+    assert!(ended, "backend {holder} was not ended");
+    tokio::time::sleep(regain_bound + PAST_BOUND_MARGIN).await;
+    worker.assert_running("while idle past its regain bound");
+
+    let task_id = insert_pending_task(&pool).await;
+    tokio::time::sleep(GATE_CLOSED_WAIT).await;
+    worker.assert_running("while its lock was not held and a task waited");
+    assert_eq!(
+        task_claim(&pool, task_id).await,
+        ("PENDING".to_owned(), None),
+        "the worker claimed a task while its liveness lock was not held",
+    );
+
+    sql::raw_sql(ACCEPT_LIVENESS_TAKES_SQL)
+        .execute(&pool)
+        .await
+        .expect("drop the refusal of the liveness takes");
+    tokio::time::timeout(WAIT, async {
+        while !pid_file.exists() {
+            worker.assert_running("after its lock could be taken again");
+            tokio::time::sleep(POLL).await;
+        }
+    })
+    .await
+    .expect("the worker claims the task and sends the run to its child after the regain");
+    let generation: i64 =
+        sql::query_scalar("SELECT generation FROM horsies_worker_liveness WHERE worker_id = $1")
+            .bind(&worker_id)
+            .fetch_one(&pool)
+            .await
+            .expect("read the generation after the regain");
+    let (status, claimed_by) = task_claim(&pool, task_id).await;
+    tokio::time::sleep(AFTER_CLAIM_WAIT).await;
+    worker.assert_running("with the task held after the regain");
+
+    assert!(
+        generation > first_generation,
+        "{generation} <= {first_generation}"
+    );
+    assert_eq!(claimed_by.as_deref(), Some(worker_id.as_str()));
+    assert!(
+        matches!(status.as_str(), "CLAIMED" | "RUNNING"),
+        "the task is {status} after it reached the child"
+    );
+    let child = child_pid(&pid_file);
+    drop(worker);
+    // SAFETY: SIGKILL to the pid of the test's own grandchild; it ends at
+    // the end of its parent too, so the signal may find no process.
+    let _killed = unsafe { libc::kill(child, libc::SIGKILL) };
+    pool.close().await;
+    database.drop().await;
+    std::fs::remove_dir_all(&dir).expect("remove the test folder");
+}

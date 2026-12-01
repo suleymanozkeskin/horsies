@@ -13,6 +13,14 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Core: the worker claims nothing while its liveness lock is not held.**
+  The claim loop claims nothing, and starts no row held for its queue cap,
+  while the liveness lock is lost or taken again with no confirmation yet.
+  The first confirmation after the loss opens the claim gate again and wakes
+  the claim loop. Before, an idle worker past its regain bound could claim
+  when the database came back, before it took its lock again; its liveness
+  watchdog then failed closed (exit 79) and killed the new tasks.
+
 - **Core, Python and Rust: the installation id (migration 1013).** Migration
   1013 adds the table `horsies_installation` (one row) with an installation id
   from `gen_random_uuid()`; no later migration changes it. A handle reads the
@@ -7137,7 +7145,6 @@ before you upgrade.
   could never succeed was indistinguishable from a slow worker and surfaced as
   a startup timeout. The last failure is now carried into the timeout message.
 
-
 - **Per-queue retention now applies on every enqueue path.** `.schedule()`,
   `.schedule_async()`, a `TaskSchedule` firing on its cron, and a workflow
   node's backing task resolve the queue mapping exactly as `.send()` does,
@@ -7395,7 +7402,6 @@ dormant until invoked and adds no cost to deployments before cutover.
 
 - `syce` is not compatible with this release; compatibility returns in
   a post-0.5.0 release.
-
 
 
 ## 0.4.7 — 2026-08-05
