@@ -1989,7 +1989,7 @@ def _run_isolated_after_running(
 def _isolated_order(cancel: RunCancel) -> BodyEndOrder:
     """The order of an isolated run when its steps return: an operator
     cancel came first, or the steps did (``isolated_body_end``)."""
-    match cancel.operator_requested():
+    match cancel.parent_requested():
         case True:
             return OperatorCancelFirst()
         case False:

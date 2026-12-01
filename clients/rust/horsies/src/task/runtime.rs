@@ -178,7 +178,7 @@ impl TaskRuntime {
     }
 
     /// The cancel state of the run: `NotRequested`, `Requested` with the
-    /// first cause (`Operator` or `Deadline`), or `NotInARun` outside a run
+    /// first cause (`Operator`, `Deadline` or `ClaimLost`), or `NotInARun` outside a run
     /// (a direct call of the function in a test, work started with plain
     /// `tokio::spawn` or `spawn_blocking`, or a thread that a blocking body
     /// starts). It works in the async body, in work started with

@@ -14,8 +14,14 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 4 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
-//! version 3, and adds the operator cancel of a run:
+//! Version 5 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 4, and gives `cancel_run` its `cause`: `operator` (an operator
+//! cancelled the task) or `claim_lost` (the claim of the run is lost, and the
+//! worker stops it). The child gives the cause to the task code; every other
+//! rule of the cancel stays.
+//!
+//! Version 4 kept the framing and the content of version 3, and added the
+//! operator cancel of a run:
 //!
 //! - The parent frame `cancel_run` with its `target`: `isolated` with the
 //!   `task_id`, or `shared` with the `dispatch` and the `task_id`. The
@@ -125,10 +131,10 @@ pub use header::{
 };
 pub use metadata::{ExpectedType, MalformedFrame, ProtocolMismatch, ReceivedProtocol};
 pub use parent_frames::{
-    decode_parent_frame, encode_parent_frame, CancelTarget, ChildConnection, ChildKind,
-    ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame, HandlerChild, InitFrame,
-    IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram, RunFrame,
-    ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild, SharedWork,
+    decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
+    ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame, HandlerChild,
+    InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram,
+    RunFrame, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild, SharedWork,
     StoredOptionsRefusal, TaskKind,
 };
 pub use preload_frames::{
@@ -149,4 +155,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;

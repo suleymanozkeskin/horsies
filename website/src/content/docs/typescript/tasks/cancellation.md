@@ -17,6 +17,7 @@ A cancel reaches a task body through its runtime: `runtime.signal` fires, and `r
 |-------|------|---------|
 | `"OPERATOR"` | An operator cancels the running task: `app.monitoring.cancelTask` with the policy `"includeRunning"`, or the web UI. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/) | Every class |
 | `"DEADLINE"` | The run reaches its `timeoutMs` | `SHARED_ASYNC`, `SHARED_THREAD` |
+| `"CLAIM_LOST"` | The claim of the run is lost: recovery or another worker took the task while it ran. What the body returns is dropped; an `ISOLATED` run is killed `cancelGraceMs` after the signal when the task declares a grace, else at once | Every class |
 
 - The reason of the signal is `{ cause }`. The first cause stays: a deadline after an operator cancel does not change it.
 - An operator cancel moves the task to `CANCELLED` at once. What the body returns after the cancel is dropped. A cancel that comes before the body starts: the body does not run. The rules of each task status are on [Action Semantics](/horsies/monitoring/action-semantics/#cancelling-a-running-task).

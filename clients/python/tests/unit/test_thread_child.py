@@ -1031,7 +1031,7 @@ class TestAnOperatorCancel:
         table.add(frame, _thread_work(frame), cancel)
         _ = cancel.begin_body()
 
-        table.cancel(1, _task_id(1))
+        table.cancel(1, _task_id(1), CancelCause.OPERATOR)
 
         assert writer.frames == [CancelFiredFrame(dispatch=1, task_id=_task_id(1))]
         assert cancel.cell.state() == CancelRequested(cause=CancelCause.OPERATOR)
@@ -1053,7 +1053,7 @@ class TestAnOperatorCancel:
         cancel = RunCancel()
         table.add(frame, _thread_work(frame), cancel)
 
-        table.cancel(1, _task_id(1))
+        table.cancel(1, _task_id(1), CancelCause.OPERATOR)
         assert writer.frames == []
         assert cancel.begin_body() == SkipTheBody()
         skipped = RunCancelled(body=CancelledBody.NOT_STARTED, started_at=STARTED_AT)
@@ -1077,7 +1077,7 @@ class TestAnOperatorCancel:
         cancel = RunCancel()
         table.add(frame, _thread_work(frame), cancel)
         _ = cancel.begin_body()
-        table.cancel(1, _task_id(1))
+        table.cancel(1, _task_id(1), CancelCause.OPERATOR)
 
         clock.now += 5.0
         _ = table._fire_due()
@@ -1096,7 +1096,7 @@ class TestAnOperatorCancel:
         clock.now += 1.0
         _ = table._fire_due()
 
-        table.cancel(1, _task_id(1))
+        table.cancel(1, _task_id(1), CancelCause.OPERATOR)
         _ = table.returned(1, set_running(OK_END))
         table.finish(1, RssMb(5.0))
 
@@ -1115,7 +1115,7 @@ class TestAnOperatorCancel:
         _ = cancel.begin_body()
         assert table.body_ended(1) == BodyFirst()
 
-        table.cancel(1, _task_id(1))
+        table.cancel(1, _task_id(1), CancelCause.OPERATOR)
         cancel.end_body()
         _ = table.returned(1, set_running(OK_END))
         table.finish(1, RssMb(5.0))
@@ -1129,8 +1129,8 @@ class TestAnOperatorCancel:
         cancel = RunCancel()
         table.add(frame, _thread_work(frame), cancel)
 
-        table.cancel(2, _task_id(2))
-        table.cancel(1, _task_id(3))
+        table.cancel(2, _task_id(2), CancelCause.OPERATOR)
+        table.cancel(1, _task_id(3), CancelCause.OPERATOR)
 
         assert writer.frames == []
         assert cancel.cell.state() == CancelNotRequested()

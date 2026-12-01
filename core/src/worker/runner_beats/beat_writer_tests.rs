@@ -15,9 +15,9 @@ use uuid::Uuid;
 
 use super::{
     end_child, launch_runner_beats, sleeping_child, test_beat_pool, write_beats, BeatSender,
-    BeatWrite, FailClosedStop, LiveDispatches, StaleRunningRecovery, INSERT_RUNNER_HEARTBEATS_SQL,
+    FailClosedStop, LandedRuns, LiveDispatches, StaleRunningRecovery, INSERT_RUNNER_HEARTBEATS_SQL,
 };
-use crate::broker::cancelled_runs::RunClaim;
+use crate::broker::run_claim_states::RunClaim;
 use crate::core::history::maintenance::coverage::ensure_startup_coverage_in_pool;
 use crate::process_exit::ProcessExit;
 use crate::test_support::sql::{self, TestPool};
@@ -153,10 +153,10 @@ async fn seed_task(pool: &TestPool, task_id: Uuid, seed: &RowSeed<'_>) {
 }
 
 /// The runs whose beat landed, of a write whose rows decoded.
-fn landed(written: &BeatWrite) -> Vec<RunClaim> {
+fn landed(written: &LandedRuns) -> Vec<RunClaim> {
     match written {
-        BeatWrite::Landed(landed) => landed.clone(),
-        BeatWrite::LandedNotRead => panic!("the rows of the beat statement did not decode"),
+        LandedRuns::Read(landed) => landed.clone(),
+        LandedRuns::NotRead => panic!("the rows of the beat statement did not decode"),
     }
 }
 

@@ -159,7 +159,7 @@ async fn sync_feed(rt: TaskRuntime, feed_url: String) -> Result<u32, TaskError<F
 | `state::<T>()` | `Result<Arc<T>, StateNotProvided>`: the value that `Horsies::provide` gave. The first read freezes the app's state |
 | `cancelled()` | A future that completes when the run is cancelled: an operator cancel, or the deadline of a `shared_async` run |
 | `is_cancelled()` | Whether the run is cancelled. It works in the async body, in work started with `spawn`, and in a blocking body; `false` outside a run |
-| `cancel_state()` | `RunCancelState`: `NotRequested`, `Requested { cause }` with a `CancelCause` (`Operator` or `Deadline`), or `NotInARun` |
+| `cancel_state()` | `RunCancelState`: `NotRequested`, `Requested { cause }` with a `CancelCause` (`Operator`, `Deadline` or `ClaimLost`), or `NotInARun` |
 | `spawn(name, future)` | `Result<JoinHandle<_>, RunSpawnRefused>`: starts `future` as work of the run |
 | `fencing_token()` | `Result<FencingToken, FencingTokenRefused>`: the task id and the value of the run. See [Fencing Token](#fencing-token) |
 | `task_id()` | `Result<Uuid, TaskAttemptRefused>`: the id of the task, the same on every attempt: a stable idempotency key for a side effect |
@@ -173,6 +173,7 @@ The cancel signal fires in two cases. The first cause stays: a later cause does 
 
 - **An operator cancel** of the task (`cancel_task` with `CancelPolicy::IncludeRunning`, or the web UI), in every execution class: the cause is `CancelCause::Operator`. The task is `CANCELLED` at once, and what the body returns after the cancel is dropped. A cancel that comes before the body starts: the body does not run.
 - **The deadline** of a `shared_async` or a `shared_thread` run, at its `timeout_ms`: the cause is `CancelCause::Deadline`. The run then ends as `TASK_TIMEOUT` whatever the body returns. At its deadline an `isolated` run is killed with no signal.
+- **A lost claim**, in every execution class: recovery or another worker took the task while the run held it, and the cause is `CancelCause::ClaimLost`. What the body returns is dropped, and its writes are refused by the fence. An `isolated` run is killed `cancel_grace_ms` after the cancel when the task declares a grace, else at once.
 
 When the body does not stop:
 

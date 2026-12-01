@@ -1,5 +1,6 @@
-//! The cancel router of a worker: it routes each operator cancel of a
-//! RUNNING task to the slot that holds the run.
+//! The cancel router of a worker: it routes each stop of a run to the slot
+//! that holds the run: an operator cancel of a RUNNING task, and the loss of
+//! a claim.
 //!
 //! - The cancel statement (`horsies_cancel_task` with `include_running`)
 //!   moves a RUNNING row to history, records the attempt as `CANCELLED`,
@@ -7,20 +8,29 @@
 //!   generation>`, the claim generation in whole microseconds since the Unix
 //!   epoch. PostgreSQL delivers it at commit, to every worker.
 //! - The router parses each notice ([`parse_cancel_notice`]) and asks the
-//!   registry of held dispatches to route it
-//!   ([`LiveDispatches::request_cancel`]). A notice for a run that this
-//!   worker does not hold is dropped.
+//!   registry of held dispatches to route it as an operator cancel
+//!   ([`LiveDispatches::request_stop`]). A notice for a run that this worker
+//!   does not hold is dropped.
+//! - A held run whose runner beat did not land is a beat miss
+//!   ([`LiveDispatches::next_beat_misses`]). The router reads the claim state
+//!   of each miss ([`ClaimStatesReader`], `horsies_run_claim_states`) and
+//!   acts on it ([`action_of`]): a held run (not started, running or
+//!   finalizing) and a run that its claim ended itself get nothing; a run
+//!   that an operator cancelled gets the operator cancel; a run whose claim
+//!   is lost gets a stop for the loss. Once the read answered for every
+//!   miss, the router confirms the coverage of the beat pass
+//!   ([`PassCoverage::confirm`](crate::worker::runner_beats::PassCoverage::confirm)).
 //! - The listener can lose notices: at a reconnect (`Gap`) and at a full
 //!   payload queue (`Overflowed`). After either, and after a payload that
-//!   does not parse, the router reads which held runs were cancelled
-//!   ([`CancelledRunsReader`]), and routes each.
-//! - A held run whose runner beat did not land is a beat miss
-//!   ([`LiveDispatches::next_beat_misses`]): its row may be gone because an
-//!   operator cancelled it. The router reads the misses the same way. So a
-//!   lost notice is found within one runner beat interval while the beat
-//!   connection works, also when the listener stays down.
-//! - A read that fails is logged; the next gap or beat miss reads again.
-//!   Each read takes at most [`MAX_CANCELLED_RUNS_READ`] runs per statement.
+//!   does not parse, the router reads the claim states of every held run
+//!   with no stop, and acts on them the same way.
+//! - A read that fails is logged; the next gap or beat miss reads again,
+//!   and the beat pass of a failed read stays unconfirmed. Each read takes at
+//!   most [`MAX_RUN_CLAIM_STATES_READ`] runs per statement.
+//! - A stop is routed only to a dispatch held at the same task and claim
+//!   generation. The worker writes the end of a run only after its dispatch
+//!   is no longer held, so a stop never reaches a run whose end this worker
+//!   wrote.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -30,11 +40,13 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::broker::cancelled_runs::{CancelledRunsReadError, RunClaim, MAX_CANCELLED_RUNS_READ};
+use crate::broker::run_claim_states::{
+    ClaimStateOfRun, RunClaim, RunClaimState, RunClaimStatesReadError, MAX_RUN_CLAIM_STATES_READ,
+};
 use crate::broker::PostgresBroker;
 use crate::db::{PayloadEvent, PayloadSubscription};
 use crate::worker::executor::protocol::BoundedText;
-use crate::worker::runner_beats::{CancelRouting, LiveDispatches};
+use crate::worker::runner_beats::{BeatMisses, LiveDispatches, StopCause, StopRouting};
 
 /// The channel of the cancel notices of RUNNING tasks.
 pub const CANCEL_CHANNEL: &str = "horsies_task_cancel";
@@ -93,35 +105,64 @@ pub fn parse_cancel_notice(payload: &str) -> Result<RunClaim, NoticeRefused> {
     })
 }
 
-/// Where the router reads the runs whose task an operator cancelled: the
-/// broker of the worker, or a scripted reader in a test.
-pub trait CancelledRunsReader: Send + Sync {
-    /// The runs of `runs` (at most [`MAX_CANCELLED_RUNS_READ`]) that an
-    /// operator cancelled at their claim generation.
+/// Where the router reads the claim states of held runs: the broker of the
+/// worker, or a scripted reader in a test.
+pub trait ClaimStatesReader: Send + Sync {
+    /// The claim state of each distinct run of `runs` (at most
+    /// [`MAX_RUN_CLAIM_STATES_READ`]), in input order.
     ///
-    /// Errors: [`CancelledRunsReadError`]; nothing was read.
-    fn read_cancelled(
+    /// Errors: [`RunClaimStatesReadError`]; nothing was read.
+    fn read_claim_states(
         &self,
         runs: &[RunClaim],
-    ) -> impl Future<Output = Result<Vec<RunClaim>, CancelledRunsReadError>> + Send;
+    ) -> impl Future<Output = Result<Vec<ClaimStateOfRun>, RunClaimStatesReadError>> + Send;
 }
 
-impl CancelledRunsReader for PostgresBroker {
-    fn read_cancelled(
+/// The claim states of the runs of one worker, read with its broker.
+pub struct BrokerClaimStates {
+    pub broker: Arc<PostgresBroker>,
+    pub worker_id: String,
+}
+
+impl ClaimStatesReader for BrokerClaimStates {
+    fn read_claim_states(
         &self,
         runs: &[RunClaim],
-    ) -> impl Future<Output = Result<Vec<RunClaim>, CancelledRunsReadError>> + Send {
-        self.read_cancelled_runs(runs)
+    ) -> impl Future<Output = Result<Vec<ClaimStateOfRun>, RunClaimStatesReadError>> + Send {
+        self.broker.read_run_claim_states(&self.worker_id, runs)
+    }
+}
+
+/// What the router does for a run of a given claim state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimAction {
+    /// Nothing: the claim holds, or the claim ended the task itself and the
+    /// end of the run is on its way.
+    Nothing,
+    /// Route a stop for this cause to the slot of the run.
+    Stop(StopCause),
+}
+
+/// The action for a run of claim state `state`. Pure.
+///
+/// A held run is never stopped, whatever its phase: a run that is not
+/// started, that runs, or that is finalizing (its body ended and its end is
+/// on its way). A run whose claim ended the task itself is never stopped.
+pub fn action_of(state: RunClaimState) -> ClaimAction {
+    match state {
+        RunClaimState::Held(_) | RunClaimState::EndedByThisClaim => ClaimAction::Nothing,
+        RunClaimState::CancelledByOperator => ClaimAction::Stop(StopCause::OperatorCancel),
+        RunClaimState::ClaimLost(evidence) => ClaimAction::Stop(StopCause::ClaimLost(evidence)),
     }
 }
 
 /// What woke the router.
-#[derive(Debug)]
 pub enum RouterStep {
     /// An event of the notice subscription.
     Notice(PayloadEvent),
-    /// The held runs with no cancel whose beat did not land.
-    BeatMisses(Vec<RunClaim>),
+    /// The held runs with no stop whose beat did not land, with the coverage
+    /// of their beat pass.
+    BeatMisses(BeatMisses),
 }
 
 /// Whether the router goes on after a step.
@@ -136,109 +177,172 @@ pub enum StepEnd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Routed {
     pub run: RunClaim,
-    pub routing: CancelRouting,
+    pub cause: StopCause,
+    pub routing: StopRouting,
 }
 
-/// Route the cancel of `run` to the slot that holds it.
+/// Whether every part of a read of claim states answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadCoverage {
+    /// Every part answered: each run got its action.
+    EveryRunRead,
+    /// This many parts failed; their runs got no action.
+    PartsFailed { failed: usize },
+}
+
+/// What a read of claim states and its routes did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadAndRouted {
+    pub routed: Vec<Routed>,
+    pub coverage: ReadCoverage,
+}
+
+/// Route the stop of `run` for `cause` to the slot that holds it.
 ///
-/// A run that this worker holds is logged with its attempt. A notice of a
-/// run that it does not hold names no attempt of this worker: every worker
-/// gets every notice, so its event names the run as the notice does
+/// A run that this worker holds is logged with its attempt. A run that it
+/// does not hold names no attempt of this worker: every worker gets every
+/// cancel notice, so its event names the run as the notice does
 /// (`notice_task_id`, `notice_claimed_at`), not as an attempt (`task_id`).
-pub fn route_cancel(live: &LiveDispatches, run: RunClaim) -> Routed {
-    let routing = live.request_cancel(run.task_id, run.claimed_at);
-    match routing {
-        CancelRouting::Routed { log } => tracing::info!(
+pub fn route_stop(live: &LiveDispatches, run: RunClaim, cause: StopCause) -> Routed {
+    let routing = live.request_stop(run.task_id, run.claimed_at, cause);
+    match (routing, cause) {
+        (StopRouting::Routed { log }, StopCause::OperatorCancel) => tracing::info!(
             task_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             claimed_at = %run.claimed_at,
             "an operator cancelled a task that this worker runs; telling its child",
         ),
-        CancelRouting::NotHeld => tracing::debug!(
-            notice_task_id = %run.task_id,
-            notice_claimed_at = %run.claimed_at,
-            "a cancel notice names a run that this worker does not hold",
-        ),
-        CancelRouting::AlreadyRequested { log } => tracing::debug!(
+        (StopRouting::Routed { log }, StopCause::ClaimLost(evidence)) => tracing::warn!(
             task_id = %run.task_id,
             attempt = log.attempt.get(),
             trace_id = log.trace_id.log_field(),
             claimed_at = %run.claimed_at,
-            "the cancel of this run was routed already",
+            evidence = ?evidence,
+            "the claim of a task that this worker runs is lost; stopping its run",
+        ),
+        (StopRouting::NotHeld, _) => tracing::debug!(
+            notice_task_id = %run.task_id,
+            notice_claimed_at = %run.claimed_at,
+            cause = ?cause,
+            "a stop names a run that this worker does not hold",
+        ),
+        (StopRouting::AlreadyRequested { log, first }, _) => tracing::debug!(
+            task_id = %run.task_id,
+            attempt = log.attempt.get(),
+            trace_id = log.trace_id.log_field(),
+            claimed_at = %run.claimed_at,
+            first = ?first,
+            cause = ?cause,
+            "a stop of this run was routed already",
         ),
     }
-    Routed { run, routing }
+    Routed {
+        run,
+        cause,
+        routing,
+    }
 }
 
-/// Read which of `runs` an operator cancelled, in parts of at most
-/// [`MAX_CANCELLED_RUNS_READ`], and route each. A part whose read fails is
-/// logged and skipped. Returns what each route did.
-pub async fn read_and_route<R: CancelledRunsReader>(
+/// Read the claim states of `runs`, in parts of at most
+/// [`MAX_RUN_CLAIM_STATES_READ`], and route the stop of each run whose state
+/// asks for one. A part whose read fails is logged and skipped. Returns
+/// what each route did, and whether every part answered.
+pub async fn read_and_route<R: ClaimStatesReader>(
     live: &LiveDispatches,
     reader: &R,
     runs: &[RunClaim],
-) -> Vec<Routed> {
+) -> ReadAndRouted {
     let mut routed = Vec::new();
-    for part in runs.chunks(MAX_CANCELLED_RUNS_READ) {
-        match reader.read_cancelled(part).await {
-            Ok(cancelled) => {
-                routed.extend(cancelled.into_iter().map(|run| route_cancel(live, run)));
+    let mut failed: usize = 0;
+    for part in runs.chunks(MAX_RUN_CLAIM_STATES_READ) {
+        match reader.read_claim_states(part).await {
+            Ok(states) => routed.extend(states.into_iter().filter_map(|answer| {
+                match action_of(answer.state) {
+                    ClaimAction::Nothing => None,
+                    ClaimAction::Stop(cause) => Some(route_stop(live, answer.run, cause)),
+                }
+            })),
+            Err(error) => {
+                failed += 1;
+                tracing::warn!(
+                    %error,
+                    runs = part.len(),
+                    "the read of claim states failed; the next listener gap or beat miss reads \
+                     again: {error}",
+                );
             }
-            Err(error) => tracing::warn!(
-                %error,
-                runs = part.len(),
-                "the read of cancelled runs failed; the next listener gap or beat miss reads \
-                 again: {error}",
-            ),
         }
     }
-    routed
+    let coverage = match failed {
+        0 => ReadCoverage::EveryRunRead,
+        failed => ReadCoverage::PartsFailed { failed },
+    };
+    ReadAndRouted { routed, coverage }
 }
 
 /// Act on one step of the router. Returns what each route of the step did,
-/// and whether the router goes on.
-pub async fn on_step<R: CancelledRunsReader>(
+/// and whether the router goes on. The beat pass of a step of misses is
+/// confirmed when the read answered for every miss.
+pub async fn on_step<R: ClaimStatesReader>(
     step: RouterStep,
     live: &LiveDispatches,
     reader: &R,
 ) -> (StepEnd, Vec<Routed>) {
     match step {
         RouterStep::Notice(PayloadEvent::Payload(payload)) => match parse_cancel_notice(&payload) {
-            Ok(run) => (StepEnd::Continue, vec![route_cancel(live, run)]),
+            Ok(run) => (
+                StepEnd::Continue,
+                vec![route_stop(live, run, StopCause::OperatorCancel)],
+            ),
             Err(refused) => {
                 tracing::warn!(
                     %refused,
-                    "a cancel notice did not parse; reading the cancels of the held runs: \
+                    "a cancel notice did not parse; reading the claim states of the held runs: \
                      {refused}",
                 );
-                let held = live.cancel_candidates();
-                (StepEnd::Continue, read_and_route(live, reader, &held).await)
+                let held = live.stop_candidates();
+                (
+                    StepEnd::Continue,
+                    read_and_route(live, reader, &held).await.routed,
+                )
             }
         },
         RouterStep::Notice(PayloadEvent::Gap | PayloadEvent::Overflowed) => {
             tracing::debug!(
-                "cancel notices may have been lost; reading the cancels of the held runs"
+                "cancel notices may have been lost; reading the claim states of the held runs"
             );
-            let held = live.cancel_candidates();
-            (StepEnd::Continue, read_and_route(live, reader, &held).await)
+            let held = live.stop_candidates();
+            (
+                StepEnd::Continue,
+                read_and_route(live, reader, &held).await.routed,
+            )
         }
         RouterStep::Notice(PayloadEvent::Stopped) => (StepEnd::ListenerStopped, Vec::new()),
-        RouterStep::BeatMisses(misses) => (
-            StepEnd::Continue,
-            read_and_route(live, reader, &misses).await,
-        ),
+        RouterStep::BeatMisses(BeatMisses { runs, pass }) => {
+            let read = read_and_route(live, reader, &runs).await;
+            match read.coverage {
+                ReadCoverage::EveryRunRead => pass.confirm(),
+                ReadCoverage::PartsFailed { failed } => tracing::warn!(
+                    failed_parts = failed,
+                    misses = runs.len(),
+                    "the beat pass whose misses were not all read does not count as covered",
+                ),
+            }
+            (StepEnd::Continue, read.routed)
+        }
     }
 }
 
 /// Start the router: it routes the notices of `notices` and the beat misses
-/// of `live` until `cancel` fires or the listener stops. The worker
-/// supervises the task: an end with no stop request stops the worker, as
-/// the ping responder that shares the listener.
-pub fn spawn_cancel_router(
+/// of `live`, reading claim states with `reader`, until `cancel` fires or
+/// the listener stops. The worker supervises the task: an end with no stop
+/// request stops the worker, as the ping responder that shares the
+/// listener.
+pub fn spawn_cancel_router<R: ClaimStatesReader + 'static>(
     notices: PayloadSubscription,
     live: LiveDispatches,
-    broker: Arc<PostgresBroker>,
+    reader: R,
     cancel: CancellationToken,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -248,7 +352,7 @@ pub fn spawn_cancel_router(
                 event = notices.recv() => RouterStep::Notice(event),
                 misses = live.next_beat_misses() => RouterStep::BeatMisses(misses),
             };
-            match on_step(step, &live, broker.as_ref()).await {
+            match on_step(step, &live, &reader).await {
                 (StepEnd::Continue, _routed) => {}
                 (StepEnd::ListenerStopped, _) => {
                     tracing::warn!("the listener stopped; the cancel router ends");

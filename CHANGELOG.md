@@ -8,6 +8,29 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+- **A run whose claim is lost is stopped (breaking).** When the runner beat
+  of a held run does not land, and after the cancel listener lost notices,
+  the worker reads the claim state of each run (`horsies_run_claim_states`)
+  in place of the operator cancels only. A run whose claim is lost
+  (recovery put the row back, another claim took it, it is in history with
+  another end, or no row exists) gets a stop with the cancel cause
+  `CLAIM_LOST`: Python `CancelCause.CLAIM_LOST`, Rust
+  `CancelCause::ClaimLost`. A held run is never stopped, whether it is not
+  started, running or finalizing, and neither is a run whose own end is in
+  history. An `ISOLATED` run is killed `cancel_grace_ms` after the stop when
+  the task declares a grace, else at once; its effects that no fencing token
+  guards can go on next to the new attempt for up to that grace. A
+  `SHARED_ASYNC` run gets the cancel at its next `await` and the cancel rounds
+  after its grace; a `SHARED_THREAD` run reads the cause and ends at the
+  latest at its `timeout_ms`. The worker writes nothing for a stopped run
+  (`AttemptRecorded` with `NotHeld`). The event value `AttemptEnd` gains
+  `ClaimLost { end: LostClaimEnd }` (event contract version 10); the
+  parent-child protocol is version 5 (`cancel_run` carries its `cause`). A
+  beat pass whose beats did not land no longer counts as covered for the
+  fail-closed watchdog until the claim state of each miss was read. The SQL
+  function `horsies_cancelled_runs` stays for a worker of an earlier build.
+  The TypeScript cause `"CLAIM_LOST"` follows in a later change.
+
 - **Python and Rust: `check` prints the crash rule of each task.** After the
   declared error codes, the success text has the section `after a worker crash
   (WORKER_CRASHED):` with one line per task in name order: `ends FAILED on a crash; a crash is
@@ -22,11 +45,12 @@ and there is no migration contract between pre-1.0 versions.
 
 - **Core: migration 1011 adds `horsies_run_claim_states`.** For each run that
   a worker holds (task id and claim generation), the function returns one
-  claim state: held (not started, running or finalizing), cancelled by an
-  operator, or lost, with the evidence of the loss (the live row is at another
-  claim, the task is in history, or no row exists). It reads only. The first
-  start of this build applies the migration; it adds one function and changes
-  no table.
+  claim state: held (not started, running or finalizing), ended by the claim
+  itself (a history row that only the claim writes, at the same worker and
+  claim generation), cancelled by an operator, or lost, with the evidence of
+  the loss (the live row is at another claim, the task is in history with
+  another end, or no row exists). It reads only. The first start of this
+  build applies the migration; it adds one function and changes no table.
 
 - **The end of a stale attempt after a later attempt ended is a lost claim
   (migration 1010).** A terminal write fenced on the worker and the claim

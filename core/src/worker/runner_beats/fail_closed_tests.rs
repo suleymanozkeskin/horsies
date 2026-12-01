@@ -373,9 +373,63 @@ async fn a_dead_writer_stops_the_worker() {
     end_child(spawner, spawned).await;
 }
 
+/// The heartbeat and history leaves that the worker start creates, for the
+/// beats of a seeded row.
+const SEEDED_ROW_COVERAGE_HORIZON: u32 = 2;
+
+/// One RUNNING plain task of the beat sender ([`sender`]) on `pool`: a row
+/// whose beat lands. Returns its id and its claim generation.
+async fn seed_running_row(pool: &crate::test_support::sql::TestPool) -> (Uuid, DateTime<Utc>) {
+    use crate::test_support::sql;
+    crate::core::history::maintenance::coverage::ensure_startup_coverage_in_pool(
+        &crate::broker::pools::core_pool_for_test_url(pool.url()),
+        crate::broker::core_rows::StatementLog::Off,
+        SEEDED_ROW_COVERAGE_HORIZON,
+        SEEDED_ROW_COVERAGE_HORIZON,
+        &[],
+    )
+    .await
+    .expect("partition coverage");
+    let task_id = Uuid::new_v4();
+    let claimed_at: DateTime<Utc> = sql::query_scalar("SELECT date_trunc('milliseconds', now())")
+        .fetch_one(pool)
+        .await
+        .expect("database clock");
+    sql::query(
+        "INSERT INTO horsies_tasks (
+            id, task_name, queue_name, priority, input, task_options, execution,
+            retention_class_key, sent_at, created_at, command_fingerprint_version,
+            command_fingerprint, idempotency_key_digest, status, enqueued_at,
+            claimed_at, claimed_by_worker_id, claim_expires_at, started_at,
+            finalizing_at, finalizing_by_worker_id, worker_pid, worker_hostname,
+            worker_process_name, retry_count, max_retries, next_retry_at, good_until,
+            is_workflow_task, updated_at, retain_rerun_input, rerun_of_task_id,
+            rerun_root_task_id
+        ) VALUES (
+            $1, 'beat_fail_closed_spec', 'default', 100, '{}', NULL, 'ISOLATED',
+            'forever', NOW(), NOW(), 1,
+            decode(repeat('00', 32), 'hex'), NULL, 'RUNNING', NOW(),
+            $2, $3, NULL, NOW(),
+            NULL, NULL, 7, 'beat-test-host',
+            'beat-test-process', 0, 0, NULL, NULL,
+            FALSE, NOW(), FALSE, NULL,
+            NULL
+        )",
+    )
+    .bind(task_id)
+    .bind(claimed_at)
+    .bind(sender().worker_id)
+    .execute(pool)
+    .await
+    .expect("seed a running task");
+    (task_id, claimed_at)
+}
+
 /// Python `test_a_failed_write_inside_the_window_recovers`: writes fail for
 /// 0.7 s, well inside the 2 s window; the beat that lands then restarts the
-/// window, and the worker runs on past it.
+/// window, and the worker runs on past it. The held run has a RUNNING row,
+/// so its beat lands: a pass whose beat does not land covers nothing until
+/// the read of its claim state answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial(timing)]
 async fn a_failed_write_inside_the_window_recovers() {
@@ -390,14 +444,10 @@ async fn a_failed_write_inside_the_window_recovers() {
     ));
     let spawner = Spawner::start().expect("the spawner starts");
     let (spawned, child) = sleeping_child(&spawner).await;
+    let (task_id, claimed_at) = seed_running_row(&database).await;
     let live = LiveDispatches::default();
     let _held = live
-        .hold(
-            Uuid::new_v4(),
-            Utc::now(),
-            AttemptLog::FIRST_UNTRACED,
-            child,
-        )
+        .hold(task_id, claimed_at, AttemptLog::FIRST_UNTRACED, child)
         .expect("the registry is open");
 
     let launched = launch_with_interval(

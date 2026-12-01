@@ -23,10 +23,13 @@
 //! | not a leftover report, no cancel report | `shared_result` timed out | the run ends at its timeout | async, thread |
 //! | a cancel report | `shared_result` cancelled | the run ends cancelled | async, thread |
 //!
-//! An operator cancel goes to a run only while its stop is not reported: a
-//! run that passed its deadline, or whose body returned, is ending already.
-//! Once the parent sent the cancel, every end of the run at a kill or a loss
-//! of its child is `Cancelled`: the cancel statement recorded the attempt.
+//! A stop (an operator cancel, or the loss of the claim) goes to a run only
+//! while its stop is not reported: a run that passed its deadline, or whose
+//! body returned, is ending already. The cancel reports keep the cause of
+//! the stop. Once the parent sent the stop, every end of the run at a kill
+//! or a loss of its child is the end of that stop: `Cancelled` (the cancel
+//! statement recorded the attempt) or `ClaimLost` (the claim is lost); no
+//! write depends on it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -47,13 +50,14 @@ use super::shared_stop::{
 };
 use crate::broker::attempt_writes::RetryPlacement;
 use crate::broker::child_writes::LONGEST_REFUSAL_WRITES_BOUND;
-use crate::events::AttemptStart;
+use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::executor::protocol::{
     CancelGraceMs, CancelledBody, DispatchNumber, FailureDetail, LeftoverCancelFrame,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, RssReading, RunRef, RunStuckFrame, SeatEnd,
     SharedResultFrame, SharedWork, TaskTimeoutMs, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY,
 };
 use crate::worker::executor::supervisor::{ChildExit, ChildLost, LossCause};
+use crate::worker::runner_beats::StopCause;
 
 /// The time past the block limit that the parent leaves for the report of a
 /// blocked loop to reach it (Python `LOOP_BLOCK_REPORT_WAIT_S`).
@@ -137,29 +141,41 @@ pub enum RunStopReport {
     LeftoverStuckReported {
         returned: BodyReturn,
     },
-    /// An operator cancelled the task: the parent sent `cancel_run`, and
-    /// the child has not reported that it applied it.
-    CancelRequested,
+    /// The parent stopped the run for `cause` (an operator cancel, or the
+    /// loss of its claim): it sent `cancel_run`, and the child has not
+    /// reported that it applied it.
+    CancelRequested {
+        cause: StopCause,
+    },
     /// The child applied the cancel (`cancel_fired`).
-    CancelReported,
+    CancelReported {
+        cause: StopCause,
+    },
     /// The cancel grace after the cancel ran out while the async run was
     /// alive; the child sent the second cancel.
-    CancelSecondReported,
+    CancelSecondReported {
+        cause: StopCause,
+    },
     /// The run did not stop after that second cancel and its cancel rounds.
-    CancelStuckReported,
+    CancelStuckReported {
+        cause: StopCause,
+    },
     /// A thread run that the child applied the cancel to passed its
     /// deadline: the thread runs on.
-    CancelDeadlineReported,
+    CancelDeadlineReported {
+        cause: StopCause,
+    },
 }
 
-/// Whether the parent sent an operator cancel to a run.
+/// Whether the parent sent a stop (`cancel_run`) to a run, and for which
+/// cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OperatorCancel {
+pub enum RunStopSent {
     NotSent,
-    Sent,
+    Sent(StopCause),
 }
 
-/// What the parent does with an operator cancel routed to a run.
+/// What the parent does with a stop routed to a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelSend {
     /// Send `cancel_run` for the run; its report is `CancelRequested`.
@@ -175,32 +191,32 @@ impl RunStopReport {
             Self::DeadlineReported
             | Self::SecondCancelReported
             | Self::StuckReported
-            | Self::CancelDeadlineReported => true,
+            | Self::CancelDeadlineReported { .. } => true,
             Self::NotReported
             | Self::LeftoverCancelReported { .. }
             | Self::LeftoverStuckReported { .. }
-            | Self::CancelRequested
-            | Self::CancelReported
-            | Self::CancelSecondReported
-            | Self::CancelStuckReported => false,
+            | Self::CancelRequested { .. }
+            | Self::CancelReported { .. }
+            | Self::CancelSecondReported { .. }
+            | Self::CancelStuckReported { .. } => false,
         }
     }
 
-    /// Whether the parent sent an operator cancel to the run. A run whose
-    /// deadline or return the child reported first keeps that report.
-    pub fn operator_cancel(&self) -> OperatorCancel {
+    /// Whether the parent sent a stop to the run, and for which cause. A run
+    /// whose deadline or return the child reported first keeps that report.
+    pub fn stop_sent(&self) -> RunStopSent {
         match self {
-            Self::CancelRequested
-            | Self::CancelReported
-            | Self::CancelSecondReported
-            | Self::CancelStuckReported
-            | Self::CancelDeadlineReported => OperatorCancel::Sent,
+            Self::CancelRequested { cause }
+            | Self::CancelReported { cause }
+            | Self::CancelSecondReported { cause }
+            | Self::CancelStuckReported { cause }
+            | Self::CancelDeadlineReported { cause } => RunStopSent::Sent(*cause),
             Self::NotReported
             | Self::DeadlineReported
             | Self::SecondCancelReported
             | Self::StuckReported
             | Self::LeftoverCancelReported { .. }
-            | Self::LeftoverStuckReported { .. } => OperatorCancel::NotSent,
+            | Self::LeftoverStuckReported { .. } => RunStopSent::NotSent,
         }
     }
 
@@ -214,7 +230,7 @@ impl RunStopReport {
                 SharedChildKind::Async,
                 Self::StuckReported
                 | Self::LeftoverStuckReported { .. }
-                | Self::CancelStuckReported,
+                | Self::CancelStuckReported { .. },
             ) => true,
             (
                 SharedChildKind::Async,
@@ -222,10 +238,10 @@ impl RunStopReport {
                 | Self::DeadlineReported
                 | Self::SecondCancelReported
                 | Self::LeftoverCancelReported { .. }
-                | Self::CancelRequested
-                | Self::CancelReported
-                | Self::CancelSecondReported
-                | Self::CancelDeadlineReported,
+                | Self::CancelRequested { .. }
+                | Self::CancelReported { .. }
+                | Self::CancelSecondReported { .. }
+                | Self::CancelDeadlineReported { .. },
             ) => false,
         }
     }
@@ -441,10 +457,10 @@ impl<P> SeatRuns<P> {
             }
             (
                 SeatEnd::TimedOut,
-                RunStopReport::CancelReported
-                | RunStopReport::CancelSecondReported
-                | RunStopReport::CancelStuckReported
-                | RunStopReport::CancelDeadlineReported,
+                RunStopReport::CancelReported { .. }
+                | RunStopReport::CancelSecondReported { .. }
+                | RunStopReport::CancelStuckReported { .. }
+                | RunStopReport::CancelDeadlineReported { .. },
                 _,
             ) => return Err(out_of_turn(frame.run, OutOfTurn::StepOutOfOrder)),
             (SeatEnd::TimedOut, report, RunWork::AsyncTask { timeout, .. }) => {
@@ -482,11 +498,12 @@ impl<P> SeatRuns<P> {
         let (timeout, report) = match (seat.work, &seat.report) {
             (
                 RunWork::AsyncTask { timeout, .. } | RunWork::ThreadTask { timeout },
-                RunStopReport::NotReported | RunStopReport::CancelRequested,
+                RunStopReport::NotReported | RunStopReport::CancelRequested { .. },
             ) => (timeout, RunStopReport::DeadlineReported),
-            (RunWork::ThreadTask { timeout }, RunStopReport::CancelReported) => {
-                (timeout, RunStopReport::CancelDeadlineReported)
-            }
+            (RunWork::ThreadTask { timeout }, RunStopReport::CancelReported { cause }) => (
+                timeout,
+                RunStopReport::CancelDeadlineReported { cause: *cause },
+            ),
             (RunWork::Refusal, _) => return Err(out_of_turn(run, OutOfTurn::NoSuchStep)),
             (RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. }, _) => {
                 return Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
@@ -496,11 +513,11 @@ impl<P> SeatRuns<P> {
         Ok(timeout)
     }
 
-    /// Note an operator cancel routed to run `dispatch`: a run of task code
+    /// Note a stop for `cause` routed to run `dispatch`: a run of task code
     /// whose stop is not reported gets `cancel_run`, and its report is
-    /// `CancelRequested`. A run that ended before the route is not in flight:
-    /// `Skip`.
-    pub fn note_cancel_sent(&mut self, dispatch: DispatchNumber) -> CancelSend {
+    /// `CancelRequested` with the cause. A run that ended before the route is
+    /// not in flight: `Skip`.
+    pub fn note_cancel_sent(&mut self, dispatch: DispatchNumber, cause: StopCause) -> CancelSend {
         let Some(seat) = self.runs.get_mut(&dispatch) else {
             return CancelSend::Skip;
         };
@@ -509,7 +526,7 @@ impl<P> SeatRuns<P> {
                 RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
                 RunStopReport::NotReported,
             ) => {
-                seat.report = RunStopReport::CancelRequested;
+                seat.report = RunStopReport::CancelRequested { cause };
                 CancelSend::Send(seat.run)
             }
             (RunWork::Refusal, _)
@@ -520,26 +537,26 @@ impl<P> SeatRuns<P> {
                 | RunStopReport::StuckReported
                 | RunStopReport::LeftoverCancelReported { .. }
                 | RunStopReport::LeftoverStuckReported { .. }
-                | RunStopReport::CancelRequested
-                | RunStopReport::CancelReported
-                | RunStopReport::CancelSecondReported
-                | RunStopReport::CancelStuckReported
-                | RunStopReport::CancelDeadlineReported,
+                | RunStopReport::CancelRequested { .. }
+                | RunStopReport::CancelReported { .. }
+                | RunStopReport::CancelSecondReported { .. }
+                | RunStopReport::CancelStuckReported { .. }
+                | RunStopReport::CancelDeadlineReported { .. },
             ) => CancelSend::Skip,
         }
     }
 
-    /// Mark that the child applied the operator cancel of a run
-    /// (`cancel_fired`). Valid only after the parent sent it.
+    /// Mark that the child applied the stop of a run (`cancel_fired`).
+    /// Valid only after the parent sent it.
     pub fn note_cancel_fired(&mut self, run: RunRef) -> Result<(), FrameOutOfTurn> {
         let seat = self.checked(run)?;
         match (seat.work, &seat.report) {
             (RunWork::Refusal, _) => Err(out_of_turn(run, OutOfTurn::NoSuchStep)),
             (
                 RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
-                RunStopReport::CancelRequested,
+                RunStopReport::CancelRequested { cause },
             ) => {
-                seat.report = RunStopReport::CancelReported;
+                seat.report = RunStopReport::CancelReported { cause: *cause };
                 Ok(())
             }
             (RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. }, _) => {
@@ -571,17 +588,17 @@ impl<P> SeatRuns<P> {
                 RunStopReport::StuckReported,
                 StopStep::Close(CloseReason::AtDeadline { culprit: run }),
             ),
-            (StopReportFrame::SecondCancel(_), RunStopReport::CancelReported) => (
-                RunStopReport::CancelSecondReported,
+            (StopReportFrame::SecondCancel(_), RunStopReport::CancelReported { cause }) => (
+                RunStopReport::CancelSecondReported { cause: *cause },
                 StopStep::Close(CloseReason::SecondCancel),
             ),
-            (StopReportFrame::RunStuck(_), RunStopReport::CancelSecondReported) => (
-                RunStopReport::CancelStuckReported,
+            (StopReportFrame::RunStuck(_), RunStopReport::CancelSecondReported { cause }) => (
+                RunStopReport::CancelStuckReported { cause: *cause },
                 StopStep::Close(CloseReason::SecondCancel),
             ),
             (
                 StopReportFrame::LeftoverCancel(cancel),
-                RunStopReport::NotReported | RunStopReport::CancelRequested,
+                RunStopReport::NotReported | RunStopReport::CancelRequested { .. },
             ) => (
                 RunStopReport::LeftoverCancelReported {
                     returned: BodyReturn {
@@ -794,7 +811,7 @@ pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) 
         (
             RunStopReport::DeadlineReported
             | RunStopReport::SecondCancelReported
-            | RunStopReport::CancelDeadlineReported,
+            | RunStopReport::CancelDeadlineReported { .. },
             _,
         ) => DeadlineState::Passed,
         (
@@ -804,10 +821,10 @@ pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) 
         ) => DeadlineState::Pending,
         (
             RunStopReport::NotReported
-            | RunStopReport::CancelRequested
-            | RunStopReport::CancelReported
-            | RunStopReport::CancelSecondReported
-            | RunStopReport::CancelStuckReported,
+            | RunStopReport::CancelRequested { .. }
+            | RunStopReport::CancelReported { .. }
+            | RunStopReport::CancelSecondReported { .. }
+            | RunStopReport::CancelStuckReported { .. },
             RunWork::AsyncTask { timeout, .. } | RunWork::ThreadTask { timeout },
         ) => match now >= seat.sent_at + Duration::from_millis(timeout.get()) {
             true => DeadlineState::Passed,
@@ -815,10 +832,10 @@ pub fn deadline_state<P>(seat: &SeatRun<P>, closer: CloseCulprit, now: Instant) 
         },
         (
             RunStopReport::NotReported
-            | RunStopReport::CancelRequested
-            | RunStopReport::CancelReported
-            | RunStopReport::CancelSecondReported
-            | RunStopReport::CancelStuckReported,
+            | RunStopReport::CancelRequested { .. }
+            | RunStopReport::CancelReported { .. }
+            | RunStopReport::CancelSecondReported { .. }
+            | RunStopReport::CancelStuckReported { .. },
             RunWork::Refusal,
         ) => DeadlineState::Pending,
     }
@@ -834,11 +851,11 @@ fn retry_after_timeout(report: &RunStopReport) -> RetryPlacement {
         | RunStopReport::SecondCancelReported
         | RunStopReport::LeftoverCancelReported { .. }
         | RunStopReport::LeftoverStuckReported { .. }
-        | RunStopReport::CancelRequested
-        | RunStopReport::CancelReported
-        | RunStopReport::CancelSecondReported
-        | RunStopReport::CancelStuckReported
-        | RunStopReport::CancelDeadlineReported => RetryPlacement::SameClass,
+        | RunStopReport::CancelRequested { .. }
+        | RunStopReport::CancelReported { .. }
+        | RunStopReport::CancelSecondReported { .. }
+        | RunStopReport::CancelStuckReported { .. }
+        | RunStopReport::CancelDeadlineReported { .. } => RetryPlacement::SameClass,
     }
 }
 
@@ -851,7 +868,7 @@ fn cancel_end_of(report: &RunStopReport) -> CancelEnd {
     match report {
         RunStopReport::NotReported
         | RunStopReport::DeadlineReported
-        | RunStopReport::CancelRequested => CancelEnd::ReturnedAfterSignal,
+        | RunStopReport::CancelRequested { .. } => CancelEnd::ReturnedAfterSignal,
         RunStopReport::SecondCancelReported | RunStopReport::StuckReported => {
             CancelEnd::DroppedAfterGrace
         }
@@ -859,60 +876,76 @@ fn cancel_end_of(report: &RunStopReport) -> CancelEnd {
         | RunStopReport::LeftoverStuckReported { .. } => {
             unreachable!("a run that returned before its deadline has no cancel end ({report:?})")
         }
-        RunStopReport::CancelReported
-        | RunStopReport::CancelSecondReported
-        | RunStopReport::CancelStuckReported
-        | RunStopReport::CancelDeadlineReported => unreachable!(
-            "a run that its child cancelled for an operator never ends as a timeout ({report:?})"
+        RunStopReport::CancelReported { .. }
+        | RunStopReport::CancelSecondReported { .. }
+        | RunStopReport::CancelStuckReported { .. }
+        | RunStopReport::CancelDeadlineReported { .. } => unreachable!(
+            "a run that its child cancelled for a stop never ends as a timeout ({report:?})"
         ),
     }
 }
 
 /// The end of a run that its child reported `cancelled` with `body`, by its
-/// report: dropped after the grace when the child sent the second cancel
-/// after `cancel_fired`. `None` when the child reported no `cancel_fired`
-/// for the run: the frame is out of turn. Pure.
+/// report: for an operator cancel, dropped after the grace when the child
+/// sent the second cancel after `cancel_fired`; for a lost claim, the end of
+/// the stopped run with its start. `None` when the child reported no
+/// `cancel_fired` for the run: the frame is out of turn. Pure.
 fn cancelled_end_of(
     body: CancelledBody,
     report: &RunStopReport,
     start: AttemptStart,
 ) -> Option<AttemptEnd> {
-    let dropped = match report {
-        RunStopReport::CancelReported | RunStopReport::CancelDeadlineReported => {
-            SecondCancelAfterSignal::NotSent
+    let (dropped, cause) = match report {
+        RunStopReport::CancelReported { cause }
+        | RunStopReport::CancelDeadlineReported { cause } => {
+            (SecondCancelAfterSignal::NotSent, *cause)
         }
-        RunStopReport::CancelSecondReported | RunStopReport::CancelStuckReported => {
-            SecondCancelAfterSignal::Sent
-        }
+        RunStopReport::CancelSecondReported { cause }
+        | RunStopReport::CancelStuckReported { cause } => (SecondCancelAfterSignal::Sent, *cause),
         RunStopReport::NotReported
         | RunStopReport::DeadlineReported
         | RunStopReport::SecondCancelReported
         | RunStopReport::StuckReported
         | RunStopReport::LeftoverCancelReported { .. }
         | RunStopReport::LeftoverStuckReported { .. }
-        | RunStopReport::CancelRequested => return None,
+        | RunStopReport::CancelRequested { .. } => return None,
     };
-    Some(AttemptEnd::Cancelled(CancelledEnd::reported(
-        body, dropped, start,
-    )))
+    Some(match cause {
+        StopCause::OperatorCancel => {
+            AttemptEnd::Cancelled(CancelledEnd::reported(body, dropped, start))
+        }
+        StopCause::ClaimLost(_) => AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild { start }),
+    })
 }
 
-/// The end of a run that the parent sent an operator cancel to, at a kill
-/// or a loss of its child: the cancel recorded the attempt, so it is
-/// `Cancelled` whatever ended the child. `None` for a run with no cancel.
-/// Pure.
+/// The end of a run that the parent sent a stop to, at a kill or a loss of
+/// its child: no write depends on how the child ended (the cancel recorded
+/// the attempt, or the claim is lost), so it is the end of the stop whatever
+/// ended the child. `None` for a run with no stop. Pure.
 fn cancelled_at_loss(report: &RunStopReport, cause: LossCause) -> Option<AttemptEnd> {
-    match report.operator_cancel() {
-        OperatorCancel::NotSent => None,
-        OperatorCancel::Sent => Some(AttemptEnd::Cancelled(match cause {
-            LossCause::KilledByParent => CancelledEnd::ChildKilled,
-            LossCause::ChildDied
-            | LossCause::ChannelLost
-            | LossCause::ProtocolViolation
-            | LossCause::ProtocolMismatch(_)
-            | LossCause::SlotDefect
-            | LossCause::SpawnerStopped => CancelledEnd::ChildLost,
-        })),
+    let killed = match cause {
+        LossCause::KilledByParent => true,
+        LossCause::ChildDied
+        | LossCause::ChannelLost
+        | LossCause::ProtocolViolation
+        | LossCause::ProtocolMismatch(_)
+        | LossCause::SlotDefect
+        | LossCause::SpawnerStopped => false,
+    };
+    match (report.stop_sent(), killed) {
+        (RunStopSent::NotSent, _) => None,
+        (RunStopSent::Sent(StopCause::OperatorCancel), true) => {
+            Some(AttemptEnd::Cancelled(CancelledEnd::ChildKilled))
+        }
+        (RunStopSent::Sent(StopCause::OperatorCancel), false) => {
+            Some(AttemptEnd::Cancelled(CancelledEnd::ChildLost))
+        }
+        (RunStopSent::Sent(StopCause::ClaimLost(_)), true) => {
+            Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled))
+        }
+        (RunStopSent::Sent(StopCause::ClaimLost(_)), false) => {
+            Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildLost))
+        }
     }
 }
 
@@ -1094,7 +1127,7 @@ pub fn due_step_reported(work: RunWork, report: &RunStopReport) -> bool {
         // A thread run that the child applied a cancel to runs on: the
         // child answered, and the thread may pass its deadline with no
         // report.
-        (RunWork::ThreadTask { .. }, RunStopReport::CancelReported) => true,
+        (RunWork::ThreadTask { .. }, RunStopReport::CancelReported { .. }) => true,
         (RunWork::ThreadTask { .. }, report) => report.deadline_reported(),
         (
             RunWork::AsyncTask { .. },
@@ -1102,16 +1135,16 @@ pub fn due_step_reported(work: RunWork, report: &RunStopReport) -> bool {
             | RunStopReport::StuckReported
             | RunStopReport::LeftoverCancelReported { .. }
             | RunStopReport::LeftoverStuckReported { .. }
-            | RunStopReport::CancelSecondReported
-            | RunStopReport::CancelStuckReported,
+            | RunStopReport::CancelSecondReported { .. }
+            | RunStopReport::CancelStuckReported { .. },
         ) => true,
         (
             RunWork::AsyncTask { .. },
             RunStopReport::NotReported
             | RunStopReport::DeadlineReported
-            | RunStopReport::CancelRequested
-            | RunStopReport::CancelReported
-            | RunStopReport::CancelDeadlineReported,
+            | RunStopReport::CancelRequested { .. }
+            | RunStopReport::CancelReported { .. }
+            | RunStopReport::CancelDeadlineReported { .. },
         ) => false,
         (RunWork::Refusal, _) => false,
     }
@@ -1123,15 +1156,15 @@ pub fn stuck_step_reported(report: &RunStopReport) -> bool {
     match report {
         RunStopReport::StuckReported
         | RunStopReport::LeftoverStuckReported { .. }
-        | RunStopReport::CancelStuckReported => true,
+        | RunStopReport::CancelStuckReported { .. } => true,
         RunStopReport::NotReported
         | RunStopReport::DeadlineReported
         | RunStopReport::SecondCancelReported
         | RunStopReport::LeftoverCancelReported { .. }
-        | RunStopReport::CancelRequested
-        | RunStopReport::CancelReported
-        | RunStopReport::CancelSecondReported
-        | RunStopReport::CancelDeadlineReported => false,
+        | RunStopReport::CancelRequested { .. }
+        | RunStopReport::CancelReported { .. }
+        | RunStopReport::CancelSecondReported { .. }
+        | RunStopReport::CancelDeadlineReported { .. } => false,
     }
 }
 

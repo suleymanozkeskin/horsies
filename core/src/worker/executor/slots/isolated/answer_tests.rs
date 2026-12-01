@@ -7,9 +7,12 @@ use super::{
     Answer, AttemptEnd, BodyReturn, CancelledEnd, ChildExit, ChildLost, LossCause, ProcessId,
     TaskAnswer,
 };
+use crate::broker::run_claim_states::LostEvidence;
+use crate::events::LostClaimEnd;
 use crate::worker::executor::protocol::BodyEnd;
 use crate::worker::executor::slots::scripted::{ok_envelope, started_at};
 use crate::worker::executor::supervisor::{PartialFrame, ReapedExit};
+use crate::worker::runner_beats::StopCause;
 
 fn lost(cause: LossCause, exit: ChildExit) -> ChildLost {
     ChildLost {
@@ -92,7 +95,7 @@ fn a_loss_after_the_cancel_is_a_cancelled_end_unless_the_body_returned_first() {
         ChildExit::Reaped(ReapedExit::KilledBySignal(9)),
     );
     let mut cancelled = open_answer();
-    cancelled.cancel_sent();
+    cancelled.cancel_sent(StopCause::OperatorCancel);
     let (_answer, end) = cancelled
         .open_at_loss(&killed)
         .expect("the answer is still open");
@@ -104,9 +107,28 @@ fn a_loss_after_the_cancel_is_a_cancelled_end_unless_the_body_returned_first() {
     });
     let mut returned_first = open_answer();
     returned_first.body_returned(returned.clone());
-    returned_first.cancel_sent();
+    returned_first.cancel_sent(StopCause::OperatorCancel);
     let (_answer, end) = returned_first
         .open_at_loss(&killed)
         .expect("the answer is still open");
     assert_eq!(end, returned);
+}
+
+/// After the slot sent the stop of a lost claim, a defect or a loss before
+/// the body returned ends the task as a lost claim whose child was killed:
+/// the claim is lost, so nothing is written for it.
+#[test]
+fn a_loss_after_the_stop_of_a_lost_claim_is_a_lost_claim_end() {
+    let killed = lost(
+        LossCause::SlotDefect,
+        ChildExit::Reaped(ReapedExit::KilledBySignal(9)),
+    );
+    let mut stopped = open_answer();
+    stopped.cancel_sent(StopCause::ClaimLost(LostEvidence::InHistory));
+
+    let (_answer, end) = stopped
+        .open_at_loss(&killed)
+        .expect("the answer is still open");
+
+    assert_eq!(end, AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled));
 }

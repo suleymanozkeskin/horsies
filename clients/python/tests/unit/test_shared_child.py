@@ -187,7 +187,7 @@ class _ScriptedSeats:
         try:
             value = await self._behaviors[frame.task_name]()
         except asyncio.CancelledError:
-            if not cancel.operator_requested():
+            if not cancel.parent_requested():
                 raise
             value = 'cancelled'
         cancel.end_body()

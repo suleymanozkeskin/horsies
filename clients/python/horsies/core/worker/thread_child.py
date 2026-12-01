@@ -121,7 +121,9 @@ from horsies.core.worker.run_cancel import (
     CancelToBody,
     EndCancelled,
     EndNotCancelled,
+    ParentStopCause,
     RunCancel,
+    parent_stop_cause,
 )
 from horsies.core.worker.shared_child import (
     CHILD_DEFECT_EXIT_CODE,
@@ -480,10 +482,10 @@ class ThreadRunTable:
             )
             self._changed.notify_all()
 
-    def cancel(self, dispatch: int, task_id: uuid.UUID) -> None:
-        """An operator cancelled the task of run ``dispatch``. A run before
-        its deadline and before its body returned takes it
-        (``RunCancel.request_operator``): its deadline no longer applies, and
+    def cancel(self, dispatch: int, task_id: uuid.UUID, cause: ParentStopCause) -> None:
+        """The parent stopped run ``dispatch`` for ``cause`` (an operator
+        cancel, or a lost claim). A run before its deadline and before its
+        body returned takes it (``RunCancel.request_stop``): its deadline no longer applies, and
         ``CancelFiredFrame`` goes out at once when the body may run, or with
         the end when the body did not start. Any other run ignores it: a
         deadline came first, the body returned, or the child does not run
@@ -506,7 +508,7 @@ class ThreadRunTable:
                     return
                 case _ as unreachable:
                     assert_never(unreachable)
-            match run.cancel.request_operator():
+            match run.cancel.request_stop(cause):
                 case CancelToBody() | CancelAfterBody():
                     run.state = _CancelledByOperator()
                     self._writer.send(CancelFiredFrame(dispatch=dispatch, task_id=task_id))
@@ -920,10 +922,10 @@ def serve_runs(
                 cancel = RunCancel()
                 table.add(frame, work, cancel)
                 seats.give(frame, work, cancel)
-            case core.CancelRunFrame(target=target):
+            case core.CancelRunFrame(target=target, cause=cause):
                 match target:
                     case core.SharedCancelTarget(dispatch=dispatch, task_id=task_id):
-                        table.cancel(dispatch, task_id)
+                        table.cancel(dispatch, task_id, parent_stop_cause(cause))
                     case core.IsolatedCancelTarget():
                         _exit_for_defect(
                             'parent sent the cancel of an isolated run to a shared thread child',

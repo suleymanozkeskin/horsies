@@ -3056,12 +3056,14 @@ class SharedCancelTarget:
 
 @final
 class CancelRunFrame:
-    """An operator cancelled the task of a run: the cancel statement moved its row to
-    history and recorded the attempt as CANCELLED. A cancel of a run that the child does
-    not run now is ignored.
+    """The parent stops a run: an operator cancelled its task ('OPERATOR'), or its claim
+    is lost ('CLAIM_LOST'). The cause is the value of the Python CancelCause. A cancel of
+    a run that the child does not run now is ignored.
     """
     @property
     def target(self) -> IsolatedCancelTarget | SharedCancelTarget: ...
+    @property
+    def cause(self) -> Literal['OPERATOR', 'CLAIM_LOST']: ...
 
 
 @final

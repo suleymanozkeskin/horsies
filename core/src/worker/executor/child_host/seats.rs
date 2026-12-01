@@ -95,12 +95,13 @@ use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult, RegisteredTask, Ta
 use crate::core::task::result::TaskResult;
 use crate::events::AttemptStart;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMs, CancelTarget, CancelledBody,
-    CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber, FailureDetail, IsolatedWork,
-    LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame, LeftoverStuckFrame,
-    LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame, RunCancelledFrame, RunEnd,
-    RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, SharedRunFrame, SharedWork,
-    StopReason, StoredOptionsRefusal, TaskInputText, TaskTimeoutMs, LOOP_BLOCK_LIMIT,
+    BlockedWhere, BodyEnd, BodyReturnedFrame, CancelGraceMs, CancelRunCause, CancelTarget,
+    CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, DispatchNumber, FailureDetail,
+    IsolatedWork, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
+    LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ParentFrame, ResultFrame,
+    RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
+    SharedRunFrame, SharedWork, StopReason, StoredOptionsRefusal, TaskInputText, TaskTimeoutMs,
+    LOOP_BLOCK_LIMIT,
 };
 use crate::Execution;
 
@@ -230,7 +231,10 @@ pub(super) async fn serve_isolated(
                     return TaskServeEnd::CoreStopped;
                 }
             },
-            Some(ParentFrame::CancelRun(CancelTarget::Isolated { task_id })) => {
+            Some(ParentFrame::CancelRun {
+                target: CancelTarget::Isolated { task_id },
+                ..
+            }) => {
                 tracing::debug!(
                     task_id = %task_id,
                     "a cancel_run came with no run in flight; the run ended first, and the cancel \
@@ -238,12 +242,24 @@ pub(super) async fn serve_isolated(
                 );
             }
             Some(
-                ParentFrame::CancelRun(CancelTarget::Shared(_))
+                ParentFrame::CancelRun {
+                    target: CancelTarget::Shared(_),
+                    ..
+                }
                 | ParentFrame::Init(_)
                 | ParentFrame::SharedRun(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
         }
+    }
+}
+
+/// The cancel cause that task code reads for the cause of a `cancel_run`
+/// frame. Pure.
+fn cancel_cause_of(cause: CancelRunCause) -> CancelCause {
+    match cause {
+        CancelRunCause::Operator => CancelCause::Operator,
+        CancelRunCause::ClaimLost => CancelCause::ClaimLost,
     }
 }
 
@@ -288,12 +304,16 @@ async fn serve_isolated_run(
         tokio::select! {
             after = &mut ran => return after_isolated_run(after, AfterIsolatedRun::ReadOn),
             frame = frames.recv() => match frame {
-                Some(ParentFrame::CancelRun(CancelTarget::Isolated { task_id: target }))
-                    if target == task_id =>
-                {
-                    let _fired = scope.fire_cancel(CancelCause::Operator);
+                Some(ParentFrame::CancelRun {
+                    target: CancelTarget::Isolated { task_id: target },
+                    cause,
+                }) if target == task_id => {
+                    let _fired = scope.fire_cancel(cancel_cause_of(cause));
                 }
-                Some(ParentFrame::CancelRun(CancelTarget::Isolated { task_id: other })) => {
+                Some(ParentFrame::CancelRun {
+                    target: CancelTarget::Isolated { task_id: other },
+                    ..
+                }) => {
                     tracing::debug!(
                         task_id = %other,
                         running = %task_id,
@@ -408,7 +428,7 @@ pub(super) async fn run_isolated(
     match scope.cancel_state() {
         SignalState::NotFired => {}
         SignalState::Fired {
-            cause: CancelCause::Operator,
+            cause: CancelCause::Operator | CancelCause::ClaimLost,
         } => {
             // The cancel came while the start write was in flight: the body
             // does not start.
@@ -439,7 +459,7 @@ pub(super) async fn run_isolated(
                 match scope.cancel_state() {
                     SignalState::NotFired => result_end(result),
                     SignalState::Fired {
-                        cause: CancelCause::Operator,
+                        cause: CancelCause::Operator | CancelCause::ClaimLost,
                     } => {
                         // What the body returned is dropped: the task is
                         // cancelled.
@@ -520,7 +540,7 @@ pub(super) async fn isolated_body(
     match scope.cancel_state() {
         SignalState::NotFired => body.close(&BodyOutcome::of_result(&result)),
         SignalState::Fired {
-            cause: CancelCause::Operator,
+            cause: CancelCause::Operator | CancelCause::ClaimLost,
         } => body.close(&BodyOutcome::Cancelled),
         SignalState::Fired {
             cause: CancelCause::Deadline,
@@ -899,18 +919,24 @@ pub(super) async fn serve_shared_async(
             None => return TaskServeEnd::ParentGone,
             Some(ParentFrame::Stop) => return stop_end(&in_flight),
             Some(ParentFrame::SharedRun(run)) => run,
-            Some(ParentFrame::CancelRun(CancelTarget::Shared(target))) => {
+            Some(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(target),
+                cause,
+            }) => {
                 match cancels.find(target) {
                     RunLookup::InFlight(signal) => {
                         // A deadline that fired first keeps its cause.
-                        let _fired = signal.fire(CancelCause::Operator);
+                        let _fired = signal.fire(cancel_cause_of(cause));
                     }
                     RunLookup::NotInFlight => log_ignored_cancel(target),
                 }
                 continue;
             }
             Some(
-                ParentFrame::CancelRun(CancelTarget::Isolated { .. })
+                ParentFrame::CancelRun {
+                    target: CancelTarget::Isolated { .. },
+                    ..
+                }
                 | ParentFrame::Init(_)
                 | ParentFrame::Run(_)
                 | ParentFrame::Events(_),
@@ -1013,7 +1039,7 @@ async fn async_seat_run(
             let (end, marker) = match (signal.state(), work) {
                 (
                     SignalState::Fired {
-                        cause: CancelCause::Operator,
+                        cause: CancelCause::Operator | CancelCause::ClaimLost,
                     },
                     _,
                 ) => cancelled_before_body(context, run_ref).await,
@@ -1147,7 +1173,7 @@ async fn async_body(
                     let end = result_end(result);
                     after_return(context, run_ref, &scope, end, grace, started_at).await
                 }
-                SignalState::Fired { cause: CancelCause::Operator } => {
+                SignalState::Fired { cause: CancelCause::Operator | CancelCause::ClaimLost } => {
                     // The body returned after the operator cancel: what it
                     // returned is dropped.
                     open.close(&BodyOutcome::Cancelled);
@@ -1478,12 +1504,18 @@ pub(super) async fn serve_shared_thread(
             None => return TaskServeEnd::ParentGone,
             Some(ParentFrame::Stop) => return stop_end(&in_flight),
             Some(ParentFrame::SharedRun(run)) => run,
-            Some(ParentFrame::CancelRun(CancelTarget::Shared(target))) => {
-                cancel_thread_run(&context, &cancels, target).await;
+            Some(ParentFrame::CancelRun {
+                target: CancelTarget::Shared(target),
+                cause,
+            }) => {
+                cancel_thread_run(&context, &cancels, target, cancel_cause_of(cause)).await;
                 continue;
             }
             Some(
-                ParentFrame::CancelRun(CancelTarget::Isolated { .. })
+                ParentFrame::CancelRun {
+                    target: CancelTarget::Isolated { .. },
+                    ..
+                }
                 | ParentFrame::Init(_)
                 | ParentFrame::Run(_)
                 | ParentFrame::Events(_),
@@ -1529,7 +1561,8 @@ pub(super) async fn serve_shared_thread(
     }
 }
 
-/// An operator cancel of the thread run `target`. A body that runs gets the
+/// A cancel of the thread run `target` for `cause` (an operator cancel, or
+/// the loss of the claim). A body that runs gets the
 /// cancel in its cancel state, and `cancel_fired` is queued at once; the
 /// thread runs on. A cancel before the body starts is kept for the seat,
 /// which sends `cancel_fired` itself. A run that ended, or whose deadline
@@ -1538,6 +1571,7 @@ async fn cancel_thread_run(
     context: &HostContext,
     cancels: &InFlightRuns<ThreadSeatCancel>,
     target: RunRef,
+    cause: CancelCause,
 ) {
     let RunLookup::InFlight(seat) = cancels.find(target) else {
         log_ignored_cancel(target);
@@ -1545,12 +1579,12 @@ async fn cancel_thread_run(
     };
     match seat.gate.cancel() {
         GateCancel::BodyRunning => {
-            let _fired = seat.signal.fire(CancelCause::Operator);
+            let _fired = seat.signal.fire(cause);
             context.writer.send(ChildFrame::CancelFired(target)).await;
             let _earlier = seat.report.send_replace(CancelReport::Queued);
         }
         GateCancel::BeforeBody => {
-            let _fired = seat.signal.fire(CancelCause::Operator);
+            let _fired = seat.signal.fire(cause);
         }
         GateCancel::RunEnded => log_ignored_cancel(target),
     }

@@ -5,7 +5,7 @@ import type { BuiltInTaskCode } from "./task_code.ts";
 import type { DecodeResult, WireJson } from "./wire_json.ts";
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 9;
+export const EVENT_CONTRACT_VERSION = 10;
 
 export type StopReason =
   | "CLAIM_LOST"
@@ -122,6 +122,24 @@ export type WorkflowPlace =
   | "NOT_IN_WORKFLOW"
   | "WORKFLOW_NOT_KNOWN";
 
+export interface LostClaimEndReportedByChild {
+  readonly kind: "reportedByChild";
+  readonly start: AttemptStart;
+}
+
+export interface LostClaimEndChildKilled {
+  readonly kind: "childKilled";
+}
+
+export interface LostClaimEndChildLost {
+  readonly kind: "childLost";
+}
+
+export type LostClaimEnd =
+  | LostClaimEndReportedByChild
+  | LostClaimEndChildKilled
+  | LostClaimEndChildLost;
+
 export interface AttemptEndReportedByChild {
   readonly kind: "reportedByChild";
   readonly result: ChildResult;
@@ -138,10 +156,16 @@ export interface AttemptEndNotKnown {
   readonly childPid: number;
 }
 
+export interface AttemptEndClaimLost {
+  readonly kind: "claimLost";
+  readonly end: LostClaimEnd;
+}
+
 export type AttemptEnd =
   | AttemptEndReportedByChild
   | AttemptEndDecidedByWorker
-  | AttemptEndNotKnown;
+  | AttemptEndNotKnown
+  | AttemptEndClaimLost;
 
 export interface AttemptRecordCompleted {
   readonly kind: "completed";
@@ -1095,6 +1119,68 @@ function readWorkflowPlace(value: WireJson): DecodeResult<WorkflowPlace, ValueRe
   return readChoice(value, "WorkflowPlace", WORKFLOW_PLACE_VALUES);
 }
 
+function readLostClaimEndReportedByChild(
+  fields: ReadonlyArray<WireJson>,
+): DecodeResult<LostClaimEndReportedByChild, ValueRefusal> {
+  if (fields.length !== 1) {
+    return refuse({ kind: "itemCount", expected: 1, found: fields.length });
+  }
+
+  const decodedStart = readAttemptStart(itemAt(fields, 0));
+
+  if (!decodedStart.ok) {
+    return refuseInside("start", decodedStart.error);
+  }
+
+  return accept(
+    Object.freeze({
+      kind: "reportedByChild",
+      start: decodedStart.value,
+    }),
+  );
+}
+
+function readLostClaimEndChildKilled(
+  fields: ReadonlyArray<WireJson>,
+): DecodeResult<LostClaimEndChildKilled, ValueRefusal> {
+  if (fields.length !== 0) {
+    return refuse({ kind: "itemCount", expected: 0, found: fields.length });
+  }
+
+  return accept(Object.freeze({ kind: "childKilled" }));
+}
+
+function readLostClaimEndChildLost(
+  fields: ReadonlyArray<WireJson>,
+): DecodeResult<LostClaimEndChildLost, ValueRefusal> {
+  if (fields.length !== 0) {
+    return refuse({ kind: "itemCount", expected: 0, found: fields.length });
+  }
+
+  return accept(Object.freeze({ kind: "childLost" }));
+}
+
+function readLostClaimEnd(value: WireJson): DecodeResult<LostClaimEnd, ValueRefusal> {
+  const variant = readVariant(value, "LostClaimEnd");
+
+  if (!variant.ok) {
+    return variant;
+  }
+
+  const { tag, fields } = variant.value;
+
+  switch (tag) {
+    case "ReportedByChild":
+      return within("ReportedByChild", readLostClaimEndReportedByChild(fields));
+    case "ChildKilled":
+      return within("ChildKilled", readLostClaimEndChildKilled(fields));
+    case "ChildLost":
+      return within("ChildLost", readLostClaimEndChildLost(fields));
+    default:
+      return refuseUnknownName("LostClaimEnd", tag);
+  }
+}
+
 function readAttemptEndReportedByChild(
   fields: ReadonlyArray<WireJson>,
 ): DecodeResult<AttemptEndReportedByChild, ValueRefusal> {
@@ -1201,6 +1287,27 @@ function readAttemptEndNotKnown(
   );
 }
 
+function readAttemptEndClaimLost(
+  fields: ReadonlyArray<WireJson>,
+): DecodeResult<AttemptEndClaimLost, ValueRefusal> {
+  if (fields.length !== 1) {
+    return refuse({ kind: "itemCount", expected: 1, found: fields.length });
+  }
+
+  const decodedEnd = readLostClaimEnd(itemAt(fields, 0));
+
+  if (!decodedEnd.ok) {
+    return refuseInside("end", decodedEnd.error);
+  }
+
+  return accept(
+    Object.freeze({
+      kind: "claimLost",
+      end: decodedEnd.value,
+    }),
+  );
+}
+
 function readAttemptEnd(value: WireJson): DecodeResult<AttemptEnd, ValueRefusal> {
   const variant = readVariant(value, "AttemptEnd");
 
@@ -1217,6 +1324,8 @@ function readAttemptEnd(value: WireJson): DecodeResult<AttemptEnd, ValueRefusal>
       return within("DecidedByWorker", readAttemptEndDecidedByWorker(fields));
     case "NotKnown":
       return within("NotKnown", readAttemptEndNotKnown(fields));
+    case "ClaimLost":
+      return within("ClaimLost", readAttemptEndClaimLost(fields));
     default:
       return refuseUnknownName("AttemptEnd", tag);
   }

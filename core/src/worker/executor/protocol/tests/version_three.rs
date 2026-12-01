@@ -725,7 +725,7 @@ fn the_init_frame_of_a_handler_child() {
         &ParentFrame::Init(handler_init()),
         &framed(
             concat!(
-                r#"{"kind":"init","protocol":4,"program":{"kind":"host"},"log_level":"info","#,
+                r#"{"kind":"init","protocol":5,"program":{"kind":"host"},"log_level":"info","#,
                 r#""database_url":"postgresql://u@h/db","#,
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,

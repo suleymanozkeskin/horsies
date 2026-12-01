@@ -3,10 +3,12 @@ through ``TaskRuntime.cancel_state``, and where the run is, so that an
 operator cancel goes to the body only.
 
 The worker sends ``CancelRunFrame`` when an operator cancelled the task of a
-run (``cancel_task`` with ``policy=CancelPolicy.INCLUDE_RUNNING``): the
-cancel statement moved the row to history and recorded the attempt as
-``CANCELLED``. The child gives the cancel to the task code and reports the end of the run as
-cancelled, whatever the body returned.
+run (``cancel_task`` with ``policy=CancelPolicy.INCLUDE_RUNNING``; the
+cause ``OPERATOR``): the cancel statement moved the row to history and
+recorded the attempt as ``CANCELLED``. It also sends it when the claim of the
+run is lost (the cause ``CLAIM_LOST``): recovery or another worker took the
+task. The child gives the cancel, with its cause, to the task code and
+reports the end of the run as cancelled, whatever the body returned.
 
 The phases of a run, in order:
 
@@ -38,7 +40,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, assert_never
+from typing import Any, Literal, assert_never
 
 from horsies.core.task_runtime import (
     CancelAlreadySet,
@@ -51,6 +53,21 @@ from horsies.core.task_runtime import (
     RunCancelState,
 )
 from horsies.core.worker.run_return import CancelledBody
+
+
+type ParentStopCause = Literal[CancelCause.OPERATOR, CancelCause.CLAIM_LOST]
+"""The causes of a stop that the parent sends (``CancelRunFrame``)."""
+
+
+def parent_stop_cause(cause: Literal['OPERATOR', 'CLAIM_LOST']) -> ParentStopCause:
+    """The cancel cause of the ``cause`` of a ``CancelRunFrame``. Pure."""
+    match cause:
+        case 'OPERATOR':
+            return CancelCause.OPERATOR
+        case 'CLAIM_LOST':
+            return CancelCause.CLAIM_LOST
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 class BodyPhase(Enum):
@@ -170,11 +187,11 @@ class RunCancel:
         with self._lock:
             return self._phase
 
-    def request_operator(self) -> OperatorCancel:
-        """An operator cancelled the task of this run (``CancelRunFrame``).
+    def request_stop(self, cause: ParentStopCause) -> OperatorCancel:
+        """The parent stopped this run (``CancelRunFrame``): an operator
+        cancelled its task, or its claim is lost.
 
-        Records the cause ``OPERATOR`` unless an earlier cause or the end
-        came first. While the body of an isolated child runs on its task
+        Records ``cause`` unless an earlier cause or the end came first. While the body of an isolated child runs on its task
         loop, schedules the cancel of the asyncio task of the body on that
         loop (``call_soon_threadsafe``). Never blocks on the body.
         """
@@ -192,9 +209,9 @@ class RunCancel:
                     pass
                 case _ as unreachable:
                     assert_never(unreachable)
-            match self._cell.request(CancelCause.OPERATOR):
-                case CancelAlreadySet(cause=cause):
-                    return CancelEarlierCause(cause=cause)
+            match self._cell.request(cause):
+                case CancelAlreadySet(cause=earlier):
+                    return CancelEarlierCause(cause=earlier)
                 case CancelSet():
                     pass
                 case _ as unreachable:
@@ -238,7 +255,7 @@ class RunCancel:
                     raise AssertionError(f'a body began in phase {self._phase.value}')
                 case _ as unreachable:
                     assert_never(unreachable)
-            match _requested_by_operator(self._cell.state()):
+            match _requested_by_parent(self._cell.state()):
                 case True:
                     self._phase = BodyPhase.SKIPPED
                     return SkipTheBody()
@@ -268,7 +285,7 @@ class RunCancel:
                     )
                 case _ as unreachable:
                     assert_never(unreachable)
-            match _requested_by_operator(self._cell.state()):
+            match _requested_by_parent(self._cell.state()):
                 case True:
                     _cancel_on_loop_thread(self._body_task)
                 case False:
@@ -314,25 +331,27 @@ class RunCancel:
                     pass
                 case _ as unreachable:
                     assert_never(unreachable)
-            match _requested_by_operator(self._cell.state()):
+            match _requested_by_parent(self._cell.state()):
                 case True:
                     return EndCancelled(body=CancelledBody.RAN)
                 case False:
                     return EndNotCancelled()
 
-    def operator_requested(self) -> bool:
-        """Whether the recorded cause is an operator cancel."""
-        return _requested_by_operator(self._cell.state())
+    def parent_requested(self) -> bool:
+        """Whether the recorded cause is a stop that the parent sent: an
+        operator cancel, or a lost claim."""
+        return _requested_by_parent(self._cell.state())
 
 
-def _requested_by_operator(state: RunCancelState) -> bool:
-    """Whether ``state`` records an operator cancel. Pure."""
+def _requested_by_parent(state: RunCancelState) -> bool:
+    """Whether ``state`` records a stop that the parent sent (an operator
+    cancel, or a lost claim). Pure."""
     match state:
         case CancelNotRequested():
             return False
         case CancelRequested(cause=cause):
             match cause:
-                case CancelCause.OPERATOR:
+                case CancelCause.OPERATOR | CancelCause.CLAIM_LOST:
                     return True
                 case CancelCause.DEADLINE:
                     return False
@@ -424,15 +443,15 @@ class IsolatedRuns:
         with self._lock:
             self._now = _NoRunNow()
 
-    def request(self, task_id: uuid.UUID) -> OperatorCancel | NotThisRun:
-        """Control thread: an operator cancelled the task ``task_id``
-        (``RunCancel.request_operator`` of its run). Never blocks on the
-        body."""
+    def request(self, task_id: uuid.UUID, cause: ParentStopCause) -> OperatorCancel | NotThisRun:
+        """Control thread: the parent stopped the task ``task_id`` for
+        ``cause`` (``RunCancel.request_stop`` of its run). Never blocks on
+        the body."""
         with self._lock:
             now = self._now
         match now:
             case _RunNow(task_id=running, cancel=cancel) if running == task_id:
-                return cancel.request_operator()
+                return cancel.request_stop(cause)
             case _RunNow() | _NoRunNow():
                 return NotThisRun()
             case _ as unreachable:

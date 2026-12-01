@@ -39,7 +39,7 @@ use crate::process_exit::ProcessExit;
 use crate::telemetry::labels::{ClaimPassResult, ReleaseReason};
 use crate::telemetry::worker::{EventQueue, TelemetryOn, WorkerTelemetry};
 use crate::worker::backoff::RetryBackoff;
-use crate::worker::cancel_router::{spawn_cancel_router, CANCEL_CHANNEL};
+use crate::worker::cancel_router::{spawn_cancel_router, BrokerClaimStates, CANCEL_CHANNEL};
 use crate::worker::children::{
     attempt_end, baseline_limits, exit_not_seen, handler_child_config, pending_task_limit,
     plan_placement, preload_plan, ChildLaunch, ChildrenStopped, PoolFacts, WorkerChildren,
@@ -2178,7 +2178,10 @@ impl Worker {
         let cancel_router = spawn_cancel_router(
             cancel_notices,
             live.clone(),
-            Arc::clone(&self.broker),
+            BrokerClaimStates {
+                broker: Arc::clone(&self.broker),
+                worker_id: self.worker_id.clone(),
+            },
             beats_cancel.clone(),
         );
         let pool_failure = tokio::spawn(watch_pool_failure(

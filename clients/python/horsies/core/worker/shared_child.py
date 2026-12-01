@@ -161,6 +161,7 @@ from horsies.core.worker.run_cancel import (
     EndCancelled,
     EndNotCancelled,
     RunCancel,
+    parent_stop_cause,
 )
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
 from horsies.core.worker.run_mark import (
@@ -711,10 +712,11 @@ class SeatLoop:
         task.add_done_callback(functools.partial(self._finish, frame.dispatch))
 
     def _operator_cancel(self, frame: core.CancelRunFrame) -> None:
-        """An operator cancelled the task of a run.
+        """The parent stopped a run: an operator cancelled its task, or its
+        claim is lost (``frame.cause``).
 
         A run before its deadline whose coroutine has not returned takes
-        the cancel (``RunCancel.request_operator``): with its body running,
+        the cancel with its cause (``RunCancel.request_stop``): with its body running,
         its task is cancelled, ``CancelFiredFrame`` goes out, and the cancel
         grace starts; with its start write in flight, the body will not
         start. Its deadline no longer applies. Any other run ignores the
@@ -748,7 +750,7 @@ class SeatLoop:
                     seat.stop,
                 )
                 return
-        match seat.cancel.request_operator():
+        match seat.cancel.request_stop(parent_stop_cause(frame.cause)):
             case CancelToBody():
                 seat.task.cancel()
                 self._signalled(dispatch, seat)
