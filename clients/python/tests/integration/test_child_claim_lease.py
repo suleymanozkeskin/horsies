@@ -61,6 +61,7 @@ REPOSITORY_ROOT: Final = Path(__file__).resolve().parents[2]
 TASK_APP: Final = """
 import asyncio
 import time
+from datetime import timedelta
 
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
@@ -72,6 +73,7 @@ from horsies.core.types.result import Ok, Result
 app = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(database_url='postgresql://u:p@localhost/none'),
     ),
 )
