@@ -12,6 +12,11 @@
 //!    row whose claim this worker lost is neither returned nor dispatched.
 //! 4. The other rows, in claim order, are for dispatch.
 //!
+//! A stop asked during a pass cuts it after the step it is in
+//! ([`ClaimPassEnd::CutAtStop`]): the later steps do not run, and no row of
+//! the pass is dispatched. Its claimed rows stay CLAIMED by this worker; the
+//! stop returns them to their queue before the liveness lock is free.
+//!
 //! [`ClaimPassCounts`] says whether work can remain that no wake would
 //! announce, so the loop runs the next pass at once (the repass rule).
 
@@ -20,6 +25,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{
@@ -163,6 +169,18 @@ pub struct ClaimedForDispatch {
     pub rows: Vec<ClaimedRow>,
 }
 
+/// How one claim pass ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimPassEnd {
+    /// Every step ran: the rows to dispatch.
+    Ran(ClaimedForDispatch),
+    /// The stop was asked during the pass: the pass ended after the step it
+    /// was in. `claimed` rows of the claim statement are not dispatched;
+    /// those still CLAIMED by this worker wait for the stop, which returns
+    /// them to their queue.
+    CutAtStop { claimed: usize },
+}
+
 /// The database steps of a claim pass: the worker's broker, or a scripted
 /// set in a test.
 pub trait ClaimPassSteps: Send + Sync {
@@ -196,6 +214,10 @@ pub trait ClaimPassSteps: Send + Sync {
 /// (`ReturnedAsIsolated`). A row whose claim was lost before its return gets
 /// no release.
 ///
+/// `stop` is read after each step: once it is cancelled, the pass ends with
+/// [`ClaimPassEnd::CutAtStop`] and runs no later step. So a stop waits for
+/// at most the step in flight.
+///
 /// Errors: the [`BrokerError`] of the first step that failed. The claim
 /// committed before a later step fails: rows not yet returned or dispatched
 /// return to the queue when their lease expires.
@@ -204,20 +226,31 @@ pub async fn claim_for_dispatch<S: ClaimPassSteps>(
     request: &ClaimPassRequest,
     registered: &RegisteredClasses,
     telemetry: &WorkerTelemetry,
-) -> Result<ClaimedForDispatch, BrokerError> {
+    stop: &CancellationToken,
+) -> Result<ClaimPassEnd, BrokerError> {
     let pass = steps.claim(request).await?;
     telemetry.claimed(&pass.claimed);
     let claimed = pass.claimed.len();
+    let cut = ClaimPassEnd::CutAtStop { claimed };
+    if stop.is_cancelled() {
+        return Ok(cut);
+    }
     let runnable = drop_non_runnable(steps, pass.claimed, telemetry).await?;
+    if stop.is_cancelled() {
+        return Ok(cut);
+    }
     let rows = return_rows_of_another_class(steps, runnable, registered, telemetry).await?;
-    Ok(ClaimedForDispatch {
+    if stop.is_cancelled() {
+        return Ok(cut);
+    }
+    Ok(ClaimPassEnd::Ran(ClaimedForDispatch {
         counts: ClaimPassCounts {
             claimed,
             dropped: claimed - rows.len(),
             take: pass.take,
         },
         rows,
-    })
+    }))
 }
 
 /// Drop the rows of paused or cancelled workflows; `telemetry` gets one
