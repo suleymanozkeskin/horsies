@@ -1,22 +1,22 @@
--- horsies schema migration 1026: the claim counts the runs of the claiming worker, and never takes a task that one of
--- them still runs.
+-- horsies schema migration 1026: the claim counts the children and seats that are taken on the claiming worker, and
+-- never takes a task that a child of that worker runs or may still run.
 --
 -- The install applies this text after the migration before it in the chain (MIGRATION_SOURCES,
 -- core/src/broker/migrations.rs), in one READ COMMITTED transaction with its bookkeeping row. A database that applied
 -- an older text of migration 1026 is refused by the checksum.
 --
--- Before this migration, the use of a budget was the count of the claiming worker's RUNNING and live CLAIMED rows that
+-- Before this migration, a budget was taken by the count of the claiming worker's RUNNING and live CLAIMED rows that
 -- route to it (horsies_claim_in_flight). Stale recovery or another claim can move a row while the worker's child still
--- runs its body: until the run ends, its slot or seat takes no new task, but the row no longer counts for the worker.
--- A pass then claimed rows that no free slot or seat could take; they stayed CLAIMED until their lease ended, while
--- another worker had room for them. A pass could also take the next attempt of a task whose recovered attempt still
--- ran on the same worker, and run both there at once.
+-- runs its body: until the child can no longer run it, its slot or seat takes no new task, but the row no longer counts
+-- for the worker. A pass then claimed rows that no free slot or seat could take; they stayed CLAIMED until their lease
+-- ended, while another worker had room for them. A pass could also take the next attempt of a task whose recovered
+-- attempt still ran on the same worker, and run both there at once.
 --
 -- Changes:
--- - horsies_claim: takes p_local_taken, the slots or seats of each budget that the worker's own runs and waiting tasks
---   take, and p_live_task_ids, the tasks that a run of the worker still holds. The use of a budget is the greater of
+-- - horsies_claim: takes p_local_taken, the slots or seats of each budget that are taken on the worker, and
+--   p_live_task_ids, the tasks that a child of the worker runs or may still run. A budget is taken by the greater of
 --   the database count and p_local_taken; no row of a task in p_live_task_ids is planned or taken.
--- - horsies_claim_plan, horsies_claim_candidates: take p_skip_task_ids; no row of those ids is planned or taken, from
+-- - horsies_claim_plan, horsies_claim_candidates: take p_live_task_ids; no row of those ids is planned or taken, from
 --   either arm.
 -- - The forms of migration 1020 are dropped.
 --
@@ -31,14 +31,15 @@ DROP FUNCTION horsies_claim_plan(integer, jsonb, jsonb, jsonb, jsonb, jsonb, jso
 
 -- horsies_claim_plan: internal to horsies_claim_candidates.
 --
--- Guarantee: as migration 1020, with one change: a row whose id is in p_skip_task_ids is not a head of its stream
+-- Guarantee: as migration 1020, with one change: a row whose id is in p_live_task_ids is not a head of its stream
 -- either, in both arms (due PENDING rows and CLAIMED rows whose lease expired). So the plan counts only rows that the
--- take can take, and a pass that skips task ids does not end SHORT for their rows.
--- Arguments: as migration 1020, and p_skip_task_ids (horsies_claim checks it).
+-- take can take, and a pass that leaves out live tasks does not end SHORT for their rows.
+-- Cost: the ids are one hashed SubPlan, built once per statement (N ids: hash build O(N), then O(1) per examined row).
+-- Arguments: as migration 1020, and p_live_task_ids (horsies_claim checks it).
 -- Locks: none.
 -- Returns one row per planned (queue, class, arm) stream with its take.
 -- Python: none (a core change).
-CREATE FUNCTION horsies_claim_plan(p_total integer, p_available jsonb, p_routes jsonb, p_queues jsonb, p_queue_priority jsonb, p_queue_max_concurrency jsonb, p_queue_counts jsonb, p_max_claim_batch integer, p_skip_task_names text[], p_skip_task_ids uuid[]) RETURNS TABLE(queue_name text, row_class text, arm text, take integer)
+CREATE FUNCTION horsies_claim_plan(p_total integer, p_available jsonb, p_routes jsonb, p_queues jsonb, p_queue_priority jsonb, p_queue_max_concurrency jsonb, p_queue_counts jsonb, p_max_claim_batch integer, p_skip_task_names text[], p_live_task_ids uuid[]) RETURNS TABLE(queue_name text, row_class text, arm text, take integer)
     LANGUAGE plpgsql
     SET plan_cache_mode TO 'force_generic_plan'
     SET jit TO 'off'
@@ -101,7 +102,7 @@ BEGIN
                    AND (t.next_retry_at IS NULL OR t.next_retry_at <= now())
                    AND (t.good_until IS NULL OR t.good_until > now())
                    AND NOT (t.task_name = ANY (p_skip_task_names))
-                   AND NOT (t.id = ANY (p_skip_task_ids))
+                   AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
                  ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
                  LIMIT s.head)
                 UNION ALL
@@ -116,7 +117,7 @@ BEGIN
                    AND (t.next_retry_at IS NULL OR t.next_retry_at <= now())
                    AND (t.good_until IS NULL OR t.good_until > now())
                    AND NOT (t.task_name = ANY (p_skip_task_names))
-                   AND NOT (t.id = ANY (p_skip_task_ids))
+                   AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
                  ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
                  LIMIT s.head)
             ) m
@@ -147,8 +148,8 @@ $$;
 -- horsies_claim_candidates: internal to horsies_claim.
 --
 -- Guarantee: as migration 1020, with one change: the take of each planned stream also leaves out the rows whose id is
--- in p_skip_task_ids, in both arms, as the plan (horsies_claim_plan) does.
--- Arguments: as migration 1020, and p_skip_task_ids (horsies_claim checks it).
+-- in p_live_task_ids, in both arms, as the plan (horsies_claim_plan) does, with the same hashed SubPlan.
+-- Arguments: as migration 1020, and p_live_task_ids (horsies_claim checks it).
 -- Locks: the row locks of the taken rows only.
 -- Returns the CLAIMED rows in claim order and one SHORT row when fewer rows were taken than planned.
 -- Python: none (a core change).
@@ -164,7 +165,7 @@ CREATE FUNCTION horsies_claim_candidates(
     p_worker_id text,
     p_lease_ms bigint,
     p_skip_task_names text[],
-    p_skip_task_ids uuid[]
+    p_live_task_ids uuid[]
 ) RETURNS TABLE(
     row_kind text,
     id uuid,
@@ -205,7 +206,7 @@ BEGIN
     FROM horsies_claim_plan(
         p_total, p_available, p_routes, p_queues, p_queue_priority,
         p_queue_max_concurrency, p_queue_counts, p_max_claim_batch, p_skip_task_names,
-        p_skip_task_ids
+        p_live_task_ids
     ) AS p;
     IF v_planned = 0 THEN
         RETURN;
@@ -230,7 +231,7 @@ BEGIN
               AND (t.next_retry_at IS NULL OR t.next_retry_at <= now())
               AND (t.good_until IS NULL OR t.good_until > now())
               AND NOT (t.task_name = ANY (p_skip_task_names))
-              AND NOT (t.id = ANY (p_skip_task_ids))
+              AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
             ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
             FOR UPDATE SKIP LOCKED
             LIMIT p.take
@@ -251,7 +252,7 @@ BEGIN
               AND (t.next_retry_at IS NULL OR t.next_retry_at <= now())
               AND (t.good_until IS NULL OR t.good_until > now())
               AND NOT (t.task_name = ANY (p_skip_task_names))
-              AND NOT (t.id = ANY (p_skip_task_ids))
+              AND t.id NOT IN (SELECT s.id FROM unnest(p_live_task_ids) AS s(id))
             ORDER BY t.priority ASC, t.enqueued_at ASC, t.id ASC
             FOR UPDATE SKIP LOCKED
             LIMIT p.take
@@ -301,21 +302,22 @@ $$;
 -- horsies_claim: one claim pass of one worker.
 --
 -- Guarantee: as migration 1020, with two changes:
--- - The use of a budget is the greater of the worker's in-flight rows that route to it (horsies_claim_in_flight) and
---   its p_local_taken: the slots or seats of the budget that the worker's own runs and waiting tasks take. A run whose
---   row recovery or another claim moved keeps its slot or seat until it ends, so after such a move the database count
---   is below the use. The use of the worker is the greater of its in-flight rows and the sum of p_local_taken. A
---   budget takes at most its capacity + prefetch - its use rows, and the pass at most the capacity of the worker +
---   prefetch - the use of the worker.
--- - No row whose id is in p_live_task_ids is taken, from either arm (horsies_claim_plan, horsies_claim_candidates): an
---   attempt of that task still runs on the calling worker, or ends its stop there. Such a row stays as it is for the
---   claims of other workers.
+-- - A budget is taken by the greater of the worker's in-flight rows that route to it (horsies_claim_in_flight) and
+--   its p_local_taken: the slots or seats of the budget that are taken on the worker (by a run, by a child that may
+--   still run an ended run, by a task that waits for a child, by a row held for its queue cap). A run whose row
+--   recovery or another claim moved keeps its slot or seat taken until its child can no longer run it, so after such a
+--   move the database count is below what is taken. The worker is taken by the greater of its in-flight rows and the
+--   sum of p_local_taken. A budget takes at most its capacity + prefetch - its taken count rows, and the pass at most
+--   the capacity of the worker + prefetch - the taken count of the worker.
+-- - No row whose id is in p_live_task_ids is taken, from either arm (horsies_claim_plan, horsies_claim_candidates): a
+--   child of the calling worker runs that task, or may still run it (its stop, or the code it left, has not ended, or
+--   its exit is not seen yet). Such a row stays as it is for the claims of other workers.
 -- Arguments: as migration 1020, and:
 -- - p_local_taken: not NULL, a JSON object {budget class: count}. Each key is a key of p_budgets, each count an integer
---   of 0 to 2147483647 (else 22023). A budget with no key has a local use of 0.
+--   of 0 to 2147483647 (else 22023). A budget with no key has 0 taken.
 -- - p_live_task_ids: not NULL, at most 1287168 ids (the most seats of one worker profile: 1024 isolated children,
 --   1024 x 1000 shared async seats and 1024 x 256 shared thread seats), no NULL element (else 22023). An empty array
---   leaves out no row.
+--   leaves out no row. The plan and the take each hash the ids once (horsies_claim_plan).
 -- Locks: as migration 1020.
 -- Returns: as migration 1020.
 -- Python: none (a core change).
@@ -398,7 +400,8 @@ BEGIN
             'horsies_claim: p_routes names a budget class that p_budgets does not hold'
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    -- The local use: one count per budget of the pass. The CASE reads a count as a number only after its type test.
+    -- The taken slots or seats: one count per budget of the pass. The CASE reads a count as a number only after its
+    -- type test.
     IF p_local_taken IS NULL OR jsonb_typeof(p_local_taken) <> 'object' OR EXISTS (
         SELECT 1
         FROM jsonb_each(p_local_taken) AS l(budget_class, taken)
@@ -412,7 +415,7 @@ BEGIN
             'horsies_claim: p_local_taken is required, one integer count of 0 to 2147483647 per budget of p_budgets'
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    -- The live tasks: at most one per seat of the worker.
+    -- The live tasks: bounded by the most seats of one worker profile.
     IF p_live_task_ids IS NULL OR array_position(p_live_task_ids, NULL) IS NOT NULL
         OR cardinality(p_live_task_ids) > 1287168 THEN
         RAISE EXCEPTION 'horsies_claim: p_live_task_ids is required, with at most 1287168 ids and no NULL element'
@@ -438,7 +441,8 @@ BEGIN
     INTO v_my_claimed, v_my_in_flight, v_global_in_flight, v_queue_counts, v_budget_counts
     FROM horsies_claim_in_flight(p_worker_id, v_capped, p_hard_cap_mode, p_routes) AS c;
 
-    -- 3. Budget math. The capacity of the worker is the sum over budgets; its local use the sum of p_local_taken.
+    -- 3. Budget math. The capacity of the worker is the sum over budgets; its local taken count the sum of
+    --    p_local_taken.
     SELECT COALESCE(SUM(b.capacity::int), 0)
     INTO v_capacity
     FROM jsonb_each_text(p_budgets) AS b(budget_class, capacity);
@@ -454,8 +458,8 @@ BEGIN
         RETURN;
     END IF;
 
-    -- A worker with no capacity in service gets no prefetch. The use of the worker is the greater of its rows in
-    -- flight and its local use: a run whose row moved still takes its slot or seat.
+    -- A worker with no capacity in service gets no prefetch. The worker is taken by the greater of its rows in flight
+    -- and its local taken count: a run whose row moved still takes its slot or seat.
     v_local_available := CASE
         WHEN v_capacity = 0 THEN 0
         ELSE GREATEST(0, v_capacity + v_extra - GREATEST(v_my_in_flight, v_local_taken)) END;
@@ -471,8 +475,8 @@ BEGIN
         RETURN;
     END IF;
 
-    -- A budget with no capacity in service gets no prefetch. The use of a budget is the greater of its rows in flight
-    -- and its local use.
+    -- A budget with no capacity in service gets no prefetch. A budget is taken by the greater of its rows in flight and
+    -- its p_local_taken.
     SELECT COALESCE(jsonb_object_agg(
                b.budget_class,
                CASE WHEN b.capacity::int = 0 THEN 0

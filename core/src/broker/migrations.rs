@@ -94,13 +94,13 @@
 //!   columns `answer_detail` and `source_task_id`, and its answer shape CHECK
 //!   admits the answers of the kind `TASK_RERUN` (added `NOT VALID`). Version 1022
 //!   (`1022_rerun_in_validate.sql`) validates that CHECK.
-//!   Version 1026 (`1026_claim_local_runs.sql`) gives the claim the runs of
-//!   the claiming worker: `horsies_claim` takes the use of each budget that
-//!   the worker's own runs and waiting tasks take (`p_local_taken`; the use
-//!   of a budget is the greater of it and the rows in flight) and the tasks
-//!   that a run of the worker still holds (`p_live_task_ids`), whose rows
-//!   `horsies_claim_plan` and `horsies_claim_candidates` neither plan nor
-//!   take (`p_skip_task_ids`).
+//!   Version 1026 (`1026_claim_local_taken.sql`) gives the claim what is
+//!   taken on the claiming worker: `horsies_claim` takes the slots or seats
+//!   of each budget that are taken on the worker (`p_local_taken`; a budget
+//!   is taken by the greater of it and the rows in flight) and the tasks
+//!   that a child of the worker runs or may still run (`p_live_task_ids`),
+//!   whose rows `horsies_claim_plan` and `horsies_claim_candidates` neither
+//!   plan nor take.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -341,10 +341,10 @@ pub(crate) const RERUN_IN_MIGRATION_VERSION: i64 = 1021;
 /// The migration that validates the answer shape CHECK of migration 1021
 /// (`core/migrations/1022_rerun_in_validate.sql`).
 pub(crate) const RERUN_IN_VALIDATE_MIGRATION_VERSION: i64 = 1022;
-/// Version of the migration that gives the claim the use of each budget
-/// that the claiming worker's runs take and the tasks that they hold
-/// (`core/migrations/1026_claim_local_runs.sql`).
-pub(crate) const CLAIM_LOCAL_RUNS_MIGRATION_VERSION: i64 = 1026;
+/// Version of the migration that gives the claim the slots or seats that are
+/// taken on the claiming worker and its live tasks
+/// (`core/migrations/1026_claim_local_taken.sql`).
+pub(crate) const CLAIM_LOCAL_TAKEN_MIGRATION_VERSION: i64 = 1026;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
@@ -463,9 +463,9 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 23] = [
         include_str!("../../migrations/1022_rerun_in_validate.sql"),
     ),
     (
-        CLAIM_LOCAL_RUNS_MIGRATION_VERSION,
-        "1026_claim_local_runs.sql",
-        include_str!("../../migrations/1026_claim_local_runs.sql"),
+        CLAIM_LOCAL_TAKEN_MIGRATION_VERSION,
+        "1026_claim_local_taken.sql",
+        include_str!("../../migrations/1026_claim_local_taken.sql"),
     ),
 ];
 
@@ -1069,9 +1069,9 @@ const MIGRATION_SOURCES: [MigrationSource; 24] = [
     // Online: a function replacement locks only catalog rows.
     MigrationSource {
         version: LATER_MIGRATION_FILES[22].0,
-        description: "claim local runs",
+        description: "claim local taken",
         script: SqlScript::new(
-            "migration_1026_claim_local_runs",
+            "migration_1026_claim_local_taken",
             LATER_MIGRATION_FILES[22].2,
         ),
         admitted_families: &[],

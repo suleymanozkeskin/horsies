@@ -1,15 +1,18 @@
 //! One claim pass through the core: `horsies_claim`
 //! (`PostgresBroker::claim_pass`).
 //!
-//! The Python worker builds one frozen `ClaimPassRequest` per pass from its
-//! claim plan: the queues in claim order, their priorities and caps, the
-//! budget of each execution class and the class each served row class
-//! claims into, the limits, the lease and the advisory keys of the cap
-//! accounting; the pass skips no task name, and its caller runs no task, so
-//! the budgets count the rows in flight alone. The outcome is
-//! `ClaimPassRecord` (the claimed rows in dispatch order and the rows the
-//! take missed) or `ClaimPassFailed`. The dispatch of the claimed rows stays
-//! with the caller.
+//! The caller builds one frozen `ClaimPassRequest` per pass: the queues in
+//! claim order, their priorities and caps, the budget of each execution
+//! class and the class each served row class claims into, the limits, the
+//! lease and the advisory keys of the cap accounting. The Python worker runs
+//! the core worker, whose claim pass is the core's own; this surface is a
+//! claim pass for a caller that dispatches the rows itself. The pass skips
+//! no task name and sends `LocalTaken::none()`: the caller runs no task
+//! through the core, so its budgets are taken by its rows in flight alone,
+//! and no task is left out. The outcome is `ClaimPassRecord` (the claimed
+//! rows in dispatch order and the rows the take missed) or
+//! `ClaimPassFailed`. The dispatch of the claimed rows stays with the
+//! caller.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -18,7 +21,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use horsies_core::{
     BrokerError, ClaimClasses, ClaimPass, ClaimPassRequest as CoreClaimPassRequest, ClaimTake,
-    ClaimedRow, Execution, LocalRuns, SkippedTaskNames,
+    ClaimedRow, Execution, LocalTaken, SkippedTaskNames,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -132,7 +135,7 @@ impl ClaimPassRequest {
                 claim_lease_ms,
                 lock_keys,
                 skipped_task_names: SkippedTaskNames::none(),
-                local_runs: LocalRuns::none(),
+                local_taken: LocalTaken::none(),
             }),
         })
     }

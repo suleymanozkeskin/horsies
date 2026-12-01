@@ -191,7 +191,7 @@ When a claim is lost and the worker runs, the worker stops the body. The old bod
 
 In every case the writes of the old body to horsies tables are refused, and its unfenced writes to other systems happen. Guard them with the fencing token. See [A Lost Claim Stops Its Run](/horsies/workers/heartbeats-recovery/#a-lost-claim-stops-its-run).
 
-While the old body runs, a new attempt of its task runs only on another worker. A worker claims no row of a task while a run of that task, or its stop, goes on there, and it counts the child or seat of such a run as used. See [Budgets per Execution Class](/horsies/workers/concurrency/#budgets-per-execution-class).
+While the old body runs, a new attempt of its task runs only on another worker. A worker claims no row of a task while a child of that worker runs it or may still run it (until the child reported the end, or its exit is seen), and it counts that child or seat as taken. See [Budgets per Execution Class](/horsies/workers/concurrency/#budgets-per-execution-class).
 
 ### A Kill During the End Can Repeat an External Write
 

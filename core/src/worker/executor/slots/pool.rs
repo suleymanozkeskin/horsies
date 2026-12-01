@@ -2,14 +2,14 @@
 //! task, and the stop. The state of each slot, the failure and the stop live on
 //! the [`PoolBoard`], which every pool of the worker shares.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use tokio::sync::{oneshot, Notify};
+use tokio::sync::{oneshot, watch, Notify};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -17,6 +17,7 @@ use uuid::Uuid;
 #[cfg(test)]
 use super::board::SlotPhase;
 use super::board::{PoolBoard, PoolHealth};
+use super::budgets::PoolTaken;
 #[cfg(test)]
 use super::budgets::SlotService;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
@@ -32,7 +33,7 @@ use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ProcessId, RunFrame, TaskInputText,
 };
 use crate::worker::executor::supervisor::{
-    ChildCommand, ChildSource, SpawnerHandle, CHILD_KILL_WAIT,
+    ChildCommand, ChildSource, ExitState, SpawnerHandle, CHILD_KILL_WAIT,
 };
 use crate::worker::held_ends::{EndHandOver, HandOverSlotGuard, HeldEnds};
 use crate::worker::runner_beats::LiveDispatches;
@@ -323,17 +324,22 @@ pub(super) struct QueuedRun {
 }
 
 /// The tasks that wait for a slot, the slot tasks that wait for a task, and
-/// the slot tasks that hold one, under one lock: a slot that takes a task
-/// leaves the idle count and joins the busy count in the same step, so the
-/// free and the taken slots read under the lock are exact.
+/// the tasks that a child of the pool runs or may still run, under one
+/// lock: a slot that takes a task leaves the idle count and adds the task
+/// to the busy tasks in the same step, so the free and the taken slots read
+/// under the lock are exact.
 struct SlotQueue {
     runs: VecDeque<QueuedRun>,
     /// The slot tasks that wait in `isolated::next_run`: their child is
     /// ready and holds no task.
     idle: usize,
-    /// The slot tasks that took a task and have not ended it: its child runs
-    /// it or its stop, or the slot ends it. At most one per slot.
-    busy: usize,
+    /// The busy tasks, by the ticket of their [`BusySlot`]: a task that a
+    /// slot took, until the slot ended it and, when the child left with it,
+    /// until the child's exit is seen. One per slot, and one more for each
+    /// child whose exit is not seen yet.
+    busy: BTreeMap<u64, Uuid>,
+    /// The ticket of the next task that a slot takes.
+    next_busy: u64,
 }
 
 /// The tasks whose children the drain deadline killed, in the order of the
@@ -379,7 +385,7 @@ impl PoolShared {
     /// A slot task whose child is ready and holds no task starts to wait
     /// for one: it counts as an idle slot until it takes a task or the guard
     /// drops.
-    pub(super) fn idle_slot(&self) -> IdleSlot<'_> {
+    pub(super) fn idle_slot(self: &Arc<Self>) -> IdleSlot<'_> {
         lock(&self.queue).idle += 1;
         IdleSlot {
             shared: self,
@@ -387,13 +393,17 @@ impl PoolShared {
         }
     }
 
-    /// The slots that a task takes now: the busy slots and the tasks that
-    /// wait for a slot. A run whose row stale recovery or another claim
-    /// moved counts until its slot ends it.
-    fn taken_slots(&self) -> u32 {
+    /// The slots that are taken now, and the busy tasks: each busy task and
+    /// each task that waits for a slot takes one. A run whose row stale
+    /// recovery or another claim moved counts until its child can no
+    /// longer run it.
+    fn taken(&self) -> PoolTaken {
         let queue = lock(&self.queue);
-        let taken = queue.busy.saturating_add(queue.runs.len());
-        u32::try_from(taken).unwrap_or(u32::MAX)
+        let taken = queue.busy.len().saturating_add(queue.runs.len());
+        PoolTaken {
+            taken: u32::try_from(taken).unwrap_or(u32::MAX),
+            live_task_ids: queue.busy.values().copied().collect(),
+        }
     }
 
     /// The slots that take a task at once: the idle slots less the tasks
@@ -428,45 +438,83 @@ enum IdleCount {
 /// It leaves the count when it takes a task, in the step that takes it, or
 /// when it drops.
 pub(super) struct IdleSlot<'a> {
-    shared: &'a PoolShared,
+    shared: &'a Arc<PoolShared>,
     counted: IdleCount,
 }
 
-impl<'a> IdleSlot<'a> {
+impl IdleSlot<'_> {
     /// Take the next waiting task. A slot that takes one leaves the idle
-    /// count and joins the busy count under the same lock; it stays busy
-    /// until the returned [`BusySlot`] drops.
-    pub(super) fn take(&mut self) -> Option<(QueuedRun, BusySlot<'a>)> {
+    /// count and adds the task to the busy tasks under the same lock; the
+    /// task stays busy until the returned [`BusySlot`] drops.
+    pub(super) fn take(&mut self) -> Option<(QueuedRun, BusySlot)> {
         let mut queue = lock(&self.shared.queue);
         let run = queue.runs.pop_front()?;
         match self.counted {
             IdleCount::Counted => {
                 queue.idle -= 1;
-                queue.busy += 1;
                 self.counted = IdleCount::Left;
             }
             // A slot that took a task returns it from `next_run` at once.
             IdleCount::Left => panic!("an isolated slot took a second task while it waited"),
         }
+        let ticket = queue.next_busy;
+        queue.next_busy += 1;
+        let _first = queue.busy.insert(ticket, run.frame.task_id);
         Some((
             run,
             BusySlot {
-                shared: self.shared,
+                shared: Arc::clone(self.shared),
+                ticket,
             },
         ))
     }
 }
 
-/// One slot task in the busy count of its pool: it took a task, and it
-/// leaves the count when this value drops, after the slot ended the task.
-pub(super) struct BusySlot<'a> {
-    shared: &'a PoolShared,
+/// One busy task of a pool: a slot took it, and a child of the pool runs it
+/// or may still run it. The task leaves the busy tasks when this value
+/// drops.
+pub(super) struct BusySlot {
+    shared: Arc<PoolShared>,
+    ticket: u64,
 }
 
-impl Drop for BusySlot<'_> {
-    fn drop(&mut self) {
-        lock(&self.shared.queue).busy -= 1;
+impl BusySlot {
+    /// Release the task once the child that ran it can no longer run its
+    /// code: at once when `exit` shows the child's exit, else when `exit`
+    /// shows it later, at the latest at the stop of the pool. Until then the
+    /// task stays busy: a kill that was not delivered, or an exit that was
+    /// not seen, leaves a child that may still run it. The wait does not
+    /// hold the slot, which boots its next child meanwhile.
+    pub(super) fn release_after_exit(self, exit: watch::Receiver<ExitState>) {
+        let exited = *exit.borrow() != ExitState::Running;
+        match exited {
+            true => drop(self),
+            false => {
+                let stop = self.shared.board.stop.clone();
+                tokio::spawn(hold_until_exit(self, exit, stop));
+            }
+        }
     }
+}
+
+impl Drop for BusySlot {
+    fn drop(&mut self) {
+        let _released = lock(&self.shared.queue).busy.remove(&self.ticket);
+    }
+}
+
+/// Hold `busy` until `exit` shows the exit of its child, the spawner ends
+/// (no exit can be seen any more), or the pool stops.
+async fn hold_until_exit(
+    busy: BusySlot,
+    mut exit: watch::Receiver<ExitState>,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    tokio::select! {
+        _seen = exit.wait_for(|state| *state != ExitState::Running) => {}
+        () = stop.cancelled() => {}
+    }
+    drop(busy);
 }
 
 impl Drop for IdleSlot<'_> {
@@ -594,7 +642,8 @@ impl IsolatedPool {
             queue: Mutex::new(SlotQueue {
                 runs: VecDeque::new(),
                 idle: 0,
-                busy: 0,
+                busy: BTreeMap::new(),
+                next_busy: 1,
             }),
             queued: Notify::new(),
             drain_kills: DrainKills::default(),
@@ -695,13 +744,15 @@ impl IsolatedPool {
         self.shared.free_slots()
     }
 
-    /// The isolated slots that a task takes now: the slots whose child runs
-    /// a task or its stop, or whose slot ends one, and the tasks that wait
-    /// for a slot, under one lock. A run whose row stale recovery or
-    /// another claim moved counts until its slot ends it: the claim counts
-    /// these slots as used, whatever the database counts.
-    pub(crate) fn taken_slots(&self) -> u32 {
-        self.shared.taken_slots()
+    /// The isolated slots that are taken now, and the tasks that a child of
+    /// the pool runs or may still run, under one lock. A busy task takes its
+    /// slot from the moment a slot takes it until the slot ended it and,
+    /// when the child leaves with it (a kill, a loss, work that the run
+    /// left, a retire), until the child's exit is seen. Each task that waits
+    /// for a slot takes one too. The claim counts these slots as taken,
+    /// whatever the database counts, and takes no row of a busy task.
+    pub(crate) fn taken(&self) -> PoolTaken {
+        self.shared.taken()
     }
 
     /// The service state of each isolated slot, for the claim budget.

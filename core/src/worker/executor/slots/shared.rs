@@ -7,17 +7,19 @@
 //! the FIFO only when the rule picks it; otherwise it wakes the slot the
 //! rule picks.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{oneshot, Notify};
+use tokio::sync::{oneshot, watch, Notify};
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use super::board::PoolBoard;
 #[cfg(test)]
 use super::board::SlotPhase;
+use super::budgets::PoolTaken;
 #[cfg(test)]
 use super::budgets::SharedSlotService;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionClass, NotRunCause};
@@ -33,7 +35,7 @@ use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     ChildKind, DispatchNumber, InitFrame, SharedRunFrame, SharedWork, TaskInputText,
 };
-use crate::worker::executor::supervisor::{ChildCommand, ChildSource, SpawnerHandle};
+use crate::worker::executor::supervisor::{ChildCommand, ChildSource, ExitState, SpawnerHandle};
 use crate::worker::runner_beats::LiveDispatches;
 
 /// The fixed facts of a shared pool. The number of its slots is on the
@@ -106,10 +108,24 @@ pub(super) enum Accepting {
     NotOpen,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// The load of one slot as placement and the claim see it: whether its
+/// child takes new tasks, its runs, and the tasks of those runs.
+#[derive(Debug, Clone)]
 struct SlotLoad {
     accepting: Accepting,
     runs: usize,
+    task_ids: Vec<Uuid>,
+}
+
+impl SlotLoad {
+    /// A slot with no run: its child boots, retires or is gone.
+    fn no_run() -> SlotLoad {
+        SlotLoad {
+            accepting: Accepting::NotOpen,
+            runs: 0,
+            task_ids: Vec::new(),
+        }
+    }
 }
 
 /// What a slot got from the FIFO.
@@ -120,10 +136,17 @@ pub(super) enum Take {
     Nothing,
 }
 
-/// The FIFO, the load of each slot, and the run numbers, under one lock.
+/// The FIFO, the load of each slot, the runs of children whose exit is not
+/// seen yet, and the run numbers, under one lock.
 struct Placer {
     queue: VecDeque<QueuedSeatRun>,
     loads: Vec<SlotLoad>,
+    /// The tasks of the runs of a child that left its slot before its exit
+    /// was seen, by the ticket of their [`LingeringRuns`]: the child may
+    /// still run them.
+    lingering: BTreeMap<u64, Vec<Uuid>>,
+    /// The ticket of the next [`LingeringRuns`].
+    next_lingering: u64,
     last_dispatch: u64,
 }
 
@@ -160,13 +183,29 @@ impl Placer {
         open_free.saturating_sub(self.queue.len())
     }
 
-    /// The seats that a task takes now: the runs of every child, open or
-    /// not, and the tasks that wait for a seat.
-    fn taken_seats(&self) -> usize {
-        self.loads
+    /// The seats that are taken now, and the tasks that a child of the pool
+    /// runs or may still run: the runs of every child, open or not, the
+    /// runs of children whose exit is not seen yet, and the tasks that wait
+    /// for a seat.
+    fn taken(&self) -> PoolTaken {
+        let lingering = self.lingering.values().map(Vec::len);
+        let taken = self
+            .loads
             .iter()
             .map(|load| load.runs)
-            .fold(self.queue.len(), usize::saturating_add)
+            .chain(lingering)
+            .fold(self.queue.len(), usize::saturating_add);
+        let live_task_ids = self
+            .loads
+            .iter()
+            .flat_map(|load| load.task_ids.iter())
+            .chain(self.lingering.values().flatten())
+            .copied()
+            .collect();
+        PoolTaken {
+            taken: u32::try_from(taken).unwrap_or(u32::MAX),
+            live_task_ids,
+        }
     }
 
     fn next_dispatch(&mut self) -> DispatchNumber {
@@ -201,12 +240,17 @@ fn lock(placer: &Mutex<Placer>) -> MutexGuard<'_, Placer> {
 }
 
 impl SharedPoolShared {
-    /// Publish the load of slot `local`, and wake the slot that placement
-    /// picks for the next task.
-    pub(super) fn publish_load(&self, local: usize, accepting: Accepting, runs: usize) {
+    /// Publish the load of slot `local`: whether its child takes new tasks,
+    /// and the tasks of its runs. Wake the slot that placement picks for the
+    /// next task.
+    pub(super) fn publish_load(&self, local: usize, accepting: Accepting, task_ids: Vec<Uuid>) {
         let chosen = {
             let mut placer = lock(&self.placer);
-            placer.loads[local] = SlotLoad { accepting, runs };
+            placer.loads[local] = SlotLoad {
+                accepting,
+                runs: task_ids.len(),
+                task_ids,
+            };
             placer.choose(self.seats)
         };
         if let Placement::OnSlot(slot) = chosen {
@@ -222,11 +266,48 @@ impl SharedPoolShared {
             Placement::OnSlot(slot) if slot != local => Take::WakeOther(slot),
             Placement::OnSlot(_) => match placer.queue.pop_front() {
                 Some(queued) => {
-                    placer.loads[local].runs += 1;
+                    let load = &mut placer.loads[local];
+                    load.runs += 1;
+                    load.task_ids.push(queued.frame.task_id);
                     Take::Run(Box::new(queued))
                 }
                 None => Take::Nothing,
             },
+        }
+    }
+
+    /// Slot `local` ends its child, which ran `task_ids` when it left: its
+    /// slot takes no task now. The tasks stay taken and live until `exit`
+    /// shows the child's exit, at the latest until the pool stops: a kill
+    /// that was not delivered, or an exit that was not seen, leaves a child
+    /// that may still run them. The wait does not hold the slot, which
+    /// boots its next child meanwhile.
+    pub(super) fn release_after_exit(
+        self: &Arc<Self>,
+        local: usize,
+        task_ids: Vec<Uuid>,
+        exit: watch::Receiver<ExitState>,
+    ) {
+        let exited = *exit.borrow() != ExitState::Running;
+        let lingering = {
+            let mut placer = lock(&self.placer);
+            placer.loads[local] = SlotLoad::no_run();
+            match (exited, task_ids.is_empty()) {
+                (true, _) | (false, true) => None,
+                (false, false) => {
+                    let ticket = placer.next_lingering;
+                    placer.next_lingering += 1;
+                    let _first = placer.lingering.insert(ticket, task_ids);
+                    Some(LingeringRuns {
+                        pool: Arc::clone(self),
+                        ticket,
+                    })
+                }
+            }
+        };
+        if let Some(lingering) = lingering {
+            let stop = self.board.stop.clone();
+            tokio::spawn(hold_runs_until_exit(lingering, exit, stop));
         }
     }
 
@@ -236,6 +317,33 @@ impl SharedPoolShared {
             queued.answer.send(AttemptEnd::NotDispatched(cause));
         }
     }
+}
+
+/// The runs of a child that left its slot before its exit was seen: they
+/// stay taken and live in the pool until this value drops.
+pub(super) struct LingeringRuns {
+    pool: Arc<SharedPoolShared>,
+    ticket: u64,
+}
+
+impl Drop for LingeringRuns {
+    fn drop(&mut self) {
+        let _released = lock(&self.pool.placer).lingering.remove(&self.ticket);
+    }
+}
+
+/// Hold `lingering` until `exit` shows the exit of its child, the spawner
+/// ends (no exit can be seen any more), or the pool stops.
+async fn hold_runs_until_exit(
+    lingering: LingeringRuns,
+    mut exit: watch::Receiver<ExitState>,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    tokio::select! {
+        _seen = exit.wait_for(|state| *state != ExitState::Running) => {}
+        () = stop.cancelled() => {}
+    }
+    drop(lingering);
 }
 
 /// Answer every waiting task with `PoolFailed` when the pools fail. Ends at
@@ -313,13 +421,9 @@ impl SharedPool {
             board,
             placer: Mutex::new(Placer {
                 queue: VecDeque::new(),
-                loads: vec![
-                    SlotLoad {
-                        accepting: Accepting::NotOpen,
-                        runs: 0,
-                    };
-                    count
-                ],
+                loads: vec![SlotLoad::no_run(); count],
+                lingering: BTreeMap::new(),
+                next_lingering: 1,
                 last_dispatch: 0,
             }),
             wakes: (0..count).map(|_| Notify::new()).collect(),
@@ -407,14 +511,14 @@ impl SharedPool {
         }
     }
 
-    /// The seats that a task takes now: the runs of every child of the pool,
-    /// a closing child's included, and the tasks that wait for a seat, under
-    /// one lock. A run whose row stale recovery or another claim moved
-    /// counts until its seat ends it: the claim counts these seats as used,
-    /// whatever the database counts.
-    pub(crate) fn taken_seats(&self) -> u32 {
-        let placer = lock(&self.shared.placer);
-        u32::try_from(placer.taken_seats()).unwrap_or(u32::MAX)
+    /// The seats that are taken now, and the tasks that a child of the pool
+    /// runs or may still run, under one lock: each run of every child (a
+    /// closing child's and a killed child's included), until its seat ended
+    /// it or, when the child leaves, until the child's exit is seen; and
+    /// each task that waits for a seat. The claim counts these seats as
+    /// taken, whatever the database counts, and takes no row of these tasks.
+    pub(crate) fn taken(&self) -> PoolTaken {
+        lock(&self.shared.placer).taken()
     }
 
     /// The service of each slot with its seats, for the claim budget.

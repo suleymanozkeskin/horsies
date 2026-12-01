@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::broker::attempt_writes::ClaimHolder;
 use crate::broker::claims::{
-    ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow, LocalRuns, SkippedTaskNames,
+    ClaimClasses, ClaimPassRequest, ClaimRead, ClaimedRow, LocalTaken, SkippedTaskNames,
     MAX_SKIPPED_TASK_NAMES,
 };
 use crate::broker::health::WORKER_PING_CHANNEL;
@@ -2193,13 +2193,13 @@ impl Worker {
 
     /// The arguments of one claim pass with `classes`, the budgets and
     /// routes of the slots now (Python `_claim_params`), the task names
-    /// that this worker skips now (`skipped_task_names`), and what the runs
-    /// of this worker hold now (`local_runs`).
+    /// that this worker skips now (`skipped_task_names`), and what is taken
+    /// on this worker now (`local_taken`).
     fn claim_request(
         &self,
         classes: ClaimClasses,
         skipped_task_names: SkippedTaskNames,
-        local_runs: LocalRuns,
+        local_taken: LocalTaken,
     ) -> ClaimPassRequest {
         let ordered = self.ordered_queues();
         let queue_priority: std::collections::HashMap<String, i32> = ordered
@@ -2238,16 +2238,17 @@ impl Worker {
             cluster_wide_cap: self.app_config.cluster_wide_cap.claim_parameter(),
             claim_lease_ms: claim_lease(&self.app_config),
             skipped_task_names,
-            local_runs,
+            local_taken,
         }
     }
 
     /// One claim pass (Python `_claim_and_dispatch_all`): the claim with the
     /// budgets and routes of the slots now, the task names of `skips` and
-    /// the runs of the children now (a child or seat that a run takes counts
-    /// as used whatever the database counts, and a task that a run holds is
-    /// not taken), the workflow filter, the row class check, the return of unregistered
-    /// claims, then each row to the pool of its kind. The answers of the
+    /// what is taken on the worker now (a child or seat that a task or a
+    /// row of `hold` takes counts as taken whatever the database counts, and
+    /// no row of a live task is taken), the workflow filter, the row class
+    /// check, the return of unregistered claims, then each row to the pool
+    /// of its kind. The answers of the
     /// return go into `skips`. A row of a queue that `hold` checks waits in
     /// `hold` with the budget of its route; then the start check admits the
     /// held rows that their queue's count leaves room for and that a free
@@ -2283,7 +2284,7 @@ impl Worker {
         let request = self.claim_request(
             service.claim_classes(),
             skips.current(tokio::time::Instant::now()),
-            children.local_runs(),
+            children.local_taken(hold.held_per_budget()),
         );
         let end = claim_for_dispatch(
             steps,
@@ -5104,12 +5105,12 @@ mod tests {
             .contains(".claim_and_dispatch(&steps, children, writer, writes, hold, &mut skips)"));
     }
 
-    /// Each claim pass sends the runs of the children as they are at its
-    /// start: the request reads `local_runs` of the children (the slots and
-    /// seats that runs take, and the tasks that runs hold) before the claim
-    /// statement, and `claim_request` puts them in the request.
+    /// Each claim pass sends what is taken on the worker at its start: the
+    /// request reads `local_taken` of the children, with the rows held for
+    /// their queue cap, before the claim statement, and `claim_request` puts
+    /// it in the request.
     #[test]
-    fn each_claim_pass_sends_the_runs_of_the_children_at_its_start() {
+    fn each_claim_pass_sends_what_is_taken_at_its_start() {
         let source = include_str!("worker.rs");
         let section = |start: &str, end: &str| {
             let from = &source[source
@@ -5124,12 +5125,12 @@ mod tests {
             pass.find(text)
                 .unwrap_or_else(|| panic!("{text} in claim_and_dispatch"))
         };
-        let runs = at("children.local_runs(),");
+        let taken = at("children.local_taken(hold.held_per_budget()),");
         let claim = at("claim_for_dispatch(");
-        assert!(runs < claim);
+        assert!(taken < claim);
         let request = section("fn claim_request(", "async fn claim_and_dispatch(");
-        assert!(request.contains("local_runs: LocalRuns,"), "{request}");
-        assert!(request.contains("            local_runs,\n"), "{request}");
+        assert!(request.contains("local_taken: LocalTaken,"), "{request}");
+        assert!(request.contains("            local_taken,\n"), "{request}");
     }
 
     /// The handler child starts once the first generation of the task

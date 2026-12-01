@@ -45,6 +45,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::board::SlotPhase;
@@ -376,7 +377,7 @@ pub(super) async fn run_slot(shared: Arc<PoolShared>, index: usize) {
 /// Boot a child for the slot and serve it. `child` names the booted child
 /// once the boot gave one.
 async fn boot_and_serve(
-    shared: &PoolShared,
+    shared: &Arc<PoolShared>,
     index: usize,
     defects: &mut SlotDefects,
     child: &mut GenerationChild,
@@ -426,12 +427,29 @@ enum IdleEnd {
 }
 
 /// What the wait for work gave.
-enum NextRun<'a> {
-    /// A task, and the slot's place in the busy count of its pool until the
-    /// slot ended the task.
-    Run(Box<QueuedRun>, BusySlot<'a>),
+enum NextRun {
+    /// A task, and its place in the busy tasks of the pool.
+    Run(Box<QueuedRun>, BusySlot),
     /// The child takes no task.
     NoRun(IdleEnd),
+}
+
+/// The busy task that a child leaves its slot with: the slot releases it
+/// once the child's exit is seen ([`BusySlot::release_after_exit`]).
+enum LeavingTask {
+    Task(BusySlot),
+    /// The child leaves while it waits for work.
+    NoTask,
+}
+
+impl LeavingTask {
+    /// Release the task, if any, once `exit` shows the child's exit.
+    fn release_after_exit(self, exit: watch::Receiver<ExitState>) {
+        match self {
+            LeavingTask::Task(busy) => busy.release_after_exit(exit),
+            LeavingTask::NoTask => {}
+        }
+    }
 }
 
 /// Whether a child that served a task serves on.
@@ -447,17 +465,17 @@ enum AfterTask {
 /// pool stops. A panic while a task runs is a defect: the child is killed
 /// and the task answered here.
 async fn serve_generation(
-    shared: &PoolShared,
+    shared: &Arc<PoolShared>,
     index: usize,
     mut channel: ChildChannel,
     defects: &mut SlotDefects,
 ) -> GenerationEnd {
     let mut tasks_done: u64 = 0;
     let mut notice = ReadyNotice::AtFirstWait;
-    let leaves = loop {
+    let (leaves, leaving) = loop {
         let (run, busy) = match next_run(shared, &channel, notice).await {
             NextRun::Run(run, busy) => (*run, busy),
-            NextRun::NoRun(idle) => break ChildLeaves::Idle(idle),
+            NextRun::NoRun(idle) => break (ChildLeaves::Idle(idle), LeavingTask::NoTask),
         };
         notice = ReadyNotice::Quiet;
         tasks_done = tasks_done.saturating_add(1);
@@ -489,15 +507,16 @@ async fn serve_generation(
                 AfterRun::Defect(defect)
             }
         };
-        // The slot ended the task: its run, its stop and the wait for a
-        // killed child's exit are over.
-        drop(busy);
         match after {
             AfterRun::Serve { rss } => {
                 defects.task_finished();
                 shared.board.note_rss(index, channel.pid(), rss);
                 match after_task(shared, tasks_done, rss) {
-                    AfterTask::ServeOn => {}
+                    AfterTask::ServeOn => {
+                        // The child reported the end of the task and serves
+                        // on: no code of the task runs on it any more.
+                        drop(busy);
+                    }
                     AfterTask::Recycle(reason) => {
                         tracing::debug!(
                             slot = index,
@@ -505,33 +524,45 @@ async fn serve_generation(
                             reason = ?reason,
                             "retiring a child"
                         );
-                        break ChildLeaves::Retired(reason);
+                        break (ChildLeaves::Retired(reason), LeavingTask::Task(busy));
                     }
                 }
             }
             AfterRun::Retire => {
                 defects.task_finished();
-                break ChildLeaves::Retired(ReplaceReason::LeftoverWork);
+                break (
+                    ChildLeaves::Retired(ReplaceReason::LeftoverWork),
+                    LeavingTask::Task(busy),
+                );
             }
             AfterRun::EndsItself => {
                 defects.task_finished();
-                break ChildLeaves::EndsItself;
+                break (ChildLeaves::EndsItself, LeavingTask::Task(busy));
             }
             AfterRun::ChildGone { finished, reason } => {
                 defects.note(finished);
                 shared.board.set(index, SlotPhase::Retiring);
+                let exit = channel.exit_watch();
                 let _ = channel.dispose_lost().await;
+                busy.release_after_exit(exit);
                 return GenerationEnd::Ended(ChildLeave::For(reason));
             }
             AfterRun::Defect(defect) => {
                 shared.board.set(index, SlotPhase::Retiring);
+                let exit = channel.exit_watch();
                 let _ = channel.dispose_lost().await;
+                busy.release_after_exit(exit);
                 return GenerationEnd::Defect(defect);
             }
         }
     };
     shared.board.set(index, SlotPhase::Retiring);
-    GenerationEnd::Ended(leave_slot(channel, leaves).await)
+    // A child that leaves with a task (work that the task left, a recycle,
+    // its own end) may run the task's code until its exit.
+    let exit = channel.exit_watch();
+    let leave = leave_slot(channel, leaves).await;
+    leaving.release_after_exit(exit);
+    GenerationEnd::Ended(leave)
 }
 
 /// End a child that takes no more tasks as `leaves` says, and give why it
@@ -650,11 +681,11 @@ fn after_task(shared: &PoolShared, tasks_done: u64, rss: RssReading) -> AfterTas
 /// with no task queued it notes the ready child on the board, after it
 /// counts as idle: the claim pass that the note wakes counts this slot as
 /// free.
-async fn next_run<'a>(
-    shared: &'a PoolShared,
+async fn next_run(
+    shared: &Arc<PoolShared>,
     channel: &ChildChannel,
     mut notice: ReadyNotice,
-) -> NextRun<'a> {
+) -> NextRun {
     let mut exit = channel.exit_watch();
     let mut idle = shared.idle_slot();
     loop {

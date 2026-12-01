@@ -212,11 +212,12 @@ children (more isolation than the row asks, never less); otherwise not claimed
 (one log line at start names those classes; the worker still starts). Isolated
 children never take a class that has children of its own. Priority holds within
 one class: each (queue, class) is its own stream; a budget of several classes
-reads their merge in `(priority, enqueued_at, id)` order. Usage per budget is
-the greater of this worker's RUNNING + live CLAIMED rows of its classes and the
-children or seats of the budget that a task takes on the worker (a run whose
-row recovery moved keeps its child or seat until it ends). A pass takes no row
-of a task that a run on the worker still holds, also in the grace of its stop.
+reads their merge in `(priority, enqueued_at, id)` order. The taken count of a
+budget is the greater of this worker's RUNNING + live CLAIMED rows of its
+classes and the children or seats of the budget that are taken on the worker
+(a run whose row recovery moved keeps its child or seat until its child can no
+longer run it). A pass takes no row of a task that a child of the worker runs
+or may still run, until the child's exit is seen.
 Worker capacity (for HRS-218 and `claimed_per_worker`) = sum over budgets +
 `prefetch_buffer`; with isolated children only, the sum is `count`, and every
 class goes to the `ISOLATED` budget. `ClaimLimits` apply to the worker as a

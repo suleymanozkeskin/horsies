@@ -4776,19 +4776,19 @@ fn the_rerun_in_validate_follows_the_rerun_in() {
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
 /// schema, holds no transaction control, alters no table, builds no index
 /// and writes no row at the top level: it drops the three claim functions
-/// of migration 1020 and creates them again with the local use and the live
-/// task ids. The file list of the harnesses ends with this file.
+/// of migration 1020 and creates them again with the local taken count and
+/// the live task ids. The file list of the harnesses ends with this file.
 #[test]
-fn the_claim_local_runs_is_the_newest_migration() {
+fn the_claim_local_taken_is_the_newest_migration() {
     let chain = embedded_migrations();
     let (version, name, text) = *LATER_MIGRATION_FILES
         .last()
         .expect("the chain has migrations after the baseline");
     let migration = chain.last().expect("the chain is not empty");
     assert_eq!(chain.len(), LATER_MIGRATION_FILES.len() + 1);
-    assert_eq!(version, CLAIM_LOCAL_RUNS_MIGRATION_VERSION);
+    assert_eq!(version, CLAIM_LOCAL_TAKEN_MIGRATION_VERSION);
     assert_eq!(migration.version, 1026);
-    assert_eq!(migration.description, "claim local runs");
+    assert_eq!(migration.description, "claim local taken");
     assert_eq!(migration.locking, MigrationLocking::Online);
     assert!(migration.admitted_families.is_empty());
     for own in [
@@ -4811,7 +4811,7 @@ fn the_claim_local_runs_is_the_newest_migration() {
     );
     assert_eq!(
         expected_schema_version(),
-        CLAIM_LOCAL_RUNS_MIGRATION_VERSION
+        CLAIM_LOCAL_TAKEN_MIGRATION_VERSION
     );
     assert!(
         !text.contains("public."),

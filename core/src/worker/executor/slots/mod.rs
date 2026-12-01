@@ -62,7 +62,7 @@ mod isolated_stop_tests;
 #[cfg(test)]
 mod isolated_verdict_tests;
 #[cfg(test)]
-mod local_runs_tests;
+mod local_taken_tests;
 #[cfg(test)]
 mod outcome_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -109,6 +109,7 @@ mod worker_children_tests;
 #[cfg(test)]
 pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};
 pub use board::{ChildLayout, ChildRss, DownState, PoolBoard, PoolFailure, SlotPhase};
+pub(crate) use budgets::PoolTaken;
 #[cfg(test)]
 pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotService};
 pub use budgets::{FreeCapacity, PoolService, SharedSlotService};

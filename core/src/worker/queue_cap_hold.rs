@@ -34,7 +34,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{count_queue_starts, ClaimedRow, QueueStartCheck, QueueStarts};
+use crate::broker::claims::{
+    count_queue_starts, ClaimedRow, QueueStartCheck, QueueStarts, TakenPerBudget,
+};
 use crate::broker::{BrokerError, PostgresBroker};
 use crate::worker::executor::slots::{ExecutionClass, FreeCapacity};
 
@@ -201,6 +203,16 @@ impl QueueCapHold {
     /// in no set order.
     pub fn started_claims(&self) -> Vec<(Uuid, DateTime<Utc>)> {
         self.started.keys()
+    }
+
+    /// The held rows of each budget: each one takes a child or a seat of the
+    /// budget that its class routes to, for the claim, as a task that waits
+    /// in a pool does.
+    pub(crate) fn held_per_budget(&self) -> TakenPerBudget {
+        self.held
+            .iter()
+            .map(|held| TakenPerBudget::one_of(held.budget))
+            .fold(TakenPerBudget::default(), TakenPerBudget::and)
     }
 
     /// How many rows wait for the start check.

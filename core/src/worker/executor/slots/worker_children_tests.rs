@@ -8,6 +8,7 @@ use super::scripted::{
     shared_result, shell, task, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT, WORKER_ID,
 };
 use super::*;
+use crate::broker::claims::TakenPerBudget;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::worker::children::{ChildLaunch, PoolFacts, WorkerChildren};
 use crate::worker::executor::placement::CpuPlacement;
@@ -164,13 +165,14 @@ async fn a_row_of_an_unserved_class_never_reaches_a_child() {
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 
-/// What the runs of a worker hold, for its claim: an isolated child that
-/// runs a task takes its slot, a run on a seat of a shared child takes the
-/// seat, and both tasks are live. The rows of these runs are in no
-/// database: the counts come from the children alone, as after stale
-/// recovery moved the rows of runs that still go on.
+/// What is taken on a worker, for its claim: an isolated child that runs a
+/// task takes its slot, a run on a seat of a shared child takes the seat,
+/// and both tasks are live; each row held for its queue cap takes a slot
+/// or a seat of its budget too. The rows of these runs are in no database:
+/// the counts come from the children alone, as after stale recovery moved
+/// the rows of runs that still go on.
 #[tokio::test]
-async fn the_local_runs_count_the_children_and_seats_that_runs_take() {
+async fn the_local_taken_counts_the_children_and_seats_that_tasks_take() {
     let spawner = Spawner::start().unwrap();
     let profile = profile(serde_json::json!({
         "isolated": {"kind": "isolated_children", "count": 1},
@@ -200,10 +202,11 @@ async fn the_local_runs_count_the_children_and_seats_that_runs_take() {
         &spawner.handle(),
         &live,
     );
+    let no_held_rows = TakenPerBudget::default();
     assert_eq!(
-        children.local_runs(),
-        crate::broker::claims::LocalRuns::none(),
-        "a worker with no run holds nothing"
+        children.local_taken(no_held_rows),
+        crate::broker::claims::LocalTaken::none(),
+        "a worker with no run and no held row takes nothing"
     );
 
     let _ends: Vec<Submitted> = [&isolated, &shared_async]
@@ -223,20 +226,34 @@ async fn the_local_runs_count_the_children_and_seats_that_runs_take() {
     )
     .await;
 
-    let runs = children.local_runs();
+    let taken = children.local_taken(no_held_rows);
     assert_eq!(
-        runs.taken(),
-        crate::broker::claims::LocalTaken {
+        taken.taken(),
+        TakenPerBudget {
             isolated: 1,
             shared_async: 1,
             shared_thread: 0,
         }
     );
-    let mut live_ids = runs.live_task_ids().to_vec();
+    let mut live_ids = taken.live_task_ids().to_vec();
     live_ids.sort();
     let mut expected = vec![isolated.task_id, shared_async.task_id];
     expected.sort();
     assert_eq!(live_ids, expected);
+    let held_rows = TakenPerBudget {
+        isolated: 2,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    assert_eq!(
+        children.local_taken(held_rows).taken(),
+        TakenPerBudget {
+            isolated: 3,
+            shared_async: 2,
+            shared_thread: 0,
+        },
+        "each row held for its queue cap takes a slot or a seat of its budget"
+    );
 
     let _ = children.stop(STATE_WAIT).await;
     let _ = spawner.stop(SPAWNER_STOP_WAIT);

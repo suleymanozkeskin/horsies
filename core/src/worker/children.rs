@@ -11,8 +11,8 @@
 //!   the claim; [`WorkerChildren::down_slots`] for the worker snapshot.
 //! - [`WorkerChildren::free_capacity`]: the children or seats of each budget
 //!   that take a task at once, for the soft-cap start check.
-//! - [`WorkerChildren::local_runs`]: the children or seats of each budget
-//!   that a task takes, and the tasks that a run holds, for the claim.
+//! - [`WorkerChildren::local_taken`]: the children or seats of each budget
+//!   that are taken, and the live tasks, for the claim.
 //! - [`WorkerChildren::stop`]: every pool stops with the drain timeout.
 //!
 //! The pools never run user code in the worker process: every task runs in a
@@ -26,7 +26,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::broker::claims::{LocalRuns, LocalTaken};
+use crate::broker::claims::{LocalTaken, TakenPerBudget};
 use crate::broker::OrphanSelfHeal;
 use crate::core::config::recovery::RecoveryConfig;
 use crate::core::config::worker_profile::{
@@ -47,8 +47,8 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::slots::{
     dispatch_route, AttemptEnd, BaselineLimits, ChildLayout, ChildRss, Claimed, DispatchRoute,
     DownState, ExecutionClass, ExitNotSeen, FreeCapacity, IsolatedPool, IsolatedPoolConfig,
-    MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool,
-    SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, PoolTaken,
+    SharedPool, SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
@@ -630,28 +630,53 @@ impl WorkerChildren {
         }
     }
 
-    /// What the runs of this worker hold now, for one claim pass: the
-    /// children or seats of each budget that a task takes (a busy isolated
-    /// child, a run on a seat of a shared child, closing or not, and each
-    /// task that waits for one), each pool read under its own lock, and the
-    /// tasks that a held dispatch runs, its stop included. The claim counts
-    /// a budget as used by the greater of this use and its rows in flight,
-    /// so a run whose row stale recovery or another claim moved keeps its
-    /// child or seat taken until it ends; and it takes no row of a held task.
-    pub(crate) fn local_runs(&self) -> LocalRuns {
-        let taken = LocalTaken {
-            isolated: self.isolated.as_ref().map_or(0, IsolatedPool::taken_slots),
-            shared_async: self
-                .shared_async
-                .as_ref()
-                .map_or(0, SharedPool::taken_seats),
-            shared_thread: self
-                .shared_thread
-                .as_ref()
-                .map_or(0, SharedPool::taken_seats),
-        };
-        LocalRuns::of_runs(taken, self.live.live_task_ids()).unwrap_or_else(|too_many| {
-            panic!("a worker holds at most one dispatch per seat of its profile: {too_many}")
+    /// What is taken on this worker now, for one claim pass, with
+    /// `held_rows`, the rows that wait for the start check of their queue
+    /// cap ([`crate::worker::queue_cap_hold::QueueCapHold`]):
+    /// - the children or seats of each budget that a task takes: a busy
+    ///   isolated child, a run on a seat of a shared child (closing or
+    ///   killed), a task that waits for a child or a seat, a held row, and a
+    ///   child whose exit is not seen yet with the task it left with;
+    /// - the live tasks: the tasks that a held dispatch runs (its stop
+    ///   included) and the tasks that a child of a pool runs or may still
+    ///   run.
+    ///
+    /// Each pool and the registry are read under their own lock. The claim
+    /// counts a budget as taken by the greater of these and its rows in
+    /// flight, so a run whose row stale recovery or another claim moved
+    /// keeps its child or seat taken until the child can no longer run it;
+    /// and it takes no row of a live task.
+    pub(crate) fn local_taken(&self, held_rows: TakenPerBudget) -> LocalTaken {
+        let isolated = self
+            .isolated
+            .as_ref()
+            .map_or_else(PoolTaken::default, IsolatedPool::taken);
+        let shared_async = self
+            .shared_async
+            .as_ref()
+            .map_or_else(PoolTaken::default, SharedPool::taken);
+        let shared_thread = self
+            .shared_thread
+            .as_ref()
+            .map_or_else(PoolTaken::default, SharedPool::taken);
+        let taken = TakenPerBudget {
+            isolated: isolated.taken,
+            shared_async: shared_async.taken,
+            shared_thread: shared_thread.taken,
+        }
+        .and(held_rows);
+        let live = self
+            .live
+            .live_task_ids()
+            .into_iter()
+            .chain(isolated.live_task_ids)
+            .chain(shared_async.live_task_ids)
+            .chain(shared_thread.live_task_ids);
+        LocalTaken::of_children(taken, live).unwrap_or_else(|too_many| {
+            panic!(
+                "the live tasks of a worker are its runs and the children whose exit is not \
+                 seen; {too_many}"
+            )
         })
     }
 

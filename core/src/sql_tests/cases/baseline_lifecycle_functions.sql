@@ -846,33 +846,33 @@ SELECT lc_expect(
 DELETE FROM horsies_tasks
 WHERE id BETWEEN '00000000-0000-7000-8000-00000000c201' AND '00000000-0000-7000-8000-00000000c203';
 
--- The local use and the live tasks of the claiming worker (migration 1026). Refusals first: the local use is one integer
--- count per budget of the pass, and the live task ids are bounded and hold no NULL.
-SELECT lc_expect_sqlstate('claim: a NULL local use', $q$SELECT * FROM horsies_claim(
+-- The taken slots or seats and the live tasks of the claiming worker (migration 1026). Refusals first: p_local_taken
+-- is one integer count per budget of the pass, and the live task ids are bounded and hold no NULL.
+SELECT lc_expect_sqlstate('claim: a NULL local taken count', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
     '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[], NULL,
     ARRAY[]::uuid[])$q$, '22023');
-SELECT lc_expect_sqlstate('claim: a local use that is not a JSON object', $q$SELECT * FROM horsies_claim(
+SELECT lc_expect_sqlstate('claim: a local taken count that is not a JSON object', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
     '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[], '[1]'::jsonb,
     ARRAY[]::uuid[])$q$, '22023');
-SELECT lc_expect_sqlstate('claim: a local use of a budget that the pass does not hold', $q$SELECT * FROM horsies_claim(
+SELECT lc_expect_sqlstate('claim: a local taken count of a budget that the pass does not hold', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
     '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[],
     '{"SHARED_ASYNC": 1}'::jsonb, ARRAY[]::uuid[])$q$, '22023');
-SELECT lc_expect_sqlstate('claim: a negative local use', $q$SELECT * FROM horsies_claim(
+SELECT lc_expect_sqlstate('claim: a negative local taken count', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
     '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[],
     '{"ISOLATED": -1}'::jsonb, ARRAY[]::uuid[])$q$, '22023');
-SELECT lc_expect_sqlstate('claim: a local use that is not a whole number', $q$SELECT * FROM horsies_claim(
+SELECT lc_expect_sqlstate('claim: a local taken count that is not a whole number', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
     '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[],
     '{"ISOLATED": 1.5}'::jsonb, ARRAY[]::uuid[])$q$, '22023');
-SELECT lc_expect_sqlstate('claim: a local use that is not a number', $q$SELECT * FROM horsies_claim(
+SELECT lc_expect_sqlstate('claim: a local taken count that is not a number', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
     '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[],
     '{"ISOLATED": "1"}'::jsonb, ARRAY[]::uuid[])$q$, '22023');
-SELECT lc_expect_sqlstate('claim: a local use above the integer range', $q$SELECT * FROM horsies_claim(
+SELECT lc_expect_sqlstate('claim: a local taken count above the integer range', $q$SELECT * FROM horsies_claim(
     'w1', '["q_claim"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 5}'::jsonb,
     '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[],
     '{"ISOLATED": 2147483648}'::jsonb, ARRAY[]::uuid[])$q$, '22023');
@@ -889,15 +889,16 @@ SELECT lc_expect_sqlstate('claim: more live task ids than the seats of one worke
     '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 5, 5, NULL, 60000, '[]'::jsonb, ARRAY[]::text[], '{}'::jsonb,
     array_fill('00000000-0000-7000-8000-00000000c3ff'::uuid, ARRAY[1287169]))$q$, '22023');
 
--- The local use: the queue q_local_use holds five due ISOLATED rows (c311 to c315). Recovery moved the rows of the
--- worker's runs, so the database counts none in flight for wl; the local use says that the runs still take the slots.
+-- The local taken count: the queue q_local_taken holds five due ISOLATED rows (c311 to c315). Recovery moved the rows
+-- of the worker's runs, so the database counts none in flight for wl; p_local_taken says that the runs still take the
+-- slots.
 SELECT lc_task(('00000000-0000-7000-8000-00000000c3' || n)::uuid, 'PENDING') FROM generate_series(11, 15) n;
-UPDATE horsies_tasks SET queue_name = 'q_local_use'
+UPDATE horsies_tasks SET queue_name = 'q_local_taken'
 WHERE id BETWEEN '00000000-0000-7000-8000-00000000c311' AND '00000000-0000-7000-8000-00000000c315';
 SELECT lc_expect(
     'claim: runs that take every slot leave the budget no room, whatever the database counts',
     (SELECT count(*)::text FROM horsies_claim(
-        'wl', '["q_local_use"]'::jsonb, '{}'::jsonb, '{}'::jsonb, TRUE, '{"ISOLATED": 2}'::jsonb,
+        'wl', '["q_local_taken"]'::jsonb, '{}'::jsonb, '{}'::jsonb, TRUE, '{"ISOLATED": 2}'::jsonb,
         '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 0, 0, NULL, 45000, '[]'::jsonb, ARRAY[]::text[],
         '{"ISOLATED": 2}'::jsonb, ARRAY[]::uuid[])),
     '0'
@@ -905,23 +906,23 @@ SELECT lc_expect(
 SELECT lc_expect(
     'claim: a run that takes one of two slots leaves room for one row',
     (SELECT string_agg(row_kind, ',') FROM horsies_claim(
-        'wl', '["q_local_use"]'::jsonb, '{}'::jsonb, '{}'::jsonb, TRUE, '{"ISOLATED": 2}'::jsonb,
+        'wl', '["q_local_taken"]'::jsonb, '{}'::jsonb, '{}'::jsonb, TRUE, '{"ISOLATED": 2}'::jsonb,
         '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 0, 0, NULL, 45000, '[]'::jsonb, ARRAY[]::text[],
         '{"ISOLATED": 1}'::jsonb, ARRAY[]::uuid[])),
     'CLAIMED'
 );
 SELECT lc_expect(
-    'claim: the greater of the rows in flight and the local use counts, not their sum',
+    'claim: the greater of the rows in flight and the local taken count counts, not their sum',
     (SELECT string_agg(row_kind, ',') FROM horsies_claim(
-        'wl', '["q_local_use"]'::jsonb, '{}'::jsonb, '{}'::jsonb, TRUE, '{"ISOLATED": 2}'::jsonb,
+        'wl', '["q_local_taken"]'::jsonb, '{}'::jsonb, '{}'::jsonb, TRUE, '{"ISOLATED": 2}'::jsonb,
         '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 0, 0, NULL, 45000, '[]'::jsonb, ARRAY[]::text[],
         '{"ISOLATED": 1}'::jsonb, ARRAY[]::uuid[])),
     'CLAIMED'
 );
 SELECT lc_expect(
-    'claim: a worker whose rows in flight fill the budget takes nothing with no local use',
+    'claim: a worker whose rows in flight fill the budget takes nothing with no local taken count',
     (SELECT count(*)::text FROM horsies_claim(
-        'wl', '["q_local_use"]'::jsonb, '{}'::jsonb, '{}'::jsonb, TRUE, '{"ISOLATED": 2}'::jsonb,
+        'wl', '["q_local_taken"]'::jsonb, '{}'::jsonb, '{}'::jsonb, TRUE, '{"ISOLATED": 2}'::jsonb,
         '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 0, 0, NULL, 45000, '[]'::jsonb, ARRAY[]::text[],
         '{}'::jsonb, ARRAY[]::uuid[])),
     '0'
@@ -929,7 +930,7 @@ SELECT lc_expect(
 SELECT lc_expect(
     'claim: with a prefetch buffer, a budget whose slots runs take prefetches up to the buffer',
     (SELECT count(*)::text FROM horsies_claim(
-        'wp', '["q_local_use"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 2}'::jsonb,
+        'wp', '["q_local_taken"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 2}'::jsonb,
         '{"ISOLATED": "ISOLATED"}'::jsonb, 1, 0, 0, NULL, 45000, '[]'::jsonb, ARRAY[]::text[],
         '{"ISOLATED": 2}'::jsonb, ARRAY[]::uuid[])),
     '1'
@@ -937,7 +938,7 @@ SELECT lc_expect(
 DELETE FROM horsies_tasks
 WHERE id BETWEEN '00000000-0000-7000-8000-00000000c311' AND '00000000-0000-7000-8000-00000000c315';
 
--- The local use of the worker bounds the whole pass: the queue q_local_sum holds two due ISOLATED rows (c321, c322)
+-- The local taken count of the worker bounds the whole pass: the queue q_local_sum holds two due ISOLATED rows (c321, c322)
 -- and three due SHARED_ASYNC rows (c323 to c325). With a prefetch buffer of 1, each budget alone has room for every
 -- row of its class (ISOLATED 1 + 1 - 1 = 1, SHARED_ASYNC 2 + 1 - 0 = 3), but the worker as a whole has
 -- 3 + 1 - 1 = 3: the pass takes 3 rows, not 4.
@@ -947,7 +948,7 @@ SET queue_name = 'q_local_sum',
     execution = CASE WHEN id <= '00000000-0000-7000-8000-00000000c322' THEN 'ISOLATED' ELSE 'SHARED_ASYNC' END
 WHERE id BETWEEN '00000000-0000-7000-8000-00000000c321' AND '00000000-0000-7000-8000-00000000c325';
 SELECT lc_expect(
-    'claim: the local use of the worker bounds the pass across its budgets',
+    'claim: the local taken count of the worker bounds the pass across its budgets',
     (SELECT count(*)::text FROM horsies_claim(
         'wq', '["q_local_sum"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 1, "SHARED_ASYNC": 2}'::jsonb,
         '{"ISOLATED": "ISOLATED", "SHARED_ASYNC": "SHARED_ASYNC"}'::jsonb, 1, 0, 0, NULL, 45000, '[]'::jsonb,
@@ -1006,6 +1007,30 @@ SELECT lc_expect(
 );
 DELETE FROM horsies_tasks
 WHERE id BETWEEN '00000000-0000-7000-8000-00000000c331' AND '00000000-0000-7000-8000-00000000c333';
+
+-- The take of the expired arm: the queue q_live_expired holds two CLAIMED rows of w9 whose lease expired, c341 at the
+-- head (priority 10) of a live task, and c342 behind it. A pass of budget 1 plans c342 alone, and the take of the
+-- expired arm takes c342, not the head row.
+SELECT lc_task('00000000-0000-7000-8000-00000000c341', 'CLAIMED', 'w9');
+SELECT lc_task('00000000-0000-7000-8000-00000000c342', 'CLAIMED', 'w9');
+UPDATE horsies_tasks SET queue_name = 'q_live_expired', claim_expires_at = now() - interval '1 second'
+WHERE id IN ('00000000-0000-7000-8000-00000000c341', '00000000-0000-7000-8000-00000000c342');
+UPDATE horsies_tasks SET priority = 10 WHERE id = '00000000-0000-7000-8000-00000000c341';
+SELECT lc_expect(
+    'claim: the take of the expired arm leaves out a live task',
+    (SELECT string_agg(row_kind || ':' || COALESCE(right(id::text, 3), '-'), ',') FROM horsies_claim(
+        'wx', '["q_live_expired"]'::jsonb, '{}'::jsonb, '{}'::jsonb, FALSE, '{"ISOLATED": 1}'::jsonb,
+        '{"ISOLATED": "ISOLATED"}'::jsonb, 0, 1, 1, NULL, 45000, '[]'::jsonb, ARRAY[]::text[], '{}'::jsonb,
+        ARRAY['00000000-0000-7000-8000-00000000c341']::uuid[])),
+    'CLAIMED:342'
+);
+SELECT lc_expect(
+    'claim: the expired row of a live task stays CLAIMED by its owner',
+    (SELECT status || ':' || claimed_by_worker_id FROM horsies_tasks WHERE id = '00000000-0000-7000-8000-00000000c341'),
+    'CLAIMED:w9'
+);
+DELETE FROM horsies_tasks
+WHERE id IN ('00000000-0000-7000-8000-00000000c341', '00000000-0000-7000-8000-00000000c342');
 
 ------------------------------------------------------------------------------------------------------------------------
 -- horsies_start_attempt

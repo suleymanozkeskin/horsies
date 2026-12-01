@@ -132,7 +132,7 @@ pub use crate::broker::child_writes::{
     PRE_START_CONFIRM_ATTEMPTS, START_ATTEMPT_BOUND, START_ATTEMPT_END,
 };
 pub use crate::broker::claims::{
-    ClaimClasses, ClaimPass, ClaimPassRequest, ClaimRead, ClaimTake, ClaimedRow, LocalRuns,
+    ClaimClasses, ClaimPass, ClaimPassRequest, ClaimRead, ClaimTake, ClaimedRow, LocalTaken,
     QueueStartCheck, QueueStarts, ReleaseBatch, ReleaseBatchError, ReleaseClaims, ReleaseOutcome,
     ReleasePlacement, RunWorkflow, SkippedTaskNames, StartAttempt, StartMiss, StartOutcome,
     StartWindow, UnheldBudget, WindowedStart, WorkflowNodeIndex, MAX_RELEASED_CLAIMS,

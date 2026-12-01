@@ -67,8 +67,8 @@ pub const MAX_RELEASED_CLAIMS: usize = 1000;
 /// `horsies_claim` (migration 1026). Parameters in order: worker id,
 /// queues, queue priorities, queue caps, hard cap mode, budgets, routes,
 /// prefetch buffer, claims per worker, claim batch, cluster cap, lease in
-/// ms, lock keys, skipped task names, the local use of each budget, the
-/// live task ids.
+/// ms, lock keys, skipped task names, the taken slots or seats of each
+/// budget, the live task ids.
 static CLAIM_PASS: TypedStatement = TypedStatement::new(
     "claim_pass",
     "SELECT * FROM horsies_claim($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
@@ -279,10 +279,10 @@ pub struct ClaimPassRequest {
     pub lock_keys: Vec<i64>,
     /// The task names whose rows the pass neither plans nor takes.
     pub skipped_task_names: SkippedTaskNames,
-    /// What the runs of the claiming worker hold now: the use of each budget
-    /// that they take, and the tasks whose rows the pass neither plans nor
-    /// takes.
-    pub local_runs: LocalRuns,
+    /// What the children of the claiming worker take now: the slots or
+    /// seats of each budget, and the live tasks, whose rows the pass neither
+    /// plans nor takes.
+    pub local_taken: LocalTaken,
 }
 
 /// The most task names that one claim pass skips: the bound of
@@ -340,8 +340,8 @@ impl SkippedTaskNames {
     }
 }
 
-/// The most tasks that the runs of one worker hold: the most seats of one
-/// worker profile, [`MAX_ISOLATED_CHILDREN`] isolated children,
+/// The most live tasks of one claim pass: the most seats of one worker
+/// profile, [`MAX_ISOLATED_CHILDREN`] isolated children,
 /// [`MAX_SHARED_ASYNC_CHILDREN`] × [`MAX_SEATS_PER_SHARED_ASYNC_CHILD`]
 /// shared async seats and [`MAX_SHARED_THREAD_CHILDREN`] ×
 /// [`MAX_SEATS_PER_SHARED_THREAD_CHILD`] shared thread seats (1,287,168).
@@ -351,21 +351,23 @@ pub(crate) const MAX_LIVE_TASK_IDS: usize = (MAX_ISOLATED_CHILDREN
     + MAX_SHARED_THREAD_CHILDREN * MAX_SEATS_PER_SHARED_THREAD_CHILD)
     as usize;
 
-/// The slots or seats of each budget class that the runs of the claiming
-/// worker, and its tasks that wait for a child, take now
-/// (`p_local_taken` of `horsies_claim`). A run whose row stale recovery or
-/// another claim moved still takes its slot or seat until it ends, so this
-/// count can be above the worker's rows in flight. A kind of child that the
-/// worker does not run takes 0.
+/// The slots or seats of each budget class that are taken on the claiming
+/// worker now (`p_local_taken` of `horsies_claim`): by a run, by a child
+/// that may still run the code of an ended run (its exit is not seen yet),
+/// by a task that waits for a child, and by a row held for its queue cap.
+/// A run whose row stale recovery or another claim moved keeps its slot or
+/// seat taken until its child can no longer run it, so this count can be
+/// above the worker's rows in flight. A kind of child that the worker does
+/// not run has 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct LocalTaken {
+pub(crate) struct TakenPerBudget {
     pub(crate) isolated: u32,
     pub(crate) shared_async: u32,
     pub(crate) shared_thread: u32,
 }
 
-impl LocalTaken {
-    /// The local use of the budget `class`.
+impl TakenPerBudget {
+    /// The slots or seats of the budget `class` that are taken.
     fn of(&self, class: Execution) -> u32 {
         match class {
             Execution::Isolated => self.isolated,
@@ -373,55 +375,84 @@ impl LocalTaken {
             Execution::SharedThread => self.shared_thread,
         }
     }
+
+    /// These counts and `other`, budget by budget. Pure.
+    pub(crate) fn and(self, other: TakenPerBudget) -> TakenPerBudget {
+        TakenPerBudget {
+            isolated: self.isolated.saturating_add(other.isolated),
+            shared_async: self.shared_async.saturating_add(other.shared_async),
+            shared_thread: self.shared_thread.saturating_add(other.shared_thread),
+        }
+    }
+
+    /// One taken slot or seat of the budget `class`. Pure.
+    pub(crate) fn one_of(class: Execution) -> TakenPerBudget {
+        let none = TakenPerBudget::default();
+        match class {
+            Execution::Isolated => TakenPerBudget {
+                isolated: 1,
+                ..none
+            },
+            Execution::SharedAsync => TakenPerBudget {
+                shared_async: 1,
+                ..none
+            },
+            Execution::SharedThread => TakenPerBudget {
+                shared_thread: 1,
+                ..none
+            },
+        }
+    }
 }
 
-/// What the runs of the claiming worker hold now, for one claim pass: the
-/// use of each budget that they and the tasks that wait for a child take
-/// ([`LocalTaken`]), and the distinct ids of the tasks whose run, or the
-/// stop of its run, has not ended on the worker. The pass counts the use
-/// of a budget as the greater of its rows in flight and its local use, and
-/// takes no row of a live task: its next attempt never starts on the worker
-/// while an earlier attempt of it still runs there.
+/// What the children of the claiming worker take now, for one claim pass:
+/// the slots or seats of each budget ([`TakenPerBudget`]), and the distinct
+/// ids of the live tasks: a task that a child of the worker runs, or that a
+/// child may still run because its exit is not seen yet (the run ended, was
+/// stopped, or left work on its loop). The pass counts a budget as taken by
+/// the greater of its rows in flight and these slots or seats, and takes no
+/// row of a live task: the next attempt of a task never starts on the
+/// worker while a child of it may still run an earlier attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalRuns {
-    taken: LocalTaken,
+pub struct LocalTaken {
+    taken: TakenPerBudget,
     live_task_ids: Vec<Uuid>,
 }
 
-/// More live tasks than the runs of one worker can hold.
+/// More live tasks than one claim pass sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the runs of one worker hold at most {MAX_LIVE_TASK_IDS} tasks, not {given}")]
+#[error("a claim pass sends at most {MAX_LIVE_TASK_IDS} live tasks, not {given}")]
 pub(crate) struct TooManyLiveTasks {
     pub(crate) given: usize,
 }
 
-impl LocalRuns {
-    /// A pass whose caller runs no task: the use of each budget comes from
-    /// the rows in flight alone, and the pass leaves out no task. The claim
-    /// pass of the Python binding, whose caller dispatches the rows itself.
-    pub fn none() -> LocalRuns {
-        LocalRuns {
-            taken: LocalTaken::default(),
+impl LocalTaken {
+    /// A pass whose caller runs no task: each budget is taken by its rows in
+    /// flight alone, and the pass leaves out no task. The claim pass of the
+    /// Python binding, whose caller dispatches the rows itself.
+    pub fn none() -> LocalTaken {
+        LocalTaken {
+            taken: TakenPerBudget::default(),
             live_task_ids: Vec::new(),
         }
     }
 
-    /// The runs of a worker: `taken`, and the distinct ids of
+    /// What the children of a worker take: `taken`, and the distinct ids of
     /// `live_task_ids` in their first order. Pure.
     ///
     /// Errors: [`TooManyLiveTasks`] for more than [`MAX_LIVE_TASK_IDS`]
     /// distinct ids.
-    pub(crate) fn of_runs(
-        taken: LocalTaken,
+    pub(crate) fn of_children(
+        taken: TakenPerBudget,
         live_task_ids: impl IntoIterator<Item = Uuid>,
-    ) -> Result<LocalRuns, TooManyLiveTasks> {
+    ) -> Result<LocalTaken, TooManyLiveTasks> {
         let mut seen: HashSet<Uuid> = HashSet::new();
         let distinct: Vec<Uuid> = live_task_ids
             .into_iter()
             .filter(|task_id| seen.insert(*task_id))
             .collect();
         match distinct.len() <= MAX_LIVE_TASK_IDS {
-            true => Ok(LocalRuns {
+            true => Ok(LocalTaken {
                 taken,
                 live_task_ids: distinct,
             }),
@@ -431,8 +462,9 @@ impl LocalRuns {
         }
     }
 
-    /// `p_local_taken`: `{budget class: local use}` for each budget of
-    /// `classes`, so the function reads one count per budget of the pass.
+    /// `p_local_taken`: `{budget class: taken slots or seats}` for each
+    /// budget of `classes`, so the function reads one count per budget of
+    /// the pass.
     fn taken_json(&self, classes: &ClaimClasses) -> serde_json::Value {
         serde_json::Value::Object(
             classes
@@ -443,9 +475,9 @@ impl LocalRuns {
         )
     }
 
-    /// The local use of each budget.
+    /// The taken slots or seats of each budget.
     #[cfg(test)]
-    pub(crate) fn taken(&self) -> LocalTaken {
+    pub(crate) fn taken(&self) -> TakenPerBudget {
         self.taken
     }
 
@@ -577,7 +609,7 @@ pub(crate) async fn claim_pass(
     let lock_keys = serde_json::to_value(&request.lock_keys)?;
     let budgets = request.classes.budgets_json();
     let routes = request.classes.routes_json();
-    let local_taken = request.local_runs.taken_json(&request.classes);
+    let local_taken = request.local_taken.taken_json(&request.classes);
     let lease_ms = i64::from(request.claim_lease_ms.get());
     let statement = &CLAIM_PASS;
     let bound = statement
@@ -597,7 +629,7 @@ pub(crate) async fn claim_pass(
         .value(&lock_keys)
         .value(&request.skipped_task_names.names)
         .value(&local_taken)
-        .value(&request.local_runs.live_task_ids)
+        .value(&request.local_taken.live_task_ids)
         .finish();
     log.log(statement);
     let rows = pool
