@@ -22,6 +22,7 @@ use crate::broker::migrations::{
     KEY_HORIZON_MIGRATION_VERSION, KEY_HORIZON_VALIDATE_MIGRATION_VERSION, LATER_MIGRATION_FILES,
     LIFECYCLE_RECORD_MIGRATION_VERSION, OUTPUTLESS_PLAIN_RESULT_MIGRATION_VERSION,
     RELEASE_LINE_MIGRATION_VERSION, RELEASE_UNSTARTED_ATTEMPT_MIGRATION_VERSION,
+    RERUN_IN_MIGRATION_VERSION, RERUN_IN_VALIDATE_MIGRATION_VERSION,
     RETRY_POLICY_KEYS_AND_CUSTOM_CATEGORY_MIGRATION_VERSION, RUN_CLAIM_STATES_MIGRATION_VERSION,
     SEND_IN_MIGRATION_VERSION, START_COMMAND_FINGERPRINT_MIGRATION_VERSION,
     START_REFUSAL_MIGRATION_VERSION, SUB_WORKFLOW_FAILED_CODE_MIGRATION_VERSION,
@@ -445,6 +446,29 @@ const LATER_MIGRATION_OBJECTS: [MigrationObjects; LATER_MIGRATION_FILES.len()] =
             "horsies_mark_worker_draining",
             "horsies_release_unregistered_claims",
         ],
+        dropped_functions: &[],
+    },
+    // The rerun in the caller's transaction: the read, the new task, the
+    // recorded refusal and the read of a rerun's answer. The column
+    // answer_detail and the answer shape CHECK change no table list.
+    MigrationObjects {
+        version: RERUN_IN_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[
+            "horsies_rerun_in_read",
+            "horsies_rerun_in",
+            "horsies_rerun_in_refusal",
+            "horsies_rerun_command_result",
+        ],
+        dropped_functions: &[],
+    },
+    // The validation of the answer shape CHECK of migration 1021.
+    MigrationObjects {
+        version: RERUN_IN_VALIDATE_MIGRATION_VERSION,
+        added_tables: &[],
+        dropped_tables: &[],
+        added_functions: &[],
         dropped_functions: &[],
     },
 ];

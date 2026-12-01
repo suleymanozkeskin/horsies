@@ -85,6 +85,15 @@
 //!   names that the claiming worker does not register while a live worker
 //!   can run them, and the task names that a claim skips
 //!   (`p_skip_task_names` of `horsies_claim`).
+//!   Version 1021 (`1021_rerun_in.sql`) adds the rerun of a terminal task
+//!   in a transaction that the caller owns: the read with the write fence
+//!   and the installation check (`horsies_rerun_in_read`), the new task
+//!   (`horsies_rerun_in`), the recorded refusal of a source
+//!   (`horsies_rerun_in_refusal`) and the read of a rerun's answer
+//!   (`horsies_rerun_command_result`); `horsies_command_answers` gains the
+//!   column `answer_detail`, and its answer shape CHECK admits the answers of
+//!   the kind `TASK_RERUN` (added `NOT VALID`). Version 1022
+//!   (`1022_rerun_in_validate.sql`) validates that CHECK.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -317,13 +326,19 @@ pub(crate) const SEND_IN_MIGRATION_VERSION: i64 = 1019;
 /// and the return of unregistered claims
 /// (`core/migrations/1020_worker_capabilities.sql`).
 pub(crate) const WORKER_CAPABILITIES_MIGRATION_VERSION: i64 = 1020;
+/// Version of the migration that adds the rerun of a terminal task in the
+/// caller's transaction as a command (`core/migrations/1021_rerun_in.sql`).
+pub(crate) const RERUN_IN_MIGRATION_VERSION: i64 = 1021;
+/// The migration that validates the answer shape CHECK of migration 1021
+/// (`core/migrations/1022_rerun_in_validate.sql`).
+pub(crate) const RERUN_IN_VALIDATE_MIGRATION_VERSION: i64 = 1022;
 
 /// The files of `core/migrations/`, one per migration after the baseline,
 /// in apply order: the version of the migration, the file name and the text.
 /// The core includes them by relative path and keeps no copy. A file added to
 /// the folder without a line here fails
 /// `later_migration_list_is_the_whole_folder`.
-pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 20] = [
+pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 22] = [
     (
         LIFECYCLE_RECORD_MIGRATION_VERSION,
         "1001_lifecycle_record.sql",
@@ -423,6 +438,16 @@ pub(crate) const LATER_MIGRATION_FILES: [(i64, &str, &str); 20] = [
         WORKER_CAPABILITIES_MIGRATION_VERSION,
         "1020_worker_capabilities.sql",
         include_str!("../../migrations/1020_worker_capabilities.sql"),
+    ),
+    (
+        RERUN_IN_MIGRATION_VERSION,
+        "1021_rerun_in.sql",
+        include_str!("../../migrations/1021_rerun_in.sql"),
+    ),
+    (
+        RERUN_IN_VALIDATE_MIGRATION_VERSION,
+        "1022_rerun_in_validate.sql",
+        include_str!("../../migrations/1022_rerun_in_validate.sql"),
     ),
 ];
 
@@ -590,7 +615,7 @@ struct MigrationSource {
 /// The embedded chain, in apply order: the baseline, then the migrations of
 /// [`LATER_MIGRATION_FILES`]. The Python client installs through the core,
 /// so both clients apply the same chain.
-const MIGRATION_SOURCES: [MigrationSource; 21] = [
+const MIGRATION_SOURCES: [MigrationSource; 23] = [
     // The baseline creates horsies_client_family with the CHECK
     // horsies_client_family_family_known: family IN ('PYTHON', 'RUST')
     // (baseline `0001_tables.sql`). Online: it runs on an empty database
@@ -938,6 +963,40 @@ const MIGRATION_SOURCES: [MigrationSource; 21] = [
         script: SqlScript::new(
             "migration_1020_worker_capabilities",
             LATER_MIGRATION_FILES[19].2,
+        ),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It adds the nullable column answer_detail (no default) to
+    // horsies_command_answers, replaces the CHECK
+    // horsies_command_answers_answer_shape (dropped, then added NOT VALID;
+    // migration 1022 validates it) and adds four functions. Online: the ADD
+    // COLUMN, the DROP and the ADD ... NOT VALID hold ACCESS EXCLUSIVE for a
+    // catalog change only; no row is read.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[20].0,
+        description: "rerun in",
+        script: SqlScript::new("migration_1021_rerun_in", LATER_MIGRATION_FILES[20].2),
+        admitted_families: &[],
+        readers: ReaderPublication::NotPublished,
+        locking: MigrationLocking::Online,
+        exact_indexes: &[],
+        retired_indexes: &[],
+    },
+    // The migration builds no index, publishes no reader and writes no row.
+    // It validates the CHECK horsies_command_answers_answer_shape of
+    // migration 1021, in its own transaction. Online: VALIDATE CONSTRAINT
+    // reads the rows under SHARE UPDATE EXCLUSIVE, which writers pass.
+    MigrationSource {
+        version: LATER_MIGRATION_FILES[21].0,
+        description: "rerun in validate",
+        script: SqlScript::new(
+            "migration_1022_rerun_in_validate",
+            LATER_MIGRATION_FILES[21].2,
         ),
         admitted_families: &[],
         readers: ReaderPublication::NotPublished,
