@@ -10,11 +10,6 @@ fn malformed_parent_value(meta: &Value, body: &[u8]) -> MalformedFrame {
     malformed_parent(&framed(&meta.to_string(), body))
 }
 
-#[test]
-fn this_build_speaks_version_five() {
-    assert_eq!(PROTOCOL_VERSION, 5);
-}
-
 /// A version-4 child: its ready frame is named as a mismatch.
 #[test]
 fn a_version_four_ready_frame_is_a_protocol_mismatch() {

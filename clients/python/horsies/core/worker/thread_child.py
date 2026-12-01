@@ -79,6 +79,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import ParentFrameInbox
+from horsies.core.worker.claim_lease import ClaimLeaseWatch
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     _read_rss,
@@ -970,6 +971,7 @@ def serve_thread(
     task_loop: TaskLoop,
     seats: int,
     program: ThreadSeatProgram,
+    lease: ClaimLeaseWatch,
 ) -> NoReturn:
     """Run a shared thread child from its threads to its exit.
 
@@ -980,7 +982,8 @@ def serve_thread(
     a refused thread fails the boot (``ThreadStartRefused``). After the stop
     frame the threads end, each bounded by ``THREAD_STOP_WAIT_S``, the writer
     drains, bounded by ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop``
-    ends the process. ``init`` is not read again.
+    ends the process. ``init`` is not read again. The claim lease
+    (``lease``) covers the runs in flight of the run table.
     """
     _ = init
     writer = FrameWriter(
@@ -988,6 +991,7 @@ def serve_thread(
         capacity=FRAMES_PER_SEAT * seats + 1,
     )
     table = ThreadRunTable(seats, writer)
+    lease.read_runs_from(table.count)
     deadlines = threading.Thread(
         target=table.serve_deadlines,
         name='horsies-child-deadlines',

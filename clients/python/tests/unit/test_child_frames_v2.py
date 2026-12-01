@@ -86,6 +86,7 @@ from horsies.core.worker.child_frames import (
     stored_refusal_of,
 )
 from horsies.core.worker.child_inbox import ParentFrameInbox
+from horsies.core.worker.claim_lease import ClaimLeaseWatch
 from horsies.core.worker.child_main import ParentFrameReader, python_program_of, read_init_frame
 from horsies.core.worker.child_runner import RunTheTask, isolated_work_of
 from horsies.core.worker.run_return import ResultEnvelope, StoppedBeforeRunning
@@ -982,7 +983,9 @@ class TestBootFailureFromException:
         monkeypatch.setattr(threading.Thread, 'start', refuse)
         left, right = socket.socketpair()
         try:
-            result = child_main.start_control_thread(ParentFrameReader(left), ParentFrameInbox())
+            result = child_main.start_control_thread(
+                ParentFrameReader(left), ParentFrameInbox(), ClaimLeaseWatch()
+            )
         finally:
             left.close()
             right.close()
@@ -1420,7 +1423,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=2)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 2
-                assert expected == 5
+                assert expected == 6
             case other:
                 pytest.fail(f'a version-2 init frame is a mismatch, got {other!r}')
 
@@ -1430,7 +1433,7 @@ class TestVersionThreeParentFrames:
         match _parent(init_meta(protocol=3)):
             case core.ParentProtocolMismatch(received=received, expected=expected):
                 assert received == 3
-                assert expected == 5
+                assert expected == 6
             case other:
                 pytest.fail(f'a version-3 init frame is a mismatch, got {other!r}')
 
@@ -1457,5 +1460,5 @@ class TestATaskChildRefusesHandlerFrames:
         data = framed({'kind': 'events'}, f'[{SLOT_RECOVERED}]'.encode('utf-8'))
         reader = ParentFrameReader(_ScriptedSocket(data, 1 << 16))  # pyright: ignore[reportArgumentType]
         with pytest.raises(_Exited) as exited:
-            child_main._read_parent_frames(reader, ParentFrameInbox())
+            child_main._read_parent_frames(reader, ParentFrameInbox(), ClaimLeaseWatch())
         assert exited.value.code == child_main.BAD_PARENT_FRAME_EXIT_CODE

@@ -207,20 +207,23 @@ fn scripted_child(kind: SharedChildKindOfTest, frames: &[ChildFrame], after: &st
     .unwrap()
     .to_bytes();
     let task = claimed(ExecutionClass::SharedAsync);
-    let run = encode_parent_frame(&ParentFrame::SharedRun(SharedRunFrame {
-        dispatch: run_ref().dispatch,
-        task_id: task.task_id,
-        task_name: task.task_name.clone(),
-        queue_name: crate::events::QueueName::cut(&task.queue_name),
-        attempt: task.retry.attempt(),
-        max_retries: task.retry.max_retries_allowed(),
-        worker_id: "worker-1".to_owned(),
-        claimed_at: task.claimed_at,
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
-        work: work_of(kind),
-        input: TaskInputText::new("{}".to_owned()),
-        trace: crate::events::RunTrace::NoCarrier,
-    }))
+    let run = encode_parent_frame(&ParentFrame::SharedRun {
+        run: SharedRunFrame {
+            dispatch: run_ref().dispatch,
+            task_id: task.task_id,
+            task_name: task.task_name.clone(),
+            queue_name: crate::events::QueueName::cut(&task.queue_name),
+            attempt: task.retry.attempt(),
+            max_retries: task.retry.max_retries_allowed(),
+            worker_id: "worker-1".to_owned(),
+            claimed_at: task.claimed_at,
+            orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+            work: work_of(kind),
+            input: TaskInputText::new("{}".to_owned()),
+            trace: crate::events::RunTrace::NoCarrier,
+        },
+        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+    })
     .unwrap()
     .to_bytes();
     let script = format!(

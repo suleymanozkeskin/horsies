@@ -36,6 +36,7 @@ from horsies.core.telemetry.attempt_span import (
 from horsies.core.types.result import Ok, Result
 from horsies.core.worker import child_main, run_mark, shared_child
 from horsies.core.worker.child_inbox import ParentFrameInbox
+from horsies.core.worker.claim_lease import ClaimLeaseWatch
 from horsies.core.worker.child_frames import (
     BootFailedFrame,
     CancelFiredFrame,
@@ -1849,6 +1850,7 @@ class TestTheStartOfTheLoop:
                     _kind(seats=1, executor_threads=EXECUTOR_THREADS),
                     _HookSetsItsExecutor(),
                     writer,  # type: ignore[arg-type]
+                    ClaimLeaseWatch(),
                 ),
             )
             await _until(lambda: any(isinstance(f, ReadyFrame) for f in writer.frames))
@@ -1914,6 +1916,7 @@ class TestTheStartOfTheLoop:
                     kind,
                     _StartsTheSeats(),
                     writer,  # type: ignore[arg-type]
+                    ClaimLeaseWatch(),
                 ),
             )
             await _until(lambda: any(isinstance(f, ReadyFrame) for f in writer.frames))

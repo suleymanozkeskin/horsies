@@ -10,9 +10,9 @@ use horsies_core::core::config::broker::{BROKER_MAX_OVERFLOW_DEFAULT, BROKER_POO
 use horsies_core::core::workflow::spec::MAX_WORKFLOW_NODES;
 use horsies_core::frame_protocol::{
     BAD_ARGUMENTS_EXIT_CODE, BAD_PARENT_FRAME_EXIT_CODE, BOOT_FAILED_EXIT_CODE,
-    CHILD_HOOK_FAILED_EXIT_CODE, CORE_STOPPED_EXIT_CODE, MEMORY_LIMIT_EXIT_CODE,
-    PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE, REPARENT_FAILED_EXIT_CODE,
-    STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
+    CHILD_HOOK_FAILED_EXIT_CODE, CLAIM_LEASE_ENDED_EXIT_CODE, CORE_STOPPED_EXIT_CODE,
+    MEMORY_LIMIT_EXIT_CODE, PARENT_GONE_EXIT_CODE, PROTOCOL_MISMATCH_EXIT_CODE,
+    REPARENT_FAILED_EXIT_CODE, STOPPED_WITH_EXECUTOR_THREADS_EXIT_CODE,
 };
 use horsies_core::monitoring::{
     LIST_ROW_BOUND, MAX_BREAKDOWN_LIMIT, MAX_TASK_PAGE_LIMIT, MAX_TASK_PAGE_REACH,
@@ -159,7 +159,7 @@ pub const BROKER_POOL_DEFAULTS: ConstantModule = ConstantModule {
     constants: &BROKER_POOL_DEFAULT_CONSTANTS,
 };
 
-const EXIT_CODE_CONSTANTS: [CoreConstant; 12] = [
+const EXIT_CODE_CONSTANTS: [CoreConstant; 13] = [
     CoreConstant {
         name: "PARENT_GONE_EXIT_CODE",
         doc: "A child: the parent is gone (the socket reached EOF, or the parent-death\n\
@@ -221,6 +221,13 @@ const EXIT_CODE_CONSTANTS: [CoreConstant; 12] = [
         doc: "A shared-thread child: its resident memory reached recycle_above during\n\
               a run; the child ended itself and the worker replaces it.",
         value: CoreValue::Integer(MEMORY_LIMIT_EXIT_CODE as i64),
+    },
+    CoreConstant {
+        name: "CLAIM_LEASE_ENDED_EXIT_CODE",
+        doc: "A child: its claim lease ended while it held a run (the worker confirmed\n\
+              none of their claims within its fail-closed window); the child ended\n\
+              itself with every run it held.",
+        value: CoreValue::Integer(CLAIM_LEASE_ENDED_EXIT_CODE as i64),
     },
     CoreConstant {
         name: "CHILD_HOOK_FAILED_EXIT_CODE",
@@ -499,6 +506,7 @@ mod tests {
             ("LIVENESS_LOCK_LOST_EXIT_CODE", LIVENESS_LOCK_LOST_EXIT_CODE),
             ("CORE_STOPPED_EXIT_CODE", CORE_STOPPED_EXIT_CODE),
             ("MEMORY_LIMIT_EXIT_CODE", MEMORY_LIMIT_EXIT_CODE),
+            ("CLAIM_LEASE_ENDED_EXIT_CODE", CLAIM_LEASE_ENDED_EXIT_CODE),
             ("CHILD_HOOK_FAILED_EXIT_CODE", CHILD_HOOK_FAILED_EXIT_CODE),
         ] {
             assert!(

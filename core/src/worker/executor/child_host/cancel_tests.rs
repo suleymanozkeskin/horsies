@@ -412,6 +412,7 @@ fn context_with_core(
         }),
         pid: 4242,
         writer,
+        held_runs: super::claim_lease::HeldRuns::default(),
     };
     (context, ChildFrames::start(theirs))
 }
@@ -535,7 +536,10 @@ async fn an_isolated_async_body_gets_the_cancel_and_the_run_ends_cancelled() {
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -585,7 +589,10 @@ async fn an_isolated_async_body_gets_the_stop_of_a_lost_claim_with_its_cause() {
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -636,7 +643,10 @@ async fn an_isolated_blocking_body_reads_the_operator_cancel_on_its_thread() {
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -682,7 +692,10 @@ async fn an_isolated_cancel_before_the_body_keeps_the_body_from_starting() {
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         until_a_backend_waits_in(&pool, "horsies_start_attempt").await;
@@ -728,7 +741,10 @@ async fn an_isolated_cancel_of_another_task_is_ignored() {
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -818,9 +834,10 @@ async fn a_shared_async_body_gets_the_cancel_and_reports_cancel_fired_first() {
     let script = async {
         let work = async_work(LONG_TIMEOUT_MS);
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -878,9 +895,10 @@ async fn a_shared_async_body_that_ignores_the_cancel_is_dropped_after_the_grace(
     let script = async {
         let work = async_work(LONG_TIMEOUT_MS);
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -934,9 +952,10 @@ async fn a_shared_async_cancel_after_the_deadline_is_ignored() {
     let script = async {
         let work = async_work(SHORT_TIMEOUT_MS);
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         let deadline = child.next().await;
@@ -1019,9 +1038,10 @@ async fn a_shared_thread_body_reads_the_cancel_and_ends_cancelled() {
     let script = async {
         let work = thread_work(LONG_TIMEOUT_MS);
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -1074,9 +1094,10 @@ async fn a_shared_thread_deadline_sets_the_deadline_cause_and_a_later_cancel_is_
     let script = async {
         let work = thread_work(SHORT_TIMEOUT_MS);
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         let deadline = child.next().await;
@@ -1154,9 +1175,10 @@ async fn a_shared_cancel_before_the_body_keeps_the_body_from_starting(kind: Shar
     };
     let script = async {
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         until_a_backend_waits_in(&pool, "horsies_start_attempt").await;
@@ -1231,9 +1253,10 @@ async fn a_shared_async_run_keeps_its_seat_until_the_host_ends_its_work() {
     let script = async {
         let work = async_work(SHORT_TIMEOUT_MS);
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -1305,9 +1328,10 @@ async fn a_shared_async_run_stops_left_host_work_with_the_left_work_cause() {
     let script = async {
         let work = async_work(LONG_TIMEOUT_MS);
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         log.until_started().await;
@@ -1383,9 +1407,10 @@ async fn a_shared_async_run_whose_host_work_ends_in_the_grace_reports_no_left_wo
     let script = async {
         let work = async_work_with_grace(LONG_TIMEOUT_MS, LONG_GRACE_MS);
         parent
-            .send(ParentFrame::SharedRun(shared_run_frame(
-                run, generation, work,
-            )))
+            .send(ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, work),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         let ended = child.next().await;
@@ -1429,7 +1454,10 @@ async fn an_isolated_run_whose_host_work_ended_reports_its_result() {
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         let ended = child.next().await;
@@ -1472,7 +1500,10 @@ async fn an_isolated_run_reports_left_host_work_that_does_not_end_as_stuck() {
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         let reported = vec![child.next().await, child.next().await];
@@ -1657,23 +1688,24 @@ async fn serve_with_core(
     let (task, frame) = match kind {
         ServedKind::Isolated => (
             async_task(body),
-            ParentFrame::Run(run_frame(task_id, generation)),
+            ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            },
         ),
         ServedKind::SharedAsync => (
             async_task(body),
-            ParentFrame::SharedRun(shared_run_frame(
-                run,
-                generation,
-                async_work(LONG_TIMEOUT_MS),
-            )),
+            ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, async_work(LONG_TIMEOUT_MS)),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            },
         ),
         ServedKind::SharedThread => (
             blocking_task(body),
-            ParentFrame::SharedRun(shared_run_frame(
-                run,
-                generation,
-                thread_work(LONG_TIMEOUT_MS),
-            )),
+            ParentFrame::SharedRun {
+                run: shared_run_frame(run, generation, thread_work(LONG_TIMEOUT_MS)),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            },
         ),
     };
     let (context, mut child) = context_with_core(pool, task, switch.watch());
@@ -1861,7 +1893,10 @@ async fn an_isolated_child_ends_after_its_left_work_when_its_host_core_stopped()
     let serve = serve_isolated(context, &mut frames);
     let script = async {
         parent
-            .send(ParentFrame::Run(run_frame(task_id, generation)))
+            .send(ParentFrame::Run {
+                run: run_frame(task_id, generation),
+                claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+            })
             .await
             .expect("the serve loop reads");
         (child.next().await, child.next().await)

@@ -108,6 +108,7 @@ from horsies.core.telemetry.attempt_span import (
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import NoFrameYet, ParentFrameInbox
+from horsies.core.worker.claim_lease import ClaimLeaseWatch
 from horsies.core.worker.child_main import (
     BAD_PARENT_FRAME_EXIT_CODE,
     bounded_end,
@@ -586,6 +587,12 @@ class SeatLoop:
         self._loop = asyncio.get_running_loop()
         self._marked = MarkedWork(self._loop, self._item_done, executor_threads)
         self._seats: dict[int, _Seat] = {}
+
+    def runs_held(self) -> int:
+        """The runs that hold a seat now: the runs that the claim lease
+        covers. Safe from any thread: the length of a dict is one atomic
+        read."""
+        return len(self._seats)
 
     def install_marks(self) -> None:
         """Mark the work of each run from now on (``MarkedWork.install``)."""
@@ -1509,12 +1516,15 @@ async def _live(
     kind: core.SharedAsyncChildKind,
     program: SeatProgram,
     writer: FrameWriter,
+    lease: ClaimLeaseWatch,
 ) -> None:
     """Mark the work of each run, start the seats (the start hooks run
     there), keep the marks of a default executor that a hook set, start the
     loop watchdog, report ready, serve until the stop frame, then stop the
-    watchdog. Runs on the task loop for the whole life of the child."""
+    watchdog. The claim lease (``lease``) reads the runs that hold a seat.
+    Runs on the task loop for the whole life of the child."""
     seat_loop = SeatLoop(kind.seats, kind.executor_threads, writer, _read_rss)
+    lease.read_runs_from(seat_loop.runs_held)
     seat_loop.install_marks()
     match await program.start():
         case Ok(started):
@@ -1541,6 +1551,7 @@ def serve_shared(
     task_loop: TaskLoop,
     kind: core.SharedAsyncChildKind,
     program: SeatProgram,
+    lease: ClaimLeaseWatch,
 ) -> NoReturn:
     """Run a shared async child from its start steps to its exit.
 
@@ -1554,7 +1565,7 @@ def serve_shared(
     (bounded as for an isolated child), the writer drains, bounded by
     ``WRITER_CLOSE_TIMEOUT_S``, and ``exit_after_stop`` ends the process.
     The sync boot read ``init`` (``child_main.boot_app``); it is not read
-    again.
+    again. The claim lease (``lease``) covers the runs that hold a seat.
     """
     _ = init
     writer = FrameWriter(
@@ -1566,7 +1577,7 @@ def serve_shared(
             pass
         case Err(failed):
             fail_boot(sock, failed)
-    task_loop.run(_live(sock, work, kind, program, writer))
+    task_loop.run(_live(sock, work, kind, program, writer, lease))
     executor = task_loop.close()
     writer.close(WRITER_CLOSE_TIMEOUT_S)
     exit_after_stop(executor)

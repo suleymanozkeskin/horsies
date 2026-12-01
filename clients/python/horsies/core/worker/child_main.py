@@ -1,6 +1,6 @@
 """Child program: ``python -m horsies.core.worker.child_main <fd> <parent pid>``.
 
-The child speaks the core frame codec at version 4 (``horsies._core``,
+The child speaks the core frame codec at version 6 (``horsies._core``,
 ``child_frames``). The init frame names the protocol version first: a frame
 of another version ends the child with ``PROTOCOL_MISMATCH_EXIT_CODE``, after
 a log line with both numbers. The init frame names the kind of the child. An isolated child has two
@@ -28,6 +28,12 @@ child on its control thread, while the main thread runs the task: the
 control thread gives it to the run (``run_cancel.IsolatedRuns``), and the run
 reports ``RunCancelledFrame`` in place of ``ResultFrame``. A shared child
 reads the cancel frame in its serve loop.
+
+The claim lease of a task child (``claim_lease``): the control thread records
+the lease of each run frame and each ``core.ClaimLeaseFrame``; the lease watch
+thread ends the child with ``CLAIM_LEASE_ENDED_EXIT_CODE`` when the lease ended
+while the child holds a run (the worker confirmed none of their claims within
+its fail-closed window, also when the worker is stopped).
 """
 
 # pyright: reportPrivateUsage=false
@@ -46,6 +52,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 import traceback
 import uuid
 from collections.abc import Callable, Sequence
@@ -99,6 +106,12 @@ from horsies.core.worker.child_frames import (
     run_trace_of,
 )
 from horsies.core.worker.child_inbox import ParentFrameInbox
+from horsies.core.worker.claim_lease import (
+    CLAIM_LEASE_ENDED_EXIT_CODE,
+    ClaimLeaseWatch,
+    HeldRuns,
+    LeaseEnded,
+)
 from horsies.core.worker.run_return import (
     CoreRefusal,
     CoreStoppedAfterBody,
@@ -333,8 +346,13 @@ def _send_child_frame(sock: socket.socket, frame: ChildFrame) -> None:
 def _read_parent_frames(
     reader: ParentFrameReader,
     work: ParentFrameInbox,
+    lease: ClaimLeaseWatch,
 ) -> None:
-    """Control thread body. Ends the process when the parent is gone."""
+    """Control thread body. Ends the process when the parent is gone.
+
+    The claim lease of a run frame goes to ``lease`` before the run goes to
+    ``work``; a claim lease frame goes to ``lease`` only. The receipt time
+    is the start of the lease."""
     try:
         while True:
             match reader.next_frame():
@@ -344,7 +362,12 @@ def _read_parent_frames(
                     _exit_bad_parent_frame('Parent sent an events frame to a task child')
                 case core.CancelRunFrame() as frame:
                     work.put_cancel(frame)
-                case core.RunFrame() | core.SharedRunFrame() | core.StopFrame() as frame:
+                case core.ClaimLeaseFrame(lease=renewed):
+                    lease.receive(renewed, time.monotonic())
+                case core.RunFrame() | core.SharedRunFrame() as frame:
+                    lease.receive(frame.claim_lease, time.monotonic())
+                    work.put(frame)
+                case core.StopFrame() as frame:
                     work.put(frame)
                 case _ as unreachable:
                     assert_never(unreachable)
@@ -403,6 +426,7 @@ def read_python_init_frame(
             core.RunFrame()
             | core.SharedRunFrame()
             | core.CancelRunFrame()
+            | core.ClaimLeaseFrame()
             | core.EventsFrame()
             | core.StopFrame()
         ):
@@ -850,8 +874,10 @@ def boot_failure_from_exception(
 def start_control_thread(
     reader: ParentFrameReader,
     work: ParentFrameInbox,
+    lease: ClaimLeaseWatch,
 ) -> Result[None, BootFailedFrame]:
-    """Start the thread that reads parent frames into ``work``.
+    """Start the thread that reads parent frames into ``work`` and records
+    their claim leases in ``lease``.
 
     ``Err``: the OS refused the thread (``RuntimeError`` from
     ``Thread.start``), so the cause is ``ThreadStartRefused``. Nothing else
@@ -859,7 +885,7 @@ def start_control_thread(
     """
     control = threading.Thread(
         target=_read_parent_frames,
-        args=(reader, work),
+        args=(reader, work, lease),
         name='horsies-child-control',
         daemon=True,
     )
@@ -914,15 +940,35 @@ def fail_boot(sock: socket.socket, failed: BootFailedFrame) -> NoReturn:
     os._exit(BOOT_FAILED_EXIT_CODE)
 
 
+def end_child_at_lease_end(ended: LeaseEnded) -> NoReturn:
+    """End the child whose claim lease ended while it holds runs: log the
+    cause, flush, and leave with ``os._exit`` and
+    ``CLAIM_LEASE_ENDED_EXIT_CODE``. Every run of the child ends with it; the
+    worker writes the crash end of each, and the fence decides."""
+    logger.critical(
+        'The claim lease of the child ended %.3fs ago while it holds %s run(s): '
+        'the worker confirmed none of their claims within its fail-closed window, '
+        'so the reaper may soon recover their rows; the child ends itself with '
+        'exit code %s',
+        ended.overdue_s,
+        ended.runs,
+        CLAIM_LEASE_ENDED_EXIT_CODE,
+    )
+    flush_output()
+    os._exit(CLAIM_LEASE_ENDED_EXIT_CODE)
+
+
 def _boot_or_exit(
     sock: socket.socket,
     reader: ParentFrameReader,
     init: core.InitFrame,
     boot: BootFn,
     work: ParentFrameInbox,
+    lease: ClaimLeaseWatch,
 ) -> TaskLoop:
-    """Start the control thread that fills ``work``, boot the app, and open
-    the task loop.
+    """Start the control thread that fills ``work`` and records the claim
+    leases in ``lease``, start the lease watch, boot the app, and open the
+    task loop.
 
     An isolated child opens the loop when its app has an ``async def`` task.
     A shared async child always opens it: its tasks run on it. A shared
@@ -930,7 +976,12 @@ def _boot_or_exit(
     that fails ends the process through ``fail_boot``, with the cause of
     that step.
     """
-    match start_control_thread(reader, work):
+    match start_control_thread(reader, work, lease):
+        case Ok():
+            pass
+        case Err(failed):
+            fail_boot(sock, failed)
+    match lease.start(end_child_at_lease_end):
         case Ok():
             pass
         case Err(failed):
@@ -1169,18 +1220,19 @@ def _serve_task_child(
     """Boot the task child of ``init`` and serve its runs until the stop
     frame (``serve``)."""
     work = ParentFrameInbox()
-    task_loop = _boot_or_exit(sock, reader, init, boot, work)
+    lease = ClaimLeaseWatch()
+    task_loop = _boot_or_exit(sock, reader, init, boot, work, lease)
     match task_child_kind_of(init):
         case core.IsolatedChildKind():
-            _serve_isolated(sock, init, work, task_loop, runners)
+            _serve_isolated(sock, init, work, task_loop, runners, lease)
         case core.SharedAsyncChildKind() as kind:
             from horsies.core.worker.shared_child import serve_shared
 
-            serve_shared(sock, init, work, task_loop, kind, runners.seats)
+            serve_shared(sock, init, work, task_loop, kind, runners.seats, lease)
         case core.SharedThreadChildKind(seats=seats):
             from horsies.core.worker.thread_child import serve_thread
 
-            serve_thread(sock, init, work, task_loop, seats, runners.threads)
+            serve_thread(sock, init, work, task_loop, seats, runners.threads, lease)
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -1191,6 +1243,7 @@ def _serve_isolated(
     work: ParentFrameInbox,
     task_loop: TaskLoop,
     runners: TaskRunners,
+    lease: ClaimLeaseWatch,
 ) -> NoReturn:
     """Run tasks one at a time until the stop frame, then end the process.
 
@@ -1203,9 +1256,12 @@ def _serve_isolated(
 
     The control thread gives each cancel frame to the run in flight
     (``_cancel_isolated_run``), before the ready frame goes out, so no
-    cancel waits in the queue while a task runs.
+    cancel waits in the queue while a task runs. Each run counts for the
+    claim lease (``lease``) from its frame to its report.
     """
     runs = IsolatedRuns()
+    held = HeldRuns()
+    lease.read_runs_from(held.count)
     work.route_cancels(functools.partial(_cancel_isolated_run, runs))
     gc.collect()
     _send_child_frame(sock, ReadyFrame(pid=os.getpid(), rss=_read_rss()))
@@ -1214,6 +1270,8 @@ def _serve_isolated(
         match work.get():
             case core.RunFrame() as frame:
                 _refuse_run_on_a_child_to_retire(after_run, frame)
+                # The run counts for the claim lease until its report is sent.
+                held.begin()
                 cancel = runs.begin(frame.task_id)
                 returned = _run_or_exit(runners.run_task, frame, init, task_loop, cancel)
                 after_run = _report_run(
@@ -1224,6 +1282,7 @@ def _serve_isolated(
                     runners.mark_finalizing,
                 )
                 runs.end()
+                held.end()
             case core.CancelRunFrame():
                 # Cancels go to the route, never to the queue, once it is set.
                 _exit_bad_parent_frame('A cancel frame reached the queue of an isolated child')

@@ -3055,6 +3055,8 @@ class RunFrame:
     def trace(self) -> StoredTraceCarrier | Literal['NO_CARRIER']: ...
     @property
     def input(self) -> str: ...
+    @property
+    def claim_lease(self) -> ClaimLeaseUntil | Literal['NOT_ENFORCED']: ...
 
 
 @final
@@ -3100,6 +3102,8 @@ class SharedRunFrame:
     def trace(self) -> StoredTraceCarrier | Literal['NO_CARRIER']: ...
     @property
     def input(self) -> str: ...
+    @property
+    def claim_lease(self) -> ClaimLeaseUntil | Literal['NOT_ENFORCED']: ...
 
 
 @final
@@ -3130,6 +3134,25 @@ class CancelRunFrame:
     def target(self) -> IsolatedCancelTarget | SharedCancelTarget: ...
     @property
     def cause(self) -> Literal['OPERATOR', 'CLAIM_LOST']: ...
+
+
+@final
+class ClaimLeaseUntil:
+    """A claim lease that ends remaining_ms after the child received its frame. When it
+    ends while the child holds a run, the child ends its process with
+    CLAIM_LEASE_ENDED_EXIT_CODE; a child with no run ignores it.
+    """
+    @property
+    def remaining_ms(self) -> int: ...
+
+
+@final
+class ClaimLeaseFrame:
+    """The renewed claim lease of every run that the child holds. The control thread of a
+    task child records it and hands it to no serve loop.
+    """
+    @property
+    def lease(self) -> ClaimLeaseUntil | Literal['NOT_ENFORCED']: ...
 
 
 @final
@@ -3213,6 +3236,8 @@ class ProtocolNumbers:
     @property
     def core_stopped_exit_code(self) -> int: ...
     @property
+    def claim_lease_ended_exit_code(self) -> int: ...
+    @property
     def child_hook_failed_exit_code(self) -> int: ...
     @property
     def spawn_request_byte(self) -> int: ...
@@ -3232,7 +3257,7 @@ class FrameReader:
     reader.
     """
     def __init__(self) -> None: ...
-    def feed(self, data: bytes) -> list[InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | EventsFrame | StopFrame] | FrameOverBound | FrameRefused | ParentProtocolMismatch:
+    def feed(self, data: bytes) -> list[InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame] | FrameOverBound | FrameRefused | ParentProtocolMismatch:
         """Take the bytes that arrived and give the whole parent frames they complete, in
         order. A refusal means the channel cannot be read on.
         """
@@ -3556,7 +3581,7 @@ def core_state() -> Literal['not_started', 'running', 'stopped', 'inherited']:
     """The state of the core in this process. Starts nothing."""
 
 
-def decode_parent_frame(meta: bytes, body: bytes) -> InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | EventsFrame | StopFrame | FrameRefused | ParentProtocolMismatch:
+def decode_parent_frame(meta: bytes, body: bytes) -> InitFrame | RunFrame | SharedRunFrame | CancelRunFrame | ClaimLeaseFrame | EventsFrame | StopFrame | FrameRefused | ParentProtocolMismatch:
     """Decode one parent frame from its metadata and its body. Pure."""
 
 

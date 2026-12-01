@@ -68,6 +68,7 @@ pub(crate) async fn run_isolated_in_process_scoped(
         }),
         pid: IN_PROCESS_PID,
         writer,
+        held_runs: super::claim_lease::HeldRuns::default(),
     };
     let scope = RunScope::new(run.task_attempt());
     let after = run_isolated(&context, run, &scope).await;

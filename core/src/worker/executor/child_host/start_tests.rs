@@ -68,6 +68,7 @@ fn context_on(broker: PostgresBroker) -> (HostContext, UnixStream) {
         }),
         pid: PID,
         writer,
+        held_runs: super::claim_lease::HeldRuns::default(),
     };
     (context, theirs)
 }

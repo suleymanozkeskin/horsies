@@ -42,6 +42,8 @@ mod cancel_tests;
 #[cfg(test)]
 mod child_rss_tests;
 #[cfg(test)]
+mod claim_lease_tests;
+#[cfg(test)]
 mod claim_lost_stop_tests;
 #[cfg(test)]
 mod claim_plan_tests;

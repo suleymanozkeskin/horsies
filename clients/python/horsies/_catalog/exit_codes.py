@@ -20,6 +20,7 @@ __all__ = [
     'LIVENESS_LOCK_LOST_EXIT_CODE',
     'CORE_STOPPED_EXIT_CODE',
     'MEMORY_LIMIT_EXIT_CODE',
+    'CLAIM_LEASE_ENDED_EXIT_CODE',
     'CHILD_HOOK_FAILED_EXIT_CODE',
 ]
 
@@ -68,6 +69,12 @@ started; the child ended itself.
 MEMORY_LIMIT_EXIT_CODE: Final = 81
 """A shared-thread child: its resident memory reached recycle_above during
 a run; the child ended itself and the worker replaces it.
+"""
+
+CLAIM_LEASE_ENDED_EXIT_CODE: Final = 83
+"""A child: its claim lease ended while it held a run (the worker confirmed
+none of their claims within its fail-closed window); the child ended
+itself with every run it held.
 """
 
 CHILD_HOOK_FAILED_EXIT_CODE: Final = 173

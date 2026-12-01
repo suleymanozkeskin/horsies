@@ -28,6 +28,13 @@
 //! host runs each body inside the `tracing` span that it opens for the run
 //! ([`BodyScope`]).
 //!
+//! A task child holds the claim lease of its runs: the run frame brings the
+//! first one, and the parent renews it after each covered beat pass. When it
+//! ends while the child holds a run, the child ends itself with exit code
+//! 83 ([`crate::frame_protocol::CLAIM_LEASE_ENDED_EXIT_CODE`]): no body runs
+//! past the moment at which the reaper may recover its row, also when the
+//! parent is stopped.
+//!
 //! A host program with a core of its own next to the child host gives the
 //! read of that core's state ([`HostCoreWatch::Host`]): a run that meets the
 //! stopped host core before its start write or before its finalizing
@@ -44,6 +51,7 @@
 
 mod args;
 mod body_scope;
+mod claim_lease;
 mod ended_spans;
 mod event_loop;
 mod handle_setup;
@@ -62,6 +70,8 @@ mod seats;
 
 #[cfg(test)]
 mod cancel_tests;
+#[cfg(test)]
+mod claim_lease_tests;
 #[cfg(test)]
 mod ended_spans_tests;
 #[cfg(test)]

@@ -184,23 +184,26 @@ fn a_timed_out_seat_end_carries_no_body() {
 /// Python `TestChildKindPool::test_a_shared_run_frame_is_refused_by_the_child_decoder`.
 #[test]
 fn the_child_decoder_refuses_a_parent_frame() {
-    let shared_run = encode_parent_frame(&ParentFrame::SharedRun(SharedRunFrame {
-        dispatch: DispatchNumber::new(7).unwrap(),
-        task_id: task_id(T1),
-        task_name: "t".to_owned(),
-        queue_name: default_queue(),
-        attempt: AttemptNumber::SMALLEST,
-        max_retries: crate::events::MaxRetries::SMALLEST,
-        worker_id: "w".to_owned(),
-        claimed_at: claim_time(),
-        orphan_self_heal: OrphanSelfHeal::Off,
-        work: SharedWork::AsyncTask {
-            timeout_ms: TaskTimeoutMs::new(30_000).unwrap(),
-            cancel_grace_ms: CancelGraceMs::new(5_000).unwrap(),
+    let shared_run = encode_parent_frame(&ParentFrame::SharedRun {
+        run: SharedRunFrame {
+            dispatch: DispatchNumber::new(7).unwrap(),
+            task_id: task_id(T1),
+            task_name: "t".to_owned(),
+            queue_name: default_queue(),
+            attempt: AttemptNumber::SMALLEST,
+            max_retries: crate::events::MaxRetries::SMALLEST,
+            worker_id: "w".to_owned(),
+            claimed_at: claim_time(),
+            orphan_self_heal: OrphanSelfHeal::Off,
+            work: SharedWork::AsyncTask {
+                timeout_ms: TaskTimeoutMs::new(30_000).unwrap(),
+                cancel_grace_ms: CancelGraceMs::new(5_000).unwrap(),
+            },
+            input: TaskInputText::new("{}".to_owned()),
+            trace: crate::events::RunTrace::NoCarrier,
         },
-        input: TaskInputText::new("{}".to_owned()),
-        trace: crate::events::RunTrace::NoCarrier,
-    }))
+        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+    })
     .unwrap()
     .to_bytes();
     let decoded = decode_child_bytes(&shared_run);
@@ -630,7 +633,7 @@ fn every_boot_failed_field_is_checked() {
 #[test]
 fn a_number_that_is_not_finite_is_not_json() {
     let decoded = decode_child_frame(
-        br#"{"kind":"ready","protocol":5,"pid":1,"rss_mb":NaN}"#,
+        br#"{"kind":"ready","protocol":6,"pid":1,"rss_mb":NaN}"#,
         Vec::new(),
     );
     assert!(

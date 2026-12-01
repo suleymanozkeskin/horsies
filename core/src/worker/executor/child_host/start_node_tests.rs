@@ -53,6 +53,7 @@ fn context(pool: &TestPool) -> (HostContext, UnixStream) {
         }),
         pid: 1,
         writer,
+        held_runs: super::claim_lease::HeldRuns::default(),
     };
     (context, theirs)
 }

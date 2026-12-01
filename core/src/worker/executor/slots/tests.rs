@@ -938,19 +938,22 @@ fn printf_bytes(bytes: &[u8]) -> String {
 }
 
 fn run_frame_bytes(claimed: &ClaimedTask) -> Vec<u8> {
-    encode_parent_frame(&ParentFrame::Run(RunFrame {
-        task_id: claimed.task_id,
-        task_name: claimed.task_name.clone(),
-        queue_name: crate::events::QueueName::cut(&claimed.queue_name),
-        attempt: claimed.retry.attempt(),
-        max_retries: claimed.retry.max_retries_allowed(),
-        worker_id: "worker-1".to_owned(),
-        claimed_at: claimed.claimed_at,
-        orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
-        work: IsolatedWork::Run,
-        input: TaskInputText::new("{}".to_owned()),
-        trace: crate::events::RunTrace::NoCarrier,
-    }))
+    encode_parent_frame(&ParentFrame::Run {
+        run: RunFrame {
+            task_id: claimed.task_id,
+            task_name: claimed.task_name.clone(),
+            queue_name: crate::events::QueueName::cut(&claimed.queue_name),
+            attempt: claimed.retry.attempt(),
+            max_retries: claimed.retry.max_retries_allowed(),
+            worker_id: "worker-1".to_owned(),
+            claimed_at: claimed.claimed_at,
+            orphan_self_heal: crate::broker::OrphanSelfHeal::Off,
+            work: IsolatedWork::Run,
+            input: TaskInputText::new("{}".to_owned()),
+            trace: crate::events::RunTrace::NoCarrier,
+        },
+        claim_lease: crate::worker::executor::protocol::ClaimLease::NotEnforced,
+    })
     .unwrap()
     .to_bytes()
 }

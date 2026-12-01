@@ -222,15 +222,17 @@ pub(super) async fn serve_isolated(
         match next {
             None => return TaskServeEnd::ParentGone,
             Some(ParentFrame::Stop) => return TaskServeEnd::Stopped,
-            Some(ParentFrame::Run(run)) => match serve_isolated_run(&context, run, frames).await {
-                AfterIsolatedRun::ReadOn => {}
-                AfterIsolatedRun::Held(frame) => held = Some(*frame),
-                AfterIsolatedRun::ParentGone => return TaskServeEnd::ParentGone,
-                AfterIsolatedRun::CoreStopped(end) => {
-                    end_after_core_stop(&context.writer, &end).await;
-                    return TaskServeEnd::CoreStopped;
+            Some(ParentFrame::Run { run, .. }) => {
+                match serve_isolated_run(&context, run, frames).await {
+                    AfterIsolatedRun::ReadOn => {}
+                    AfterIsolatedRun::Held(frame) => held = Some(*frame),
+                    AfterIsolatedRun::ParentGone => return TaskServeEnd::ParentGone,
+                    AfterIsolatedRun::CoreStopped(end) => {
+                        end_after_core_stop(&context.writer, &end).await;
+                        return TaskServeEnd::CoreStopped;
+                    }
                 }
-            },
+            }
             Some(ParentFrame::CancelRun {
                 target: CancelTarget::Isolated { task_id },
                 ..
@@ -247,7 +249,8 @@ pub(super) async fn serve_isolated(
                     ..
                 }
                 | ParentFrame::Init(_)
-                | ParentFrame::SharedRun(_)
+                | ParentFrame::SharedRun { .. }
+                | ParentFrame::ClaimLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
         }
@@ -298,6 +301,8 @@ async fn serve_isolated_run(
 ) -> AfterIsolatedRun {
     let task_id = run.task_id;
     let scope = RunScope::new(run.task_attempt());
+    // The run counts for the claim lease until it returned.
+    let _held = context.held_runs.hold_one();
     let ran = run_isolated(context, run, &scope);
     tokio::pin!(ran);
     loop {
@@ -906,7 +911,8 @@ pub(super) async fn serve_shared_async(
     frames: &mut mpsc::Receiver<ParentFrame>,
     seats: usize,
 ) -> TaskServeEnd {
-    let in_flight = Arc::new(AtomicUsize::new(0));
+    // The seats in use are the runs that the claim lease watch reads.
+    let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<RunCancelSignal> = InFlightRuns::new();
     let core_stop = CoreStopWatch::new();
     let mut seen = core_stop.subscribe();
@@ -918,7 +924,7 @@ pub(super) async fn serve_shared_async(
         let run = match next {
             None => return TaskServeEnd::ParentGone,
             Some(ParentFrame::Stop) => return stop_end(&in_flight),
-            Some(ParentFrame::SharedRun(run)) => run,
+            Some(ParentFrame::SharedRun { run, .. }) => run,
             Some(ParentFrame::CancelRun {
                 target: CancelTarget::Shared(target),
                 cause,
@@ -938,7 +944,8 @@ pub(super) async fn serve_shared_async(
                     ..
                 }
                 | ParentFrame::Init(_)
-                | ParentFrame::Run(_)
+                | ParentFrame::Run { .. }
+                | ParentFrame::ClaimLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
         };
@@ -1490,7 +1497,8 @@ pub(super) async fn serve_shared_thread(
     frames: &mut mpsc::Receiver<ParentFrame>,
     seats: usize,
 ) -> TaskServeEnd {
-    let in_flight = Arc::new(AtomicUsize::new(0));
+    // The seats in use are the runs that the claim lease watch reads.
+    let in_flight = context.held_runs.counter();
     let cancels: InFlightRuns<ThreadSeatCancel> = InFlightRuns::new();
     let runtime = tokio::runtime::Handle::current();
     let core_stop = CoreStopWatch::new();
@@ -1503,7 +1511,7 @@ pub(super) async fn serve_shared_thread(
         let run = match next {
             None => return TaskServeEnd::ParentGone,
             Some(ParentFrame::Stop) => return stop_end(&in_flight),
-            Some(ParentFrame::SharedRun(run)) => run,
+            Some(ParentFrame::SharedRun { run, .. }) => run,
             Some(ParentFrame::CancelRun {
                 target: CancelTarget::Shared(target),
                 cause,
@@ -1517,7 +1525,8 @@ pub(super) async fn serve_shared_thread(
                     ..
                 }
                 | ParentFrame::Init(_)
-                | ParentFrame::Run(_)
+                | ParentFrame::Run { .. }
+                | ParentFrame::ClaimLease(_)
                 | ParentFrame::Events(_),
             ) => return TaskServeEnd::BadParentFrame,
         };

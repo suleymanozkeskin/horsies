@@ -11,6 +11,7 @@ use tracing::instrument::Instrumented;
 use tracing::Instrument;
 use uuid::Uuid;
 
+use super::claim_lease::HeldRuns;
 use super::host::ChildApp;
 use super::link::FrameWriter;
 use super::panic::{catch_body_panic, panic_error, CatchPanic};
@@ -48,6 +49,8 @@ pub(super) struct HostContext {
     pub(super) app: Arc<ChildApp>,
     pub(super) pid: i32,
     pub(super) writer: FrameWriter,
+    /// The runs that the child holds now, which the claim lease watch reads.
+    pub(super) held_runs: HeldRuns,
 }
 
 /// The facts of one run, from its run frame: the task, the claim that every

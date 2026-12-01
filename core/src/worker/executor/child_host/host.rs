@@ -13,11 +13,14 @@ use std::time::Duration;
 
 use super::args::{ChildArgs, CHILD_MODE_ARGUMENT};
 use super::body_scope::BodyScope;
+use super::claim_lease::{start_lease_watch, ClaimLeaseClock, HeldRuns};
 use super::event_loop::{EventLoopWatch, HostLoopWatched};
 use super::handler_host::boot_and_serve_handlers;
 use super::handlers::HandlerChildApp;
 use super::host_core::HostCoreWatch;
-use super::link::{read_frame, start_control_thread, write_frame, FrameWriter, ReadEnd};
+use super::link::{
+    read_frame, start_control_thread, write_frame, FrameWriter, LeaseIntake, ReadEnd,
+};
 use super::panic::{install_panic_hook, CatchPanic};
 use super::producer::{publish_child_producer, task_send_manifest, task_send_pool_of};
 use super::role::mark_process_runs_task_bodies;
@@ -327,9 +330,10 @@ fn read_init(socket: &UnixStream, reader: &mut FrameReader) -> Result<InitFrame,
     let init = match decode_parent_frame(&raw.meta, raw.body) {
         Ok(ParentFrame::Init(init)) => init,
         Ok(
-            ParentFrame::Run(_)
-            | ParentFrame::SharedRun(_)
+            ParentFrame::Run { .. }
+            | ParentFrame::SharedRun { .. }
             | ParentFrame::CancelRun { .. }
+            | ParentFrame::ClaimLease(_)
             | ParentFrame::Events(_)
             | ParentFrame::Stop,
         ) => {
@@ -616,14 +620,16 @@ fn host_loop_watched(kind: TaskChild, event_loop: &EventLoopWatch) -> HostLoopWa
 
 /// Start the writer thread, the watch thread (the poll watch of a shared
 /// async child; the host loop watch of a shared thread child whose app
-/// gives a host loop), and the control thread. The writer and the control
-/// thread end the process through `exit`.
+/// gives a host loop), the claim lease watch of `held`, and the control
+/// thread, which records the leases. The writer, the lease watch and the
+/// control thread end the process through `exit`.
 fn start_threads(
     socket: &UnixStream,
     reader: FrameReader,
     kind: TaskChild,
     event_loop: &EventLoopWatch,
     exit: &ProcessExit,
+    held: &HeldRuns,
 ) -> io::Result<(
     FrameWriter,
     Serving,
@@ -649,7 +655,15 @@ fn start_threads(
             Serving::SharedThread { seats }
         }
     };
-    let frames = start_control_thread(socket.try_clone()?, reader, bound, exit.clone())?;
+    let clock = ClaimLeaseClock::new();
+    start_lease_watch(clock.clone(), held.clone(), exit.clone())?;
+    let frames = start_control_thread(
+        socket.try_clone()?,
+        reader,
+        bound,
+        exit.clone(),
+        LeaseIntake::Record(clock),
+    )?;
     Ok((writer, serving, frames))
 }
 
@@ -811,8 +825,9 @@ fn boot_and_serve_tasks(
     ) {
         return exit;
     }
+    let held_runs = HeldRuns::default();
     let (writer, serving, mut frames) =
-        match start_threads(socket, reader, kind, &app.event_loop, &app.exit) {
+        match start_threads(socket, reader, kind, &app.event_loop, &app.exit, &held_runs) {
             Ok(threads) => threads,
             Err(error) => {
                 let cause = shortage_or(&error, ReportedBootCause::ThreadStartRefused);
@@ -831,6 +846,7 @@ fn boot_and_serve_tasks(
         app: Arc::new(app),
         pid: own_pid.as_pid_t(),
         writer,
+        held_runs,
     };
     let end = runtime.block_on(async move {
         match serving {
