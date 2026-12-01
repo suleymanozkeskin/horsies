@@ -16,7 +16,7 @@ async fn scaled(runtime: TaskRuntime, count: u32) -> Result<u32, TaskError<Infal
     }
     match runtime.cancel_state() {
         RunCancelState::Requested {
-            cause: CancelCause::Operator,
+            cause: CancelCause::Operator | CancelCause::ClaimLost,
         } => Ok(0),
         RunCancelState::Requested {
             cause: CancelCause::Deadline,
