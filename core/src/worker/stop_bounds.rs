@@ -3,30 +3,38 @@
 //! recovery config.
 //!
 //! The stop runs in this order (`Worker::serve`):
-//! 1. The pools stop within the `drain_timeout` of the profile. Every end
+//! 1. The claim loop ends. A claim pass that runs when the stop is asked
+//!    ends first ([`ClaimPassBound`]).
+//! 2. The pools stop within the `drain_timeout` of the profile. Every end
 //!    is read by then.
-//! 2. The outcome write drain ([`OutcomeWriteDrain`]) waits for the end
+//! 3. The outcome write drain ([`OutcomeWriteDrain`]) waits for the end
 //!    writes. Each end write stops by itself: a held end at the end of its
-//!    span, an end that is not held after its one send, and the last send
-//!    of either ends by its end plus `E`. The drain is the longest of these,
-//!    so it cuts no end write. A write still running after it is cancelled;
-//!    a cancelled write whose end was not settled is a defect of this bound.
-//! 3. The finalize batcher closes within
+//!    span, an end that is not held after its one send within `I`, and the
+//!    last send of either ends by its end plus `E`. The drain is the longest
+//!    of these, so it cuts no end write. A write still running after it is
+//!    cancelled; a cancelled write whose end was not settled is a defect of
+//!    this bound.
+//! 4. The finalize batcher closes within
 //!    [`FINALIZE_BATCH_CLOSE_TIMEOUT`] (`E`).
-//! 4. The steps up to the release of the liveness lock
+//! 5. The steps up to the release of the liveness lock
 //!    ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]).
-//! 5. The spawner thread reaps every child ([`SPAWNER_STOP_WAIT`]).
+//! 6. The spawner thread reaps every child ([`SPAWNER_STOP_WAIT`]).
 //!
-//! The lock release bound covers steps 1 to 4: the worker writes it into its
+//! The lock release bound covers steps 1 to 5: the worker writes it into its
 //! liveness row at each take, and the drain wait of a release line advance
-//! reads it there. The worker stop bound covers steps 1 to 5: a process
+//! reads it there. The worker stop bound covers steps 1 to 6: a process
 //! supervisor that gives the worker a shorter stop grace kills it with
 //! held ends, which then go to stale recovery.
 
 use std::time::Duration;
 
+use std::num::NonZeroUsize;
+
+use crate::broker::claims::MAX_RELEASED_CLAIMS;
+use crate::broker::workflow_claim_settle::MAX_SETTLED_CLAIMS;
+use crate::core::config::ResolvedHeldResults;
 use crate::db::{SESSION_LOCK_STATEMENT_BOUND, WORST_END_AFTER_DEADLINE};
-use crate::worker::end_write_span::HeldSpan;
+use crate::worker::end_write_span::{HeldSpan, SingleSendSpan};
 use crate::worker::executor::handler_child::HandlerChildBounds;
 use crate::worker::executor::supervisor::CHILD_KILL_WAIT;
 use crate::worker::finalize_batch::FINALIZE_BATCH_CLOSE_TIMEOUT;
@@ -58,19 +66,64 @@ pub(crate) const STOP_STEPS_AFTER_BATCHER_CLOSE: Duration = HandlerChildBounds::
     .saturating_add(LIVENESS_WATCH_INTERVAL)
     .saturating_add(SESSION_LOCK_STATEMENT_BOUND.saturating_mul(STOP_SESSION_STATEMENTS));
 
+/// The statements of a claim pass that run once in every pass that reaches
+/// them: the claim statement, and the start count of the rows held for
+/// their queue cap.
+const CLAIM_PASS_SINGLE_STATEMENTS: usize = 2;
+
+/// The longest time a claim pass that runs when the stop is asked takes to
+/// end: the claim loop reads the stop only between two passes. Built only
+/// by [`ClaimPassBound::of_worker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClaimPassBound(Duration);
+
+impl ClaimPassBound {
+    /// The bound of a claim pass of a worker whose claim budget is
+    /// `claim_budget` (`B`) and whose units of parent work have the deadline
+    /// `work_bound` (one runner heartbeat interval on the worker pool). Pure.
+    ///
+    /// A pass claims at most `B` rows and runs its statements one after the
+    /// other: the claim statement; the settle of the claimed workflow tasks,
+    /// one statement per [`MAX_SETTLED_CLAIMS`] rows; the return of the rows
+    /// of another class, one statement per [`MAX_RELEASED_CLAIMS`] rows; the
+    /// start count of the held rows. Each statement ends by its deadline
+    /// plus `E` ([`WORST_END_AFTER_DEADLINE`]), a reply in the cancel grace
+    /// included.
+    pub(crate) fn of_worker(claim_budget: NonZeroUsize, work_bound: Duration) -> ClaimPassBound {
+        let statements = CLAIM_PASS_SINGLE_STATEMENTS
+            .saturating_add(claim_budget.get().div_ceil(MAX_SETTLED_CLAIMS))
+            .saturating_add(claim_budget.get().div_ceil(MAX_RELEASED_CLAIMS));
+        let per_statement = work_bound.saturating_add(WORST_END_AFTER_DEADLINE);
+        ClaimPassBound(per_statement.saturating_mul(u32::try_from(statements).unwrap_or(u32::MAX)))
+    }
+
+    /// A claim pass bound of `length`, for the tests of the stop.
+    #[cfg(test)]
+    pub(crate) const fn of_length(length: Duration) -> ClaimPassBound {
+        ClaimPassBound(length)
+    }
+
+    /// The length of the bound.
+    pub(crate) const fn get(self) -> Duration {
+        self.0
+    }
+}
+
 /// The end writes of one worker that the stop waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EndWriteBounds {
+    /// Whether the worker holds ends: with no held results budget, every end
+    /// gets one send.
+    pub(crate) held_results: ResolvedHeldResults,
     /// `min(RB, F)`: the span of a held end, from its read.
     pub(crate) held_span: HeldSpan,
     /// `I`: the end-write deadline of a send with no span cut (the
     /// statement bound of the finalize batcher).
     pub(crate) statement_bound: Duration,
-    /// `F` (`finalizing_stale_threshold_ms`): the span of the one send of an
-    /// end that is not held. Its statement has the deadline `min(I, F)`;
-    /// as a plain success it waits in the queue of the finalize batcher for
-    /// a flusher, at most until `F` after its read.
-    pub(crate) single_send_span: Duration,
+    /// `min(I, F)`: the span of the one send of an end that is not held,
+    /// from its read. A plain success that waits in the queue of the
+    /// finalize batcher past it is answered as not sent.
+    pub(crate) single_send_span: SingleSendSpan,
 }
 
 /// How long the worker stop waits for the end writes after the pools
@@ -80,20 +133,22 @@ pub(crate) struct EndWriteBounds {
 pub(crate) struct OutcomeWriteDrain(Duration);
 
 impl OutcomeWriteDrain {
-    /// The drain of a worker whose end writes have `bounds`: the longest of
-    /// the held span, `I` and the span of a single send, plus `E`
-    /// ([`WORST_END_AFTER_DEADLINE`]). Pure.
+    /// The drain of a worker whose end writes have `bounds`: the longer of
+    /// the held span and `I`, plus `E` ([`WORST_END_AFTER_DEADLINE`]); `I`
+    /// plus `E` for a worker with no held results budget, which holds no
+    /// end. Pure.
     ///
     /// Every end was read when the pools stopped, so each end write ends
-    /// within this time after the drain starts: its sends stop at the end
-    /// of its span, and its last statement ends by its deadline, never past
-    /// that end, plus `E`.
+    /// within this time after the drain starts: the sends of a held end stop
+    /// at the end of its span, the one send of an end that is not held
+    /// starts and ends within its span of at most `I`, and the last
+    /// statement of either ends by its deadline, never past that span, plus
+    /// `E`.
     pub(crate) fn of_end_writes(bounds: EndWriteBounds) -> OutcomeWriteDrain {
-        let longest = bounds
-            .held_span
-            .get()
-            .max(bounds.statement_bound)
-            .max(bounds.single_send_span);
+        let longest = match bounds.held_results {
+            ResolvedHeldResults::NotHeld => bounds.statement_bound,
+            ResolvedHeldResults::Budget(_) => bounds.held_span.get().max(bounds.statement_bound),
+        };
         OutcomeWriteDrain(longest.saturating_add(WORST_END_AFTER_DEADLINE))
     }
 
@@ -109,17 +164,21 @@ impl OutcomeWriteDrain {
     }
 }
 
-/// The lock release bound of a worker whose pools drain for
-/// `drain_timeout` and whose outcome writes drain for `drain`: the longest
-/// time from its stop until its liveness lock is free. The drain of the
-/// running tasks, the outcome write drain, the batcher close
+/// The lock release bound of a worker whose claim pass ends within
+/// `claim_pass`, whose pools drain for `drain_timeout` and whose outcome
+/// writes drain for `drain`: the longest time from its stop until its
+/// liveness lock is free. The rest of a claim pass, the drain of the running
+/// tasks, the outcome write drain, the batcher close
 /// ([`FINALIZE_BATCH_CLOSE_TIMEOUT`]) and the steps after it
 /// ([`STOP_STEPS_AFTER_BATCHER_CLOSE`]), in the order of the stop. Pure.
 pub(crate) const fn lock_release_bound(
+    claim_pass: ClaimPassBound,
     drain_timeout: Duration,
     drain: OutcomeWriteDrain,
 ) -> Duration {
-    drain_timeout
+    claim_pass
+        .get()
+        .saturating_add(drain_timeout)
         .saturating_add(drain.get())
         .saturating_add(FINALIZE_BATCH_CLOSE_TIMEOUT)
         .saturating_add(STOP_STEPS_AFTER_BATCHER_CLOSE)
@@ -137,6 +196,7 @@ pub(crate) const fn worker_stop_bound(lock_release_bound: Duration) -> Duration 
 /// [`StopBounds::of_worker`]; frozen after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StopBounds {
+    claim_pass: ClaimPassBound,
     drain_timeout: Duration,
     outcome_write_drain: OutcomeWriteDrain,
     lock_release: Duration,
@@ -144,12 +204,18 @@ pub(crate) struct StopBounds {
 }
 
 impl StopBounds {
-    /// The bounds of a worker whose profile drains for `drain_timeout` and
-    /// whose end writes have `end_writes`. Pure.
-    pub(crate) fn of_worker(drain_timeout: Duration, end_writes: EndWriteBounds) -> StopBounds {
+    /// The bounds of a worker whose claim pass ends within `claim_pass`,
+    /// whose profile drains for `drain_timeout` and whose end writes have
+    /// `end_writes`. Pure.
+    pub(crate) fn of_worker(
+        claim_pass: ClaimPassBound,
+        drain_timeout: Duration,
+        end_writes: EndWriteBounds,
+    ) -> StopBounds {
         let outcome_write_drain = OutcomeWriteDrain::of_end_writes(end_writes);
-        let lock_release = lock_release_bound(drain_timeout, outcome_write_drain);
+        let lock_release = lock_release_bound(claim_pass, drain_timeout, outcome_write_drain);
         StopBounds {
+            claim_pass,
             drain_timeout,
             outcome_write_drain,
             lock_release,
@@ -172,11 +238,13 @@ impl StopBounds {
     /// The boot log line of these bounds. Pure.
     pub(crate) fn boot_line(&self) -> String {
         format!(
-            "the worker stop ends within {:.2}s (drain_timeout {:.0}s, outcome write drain \
-             {:.0}s, finalize batcher close {:.0}s, liveness lock release by {:.2}s, children \
-             reaped within {:.0}s more): give the process supervisor a stop grace of at least \
-             {:.0}s, or a stop kills the worker with its held ends, which stale recovery then ends",
+            "the worker stop ends within {:.2}s (claim pass {:.0}s, drain_timeout {:.0}s, \
+             outcome write drain {:.0}s, finalize batcher close {:.0}s, liveness lock release by \
+             {:.2}s, children reaped within {:.0}s more): give the process supervisor a stop \
+             grace of at least {:.0}s, or a stop kills the worker with its held ends, which stale \
+             recovery then ends",
             self.worker_stop.as_secs_f64(),
+            self.claim_pass.get().as_secs_f64(),
             self.drain_timeout.as_secs_f64(),
             self.outcome_write_drain.get().as_secs_f64(),
             FINALIZE_BATCH_CLOSE_TIMEOUT.as_secs_f64(),

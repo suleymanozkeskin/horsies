@@ -59,6 +59,10 @@ const HELD_TASK_STALE_THRESHOLD_MS: u64 = 60_000;
 /// still holds its task.
 const SHORT_DRAIN_SECS: u64 = 1;
 
+/// The outage tolerance of the retried write test: its end is held, so a
+/// refused send is sent again within the end-write span.
+const RETRIED_WRITE_TOLERANCE: Duration = Duration::from_secs(10);
+
 /// A drain longer than [`STOP_BOUND`]: a run that ends within the bound
 /// did not wait for it.
 const LONG_DRAIN_SECS: u64 = 120;
@@ -354,7 +358,10 @@ async fn runner_beats_that_cannot_land_stop_the_worker_with_runner_heartbeat_los
 
 /// Python `test_worker_helpers.py::TestHandleFinalizeError::test_retryable_errors_spawn_retry_as_finalizer`:
 /// the retries of an outcome write run in the write itself
-/// (`OutcomeWriter::settle`), which the stop drains. The test kills the
+/// (`OutcomeWriter::settle`), which the stop drains. Only a held end is
+/// sent again within its end-write span: the app declares an outage
+/// tolerance ([`RETRIED_WRITE_TOLERANCE`]), so the end is held. With no
+/// tolerance every end gets one send and no retry. The test kills the
 /// child that holds the RUNNING task; the crash write of the attempt
 /// (Python's future stage) meets a trigger that holds its first try for one
 /// second and refuses it with SQLSTATE 40001 (`serialization_failure`,
@@ -395,8 +402,13 @@ async fn the_stop_waits_for_an_outcome_write_that_is_tried_again() {
     .expect("install the refusal of the first attempt write");
     let dir = test_dir("held-task-write-retry");
     let pid_file = dir.join("child.pid");
+    let tolerance = crate::OutageTolerance::tolerate(
+        RETRIED_WRITE_TOLERANCE,
+        crate::ByteSize::from_mebibytes(256),
+    )
+    .expect("the test tolerance and budget are inside their bounds");
     let worker = worker_holding_one_task(
-        AppConfig::from_database_url(database.url(), crate::OutageTolerance::none()),
+        AppConfig::from_database_url(database.url(), tolerance),
         &pid_file,
         SHORT_DRAIN_SECS,
     )

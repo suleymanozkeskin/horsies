@@ -42,14 +42,15 @@ use crate::telemetry::worker::{EventQueue, TelemetryOn, WorkerTelemetry};
 use crate::worker::backoff::RetryBackoff;
 use crate::worker::cancel_router::{spawn_cancel_router, BrokerClaimStates, CANCEL_CHANNEL};
 use crate::worker::children::{
-    attempt_end, baseline_limits, exit_not_seen, handler_child_config, pending_task_limit,
-    plan_placement, preload_plan, ChildLaunch, ChildrenStopped, PoolFacts, WorkerChildren,
+    attempt_end, baseline_limits, claim_budget, exit_not_seen, handler_child_config,
+    pending_task_limit, plan_placement, preload_plan, ChildLaunch, ChildrenStopped, PoolFacts,
+    WorkerChildren,
 };
 use crate::worker::claim_pass::{
     claim_for_dispatch, BrokerClaimSteps, ClaimBatchLimit, ClaimPassCounts, RegisteredClasses,
 };
 use crate::worker::config::WorkerConfig;
-use crate::worker::end_write_span::{EndHolding, HeldSpan};
+use crate::worker::end_write_span::{EndHolding, HeldSpan, SingleSendSpan};
 use crate::worker::error::WorkerError;
 use crate::worker::executor::handler_child::{
     HandlerChildMetrics, HandlerChildRun, HandlerChildStopped, HandlerChildView,
@@ -86,7 +87,7 @@ use crate::worker::runner_beats::{
     launch_runner_beats, runner_beat_pool, BeatSender, FailClosedState, FailClosedStop,
     LiveDispatches, RunnerBeatWatch, StaleRunningRecovery,
 };
-use crate::worker::stop_bounds::{EndWriteBounds, StopBounds};
+use crate::worker::stop_bounds::{ClaimPassBound, EndWriteBounds, StopBounds};
 use crate::worker::worker_state::ClaimColumns;
 use crate::workflow_engine::child_spec::ChildSpecSource;
 
@@ -1650,7 +1651,31 @@ impl Worker {
                 return Err(error);
             }
         };
-        self.serve(running, batcher, liveness_setup).await
+        let claim_pass = match self.claim_pass_bound() {
+            Ok(claim_pass) => claim_pass,
+            Err(error) => {
+                running.stop_after_failed_start().await;
+                return Err(error);
+            }
+        };
+        self.serve(running, batcher, claim_pass, liveness_setup)
+            .await
+    }
+
+    /// The bound of a claim pass of this worker ([`ClaimPassBound`]): its
+    /// claim budget, and the bound of the deadline of a unit of parent work
+    /// on the main pool of the broker, which runs the claim pass.
+    ///
+    /// Errors: the [`WorkerError`] of a broker whose core pools cannot be
+    /// built.
+    fn claim_pass_bound(&self) -> Result<ClaimPassBound, WorkerError> {
+        // The core handle gives its main pool with a write token only; the
+        // token ends with this function and no statement runs under it.
+        let (open, _write) = self.broker.core_pools_for_write()?;
+        Ok(ClaimPassBound::of_worker(
+            claim_budget(&self.profile.profile, self.app_config.prefetch_buffer),
+            open.main().worker_parent_work_bound(),
+        ))
     }
 
     /// The finalize batcher of the plain successes, on the worker pool of
@@ -1985,6 +2010,7 @@ impl Worker {
         &self,
         running: RunningChildren,
         batcher: FinalizeBatcher<WorkerPoolSuccessWrite>,
+        claim_pass: ClaimPassBound,
         liveness_setup: LivenessSetup,
     ) -> Result<(), WorkerError> {
         let RunningChildren {
@@ -2047,8 +2073,11 @@ impl Worker {
         // when it is not held. The stop waits for the longest end write.
         let end_writes =
             self.end_write_bounds(&liveness_setup.ride_through, batcher.statement_bound());
-        let stop_bounds =
-            StopBounds::of_worker(self.profile.profile.drain_timeout.get(), end_writes);
+        let stop_bounds = StopBounds::of_worker(
+            claim_pass,
+            self.profile.profile.drain_timeout.get(),
+            end_writes,
+        );
         tracing::info!(
             worker_stop_bound_s = stop_bounds.worker_stop().as_secs_f64(),
             lock_release_bound_s = stop_bounds.lock_release().as_secs_f64(),
@@ -2512,10 +2541,11 @@ impl Worker {
         })
     }
 
-    /// The bounds of the end writes of this worker: the span of a held end,
-    /// `min(RB, F)` with the regain bound of `ride_through`; the end-write
-    /// statement bound `statement_bound` (`I`); and `F` as the span of the
-    /// one send of an end that is not held. Pure.
+    /// The bounds of the end writes of this worker: the held results budget
+    /// of `ride_through`; the span of a held end, `min(RB, F)` with the
+    /// regain bound of `ride_through`; the end-write statement bound
+    /// `statement_bound` (`I`); and `min(I, F)` as the span of the one send
+    /// of an end that is not held. Pure.
     fn end_write_bounds(
         &self,
         ride_through: &RideThrough,
@@ -2524,9 +2554,13 @@ impl Worker {
         let finalizing_stale_threshold =
             Duration::from_millis(self.app_config.recovery.finalizing_stale_threshold_ms);
         EndWriteBounds {
+            held_results: ride_through.held_results(),
             held_span: HeldSpan::of_config(ride_through.regain_bound(), finalizing_stale_threshold),
             statement_bound,
-            single_send_span: finalizing_stale_threshold,
+            single_send_span: SingleSendSpan::of_config(
+                statement_bound,
+                finalizing_stale_threshold,
+            ),
         }
     }
 
@@ -4118,7 +4152,7 @@ mod tests {
         let beats = at("services.stop_runner_beats().await");
         let release = at("liveness.stop().await;\n        RunningChildren::stop_spawner(spawner)");
         let spawner = at("RunningChildren::stop_spawner(spawner).await");
-        let bounds = at("let stop_bounds =\n            StopBounds::of_worker(");
+        let bounds = at("let stop_bounds = StopBounds::of_worker(\n            claim_pass,");
         let take = at("stop_bounds.lock_release(),\n            )");
         assert!(bounds < take);
         assert!(take < claim_loop);

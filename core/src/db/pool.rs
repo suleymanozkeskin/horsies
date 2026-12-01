@@ -319,6 +319,15 @@ impl PoolDeadlines {
         }
     }
 
+    fn worker_parent_work_bound(&self) -> Duration {
+        match self.loop_work {
+            LoopWork::NoLoops => self.checkout_wait,
+            LoopWork::WorkerParent {
+                runner_heartbeat_interval,
+            } => runner_heartbeat_interval,
+        }
+    }
+
     fn end_write_deadline(&self) -> WorkDeadline {
         match self.loop_work {
             LoopWork::NoLoops => self.caller_work_deadline(),
@@ -766,6 +775,14 @@ impl CorePool {
     /// ([`LoopWork::NoLoops`]).
     pub(crate) fn worker_parent_work_deadline(&self) -> WorkDeadline {
         self.deadlines.worker_parent_work_deadline()
+    }
+
+    /// The bound of the deadline of a unit of the worker parent
+    /// ([`CorePool::worker_parent_work_deadline`]): the runner heartbeat
+    /// interval on a worker pool, the caller-work bound on a pool without
+    /// worker loops.
+    pub(crate) fn worker_parent_work_bound(&self) -> Duration {
+        self.deadlines.worker_parent_work_bound()
     }
 
     /// The deadline of one send of the durable end path that starts now,
@@ -1535,6 +1552,7 @@ mod tests {
             assert_eq!(deadline.class(), DeadlineClass::CallerWork);
             assert_eq!(deadline.bound(), POOL_TIMEOUT);
         }
+        assert_eq!(plan.worker_parent_work_bound(), POOL_TIMEOUT);
     }
 
     #[test]
@@ -1547,6 +1565,7 @@ mod tests {
         let parent = plan.worker_parent_work_deadline();
         assert_eq!(parent.class(), DeadlineClass::WorkerParentWork);
         assert_eq!(parent.bound(), RUNNER_INTERVAL);
+        assert_eq!(plan.worker_parent_work_bound(), RUNNER_INTERVAL);
         let end = plan.end_write_deadline();
         assert_eq!(end.class(), DeadlineClass::EndWrite);
         assert_eq!(end.bound(), RUNNER_INTERVAL);

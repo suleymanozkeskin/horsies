@@ -142,17 +142,19 @@ fn rule(recovery: LivenessRecovery) -> LivenessRule {
 
 /// The values each take of a test worker writes: this build's line, the
 /// regain bound of [`rule`], no outage tolerance, and the lock release bound
-/// of a 300 s drain and the outcome write drain of the default recovery
-/// config with no held end (`F` = 300 s, plus the cancel end).
+/// of the default recovery config with no held end: a claim pass of four
+/// statements of `I` = 30 s plus the cancel end, a 300 s drain, and the
+/// outcome write drain `I` plus the cancel end.
 fn test_record() -> LivenessRecord {
-    use crate::worker::stop_bounds::{lock_release_bound, OutcomeWriteDrain};
+    use crate::worker::stop_bounds::{lock_release_bound, ClaimPassBound, OutcomeWriteDrain};
     LivenessRecord {
         release_line: crate::broker::release_line::RELEASE_LINE,
         regain_bound: Duration::from_secs(60),
         outage_tolerance: Duration::ZERO,
         lock_release_bound: lock_release_bound(
+            ClaimPassBound::of_length(Duration::from_secs(160)),
             Duration::from_secs(300),
-            OutcomeWriteDrain::of_length(Duration::from_secs(310)),
+            OutcomeWriteDrain::of_length(Duration::from_secs(40)),
         ),
     }
 }
@@ -1153,9 +1155,9 @@ async fn a_started_lock_records_the_line_and_the_bounds_of_the_worker() {
             crate::broker::release_line::RELEASE_LINE.as_sql(),
             60_000,
             25_000,
-            // 300 s drain + 30 s outcome write drain + 10 s batcher close +
-            // 22.25 s of the steps after it.
-            362_250,
+            // 160 s claim pass + 300 s drain + 40 s outcome write drain +
+            // 10 s batcher close + 82.5 s of the steps after it.
+            592_500,
         )
     );
     started.running.stop().await;

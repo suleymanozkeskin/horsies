@@ -10,27 +10,36 @@ and there is no migration contract between pre-1.0 versions.
 
 - **The worker stop waits for every end write (breaking for process
   supervisors).** After the pools stop, the stop waits for the end writes
-  for the outcome write drain, in place of a fixed 30 s: the longer of
-  `finalizing_stale_threshold_ms` and `runner_heartbeat_interval_ms`, plus
-  10 s for the cancel of the last statement. Each end write stops by itself
+  for the outcome write drain, in place of a fixed 30 s: the longer of the
+  end-write span of a held end (the smaller of the regain bound and
+  `finalizing_stale_threshold_ms`) and `runner_heartbeat_interval_ms`, plus
+  10 s for the cancel of the last statement; with no outage tolerance,
+  `runner_heartbeat_interval_ms` plus 10 s. Each end write stops by itself
   within it: a held end at the end of its end-write span, and an end that is
-  not held after its one send, which for a plain success can wait in the
-  finalize batcher queue until `finalizing_stale_threshold_ms` after its
-  read. So a database outage during a stop no longer drops a held end with
-  no settlement. A write still running after the drain is cancelled, and
-  each cancelled end write is logged with its task; when an end whose write
-  did not settle is among them, the stop logs a defect at error level. The
-  finalize batcher close keeps 10 s, the cancel end of a statement. The lock
-  release bound that each worker records in its liveness row is
-  `drain_timeout` + the outcome write drain + 10 s + 82.5 s (the handler
-  child stop with its two kill waits, the stop of the two watchdogs and two
-  lock statements); the worker stop bound adds 30 s for the reap of the
-  children. The worker logs both at start. Set the stop grace of the process
-  supervisor (for example Kubernetes `terminationGracePeriodSeconds`) to at
-  least the worker stop bound: 732.5 s with the default `drain_timeout` and
-  recovery config. Breaking (Rust): `worker::worker::OUTCOME_WRITE_DRAIN` is
-  removed, and `finalize_batch::stop::drain_then_close` and
-  `OutcomeWritesStopped` are no longer public.
+  not held after its one send. That one send must start and end within the
+  smaller of `runner_heartbeat_interval_ms` and
+  `finalizing_stale_threshold_ms` after the end is read: a plain success
+  that waits longer in the finalize batcher queue is answered as not sent,
+  and stale recovery ends its row. So a database outage during a stop no
+  longer drops a held end with no settlement. A write still running after
+  the drain is cancelled, and each cancelled end write is logged with its
+  task; when an end whose write did not settle is among them, the stop logs
+  a defect at error level. The finalize batcher close keeps 10 s, the cancel
+  end of a statement. The lock release bound that each worker records in
+  its liveness row is the claim pass that runs at the stop (each of its
+  statements within `runner_heartbeat_interval_ms` + 10 s: four statements
+  for a claim budget up to 1,000 tasks) + `drain_timeout` + the outcome
+  write drain + 10 s + 82.5 s (the handler child stop with its two kill
+  waits, the stop of the two watchdogs and two lock statements); the worker
+  stop bound adds 30 s for the reap of the children. The worker logs both
+  at start. Set the stop grace of the process supervisor (for example
+  Kubernetes `terminationGracePeriodSeconds`) to at least the worker stop
+  bound. With the default `drain_timeout` and recovery config it is 622.5 s
+  with no outage tolerance, 687.5 s with a 60 s tolerance on one host, and
+  at most 742.5 s for any tolerance. Breaking (Rust):
+  `worker::worker::OUTCOME_WRITE_DRAIN` is removed, and
+  `finalize_batch::stop::drain_then_close` and `OutcomeWritesStopped` are no
+  longer public.
 
 - **Core: migration locking.** Each migration declares how it locks the
   tables that a live worker uses: `Online` (catalog changes, new functions

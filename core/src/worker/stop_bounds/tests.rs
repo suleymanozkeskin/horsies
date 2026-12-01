@@ -83,6 +83,13 @@ fn with_outage(profile: Profile, outage: OutageTolerance) -> Profile {
 }
 
 fn ride_through(profile: &Profile) -> RideThrough {
+    resolved_ride_through(profile).expect("a test profile within its outage maximum")
+}
+
+/// The ride-through of `profile`, or the refusal of its tolerance.
+fn resolved_ride_through(
+    profile: &Profile,
+) -> Result<RideThrough, crate::core::config::RecoveryConfigError> {
     let recovery = RecoveryConfig {
         runner_heartbeat_interval_ms: profile.interval_s * 1_000,
         running_stale_threshold_ms: profile.window_s * 2 * 1_000,
@@ -96,22 +103,42 @@ fn ride_through(profile: &Profile) -> RideThrough {
         &recovery,
         seconds(profile.connect_bound_s),
     )
-    .expect("a test profile within its outage maximum")
 }
 
 /// The end writes of a worker of `profile`, as `Worker::serve` derives
-/// them: the held span `min(RB, F)`, `I` and `F`.
+/// them: the held results budget, the held span `min(RB, F)`, `I` and the
+/// single send span `min(I, F)`.
 fn end_writes(profile: &Profile) -> EndWriteBounds {
     let finalizing = seconds(profile.finalizing_s);
+    let statement_bound = seconds(profile.interval_s);
+    let ride_through = ride_through(profile);
     EndWriteBounds {
-        held_span: HeldSpan::of_config(ride_through(profile).regain_bound(), finalizing),
-        statement_bound: seconds(profile.interval_s),
-        single_send_span: finalizing,
+        held_results: ride_through.held_results(),
+        held_span: HeldSpan::of_config(ride_through.regain_bound(), finalizing),
+        statement_bound,
+        single_send_span: SingleSendSpan::of_config(statement_bound, finalizing),
     }
 }
 
+/// The claim budget of the test workers: below the chunk size of the settle
+/// and of the return of a pass, so a pass has at most four statements.
+const TEST_CLAIM_BUDGET: usize = 16;
+
+/// The claim pass bound of a worker of `profile`, as `Worker::run` derives
+/// it: units of parent work of one runner heartbeat interval (`I`).
+fn claim_pass(profile: &Profile) -> ClaimPassBound {
+    ClaimPassBound::of_worker(
+        NonZeroUsize::new(TEST_CLAIM_BUDGET).expect("a claim budget above zero"),
+        seconds(profile.interval_s),
+    )
+}
+
 fn stop_bounds(profile: &Profile) -> StopBounds {
-    StopBounds::of_worker(seconds(profile.drain_timeout_s), end_writes(profile))
+    StopBounds::of_worker(
+        claim_pass(profile),
+        seconds(profile.drain_timeout_s),
+        end_writes(profile),
+    )
 }
 
 /// One row of the table of values: the held span, the outcome write drain,
@@ -144,80 +171,146 @@ fn the_steps_after_the_batcher_close_are_bounded_by_each_step() {
     );
 }
 
+/// A claim pass of a budget up to the chunk size runs at most four
+/// statements, each within `I` + `E`; a larger budget adds one settle and
+/// one return statement per chunk.
+#[test]
+fn a_claim_pass_is_bounded_by_each_of_its_statements() {
+    let bound = |budget: usize, interval_s: u64| {
+        ClaimPassBound::of_worker(
+            NonZeroUsize::new(budget).expect("a claim budget above zero"),
+            seconds(interval_s),
+        )
+        .get()
+    };
+    assert_eq!(bound(1, 1), seconds(44));
+    assert_eq!(bound(16, 30), seconds(160));
+    assert_eq!(bound(MAX_SETTLED_CLAIMS, 30), seconds(160));
+    assert_eq!(bound(MAX_SETTLED_CLAIMS + 1, 30), seconds(240));
+    assert_eq!(MAX_SETTLED_CLAIMS, MAX_RELEASED_CLAIMS);
+}
+
 /// The fast profile (`T` = 8 s, `I` = 1 s, `F` = 30 s, a 10 s drain): the
-/// single send of an end that is not held may wait in the batcher queue
-/// until `F`, so the drain is `F` + `E` = 40 s.
+/// held span `min(RB, F)` = 25 s sets the drain, 35 s; the claim pass is
+/// 4 × (1 s + 10 s) = 44 s.
 #[test]
 fn the_fast_profile() {
     assert_row(
         &with_outage(FAST, tolerate(8)),
         25_000,
-        40_000,
-        142_500,
-        172_500,
+        35_000,
+        181_500,
+        211_500,
     );
 }
 
+/// With no outage tolerance no end is held: the drain is `I` + `E`.
 #[test]
 fn the_fast_profile_with_no_outage_tolerance() {
-    assert_row(&FAST, 17_000, 40_000, 142_500, 172_500);
+    assert_row(&FAST, 17_000, 11_000, 157_500, 187_500);
 }
 
-/// Default bounds, one host (`T` = 60 s): span 95 s, `F` = 300 s.
+/// Default bounds, one host (`T` = 60 s): span 95 s, drain 105 s; the claim
+/// pass is 4 × (30 s + 10 s) = 160 s.
 #[test]
 fn default_bounds_with_one_host() {
     assert_row(
         &with_outage(DEFAULT_ONE_HOST, tolerate(60)),
         95_000,
-        310_000,
-        702_500,
-        732_500,
+        105_000,
+        657_500,
+        687_500,
     );
 }
 
-/// Default bounds, two hosts: the span grows to 115 s; `F` still sets the
-/// drain.
+/// Default bounds, two hosts: the span grows to 115 s, and the drain with
+/// it.
 #[test]
 fn default_bounds_with_two_hosts() {
     let profile = Profile {
         connect_bound_s: 20,
         ..with_outage(DEFAULT_ONE_HOST, tolerate(60))
     };
-    assert_row(&profile, 115_000, 310_000, 702_500, 732_500);
+    assert_row(&profile, 115_000, 125_000, 677_500, 707_500);
 }
 
+/// Default bounds with no outage tolerance: the drain is `I` + `E` = 40 s.
 #[test]
 fn default_bounds_with_no_outage_tolerance() {
-    assert_row(&DEFAULT_ONE_HOST, 35_000, 310_000, 702_500, 732_500);
+    assert_row(&DEFAULT_ONE_HOST, 35_000, 40_000, 592_500, 622_500);
 }
 
-/// Each term of the drain sets it when it is the longest: the held span,
-/// `I` (a statement bound longer than `F`) and `F`.
+/// While stale RUNNING recovery is on, a worker takes no tolerance whose
+/// held span exceeds half of the running stale threshold (150 s at default
+/// bounds). So with default bounds the worker stop bound is at most 742.5 s,
+/// whatever the tolerance and the host count. The largest span is 140 s
+/// with one host (the beat window caps the tolerance at 105 s) and 150 s
+/// with two.
+#[test]
+fn the_worker_stop_bound_at_default_bounds_is_at_most_742_5_s_for_any_tolerance() {
+    let mut largest_spans = Vec::new();
+    for connect_bound_s in [10, 20, 30] {
+        let mut largest = Duration::ZERO;
+        for outage_s in 1..=300 {
+            let profile = Profile {
+                connect_bound_s,
+                ..with_outage(DEFAULT_ONE_HOST, tolerate(outage_s))
+            };
+            let Ok(_taken) = resolved_ride_through(&profile) else {
+                continue;
+            };
+            let span = end_writes(&profile).held_span.get();
+            assert!(span <= seconds(150), "{connect_bound_s} s, {outage_s} s");
+            assert!(stop_bounds(&profile).worker_stop() <= millis(742_500));
+            largest = largest.max(span);
+        }
+        largest_spans.push(largest);
+    }
+    assert_eq!(
+        largest_spans,
+        vec![seconds(140), seconds(150), seconds(150)]
+    );
+}
+
+/// Each term of the drain sets it when it is the longest: the held span or
+/// `I` (a statement bound longer than the span). With no held results
+/// budget the held span is not a term. The single send span never sets it:
+/// it is at most `I`.
 #[test]
 fn the_drain_is_the_longest_end_write_bound_plus_the_cancel_end() {
-    let drain = |held_span_s: u64, statement_s: u64, single_send_s: u64| {
+    let budget = ResolvedHeldResults::Budget(
+        crate::core::config::HeldResultsBudget::new(ByteSize::from_mebibytes(256))
+            .expect("a budget in its bound"),
+    );
+    let drain = |held_results: ResolvedHeldResults, held_span_s: u64, statement_s: u64| {
         OutcomeWriteDrain::of_end_writes(EndWriteBounds {
+            held_results,
             held_span: HeldSpan::of_config(seconds(held_span_s), seconds(held_span_s)),
             statement_bound: seconds(statement_s),
-            single_send_span: seconds(single_send_s),
+            single_send_span: SingleSendSpan::of_config(seconds(statement_s), seconds(300)),
         })
         .get()
     };
-    assert_eq!(drain(95, 30, 300), seconds(310));
-    assert_eq!(drain(20, 60, 20), seconds(70));
-    assert_eq!(drain(120, 30, 100), seconds(130));
+    assert_eq!(drain(budget, 95, 30), seconds(105));
+    assert_eq!(drain(budget, 20, 60), seconds(70));
+    assert_eq!(drain(ResolvedHeldResults::NotHeld, 95, 30), seconds(40));
     assert_eq!(WORST_END_AFTER_DEADLINE, seconds(10));
 }
 
-/// The lock release bound adds the pool drain, the outcome write drain,
-/// the batcher close and `K`; the worker stop bound adds the spawner stop.
+/// The lock release bound adds the claim pass, the pool drain, the outcome
+/// write drain, the batcher close and `K`; the worker stop bound adds the
+/// spawner stop.
 #[test]
 fn the_stop_bounds_add_the_steps_of_the_stop_in_order() {
     let drain = OutcomeWriteDrain::of_length(seconds(40));
-    let release = lock_release_bound(seconds(10), drain);
+    let release = lock_release_bound(ClaimPassBound::of_length(seconds(7)), seconds(10), drain);
     assert_eq!(
         release,
-        seconds(10) + seconds(40) + FINALIZE_BATCH_CLOSE_TIMEOUT + STOP_STEPS_AFTER_BATCHER_CLOSE
+        seconds(7)
+            + seconds(10)
+            + seconds(40)
+            + FINALIZE_BATCH_CLOSE_TIMEOUT
+            + STOP_STEPS_AFTER_BATCHER_CLOSE
     );
     assert_eq!(worker_stop_bound(release), release + SPAWNER_STOP_WAIT);
     assert_eq!(FINALIZE_BATCH_CLOSE_TIMEOUT, WORST_END_AFTER_DEADLINE);
@@ -226,9 +319,10 @@ fn the_stop_bounds_add_the_steps_of_the_stop_in_order() {
 #[test]
 fn the_boot_line_names_the_stop_grace() {
     let line = stop_bounds(&with_outage(DEFAULT_ONE_HOST, tolerate(60))).boot_line();
-    assert!(line.contains("ends within 732.50s"), "{line}");
-    assert!(line.contains("stop grace of at least 733s"), "{line}");
-    assert!(line.contains("outcome write drain 310s"), "{line}");
+    assert!(line.contains("ends within 687.50s"), "{line}");
+    assert!(line.contains("stop grace of at least 688s"), "{line}");
+    assert!(line.contains("claim pass 160s"), "{line}");
+    assert!(line.contains("outcome write drain 105s"), "{line}");
 }
 
 // The stop of the outcome writes during an outage, on paused time.
@@ -386,7 +480,8 @@ struct StopRig {
     batcher: FinalizeBatcher<OutageBatchWrite>,
     outage: Outage,
     writes: JoinSet<()>,
-    settled: Arc<Mutex<Vec<(Uuid, Settled)>>>,
+    /// Each end that settled: its task, how, and when.
+    settled: Arc<Mutex<Vec<(Uuid, Settled, Instant)>>>,
 }
 
 impl StopRig {
@@ -440,7 +535,7 @@ impl StopRig {
             settled
                 .lock()
                 .expect("the settled lock is not poisoned")
-                .push((task_id, settled_of(outcome)));
+                .push((task_id, settled_of(outcome), Instant::now()));
         });
         task_id
     }
@@ -450,6 +545,13 @@ impl StopRig {
     }
 
     fn settled(&self) -> Vec<(Uuid, Settled)> {
+        self.settled_at()
+            .into_iter()
+            .map(|(task_id, settled, _at)| (task_id, settled))
+            .collect()
+    }
+
+    fn settled_at(&self) -> Vec<(Uuid, Settled, Instant)> {
         self.settled
             .lock()
             .expect("the settled lock is not poisoned")
@@ -568,40 +670,104 @@ async fn every_held_end_settles_at_a_stop_during_an_outage_longer_than_the_span(
     );
 }
 
-/// Default bounds with no outage tolerance: every end gets one send. Two
-/// plain successes keep both flushers in black-hole statements of `I` + `E`
-/// (40 s); a third waits in the batcher queue for a flusher and gets its
-/// one send after them, 80 s after its read. The drain covers that wait
-/// (`F` + `E`), so the third end settles too: a drain of `I` + `E` would
-/// cancel it before its one send ended.
+/// Default bounds with no outage tolerance (`I` = 30 s, drain `I` + `E` =
+/// 40 s): every end gets one send. Two plain successes keep both flushers
+/// in black-hole statements of `I` + `E`; three more wait behind them in the
+/// batcher queue. Their one send must start and end within `I` of the
+/// read: the queue answers each as not sent once its span ended, at the
+/// first take after it. Every end settles within the drain, and the drain
+/// cancels nothing.
 #[tokio::test(start_paused = true)]
-async fn a_single_send_that_waits_in_the_batcher_queue_settles_within_the_drain() {
+async fn unheld_rows_behind_statements_past_their_span_are_answered_not_sent() {
     let profile = DEFAULT_ONE_HOST;
+    let statement_bound = end_writes(&profile).statement_bound;
     let mut rig = StopRig::new(&profile, 3_600);
-    let mut read = Vec::new();
+    let mut in_statements = Vec::new();
+    for _ in 0..TEST_FLUSHERS {
+        in_statements.push(rig.read_end(EndKind::PlainSuccess));
+        settle().await;
+    }
+    let mut queued = Vec::new();
     for _ in 0..3 {
-        read.push(rig.read_end(EndKind::PlainSuccess));
+        queued.push((rig.read_end(EndKind::PlainSuccess), Instant::now()));
         settle().await;
     }
     tokio::time::sleep(seconds(1)).await;
+    let drain = stop_bounds(&profile).outcome_write_drain();
     let started = Instant::now();
 
-    let stopped = rig.stop(stop_bounds(&profile).outcome_write_drain()).await;
+    let stopped = rig.stop(drain).await;
 
     assert_eq!(stopped.drain, DrainEnd::EveryWriteEnded);
     assert_eq!(stopped.close, CloseReport::FlushersDrained);
-    let settled = rig.settled();
-    assert_eq!(settled.len(), read.len());
     assert!(
-        settled
+        started.elapsed() <= drain.get(),
+        "the stop waited past the drain"
+    );
+    let settled = rig.settled_at();
+    assert_eq!(settled.len(), in_statements.len() + queued.len());
+    for task_id in &in_statements {
+        assert!(
+            settled
+                .iter()
+                .any(|(settled_task, end, _at)| settled_task == task_id
+                    && *end == Settled::SpanEnded(SpanEndState::CommitUnknown)),
+            "{settled:?}"
+        );
+    }
+    for (task_id, read_at) in &queued {
+        let (_, end, at) = settled
             .iter()
-            .all(|(_, end)| *end == Settled::SpanEnded(SpanEndState::CommitUnknown)),
-        "{settled:?}"
-    );
-    assert!(
-        started.elapsed() >= seconds(79),
-        "the third end's one send ended about 80 s after its read"
-    );
+            .find(|(settled_task, _, _)| settled_task == task_id)
+            .expect("every queued end settled");
+        assert_eq!(*end, Settled::SpanEnded(SpanEndState::RowUnchanged));
+        assert!(
+            *at <= *read_at + statement_bound + WORST_END_AFTER_DEADLINE,
+            "a queued end was answered {:?} after its read",
+            at.duration_since(*read_at)
+        );
+    }
+    assert_eq!(rig.ends.ends_in_flight(), 0);
+}
+
+/// The same queue, with the database back while the three rows wait: each
+/// row has less than `I` of its span left at the take, so it is sent alone
+/// with the time it has left, and its one send ends within `I` of its read.
+#[tokio::test(start_paused = true)]
+async fn unheld_rows_behind_statements_are_sent_within_their_span() {
+    let profile = DEFAULT_ONE_HOST;
+    let statement_bound = end_writes(&profile).statement_bound;
+    let mut rig = StopRig::new(&profile, 20);
+    for _ in 0..TEST_FLUSHERS {
+        let _in_statement = rig.read_end(EndKind::PlainSuccess);
+        settle().await;
+    }
+    tokio::time::sleep(seconds(15)).await;
+    let mut queued = Vec::new();
+    for _ in 0..3 {
+        queued.push((rig.read_end(EndKind::PlainSuccess), Instant::now()));
+        settle().await;
+    }
+    let drain = stop_bounds(&profile).outcome_write_drain();
+
+    let stopped = rig.stop(drain).await;
+
+    assert_eq!(stopped.drain, DrainEnd::EveryWriteEnded);
+    assert_eq!(stopped.close, CloseReport::FlushersDrained);
+    let settled = rig.settled_at();
+    for (task_id, read_at) in &queued {
+        let (_, end, at) = settled
+            .iter()
+            .find(|(settled_task, _, _)| settled_task == task_id)
+            .expect("every queued end settled");
+        assert_eq!(*end, Settled::Written);
+        assert!(
+            *at <= *read_at + statement_bound,
+            "a queued end was written {:?} after its read",
+            at.duration_since(*read_at)
+        );
+    }
+    assert_eq!(rig.ends.ends_in_flight(), 0);
 }
 
 /// A write still running when the drain ends is cancelled; while its end
