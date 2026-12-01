@@ -3904,10 +3904,15 @@ fn workflow_settle_ended_node_position() -> usize {
 /// Migration 1017 is the newest link of the chain: it publishes no reader,
 /// declares no index step, admits no client family, locks no table
 /// (`Online`), and its checksum is SHA-384 of its file. Its text names no
-/// schema, holds no transaction control, drops nothing, alters nothing,
-/// replaces nothing and writes no row: it creates one function
-/// (`horsies_workflow_settle_ended_node`). The file list of the harnesses
-/// ends with this file.
+/// schema, holds no transaction control, and no top-level statement drops,
+/// alters, creates a table or an index, or writes a row: it creates one
+/// function (`horsies_workflow_settle_ended_node`) and replaces four in
+/// place with their arguments and results
+/// (`horsies_workflow_phase2_record_raise`, `horsies_start_attempt`,
+/// `horsies_workflow_claimed_tasks_settle`,
+/// `horsies_workflow_task_stop_before_start`). A top-level statement starts
+/// at the first column; the statements of a function body are indented. The
+/// file list of the harnesses ends with this file.
 #[test]
 fn the_settle_of_an_ended_workflow_node_is_the_newest_migration() {
     let chain = embedded_migrations();
@@ -3955,17 +3960,24 @@ fn the_settle_of_an_ended_workflow_node_is_the_newest_migration() {
             !["BEGIN;", "COMMIT;", "ROLLBACK;", "START TRANSACTION;"].contains(&statement.as_str()),
             "the migration holds transaction control: {statement}"
         );
+    }
+    for statement in text
+        .lines()
+        .filter(|line| !line.starts_with("--") && !line.starts_with(' '))
+        .map(str::to_uppercase)
+    {
         for refused in [
             "ALTER ",
             "DROP ",
-            "CREATE OR REPLACE ",
             "CREATE TABLE ",
             "CREATE INDEX ",
             "INSERT ",
+            "UPDATE ",
+            "DELETE ",
         ] {
             assert!(
                 !statement.starts_with(refused),
-                "the migration does more than add its function: {statement}"
+                "the migration does more than create and replace functions: {statement}"
             );
         }
     }
@@ -3975,6 +3987,20 @@ fn the_settle_of_an_ended_workflow_node_is_the_newest_migration() {
             .count(),
         1
     );
+    assert_eq!(text.matches("\nCREATE OR REPLACE FUNCTION ").count(), 4);
+    for replaced in [
+        "horsies_workflow_phase2_record_raise",
+        "horsies_start_attempt",
+        "horsies_workflow_claimed_tasks_settle",
+        "horsies_workflow_task_stop_before_start",
+    ] {
+        assert_eq!(
+            text.matches(&format!("\nCREATE OR REPLACE FUNCTION {replaced}("))
+                .count(),
+            1,
+            "{replaced}"
+        );
+    }
     let files = migration_sql_file_texts();
     assert_eq!(
         files.len(),

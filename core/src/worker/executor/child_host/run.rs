@@ -272,7 +272,7 @@ pub(super) fn exit_for_start_defect(context: &HostContext) -> ! {
 /// |---|---|---|
 /// | `DeadlinePassed` | the expiry of the owned claim | `TaskExpired`, or `ClaimLost` when the expiry is refused |
 /// | `NotHeld`, `LeaseExpired` | none | `ClaimLost` |
-/// | `WorkflowPaused`, `WorkflowCancelled`, `NodeNotLinked` | `horsies_workflow_task_stop_before_start` with the orphan self-heal of the run, one statement that judges the task again: the abandon and node reset, the cancel and node skip, or the orphan cancel | `WorkflowStopped`; a new start after a resume; `TaskExpired`, `OrphanCancelled`, `NodeNotLinked` or `ClaimLost` by what it found |
+/// | `WorkflowPaused`, `WorkflowCancelled`, `WorkflowExpired`, `NodeNotLinked` | `horsies_workflow_task_stop_before_start` with the orphan self-heal of the run, one statement that judges the task again: the abandon and node reset, the cancel and node skip (a CANCELLED or EXPIRED workflow), or the orphan cancel | `WorkflowStopped`; a new start after a resume; `TaskExpired`, `OrphanCancelled`, `NodeNotLinked` or `ClaimLost` by what it found |
 ///
 /// Each write of the path ends by `deadline`, the deadline of the start
 /// attempt.
@@ -304,9 +304,10 @@ async fn after_missed_start(
             }
         }
         StartMiss::NotHeld | StartMiss::LeaseExpired => Ok(claim_lost(facts)),
-        StartMiss::WorkflowPaused | StartMiss::WorkflowCancelled | StartMiss::NodeNotLinked => {
-            stop_for_workflow(context, facts, miss, deadline).await
-        }
+        StartMiss::WorkflowPaused
+        | StartMiss::WorkflowCancelled
+        | StartMiss::WorkflowExpired
+        | StartMiss::NodeNotLinked => stop_for_workflow(context, facts, miss, deadline).await,
     }
 }
 

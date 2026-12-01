@@ -259,11 +259,17 @@ A draining node ends when its task ends:
   the reaper's phase-2 recovery writes the node `FAILED`.
 - A task whose attempt the retry policy retries (for example, a crash with
   `WORKER_CRASHED` in `retry_for`) does not run again. The claim of the retry,
-  or the stop before its start, cancels the task. The reaper's workflow
-  recovery then writes the node `SKIPPED`, with the task's end time as its
-  `completed_at`, within one reaper pass (`check_interval_ms`).
-- A sub-workflow node of a cancelled run is written `SKIPPED` the same way,
-  when its child workflow has ended.
+  the stop before its start, or the start itself stops the task, for a
+  `CANCELLED` and for an `EXPIRED` run. The reaper's workflow recovery then
+  writes the node `SKIPPED`, with the task's end time as its `completed_at`,
+  within one reaper pass (`check_interval_ms`).
+- A task whose result phase-2 recovery cannot apply up to its attempt bound
+  writes the node `FAILED` with `WORKFLOW_RECOVERY_LIMIT_REACHED`. The run
+  keeps its status.
+- A sub-workflow node of a cancelled run ends when its child workflow ends.
+  A `CANCELLED` or `EXPIRED` child writes it `SKIPPED`. A `COMPLETED` or
+  `FAILED` child gives it the child's result, as the parent advance does, and
+  nothing else in the run moves.
 
 **Settled when:** the run reads `CANCELLED` and no node remains `PENDING`,
 `READY`, or `ENQUEUED`. Nodes still `RUNNING` do not block this — draining is

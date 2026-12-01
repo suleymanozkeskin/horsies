@@ -57,8 +57,9 @@ pub struct RecoveryReport {
     pub case2_3_workflow_completed: u32,
     /// Case 4: Orphaned RUNNING workflows with zero workflow_tasks.
     pub case4_orphaned_failed: u32,
-    /// Case 5: RUNNING nodes of CANCELLED or EXPIRED workflows written SKIPPED: the task ended with a workflow
-    /// cancel or its record is past retention, or the child workflow ended.
+    /// Case 5: RUNNING nodes of CANCELLED or EXPIRED workflows settled: written SKIPPED (the task ended with a
+    /// workflow cancel or its record is past retention, or the child workflow was CANCELLED or EXPIRED), or given
+    /// the result of their COMPLETED or FAILED child workflow.
     pub case5_ended_workflow_node_settled: u32,
     /// Non-fatal errors encountered.
     pub errors: u32,
@@ -628,8 +629,13 @@ pub(crate) enum EndedNodeSettle {
     /// The task has no live row, no phase-2 record and no history row (past its retention): the node is SKIPPED
     /// at the statement time.
     SkippedTaskRecordAbsent,
-    /// The child workflow of the sub-workflow node ended: the node is SKIPPED at the child's completion time.
+    /// The child workflow of the sub-workflow node was CANCELLED or EXPIRED: the node is SKIPPED at the child's
+    /// completion time.
     SkippedChildEnded,
+    /// The child workflow of the sub-workflow node was COMPLETED or FAILED: the node has the status, result and
+    /// summary that the parent advance writes (`horsies_workflow_child_node_result`), at the child's completion
+    /// time, with no failure policy and no promotion.
+    ChildResultApplied,
     /// The task is live: the node drains; nothing written.
     TaskLive,
     /// The child workflow of the sub-workflow node is not terminal; nothing written.
@@ -814,15 +820,6 @@ async fn recover_stuck_workflows_in_scope(
     if let Err(error) = end_states {
         return Err(RecoveryPassFailure { report, error });
     }
-    match scope {
-        RecoveryScope::Global { max_rows } => {
-            if let Err(error) = Box::pin(recover_case5(&pass, max_rows, &mut report)).await {
-                return Err(RecoveryPassFailure { report, error });
-            }
-        }
-        // A cancelled or expired tree is never resumed: the tree pass has no case 5.
-        RecoveryScope::WorkflowTree(_) => {}
-    }
     match failure_policy {
         RecoveryFailurePolicy::Count(counting) => {
             match count_over_failure_limit(broker, counting.limit).await {
@@ -835,6 +832,17 @@ async fn recover_stuck_workflows_in_scope(
             }
         }
         RecoveryFailurePolicy::LogOnly => {}
+    }
+    // Case 5 runs after the count: it never writes a RUNNING workflow, so its failure leaves the count of the
+    // workflows over the limit in the report.
+    match scope {
+        RecoveryScope::Global { max_rows } => {
+            if let Err(error) = Box::pin(recover_case5(&pass, max_rows, &mut report)).await {
+                return Err(RecoveryPassFailure { report, error });
+            }
+        }
+        // A cancelled or expired tree is never resumed: the tree pass has no case 5.
+        RecoveryScope::WorkflowTree(_) => {}
     }
 
     if report.total() > 0 {
@@ -1329,7 +1337,8 @@ async fn recover_case5(
             CandidateOutcome::Finished(
                 settled @ (EndedNodeSettle::SkippedTaskCancelled
                 | EndedNodeSettle::SkippedTaskRecordAbsent
-                | EndedNodeSettle::SkippedChildEnded),
+                | EndedNodeSettle::SkippedChildEnded
+                | EndedNodeSettle::ChildResultApplied),
             ) => {
                 report.case5_ended_workflow_node_settled += 1;
                 tracing::debug!(
@@ -1394,6 +1403,7 @@ fn ended_node_settle_of(outcome: String) -> Result<EndedNodeSettle, StepContract
         "SKIPPED_TASK_CANCELLED" => Ok(EndedNodeSettle::SkippedTaskCancelled),
         "SKIPPED_TASK_RECORD_ABSENT" => Ok(EndedNodeSettle::SkippedTaskRecordAbsent),
         "SKIPPED_CHILD_ENDED" => Ok(EndedNodeSettle::SkippedChildEnded),
+        "CHILD_RESULT_APPLIED" => Ok(EndedNodeSettle::ChildResultApplied),
         "TASK_LIVE" => Ok(EndedNodeSettle::TaskLive),
         "CHILD_LIVE" => Ok(EndedNodeSettle::ChildLive),
         "PHASE2_OWED" => Ok(EndedNodeSettle::PhaseTwoOwed),
@@ -2057,6 +2067,7 @@ mod ended_node_settle_tests {
                 EndedNodeSettle::SkippedTaskRecordAbsent,
             ),
             ("SKIPPED_CHILD_ENDED", EndedNodeSettle::SkippedChildEnded),
+            ("CHILD_RESULT_APPLIED", EndedNodeSettle::ChildResultApplied),
             ("TASK_LIVE", EndedNodeSettle::TaskLive),
             ("CHILD_LIVE", EndedNodeSettle::ChildLive),
             ("PHASE2_OWED", EndedNodeSettle::PhaseTwoOwed),

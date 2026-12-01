@@ -2518,11 +2518,10 @@ kind = "LINK"
 cell = "workflow-cancel/crash-while-draining"
 guarantee = "workflow-cancel"
 client = "python"
-runner = "missing"
-id = "py-e2e:test_layer6_workflow_advanced.py"
-requires = []
-kind = "SUITE-GAP"
-note = "Missing suite proof planned in py-e2e:test_layer6_workflow_advanced.py"
+runner = "pytest"
+id = "clients/python/tests/e2e/test_layer6_workflow_advanced.py::test_draining_node_of_a_cancelled_workflow_ends_after_a_worker_crash"
+requires = ["postgres-createdb"]
+kind = "LINK"
 
 # === workflow-limits ===
 

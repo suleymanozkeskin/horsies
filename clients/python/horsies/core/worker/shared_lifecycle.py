@@ -93,7 +93,7 @@ async def _after_missed_start(
     sync function of this name in ``child_runner``: the path ends by the end
     of the start attempt that began at ``attempt_began``."""
     match reason:
-        case 'WORKFLOW_PAUSED' | 'WORKFLOW_CANCELLED' | 'NODE_NOT_LINKED':
+        case 'WORKFLOW_PAUSED' | 'WORKFLOW_CANCELLED' | 'WORKFLOW_EXPIRED' | 'NODE_NOT_LINKED':
             logger.info(
                 f'Blocking task {task_id} execution before start - the start '
                 f'missed with {reason}'

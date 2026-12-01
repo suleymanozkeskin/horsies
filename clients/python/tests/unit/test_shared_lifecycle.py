@@ -327,6 +327,27 @@ class TestMissedStart:
             'orphan_self_heal': True,
         }
 
+    def test_an_expired_workflow_stops_the_task_under_the_claim_fence(self) -> None:
+        """A start that misses with WORKFLOW_EXPIRED takes the stop of a
+        cancelled workflow: one stop call, fenced to the claim generation."""
+        handle = _Handle(
+            starts=[_missed('WORKFLOW_EXPIRED')],
+            stops=[_stopped('CANCELLED', 'APPLIED')],
+        )
+
+        result = _confirm(handle)
+
+        assert result == StoppedBeforeRunning('WORKFLOW_STOPPED')
+        assert handle.names() == [
+            'start_attempt_async',
+            'stop_workflow_task_before_start_async',
+        ]
+        assert _attempt_elapsed_ms(handle.calls[1][2]) == {
+            'worker_id': 'worker-1',
+            'claimed_at': CLAIMED_AT,
+            'orphan_self_heal': True,
+        }
+
     @pytest.mark.parametrize(
         ('orphan_self_heal', 'outcome', 'move_outcome', 'reason'),
         [

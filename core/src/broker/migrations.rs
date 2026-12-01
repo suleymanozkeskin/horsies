@@ -60,7 +60,13 @@
 //!   finalizing marker.
 //!   Version 1017 (`1017_workflow_settle_ended_node.sql`) adds
 //!   `horsies_workflow_settle_ended_node`, the settle of a RUNNING node of a
-//!   CANCELLED or EXPIRED workflow whose task or child workflow has ended.
+//!   CANCELLED or EXPIRED workflow whose task or child workflow has ended. It
+//!   replaces four functions in place with their arguments and results:
+//!   `horsies_workflow_phase2_record_raise` fails the node of a record at the
+//!   attempt bound when its workflow has ended, and `horsies_start_attempt`,
+//!   `horsies_workflow_claimed_tasks_settle` and
+//!   `horsies_workflow_task_stop_before_start` stop a task of an EXPIRED
+//!   workflow as one of a CANCELLED workflow.
 //!
 //! The released text of a migration never changes: a database that applied
 //! another text of it is refused ([`SchemaRefusal::MigrationEdited`]), so a
@@ -818,7 +824,8 @@ const MIGRATION_SOURCES: [MigrationSource; 18] = [
         retired_indexes: &[],
     },
     // The migration adds no column, builds no index and changes no CHECK: it
-    // adds one function, horsies_workflow_settle_ended_node, and writes no
+    // adds one function, horsies_workflow_settle_ended_node, replaces four
+    // functions in place with their arguments and results, and writes no
     // row. Online: no table lock.
     MigrationSource {
         version: LATER_MIGRATION_FILES[16].0,

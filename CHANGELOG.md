@@ -8,25 +8,46 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
-- **Core: a draining node of a cancelled workflow ends (migration 1017).** A
-  workflow cancel leaves a `RUNNING` node running until its task ends. When
-  the retry policy retried that task (for example a crash with
+- **Core: a draining node of a cancelled or expired workflow ends (migration
+  1017).** A workflow cancel leaves a `RUNNING` node running until its task
+  ends. When the retry policy retried that task (for example a crash with
   `WORKER_CRASHED` in `retry_for`), the claim of the retry, or the stop before
   its start, cancelled it and left the node `RUNNING` with no task: no
   recovery case read nodes of a workflow that is not `RUNNING`. A `RUNNING`
   sub-workflow node of a cancelled parent stayed `RUNNING` the same way. The
-  reaper's global workflow pass has a new case: for each such node of a
-  `CANCELLED` or `EXPIRED` workflow, at most 200 per pass, the new function
-  `horsies_workflow_settle_ended_node` writes the node `SKIPPED`, with the
-  end time of its cancelled task, or of its ended child workflow, as
+  reaper's global workflow pass has a new case, after the count of workflows
+  over the recovery failure limit: for each such node of a `CANCELLED` or
+  `EXPIRED` workflow, at most 200 per pass, the new function
+  `horsies_workflow_settle_ended_node` writes the node. A task node, and a
+  sub-workflow node whose child is `CANCELLED` or `EXPIRED`, goes `SKIPPED`,
+  with the end time of its cancelled task, or of its child workflow, as
   `completed_at` (the statement time when the task's record is past its
-  retention). It never writes a node whose task is live, whose child
-  workflow is not terminal, or whose phase-2 record exists. A task that ended
-  with a kind that leaves no such node raises `data_corrupted` (XX001), which
-  the pass logs and counts in the errors of the case, never toward the
-  workflow recovery failure limit. The `workflow_recovery` health snapshot of
-  a worker has the new counter `case5_ended_workflow_node_settled` and the
-  per-case metrics `case5`.
+  retention). A sub-workflow node whose child is `COMPLETED` or `FAILED` gets
+  the status, result and summary that the parent advance writes, at the
+  child's completion time, with no failure policy and no promotion. It never
+  writes a node whose task is live, whose child workflow is not terminal, or
+  whose phase-2 record exists. A task that ended with a kind that leaves no
+  such node raises `data_corrupted` (XX001), which the pass logs and counts
+  in the errors of the case, never toward the workflow recovery failure
+  limit. The `workflow_recovery` health snapshot of a worker has the new
+  counter `case5_ended_workflow_node_settled` and the per-case metrics
+  `case5`; the Python `RecoveryPassRecord` has the new field `case_5`.
+
+  The same migration replaces four functions in place, with the same
+  arguments and results. Phase-2 recovery at its attempt bound on a workflow
+  that has ended (`COMPLETED`, `FAILED`, `CANCELLED` or `EXPIRED`) wrote
+  nothing and read the record again on every pass; it now writes the node
+  `FAILED` with `WORKFLOW_RECOVERY_LIMIT_REACHED`, adds the attempt and
+  quarantines the evidence (`horsies_workflow_phase2_record_raise`, limit
+  outcome `WORKFLOW_ENDED`), and leaves the workflow row as it is. A
+  `PENDING` or `PAUSED` workflow still answers `NOT_RECORDED`. A retried task
+  of an `EXPIRED` workflow ran: the claim-time check
+  (`horsies_workflow_claimed_tasks_settle`) and the stop before start
+  (`horsies_workflow_task_stop_before_start`) now cancel it as a task of a
+  `CANCELLED` workflow, and the start (`horsies_start_attempt`) misses with
+  the new reason `WORKFLOW_EXPIRED` (Rust `StartMiss::WorkflowExpired`,
+  Python `AttemptMissed.reason`), which the worker handles as
+  `WORKFLOW_CANCELLED`.
 
 - **Python: repr and equality of a workflow node stay linear in the chain
   length.** `repr` and `==` of a `TaskNode`, a `SubWorkflowNode` and a

@@ -2260,34 +2260,40 @@ DECLARE
     v_running uuid := '00000000-0000-7000-8000-000000000b01';
     v_paused uuid := '00000000-0000-7000-8000-000000000b02';
     v_cancelled uuid := '00000000-0000-7000-8000-000000000b03';
+    v_expired uuid := '00000000-0000-7000-8000-000000000b05';
     v_claimed timestamptz := now() - interval '1 second';
     v_run_task uuid;
     v_paused_task uuid;
     v_paused_lost uuid;
     v_cancelled_task uuid;
+    v_expired_task uuid;
     v_plain uuid := '00000000-0000-7000-8000-000000000b04';
     v_result text;
 BEGIN
     PERFORM * FROM wft_start1(v_running, 'fail', '[{"idx":0}]');
     PERFORM * FROM wft_start1(v_paused, 'fail', '[{"idx":0},{"idx":1}]');
     PERFORM * FROM wft_start1(v_cancelled, 'fail', '[{"idx":0},{"idx":1,"deps":[0]}]');
+    PERFORM * FROM wft_start1(v_expired, 'fail', '[{"idx":0}]');
     v_run_task := wft_task_of(v_running, 0);
     v_paused_task := wft_task_of(v_paused, 0);
     v_paused_lost := wft_task_of(v_paused, 1);
     v_cancelled_task := wft_task_of(v_cancelled, 0);
+    v_expired_task := wft_task_of(v_expired, 0);
     UPDATE horsies_workflows SET status = 'PAUSED' WHERE id = v_paused;
     UPDATE horsies_workflows SET status = 'CANCELLED', completed_at = now() WHERE id = v_cancelled;
+    UPDATE horsies_workflows SET status = 'EXPIRED', completed_at = now() WHERE id = v_expired;
     PERFORM wft_claim(v_run_task, v_claimed);
     PERFORM wft_claim(v_paused_task, v_claimed);
     PERFORM wft_claim(v_paused_lost, v_claimed - interval '1 second');
     PERFORM wft_claim(v_cancelled_task, v_claimed);
+    PERFORM wft_claim(v_expired_task, v_claimed);
 
     SELECT string_agg(s.disposition, ',' ORDER BY s.position) INTO v_result
     FROM (SELECT r.*, row_number() OVER () AS position
           FROM horsies_workflow_claimed_tasks_settle(
-              ARRAY[v_plain, v_run_task, v_paused_task, v_paused_lost, v_cancelled_task],
-              ARRAY[v_claimed, v_claimed, v_claimed, v_claimed, v_claimed], 'worker-1') AS r) AS s;
-    PERFORM wft_check(v_result = 'DISPATCH,DISPATCH,BLOCKED,BLOCKED,BLOCKED',
+              ARRAY[v_plain, v_run_task, v_paused_task, v_paused_lost, v_cancelled_task, v_expired_task],
+              ARRAY[v_claimed, v_claimed, v_claimed, v_claimed, v_claimed, v_claimed], 'worker-1') AS r) AS s;
+    PERFORM wft_check(v_result = 'DISPATCH,DISPATCH,BLOCKED,BLOCKED,BLOCKED,BLOCKED',
                       'settle: one disposition per input, in input order (' || coalesce(v_result, 'NULL') || ')');
     PERFORM wft_check((SELECT status FROM horsies_tasks WHERE id = v_run_task) = 'CLAIMED'
                       AND (wft_node(v_running, 0)).status = 'ENQUEUED',
@@ -2303,6 +2309,10 @@ BEGIN
                       AND (wft_node(v_cancelled, 0)).status = 'SKIPPED'
                       AND (wft_node(v_cancelled, 0)).completed_at IS NOT NULL,
                       'settle: a claimed task of a CANCELLED workflow is cancelled and its node SKIPPED');
+    PERFORM wft_check(wft_moved(v_expired_task) = 'CANCELLED:WORKFLOW_CANCEL_CLAIM_BATCH'
+                      AND (wft_node(v_expired, 0)).status = 'SKIPPED'
+                      AND (wft_node(v_expired, 0)).completed_at IS NOT NULL,
+                      'settle: a claimed task of an EXPIRED workflow is cancelled and its node SKIPPED');
     SELECT string_agg(r.disposition, ',') INTO v_result
     FROM horsies_workflow_claimed_tasks_settle(ARRAY[]::uuid[], ARRAY[]::timestamptz[], 'worker-1') AS r;
     PERFORM wft_check(v_result IS NULL, 'settle: an empty batch returns no row');
