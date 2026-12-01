@@ -264,9 +264,12 @@ fn the_install_lock_key_is_python_s() {
     assert_eq!(InstallLockPlan::fleet().wait, INSTALL_LOCK_WAIT);
 }
 
+/// A lost install lock can clear: each migration committed with its
+/// bookkeeping row, so the next install reads the state again and runs only
+/// what did not commit. A busy lock can clear when the other installer ends.
 #[test]
-fn a_lost_lock_is_not_retryable_and_a_busy_lock_is() {
-    assert!(!BrokerError::InstallLock(InstallLockFailure::OwnershipLost).is_retryable());
+fn a_lost_lock_and_a_busy_lock_are_retryable() {
+    assert!(BrokerError::InstallLock(InstallLockFailure::OwnershipLost).is_retryable());
     assert!(
         BrokerError::InstallLock(InstallLockFailure::WaitBoundReached {
             waited: INSTALL_LOCK_WAIT,
@@ -856,7 +859,7 @@ fn each_install_error_keeps_its_meaning_as_a_broker_error() {
     ));
     assert!(busy.is_retryable());
     let lost = BrokerError::from(SchemaInstallError::Lock(InstallLockFailure::OwnershipLost));
-    assert!(!lost.is_retryable());
+    assert!(lost.is_retryable());
 
     let timed_out = BrokerError::from(SchemaInstallError::Statement(StatementFailure::NotSent {
         statement: "read_schema_catalog",

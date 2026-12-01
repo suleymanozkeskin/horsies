@@ -53,11 +53,12 @@ pub enum WorkerBootCause {
     StatementPooledUrl,
     /// The session URL does not keep session state (LISTEN gets no NOTIFY).
     SessionNotCapable,
-    /// One attempt of the database start did not end within its bound, and
-    /// no retry was left.
+    /// A check of the database start that runs no DDL did not end within
+    /// its bound, and no retry was left.
     StartTimedOut,
-    /// A database error that can clear, or the partition coverage gate held
-    /// by another process, after the last retry of the start.
+    /// A database error that can clear, the partition coverage gate held by
+    /// another process, or a heartbeat leaf locked by another session, after
+    /// the last retry of the start.
     DatabaseUnavailable,
     /// A database error that does not clear on a retry.
     DatabaseRefused,
@@ -328,7 +329,9 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
         },
         WorkerError::Config(_) | WorkerError::OutageTolerance(_) => WorkerBootCause::ConfigRefused,
         WorkerError::StartTimedOut { .. } => WorkerBootCause::StartTimedOut,
-        WorkerError::CoverageGateBusy { .. } => WorkerBootCause::DatabaseUnavailable,
+        WorkerError::CoverageGateBusy { .. } | WorkerError::HeartbeatLeafBusy { .. } => {
+            WorkerBootCause::DatabaseUnavailable
+        }
         WorkerError::PlacementRefused(_) => WorkerBootCause::PlacementRefused,
         WorkerError::SpawnerStart(_) => WorkerBootCause::SpawnerStartFailed,
         WorkerError::PreloadRefused { .. } => WorkerBootCause::PreloadRefused,
@@ -433,6 +436,14 @@ mod tests {
             ),
             (
                 WorkerError::CoverageGateBusy {
+                    waited: std::time::Duration::from_millis(1_500),
+                    attempts: 4,
+                },
+                WorkerBootCause::DatabaseUnavailable,
+            ),
+            (
+                WorkerError::HeartbeatLeafBusy {
+                    leaf_name: "horsies_heartbeats_2026_11_21_04".to_owned(),
                     waited: std::time::Duration::from_millis(1_500),
                     attempts: 4,
                 },

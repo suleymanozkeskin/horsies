@@ -580,7 +580,7 @@ const STOP_BEFORE_START_OUTCOME: &str =
     "StoppedBeforeStart | ResumedBeforeStart | StopBeforeStartFailed";
 
 const SCHEDULER_START_OUTCOME: &str =
-    "SchedulerStarted | SchedulerStartRefused | SchedulerStartFailed";
+    "SchedulerStarted | SchedulerStopped | SchedulerStartRefused | SchedulerStartFailed";
 const SCHEDULER_TICK_OUTCOME: &str = "SchedulerTicked | SchedulerTickFailed";
 const SCHEDULER_RUN_OUTCOME: &str =
     "SchedulerStopped | SchedulerStartRefused | SchedulerStartFailed";
@@ -590,7 +590,7 @@ const CORE_SCHEDULER_METHODS: &[StubFunction] = &[
         name: "start_async",
         parameters: &[],
         returns: TypeText::FutureOf(SCHEDULER_START_OUTCOME),
-        doc: "Connect, install the schema once per handle, and start the scheduler: the start checks,\nthe client family check and the state start. Writes. A start that completed before\nanswers SchedulerStarted at once.",
+        doc: "Start the scheduler with the core's retries: the start checks, then the connect, the\nschema install once per handle, the client family check and the state start, tried again\nafter a database error that can clear. Writes. A stop request before the start completes\nanswers SchedulerStopped. A start that completed before answers SchedulerStarted at once.",
     },
     StubFunction {
         name: "tick_async",
@@ -2381,7 +2381,7 @@ const RECORD_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SchedulerStartFailed",
-        doc: "The start failed before the state start: the connect, the schema install or the client\nfamily check. No schedule state was written.",
+        doc: "The start failed: the connect, the schema install, the client family check or the state\nstart met an error that does not clear, or an error that can clear after the retry budget\nof the resilience section. A state write whose outcome is unknown may have committed; the\nnext start reads the rows again.",
         constructor: Constructor::NoConstructor,
         properties: &[property("message", "str"), property("retryable", "bool")],
         methods: &[],
@@ -2402,7 +2402,7 @@ const RECORD_CLASSES: &[StubClass] = &[
     },
     StubClass {
         name: "SchedulerStopped",
-        doc: "The run ended at a stop request.",
+        doc: "The run ended at a stop request, or a stop request ended the start before it completed.",
         constructor: Constructor::NoConstructor,
         properties: &[],
         methods: &[],
@@ -2636,7 +2636,7 @@ const MONITORING_CLASSES: &[StubClass] = &[
         constructor: Constructor::NoConstructor,
         properties: &[
             property("slot", "int"),
-            property("cause", "ResourceShortageRecord | Literal['THREAD_START_REFUSED']"),
+            property("cause", "ResourceShortageRecord | Literal['THREAD_START_REFUSED', 'CHILD_POOL_SETUP_FAILED', 'NOT_READY_IN_TIME']"),
             property("detail", "str"),
             property("down_since", "datetime.datetime"),
             property("failed_boots", "int"),

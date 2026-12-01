@@ -143,7 +143,8 @@ node main.ts scheduler --log-level debug
 - The static check of the app runs first, with the schedules. A refusal of the app, of a schedule or of the check interval writes the report on stderr and exits with code 1. Nothing starts.
 - `enabled: false` on the `schedule` section stops the command at its start.
 - Sends stay suppressed in this process until the scheduler starts to serve.
-- `SIGTERM` or `SIGINT` stops the scheduler and exits with code 0. A scheduler run that fails exits with code 1.
+- The start tries again after a database error that can clear, with the backoff of the `resilience` section of the config (no limit by default): a database that is down at the start does not stop the scheduler. A refused schedule, an error that does not clear, or the last error after `databaseRetryMaxAttempts` tries exits with code 1. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/#start).
+- `SIGTERM` or `SIGINT` stops the scheduler, also during the start, and exits with code 0. A scheduler run that fails exits with code 1.
 
 ### `upgrade`
 

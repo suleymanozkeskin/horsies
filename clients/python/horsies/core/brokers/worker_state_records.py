@@ -39,7 +39,9 @@ from horsies._core import (
 )
 from horsies.core.codec.json_io import loads_json
 from horsies.core.models.boot_failure import (
+    ChildPoolSetupFailed,
     ClearableBootCause,
+    NotReadyInTime,
     ResourceShortage,
     ShortageErrno,
     ThreadStartRefused,
@@ -83,13 +85,18 @@ from horsies.core.types.result import Err, Ok
 
 
 def _boot_cause(
-    cause: ResourceShortageRecord | Literal['THREAD_START_REFUSED'],
+    cause: ResourceShortageRecord
+    | Literal['THREAD_START_REFUSED', 'CHILD_POOL_SETUP_FAILED', 'NOT_READY_IN_TIME'],
 ) -> ClearableBootCause:
     match cause:
         case ResourceShortageRecord(errno=errno):
             return ResourceShortage(errno=ShortageErrno(errno))
         case 'THREAD_START_REFUSED':
             return ThreadStartRefused()
+        case 'CHILD_POOL_SETUP_FAILED':
+            return ChildPoolSetupFailed()
+        case 'NOT_READY_IN_TIME':
+            return NotReadyInTime()
         case _ as unreachable:
             assert_never(unreachable)
 

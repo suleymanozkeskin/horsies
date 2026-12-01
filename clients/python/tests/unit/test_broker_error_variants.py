@@ -39,7 +39,6 @@ from horsies.core.brokers.result_types import (
     DatabaseReleaseLineSuperseded,
     DatabaseSyncCallError,
 )
-from horsies.core.cli import _raise_schema_error  # pyright: ignore[reportPrivateUsage]
 from horsies.core.models.payload import PayloadPolicy
 from horsies.core.models.task_send_types import (
     TaskSendAsyncContext,
@@ -384,31 +383,3 @@ class TestResultMapping:
 
         with pytest.raises(AssertionError, match='got ASYNC_CONTEXT'):
             await _handle(broker).get_async()
-
-
-class TestProcessBoundaries:
-    def test_cli_schema_error_with_a_cause_is_chained(self) -> None:
-        cause = ConnectionError('db down')
-        error = DatabaseOperationFailed(
-            code=DatabaseErrorCode.SCHEMA_INIT_FAILED,
-            message='schema init failed',
-            retryable=False,
-            cause=cause,
-        )
-
-        with pytest.raises(RuntimeError, match='schema init failed') as raised:
-            _raise_schema_error(error)
-
-        assert raised.value.__cause__ is cause
-
-    def test_cli_schema_error_without_a_cause_is_not_chained(self) -> None:
-        error = DatabaseReleaseLineNewer(
-            message='release line 2 is older than the database',
-            stored='SETTLED at 3',
-            own_line=2,
-        )
-
-        with pytest.raises(RuntimeError, match='older than the database') as raised:
-            _raise_schema_error(error)
-
-        assert raised.value.__cause__ is None

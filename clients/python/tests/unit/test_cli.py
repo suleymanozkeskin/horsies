@@ -24,7 +24,6 @@ from horsies.core.cli import (
     ProfileNotGiven,
     ProfileUnknown,
     SelectedProfile,
-    _ensure_schema_with_retry,
     _is_file_path,
     _parse_locator,
     _resolve_module_argument,
@@ -56,8 +55,6 @@ from horsies.core.models.worker_profile import (
     WorkerProfile,
 )
 from horsies.core.types.result import Err, Ok
-from horsies.core.brokers.result_types import DatabaseErrorCode, DatabaseOperationFailed
-from horsies.core.models.schema_install import SchemaInstalled
 
 
 # ---------------------------------------------------------------------------
@@ -547,25 +544,6 @@ class TestMainEntrypoint:
 # ---------------------------------------------------------------------------
 
 
-_INSTALLED = Ok(SchemaInstalled(version=1022))
-"""The answer of an app install that ran."""
-
-
-def _make_schema_err(
-    *,
-    retryable: bool = True,
-    message: str = 'db error',
-    exception: Exception | None = None,
-) -> DatabaseOperationFailed:
-    """Build a schema init failure; the cause defaults to a connection error."""
-    return DatabaseOperationFailed(
-        code=DatabaseErrorCode.SCHEMA_INIT_FAILED,
-        message=message,
-        retryable=retryable,
-        cause=exception or ConnectionError(message),
-    )
-
-
 def _make_worker_namespace(
     *,
     module: str = 'my.mod:app',
@@ -630,7 +608,6 @@ def _make_mock_app() -> MagicMock:
     app.registered_task_names = MagicMock(return_value=[])
     app.crash_rules = MagicMock(return_value={})
     app.key_horizons = MagicMock(return_value={})
-    app.install_schema_async = AsyncMock(return_value=_INSTALLED)
 
     # Config sub-objects
     queue_mode = MagicMock()
@@ -676,159 +653,6 @@ def _closing_run_side_effect(
             raise exc()
         raise exc
     return _effect
-
-
-def _make_mock_broker() -> MagicMock:
-    """Build a mock broker with all worker-needed attributes."""
-    broker = MagicMock()
-    broker.config = MagicMock()
-    broker.config.database_url = 'postgresql://localhost/test'
-    broker.close_async = AsyncMock(return_value=Ok(None))
-    return broker
-
-
-# ---------------------------------------------------------------------------
-# _ensure_schema_with_retry
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-class TestEnsureSchemaWithRetry:
-    """Tests for _ensure_schema_with_retry — async retry loop for DB init."""
-
-    async def test_ok_on_first_attempt_returns(self) -> None:
-        # Arrange
-        app = MagicMock()
-        app.install_schema_async = AsyncMock(return_value=_INSTALLED)
-        resilience = WorkerResilienceConfig()
-        logger = logging.getLogger('test')
-
-        # Act — should return without error
-        await _ensure_schema_with_retry(app, resilience, logger)
-
-        # Assert
-        app.install_schema_async.assert_awaited_once()
-
-    async def test_non_retryable_error_raises_immediately(self) -> None:
-        # Arrange
-        err_obj = _make_schema_err(retryable=False, message='fatal error')
-        app = MagicMock()
-        app.install_schema_async = AsyncMock(return_value=Err(err_obj))
-        resilience = WorkerResilienceConfig()
-        logger = logging.getLogger('test')
-
-        # Act / Assert
-        with pytest.raises(RuntimeError, match='fatal error'):
-            await _ensure_schema_with_retry(app, resilience, logger)
-
-        app.install_schema_async.assert_awaited_once()
-
-    @patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock)
-    @patch('horsies.core.cli.random.uniform', autospec=True, return_value=0.0)
-    async def test_retryable_error_max_attempts_exceeded_raises(
-        self,
-        _mock_uniform: MagicMock,
-        _mock_sleep: AsyncMock,
-    ) -> None:
-        # Arrange — max_attempts=2, fails 3 times (attempt 1, 2, then exceeded)
-        err_obj = _make_schema_err(retryable=True, message='transient')
-        app = MagicMock()
-        app.install_schema_async = AsyncMock(return_value=Err(err_obj))
-        resilience = WorkerResilienceConfig(database_retry_max_attempts=2)
-        logger = logging.getLogger('test')
-
-        # Act / Assert
-        with pytest.raises(RuntimeError, match='transient'):
-            await _ensure_schema_with_retry(app, resilience, logger)
-
-        # First call fails (attempt 1) → retries, second call fails (attempt 2) →
-        # retries, third call fails (attempt 3) → exceeds max=2 → raises.
-        # But wait: the logic checks `attempts <= max_attempts` AFTER incrementing.
-        # attempt 1: should_retry = (1 <= 2) = True → sleep → loop
-        # attempt 2: should_retry = (2 <= 2) = True → sleep → loop
-        # attempt 3: should_retry = (3 <= 2) = False → raise
-        assert app.install_schema_async.await_count == 3
-
-    @patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock)
-    @patch('horsies.core.cli.random.uniform', autospec=True, return_value=0.0)
-    async def test_retryable_error_succeeds_on_second_attempt(
-        self,
-        _mock_uniform: MagicMock,
-        _mock_sleep: AsyncMock,
-    ) -> None:
-        # Arrange — fail once, then succeed
-        err_obj = _make_schema_err(retryable=True, message='transient')
-        app = MagicMock()
-        app.install_schema_async = AsyncMock(
-            side_effect=[Err(err_obj), _INSTALLED],
-        )
-        resilience = WorkerResilienceConfig(database_retry_max_attempts=3)
-        logger = logging.getLogger('test')
-
-        # Act
-        await _ensure_schema_with_retry(app, resilience, logger)
-
-        # Assert
-        assert app.install_schema_async.await_count == 2
-        _mock_sleep.assert_awaited_once()
-
-    @patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock)
-    @patch('horsies.core.cli.random.uniform', autospec=True, return_value=0.0)
-    async def test_infinite_retries_succeeds_on_third_attempt(
-        self,
-        _mock_uniform: MagicMock,
-        _mock_sleep: AsyncMock,
-    ) -> None:
-        # Arrange — max_attempts=0 (infinite), fail twice then succeed
-        err_obj = _make_schema_err(retryable=True, message='transient')
-        app = MagicMock()
-        app.install_schema_async = AsyncMock(
-            side_effect=[Err(err_obj), Err(err_obj), _INSTALLED],
-        )
-        resilience = WorkerResilienceConfig(database_retry_max_attempts=0)
-        logger = logging.getLogger('test')
-
-        # Act
-        await _ensure_schema_with_retry(app, resilience, logger)
-
-        # Assert
-        assert app.install_schema_async.await_count == 3
-        assert _mock_sleep.await_count == 2
-
-    @patch('horsies.core.cli.asyncio.sleep', new_callable=AsyncMock)
-    @patch('horsies.core.cli.random.uniform', autospec=True, return_value=0.0)
-    async def test_backoff_delay_capped_at_max_ms(
-        self,
-        _mock_uniform: MagicMock,
-        mock_sleep: AsyncMock,
-    ) -> None:
-        # Arrange — initial=500ms, max=1000ms, so second attempt should be capped
-        # attempt 1: base_ms = min(1000, 500 * 2^0) = 500 → delay_s = 0.5
-        # attempt 2: base_ms = min(1000, 500 * 2^1) = 1000 → delay_s = 1.0
-        # attempt 3: base_ms = min(1000, 500 * 2^2) = 1000 (capped) → delay_s = 1.0
-        err_obj = _make_schema_err(retryable=True, message='transient')
-        app = MagicMock()
-        app.install_schema_async = AsyncMock(
-            side_effect=[Err(err_obj), Err(err_obj), Err(err_obj), _INSTALLED],
-        )
-        resilience = WorkerResilienceConfig(
-            database_retry_initial_ms=500,
-            database_retry_max_ms=1000,
-            database_retry_max_attempts=0,
-        )
-        logger = logging.getLogger('test')
-
-        # Act
-        await _ensure_schema_with_retry(app, resilience, logger)
-
-        # Assert — verify the sleep delays are capped
-        assert mock_sleep.await_count == 3
-        calls = [call.args[0] for call in mock_sleep.call_args_list]
-        # delay_s = base_ms / 1000 (jitter=0 since uniform returns 0)
-        assert calls[0] == pytest.approx(0.5, abs=0.01)
-        assert calls[1] == pytest.approx(1.0, abs=0.01)
-        assert calls[2] == pytest.approx(1.0, abs=0.01)  # capped, not 2.0
 
 
 # ---------------------------------------------------------------------------
@@ -1740,30 +1564,9 @@ class TestSchedulerCommandAdditionalBranches:
 class TestRunSchedulerCoroutine:
     """Cover the inner run_scheduler async body by capturing the coroutine."""
 
-    @patch('horsies.core.cli.Scheduler', autospec=True)
-    @patch('horsies.core.cli.print_banner', autospec=True)
-    @patch('horsies.core.cli.setup_logging', autospec=True)
-    @patch('horsies.core.cli.discover_app', autospec=True)
-    async def test_run_scheduler_coroutine_success(
-        self,
-        mock_discover: MagicMock,
-        _mock_logging: MagicMock,
-        _mock_banner: MagicMock,
-        mock_scheduler_cls: MagicMock,
-    ) -> None:
-        """Capture and run the scheduler coroutine."""
-        # Arrange
-        app = _make_mock_app()
-        broker = _make_mock_broker()
-        app.get_broker.return_value = broker
-        mock_discover.return_value = (app, 'app', 'my.mod', None)
-        args = _make_scheduler_namespace()
-
-        mock_scheduler = MagicMock()
-        mock_scheduler.run_forever = AsyncMock()
-        mock_scheduler.request_stop = MagicMock()
-        mock_scheduler_cls.return_value = mock_scheduler
-
+    @staticmethod
+    def _captured_run(args: argparse.Namespace) -> Any:
+        """The run_scheduler coroutine of ``scheduler_command(args)``, not run."""
         captured_coro: list[Any] = []
 
         def capture_run(coro: Any) -> None:
@@ -1772,21 +1575,41 @@ class TestRunSchedulerCoroutine:
 
         with patch('horsies.core.cli.asyncio.run', side_effect=capture_run):
             scheduler_command(args)
+        [coro] = captured_coro
+        return coro
 
-        # Act
-        await captured_coro[0]
+    @patch('horsies.core.cli.Scheduler', autospec=True)
+    @patch('horsies.core.cli.print_banner', autospec=True)
+    @patch('horsies.core.cli.setup_logging', autospec=True)
+    @patch('horsies.core.cli.discover_app', autospec=True)
+    async def test_the_run_is_the_scheduler_run_with_no_schema_install_of_the_cli(
+        self,
+        mock_discover: MagicMock,
+        _mock_logging: MagicMock,
+        _mock_banner: MagicMock,
+        mock_scheduler_cls: MagicMock,
+    ) -> None:
+        """The core starts the scheduler with its retries: the command installs
+        no schema and builds no broker of its own."""
+        app = _make_mock_app()
+        mock_discover.return_value = (app, 'app', 'my.mod', None)
+        mock_scheduler = MagicMock()
+        mock_scheduler.run_forever = AsyncMock()
+        mock_scheduler.request_stop = MagicMock()
+        mock_scheduler_cls.return_value = mock_scheduler
 
-        # Assert
-        app.install_schema_async.assert_awaited_once()
+        await self._captured_run(_make_scheduler_namespace())
+
         mock_scheduler_cls.assert_called_once_with(app)
         mock_scheduler.run_forever.assert_awaited_once()
+        app.get_broker.assert_not_called()
 
     @patch('horsies.core.cli.asyncio.get_running_loop', autospec=True)
     @patch('horsies.core.cli.Scheduler', autospec=True)
     @patch('horsies.core.cli.print_banner', autospec=True)
     @patch('horsies.core.cli.setup_logging', autospec=True)
     @patch('horsies.core.cli.discover_app', autospec=True)
-    async def test_run_scheduler_signal_handlers_installed_before_schema_init(
+    async def test_a_stop_signal_during_the_run_asks_the_scheduler_to_stop(
         self,
         mock_discover: MagicMock,
         _mock_logging: MagicMock,
@@ -1794,36 +1617,30 @@ class TestRunSchedulerCoroutine:
         mock_scheduler_cls: MagicMock,
         mock_get_loop: MagicMock,
     ) -> None:
-        """SIGTERM/SIGINT handlers are active while scheduler schema init can block."""
+        """SIGTERM and SIGINT handlers are active while the core start runs (it
+        can wait for the database), and each asks the scheduler to stop."""
         app = _make_mock_app()
-        broker = _make_mock_broker()
-        app.get_broker.return_value = broker
         mock_discover.return_value = (app, 'app', 'my.mod', None)
-        args = _make_scheduler_namespace()
-
         fake_loop = MagicMock()
         mock_get_loop.return_value = fake_loop
-
-        async def ensure_schema() -> Any:
-            handled = [call.args[0] for call in fake_loop.add_signal_handler.call_args_list]
-            assert handled == [signal.SIGTERM, signal.SIGINT]
-            return _INSTALLED
-
-        app.install_schema_async = AsyncMock(side_effect=ensure_schema)
         mock_scheduler = MagicMock()
-        mock_scheduler.run_forever = AsyncMock()
+        mock_scheduler.request_stop = MagicMock()
+
+        async def run_forever() -> None:
+            handlers = {
+                call.args[0]: call.args[1]
+                for call in fake_loop.add_signal_handler.call_args_list
+            }
+            assert list(handlers) == [signal.SIGTERM, signal.SIGINT]
+            handlers[signal.SIGTERM]()
+            mock_scheduler.request_stop.assert_called_once_with()
+
+        mock_scheduler.run_forever = AsyncMock(side_effect=run_forever)
         mock_scheduler_cls.return_value = mock_scheduler
 
-        captured_coro: list[Any] = []
+        await self._captured_run(_make_scheduler_namespace())
 
-        def capture_run(coro: Any) -> None:
-            captured_coro.append(coro)
-            raise KeyboardInterrupt
-
-        with patch('horsies.core.cli.asyncio.run', side_effect=capture_run):
-            scheduler_command(args)
-
-        await captured_coro[0]
+        mock_scheduler.run_forever.assert_awaited_once()
 
     @patch('horsies.core.cli.Scheduler', autospec=True)
     @patch('horsies.core.cli.print_banner', autospec=True)
@@ -1836,95 +1653,40 @@ class TestRunSchedulerCoroutine:
         _mock_banner: MagicMock,
         mock_scheduler_cls: MagicMock,
     ) -> None:
-        """Scheduler error inside run_scheduler is logged and re-raised."""
-        # Arrange
+        """A start that failed (the core's last error) or a scheduler error is
+        logged and re-raised; the command exits 1 on it."""
         app = _make_mock_app()
-        broker = _make_mock_broker()
-        app.get_broker.return_value = broker
         mock_discover.return_value = (app, 'app', 'my.mod', None)
-        args = _make_scheduler_namespace()
-
         mock_scheduler = MagicMock()
         mock_scheduler.run_forever = AsyncMock(side_effect=RuntimeError('scheduler boom'))
         mock_scheduler_cls.return_value = mock_scheduler
 
-        captured_coro: list[Any] = []
+        coro = self._captured_run(_make_scheduler_namespace())
 
-        def capture_run(coro: Any) -> None:
-            captured_coro.append(coro)
-            raise KeyboardInterrupt
-
-        with patch('horsies.core.cli.asyncio.run', side_effect=capture_run):
-            scheduler_command(args)
-
-        # Act / Assert
         with pytest.raises(RuntimeError, match='scheduler boom'):
-            await captured_coro[0]
+            await coro
 
     @patch('horsies.core.cli.Scheduler', autospec=True)
     @patch('horsies.core.cli.print_banner', autospec=True)
     @patch('horsies.core.cli.setup_logging', autospec=True)
     @patch('horsies.core.cli.discover_app', autospec=True)
-    async def test_run_scheduler_schema_failure_closes_preflight_broker(
-        self,
-        mock_discover: MagicMock,
-        _mock_logging: MagicMock,
-        _mock_banner: MagicMock,
-        _mock_scheduler_cls: MagicMock,
-    ) -> None:
-        """Scheduler preflight broker is closed if schema init fails."""
-        app = _make_mock_app()
-        broker = _make_mock_broker()
-        err_obj = _make_schema_err(retryable=False, message='fatal')
-        app.install_schema_async = AsyncMock(return_value=Err(err_obj))
-        app.get_broker.return_value = broker
-        mock_discover.return_value = (app, 'app', 'my.mod', None)
-        args = _make_scheduler_namespace()
-
-        captured_coro: list[Any] = []
-
-        def capture_run(coro: Any) -> None:
-            captured_coro.append(coro)
-            raise KeyboardInterrupt
-
-        with patch('horsies.core.cli.asyncio.run', side_effect=capture_run):
-            scheduler_command(args)
-
-        with pytest.raises(RuntimeError, match='fatal'):
-            await captured_coro[0]
-        broker.close_async.assert_awaited_once()
-
-    @patch('horsies.core.cli.Scheduler', autospec=True)
-    @patch('horsies.core.cli.print_banner', autospec=True)
-    @patch('horsies.core.cli.setup_logging', autospec=True)
-    @patch('horsies.core.cli.discover_app', autospec=True)
-    async def test_run_scheduler_constructor_failure_closes_preflight_broker(
+    async def test_run_scheduler_constructor_failure_reraises_with_no_broker(
         self,
         mock_discover: MagicMock,
         _mock_logging: MagicMock,
         _mock_banner: MagicMock,
         mock_scheduler_cls: MagicMock,
     ) -> None:
-        """Scheduler preflight broker is closed if Scheduler construction fails."""
+        """A Scheduler that cannot be built re-raises; no broker was built."""
         app = _make_mock_app()
-        broker = _make_mock_broker()
-        app.get_broker.return_value = broker
         mock_discover.return_value = (app, 'app', 'my.mod', None)
         mock_scheduler_cls.side_effect = RuntimeError('scheduler init failed')
-        args = _make_scheduler_namespace()
 
-        captured_coro: list[Any] = []
-
-        def capture_run(coro: Any) -> None:
-            captured_coro.append(coro)
-            raise KeyboardInterrupt
-
-        with patch('horsies.core.cli.asyncio.run', side_effect=capture_run):
-            scheduler_command(args)
+        coro = self._captured_run(_make_scheduler_namespace())
 
         with pytest.raises(RuntimeError, match='scheduler init failed'):
-            await captured_coro[0]
-        broker.close_async.assert_awaited_once()
+            await coro
+        app.get_broker.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

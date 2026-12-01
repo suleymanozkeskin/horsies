@@ -30,12 +30,10 @@ use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
 use crate::broker::release_line::{LineRole, ReleaseLineRefusal, StoredLine, RELEASE_LINE};
 use crate::broker::stale_recovery::{mark_worker_draining, requeue_own_claims_at_stop, DrainMark};
-use crate::broker::PostgresBroker;
+use crate::broker::{BrokerError, PostgresBroker, SchemaInitializationMode};
 use crate::core::config::app::AppConfig;
 use crate::core::config::worker_profile::{describe_task_limit, SelectedProfile, TaskLimitSetting};
-use crate::core::history::maintenance::coverage::{
-    startup_verdict, CoverageRequest, CoverageSerialization, StartupCoverageOutcome,
-};
+use crate::core::history::maintenance::coverage::{CoverageRequest, StartupCoverageOutcome};
 use crate::db::{
     ChannelName, CheckoutClass, ConnectPlan, ParameterType, PayloadEvent, PayloadFilter,
     PayloadSubscription, Reserve, TypedStatement, WakeEvent, WakeSubscription,
@@ -219,9 +217,12 @@ fn claim_lease(app_config: &AppConfig) -> std::num::NonZeroU32 {
     }
 }
 
-/// Bound of one attempt of the database start steps (Python
-/// `_start_with_resilience_config`: `asyncio.wait_for(self.start(), 30.0)`).
-const START_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The bound of each check of a worker start that runs no DDL: the client
+/// family read, and the release line read of a handle that installs no
+/// schema. The schema install and the coverage pass have no bound of the
+/// start: each of their steps has its own ([`Worker::start_database`]), so
+/// a migration that runs longer than this bound is not cut and retried.
+const START_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How the worker start ended without an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,7 +235,7 @@ enum StartOutcome {
 
 /// How one attempt of the database start steps ([`Worker::start_database`])
 /// ended without an error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum DatabaseStart {
     /// A heartbeat leaf covers the present instant: the worker goes on.
     Ready,
@@ -243,6 +244,11 @@ enum DatabaseStart {
     /// ([`StartupCoverageOutcome::GateBusy`]). The start tries again after a
     /// backoff.
     CoverageGateBusy,
+    /// The startup coverage found the heartbeat leaf `leaf_name` busy on
+    /// each try, and no heartbeat leaf for the present instant
+    /// ([`StartupCoverageOutcome::HeartbeatLeafBusy`]). The start tries
+    /// again after a backoff.
+    HeartbeatLeafBusy { leaf_name: String },
 }
 
 /// Why an attempt of the database start did not start the worker, when the
@@ -251,9 +257,11 @@ enum DatabaseStart {
 enum StartRetryCause {
     /// [`DatabaseStart::CoverageGateBusy`].
     CoverageGateBusy,
-    /// A retryable error, or an attempt over [`START_ATTEMPT_TIMEOUT`]
-    /// ([`WorkerError::StartTimedOut`]). Boxed: the error is large, and this
-    /// value lives only for one retry.
+    /// [`DatabaseStart::HeartbeatLeafBusy`].
+    HeartbeatLeafBusy { leaf_name: String },
+    /// A retryable error, or a check that runs no DDL over
+    /// [`START_CHECK_TIMEOUT`] ([`WorkerError::StartTimedOut`]). Boxed: the
+    /// error is large, and this value lives only for one retry.
     Failed(Box<WorkerError>),
 }
 
@@ -263,12 +271,18 @@ impl StartRetryCause {
     fn into_final_error(self, waited: Duration, attempts: u64) -> WorkerError {
         match self {
             Self::CoverageGateBusy => WorkerError::CoverageGateBusy { waited, attempts },
+            Self::HeartbeatLeafBusy { leaf_name } => WorkerError::HeartbeatLeafBusy {
+                leaf_name,
+                waited,
+                attempts,
+            },
             Self::Failed(error) => *error,
         }
     }
 
     /// The one log line of a retry: an info line for the busy coverage gate,
-    /// which another process holds while it creates the leaves; an error line
+    /// which another process holds while it creates the leaves, and for a
+    /// busy heartbeat leaf, whose lock another session holds; an error line
     /// for an error. `attempt` counts the retries so far.
     fn log_retry(&self, wait: Duration, attempt: u64) {
         match self {
@@ -279,6 +293,14 @@ impl StartRetryCause {
                  the history partitions (coverage_gate_busy). Trying again in {} ms",
                 wait.as_millis(),
             ),
+            Self::HeartbeatLeafBusy { leaf_name } => tracing::info!(
+                attempt,
+                leaf_name = %leaf_name,
+                retry_in_ms = wait.as_millis(),
+                "Worker start waits for the heartbeat leaf {leaf_name}: another session holds \
+                 its lock (heartbeat_leaf_busy). Trying again in {} ms",
+                wait.as_millis(),
+            ),
             Self::Failed(error) => tracing::error!(
                 %error,
                 attempt,
@@ -287,6 +309,22 @@ impl StartRetryCause {
                 wait.as_secs_f64(),
             ),
         }
+    }
+}
+
+/// Run `check`, one check of the worker start that runs no DDL, within
+/// `bound`. A check over the bound is dropped: its connection closes, and
+/// the server rolls back what it did not commit.
+///
+/// Errors: the broker error of the check; [`WorkerError::StartTimedOut`]
+/// when the check did not end within `bound` (retryable).
+async fn bounded_start_check(
+    bound: Duration,
+    check: impl Future<Output = Result<(), BrokerError>>,
+) -> Result<(), WorkerError> {
+    match tokio::time::timeout(bound, check).await {
+        Ok(checked) => Ok(checked?),
+        Err(_elapsed) => Err(WorkerError::StartTimedOut { bound }),
     }
 }
 
@@ -1911,73 +1949,129 @@ impl Worker {
     /// partition coverage of the current period: the database steps of the
     /// worker start. It does not retry.
     ///
+    /// Bounds: no one bound covers the attempt; each step has its own.
+    /// - The schema install of a handle that installs the schema: at most
+    ///   `INSTALL_MAX_ATTEMPTS` (5) runs; in each run the wait for the install
+    ///   lock is at most `INSTALL_LOCK_WAIT` (300 s), each lock wait of a
+    ///   migration is at most the caller work bound of the pool
+    ///   (`pool_timeout_seconds`), and each other statement ends by the
+    ///   deadline of its unit. The text of a migration and its index builds
+    ///   run with no deadline (`run_schema_change`): an index build takes as
+    ///   long as its table needs, and a concurrent index build (`CREATE
+    ///   INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`) first waits, with no
+    ///   bound, for every older transaction of other sessions. The TCP user
+    ///   timeout ends a lost connection. The install ends with the coverage
+    ///   pass of its request, bounded as below.
+    /// - Each check that runs no DDL: `check_bound` ([`START_CHECK_TIMEOUT`]
+    ///   in a start). These are the client family read, and the release line
+    ///   read of a handle that installs no schema.
+    /// - The coverage pass: one worker parent unit for each probe, the gate,
+    ///   the registration and the final publication; for each damaged leaf at
+    ///   most `LEAF_BUSY_ATTEMPTS` (3) tries of one leaf creation deadline
+    ///   (`LEAF_CREATE_LOCK_STEPS` (4) lock waits of `LEAF_CREATE_LOCK_WAIT`
+    ///   (2 s), then one unit of work); at most `LEAF_REPAIR_ROUNDS` (2)
+    ///   rounds.
+    ///
+    /// These constants bound the waits of an attempt, except the wait of a
+    /// concurrent index build for older transactions, which has no bound;
+    /// the work of a migration is bounded only by the progress of the
+    /// server. A stop request ends an attempt at any time
+    /// ([`Worker::start_database_with_resilience`]).
+    ///
     /// Outcomes: `Ready` when a heartbeat leaf covers the present instant;
     /// `CoverageGateBusy` when the startup coverage found the coverage gate
-    /// held by another process and no such leaf. Errors: the schema, family
-    /// and coverage errors of the broker; [`WorkerError::Config`] for every
-    /// other startup coverage refusal (not retryable).
-    async fn start_database(&self) -> Result<DatabaseStart, WorkerError> {
+    /// held by another process and no such leaf; `HeartbeatLeafBusy` when it
+    /// found a heartbeat leaf busy on each try and no such leaf. Errors: the
+    /// schema, family and coverage errors of the broker (the error of a
+    /// heartbeat leaf transaction among them, with its own retry rule);
+    /// [`WorkerError::StartTimedOut`] for a check over `check_bound`;
+    /// [`WorkerError::Config`] for every other startup coverage refusal (not
+    /// retryable).
+    async fn start_database(&self, check_bound: Duration) -> Result<DatabaseStart, WorkerError> {
         // The release line is read once before any migration: a worker of a
         // line that drains or migrates away is refused, and an abandoned
         // advance request of its own line is withdrawn.
-        self.broker
-            .ensure_schema_initialized_as(LineRole::Worker)
-            .await?;
+        self.install_or_check_schema(check_bound).await?;
         // The startup coverage and the reaper's partition maintenance are the
         // worker's maintenance writes. The handle checks its client family
         // once, before the first of them; a database of the other family or
         // with no family row refuses the start, not retryable.
-        self.broker.ensure_client_family_for_write().await?;
+        bounded_start_check(check_bound, self.broker.ensure_client_family_for_write()).await?;
         let declared_periods = self.app_config.retention.registrable_periods();
         let request = CoverageRequest::new(
             self.app_config.retention.history_leaf_horizon_days,
             self.app_config.retention.heartbeat_leaf_horizon_hours,
             &declared_periods,
         )?;
-        let coverage = self
-            .broker
-            .ensure_partition_coverage(&request, CoverageSerialization::Gated)
-            .await?;
-        match startup_verdict(coverage) {
+        match self.broker.ensure_startup_coverage(&request).await? {
             StartupCoverageOutcome::Ready(outcome) => {
                 tracing::info!(outcome = ?outcome, "task-history startup coverage ready");
                 Ok(DatabaseStart::Ready)
             }
             StartupCoverageOutcome::GateBusy(_busy) => Ok(DatabaseStart::CoverageGateBusy),
+            StartupCoverageOutcome::HeartbeatLeafBusy { leaf_name } => {
+                Ok(DatabaseStart::HeartbeatLeafBusy { leaf_name })
+            }
             StartupCoverageOutcome::Refused(outcome) => Err(WorkerError::Config(format!(
                 "task-history startup coverage refused: {outcome:?}"
             ))),
         }
     }
 
-    /// Run [`Worker::start_database`] with each attempt bounded at
-    /// [`START_ATTEMPT_TIMEOUT`]. A busy coverage gate, a timed-out attempt
-    /// and a retryable error are retried with the resilience backoff, each
-    /// wait with one log line ([`StartRetryCause::log_retry`]). A refusal is
+    /// The schema step of the start, as a worker ([`LineRole::Worker`]). A
+    /// handle that installs the schema runs the install with no bound of the
+    /// start: its steps have their own ([`Worker::start_database`]). A handle
+    /// that installs no schema only reads the release line, a check bounded
+    /// by `check_bound`.
+    ///
+    /// Errors: the schema errors of the broker; [`WorkerError::StartTimedOut`]
+    /// for a release line read over `check_bound`.
+    async fn install_or_check_schema(&self, check_bound: Duration) -> Result<(), WorkerError> {
+        let schema = self.broker.ensure_schema_initialized_as(LineRole::Worker);
+        match self.broker.schema_initialization_mode() {
+            SchemaInitializationMode::MigrateAndValidate => Ok(schema.await?),
+            SchemaInitializationMode::ObserveOnly => bounded_start_check(check_bound, schema).await,
+        }
+    }
+
+    /// Run [`Worker::start_database`] until the start ends. A busy coverage
+    /// gate, a busy heartbeat leaf, a check over [`START_CHECK_TIMEOUT`] and
+    /// a retryable error are retried with the resilience backoff, each wait
+    /// with one log line ([`StartRetryCause::log_retry`]). A refusal is
     /// returned at once; so is every refusal of the release line, also the
-    /// retryable one of a line that the database does not admit yet. After the retry budget, a retryable error is
-    /// returned, and a busy gate is [`WorkerError::CoverageGateBusy`]. A stop
-    /// request during a backoff wait ends the start without an error.
+    /// retryable one of a line that the database does not admit yet. After
+    /// the retry budget, a retryable error is returned, a busy gate is
+    /// [`WorkerError::CoverageGateBusy`], and a busy heartbeat leaf is
+    /// [`WorkerError::HeartbeatLeafBusy`]. A stop request during an attempt
+    /// or during a backoff wait ends the start without an error. A stop that
+    /// cuts a running schema change sends a cancel request within
+    /// `CANCEL_REQUEST_BOUND` (`PooledConnection::run_schema_change`): the
+    /// server ends the statement, rolls back the open migration and releases
+    /// its locks, the install lock among them; the next install replaces an
+    /// index build that the stop left invalid. A stop that cuts any other
+    /// statement drops its connection and sends no cancel: the server runs
+    /// that statement to its end, then rolls back its open transaction.
     async fn start_database_with_resilience(&self) -> Result<StartOutcome, WorkerError> {
         let mut backoff = RetryBackoff::from_config(&self.app_config.resilience);
         let first_attempt = std::time::Instant::now();
         loop {
-            let cause = match tokio::time::timeout(START_ATTEMPT_TIMEOUT, self.start_database())
-                .await
-            {
-                Ok(Ok(DatabaseStart::Ready)) => return Ok(StartOutcome::Started),
-                Ok(Ok(DatabaseStart::CoverageGateBusy)) => StartRetryCause::CoverageGateBusy,
+            let attempt = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Ok(StartOutcome::StopRequested),
+                attempt = self.start_database(START_CHECK_TIMEOUT) => attempt,
+            };
+            let cause = match attempt {
+                Ok(DatabaseStart::Ready) => return Ok(StartOutcome::Started),
+                Ok(DatabaseStart::CoverageGateBusy) => StartRetryCause::CoverageGateBusy,
+                Ok(DatabaseStart::HeartbeatLeafBusy { leaf_name }) => {
+                    StartRetryCause::HeartbeatLeafBusy { leaf_name }
+                }
                 // The release line refuses at once, also a line that the
                 // database does not admit yet (retryable for a producer): an
                 // orchestrator restarts the worker after the settle.
-                Ok(Err(
-                    error @ WorkerError::Broker(crate::broker::BrokerError::ReleaseLine(_)),
-                )) => return Err(error),
-                Ok(Err(error)) if !error.is_retryable() => return Err(error),
-                Ok(Err(error)) => StartRetryCause::Failed(Box::new(error)),
-                Err(_elapsed) => StartRetryCause::Failed(Box::new(WorkerError::StartTimedOut {
-                    bound: START_ATTEMPT_TIMEOUT,
-                })),
+                Err(error @ WorkerError::Broker(BrokerError::ReleaseLine(_))) => return Err(error),
+                Err(error) if !error.is_retryable() => return Err(error),
+                Err(error) => StartRetryCause::Failed(Box::new(error)),
             };
             if !backoff.can_retry() {
                 // The first attempt and one attempt after each retry wait.
@@ -5225,16 +5319,42 @@ mod tests {
         assert_eq!(drain_kill_line(Duration::from_secs(30), &[]), None);
     }
 
-    /// A start attempt that does not finish in time is retryable, as in
+    /// A start check that does not finish in time is retryable, as in
     /// Python, where `asyncio.TimeoutError` takes the retry path.
     #[test]
-    fn a_timed_out_start_attempt_is_retryable() {
+    fn a_timed_out_start_check_is_retryable() {
         let error = WorkerError::StartTimedOut {
-            bound: START_ATTEMPT_TIMEOUT,
+            bound: START_CHECK_TIMEOUT,
         };
         assert!(error.is_retryable());
-        assert_eq!(START_ATTEMPT_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(START_CHECK_TIMEOUT, Duration::from_secs(30));
         assert!(!WorkerError::Config("coverage refused".to_owned()).is_retryable());
+    }
+
+    /// A start check that runs no DDL is cut at its bound: a check that
+    /// never ends gives `StartTimedOut` with the bound, and a check that
+    /// ends gives its own result.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_check_over_its_bound_is_cut() {
+        let bound = Duration::from_secs(30);
+        let cut = tokio::time::timeout(
+            bound * 2,
+            bounded_start_check(bound, std::future::pending()),
+        )
+        .await
+        .expect("the check is cut at its bound, before the bound of the test");
+        assert!(
+            matches!(cut, Err(WorkerError::StartTimedOut { bound: cut_at }) if cut_at == bound),
+            "{cut:?}"
+        );
+        assert!(matches!(
+            bounded_start_check(bound, async { Ok(()) }).await,
+            Ok(())
+        ));
+        assert!(matches!(
+            bounded_start_check(bound, async { Err(BrokerError::ListenerClosed) }).await,
+            Err(WorkerError::Broker(BrokerError::ListenerClosed))
+        ));
     }
 
     /// Python `test_worker_helpers.py::test_hard_cap_returns_default_lease`:
@@ -6926,13 +7046,17 @@ mod tests {
         }
     }
 
-    /// A startup coverage refusal other than the busy coverage gate refuses
-    /// the start at once, not retryable: here another session holds the
-    /// creation locks of the current heartbeat leaves, so the leaf creation
-    /// answers `Busy` and no heartbeat leaf covers the present instant. No
+    /// The info line of a start that waits for a busy heartbeat leaf.
+    const HEARTBEAT_LEAF_WAIT_LINE: &str = "Worker start waits for the heartbeat leaf";
+
+    /// A start whose current heartbeat leaves another session keeps locked
+    /// through the whole retry budget, with no current heartbeat leaf, ends
+    /// with `WorkerError::HeartbeatLeafBusy`, retryable: the leaf creation
+    /// answers `Busy` on each try, which can clear, so the start retried it
+    /// (one info line per wait) and did not refuse it as a config error. No
     /// runtime loop starts: no worker state, no heartbeat, no claim.
     #[tokio::test]
-    async fn a_start_refused_at_the_coverage_step_starts_no_runtime_loop() {
+    async fn a_start_whose_heartbeat_leaf_stays_busy_past_the_budget_ends_retryable() {
         let database = FreshDatabase::create().await;
         database.record_family("RUST").await;
         let pending = insert_pending_task(&database.pool).await;
@@ -6943,20 +7067,228 @@ mod tests {
             PostgresBroker::from_test_url(database.pool.url(), crate::ClientFamily::Rust),
             database.config_url.clone(),
         );
+        let capture = crate::test_support::LogCapture::new();
+        let guard = capture.set_default();
 
         let error = refused_run(&worker).await;
+        drop(guard);
 
-        assert!(
-            matches!(&error, WorkerError::Config(detail) if detail.contains("startup coverage refused")),
-            "{error:?}"
+        let WorkerError::HeartbeatLeafBusy {
+            leaf_name,
+            attempts,
+            ..
+        } = &error
+        else {
+            panic!("a heartbeat leaf busy past the budget is HeartbeatLeafBusy: {error:?}");
+        };
+        assert!(leaf_name.starts_with("horsies_heartbeats_"), "{leaf_name}");
+        // `test_app_config`: one retry.
+        assert_eq!(*attempts, 2);
+        assert!(error.is_retryable());
+        let message = error.to_string();
+        assert_eq!(
+            crate::worker::run_end::run_end_of(
+                Err(error),
+                crate::worker::run_end::RunPhase::Starting
+            ),
+            crate::worker::run_end::WorkerRunEnd::BootFailed {
+                cause: crate::worker::run_end::WorkerBootCause::DatabaseUnavailable,
+                message,
+            },
         );
-        assert!(!error.is_retryable());
+        assert_eq!(
+            capture
+                .lines_starting(tracing::Level::INFO, HEARTBEAT_LEAF_WAIT_LINE)
+                .len(),
+            1,
+            "{:?}",
+            capture.events()
+        );
         let after = start_facts(&database.pool, pending).await;
         assert_eq!(after.worker_states, before.worker_states);
         assert_eq!(after.heartbeats, before.heartbeats);
         assert_eq!(after.pending_status, "PENDING");
         assert_eq!(after.pending_claimed_by, None);
         holder.rollback().await.expect("release the leaf locks");
+        drop(worker);
+        database.drop().await;
+    }
+
+    /// A start that finds the current heartbeat leaves locked by another
+    /// session, with no current heartbeat leaf, waits with the resilience
+    /// backoff and logs one info line that names the leaf. The other session
+    /// then releases the locks; the next attempt creates the leaf, and the
+    /// start ends `Started` with no error line.
+    #[tokio::test]
+    #[serial(timing)]
+    async fn a_start_that_finds_the_heartbeat_leaf_busy_starts_once_the_lock_is_released() {
+        use crate::core::config::WorkerResilienceConfig;
+
+        let database = FreshDatabase::create().await;
+        database.record_family("RUST").await;
+        let mut holder = database.pool.begin().await.expect("begin leaf lock holder");
+        hold_current_heartbeat_leaf_locks(&mut holder).await;
+        let worker = worker_with_config(
+            PostgresBroker::from_test_url(database.pool.url(), crate::ClientFamily::Rust),
+            AppConfig {
+                // A wait of at least 0.75 s gives the release time to land
+                // before the second attempt.
+                resilience: WorkerResilienceConfig {
+                    database_retry_initial_ms: 1_000,
+                    database_retry_max_ms: 1_000,
+                    database_retry_max_attempts: 3,
+                    notify_poll_interval_ms: 100,
+                },
+                ..test_app_config(database.config_url.clone())
+            },
+        );
+        let capture = crate::test_support::LogCapture::new();
+        let guard = capture.set_default();
+        let release_after_the_first_wait = async {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while capture
+                .lines_starting(tracing::Level::INFO, HEARTBEAT_LEAF_WAIT_LINE)
+                .is_empty()
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the start did not wait for the heartbeat leaf"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            holder.rollback().await.expect("release the leaf locks");
+        };
+
+        let (started, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(
+                worker.start_database_with_resilience(),
+                release_after_the_first_wait
+            )
+        })
+        .await
+        .expect("the start ends within the bound");
+        drop(guard);
+
+        assert_eq!(
+            started.expect("the start ends without an error"),
+            StartOutcome::Started
+        );
+        let waits = capture.lines_starting(tracing::Level::INFO, HEARTBEAT_LEAF_WAIT_LINE);
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert!(
+            waits[0].message.contains("heartbeat_leaf_busy"),
+            "{waits:?}"
+        );
+        assert!(
+            capture
+                .lines_starting(tracing::Level::ERROR, "Worker start failed")
+                .is_empty(),
+            "{:?}",
+            capture.events()
+        );
+        drop(worker);
+        database.drop().await;
+    }
+
+    /// Takes the install lock in the transaction of `holder`, as another
+    /// installer does. The lock is held until the transaction ends.
+    async fn hold_install_lock(holder: &mut sql::TestTransaction<'_>) {
+        let held: bool = sql::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+            .bind(crate::broker::migrations::install_lock_key())
+            .fetch_one(&mut **holder)
+            .await
+            .expect("hold the install lock");
+        assert!(held, "the install lock is free before the test holds it");
+    }
+
+    /// The client family recorded in `pool`, `None` when no row exists.
+    async fn recorded_family(pool: &TestPool) -> Option<String> {
+        sql::query_scalar("SELECT family FROM horsies_client_family")
+            .fetch_optional(pool)
+            .await
+            .expect("read the family row")
+    }
+
+    /// The schema install of a start has no bound of the start: an install
+    /// that waits for the install lock longer than the bound of the start
+    /// checks still completes its attempt. The database has no family row,
+    /// so the install takes the install lock to write it; another session
+    /// holds that lock for five times the check bound. The attempt waits,
+    /// writes the family row, and is `Ready`.
+    #[tokio::test]
+    async fn the_schema_install_of_a_start_is_not_cut_at_the_start_check_bound() {
+        let database = FreshDatabase::create().await;
+        let mut holder = database
+            .pool
+            .begin()
+            .await
+            .expect("begin install lock holder");
+        hold_install_lock(&mut holder).await;
+        let worker = start_test_worker(
+            PostgresBroker::from_test_url(database.pool.url(), crate::ClientFamily::Rust),
+            database.config_url.clone(),
+        );
+        let check_bound = Duration::from_millis(200);
+        let release_after_the_bound = async {
+            tokio::time::sleep(check_bound * 5).await;
+            holder.rollback().await.expect("release the install lock");
+        };
+
+        let (started, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(worker.start_database(check_bound), release_after_the_bound)
+        })
+        .await
+        .expect("the attempt ends within the bound of the test");
+
+        assert_eq!(
+            started.expect("the install waits for the lock and is not cut"),
+            DatabaseStart::Ready
+        );
+        assert_eq!(
+            recorded_family(&database.pool).await.as_deref(),
+            Some("RUST")
+        );
+        drop(worker);
+        database.drop().await;
+    }
+
+    /// A stop request during an attempt of the start ends the start
+    /// `StopRequested` at once: here the install waits for the install lock
+    /// that another session holds. The cut install wrote nothing: no family
+    /// row.
+    #[tokio::test]
+    async fn a_stop_during_a_start_attempt_ends_the_start() {
+        let database = FreshDatabase::create().await;
+        let mut holder = database
+            .pool
+            .begin()
+            .await
+            .expect("begin install lock holder");
+        hold_install_lock(&mut holder).await;
+        let worker = start_test_worker(
+            PostgresBroker::from_test_url(database.pool.url(), crate::ClientFamily::Rust),
+            database.config_url.clone(),
+        );
+        let stop_after_the_attempt_began = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            worker.request_stop();
+        };
+
+        let (started, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                worker.start_database_with_resilience(),
+                stop_after_the_attempt_began
+            )
+        })
+        .await
+        .expect("the stop ends the attempt before the install lock frees");
+
+        assert_eq!(
+            started.expect("a stop ends the start without an error"),
+            StartOutcome::StopRequested
+        );
+        assert_eq!(recorded_family(&database.pool).await, None);
+        holder.rollback().await.expect("release the install lock");
         drop(worker);
         database.drop().await;
     }
@@ -7149,7 +7481,7 @@ mod tests {
         let worker = start_test_worker(broker, main_url);
 
         let started = worker
-            .start_database()
+            .start_database(START_CHECK_TIMEOUT)
             .await
             .expect("the database start uses only the session pool");
         assert_eq!(started, DatabaseStart::Ready);

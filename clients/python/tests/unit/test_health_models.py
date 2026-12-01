@@ -7,7 +7,12 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import TypeAdapter
 
-from horsies.core.models.boot_failure import ResourceShortage, ShortageErrno
+from horsies.core.models.boot_failure import (
+    ChildPoolSetupFailed,
+    NotReadyInTime,
+    ResourceShortage,
+    ShortageErrno,
+)
 from horsies.core.models.class_coverage import (
     ExecutionClassReport,
     StreamWaitNoneDue,
@@ -119,6 +124,33 @@ class TestJsonForm:
         assert TypeAdapter(SlotHealth).dump_python(SlotHealthAllServing(), mode='json') == {
             'kind': 'all_serving',
         }
+
+    def test_a_pool_setup_or_ready_miss_is_written_as_its_text(self) -> None:
+        health = SlotHealthSlotsDown(
+            (
+                DownSlot(
+                    slot=0,
+                    cause=ChildPoolSetupFailed(),
+                    detail='OperationalError: too many connections',
+                    down_since=_AT,
+                    failed_boots=1,
+                ),
+                DownSlot(
+                    slot=1,
+                    cause=NotReadyInTime(),
+                    detail='no ready frame after 120s',
+                    down_since=_AT,
+                    failed_boots=2,
+                ),
+            ),
+        )
+
+        dumped = TypeAdapter(SlotHealth).dump_python(health, mode='json')
+
+        assert [slot['cause'] for slot in dumped['slots']] == [
+            'the child could not set up its database connection pool',
+            'the child was not ready in time',
+        ]
 
     def test_a_report_writes_its_durations_as_seconds(self) -> None:
         report = ExecutionClassReport(

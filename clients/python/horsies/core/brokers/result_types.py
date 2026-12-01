@@ -36,11 +36,11 @@ Where Result stops and exceptions take over (the "stop line"):
 * **Process boundaries** (CLI startup, scheduler startup) -- convert
   ``Err`` to an exception and let the process crash.  These are fatal
   startup failures where no further recovery is possible within the
-  process.  This is intentional, not a gap: the orchestration layer
-  (CLI) already wraps these in retry loops
-  (``_ensure_schema_with_retry``) *before* the service starts.
-  ``error.failure_cause()`` gives the exception to raise ``from``, or
-  ``NoCause()``.
+  process.  This is intentional, not a gap: the core retries the worker
+  start and the scheduler start after a database error that can clear,
+  with the backoff of ``AppConfig.resilience``, *before* the service
+  starts.  ``error.failure_cause()`` gives the exception to raise
+  ``from``, or ``NoCause()``.
 
 * **Workflow start** (``start_workflow_async``, ``start_workflow``) --
   returns ``WorkflowStartResult`` (see ``start_types.py``).  A schema
