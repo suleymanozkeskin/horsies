@@ -9,6 +9,7 @@ test. The caller commits or rolls back; the send never does.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
@@ -793,27 +794,31 @@ def test_a_driver_error_is_a_statement_failure_with_its_sql_state(
 def test_a_serialization_failure_retries_the_whole_transaction(app: Horsies) -> None:
     receipt = _receipt(app)
     key = f"receipt-{uuid4()}"
+    # The startup install of the documented rule: the app's handle registers
+    # the retention class before the caller's snapshot.
+    assert asyncio.run(app.get_broker().ensure_schema_initialized()) == Ok(None)
     with psycopg.connect(DB_URL) as caller:
         caller.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
-        with caller.transaction():
-            _ = caller.execute("SELECT 1")  # takes the snapshot
-            with blocking_transaction(Driver.PSYCOPG) as other:
-                _ = _queued(
-                    receipt.with_options(idempotency_key=key).send_in(
-                        AppTransaction(other, database=DATABASE), order_id=17,
+        with pytest.raises(RolledBack):
+            with caller.transaction():
+                _ = caller.execute("SELECT 1")  # takes the snapshot
+                with blocking_transaction(Driver.PSYCOPG) as other:
+                    _ = _queued(
+                        receipt.with_options(idempotency_key=key).send_in(
+                            AppTransaction(other, database=DATABASE), order_id=17,
+                        )
                     )
-                )
-            match receipt.with_options(idempotency_key=key).send_in(
-                AppTransaction(caller, database=DATABASE), order_id=17,
-            ):
-                case Err(TaskSendInStatementFailed(
-                    sql_state=ServerSqlState(code="40001"),
-                    retry=SendInRetry.WHOLE_TRANSACTION,
-                )):
-                    pass
-                case result:
-                    raise AssertionError(f"a serialization failure gave {result!r}")
-            caller.rollback()
+                match receipt.with_options(idempotency_key=key).send_in(
+                    AppTransaction(caller, database=DATABASE), order_id=17,
+                ):
+                    case Err(TaskSendInStatementFailed(
+                        sql_state=ServerSqlState(code="40001"),
+                        retry=SendInRetry.WHOLE_TRANSACTION,
+                    )):
+                        pass
+                    case result:
+                        raise AssertionError(f"a serialization failure gave {result!r}")
+                raise RolledBack
 
 
 def test_an_app_whose_handle_cannot_reach_the_database_is_handle_connect_failed() -> None:
