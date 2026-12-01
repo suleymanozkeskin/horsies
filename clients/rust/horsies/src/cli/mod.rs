@@ -32,9 +32,12 @@
 //! runner and in each child.
 //!
 //! Exit codes: 0 on an operator stop (`SIGTERM`, `SIGINT`), on a passing
-//! check and on a reset that wrote a new id; 1 on any other end; 2 for
-//! arguments that do not parse or a removed flag; a child exits with the code
-//! of `ChildHostExit`.
+//! check and on a reset that wrote a new id; 82 ("superseded, do not
+//! restart") when `worker` ends superseded by an advance of the release line
+//! or its start meets a database whose line moved past this build
+//! ([`WorkerRunError::exit`]); 1 on any other end; 2 for arguments that do
+//! not parse or a removed flag; a child exits with the code of
+//! `ChildHostExit`.
 
 // The shipped binary's commands (`crate::tools`) log through it too.
 mod installation;
@@ -314,12 +317,21 @@ fn worker_exit(end: Result<crate::WorkerStopped, WorkerRunError>) -> ExitCode {
             | WorkerRunError::ConnectionSettingsRefused { .. }
             | WorkerRunError::RuntimeStartFailed(_)
             | WorkerRunError::BootFailed { .. }
-            | WorkerRunError::Failed { .. }),
+            | WorkerRunError::Failed { .. }
+            | WorkerRunError::Superseded { .. }),
         ) => {
             tracing::error!("{error}");
-            ExitCode::FAILURE
+            ExitCode::from(worker_error_exit_byte(&error))
         }
     }
+}
+
+/// The exit status of a worker run that ended with `error` (no report):
+/// 82 for a superseded line, else 1. Pure.
+fn worker_error_exit_byte(error: &WorkerRunError) -> u8 {
+    let code = error.exit().code();
+    u8::try_from(code)
+        .unwrap_or_else(|_| panic!("the worker exit code {code} is a code of one byte (0 to 255)"))
 }
 
 /// The exit status of a scheduler run, with its log line.
@@ -393,6 +405,62 @@ fn print_report(report: &ValidationReport) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    /// The exit status of each worker end without a report: 82 for a
+    /// superseded run and for a start that a newer or superseding line
+    /// refused; 1 for a start of a line not advanced yet and every other
+    /// failure.
+    #[test]
+    fn a_superseded_worker_exits_82() {
+        use crate::{SupersededReason, WorkerBootCause, WorkerFailCause};
+        let cases = [
+            (
+                WorkerRunError::Superseded {
+                    line: horsies_core::RELEASE_LINE,
+                    reason: SupersededReason::AdvanceRequested,
+                },
+                82,
+            ),
+            (
+                WorkerRunError::Superseded {
+                    line: horsies_core::RELEASE_LINE,
+                    reason: SupersededReason::AdvancedWhileRunning,
+                },
+                82,
+            ),
+            (
+                WorkerRunError::BootFailed {
+                    cause: WorkerBootCause::ReleaseLineNewer,
+                    message: String::new(),
+                },
+                82,
+            ),
+            (
+                WorkerRunError::BootFailed {
+                    cause: WorkerBootCause::ReleaseLineSuperseded,
+                    message: String::new(),
+                },
+                82,
+            ),
+            (
+                WorkerRunError::BootFailed {
+                    cause: WorkerBootCause::ReleaseLineNotYetAdvanced,
+                    message: String::new(),
+                },
+                1,
+            ),
+            (
+                WorkerRunError::Failed {
+                    cause: WorkerFailCause::ClaimFailed,
+                    message: String::new(),
+                },
+                1,
+            ),
+        ];
+        for (error, code) in cases {
+            assert_eq!(worker_error_exit_byte(&error), code, "{error}");
+        }
+    }
+
     use super::*;
 
     fn parse(arguments: &[&str]) -> Result<Cli, clap::Error> {

@@ -502,7 +502,8 @@ const TASK_ROW_END_OUTCOME: &str = "TaskRowEnded | AttemptAlreadyApplied | Attem
 /// `horsies._catalog.workflow_start_errors`, built in Rust.
 const START_WORKFLOW_OUTCOME: &str =
     "WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | \
-     WorkflowStartCommandConflict | WorkflowStartEnqueueFailed";
+     WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | \
+     WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced";
 const START_WORKFLOW_PARAMETERS: &[StubParameter] =
     &[positional("request", "WorkflowStartRequest")];
 const REGISTER_CHILD_SPEC_SOURCE_PARAMETERS: &[StubParameter] = &[positional(
@@ -4207,10 +4208,13 @@ const WORKER_BOOT_CAUSE: &str = "Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSE
      'STATEMENT_POOLED_URL', 'SESSION_NOT_CAPABLE', 'START_TIMED_OUT', 'DATABASE_UNAVAILABLE', \
      'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', \
      'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', \
-     'LISTENER_REFUSED']";
+     'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', \
+     'RELEASE_LINE_NOT_YET_ADVANCED']";
 const WORKER_FAIL_CAUSE: &str = "Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', \
      'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED']";
-const WORKER_RUN_OUTCOME: &str = "WorkerStopped | WorkerBootFailed | WorkerFailed";
+const SUPERSEDED_REASON: &str = "Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']";
+const WORKER_RUN_OUTCOME: &str =
+    "WorkerStopped | WorkerBootFailed | WorkerFailed | WorkerSuperseded";
 
 const PREPARED_WORKER_METHODS: &[StubFunction] = &[
     StubFunction {
@@ -4267,6 +4271,16 @@ const WORKER_CLASSES: &[StubClass] = &[
         properties: &[
             property("cause", WORKER_FAIL_CAUSE),
             property("message", "str"),
+        ],
+        methods: &[],
+    },
+    StubClass {
+        name: "WorkerSuperseded",
+        doc: "An advance superseded the release line of the worker: it stopped claiming and drained.\nline is the release line of this build. horsies worker exits 82 (superseded, do not\nrestart).",
+        constructor: Constructor::NoConstructor,
+        properties: &[
+            property("line", "int"),
+            property("reason", SUPERSEDED_REASON),
         ],
         methods: &[],
     },
@@ -4589,6 +4603,8 @@ const IMPORTS: &[StubImport] = &[
             "WorkflowStartCommandConflict",
             "WorkflowStartEnqueueFailed",
             "WorkflowStartIdConflict",
+            "WorkflowStartReleaseLineAdvanced",
+            "WorkflowStartReleaseLineNotYetAdvanced",
         ],
     },
 ];

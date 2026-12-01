@@ -10,7 +10,7 @@ from typing import Literal, final
 from horsies._catalog.broker_errors import DatabaseCoreEnqueueError, DatabaseInvalidInput, DatabaseInvalidJsonPayload, DatabaseListenerDisabled, DatabaseOperationFailed
 from horsies._catalog.monitoring_errors import MonitoringQueryCoreError, TaskActionCoreError
 from horsies._catalog.workflow_handle_errors import WorkflowHandleDatabaseOperationFailed, WorkflowHandleResumeRecoveryFailed, WorkflowHandleStoredDataInvalid
-from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict
+from horsies._catalog.workflow_start_errors import WorkflowStartCommandConflict, WorkflowStartEnqueueFailed, WorkflowStartIdConflict, WorkflowStartReleaseLineAdvanced, WorkflowStartReleaseLineNotYetAdvanced
 
 
 class CoreError(Exception):
@@ -260,13 +260,13 @@ class CoreHandle:
         on the callback thread for each sub-workflow child that an operation builds. A second
         registration raises RuntimeError. Starts nothing.
         """
-    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed:
+    def start_workflow(self, request: WorkflowStartRequest) -> WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced:
         """Start one workflow. Writes; a caller that leaves does not stop it. The children of its
         sub-workflow roots come from the child spec source. A build that raised (KeyboardInterrupt,
         SystemExit, or an Exception such as SerializationError) rolls the start back and raises it
         again. With no child spec source it raises RuntimeError.
         """
-    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed]:
+    def start_workflow_async(self, request: WorkflowStartRequest) -> asyncio.Future[WorkflowStarted | WorkflowExists | WorkflowStartIdConflict | WorkflowStartCommandConflict | WorkflowStartEnqueueFailed | WorkflowStartReleaseLineAdvanced | WorkflowStartReleaseLineNotYetAdvanced]:
         """The awaitable form of the method above."""
     def resume_workflow(self, workflow_id: uuid.UUID) -> WorkflowResumed | WorkflowNotPaused | WorkflowAbsent | WorkflowHandleDatabaseOperationFailed | WorkflowHandleStoredDataInvalid | WorkflowHandleResumeRecoveryFailed:
         """Resume one workflow tree. Writes; a caller that leaves does not stop it. The child starts
@@ -3856,7 +3856,7 @@ class PreparedWorker:
     logged at ERROR and the worker runs on. host.build_child_spec(request) builds each
     sub-workflow child that a workflow step of the worker starts, on the callback thread.
     """
-    def run(self) -> WorkerStopped | WorkerBootFailed | WorkerFailed:
+    def run(self) -> WorkerStopped | WorkerBootFailed | WorkerFailed | WorkerSuperseded:
         """Build the worker and run it until a stop request or a failure. Main thread only: the
         signal handlers run between wait slices, and there is no total bound. Raises
         NotMainThread off the main thread, RuntimeError for a second run, and, after the run
@@ -3888,7 +3888,7 @@ class WorkerBootFailed:
     cause.
     """
     @property
-    def cause(self) -> Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSED', 'STATEMENT_POOLED_URL', 'SESSION_NOT_CAPABLE', 'START_TIMED_OUT', 'DATABASE_UNAVAILABLE', 'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', 'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', 'LISTENER_REFUSED']: ...
+    def cause(self) -> Literal['SCHEMA_REFUSED', 'CLIENT_FAMILY_REFUSED', 'STATEMENT_POOLED_URL', 'SESSION_NOT_CAPABLE', 'START_TIMED_OUT', 'DATABASE_UNAVAILABLE', 'DATABASE_REFUSED', 'BOOT_ATTEMPTS_EXHAUSTED', 'CHILD_HOOK_FAILED', 'PRELOAD_REFUSED', 'BASELINE_OVER_LIMIT', 'PLACEMENT_REFUSED', 'SPAWNER_START_FAILED', 'CONFIG_REFUSED', 'LISTENER_REFUSED', 'RELEASE_LINE_NEWER', 'RELEASE_LINE_SUPERSEDED', 'RELEASE_LINE_NOT_YET_ADVANCED']: ...
     @property
     def message(self) -> str: ...
 
@@ -3902,6 +3902,18 @@ class WorkerFailed:
     def cause(self) -> Literal['SERVICE_LOOP_DIED', 'RUNNER_HEARTBEAT_LOST', 'POOL_FAILED', 'BASELINE_OVER_LIMIT', 'CLAIM_FAILED']: ...
     @property
     def message(self) -> str: ...
+
+
+@final
+class WorkerSuperseded:
+    """An advance superseded the release line of the worker: it stopped claiming and drained.
+    line is the release line of this build. horsies worker exits 82 (superseded, do not
+    restart).
+    """
+    @property
+    def line(self) -> int: ...
+    @property
+    def reason(self) -> Literal['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING']: ...
 
 
 @final

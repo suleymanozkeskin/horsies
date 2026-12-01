@@ -33,6 +33,7 @@ use super::auth::{
 use super::common::ApiError;
 use super::events::{EventBroadcaster, EventFrames, EventStreamsRefused};
 use super::fleet_metrics::WebFleetMetrics;
+use super::line::LineProbe;
 use super::schema::SchemaProbe;
 use super::spa::{EmbeddedAssets, MonitoringUiConfig};
 use super::task_stats_cache::{ReadCache, TaskStatsCache};
@@ -230,6 +231,7 @@ impl MonitoringHandler {
         ));
         let state = WebState {
             schema_probe: Arc::new(SchemaProbe::new(Arc::clone(&broker))),
+            line_probe: Arc::new(LineProbe::new(Arc::clone(&broker))),
             task_stats_cache: Arc::new(TaskStatsCache::new()),
             task_facets_cache: Arc::new(ReadCache::new()),
             task_breakdown_cache: Arc::new(ReadCache::new()),

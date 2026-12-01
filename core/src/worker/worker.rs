@@ -28,9 +28,7 @@ use crate::broker::claims::{
 };
 use crate::broker::health::WORKER_PING_CHANNEL;
 use crate::broker::process_listener::{default_payload_capacity, fixed_channel};
-use crate::broker::release_line::{
-    LineRole, ReleaseLine, ReleaseLineRefusal, StoredLine, RELEASE_LINE,
-};
+use crate::broker::release_line::{LineRole, ReleaseLineRefusal, StoredLine, RELEASE_LINE};
 use crate::broker::stale_recovery::{mark_worker_draining, requeue_own_claims_at_stop, DrainMark};
 use crate::broker::PostgresBroker;
 use crate::core::config::app::AppConfig;
@@ -93,7 +91,9 @@ use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_b
 use crate::worker::queue_cap_hold::{admit_held_rows, QueueCapHold, StartCheckCaps, StartCount};
 use crate::worker::recovery::{new_reaper_health, spawn_reaper, ReaperHealth};
 use crate::worker::retry::read_stored_options;
-use crate::worker::run_end::{run_end_of, RunPhase, WorkerRunEnd};
+use crate::worker::run_end::{
+    run_end_of, RunPhase, SupersededReason, WorkerRunCompleted, WorkerRunEnd,
+};
 use crate::worker::runner_beats::{
     launch_runner_beats, runner_beat_pool, BeatSender, FailClosedState, FailClosedStop,
     LiveDispatches, RunnerBeatWatch, StaleRunningRecovery,
@@ -1164,40 +1164,64 @@ fn start_drain_mark(broker: &Arc<PostgresBroker>, worker_id: &str) -> DrainMarkW
     }
 }
 
-/// How `serve` ends after its stop.
-#[derive(Debug)]
-enum ServeEnd {
-    /// `serve` returns this result.
-    Return(Result<(), WorkerError>),
-    /// The process ends with [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]: the
-    /// advance to `to` superseded the worker and its stop returned no error.
-    ExitSuperseded { to: ReleaseLine },
-}
-
 /// The end of `serve` for `liveness`, the end of its liveness lock, and
 /// `result`, the result of its stop. Pure.
 ///
 /// - A stop error ends `serve` with that error, whatever the line watch saw.
-/// - A superseded worker with no stop error exits with
-///   [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
+/// - A worker that an advance request of its line superseded, with no stop
+///   error, completes [`WorkerRunCompleted::Superseded`] with
+///   [`SupersededReason::AdvanceRequested`]: its client exits with
+///   [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`] after its own log flush.
+/// - A worker whose line watch saw the database move past its line, and
+///   whose stop ended before the watchdog acted, completes
+///   [`WorkerRunCompleted::Superseded`] with
+///   [`SupersededReason::AdvancedWhileRunning`].
 /// - A worker whose line watch read a line that does not admit it ends with
 ///   the refusal of that line ([`ReleaseLineRefusal::NotYetAdvanced`]), the
 ///   refusal that its start would meet.
-/// - A released lock keeps the stop result.
-fn serve_end(liveness: LivenessEnd, result: Result<(), WorkerError>) -> ServeEnd {
+/// - A released lock keeps the stop result: [`WorkerRunCompleted::Stopped`].
+fn serve_end(
+    liveness: LivenessEnd,
+    result: Result<(), WorkerError>,
+) -> Result<WorkerRunCompleted, WorkerError> {
     match (liveness, result) {
-        (_, Err(error)) => ServeEnd::Return(Err(error)),
-        (LivenessEnd::Superseded { to }, Ok(())) => ServeEnd::ExitSuperseded { to },
-        (LivenessEnd::LineNotAdmitted { stored }, Ok(())) => {
-            ServeEnd::Return(Err(WorkerError::Broker(
-                crate::broker::BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-                    stored: StoredLine::Stage(stored),
-                    own: RELEASE_LINE,
-                }),
-            )))
-        }
-        (LivenessEnd::Released, Ok(())) => ServeEnd::Return(Ok(())),
+        (_, Err(error)) => Err(error),
+        (LivenessEnd::Superseded { .. }, Ok(())) => Ok(WorkerRunCompleted::Superseded {
+            line: RELEASE_LINE,
+            reason: SupersededReason::AdvanceRequested,
+        }),
+        (LivenessEnd::AdvancedWhileRunning { .. }, Ok(())) => Ok(WorkerRunCompleted::Superseded {
+            line: RELEASE_LINE,
+            reason: SupersededReason::AdvancedWhileRunning,
+        }),
+        (LivenessEnd::LineNotAdmitted { stored }, Ok(())) => Err(WorkerError::Broker(
+            crate::broker::BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::Stage(stored),
+                own: RELEASE_LINE,
+            }),
+        )),
+        (LivenessEnd::Released, Ok(())) => Ok(WorkerRunCompleted::Stopped),
     }
+}
+
+/// Log the end of a worker whose release line an advance superseded, with
+/// the line of the database that `liveness` names. Other ends log nothing
+/// here.
+fn log_superseded_end(worker_id: &str, liveness: LivenessEnd) {
+    let target = match liveness {
+        LivenessEnd::Superseded { to } => to.to_string(),
+        LivenessEnd::AdvancedWhileRunning { stored } => stored.to_string(),
+        LivenessEnd::Released | LivenessEnd::LineNotAdmitted { .. } => return,
+    };
+    tracing::warn!(
+        worker_id,
+        release_line = %RELEASE_LINE,
+        target = %target,
+        exit_code = RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+        "the worker of release line {RELEASE_LINE} is superseded ({target}): it stopped and ends \
+         superseded; its client exits with {RELEASE_LINE_SUPERSEDED_EXIT_CODE}; do not restart \
+         it with this build",
+    );
 }
 
 /// Wait for the drain flag write until it ends, at most until its own
@@ -1716,7 +1740,7 @@ impl Worker {
     ///
     /// Convenience wrapper around `run()` that sets up signal handlers
     /// to trigger graceful shutdown on CTRL+C or SIGTERM.
-    pub async fn run_with_signals(&self) -> Result<(), WorkerError> {
+    pub async fn run_with_signals(&self) -> Result<WorkerRunCompleted, WorkerError> {
         let cancel = self.cancel.clone();
         tokio::spawn(async move {
             tokio::signal::ctrl_c().await.ok();
@@ -1964,7 +1988,13 @@ impl Worker {
     /// With a metrics endpoint (`Worker::with_metrics_endpoint`), its
     /// thread starts before every step and stops after the last one, so the
     /// probes answer during the start and the last scrape sees the drain.
-    pub async fn run(&self) -> Result<(), WorkerError> {
+    ///
+    /// Completes [`WorkerRunCompleted::Stopped`] at a stop request, and
+    /// [`WorkerRunCompleted::Superseded`] when an advance of the release line
+    /// superseded the worker and its stop ended clean: the caller exits with
+    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`] after its own log flush. The
+    /// worker never ends the process for that end itself.
+    pub async fn run(&self) -> Result<WorkerRunCompleted, WorkerError> {
         let endpoint = self.endpoint.start();
         let ended = self.run_steps().await;
         endpoint.stop().await;
@@ -1972,7 +2002,7 @@ impl Worker {
     }
 
     /// The steps of [`Worker::run`], from the memory fit to the stop.
-    async fn run_steps(&self) -> Result<(), WorkerError> {
+    async fn run_steps(&self) -> Result<WorkerRunCompleted, WorkerError> {
         // The outage tolerance against this worker's window and session
         // URL: a refusal starts nothing.
         let liveness_setup = self.liveness_setup()?;
@@ -1980,7 +2010,7 @@ impl Worker {
         // `_log_memory_fit`, before the schema step).
         let _logged = log_memory_fit_at_boot(&self.profile);
         let Some(running) = self.start_pools().await? else {
-            return Ok(());
+            return Ok(WorkerRunCompleted::Stopped);
         };
         // Fleet authorization and partition coverage precede every runtime
         // surface: no LISTEN, heartbeat, or claim may race an incomplete
@@ -1991,7 +2021,7 @@ impl Worker {
             Ok(StartOutcome::Started) => {}
             Ok(StartOutcome::StopRequested) => {
                 running.stop_after_failed_start().await;
-                return Ok(());
+                return Ok(WorkerRunCompleted::Stopped);
             }
             Err(error) => {
                 running.stop_after_failed_start().await;
@@ -2450,7 +2480,7 @@ impl Worker {
         batcher: FinalizeBatcher<WorkerPoolSuccessWrite>,
         claims: StopClaims,
         liveness_setup: LivenessSetup,
-    ) -> Result<(), WorkerError> {
+    ) -> Result<WorkerRunCompleted, WorkerError> {
         let RunningChildren {
             children,
             spawner,
@@ -2557,7 +2587,7 @@ impl Worker {
                 }
                 .stop_after_failed_start()
                 .await;
-                return Ok(());
+                return Ok(WorkerRunCompleted::Stopped);
             }
             Err(error) => {
                 RunningChildren {
@@ -2738,30 +2768,8 @@ impl Worker {
         RunningChildren::stop_spawner(spawner).await;
         tracing::info!("Worker stopped");
         let result = Self::stop_result(services, &stops, fatal_claim_error);
-        match serve_end(liveness_end, result) {
-            ServeEnd::Return(result) => result,
-            ServeEnd::ExitSuperseded { to } => self.exit_superseded(to),
-        }
-    }
-
-    /// The end of a worker whose release line an advance superseded, after
-    /// a clean stop: every task ended, its liveness row was ended and its
-    /// lock released. The process ends with
-    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`] ("superseded, do not restart")
-    /// through the worker's [`ProcessExit`]: a build of release line `to`
-    /// replaces it. A stop that ended with an error returns that error
-    /// instead.
-    fn exit_superseded(&self, to: ReleaseLine) -> ! {
-        tracing::warn!(
-            worker_id = %self.worker_id,
-            release_line = %RELEASE_LINE,
-            target_line = %to,
-            exit_code = RELEASE_LINE_SUPERSEDED_EXIT_CODE,
-            "the worker of release line {RELEASE_LINE} is superseded by the advance to {to}: it \
-             drained and exits with {RELEASE_LINE_SUPERSEDED_EXIT_CODE}; do not restart it with \
-             this build",
-        );
-        self.process_exit.end(RELEASE_LINE_SUPERSEDED_EXIT_CODE)
+        log_superseded_end(&self.worker_id, liveness_end);
+        serve_end(liveness_end, result)
     }
 
     /// The result of a stopped worker, the first cause that holds: the
@@ -4765,14 +4773,28 @@ mod tests {
         }
     }
 
-    /// A worker that the line watch superseded exits with 82 only when its
-    /// stop returned no error; a stop error ends it with that error.
+    /// A worker that the line watch superseded completes `Superseded` only
+    /// when its stop returned no error; a stop error ends it with that
+    /// error. The worker never ends the process itself for it: its client
+    /// exits 82 after its log flush.
     #[test]
-    fn a_superseded_worker_exits_with_82_only_after_a_stop_with_no_error() {
-        let to = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1).expect("the next line");
+    fn a_superseded_worker_completes_superseded_only_after_a_stop_with_no_error() {
+        let to = crate::broker::release_line::ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
+            .expect("the next line");
         assert!(matches!(
             serve_end(LivenessEnd::Superseded { to }, Ok(())),
-            ServeEnd::ExitSuperseded { to: target } if target == to
+            Ok(WorkerRunCompleted::Superseded {
+                line: RELEASE_LINE,
+                reason: SupersededReason::AdvanceRequested,
+            })
+        ));
+        let past = crate::broker::release_line::LineStage::Settled { line: to };
+        assert!(matches!(
+            serve_end(LivenessEnd::AdvancedWhileRunning { stored: past }, Ok(())),
+            Ok(WorkerRunCompleted::Superseded {
+                line: RELEASE_LINE,
+                reason: SupersededReason::AdvancedWhileRunning,
+            })
         ));
         let ended = serve_end(
             LivenessEnd::Superseded { to },
@@ -4784,17 +4806,33 @@ mod tests {
         assert!(
             matches!(
                 ended,
-                ServeEnd::Return(Err(WorkerError::ServiceLoopDied {
+                Err(WorkerError::ServiceLoopDied {
                     service: "reaper",
                     ..
-                }))
+                })
             ),
             "{ended:?}"
         );
         assert!(matches!(
             serve_end(LivenessEnd::Released, Ok(())),
-            ServeEnd::Return(Ok(()))
+            Ok(WorkerRunCompleted::Stopped)
         ));
+    }
+
+    /// The stop of a superseded worker returns: the core has no exit of its
+    /// own for it. The serve end calls no process exit.
+    #[test]
+    fn the_serve_end_of_a_superseded_worker_does_not_end_the_process() {
+        let source = include_str!("worker.rs");
+        let serve = &source[source
+            .find("    async fn serve(\n")
+            .expect("serve is defined")..];
+        let serve = &serve[..serve.find("\n    }\n").expect("serve ends")];
+        assert!(
+            !serve.contains("process_exit"),
+            "serve ends the process itself"
+        );
+        assert!(!serve.contains("RELEASE_LINE_SUPERSEDED_EXIT_CODE)"));
     }
 
     /// A worker whose line watch read a line that does not admit it ends
@@ -4803,16 +4841,16 @@ mod tests {
     #[test]
     fn a_worker_whose_line_moved_back_ends_with_the_refusal_of_that_line() {
         let older = crate::broker::release_line::LineStage::Settled {
-            line: ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1)
+            line: crate::broker::release_line::ReleaseLine::from_stored(RELEASE_LINE.as_sql() - 1)
                 .expect("this build's line is above 1"),
         };
         let ended = serve_end(LivenessEnd::LineNotAdmitted { stored: older }, Ok(()));
         match ended {
-            ServeEnd::Return(Err(
+            Err(
                 error @ WorkerError::Broker(crate::broker::BrokerError::ReleaseLine(
                     ReleaseLineRefusal::NotYetAdvanced { stored, own },
                 )),
-            )) => {
+            ) => {
                 assert_eq!(stored, StoredLine::Stage(older));
                 assert_eq!(own, RELEASE_LINE);
                 assert!(!error.is_retryable());
@@ -4826,7 +4864,7 @@ mod tests {
                     cause: "no beat landed".to_owned(),
                 }),
             ),
-            ServeEnd::Return(Err(WorkerError::RunnerHeartbeatLost { .. }))
+            Err(WorkerError::RunnerHeartbeatLost { .. })
         ));
     }
 

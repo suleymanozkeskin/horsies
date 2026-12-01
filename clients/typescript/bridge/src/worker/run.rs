@@ -36,8 +36,8 @@ use horsies_core::worker_manifest::{parse_worker_manifest, WorkerManifest, Worke
 use horsies_core::{
     node_failure_result, run_end_of, subworkflow_load_failed_error, AppConfig, ChildSpecFuture,
     ChildSpecRequest, ChildSpecSource, ChildSpecUnavailable, ClientChildSpec, ClientFamily,
-    ExitDrain, HorsiesError, ProcessExit, RunPhase, Worker, WorkerBootCause, WorkerFailCause,
-    WorkerPlan, WorkerPlanRefused, WorkerRunEnd, WorkerStop, EXIT_DRAIN_BOUND,
+    ExitDrain, HorsiesError, ProcessExit, RunPhase, SupersededReason, Worker, WorkerBootCause,
+    WorkerFailCause, WorkerPlan, WorkerPlanRefused, WorkerRunEnd, WorkerStop, EXIT_DRAIN_BOUND,
 };
 use napi::bindgen_prelude::{BigInt, Object, ToNapiValue};
 use napi::Env;
@@ -375,6 +375,9 @@ pub enum WorkerBootCauseName {
     SpawnerStartFailed,
     ConfigRefused,
     ListenerRefused,
+    ReleaseLineNewer,
+    ReleaseLineSuperseded,
+    ReleaseLineNotYetAdvanced,
 }
 
 impl WorkerBootCauseName {
@@ -396,6 +399,9 @@ impl WorkerBootCauseName {
             WorkerBootCause::SpawnerStartFailed => Self::SpawnerStartFailed,
             WorkerBootCause::ConfigRefused => Self::ConfigRefused,
             WorkerBootCause::ListenerRefused => Self::ListenerRefused,
+            WorkerBootCause::ReleaseLineNewer => Self::ReleaseLineNewer,
+            WorkerBootCause::ReleaseLineSuperseded => Self::ReleaseLineSuperseded,
+            WorkerBootCause::ReleaseLineNotYetAdvanced => Self::ReleaseLineNotYetAdvanced,
         }
     }
 }
@@ -410,6 +416,24 @@ pub enum WorkerFailCauseName {
     PoolFailed,
     BaselineOverLimit,
     ClaimFailed,
+}
+
+/// Why a running worker was superseded, as the core names it.
+#[napi(string_enum = "UPPER_SNAKE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupersededReasonName {
+    AdvanceRequested,
+    AdvancedWhileRunning,
+}
+
+impl SupersededReasonName {
+    /// The name of the core's reason. Pure.
+    fn of(reason: SupersededReason) -> Self {
+        match reason {
+            SupersededReason::AdvanceRequested => Self::AdvanceRequested,
+            SupersededReason::AdvancedWhileRunning => Self::AdvancedWhileRunning,
+        }
+    }
 }
 
 impl WorkerFailCauseName {
@@ -446,6 +470,13 @@ pub enum WorkerRunEnded {
         cause: WorkerFailCauseName,
         message: String,
     },
+    /// An advance superseded the release line of the worker (`line`, this
+    /// build's line); it stopped claiming and drained. The CLI exits 82
+    /// ("superseded, do not restart") after its log flush.
+    Superseded {
+        line: u32,
+        reason: SupersededReasonName,
+    },
 }
 
 impl WorkerRunEnded {
@@ -460,6 +491,10 @@ impl WorkerRunEnded {
             WorkerRunEnd::Failed { cause, message } => Self::Failed {
                 cause: WorkerFailCauseName::of(cause),
                 message,
+            },
+            WorkerRunEnd::Superseded { line, reason } => Self::Superseded {
+                line: u32::from(line.get()),
+                reason: SupersededReasonName::of(reason),
             },
         }
     }

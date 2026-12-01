@@ -1,16 +1,33 @@
-//! How a worker run ended, as a closed set for a client: the stop, a failed
-//! start, or a failure after the start (Python's exit contract of `horsies
-//! worker`: 0 only on an operator stop, else 1).
+//! How a worker run ended, as a closed set for a client: the stop, the end
+//! of a worker whose release line an advance superseded, a failed start, or
+//! a failure after the start. The exit contract of `horsies worker` in each
+//! client: 0 on an operator stop; [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`]
+//! ("superseded, do not restart") for [`WorkerRunEnd::Superseded`] and for
+//! the boot causes [`WorkerBootCause::ReleaseLineNewer`] and
+//! [`WorkerBootCause::ReleaseLineSuperseded`] ([`WorkerBootCause::exit`]);
+//! 1 for every other end.
 //!
 //! [`WorkerError`] carries database errors and free text; a client needs
 //! only the closed cause and the message to choose its exit code and its
 //! log line. [`run_end_of`] maps every error to one cause. The message is
 //! the error's text, with its subject and cause.
 
+use std::cmp::Ordering;
+
+use crate::broker::release_line::{LineStage, ReleaseLine, ReleaseLineRefusal};
 use crate::broker::{BrokerError, SessionCheckFailure};
 use crate::worker::error::WorkerError;
 use crate::worker::executor::slots::ChildrenStartFailed;
-use crate::worker::liveness::LivenessStartError;
+use crate::worker::liveness::{
+    LivenessLineRefusal, LivenessStartError, RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+};
+
+/// The exit code of a run end that is neither an operator stop nor a
+/// superseded line: Python's 1.
+const RUN_FAILED_EXIT_CODE: i32 = 1;
+
+/// The exit code of an operator stop.
+const STOPPED_EXIT_CODE: i32 = 0;
 
 /// Where the run was when it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +80,43 @@ pub enum WorkerBootCause {
     ConfigRefused,
     /// The listener refused a claim wake or ping subscription.
     ListenerRefused,
+    /// The database is at a release line above this build's line: a build
+    /// of the database's line replaces this one. Exit
+    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
+    ReleaseLineNewer,
+    /// An advance away from this build's release line runs (its workers
+    /// drain, or its migrations run): a build of the target line replaces
+    /// this one. Exit [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`].
+    ReleaseLineSuperseded,
+    /// The database does not admit this build's release line yet (no line,
+    /// an older line, or an advance to it that has not settled): run
+    /// `horsies upgrade` with this build. Exit 1: the same build starts after
+    /// the advance settles.
+    ReleaseLineNotYetAdvanced,
+}
+
+/// What a supervisor does after a run end: the exit code of `horsies
+/// worker`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerExit {
+    /// An operator stop: exit 0.
+    Stopped,
+    /// The release line moved past this build: exit
+    /// [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`], "superseded, do not restart".
+    Superseded,
+    /// Any other end: exit 1.
+    Failed,
+}
+
+impl WorkerExit {
+    /// The process exit code. Pure.
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Stopped => STOPPED_EXIT_CODE,
+            Self::Superseded => RELEASE_LINE_SUPERSEDED_EXIT_CODE,
+            Self::Failed => RUN_FAILED_EXIT_CODE,
+        }
+    }
 }
 
 impl WorkerBootCause {
@@ -84,8 +138,73 @@ impl WorkerBootCause {
             Self::SpawnerStartFailed => "SPAWNER_START_FAILED",
             Self::ConfigRefused => "CONFIG_REFUSED",
             Self::ListenerRefused => "LISTENER_REFUSED",
+            Self::ReleaseLineNewer => "RELEASE_LINE_NEWER",
+            Self::ReleaseLineSuperseded => "RELEASE_LINE_SUPERSEDED",
+            Self::ReleaseLineNotYetAdvanced => "RELEASE_LINE_NOT_YET_ADVANCED",
         }
     }
+
+    /// The exit of a start that failed with this cause: a release line that
+    /// moved past this build supersedes it; every other cause fails. Pure.
+    pub const fn exit(self) -> WorkerExit {
+        match self {
+            Self::ReleaseLineNewer | Self::ReleaseLineSuperseded => WorkerExit::Superseded,
+            Self::SchemaRefused
+            | Self::ClientFamilyRefused
+            | Self::StatementPooledUrl
+            | Self::SessionNotCapable
+            | Self::StartTimedOut
+            | Self::DatabaseUnavailable
+            | Self::DatabaseRefused
+            | Self::BootAttemptsExhausted
+            | Self::ChildHookFailed
+            | Self::PreloadRefused
+            | Self::BaselineOverLimit
+            | Self::PlacementRefused
+            | Self::SpawnerStartFailed
+            | Self::ConfigRefused
+            | Self::ListenerRefused
+            | Self::ReleaseLineNotYetAdvanced => WorkerExit::Failed,
+        }
+    }
+}
+
+/// Why a running worker was superseded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupersededReason {
+    /// An advance from the worker's line was requested: the worker stopped
+    /// claiming, drained, and ended its liveness row after a clean stop.
+    AdvanceRequested,
+    /// The database moved past the worker's line while it ran: it missed the
+    /// advance request. The watchdog of the liveness lock ends such a worker
+    /// at once with [`RELEASE_LINE_SUPERSEDED_EXIT_CODE`] and no drain; a run
+    /// returns this reason when its stop ended before the watchdog acted.
+    AdvancedWhileRunning,
+}
+
+impl SupersededReason {
+    /// The wire value at the client boundary.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AdvanceRequested => "ADVANCE_REQUESTED",
+            Self::AdvancedWhileRunning => "ADVANCED_WHILE_RUNNING",
+        }
+    }
+}
+
+/// How a worker run that returned no error ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerRunCompleted {
+    /// The run ended at a stop request (or a failed start hook in a
+    /// replacement child).
+    Stopped,
+    /// The release line of the worker (`line`, this build's line) was
+    /// superseded: the worker stopped for the advance. A build of the newer
+    /// line replaces it.
+    Superseded {
+        line: ReleaseLine,
+        reason: SupersededReason,
+    },
 }
 
 /// Why a worker that was ready stopped. Its running tasks drained first.
@@ -123,6 +242,13 @@ pub enum WorkerRunEnd {
     /// The run ended at a stop request (or a failed start hook in a
     /// replacement child, which stops the worker gracefully).
     Stopped,
+    /// The release line of the worker (`line`, this build's line) was
+    /// superseded by an advance: the worker stopped claiming and drained.
+    /// "Superseded, do not restart": a build of the newer line replaces it.
+    Superseded {
+        line: ReleaseLine,
+        reason: SupersededReason,
+    },
     /// The start failed; `message` is the error with its subject and cause.
     BootFailed {
         cause: WorkerBootCause,
@@ -135,10 +261,28 @@ pub enum WorkerRunEnd {
     },
 }
 
+impl WorkerRunEnd {
+    /// The exit of `horsies worker` for this end. Pure.
+    pub const fn exit(&self) -> WorkerExit {
+        match self {
+            Self::Stopped => WorkerExit::Stopped,
+            Self::Superseded { .. } => WorkerExit::Superseded,
+            Self::BootFailed { cause, .. } => cause.exit(),
+            Self::Failed { .. } => WorkerExit::Failed,
+        }
+    }
+}
+
 /// The end of a run that returned `result` in `phase`. Pure.
-pub fn run_end_of(result: Result<(), WorkerError>, phase: RunPhase) -> WorkerRunEnd {
+pub fn run_end_of(
+    result: Result<WorkerRunCompleted, WorkerError>,
+    phase: RunPhase,
+) -> WorkerRunEnd {
     let error = match result {
-        Ok(()) => return WorkerRunEnd::Stopped,
+        Ok(WorkerRunCompleted::Stopped) => return WorkerRunEnd::Stopped,
+        Ok(WorkerRunCompleted::Superseded { line, reason }) => {
+            return WorkerRunEnd::Superseded { line, reason }
+        }
         Err(error) => error,
     };
     let message = error.to_string();
@@ -163,6 +307,7 @@ pub fn run_end_of(result: Result<(), WorkerError>, phase: RunPhase) -> WorkerRun
 fn boot_cause(error: &WorkerError) -> WorkerBootCause {
     match error {
         WorkerError::Broker(BrokerError::SchemaRefused(_)) => WorkerBootCause::SchemaRefused,
+        WorkerError::Broker(BrokerError::ReleaseLine(refusal)) => line_check_cause(refusal),
         WorkerError::Broker(
             BrokerError::ClientFamilyMismatch { .. } | BrokerError::UnknownStoredFamily(_),
         ) => WorkerBootCause::ClientFamilyRefused,
@@ -200,10 +345,10 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
         WorkerError::LivenessLock(
             LivenessStartError::Plan(_) | LivenessStartError::WatchThread(_),
         ) => WorkerBootCause::ConfigRefused,
-        // The database is not settled at this build's release line: the same
-        // build is refused again until the line changes.
-        WorkerError::LivenessLock(LivenessStartError::ReleaseLine(_)) => {
-            WorkerBootCause::DatabaseRefused
+        // The line changed between the check of the first operation and the
+        // take of the liveness lock.
+        WorkerError::LivenessLock(LivenessStartError::ReleaseLine(refusal)) => {
+            liveness_take_cause(refusal)
         }
         // `run_end_of` maps these before it asks for a boot cause.
         WorkerError::ServiceLoopDied { .. }
@@ -214,15 +359,51 @@ fn boot_cause(error: &WorkerError) -> WorkerBootCause {
     }
 }
 
+/// The boot cause of a refusal of the check at the first operation. Pure.
+fn line_check_cause(refusal: &ReleaseLineRefusal) -> WorkerBootCause {
+    match refusal {
+        ReleaseLineRefusal::Newer { .. } => WorkerBootCause::ReleaseLineNewer,
+        ReleaseLineRefusal::Superseded { .. } => WorkerBootCause::ReleaseLineSuperseded,
+        ReleaseLineRefusal::NotYetAdvanced { .. } => WorkerBootCause::ReleaseLineNotYetAdvanced,
+    }
+}
+
+/// The boot cause of a take of the liveness lock that the line refused, by
+/// the stage it read, as the check at the first operation names the same
+/// stage: an advance from the worker's own line supersedes it; a line above
+/// it is newer; the take's own "not yet advanced" stays so. Pure.
+fn liveness_take_cause(refusal: &LivenessLineRefusal) -> WorkerBootCause {
+    match refusal {
+        LivenessLineRefusal::NotYetAdvanced { .. } => WorkerBootCause::ReleaseLineNotYetAdvanced,
+        LivenessLineRefusal::Superseded { own, stored } => match stored {
+            LineStage::AdvanceRequested { from, .. } | LineStage::Migrating { from, .. } => {
+                match from.cmp(own) {
+                    Ordering::Equal => WorkerBootCause::ReleaseLineSuperseded,
+                    Ordering::Greater => WorkerBootCause::ReleaseLineNewer,
+                    Ordering::Less => WorkerBootCause::ReleaseLineNotYetAdvanced,
+                }
+            }
+            LineStage::Settled { line } => match line.cmp(own) {
+                Ordering::Greater => WorkerBootCause::ReleaseLineNewer,
+                Ordering::Equal | Ordering::Less => WorkerBootCause::ReleaseLineNotYetAdvanced,
+            },
+            LineStage::NotSettled => WorkerBootCause::ReleaseLineNotYetAdvanced,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn an_ended_run_with_no_error_is_a_stop() {
-        assert_eq!(run_end_of(Ok(()), RunPhase::Serving), WorkerRunEnd::Stopped);
         assert_eq!(
-            run_end_of(Ok(()), RunPhase::Starting),
+            run_end_of(Ok(WorkerRunCompleted::Stopped), RunPhase::Serving),
+            WorkerRunEnd::Stopped
+        );
+        assert_eq!(
+            run_end_of(Ok(WorkerRunCompleted::Stopped), RunPhase::Starting),
             WorkerRunEnd::Stopped
         );
     }
@@ -275,39 +456,193 @@ mod tests {
         }
     }
 
-    /// A take that the release line refused at the start is
-    /// `DATABASE_REFUSED`, in both directions: the same build is refused
-    /// again until the line of the database changes.
+    /// A take that the release line refused at the start is a release
+    /// line boot cause, by the stage the take read: an advance from the
+    /// worker's line supersedes it (exit 82); a settled line above it is
+    /// newer (exit 82); a line below it is not yet advanced (exit 1). Not
+    /// retryable: the same build is refused again until the line changes.
     #[test]
-    fn a_line_refusal_of_the_liveness_take_is_a_database_refusal() {
-        use crate::broker::release_line::{LineStage, ReleaseLine, RELEASE_LINE};
-        use crate::worker::liveness::LivenessLineRefusal;
+    fn a_line_refusal_of_the_liveness_take_is_a_release_line_boot_cause() {
+        use crate::broker::release_line::RELEASE_LINE;
 
         let newer = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
             .expect("the line after this build's line is a line");
         let refusals = [
-            LivenessLineRefusal::Superseded {
-                own: RELEASE_LINE,
-                stored: LineStage::Settled { line: newer },
-            },
-            LivenessLineRefusal::NotYetAdvanced {
-                own: newer,
-                stored: LineStage::Settled { line: RELEASE_LINE },
-            },
+            (
+                LivenessLineRefusal::Superseded {
+                    own: RELEASE_LINE,
+                    stored: LineStage::Settled { line: newer },
+                },
+                WorkerBootCause::ReleaseLineNewer,
+            ),
+            (
+                LivenessLineRefusal::Superseded {
+                    own: RELEASE_LINE,
+                    stored: LineStage::AdvanceRequested {
+                        from: RELEASE_LINE,
+                        to: newer,
+                    },
+                },
+                WorkerBootCause::ReleaseLineSuperseded,
+            ),
+            (
+                LivenessLineRefusal::Superseded {
+                    own: RELEASE_LINE,
+                    stored: LineStage::Migrating {
+                        from: RELEASE_LINE,
+                        to: newer,
+                    },
+                },
+                WorkerBootCause::ReleaseLineSuperseded,
+            ),
+            (
+                LivenessLineRefusal::NotYetAdvanced {
+                    own: newer,
+                    stored: LineStage::Settled { line: RELEASE_LINE },
+                },
+                WorkerBootCause::ReleaseLineNotYetAdvanced,
+            ),
         ];
-        for refusal in refusals {
+        for (refusal, cause) in refusals {
             let error = WorkerError::LivenessLock(LivenessStartError::ReleaseLine(refusal));
             assert!(!error.is_retryable(), "{error}");
             let message = error.to_string();
             assert_eq!(
                 run_end_of(Err(error), RunPhase::Starting),
-                WorkerRunEnd::BootFailed {
-                    cause: WorkerBootCause::DatabaseRefused,
-                    message,
-                }
+                WorkerRunEnd::BootFailed { cause, message }
             );
         }
     }
+
+    /// Each refusal of the release line check at the first operation is
+    /// its own boot cause.
+    #[test]
+    fn each_refusal_of_the_line_check_is_its_own_boot_cause() {
+        use crate::broker::release_line::{StoredLine, RELEASE_LINE};
+
+        let newer = ReleaseLine::from_stored(RELEASE_LINE.as_sql() + 1)
+            .expect("the line after this build's line is a line");
+        let cases = [
+            (
+                ReleaseLineRefusal::Newer {
+                    stored: LineStage::Settled { line: newer },
+                    own: RELEASE_LINE,
+                },
+                WorkerBootCause::ReleaseLineNewer,
+            ),
+            (
+                ReleaseLineRefusal::Superseded {
+                    own: RELEASE_LINE,
+                    to: newer,
+                },
+                WorkerBootCause::ReleaseLineSuperseded,
+            ),
+            (
+                ReleaseLineRefusal::NotYetAdvanced {
+                    stored: StoredLine::NoLineTable,
+                    own: RELEASE_LINE,
+                },
+                WorkerBootCause::ReleaseLineNotYetAdvanced,
+            ),
+        ];
+        for (refusal, cause) in cases {
+            let error = WorkerError::Broker(BrokerError::ReleaseLine(refusal));
+            let message = error.to_string();
+            assert_eq!(
+                run_end_of(Err(error), RunPhase::Starting),
+                WorkerRunEnd::BootFailed { cause, message }
+            );
+        }
+    }
+
+    /// A run that completed as superseded ends `Superseded` with its line
+    /// and reason, in either phase.
+    #[test]
+    fn a_superseded_run_ends_superseded() {
+        use crate::broker::release_line::RELEASE_LINE;
+
+        for reason in [
+            SupersededReason::AdvanceRequested,
+            SupersededReason::AdvancedWhileRunning,
+        ] {
+            for phase in [RunPhase::Starting, RunPhase::Serving] {
+                assert_eq!(
+                    run_end_of(
+                        Ok(WorkerRunCompleted::Superseded {
+                            line: RELEASE_LINE,
+                            reason,
+                        }),
+                        phase,
+                    ),
+                    WorkerRunEnd::Superseded {
+                        line: RELEASE_LINE,
+                        reason,
+                    }
+                );
+            }
+        }
+    }
+
+    /// The exit contract: 0 for a stop; 82 for a superseded run and for the
+    /// boot causes of a line that moved past the build; 1 for every other
+    /// end, `RELEASE_LINE_NOT_YET_ADVANCED` included.
+    #[test]
+    fn the_exit_of_each_run_end() {
+        use crate::broker::release_line::RELEASE_LINE;
+
+        assert_eq!(RELEASE_LINE_SUPERSEDED_EXIT_CODE, 82);
+        assert_eq!(WorkerRunEnd::Stopped.exit().code(), 0);
+        assert_eq!(
+            WorkerRunEnd::Superseded {
+                line: RELEASE_LINE,
+                reason: SupersededReason::AdvanceRequested,
+            }
+            .exit()
+            .code(),
+            82
+        );
+        assert_eq!(
+            WorkerRunEnd::Failed {
+                cause: WorkerFailCause::ClaimFailed,
+                message: String::new(),
+            }
+            .exit()
+            .code(),
+            1
+        );
+        for cause in ALL_BOOT_CAUSES {
+            let expected = match cause {
+                WorkerBootCause::ReleaseLineNewer | WorkerBootCause::ReleaseLineSuperseded => 82,
+                _ => 1,
+            };
+            let end = WorkerRunEnd::BootFailed {
+                cause,
+                message: String::new(),
+            };
+            assert_eq!(end.exit().code(), expected, "{}", cause.as_str());
+        }
+    }
+
+    const ALL_BOOT_CAUSES: [WorkerBootCause; 18] = [
+        WorkerBootCause::SchemaRefused,
+        WorkerBootCause::ClientFamilyRefused,
+        WorkerBootCause::StatementPooledUrl,
+        WorkerBootCause::SessionNotCapable,
+        WorkerBootCause::StartTimedOut,
+        WorkerBootCause::DatabaseUnavailable,
+        WorkerBootCause::DatabaseRefused,
+        WorkerBootCause::BootAttemptsExhausted,
+        WorkerBootCause::ChildHookFailed,
+        WorkerBootCause::PreloadRefused,
+        WorkerBootCause::BaselineOverLimit,
+        WorkerBootCause::PlacementRefused,
+        WorkerBootCause::SpawnerStartFailed,
+        WorkerBootCause::ConfigRefused,
+        WorkerBootCause::ListenerRefused,
+        WorkerBootCause::ReleaseLineNewer,
+        WorkerBootCause::ReleaseLineSuperseded,
+        WorkerBootCause::ReleaseLineNotYetAdvanced,
+    ];
 
     #[test]
     fn an_error_of_the_claim_loop_after_the_start_is_a_claim_failure() {
@@ -350,28 +685,17 @@ mod tests {
 
     #[test]
     fn every_wire_value_is_distinct_screaming_snake_case() {
-        let boot = [
-            WorkerBootCause::SchemaRefused,
-            WorkerBootCause::ClientFamilyRefused,
-            WorkerBootCause::StatementPooledUrl,
-            WorkerBootCause::SessionNotCapable,
-            WorkerBootCause::StartTimedOut,
-            WorkerBootCause::DatabaseUnavailable,
-            WorkerBootCause::DatabaseRefused,
-            WorkerBootCause::BootAttemptsExhausted,
-            WorkerBootCause::ChildHookFailed,
-            WorkerBootCause::PreloadRefused,
-            WorkerBootCause::BaselineOverLimit,
-            WorkerBootCause::PlacementRefused,
-            WorkerBootCause::SpawnerStartFailed,
-            WorkerBootCause::ConfigRefused,
-            WorkerBootCause::ListenerRefused,
-        ]
-        .map(WorkerBootCause::as_str);
+        let boot = ALL_BOOT_CAUSES.map(WorkerBootCause::as_str);
         let unique: std::collections::BTreeSet<&str> = boot.iter().copied().collect();
         assert_eq!(unique.len(), boot.len());
-        for value in boot {
+        let reasons = [
+            SupersededReason::AdvanceRequested,
+            SupersededReason::AdvancedWhileRunning,
+        ]
+        .map(SupersededReason::as_str);
+        for value in boot.into_iter().chain(reasons) {
             assert!(value.chars().all(|c| c.is_ascii_uppercase() || c == '_'));
         }
+        assert_ne!(reasons[0], reasons[1]);
     }
 }

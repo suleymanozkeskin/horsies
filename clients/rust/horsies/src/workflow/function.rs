@@ -97,7 +97,8 @@ where
     /// Start the workflow again after a failed start, with its id.
     ///
     /// Errors: `VALIDATION_FAILED` for an error that is not
-    /// `ENQUEUE_FAILED` or `ASYNC_CONTEXT`, or of another workflow; else the
+    /// `ENQUEUE_FAILED`, `ASYNC_CONTEXT` or `RELEASE_LINE_NOT_YET_ADVANCED`,
+    /// or of another workflow; else the
     /// start errors.
     pub async fn resend_start(
         &self,

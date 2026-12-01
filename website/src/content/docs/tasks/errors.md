@@ -145,6 +145,8 @@ The codes of the client calls. The error types that carry them are on the client
 | `PAYLOAD_MISMATCH` | The task id exists, and the command or the idempotency key differs from the original send -- the payload was altered between send and resend | Refused |
 | `PAYLOAD_TOO_LARGE` | The serialized input exceeds `payload.reject_bytes` bytes of UTF-8 text; nothing was enqueued | Refused |
 | `IDEMPOTENCY_KEY_CONFLICT` | The idempotency key is reserved by another task with a different command; nothing was enqueued. `owner_task_id` names the owner task. Send the same command as the owner task, or use another key. A send with the key after the reservation ends starts a new task | Refused |
+| `RELEASE_LINE_ADVANCED` | The database admits a newer release line than this build's (the advance migrations run, or the database settled past this build); nothing was enqueued. Not retryable for this build: a build of the database's line sends. `stored` is the stored line as text; `own_line` is this build's line | Refused |
+| `RELEASE_LINE_NOT_YET_ADVANCED` | The database does not admit this build's release line yet (an older line, or an advance to this line that has not settled); nothing was enqueued. Retryable: the resend succeeds after the advance settles | Accepted |
 
 ### Workflow Start Error Codes
 
@@ -157,6 +159,8 @@ The codes of the client calls. The error types that carry them are on the client
 | `WORKFLOW_COMMAND_CONFLICT` | No | The workflow id holds a workflow of the same name that another start command started, or a sub-workflow; nothing was written. Send the same start command, or use another id. See [Start a Workflow Once per Entity](/horsies/guides/start-workflow-once/) |
 | `ENQUEUE_FAILED` | Maybe | Schema init or the start transaction failed with a database or driver error. Any other exception in the start transaction propagates |
 | `ASYNC_CONTEXT` | No | Sync `spec.start()` / `resend_start()` was called on a thread that runs an event loop; nothing was written. Call `await spec.resend_start_async(err)` to complete the start with the error's id |
+| `RELEASE_LINE_ADVANCED` | No | The database admits a newer release line than this build's: the advance migrations run, or the database settled past this build. Nothing was written. A build of the database's line starts it. `stored` is the stored line as text; `own_line` is this build's line |
+| `RELEASE_LINE_NOT_YET_ADVANCED` | Yes | The database does not admit this build's release line yet: it is at an older line, or the advance to this line has not settled. Nothing was written. `resend_start` succeeds after the advance settles |
 
 ### Workflow Handle Error Codes
 

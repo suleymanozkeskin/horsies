@@ -85,6 +85,17 @@ pub struct WorkerFailed {
     pub message: String,
 }
 
+/// An advance superseded the release line of the worker: it stopped
+/// claiming and drained. `line` is the release line of this build;
+/// `reason` is the wire value of the core's reason. `horsies worker` exits
+/// 82 ("superseded, do not restart").
+#[pyclass(module = "horsies._core", frozen, get_all)]
+#[derive(Clone, Debug)]
+pub struct WorkerSuperseded {
+    pub line: u16,
+    pub reason: String,
+}
+
 /// The stop request is recorded.
 #[pyclass(module = "horsies._core", frozen)]
 #[derive(Clone, Debug)]
@@ -130,6 +141,7 @@ enum RunOutcome {
     Stopped(WorkerStopped),
     BootFailed(WorkerBootFailed),
     Failed(WorkerFailed),
+    Superseded(WorkerSuperseded),
     /// A child build raised this `BaseException`; the worker stopped, and
     /// `run` raises it again.
     Interrupted(PyErr),
@@ -145,6 +157,7 @@ impl<'py> IntoPyObject<'py> for RunOutcome {
             Self::Stopped(stopped) => stopped.into_bound_py_any(py),
             Self::BootFailed(failed) => failed.into_bound_py_any(py),
             Self::Failed(failed) => failed.into_bound_py_any(py),
+            Self::Superseded(superseded) => superseded.into_bound_py_any(py),
             Self::Interrupted(exception) => Err(exception),
         }
     }
@@ -319,6 +332,10 @@ fn outcome_of(end: WorkerRunEnd) -> RunOutcome {
             cause: cause.as_str().to_owned(),
             message,
         }),
+        WorkerRunEnd::Superseded { line, reason } => RunOutcome::Superseded(WorkerSuperseded {
+            line: line.get(),
+            reason: reason.as_str().to_owned(),
+        }),
     }
 }
 
@@ -346,4 +363,65 @@ fn on_started_hook(core: &'static Core, host: Arc<Py<PyAny>>) -> OnStarted {
             })
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use horsies_core::{SupersededReason, WorkerBootCause, RELEASE_LINE};
+
+    use super::*;
+
+    /// A superseded run end is `WorkerSuperseded` with this build's line and
+    /// the wire value of its reason; `horsies worker` maps it to 82.
+    #[test]
+    fn a_superseded_end_is_worker_superseded_with_its_line_and_reason() {
+        for (reason, wire) in [
+            (SupersededReason::AdvanceRequested, "ADVANCE_REQUESTED"),
+            (
+                SupersededReason::AdvancedWhileRunning,
+                "ADVANCED_WHILE_RUNNING",
+            ),
+        ] {
+            match outcome_of(WorkerRunEnd::Superseded {
+                line: RELEASE_LINE,
+                reason,
+            }) {
+                RunOutcome::Superseded(superseded) => {
+                    assert_eq!(superseded.line, RELEASE_LINE.get());
+                    assert_eq!(superseded.reason, wire);
+                }
+                RunOutcome::Stopped(_)
+                | RunOutcome::BootFailed(_)
+                | RunOutcome::Failed(_)
+                | RunOutcome::Interrupted(_) => panic!("a superseded end is WorkerSuperseded"),
+            }
+        }
+    }
+
+    /// Each release line boot cause keeps its wire value.
+    #[test]
+    fn a_release_line_boot_cause_keeps_its_wire_value() {
+        for (cause, wire) in [
+            (WorkerBootCause::ReleaseLineNewer, "RELEASE_LINE_NEWER"),
+            (
+                WorkerBootCause::ReleaseLineSuperseded,
+                "RELEASE_LINE_SUPERSEDED",
+            ),
+            (
+                WorkerBootCause::ReleaseLineNotYetAdvanced,
+                "RELEASE_LINE_NOT_YET_ADVANCED",
+            ),
+        ] {
+            match outcome_of(WorkerRunEnd::BootFailed {
+                cause,
+                message: "line".to_owned(),
+            }) {
+                RunOutcome::BootFailed(failed) => assert_eq!(failed.cause, wire),
+                RunOutcome::Stopped(_)
+                | RunOutcome::Failed(_)
+                | RunOutcome::Superseded(_)
+                | RunOutcome::Interrupted(_) => panic!("a failed start is WorkerBootFailed"),
+            }
+        }
+    }
 }

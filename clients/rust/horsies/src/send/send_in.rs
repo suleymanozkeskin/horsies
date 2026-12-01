@@ -505,7 +505,9 @@ fn prepared_refusal<D>(refused: TaskSendError) -> TaskSendInError<D> {
         other @ (TaskSendError::AsyncContext { .. }
         | TaskSendError::EnqueueFailed { .. }
         | TaskSendError::PayloadMismatch { .. }
-        | TaskSendError::IdempotencyKeyConflict { .. }) => panic!(
+        | TaskSendError::IdempotencyKeyConflict { .. }
+        | TaskSendError::ReleaseLineAdvanced { .. }
+        | TaskSendError::ReleaseLineNotYetAdvanced { .. }) => panic!(
             "the check of a send before any statement refused with {}: a defect of the check",
             other.code()
         ),

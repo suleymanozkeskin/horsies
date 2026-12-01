@@ -30,8 +30,12 @@ from horsies.core.models.broker import PostgresConfig
 from horsies.core.models.worker_profile import IsolatedChildren, WorkerProfile
 from horsies.core.worker.core_run import (
     EXIT_FAILED,
+    EXIT_STOPPED,
+    EXIT_SUPERSEDED,
     CoreWorkerHost,
     WorkerLaunch,
+    boot_failed_exit_code,
+    exit_code_of,
     run_core_worker,
     worker_manifest_json,
 )
@@ -185,3 +189,53 @@ def test_the_start_hook_freezes_the_objects_of_the_start(
         CoreWorkerHost(MagicMock(), LOGGER).on_started()
     freeze.assert_called_once_with()
     assert 'Worker started' in caplog.messages
+
+
+def _run_end(cls: type[Any], **attributes: object) -> Any:
+    """A record of the core's run end class `cls` with `attributes`: the
+    classes of the extension have no constructor, and a spec mock passes
+    their class patterns."""
+    end = MagicMock(spec=cls)
+    for name, value in attributes.items():
+        setattr(end, name, value)
+    return end
+
+
+def test_the_superseded_exit_code_is_82() -> None:
+    assert EXIT_SUPERSEDED == 82
+    assert EXIT_STOPPED == 0
+    assert EXIT_FAILED == 1
+
+
+@pytest.mark.parametrize('reason', ['ADVANCE_REQUESTED', 'ADVANCED_WHILE_RUNNING'])
+def test_a_superseded_worker_exits_82_and_logs_its_line(
+    reason: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    end = _run_end(_core.WorkerSuperseded, line=3, reason=reason)
+    with caplog.at_level(logging.ERROR, logger=LOGGER.name):
+        assert exit_code_of(end, LOGGER) == EXIT_SUPERSEDED
+    assert reason in caplog.text
+    assert 'release line 3' in caplog.text
+
+
+@pytest.mark.parametrize(
+    ('cause', 'code'),
+    [
+        ('RELEASE_LINE_NEWER', 82),
+        ('RELEASE_LINE_SUPERSEDED', 82),
+        ('RELEASE_LINE_NOT_YET_ADVANCED', 1),
+        ('SCHEMA_REFUSED', 1),
+        ('DATABASE_REFUSED', 1),
+    ],
+)
+def test_a_failed_start_exits_by_its_cause(cause: str, code: int) -> None:
+    end = _run_end(_core.WorkerBootFailed, cause=cause, message='line')
+    assert exit_code_of(end, LOGGER) == code
+    assert boot_failed_exit_code(cast(Any, cause)) == code
+
+
+def test_a_stop_exits_0_and_a_failure_exits_1() -> None:
+    assert exit_code_of(_run_end(_core.WorkerStopped), LOGGER) == EXIT_STOPPED
+    failed = _run_end(_core.WorkerFailed, cause='CLAIM_FAILED', message='claim')
+    assert exit_code_of(failed, LOGGER) == EXIT_FAILED

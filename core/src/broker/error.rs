@@ -274,17 +274,36 @@ pub enum BrokerError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
-    /// A producer write of this build met a missing function or table
-    /// (SQLSTATE `42883` or `42P01`), and the stored release line moved past
-    /// this build's line: an advance dropped the signature that this build
-    /// calls. Nothing was written. Not retryable: this build cannot write
-    /// into the database until it is replaced by a build of the line.
+    /// A producer write of this build was refused, and the stored release
+    /// line moved past this build's line: the write fence answered that the
+    /// line is older than the admitted line (SQLSTATE `HR001`), or the write
+    /// met a missing function or table (SQLSTATE `42883` or `42P01`) because
+    /// an advance dropped the signature that this build calls. `stored` is
+    /// the line that the read after the refusal found. Nothing was written.
+    /// Not retryable: this build cannot write into the database until it is
+    /// replaced by a build of the line.
     #[error(
         "the database advanced to release line {stored}; this build of release line {own} cannot \
          write here ({cause})"
     )]
     ReleaseLineAdvanced {
         stored: crate::broker::release_line::ReleaseLine,
+        own: crate::broker::release_line::ReleaseLine,
+        cause: StatementFailure,
+    },
+
+    /// The write fence refused a producer write of this build because the
+    /// database does not admit its line yet (SQLSTATE `55H02`): the line of
+    /// this build is newer than the admitted line, or the advance
+    /// migrations run. `stored` is the stage that the read after the refusal
+    /// found. Nothing was written. Retryable: the write can succeed after
+    /// the advance to this build's line settles.
+    #[error(
+        "the database ({stored}) does not admit release line {own} yet; nothing was written \
+         ({cause})"
+    )]
+    ReleaseLineNotYetAdvanced {
+        stored: crate::broker::release_line::LineStage,
         own: crate::broker::release_line::ReleaseLine,
         cause: StatementFailure,
     },
@@ -332,13 +351,17 @@ impl BrokerError {
     ///
     /// Retryable: `Statement` when its cause is transient (see
     /// [`is_retryable_statement_failure`]), `ConnectionFailed`,
-    /// `ListenerClosed`, `ReleaseLineChanged`, and `ProcessRuntime`, `InstallLock` and
+    /// `ListenerClosed`, `ReleaseLineChanged`, `ReleaseLineNotYetAdvanced`, and
+    /// `ProcessRuntime`, `InstallLock` and
     /// `InstallCoverage` by their own rules. Every other variant is a refusal or a broken contract, which
     /// the same call meets again.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::ConnectionFailed(_) | Self::ListenerClosed | Self::ReleaseLineChanged => true,
+            Self::ConnectionFailed(_)
+            | Self::ListenerClosed
+            | Self::ReleaseLineChanged
+            | Self::ReleaseLineNotYetAdvanced { .. } => true,
             Self::ProcessRuntime(refusal) => match refusal {
                 crate::process_runtime::ProcessRuntimeRefusal::StartFailed { .. } => true,
                 crate::process_runtime::ProcessRuntimeRefusal::ForkedAfterStart { .. } => false,

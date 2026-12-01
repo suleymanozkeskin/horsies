@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::broker::class_coverage::ClassReadRefused;
 use crate::broker::health::WorkerStateUnreadable;
 use crate::broker::process_listener::ListenError;
+use crate::broker::release_line::{write_line_refusal, RefusedWriteLine, WriteLineRefusal};
 use crate::broker::{BrokerError, EnqueueRefusal, EnqueueRefusalCause};
 use crate::core::codec::{check_json_text, StrictJsonError};
 use crate::core::history::enqueue::SendPart;
@@ -66,6 +67,12 @@ pub enum DatabaseErrorCode {
     /// A result wait was called in a process that runs task bodies. A wait
     /// there can hold the slot that the awaited task needs, so nothing ran.
     WaitInsideTask,
+    /// The database admits a newer release line than this build's; nothing
+    /// was written. Not retryable for this build.
+    ReleaseLineAdvanced,
+    /// The database does not admit this build's release line yet; nothing
+    /// was written. Retryable after the advance settles.
+    ReleaseLineNotYetAdvanced,
 }
 
 impl std::fmt::Display for DatabaseErrorCode {
@@ -309,6 +316,44 @@ pub enum DatabaseOperationError {
         #[error_slot(slot_type = "Str", hidden)]
         message: String,
     },
+    /// The database admits a newer release line than this build's. Nothing was written.
+    ///
+    /// ``stored`` is the stored release line as text, as the read after the
+    /// refusal found it; ``own_line`` is the release line of this build. The
+    /// same call is refused again until a build of the database's line
+    /// replaces this one.
+    #[error_class(
+        class = "DatabaseReleaseLineAdvanced",
+        code = "ReleaseLineAdvanced",
+        never_retryable
+    )]
+    ReleaseLineAdvanced {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str")]
+        stored: String,
+        #[error_slot(slot_type = "Int")]
+        own_line: crate::broker::release_line::ReleaseLine,
+    },
+    /// The database does not admit this build's release line yet. Nothing was written.
+    ///
+    /// The database is at an older line, or the migrations of the advance to
+    /// this build's line run. ``stored`` is the stored release line as text,
+    /// as the read found it; ``own_line`` is the release line of this build.
+    /// The same call can succeed after the advance settles.
+    #[error_class(
+        class = "DatabaseReleaseLineNotYetAdvanced",
+        code = "ReleaseLineNotYetAdvanced",
+        always_retryable
+    )]
+    ReleaseLineNotYetAdvanced {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str")]
+        stored: String,
+        #[error_slot(slot_type = "Int")]
+        own_line: crate::broker::release_line::ReleaseLine,
+    },
 }
 
 impl From<DatabaseOperationFailedCode> for DatabaseErrorCode {
@@ -336,7 +381,9 @@ impl DatabaseOperationError {
             | Self::InvalidInput { message, .. }
             | Self::AsyncContext { message }
             | Self::ListenerDisabled { message }
-            | Self::WaitInsideTask { message } => message,
+            | Self::WaitInsideTask { message }
+            | Self::ReleaseLineAdvanced { message, .. }
+            | Self::ReleaseLineNotYetAdvanced { message, .. } => message,
         }
     }
 
@@ -347,7 +394,9 @@ impl DatabaseOperationError {
             Self::OperationFailed { retryable, .. } | Self::EnqueueFailed { retryable, .. } => {
                 *retryable
             }
-            Self::PayloadMismatch { .. }
+            Self::ReleaseLineNotYetAdvanced { .. } => true,
+            Self::ReleaseLineAdvanced { .. }
+            | Self::PayloadMismatch { .. }
             | Self::IdempotencyKeyConflict { .. }
             | Self::InvalidJsonPayload { .. }
             | Self::InvalidTaskOptions { .. }
@@ -379,7 +428,9 @@ impl DatabaseOperationError {
             | Self::IdempotencyKeyConflict { .. }
             | Self::AsyncContext { .. }
             | Self::ListenerDisabled { .. }
-            | Self::WaitInsideTask { .. } => FailureCause::PreconditionFailed,
+            | Self::WaitInsideTask { .. }
+            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNotYetAdvanced { .. } => FailureCause::PreconditionFailed,
         }
     }
 }
@@ -411,7 +462,9 @@ impl std::error::Error for DatabaseOperationError {
             | Self::IdempotencyKeyConflict { .. }
             | Self::AsyncContext { .. }
             | Self::ListenerDisabled { .. }
-            | Self::WaitInsideTask { .. } => None,
+            | Self::WaitInsideTask { .. }
+            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNotYetAdvanced { .. } => None,
         }
     }
 }
@@ -544,6 +597,10 @@ impl DatabaseOperationError {
     /// - The conflicting row was gone before the compare: `ENQUEUE_FAILED`,
     ///   not retryable, with the error's text (Python's) and no exception:
     ///   the broker found it by a data check.
+    /// - The release line refused the write (the write fence, a function
+    ///   that an advance dropped, or the check at the first operation):
+    ///   `RELEASE_LINE_ADVANCED` or `RELEASE_LINE_NOT_YET_ADVANCED`
+    ///   ([`Self::release_line_refused`]).
     /// - Every other error: [`Self::enqueue_failed`].
     pub fn enqueue_error(task_name: &str, error: BrokerError) -> Self {
         match error {
@@ -587,10 +644,39 @@ impl DatabaseOperationError {
             | BrokerError::Statement(_)
             | BrokerError::PoolSettings(_)
             | BrokerError::RowDecode(_)
-            | BrokerError::ReleaseLineAdvanced { .. }
-            | BrokerError::ReleaseLine(_)
             | BrokerError::ReleaseLineChanged
             | BrokerError::ProcessRuntime(_) => Self::enqueue_failed(task_name, error),
+            BrokerError::ReleaseLineAdvanced { .. }
+            | BrokerError::ReleaseLine(_)
+            | BrokerError::ReleaseLineNotYetAdvanced { .. } => {
+                Self::release_line_refused(task_name, error)
+            }
+        }
+    }
+
+    /// `RELEASE_LINE_ADVANCED` or `RELEASE_LINE_NOT_YET_ADVANCED` for the
+    /// enqueue of `task_name` that the release line refused with `error`
+    /// ([`write_line_refusal`]): the stored line as text, this build's line,
+    /// and the error's text. Another error is [`Self::enqueue_failed`].
+    /// Pure.
+    pub fn release_line_refused(task_name: &str, error: BrokerError) -> Self {
+        let message = error.to_string();
+        match write_line_refusal(&error) {
+            WriteLineRefusal::Refused(RefusedWriteLine::Advanced { stored, own }) => {
+                Self::ReleaseLineAdvanced {
+                    message,
+                    stored,
+                    own_line: own,
+                }
+            }
+            WriteLineRefusal::Refused(RefusedWriteLine::NotYetAdvanced { stored, own }) => {
+                Self::ReleaseLineNotYetAdvanced {
+                    message,
+                    stored,
+                    own_line: own,
+                }
+            }
+            WriteLineRefusal::NotLineRefusal => Self::enqueue_failed(task_name, error),
         }
     }
 
@@ -1166,12 +1252,52 @@ mod tests {
             DatabaseErrorCode::InvalidInput,
             DatabaseErrorCode::ListenerDisabled,
             DatabaseErrorCode::WaitInsideTask,
+            DatabaseErrorCode::ReleaseLineAdvanced,
+            DatabaseErrorCode::ReleaseLineNotYetAdvanced,
         ];
         for code in codes {
             let json = serde_json::to_string(&code).unwrap();
             let back: DatabaseErrorCode = serde_json::from_str(&json).unwrap();
             assert_eq!(back, code);
         }
+    }
+
+    /// An enqueue that the release line refused is `RELEASE_LINE_ADVANCED`
+    /// (never retryable) or `RELEASE_LINE_NOT_YET_ADVANCED` (retryable),
+    /// with the stored line as text and this build's line; the Python send
+    /// maps each to its send class.
+    #[test]
+    fn a_release_line_refusal_of_an_enqueue_is_its_own_class() {
+        use crate::broker::release_line::{LineStage, ReleaseLine, ReleaseLineRefusal, StoredLine};
+        let line = |value: i32| ReleaseLine::from_stored(value).expect("a line");
+        let advanced = DatabaseOperationError::enqueue_error(
+            "task",
+            BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
+                stored: LineStage::Settled { line: line(4) },
+                own: line(3),
+            }),
+        );
+        assert_eq!(advanced.code(), DatabaseErrorCode::ReleaseLineAdvanced);
+        assert!(!advanced.retryable());
+        assert!(matches!(
+            &advanced,
+            DatabaseOperationError::ReleaseLineAdvanced { stored, own_line, .. }
+                if stored == "release line 4, settled" && *own_line == line(3)
+        ));
+        let not_yet = DatabaseOperationError::enqueue_error(
+            "task",
+            BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+                stored: StoredLine::NoLineTable,
+                own: line(3),
+            }),
+        );
+        assert_eq!(not_yet.code(), DatabaseErrorCode::ReleaseLineNotYetAdvanced);
+        assert!(not_yet.retryable());
+        assert_eq!(not_yet.failure_cause(), FailureCause::PreconditionFailed);
+        assert_eq!(
+            serde_json::to_string(&DatabaseErrorCode::ReleaseLineNotYetAdvanced).unwrap(),
+            "\"RELEASE_LINE_NOT_YET_ADVANCED\""
+        );
     }
 }
 

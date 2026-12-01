@@ -3,7 +3,11 @@
 /// Mirrors Python's `clients/python/horsies/core/workflows/start_types.py`.
 use uuid::Uuid;
 
+use crate::broker::release_line::{
+    write_line_refusal, RefusedWriteLine, ReleaseLine, WriteLineRefusal,
+};
 use crate::broker::workflow_start::{ClientStartError, IdHolder};
+use crate::broker::BrokerError;
 use crate::error_catalog::ErrorEnum;
 use crate::workflow_engine::error::WorkflowError;
 use crate::FailureCause;
@@ -28,6 +32,12 @@ pub enum WorkflowStartErrorCode {
     /// runtime; its wait would stall that loop, so nothing was written. `resend_start` accepts it.
     #[code_catalog(blocking_form_only)]
     AsyncContext,
+    /// The database admits a newer release line than this build's; nothing was written.
+    /// Not retryable for this build: a build of the database's line starts it.
+    ReleaseLineAdvanced,
+    /// The database does not admit this build's release line yet; nothing was written.
+    /// Retryable: `resend_start` succeeds after the advance settles.
+    ReleaseLineNotYetAdvanced,
 }
 
 impl std::fmt::Display for WorkflowStartErrorCode {
@@ -39,6 +49,8 @@ impl std::fmt::Display for WorkflowStartErrorCode {
             Self::WorkflowCommandConflict => write!(f, "WORKFLOW_COMMAND_CONFLICT"),
             Self::EnqueueFailed => write!(f, "ENQUEUE_FAILED"),
             Self::AsyncContext => write!(f, "ASYNC_CONTEXT"),
+            Self::ReleaseLineAdvanced => write!(f, "RELEASE_LINE_ADVANCED"),
+            Self::ReleaseLineNotYetAdvanced => write!(f, "RELEASE_LINE_NOT_YET_ADVANCED"),
         }
     }
 }
@@ -174,6 +186,53 @@ pub enum WorkflowStartError {
         #[error_slot(slot_type = "UuidText")]
         workflow_id: Uuid,
     },
+    /// The database admits a newer release line than this build's. Nothing was written.
+    ///
+    /// ``stored`` is the stored release line as text, as the read after the
+    /// refusal found it; ``own_line`` is the release line of this build. The
+    /// same start is refused again until a build of the database's line
+    /// replaces this one. The resend methods refuse this error.
+    #[error_class(
+        class = "WorkflowStartReleaseLineAdvanced",
+        code = "ReleaseLineAdvanced",
+        never_retryable
+    )]
+    ReleaseLineAdvanced {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str")]
+        workflow_name: String,
+        #[error_slot(slot_type = "UuidText")]
+        workflow_id: Uuid,
+        #[error_slot(slot_type = "Str")]
+        stored: String,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+    },
+    /// The database does not admit this build's release line yet. Nothing was written.
+    ///
+    /// The database is at an older line, or the migrations of the advance to
+    /// this build's line run. ``stored`` is the stored release line as text,
+    /// as the read found it; ``own_line`` is the release line of this build.
+    /// ``resend_start(err)`` starts again with the same id; it succeeds after
+    /// the advance settles.
+    #[error_class(
+        class = "WorkflowStartReleaseLineNotYetAdvanced",
+        code = "ReleaseLineNotYetAdvanced",
+        always_retryable
+    )]
+    ReleaseLineNotYetAdvanced {
+        #[error_slot(slot_type = "Str", hidden)]
+        message: String,
+        #[error_slot(slot_type = "Str")]
+        workflow_name: String,
+        #[error_slot(slot_type = "UuidText")]
+        workflow_id: Uuid,
+        #[error_slot(slot_type = "Str")]
+        stored: String,
+        #[error_slot(slot_type = "Int")]
+        own_line: ReleaseLine,
+    },
 }
 
 /// The cause of a refused start (`exception` of
@@ -261,8 +320,75 @@ impl WorkflowStartError {
     /// The start `workflow_id` of `workflow_name` failed with `error`: its
     /// text is the message, its rule the retry flag, and the error itself
     /// (the broker error of a failed install) the cause. Nothing committed,
-    /// or the commit outcome is unknown. Pure.
+    /// or the commit outcome is unknown. A broker error that is a release
+    /// line refusal of the write ([`write_line_refusal`]) is
+    /// `ReleaseLineAdvanced` or `ReleaseLineNotYetAdvanced` instead: nothing
+    /// committed. Pure.
     pub fn start_failed(workflow_name: &str, workflow_id: Uuid, error: ClientStartError) -> Self {
+        let refusal = match &error {
+            ClientStartError::SchemaInstall(broker)
+            | ClientStartError::Start(WorkflowError::Broker(broker)) => write_line_refusal(broker),
+            ClientStartError::Start(_) => WriteLineRefusal::NotLineRefusal,
+        };
+        match refusal {
+            WriteLineRefusal::Refused(refused) => {
+                Self::release_line_refused(workflow_name, workflow_id, error.to_string(), refused)
+            }
+            WriteLineRefusal::NotLineRefusal => {
+                Self::enqueue_failed(workflow_name, workflow_id, error)
+            }
+        }
+    }
+
+    /// The start `workflow_id` of `workflow_name` whose handle failed with
+    /// `error` before any statement of the start (the connect, or the check
+    /// at the first operation): `ReleaseLineAdvanced` or
+    /// `ReleaseLineNotYetAdvanced` for a release line refusal, else
+    /// `EnqueueFailed` with the error's text, its retry rule and the error as
+    /// the cause. Nothing was sent. Pure.
+    pub fn handle_failed(workflow_name: &str, workflow_id: Uuid, error: BrokerError) -> Self {
+        match write_line_refusal(&error) {
+            WriteLineRefusal::Refused(refused) => {
+                Self::release_line_refused(workflow_name, workflow_id, error.to_string(), refused)
+            }
+            WriteLineRefusal::NotLineRefusal => Self::EnqueueFailed {
+                message: error.to_string(),
+                retryable: error.is_retryable(),
+                workflow_name: workflow_name.to_owned(),
+                workflow_id,
+                cause: Box::new(WorkflowError::Broker(error)),
+            },
+        }
+    }
+
+    /// The start that the release line refused. Pure.
+    fn release_line_refused(
+        workflow_name: &str,
+        workflow_id: Uuid,
+        message: String,
+        refused: RefusedWriteLine,
+    ) -> Self {
+        let workflow_name = workflow_name.to_owned();
+        match refused {
+            RefusedWriteLine::Advanced { stored, own } => Self::ReleaseLineAdvanced {
+                message,
+                workflow_name,
+                workflow_id,
+                stored,
+                own_line: own,
+            },
+            RefusedWriteLine::NotYetAdvanced { stored, own } => Self::ReleaseLineNotYetAdvanced {
+                message,
+                workflow_name,
+                workflow_id,
+                stored,
+                own_line: own,
+            },
+        }
+    }
+
+    /// `EnqueueFailed` of [`Self::start_failed`]. Pure.
+    fn enqueue_failed(workflow_name: &str, workflow_id: Uuid, error: ClientStartError) -> Self {
         Self::EnqueueFailed {
             message: error.to_string(),
             retryable: error.is_retryable(),
@@ -285,7 +411,9 @@ impl WorkflowStartError {
             | Self::IdConflict { message, .. }
             | Self::CommandConflict { message, .. }
             | Self::EnqueueFailed { message, .. }
-            | Self::AsyncContext { message, .. } => message,
+            | Self::AsyncContext { message, .. }
+            | Self::ReleaseLineAdvanced { message, .. }
+            | Self::ReleaseLineNotYetAdvanced { message, .. } => message,
         }
     }
 
@@ -294,10 +422,12 @@ impl WorkflowStartError {
     pub fn retryable(&self) -> bool {
         match self {
             Self::EnqueueFailed { retryable, .. } => *retryable,
+            Self::ReleaseLineNotYetAdvanced { .. } => true,
             Self::ValidationFailed { .. }
             | Self::IdConflict { .. }
             | Self::CommandConflict { .. }
-            | Self::AsyncContext { .. } => false,
+            | Self::AsyncContext { .. }
+            | Self::ReleaseLineAdvanced { .. } => false,
         }
     }
 
@@ -308,7 +438,9 @@ impl WorkflowStartError {
             | Self::IdConflict { workflow_name, .. }
             | Self::CommandConflict { workflow_name, .. }
             | Self::EnqueueFailed { workflow_name, .. }
-            | Self::AsyncContext { workflow_name, .. } => workflow_name,
+            | Self::AsyncContext { workflow_name, .. }
+            | Self::ReleaseLineAdvanced { workflow_name, .. }
+            | Self::ReleaseLineNotYetAdvanced { workflow_name, .. } => workflow_name,
         }
     }
 
@@ -319,7 +451,9 @@ impl WorkflowStartError {
             | Self::IdConflict { workflow_id, .. }
             | Self::CommandConflict { workflow_id, .. }
             | Self::EnqueueFailed { workflow_id, .. }
-            | Self::AsyncContext { workflow_id, .. } => *workflow_id,
+            | Self::AsyncContext { workflow_id, .. }
+            | Self::ReleaseLineAdvanced { workflow_id, .. }
+            | Self::ReleaseLineNotYetAdvanced { workflow_id, .. } => *workflow_id,
         }
     }
 
@@ -330,9 +464,11 @@ impl WorkflowStartError {
         match self {
             Self::ValidationFailed { cause, .. } => cause.failure_cause(),
             Self::EnqueueFailed { cause, .. } => cause.failure_cause(),
-            Self::IdConflict { .. } | Self::CommandConflict { .. } | Self::AsyncContext { .. } => {
-                FailureCause::PreconditionFailed
-            }
+            Self::IdConflict { .. }
+            | Self::CommandConflict { .. }
+            | Self::AsyncContext { .. }
+            | Self::ReleaseLineAdvanced { .. }
+            | Self::ReleaseLineNotYetAdvanced { .. } => FailureCause::PreconditionFailed,
         }
     }
 }
@@ -361,8 +497,9 @@ pub type WorkflowStartResult<T> = Result<T, WorkflowStartError>;
 
 /// Validate whether a `WorkflowStartError` is eligible for resend_start.
 ///
-/// `EnqueueFailed` and `AsyncContext` errors can be retried: each carries the
-/// id of a start that wrote nothing or may have written. The error's
+/// `EnqueueFailed`, `AsyncContext` and `ReleaseLineNotYetAdvanced` errors can
+/// be retried: each carries the id of a start that wrote nothing or may have
+/// written. The error's
 /// workflow_name must match the spec being retried (prevents cross-workflow
 /// retry).
 ///
@@ -384,13 +521,20 @@ pub fn validate_start_retry(
             workflow_name,
             workflow_id,
             ..
+        }
+        | WorkflowStartError::ReleaseLineNotYetAdvanced {
+            workflow_name,
+            workflow_id,
+            ..
         } => (workflow_name, *workflow_id),
         WorkflowStartError::ValidationFailed { .. }
         | WorkflowStartError::IdConflict { .. }
-        | WorkflowStartError::CommandConflict { .. } => {
+        | WorkflowStartError::CommandConflict { .. }
+        | WorkflowStartError::ReleaseLineAdvanced { .. } => {
             return Err(WorkflowStartError::ValidationFailed {
                 message: format!(
-                    "resend_start only accepts ENQUEUE_FAILED and ASYNC_CONTEXT errors, got {}",
+                    "resend_start only accepts ENQUEUE_FAILED, ASYNC_CONTEXT and \
+                     RELEASE_LINE_NOT_YET_ADVANCED errors, got {}",
                     error.code(),
                 ),
                 workflow_name: spec_name.to_owned(),
@@ -618,8 +762,8 @@ mod tests {
         assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
         assert_eq!(
             refused.message(),
-            "resend_start only accepts ENQUEUE_FAILED and ASYNC_CONTEXT errors, got \
-             WORKFLOW_COMMAND_CONFLICT"
+            "resend_start only accepts ENQUEUE_FAILED, ASYNC_CONTEXT and \
+             RELEASE_LINE_NOT_YET_ADVANCED errors, got WORKFLOW_COMMAND_CONFLICT"
         );
         assert_eq!(refused.workflow_id(), error.workflow_id());
     }
@@ -908,5 +1052,107 @@ mod tests {
                 cause: FailureCause::PreconditionFailed,
             }))
         );
+    }
+
+    fn line(value: i32) -> ReleaseLine {
+        ReleaseLine::from_stored(value).expect("a line is 1 to 65535")
+    }
+
+    /// A start whose write or install the database moved past is
+    /// `ReleaseLineAdvanced`: never retryable, refused by `resend_start`,
+    /// with the stored line as text and this build's line. It comes from the
+    /// statement of the start, from the install, and from the handle.
+    #[test]
+    fn a_start_that_the_database_moved_past_is_release_line_advanced() {
+        use crate::broker::release_line::{LineStage, ReleaseLineRefusal};
+        let id = Uuid::from_u128(11);
+        let advanced = || {
+            BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
+                stored: LineStage::Settled { line: line(4) },
+                own: line(3),
+            })
+        };
+        for error in [
+            WorkflowStartError::start_failed(
+                "wf",
+                id,
+                ClientStartError::Start(WorkflowError::Broker(advanced())),
+            ),
+            WorkflowStartError::start_failed("wf", id, ClientStartError::SchemaInstall(advanced())),
+            WorkflowStartError::handle_failed("wf", id, advanced()),
+        ] {
+            assert_eq!(error.code(), WorkflowStartErrorCode::ReleaseLineAdvanced);
+            assert!(!error.retryable());
+            assert_eq!(error.workflow_id(), id);
+            assert_eq!(error.failure_cause(), FailureCause::PreconditionFailed);
+            match &error {
+                WorkflowStartError::ReleaseLineAdvanced {
+                    stored, own_line, ..
+                } => {
+                    assert_eq!(stored, "release line 4, settled");
+                    assert_eq!(*own_line, line(3));
+                }
+                other => panic!("expected ReleaseLineAdvanced, got {other:?}"),
+            }
+            let refused = validate_start_retry(&error, "wf").expect_err("not resendable");
+            assert_eq!(refused.code(), WorkflowStartErrorCode::ValidationFailed);
+        }
+    }
+
+    /// A start of a line that the database does not admit yet is
+    /// `ReleaseLineNotYetAdvanced`: retryable, and `resend_start` accepts
+    /// it with its id.
+    #[test]
+    fn a_start_of_a_line_not_admitted_yet_is_release_line_not_yet_advanced() {
+        use crate::broker::release_line::LineStage;
+        let id = Uuid::from_u128(12);
+        let error = WorkflowStartError::start_failed(
+            "wf",
+            id,
+            ClientStartError::Start(WorkflowError::Broker(
+                BrokerError::ReleaseLineNotYetAdvanced {
+                    stored: LineStage::Settled { line: line(2) },
+                    own: line(3),
+                    cause: crate::db::StatementFailure::NotSent {
+                        statement: "workflow_start",
+                        cause: crate::db::NotSentCause::TransactionAborted {
+                            failed_statement: "earlier",
+                        },
+                    },
+                },
+            )),
+        );
+        assert_eq!(
+            error.code(),
+            WorkflowStartErrorCode::ReleaseLineNotYetAdvanced
+        );
+        assert!(error.retryable());
+        match &error {
+            WorkflowStartError::ReleaseLineNotYetAdvanced {
+                stored, own_line, ..
+            } => {
+                assert_eq!(stored, "release line 2, settled");
+                assert_eq!(*own_line, line(3));
+            }
+            other => panic!("expected ReleaseLineNotYetAdvanced, got {other:?}"),
+        }
+        assert_eq!(validate_start_retry(&error, "wf").expect("resendable"), id);
+        assert_eq!(
+            WorkflowStartErrorCode::ReleaseLineNotYetAdvanced.to_string(),
+            "RELEASE_LINE_NOT_YET_ADVANCED"
+        );
+    }
+
+    /// Another broker error of the handle stays `EnqueueFailed` with its
+    /// retry rule.
+    #[test]
+    fn another_handle_failure_is_enqueue_failed() {
+        let error = WorkflowStartError::handle_failed(
+            "wf",
+            Uuid::from_u128(13),
+            BrokerError::ConnectionFailed("refused".to_owned()),
+        );
+        assert_eq!(error.code(), WorkflowStartErrorCode::EnqueueFailed);
+        assert!(error.retryable());
     }
 }

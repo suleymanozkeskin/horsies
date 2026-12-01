@@ -521,6 +521,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<worker::WorkerStopped>()?;
     module.add_class::<worker::WorkerBootFailed>()?;
     module.add_class::<worker::WorkerFailed>()?;
+    module.add_class::<worker::WorkerSuperseded>()?;
     module.add_class::<worker::StopRequested>()?;
     module.add_class::<fleet_metrics::ListenAddress>()?;
     module.add_class::<fleet_metrics::ListenAddressRefused>()?;

@@ -696,6 +696,8 @@ pub const ERROR_UNIONS: &[ErrorUnion] = &[ErrorUnion {
         "DatabaseIdempotencyKeyConflict",
         "DatabaseInvalidTaskOptions",
         "DatabaseInvalidInput",
+        "DatabaseReleaseLineAdvanced",
+        "DatabaseReleaseLineNotYetAdvanced",
     ],
 }];
 
@@ -975,6 +977,8 @@ mod tests {
                 "TaskSendPayloadMismatch",
                 "TaskSendPayloadTooLarge",
                 "TaskSendIdempotencyKeyConflict",
+                "TaskSendReleaseLineAdvanced",
+                "TaskSendReleaseLineNotYetAdvanced",
             ]
         );
     }

@@ -35,6 +35,7 @@ use super::handler::{
     refusal_by_policy, AccessGrant, AccessNeed, Actions, GrantedAccess, MonitoringHandler,
     MonitoringHandlerConfig, RequestParts, ResponseForm, ResponseParts, Verdict,
 };
+use super::line::{LineProbe, LineReader, RELEASE_LINE_INCOMPATIBLE};
 use super::request_body::WorkflowActionBody;
 use super::routes::task_not_found_text;
 use super::schema::{
@@ -162,6 +163,39 @@ impl SchemaReader for SequenceReader {
     }
 }
 
+/// A release line reader that answers `reading` at every read.
+struct FixedLine(crate::broker::release_line::LineReading);
+
+#[async_trait]
+impl LineReader for FixedLine {
+    async fn read(
+        &self,
+    ) -> Result<crate::broker::release_line::LineReading, crate::broker::BrokerError> {
+        Ok(self.0)
+    }
+}
+
+/// A line probe that reads `stage` with this build's line.
+fn line_probe_of(stage: crate::broker::release_line::LineStage) -> Arc<LineProbe> {
+    Arc::new(LineProbe::with_reader(
+        Arc::new(FixedLine(
+            crate::broker::release_line::LineReading::Stored {
+                stage,
+                holder: crate::broker::release_line::AdvanceHolder::Abandoned,
+            },
+        )),
+        crate::broker::release_line::RELEASE_LINE,
+        Duration::from_secs(60),
+    ))
+}
+
+/// A line probe of a database settled at this build's line.
+fn admitted_line() -> Arc<LineProbe> {
+    line_probe_of(crate::broker::release_line::LineStage::Settled {
+        line: crate::broker::release_line::RELEASE_LINE,
+    })
+}
+
 fn fixed_probe(schema: SchemaStatus) -> Arc<SchemaProbe> {
     Arc::new(SchemaProbe::with_reader(
         SequenceReader::new([ReaderAnswer::Status(schema)]),
@@ -190,6 +224,7 @@ fn test_state(
         broker,
         authorization_policy,
         schema_probe,
+        line_probe: admitted_line(),
         task_stats_cache: Arc::new(TaskStatsCache::new()),
         task_facets_cache: Arc::new(ReadCache::new()),
         task_breakdown_cache: Arc::new(ReadCache::new()),
@@ -860,6 +895,92 @@ async fn schema_state_matrix_controls_meta_and_actions_without_blocking_reads() 
             .unwrap();
         assert_eq!(read.status(), StatusCode::BAD_REQUEST);
     }
+}
+
+/// A database whose release line does not admit this build disables the
+/// actions in `/api/meta` with `RELEASE_LINE_INCOMPATIBLE`, refuses every
+/// action route with 503 and that code, and still serves the reads.
+#[tokio::test]
+async fn a_release_line_that_does_not_admit_this_build_refuses_actions_with_503() {
+    let own = crate::broker::release_line::RELEASE_LINE;
+    let newer = crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
+        .expect("the line after this build's line");
+    let mut state = test_state(
+        &lazy_pool(),
+        Arc::new(AllowAll),
+        fixed_probe(status(
+            SchemaState::Match,
+            Some(crate::expected_schema_version()),
+        )),
+        Actions::Enabled,
+        MemoryAssets::standard(),
+    );
+    state.line_probe = line_probe_of(crate::broker::release_line::LineStage::Migrating {
+        from: own,
+        to: newer,
+    });
+    let router = build_router(state);
+
+    let meta = json(
+        router
+            .clone()
+            .oneshot(request(Method::GET, "/api/meta"))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(meta["actions"], "DISABLED");
+    assert_eq!(meta["schema_compatible"], true);
+    assert_eq!(meta["actions_disabled_reason"], RELEASE_LINE_INCOMPATIBLE);
+    for path in [
+        "/api/tasks/id/cancel",
+        "/api/workflows/id/pause",
+        "/api/workflows/id/resume",
+        "/api/workflows/id/cancel",
+    ] {
+        let response = router.clone().oneshot(action_request(path)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let body = json(response).await;
+        assert_eq!(body["code"], RELEASE_LINE_INCOMPATIBLE, "{path}");
+        assert!(
+            body["detail"].as_str().unwrap().contains("superseded"),
+            "{body}"
+        );
+    }
+    let read = router
+        .oneshot(request(Method::GET, "/api/tasks/not-a-uuid"))
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A drain away from this build's line still admits the actions of the
+/// app: producers of the line are admitted until the advance migrates.
+#[tokio::test]
+async fn a_drain_away_from_this_build_still_admits_actions() {
+    let own = crate::broker::release_line::RELEASE_LINE;
+    let newer = crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)
+        .expect("the line after this build's line");
+    let mut state = test_state(
+        &lazy_pool(),
+        Arc::new(AllowAll),
+        fixed_probe(status(
+            SchemaState::Match,
+            Some(crate::expected_schema_version()),
+        )),
+        Actions::Enabled,
+        MemoryAssets::standard(),
+    );
+    state.line_probe = line_probe_of(crate::broker::release_line::LineStage::AdvanceRequested {
+        from: own,
+        to: newer,
+    });
+    let router = build_router(state);
+    let action = router
+        .oneshot(action_request("/api/tasks/not-a-uuid/cancel"))
+        .await
+        .unwrap();
+    assert_eq!(action.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -1719,6 +1840,7 @@ async fn migrated_state() -> WebState {
     ));
     WebState {
         schema_probe: Arc::new(SchemaProbe::new(Arc::clone(&broker))),
+        line_probe: Arc::new(LineProbe::new(Arc::clone(&broker))),
         task_stats_cache: Arc::new(TaskStatsCache::new()),
         task_facets_cache: Arc::new(ReadCache::new()),
         task_breakdown_cache: Arc::new(ReadCache::new()),

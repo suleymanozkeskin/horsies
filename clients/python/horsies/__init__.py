@@ -122,6 +122,8 @@ from .core.workflows.start_types import (
     WorkflowStartError,
     WorkflowStartErrorCode,
     WorkflowStartIdConflict,
+    WorkflowStartReleaseLineAdvanced,
+    WorkflowStartReleaseLineNotYetAdvanced,
     WorkflowStartResult,
     WorkflowStartResendable,
     WorkflowStartValidationFailed,
@@ -225,6 +227,8 @@ from .core.models.task_send_types import (
     TaskSendPayloadMismatch,
     TaskSendPayloadTooLarge,
     TaskSendIdempotencyKeyConflict,
+    TaskSendReleaseLineAdvanced,
+    TaskSendReleaseLineNotYetAdvanced,
 )
 from .core.brokers.enqueue_task import SendKind
 from ._core import (
@@ -256,6 +260,8 @@ from .core.brokers.result_types import (
     DatabaseInvalidInput,
     DatabaseAsyncContext,
     DatabaseListenerDisabled,
+    DatabaseReleaseLineAdvanced,
+    DatabaseReleaseLineNotYetAdvanced,
     DatabaseWaitInsideTask,
 )
 from .core.types.error_detail import NoCause
@@ -532,6 +538,8 @@ __all__ = [
     'WorkflowStartError',
     'WorkflowStartErrorCode',
     'WorkflowStartIdConflict',
+    'WorkflowStartReleaseLineAdvanced',
+    'WorkflowStartReleaseLineNotYetAdvanced',
     'WorkflowStartResult',
     'WorkflowStartResendable',
     'WorkflowStartValidationFailed',
@@ -623,6 +631,8 @@ __all__ = [
     'TaskSendPayloadMismatch',
     'TaskSendPayloadTooLarge',
     'TaskSendIdempotencyKeyConflict',
+    'TaskSendReleaseLineAdvanced',
+    'TaskSendReleaseLineNotYetAdvanced',
     'NoCause',
     # Broker result types
     'DatabaseErrorCode',
@@ -642,6 +652,8 @@ __all__ = [
     'DatabaseInvalidInput',
     'DatabaseAsyncContext',
     'DatabaseListenerDisabled',
+    'DatabaseReleaseLineAdvanced',
+    'DatabaseReleaseLineNotYetAdvanced',
     'DatabaseWaitInsideTask',
     'SendKind',
     # Core errors: the exception of a failed database call, and the errors of a

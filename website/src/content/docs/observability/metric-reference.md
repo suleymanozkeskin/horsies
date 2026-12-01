@@ -572,7 +572,7 @@ Sends of tasks from this producer, by result.
 | ------------------- | ------ |
 | `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
 | `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `result` / `horsies.result` | `ok`, `SEND_SUPPRESSED`, `ASYNC_CONTEXT`, `VALIDATION_FAILED`, `ENQUEUE_FAILED`, `PAYLOAD_MISMATCH`, `IDEMPOTENCY_KEY_CONFLICT`, `PAYLOAD_TOO_LARGE` |
+| `result` / `horsies.result` | `ok`, `SEND_SUPPRESSED`, `ASYNC_CONTEXT`, `VALIDATION_FAILED`, `ENQUEUE_FAILED`, `PAYLOAD_MISMATCH`, `IDEMPOTENCY_KEY_CONFLICT`, `PAYLOAD_TOO_LARGE`, `RELEASE_LINE_ADVANCED`, `RELEASE_LINE_NOT_YET_ADVANCED` |
 
 ### horsies.task.send.duration
 
