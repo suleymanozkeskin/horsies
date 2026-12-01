@@ -21,7 +21,6 @@ from typing import Final, cast
 
 import pytest
 
-from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.worker.child_runner import CHILD_HOOK_FAILURE_EXIT_CODE
 from horsies.core.worker_manifest import CHILD_MAIN_MODULE
 from tests.fixtures.core_frames import framed, handler_kind, init_meta

@@ -39,7 +39,6 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import NoOpTracer, SpanKind, StatusCode, get_current_span
 
-from horsies.core.models.outage_tolerance import OutageTolerance
 import horsies._core as core
 from horsies._catalog.producer_metrics import (
     QUEUE_ATTRIBUTE,

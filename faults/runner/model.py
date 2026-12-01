@@ -141,6 +141,7 @@ class EntryResult:
 class CellRollup:
     cell: str
     guarantee: str
+    kind: CellKind
     verdict: Verdict
     entry_count: int
     verdict_counts: dict[str, int] = field(default_factory=dict)
