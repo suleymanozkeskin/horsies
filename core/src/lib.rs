@@ -331,14 +331,9 @@ pub use crate::core::history::rerun::{
     CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, OwnTransactionError,
     SqlStateCode, SqlStateCodeRefused, SqlStateOf, StatementValue,
 };
-// The rerun as three pure steps for a transaction that the caller owns
-// (the Python bridge's `rerun_read`, `prepare_rerun_write`,
-// `decode_rerun_write`).
+// A row that does not fit a rerun statement (`RerunError::CallerRow`).
 pub use crate::core::history::identity::keys::IdempotencyKeyError;
-pub use crate::core::history::rerun::{
-    decode_rerun_write, prepare_rerun_write, rerun_read, RerunPreparation, RerunRefusal,
-    RerunRowError, RerunWrite, RerunWriteOutcome,
-};
+pub use crate::core::history::rerun::RerunRowError;
 // The child spec source of a client that keeps its workflow DSL in its own
 // language, and the spec data it sends.
 pub use crate::broker::workflow_phase2::{NodeFinishForm, NodeFinished, ParentAdvanceStopped};

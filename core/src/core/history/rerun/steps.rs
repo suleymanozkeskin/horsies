@@ -1,8 +1,9 @@
-//! The rerun as three pure steps for a transaction that the caller owns
-//! (Python `rerun_task_in_async(connection, command, policy)`). The core builds each
-//! statement and decides the outcome; the caller's connection runs the
-//! statements, so the rerun commits or rolls back with the caller's own
-//! writes. No step does I/O or starts a runtime.
+//! The rerun in the app's transaction as three pure steps, which the core's
+//! own path (`operations::rerun_task_in_transaction`) runs on its
+//! transaction. The core builds each statement and decides the outcome. No
+//! step does I/O or starts a runtime. A rerun in a transaction that the
+//! caller owns is a command of its own ([`super::rerun_in`]); it shares the
+//! source decision ([`decide_rerun_source`]).
 //!
 //! 1. [`rerun_read`]: the source read (`horsies_rerun_source_read`), with
 //!    the class check and the recorded client family.
@@ -10,9 +11,6 @@
 //!    (`horsies_enqueue_task` with the lineage `RERUN`), or the answer that
 //!    ends the rerun with nothing written.
 //! 3. [`decode_rerun_write`]: the outcome of the write's row.
-//!
-//! The core's own path (`operations::rerun_task_in_transaction`) runs the
-//! same three steps on its transaction, so every client has one rerun.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -154,14 +152,17 @@ impl RerunWrite {
     }
 
     /// The task id minted for the new task.
+    #[cfg(test)]
     pub fn new_task_id(&self) -> Uuid {
         self.new_task_id
     }
 
+    #[cfg(test)]
     pub fn source_task_id(&self) -> Uuid {
         self.source_task_id
     }
 
+    #[cfg(test)]
     pub fn rerun_root_task_id(&self) -> Uuid {
         self.rerun_root_task_id
     }

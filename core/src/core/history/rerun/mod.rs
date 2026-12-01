@@ -21,10 +21,7 @@ pub use rerun_in::{
     RerunApplied, RerunInError, RerunInErrorCode, RerunInRead, RerunInStop, RerunInWrite,
     RerunRefused, REFUSAL_DETAIL_MAX_BYTES,
 };
-pub use steps::{
-    decode_rerun_write, prepare_rerun_write, rerun_read, RerunPreparation, RerunRefusal,
-    RerunRowError, RerunWrite, RerunWriteOutcome,
-};
+pub use steps::RerunRowError;
 
 #[cfg(test)]
 mod tests;

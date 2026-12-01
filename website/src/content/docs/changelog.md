@@ -299,6 +299,14 @@ there is no migration contract between pre-1.0 versions.
   kinds of TypeScript `app.rerunTask` carry `sourceTaskId` in place of
   `taskId`, as the refusals of a rerun in the caller's transaction do.
 
+- **Core: the three rerun steps for a caller's transaction are no longer
+  public. Breaking.** `rerun_read`, `prepare_rerun_write`,
+  `decode_rerun_write`, `RerunPreparation`, `RerunRefusal`, `RerunWrite`
+  and `RerunWriteOutcome` leave the public API of `horsies-core`: no client
+  runs them, and a rerun in the caller's transaction is the command of
+  `rerun_in_read` (`RerunInRead`). The core's own rerun in the app's
+  transaction still runs the same steps. `RerunRowError` stays public.
+
 - **TypeScript: send a task in the caller's transaction.** `appDatabases` in
   the config of `Horsies.create` declares the databases whose transactions a
   send joins (`{ core: AppDatabase.sameAsHorsiesDatabase() }`; the core's
