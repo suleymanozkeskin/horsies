@@ -83,6 +83,10 @@ pub struct TaskMetadata {
     /// checks them when it registers the task
     /// ([`crate::core::task::DeclaredErrorCodes::parse`]).
     pub error_codes: &'static [&'static str],
+    /// The key horizon that the task declares for its keyed sends, or `None`
+    /// when they take the app's (`AppConfig.idempotency_key_horizon`). A key
+    /// of a send can replace it.
+    pub idempotency_key_horizon: Option<crate::KeyHorizon>,
 }
 
 /// The Rust module that defines a task.
@@ -193,6 +197,31 @@ impl RegisteredTask {
         match self {
             Self::Async { task, .. } => task.validate_input(input),
             Self::Blocking { task, .. } => task.validate_input(input),
+        }
+    }
+
+    /// The same task, whose keyed sends take `horizon` unless the key names
+    /// its own. The Rust client's task macros pass the
+    /// `idempotency_key_horizon` attribute.
+    pub fn with_key_horizon(self, horizon: crate::KeyHorizon) -> Self {
+        match self {
+            Self::Async { task, mut metadata } => {
+                metadata.idempotency_key_horizon = Some(horizon);
+                Self::Async { task, metadata }
+            }
+            Self::Blocking { task, mut metadata } => {
+                metadata.idempotency_key_horizon = Some(horizon);
+                Self::Blocking { task, metadata }
+            }
+        }
+    }
+
+    /// The key horizon that the task declares, or `None` for the app's.
+    pub fn key_horizon(&self) -> Option<crate::KeyHorizon> {
+        match self {
+            Self::Async { metadata, .. } | Self::Blocking { metadata, .. } => {
+                metadata.idempotency_key_horizon
+            }
         }
     }
 

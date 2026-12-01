@@ -119,6 +119,7 @@ fn config_with_fast_beats(url: &str) -> AppConfig {
     let mut config = AppConfig::from_database_url(
         with_short_connect_timeout(url),
         crate::OutageTolerance::none(),
+        crate::test_support::TEST_KEY_HORIZON,
     );
     config.recovery.runner_heartbeat_interval_ms = BEAT_INTERVAL_MS;
     config.recovery.running_stale_threshold_ms = FAIL_CLOSED_STALE_THRESHOLD_MS;
@@ -396,7 +397,7 @@ async fn the_stop_waits_for_an_outcome_write_that_is_tried_again() {
     let dir = test_dir("held-task-write-retry");
     let pid_file = dir.join("child.pid");
     let worker = worker_holding_one_task(
-        AppConfig::from_database_url(database.url(), crate::OutageTolerance::none()),
+        AppConfig::from_database_url(database.url(), crate::OutageTolerance::none(), crate::test_support::TEST_KEY_HORIZON),
         &pid_file,
         SHORT_DRAIN_SECS,
     )

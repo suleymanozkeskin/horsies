@@ -1,6 +1,7 @@
 """App instance with cluster_wide_cap for e2e tests."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 
@@ -22,6 +23,7 @@ CLUSTER_WIDE_CAP = 2
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     cluster_wide_cap=ClusterCap(tasks=CLUSTER_WIDE_CAP),
     database=PostgresConfig(

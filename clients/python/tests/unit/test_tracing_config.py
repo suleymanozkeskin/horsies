@@ -9,6 +9,7 @@ API is installed in the test environment.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import subprocess
 import sys
@@ -82,14 +83,14 @@ def _presence_is(
 
 class TestSetting:
     def test_an_app_config_traces_nothing_by_default(self) -> None:
-        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_BROKER).tracing == NoTracing()
+        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_BROKER).tracing == NoTracing()
 
     def test_otel_tracing_with_the_api_installed_is_accepted(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _presence_is(monkeypatch, OtelApiInstalled())
-        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_BROKER, tracing=OtelTracing()).tracing == OtelTracing()
+        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_BROKER, tracing=OtelTracing()).tracing == OtelTracing()
 
     def test_otel_tracing_without_the_api_is_hrs_220_and_names_the_extra(
         self,
@@ -97,7 +98,7 @@ class TestSetting:
     ) -> None:
         _presence_is(monkeypatch, OtelApiMissing(module='opentelemetry.trace'))
         with pytest.raises(ConfigurationError) as raised:
-            AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_BROKER, tracing=OtelTracing())
+            AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_BROKER, tracing=OtelTracing())
         assert raised.value.code is HorsiesErrorCode.CONFIG_OTEL_API_MISSING
         assert raised.value.code.value == 'HRS-220'
         assert 'horsies[otel]' in raised.value.message
@@ -113,7 +114,7 @@ class TestSetting:
             raise AssertionError('NoTracing looked for the OpenTelemetry API')
 
         monkeypatch.setattr(tracing_module, 'otel_api_presence', presence_not_wanted)
-        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_BROKER, tracing=NoTracing()).tracing == NoTracing()
+        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_BROKER, tracing=NoTracing()).tracing == NoTracing()
 
     def test_the_setting_is_read_from_its_kind(self) -> None:
         config = AppConfig.model_validate(
@@ -171,12 +172,14 @@ class TestWithoutTheApi:
             '''
             import sys
             from pydantic import SecretStr
+            from datetime import timedelta
             from horsies.core.models.outage_tolerance import OutageTolerance
             import horsies
             from horsies import AppConfig, NoTracing, PostgresConfig
 
             config = AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://u:p@127.0.0.1:1/none'),
                 ),
@@ -199,6 +202,7 @@ class TestWithoutTheApi:
             '''
             import sys
             from pydantic import SecretStr
+            from datetime import timedelta
             from horsies.core.models.outage_tolerance import OutageTolerance
             from horsies import AppConfig, Horsies, PostgresConfig
             from horsies.core.telemetry.send_telemetry import NoSendTelemetry
@@ -206,6 +210,7 @@ class TestWithoutTheApi:
             app = Horsies(
                 AppConfig(
                     database_outage_tolerance=OutageTolerance.none(),
+                    idempotency_key_horizon=timedelta(days=1),
                     database=PostgresConfig(
                         database_url=SecretStr('postgresql://u:p@127.0.0.1:1/none'),
                     ),
@@ -226,6 +231,7 @@ class TestWithoutTheApi:
         result = _run_without_opentelemetry(
             '''
             from pydantic import SecretStr
+            from datetime import timedelta
             from horsies.core.models.outage_tolerance import OutageTolerance
             from horsies import AppConfig, OtelTracing, PostgresConfig
             from horsies.core.errors import ConfigurationError
@@ -233,6 +239,7 @@ class TestWithoutTheApi:
             try:
                 AppConfig(
                     database_outage_tolerance=OutageTolerance.none(),
+                    idempotency_key_horizon=timedelta(days=1),
                     database=PostgresConfig(
                         database_url=SecretStr('postgresql://u:p@127.0.0.1:1/none'),
                     ),

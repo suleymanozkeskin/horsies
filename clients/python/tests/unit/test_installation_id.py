@@ -9,6 +9,7 @@ code under test matches on. The database cases are in
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import argparse
 import json
@@ -221,6 +222,7 @@ def _app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://test:test@localhost/test')
             ),

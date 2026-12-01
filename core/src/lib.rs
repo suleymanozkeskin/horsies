@@ -63,7 +63,7 @@ pub use crate::core::{
     StartRefusalCause, SubWorkflowFailure, SubWorkflowParameters, SubWorkflowSummary, SuccessCase,
     SuccessPolicy, TaskAttemptInfo, TaskAttemptOutcome, TaskError, TaskErrorCode, TaskErrorKind,
     TaskInfo, TaskOptions, TaskRegistry, TaskResult, TaskSchedule, TaskSendError,
-    TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
+    SentKey, TaskSendErrorCode, TaskSendPayload, TaskSendResult, TaskStatus, ValidationReport, Weekday,
     WeeklySchedule, WorkerResilienceConfig, WorkflowContext, WorkflowHandleError,
     WorkflowHandleErrorCode, WorkflowMetadata, WorkflowNodeStatus, WorkflowSpec,
     WorkflowStartError, WorkflowStartErrorCode, WorkflowStartResult, WorkflowStatus,
@@ -220,6 +220,13 @@ pub use crate::core::config::schedule::{
     DEFAULT_SCHEDULE_TIMEZONE,
 };
 pub use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
+// The key horizon of a keyed send: its bounds, its levels and the check
+// against the retention of the send's class.
+pub use crate::core::history::identity::key_horizon::{
+    check_key_horizon, retention_cap, EffectiveKeyHorizon, KeyHorizon, KeyHorizonAboveRetention,
+    KeyHorizonInvalid, KeyHorizonSource, SendKey, KEY_HORIZON_MAX_DAYS, KEY_HORIZON_MAX_MICROS,
+    KEY_HORIZON_MIN_MICROS,
+};
 // The worker connection check of a client's live check (`check --live`):
 // on a connected broker (the Rust client), and on a lazy handle (the Python
 // bridge).

@@ -237,6 +237,7 @@ fn app_on(url: &str) -> (Horsies, TaskFunction<echo::Input, u32, Infallible>) {
     let mut app = Horsies::new(AppConfig::from_database_url(
         url,
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .expect("the app");
     let echo_function = echo::register(&mut app).expect("register echo");

@@ -126,6 +126,7 @@ fn task_module(
         false => quote! {},
     };
     let options = task_options(attrs);
+    let (key_horizon_item, key_horizon_call) = key_horizon(attrs);
     quote! {
         /// The registration and the send helpers of the task.
         #[doc(hidden)]
@@ -141,6 +142,8 @@ fn task_module(
 
             const TASK_NAME: &str = #task_name;
 
+            #key_horizon_item
+
             /// Register the task on `app` and return its typed function.
             /// The send helpers and the workflow builders of `app` find the
             /// task after this.
@@ -148,7 +151,7 @@ fn task_module(
                 app: &mut ::horsies::Horsies,
             ) -> ::std::result::Result<#function_type, ::horsies::HorsiesError> {
                 #runtime_capture
-                let task = #registered #workflow_context .with_task_options(#options);
+                let task = #registered #workflow_context .with_task_options(#options) #key_horizon_call;
                 app.register(TASK_NAME, task)?;
                 <#function_type>::__registered(app, TASK_NAME)
             }
@@ -213,6 +216,30 @@ fn task_module(
             }
         }
     }
+}
+
+/// The `idempotency_key_horizon` attribute: a `const` that evaluates the
+/// expression at compile time (a horizon outside its bound is a compile
+/// error naming the task), and the builder call of the registration. No
+/// attribute gives neither: the task takes the app's horizon.
+fn key_horizon(attrs: &TaskAttrs) -> (TokenStream, TokenStream) {
+    let Some(expression) = &attrs.idempotency_key_horizon else {
+        return (quote! {}, quote! {});
+    };
+    let message = format!(
+        "idempotency_key_horizon of task '{}' is outside 1 microsecond to 1825 days",
+        attrs.name.value()
+    )
+    .replace('{', "{{")
+    .replace('}', "}}");
+    let item = quote_spanned! {expression.span()=>
+        /// The key horizon that the task declares.
+        const KEY_HORIZON: ::horsies::KeyHorizon = match #expression {
+            ::std::result::Result::Ok(horizon) => horizon,
+            ::std::result::Result::Err(_) => ::core::panic!(#message),
+        };
+    };
+    (item, quote! { .with_key_horizon(KEY_HORIZON) })
 }
 
 /// The `TaskOptions` of the registration: the attribute values, with the

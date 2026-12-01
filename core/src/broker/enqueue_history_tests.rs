@@ -114,7 +114,13 @@ async fn enqueue_keyed(
             Some("{}"),
             Some(task_id),
             None,
-            key,
+            match key {
+                Some(key) => crate::SendKey::Keyed {
+                    key,
+                    horizon: crate::test_support::TEST_KEY_HORIZON,
+                },
+                None => crate::SendKey::Unkeyed,
+            },
             retention,
             Some(true),
             SendKind::First,
@@ -209,7 +215,7 @@ async fn direct_enqueue_persists_v27_facts_and_key_outcomes() {
             None,
             Some(forever_id),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Forever,
             Some(false),
             SendKind::First,
@@ -229,12 +235,8 @@ async fn direct_enqueue_persists_v27_facts_and_key_outcomes() {
 async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
     let pool = migrated_pool().await;
     clear_enqueue_state(&pool).await;
-    let broker = PostgresBroker::from_test_url_with_idempotency_reservation_window(
-        pool.url(),
-        Some(Duration::hours(2)),
-        crate::ClientFamily::Rust,
-    )
-    .unwrap();
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    let two_hours = crate::KeyHorizon::from_hours(2).expect("two hours is a key horizon");
     let task_id = crate::core::history::identity::uuid7::mint_task_id().unwrap();
     let sent_at = Utc::now();
 
@@ -250,7 +252,7 @@ async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
             None,
             Some(task_id),
             None,
-            None,
+            crate::SendKey::Unkeyed,
             period_days(2),
             Some(false),
             SendKind::First,
@@ -269,7 +271,7 @@ async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
             None,
             Some(task_id),
             None,
-            Some("bind-key"),
+            crate::SendKey::Keyed { key: "bind-key", horizon: two_hours },
             period_days(2),
             Some(false),
             SendKind::First,
@@ -310,7 +312,7 @@ async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
             None,
             Some(task_id),
             None,
-            Some("different-bind-key"),
+            crate::SendKey::Keyed { key: "different-bind-key", horizon: two_hours },
             period_days(2),
             Some(false),
             SendKind::First,
@@ -347,7 +349,7 @@ async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
             None,
             Some(task_id),
             None,
-            Some("rejected-bind-key"),
+            crate::SendKey::Keyed { key: "rejected-bind-key", horizon: two_hours },
             period_days(2),
             Some(false),
             SendKind::First,
@@ -408,24 +410,26 @@ async fn task_id_conflict_binds_applied_key_and_queue_classes_register() {
     );
 }
 
-/// The broker binds its reservation window exact to the microsecond: a
-/// window of 1.5 s is stored as 1.5 s, and a window of 0.5 s is admitted and
-/// stored as 0.5 s (whole seconds stored 1 s and 0 s, and the key claim
-/// refused the 0 s window).
+/// A keyed send binds its key horizon as the reservation window, exact to
+/// the microsecond: 1.5 s is stored as 1.5 s, 0.5 s as 0.5 s (whole seconds
+/// stored 1 s and 0 s, and the key claim refused the 0 s window), and the
+/// longest horizon, 1825 days, of a send kept forever, as 1825 days (the
+/// key claim refused a window above 30 days before migration 1014).
 #[tokio::test]
-async fn a_keyed_send_stores_its_window_exact_to_the_microsecond() {
+async fn a_keyed_send_stores_its_horizon_exact_to_the_microsecond() {
     let pool = migrated_pool().await;
     clear_enqueue_state(&pool).await;
-    for (window, key) in [
-        (Duration::milliseconds(1_500), "window-1500ms"),
-        (Duration::milliseconds(500), "window-500ms"),
+    let broker = PostgresBroker::from_test_url(pool.url(), crate::ClientFamily::Rust);
+    for (micros, key, retention) in [
+        (1_500_000_u64, "window-1500ms", EnqueueRetention::Default),
+        (500_000, "window-500ms", EnqueueRetention::Default),
+        (
+            crate::KEY_HORIZON_MAX_MICROS,
+            "window-1825d",
+            EnqueueRetention::Forever,
+        ),
     ] {
-        let broker = PostgresBroker::from_test_url_with_idempotency_reservation_window(
-            pool.url(),
-            Some(window),
-            crate::ClientFamily::Rust,
-        )
-        .expect("a window from 1 microsecond to 30 days");
+        let horizon = crate::KeyHorizon::from_micros(micros).expect("inside the bounds");
         let task_id = crate::core::history::identity::uuid7::mint_task_id().unwrap();
         let sent = broker
             .enqueue(
@@ -439,8 +443,8 @@ async fn a_keyed_send_stores_its_window_exact_to_the_microsecond() {
                 None,
                 Some(task_id),
                 None,
-                Some(key),
-                EnqueueRetention::Default,
+                crate::SendKey::Keyed { key, horizon },
+                retention,
                 Some(false),
                 SendKind::First,
             )
@@ -455,7 +459,7 @@ async fn a_keyed_send_stores_its_window_exact_to_the_microsecond() {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(Some(stored_micros), window.num_microseconds(), "{key}");
+        assert_eq!(u64::try_from(stored_micros), Ok(micros), "{key}");
     }
 }
 
@@ -463,13 +467,8 @@ async fn a_keyed_send_stores_its_window_exact_to_the_microsecond() {
 async fn broker_retain_default_is_inherited_and_explicit_false_wins() {
     let pool = migrated_pool().await;
     clear_enqueue_state(&pool).await;
-    let broker = PostgresBroker::from_test_url_with_enqueue_policy(
-        pool.url(),
-        true,
-        None,
-        crate::ClientFamily::Rust,
-    )
-    .unwrap();
+    let broker =
+        PostgresBroker::from_test_url_with_enqueue_policy(pool.url(), true, crate::ClientFamily::Rust);
     let sent_at = Utc::now();
 
     let inherited = broker
@@ -484,7 +483,7 @@ async fn broker_retain_default_is_inherited_and_explicit_false_wins() {
             None,
             None,
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Default,
             None,
             SendKind::First,
@@ -503,7 +502,7 @@ async fn broker_retain_default_is_inherited_and_explicit_false_wins() {
             None,
             None,
             None,
-            None,
+            crate::SendKey::Unkeyed,
             EnqueueRetention::Default,
             Some(false),
             SendKind::First,
@@ -564,7 +563,7 @@ async fn an_enqueue_outcome_outside_the_contract_panics_with_the_outcome_and_the
                 None,
                 Some(task_id),
                 None,
-                None,
+                crate::SendKey::Unkeyed,
                 EnqueueRetention::Default,
                 Some(false),
                 SendKind::First,

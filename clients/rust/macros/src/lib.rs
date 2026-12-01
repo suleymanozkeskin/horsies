@@ -42,6 +42,13 @@ mod workflow_input;
 ///   both or neither. A code is a built-in code (`TASK_TIMEOUT`,
 ///   `WORKER_CRASHED`, ...) or a code of `E`; any other is a compile
 ///   error.
+/// - `idempotency_key_horizon = <const expression>`: the key horizon of the
+///   task's keyed sends, a `Result<KeyHorizon, KeyHorizonInvalid>` that the
+///   compiler evaluates, such as `KeyHorizon::from_days(7)`. A value outside
+///   1 microsecond to 1825 days is a compile error. Without it, the task
+///   takes `AppConfig::idempotency_key_horizon`; a key can replace either
+///   (`IdempotencyKey::with_horizon`). Registration refuses a horizon above
+///   the retention period of the task's queue.
 /// - `workflow_context`: the input gets the workflow context.
 ///
 /// The attribute generates a module of the same name. It holds no state:

@@ -9,6 +9,7 @@ rather than guessing, so both are tested here. Serving itself is not exercised
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import argparse
 import importlib
@@ -234,6 +235,7 @@ class TestAppPathBootLoadsTheRegistry:
         broken = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://u:p@localhost/db'),
                 ),

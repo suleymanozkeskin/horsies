@@ -37,8 +37,9 @@ use horsies_core::core::task::send_types::send_error_from_enqueue;
 use horsies_core::handle::CoreConnection;
 use horsies_core::telemetry::trace_carrier::SendTrace;
 use horsies_core::{
-    child_producer, mint_task_id, BrokerRefusalCause, CheckedSend, ChildProducer, Execution,
-    PayloadPolicy, RetentionConfig, SendKind, TaskOptions, TaskSendError, TaskSendPayload,
+    child_producer, mint_task_id, BrokerRefusalCause, CheckedSend, ChildProducer,
+    EffectiveKeyHorizon, Execution, KeyHorizon, PayloadPolicy, RetentionConfig, SendKind, SentKey,
+    TaskOptions, TaskSendError, TaskSendPayload,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -67,6 +68,8 @@ pub(crate) struct SendContext {
     resend_on_transient_error: bool,
     payload: PayloadPolicy,
     retention: RetentionConfig,
+    /// `AppConfig::idempotency_key_horizon`.
+    app_key_horizon: KeyHorizon,
 }
 
 impl SendContext {
@@ -78,6 +81,7 @@ impl SendContext {
             resend_on_transient_error: app.config().resend_on_transient_error,
             payload: app.config().payload.clone(),
             retention: app.config().retention.clone(),
+            app_key_horizon: app.config().idempotency_key_horizon,
         }
     }
 
@@ -107,6 +111,8 @@ pub struct TaskFunction<A, T, E> {
     priority: u32,
     task_options: Option<TaskOptions>,
     accepts_workflow_context: bool,
+    /// The key horizon that the task declares, or `None` for the app's.
+    key_horizon: Option<KeyHorizon>,
     context: Arc<SendContext>,
     types: PhantomData<fn(A) -> (T, E)>,
 }
@@ -119,6 +125,7 @@ impl<A, T, E> Clone for TaskFunction<A, T, E> {
             priority: self.priority,
             task_options: self.task_options.clone(),
             accepts_workflow_context: self.accepts_workflow_context,
+            key_horizon: self.key_horizon,
             context: Arc::clone(&self.context),
             types: PhantomData,
         }
@@ -173,6 +180,7 @@ where
             priority,
             task_options: task.task_options().cloned(),
             accepts_workflow_context: task.accepts_workflow_context(),
+            key_horizon: task.key_horizon(),
             context: Arc::new(SendContext::of(app)),
             types: PhantomData,
         };
@@ -298,7 +306,15 @@ where
                 SendStart::AfterDelay(delay) => Some(i64::from(delay.get())),
             },
             task_options,
-            idempotency_key: options.key().map(str::to_owned),
+            idempotency_key: options.key().map(|key| SentKey {
+                key: key.key().to_owned(),
+                horizon: EffectiveKeyHorizon::resolve(
+                    context.app_key_horizon,
+                    self.key_horizon,
+                    key.horizon(),
+                )
+                .horizon(),
+            }),
             retention,
         };
         Ok((task_id, payload))
@@ -492,7 +508,7 @@ async fn enqueue_once(
         payload.task_options.as_deref(),
         Some(task_id),
         payload.enqueue_delay_seconds,
-        payload.idempotency_key.as_deref(),
+        payload.send_key(),
         payload.retention,
         handle.manifest().send.retain_rerun_input_default,
     )
@@ -604,6 +620,7 @@ mod tests {
         AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         )
     }
 
@@ -613,6 +630,7 @@ mod tests {
         AppConfig::from_database_url(
             "postgresql://127.0.0.1:1/nothing",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         )
     }
 
@@ -765,7 +783,7 @@ mod tests {
         let options = TaskSendOptions::new()
             .delay(WholeSeconds::from_secs(30))
             .good_until(deadline)
-            .idempotency_key("invoice-7")
+            .idempotency_key(crate::IdempotencyKey::new("invoice-7").unwrap())
             .retain_forever();
         let (task_id, payload) = function(&app).prepare(&options, &invoice()).unwrap();
         assert_eq!(task_id.get_version_num(), 7);
@@ -775,7 +793,13 @@ mod tests {
         assert_eq!(payload.input_json, r#"{"id":7,"amount":12.5}"#);
         assert_eq!(payload.good_until, Some(deadline));
         assert_eq!(payload.enqueue_delay_seconds, Some(30));
-        assert_eq!(payload.idempotency_key.as_deref(), Some("invoice-7"));
+        assert_eq!(
+            payload.idempotency_key,
+            Some(SentKey {
+                key: "invoice-7".to_owned(),
+                horizon: crate::TEST_KEY_HORIZON,
+            })
+        );
         assert_eq!(payload.retention, EnqueueRetention::Forever);
         // A task with no options and a send with a deadline: Python stores
         // the options of an ISOLATED task with the deadline.
@@ -785,6 +809,42 @@ mod tests {
                 r#"{{"retry_policy":null,"good_until":"{}","timeout_ms":null,"execution":"ISOLATED","cancel_grace_ms":null}}"#,
                 python_isoformat_utc(deadline)
             ))
+        );
+    }
+
+    fn days(count: u64) -> KeyHorizon {
+        KeyHorizon::from_days(count).expect("inside the bounds")
+    }
+
+    fn keyed_horizon(app: &Horsies, key: crate::IdempotencyKey) -> Option<KeyHorizon> {
+        let options = TaskSendOptions::new().idempotency_key(key);
+        let (_task_id, payload) = function(app).prepare(&options, &invoice()).unwrap();
+        payload.idempotency_key.map(|sent| sent.horizon)
+    }
+
+    /// A key with no horizon of its own takes the app's horizon on a task
+    /// that declares none, and the task's horizon on one that declares it;
+    /// a key with its own horizon takes it over both.
+    #[test]
+    fn the_payload_holds_the_key_horizon_of_the_key_else_the_task_else_the_app() {
+        let app = app_with(config());
+        let plain = crate::IdempotencyKey::new("invoice-7").unwrap();
+        assert_eq!(keyed_horizon(&app, plain.clone()), Some(crate::TEST_KEY_HORIZON));
+        assert_eq!(
+            keyed_horizon(&app, plain.clone().with_horizon(days(3))),
+            Some(days(3))
+        );
+        let mut declaring = Horsies::new(config()).unwrap();
+        declaring
+            .register(
+                "send_invoice",
+                crate::async_task_fn!(send_invoice, Invoice).with_key_horizon(days(7)),
+            )
+            .unwrap();
+        assert_eq!(keyed_horizon(&declaring, plain.clone()), Some(days(7)));
+        assert_eq!(
+            keyed_horizon(&declaring, plain.with_horizon(days(3))),
+            Some(days(3))
         );
     }
 

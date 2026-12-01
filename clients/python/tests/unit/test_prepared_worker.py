@@ -56,6 +56,7 @@ class _HostWithoutChildSpecSource:
 def _manifest_json(profile: str | None) -> str:
     config = AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(
             database_url=SecretStr('postgresql://user:secret@localhost:5432/db'),
         ),

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -63,6 +63,7 @@ class TestSyncWorkflowFacadesCallTheBlockingForms:
     def test_start_workflow(self) -> None:
         app = Horsies(AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             queue_mode=QueueMode.DEFAULT,
             database=PostgresConfig(database_url=SecretStr('postgresql://u:p@127.0.0.1:1/db')),
         ))

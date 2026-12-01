@@ -23,6 +23,7 @@ random source, or the state of another task.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import os
@@ -85,6 +86,7 @@ def _database_url() -> str:
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=SecretStr(_database_url()),

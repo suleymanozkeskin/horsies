@@ -135,6 +135,7 @@ def app_with(tracing: OtelTracing | NoTracing) -> Horsies:
     return Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url=SecretStr(UNREACHABLE_BROKER_URL)),
             tracing=tracing,
         ),
@@ -303,6 +304,7 @@ _NO_TRACING_RERUN = textwrap.dedent(
     app = Horsies(
         AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url=SecretStr(os.environ['RERUN_BROKER_URL'])),
         ),
     )

@@ -16,8 +16,8 @@
 
 use horsies_core::core::task::error::CodeTextRefusal;
 use horsies_core::{
-    check_cancel_grace_ms, DeclaredCodeRefusal, DeclaredErrorCodes, RegisteredTask, TaskRegistry,
-    DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY,
+    check_cancel_grace_ms, check_key_horizon, DeclaredCodeRefusal, DeclaredErrorCodes,
+    EffectiveKeyHorizon, RegisteredTask, TaskRegistry, DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY,
 };
 
 use crate::{AppConfig, HorsiesError, HorsiesErrorCode, QueueMode, ValidationReport};
@@ -59,10 +59,30 @@ pub(crate) fn register_task(
         QueueSource::Named(queue) => Some(queue.to_owned()),
     };
     let queue = resolve_task_queue(config, requested.as_deref())?;
+    refuse_key_horizon_above_retention(config, &name, &task, &queue)?;
     let priority = queue_priority(config, &queue);
     task.set_queue(queue);
     task.set_priority(priority);
     tasks.register(name, task)
+}
+
+/// Refuses a task whose key horizon (its own, else the app's) is above the
+/// retention period of the class that a send on `queue` stamps when it
+/// chooses none: the queue's mapping, else the 30-day default
+/// (`check_key_horizon`, code `KEY_HORIZON_ABOVE_RETENTION`). A send that
+/// chooses a shorter class, or a key with a longer horizon, is checked at
+/// the send. Pure.
+fn refuse_key_horizon_above_retention(
+    config: &AppConfig,
+    name: &str,
+    task: &RegisteredTask,
+    queue: &str,
+) -> Result<(), HorsiesError> {
+    let resolved = EffectiveKeyHorizon::resolve(config.idempotency_key_horizon, task.key_horizon(), None);
+    let retention = config.retention.resolve_queue_retention(queue);
+    check_key_horizon(name, resolved.horizon(), retention)
+        .map(|_horizon| ())
+        .map_err(|refused| refused.to_horsies_error(resolved.source()))
 }
 
 /// The queue of a task that asks for `requested` (Python
@@ -274,6 +294,7 @@ mod tests {
         AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         )
     }
 
@@ -294,6 +315,55 @@ mod tests {
             ]),
             ..default_config()
         }
+    }
+
+    fn days(count: u64) -> crate::KeyHorizon {
+        crate::KeyHorizon::from_days(count).expect("inside the bounds")
+    }
+
+    fn register_on(config: &AppConfig, task: RegisteredTask) -> Result<(), HorsiesError> {
+        register_task(
+            &mut TaskRegistry::new(),
+            config,
+            "echo".to_owned(),
+            task,
+            QueueSource::TaskOptions,
+        )
+    }
+
+    /// A task-level horizon at the 30-day default period registers; one a
+    /// day longer is `KEY_HORIZON_ABOVE_RETENTION`, naming the task level.
+    #[test]
+    fn a_task_horizon_above_its_queue_period_is_refused_at_register() {
+        assert!(register_on(&default_config(), plain_task().with_key_horizon(days(30))).is_ok());
+        let refused = register_on(&default_config(), plain_task().with_key_horizon(days(31)))
+            .expect_err("31 days is above the 30-day default");
+        assert_eq!(refused.code, Some(HorsiesErrorCode::KeyHorizonAboveRetention));
+        assert!(refused.message.contains("task 'echo'"), "{}", refused.message);
+        assert_eq!(refused.notes, ["the horizon is declared at the task level"]);
+    }
+
+    /// The app-level horizon of a task with none of its own is checked
+    /// against the task's queue: refused on the 30-day default, admitted on
+    /// a queue kept forever.
+    #[test]
+    fn the_app_horizon_is_checked_against_each_task_queue() {
+        let long_app = AppConfig {
+            idempotency_key_horizon: days(90),
+            ..custom_config()
+        };
+        let refused = register_on(
+            &long_app,
+            task_with_options(Some("critical"), false),
+        )
+        .expect_err("90 days is above the 30-day default");
+        assert_eq!(refused.notes, ["the horizon is declared at the app level"]);
+        let mut forever = long_app.clone();
+        let _previous = forever
+            .retention
+            .queue_retention
+            .insert("critical".to_owned(), None);
+        assert!(register_on(&forever, task_with_options(Some("critical"), false)).is_ok());
     }
 
     #[test]

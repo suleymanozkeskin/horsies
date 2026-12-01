@@ -10,6 +10,7 @@ recorded terminal context, attempts decoded from the snapshot.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import uuid
 
@@ -47,7 +48,7 @@ class TestTaskDetailFromHistory:
         self, make_database: MakeDatabase
     ) -> None:
         url = await make_database()
-        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(url))))
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(url))))
         broker = app.get_broker()
         try:
             await broker.ensure_schema_initialized()
@@ -80,7 +81,7 @@ class TestTaskDetailFromHistory:
         self, make_database: MakeDatabase
     ) -> None:
         url = await make_database()
-        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(url))))
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(url))))
         broker = app.get_broker()
         try:
             await broker.ensure_schema_initialized()

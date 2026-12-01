@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, AsyncGenerator, Generator, Literal
 import pytest
@@ -103,6 +103,7 @@ def app_config() -> AppConfig:
     """App configuration for tests."""
     return AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url=DB_URL),
     )

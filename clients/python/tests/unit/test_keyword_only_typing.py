@@ -8,6 +8,7 @@ keyword form does not, guarding against a future change to the send/ParamSpec
 typing silently regressing the call-site catch.
 """
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 import subprocess
@@ -21,6 +22,7 @@ import pytest
 # parameter kind through `.send`). The database_url ignore keeps the fixture's
 # only relevant diagnostics on the two call lines.
 _FIXTURE = """\
+from datetime import timedelta
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
@@ -31,6 +33,7 @@ from horsies.core.types.result import Ok, Result
 app = Horsies(
     config=AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         database=PostgresConfig(database_url='postgresql://u:p@localhost/db'),  # pyright: ignore[reportArgumentType]
     )
 )

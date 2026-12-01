@@ -253,6 +253,7 @@ fn the_switch_of_the_app_chooses_the_scope_of_the_handler_child() {
     let mut app = Horsies::new(crate::AppConfig::from_database_url(
         "postgresql://localhost/horsies",
         crate::OutageTolerance::none(),
+        crate::TEST_KEY_HORIZON,
     ))
     .unwrap();
     assert_eq!(app.worker_ended_spans(), WorkerEndedSpans::MakeSpans);

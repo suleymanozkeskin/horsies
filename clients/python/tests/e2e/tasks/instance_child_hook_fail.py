@@ -5,6 +5,7 @@ with a legible message instead of restart-looping on the broken child.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 
@@ -24,6 +25,7 @@ DB_URL = e2e_database_url()
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=DB_URL,

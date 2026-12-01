@@ -266,7 +266,6 @@ impl BrokerError {
             | Self::IdempotencyKeyConflict { .. }
             | Self::EnqueueContract(_)
             | Self::RetentionClassKey(_)
-            | Self::InvalidIdempotencyReservationWindow(_)
             | Self::ClientFamilyMismatch { .. }
             | Self::SchemaRefused(_)
             | Self::InstallLock(_)

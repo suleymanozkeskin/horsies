@@ -1,5 +1,6 @@
 # app/core/app.py
 from collections.abc import Awaitable, Coroutine
+from datetime import timedelta
 from typing import (
     Literal,
     Optional,
@@ -161,9 +162,15 @@ from horsies._core import (
     RetriedUpTo,
     WorkerConnectionError,
     crash_rule_of_stored_options,
+    key_horizon_refusal,
 )
-from horsies.core.history.identity.keys import IDEMPOTENCY_WINDOW_DEFAULT
 from horsies.core.installation import RecordedInstallation
+from horsies.core.models.key_horizon import (
+    TaskKeyHorizon,
+    check_key_horizon,
+    key_horizon_micros,
+    resolve_key_horizon,
+)
 from horsies.core.manifest import to_producer_manifest
 from horsies.core.worker_manifest import dump_worker_profiles
 from horsies._catalog.events import AnyEvent
@@ -963,6 +970,7 @@ class Horsies:
         exception_mapper: Optional['ExceptionMapper'] = None,
         default_unhandled_error_code: Optional[str] = None,
         error_codes: type[Enum] | tuple[str, ...] = (),
+        idempotency_key_horizon: Optional[timedelta] = None,
     ) -> 'SharedAsyncTaskDecorator': ...
 
     # The last overload also accepts a literal SHARED_THREAD, and its return
@@ -981,6 +989,7 @@ class Horsies:
         exception_mapper: Optional['ExceptionMapper'] = None,
         default_unhandled_error_code: Optional[str] = None,
         error_codes: type[Enum] | tuple[str, ...] = (),
+        idempotency_key_horizon: Optional[timedelta] = None,
     ) -> 'SharedThreadTaskDecorator': ...
 
     # cancel_grace_ms with a literal SHARED_THREAD: the returned decorator
@@ -1000,6 +1009,7 @@ class Horsies:
         exception_mapper: Optional['ExceptionMapper'] = None,
         default_unhandled_error_code: Optional[str] = None,
         error_codes: type[Enum] | tuple[str, ...] = (),
+        idempotency_key_horizon: Optional[timedelta] = None,
     ) -> 'CancelGraceRefusedDecorator': ...
 
     # ISOLATED, the default class. cancel_grace_ms is the hard stop after an
@@ -1018,6 +1028,7 @@ class Horsies:
         timeout_ms: Optional[int] = None,
         cancel_grace_ms: Optional[int] = None,
         execution: Literal[Execution.ISOLATED] = Execution.ISOLATED,
+        idempotency_key_horizon: Optional[timedelta] = None,
     ) -> 'TaskDecorator': ...
 
     # A class known only at run time: timeout_ms is required, because a
@@ -1037,6 +1048,7 @@ class Horsies:
         exception_mapper: Optional['ExceptionMapper'] = None,
         default_unhandled_error_code: Optional[str] = None,
         error_codes: type[Enum] | tuple[str, ...] = (),
+        idempotency_key_horizon: Optional[timedelta] = None,
     ) -> 'TaskDecorator': ...
 
     def task(
@@ -1076,6 +1088,17 @@ class Horsies:
         not ended that long after the cancel; with none, nothing is killed).
         `SHARED_THREAD` takes none: a thread cannot be stopped.
 
+        `idempotency_key_horizon` (a `timedelta`, 1 microsecond to 1825 days;
+        default: the app's `AppConfig.idempotency_key_horizon`) is how long an
+        idempotency key of this task holds its task after the end of that
+        task. A key can replace it for one send
+        (`with_options(idempotency_key=IdempotencyKey(key, horizon=...))`).
+        The horizon of the task (its own, else the app's) must be at most the
+        retention period of the task's history record (its queue's
+        `queue_retention`, else the 30-day default); a longer one is
+        `KEY_HORIZON_ABOVE_RETENTION`, and one outside its bound is
+        `KEY_HORIZON_INVALID`.
+
         `error_codes` (an `Enum` class, whose member values are the codes, or
         a tuple of code texts; default `()`) declares the task's own error
         codes: the values of its `error_code` metric label besides the
@@ -1097,7 +1120,9 @@ class Horsies:
                 `error_codes` value that is not an `Enum` class or a tuple
                 (HRS-102), one error per refused code (HRS-112, HRS-113,
                 HRS-212), several in a `MultipleValidationErrors`.
-            ConfigurationError: queue name not in app config.
+            ConfigurationError: queue name not in app config; a key horizon
+                outside its bound (HRS-233) or above the retention period of
+                the task's history record (HRS-234).
             RegistryError: duplicate task name from a different source.
                 All three fire at import/definition time by design — a task
                 that cannot be registered must crash the import, not surface
@@ -1182,6 +1207,11 @@ class Horsies:
                 else None
             )
 
+            declared_key_horizon: object = task_options_kwargs.pop(
+                'idempotency_key_horizon',
+                None,
+            )
+
             good_until_value = task_options_kwargs.pop('good_until', None)
             if good_until_value is not None:
                 raise TaskDefinitionError(
@@ -1260,6 +1290,12 @@ class Horsies:
             except ConfigurationError:
                 raise  # Re-raise with original formatting
 
+            task_key_horizon = self._task_key_horizon(
+                name,
+                task_options.queue,
+                declared_key_horizon,
+            )
+
             # Create wrapper that uses this app's configuration
             task_function = create_task_wrapper(
                 function,
@@ -1274,6 +1310,7 @@ class Horsies:
                     self.config.exception_mapper,
                 ),
                 code_enum=code_enum,
+                idempotency_key_horizon=task_key_horizon,
             )
 
             # Register task with this app, passing source for duplicate detection
@@ -1293,6 +1330,49 @@ class Horsies:
         else:
             # Called without arguments: @app.task
             return decorator(function)
+
+    def _task_key_horizon(
+        self,
+        task_name: str,
+        queue: str | None,
+        declared: object,
+    ) -> timedelta | None:
+        """The key horizon that task `task_name` declares (`None`: it
+        declares none), after both checks: its bound, then the horizon of the
+        task (its own, else the app's) against the retention period of the
+        class that a send on `queue` stamps when it chooses none (the queue's
+        mapping, else the 30-day default). The core decides the cap
+        (`key_horizon_refusal`).
+
+        Raises `ConfigurationError`: `KEY_HORIZON_INVALID` for a declared
+        value outside 1 microsecond to 1825 days, `KEY_HORIZON_ABOVE_RETENTION`
+        for a horizon above the period.
+        """
+        task_horizon = (
+            None if declared is None
+            else check_key_horizon(
+                declared,
+                field=f"idempotency_key_horizon of task '{task_name}'",
+            )
+        )
+        horizon = resolve_key_horizon(self.config.idempotency_key_horizon, task_horizon, None)
+        class_key = self.config.retention.resolve_queue_retention_class(
+            queue if queue is not None else DEFAULT_QUEUE_NAME
+        )
+        match key_horizon_refusal(task_name, key_horizon_micros(horizon), class_key):
+            case None:
+                return task_horizon
+            case str() as refusal:
+                level = 'task' if task_horizon is not None else 'app'
+                raise ConfigurationError(
+                    message=refusal,
+                    code=HorsiesErrorCode.KEY_HORIZON_ABOVE_RETENTION,
+                    notes=[f'the horizon is declared at the {level} level'],
+                    help_text=(
+                        'declare a shorter key horizon, or keep the history record '
+                        'longer (AppConfig.retention.queue_retention)'
+                    ),
+                )
 
     def check(self, *, live: bool = False) -> ValidationReport:
         """Orchestrate phased validation and return the report of the phases.
@@ -1890,7 +1970,6 @@ class Horsies:
                 to_producer_manifest(
                     self.config.database,
                     schema='OBSERVE_ONLY',
-                    idempotency_reservation_window=IDEMPOTENCY_WINDOW_DEFAULT,
                 ),
             ),
             pool_profile='PRODUCER',
@@ -2047,6 +2126,19 @@ class Horsies:
             name: crash_rule_of_stored_options(self.tasks[name].task_options_json)
             for name in sorted(self.tasks.keys_list())
         }
+
+    def key_horizons(self) -> dict[str, TaskKeyHorizon]:
+        """The key horizon of each registered task, by task name in name
+        order: the task's declared horizon (`level='task'`), else the app's
+        (`level='app'`). A key of a send can replace it. Pure."""
+        horizons: dict[str, TaskKeyHorizon] = {}
+        for name in sorted(self.tasks.keys_list()):
+            match self.tasks[name].idempotency_key_horizon:
+                case None:
+                    horizons[name] = TaskKeyHorizon(self.config.idempotency_key_horizon, 'app')
+                case timedelta() as declared:
+                    horizons[name] = TaskKeyHorizon(declared, 'task')
+        return horizons
 
     def send_telemetry(self) -> SendTelemetry:
         """The telemetry of the task sends and workflow starts of this app,

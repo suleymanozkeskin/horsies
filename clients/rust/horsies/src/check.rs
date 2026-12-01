@@ -35,8 +35,9 @@ use horsies_core::core::task::crash_rule::CrashRule;
 use horsies_core::core::task::error::check_error_code_text;
 use horsies_core::handle::{CoreConnection, HandleClose};
 use horsies_core::{
-    check_worker_connections, ClientFamily, ConnectivityRefusal, Execution,
-    InstallationQueryFailure, PoolProfile, RecordedInstallation, RegisteredTask, TaskOptions,
+    check_worker_connections, ClientFamily, ConnectivityRefusal, EffectiveKeyHorizon, Execution,
+    InstallationQueryFailure, KeyHorizon, PoolProfile, RecordedInstallation, RegisteredTask,
+    TaskOptions,
 };
 
 use crate::app::broker_refusal_errors;
@@ -52,6 +53,8 @@ pub struct CheckPassed {
     task_count: usize,
     declared_error_codes: BTreeMap<String, &'static [&'static str]>,
     crash_rules: BTreeMap<String, CrashRule>,
+    app_key_horizon: KeyHorizon,
+    key_horizons: BTreeMap<String, EffectiveKeyHorizon>,
 }
 
 impl CheckPassed {
@@ -75,13 +78,26 @@ impl CheckPassed {
     pub fn crash_rules(&self) -> &BTreeMap<String, CrashRule> {
         &self.crash_rules
     }
+
+    /// `AppConfig::idempotency_key_horizon`.
+    pub fn app_key_horizon(&self) -> KeyHorizon {
+        self.app_key_horizon
+    }
+
+    /// The key horizon of each registered task's keyed sends that name no
+    /// horizon of their own, by task name: the task's, else the app's, with
+    /// the level that declares it.
+    pub fn key_horizons(&self) -> &BTreeMap<String, EffectiveKeyHorizon> {
+        &self.key_horizons
+    }
 }
 
 impl std::fmt::Display for CheckPassed {
     /// Python's success text of `horsies check`: the task count, then the
     /// declared error codes of each task that declares some, in task name
     /// order, or `none`, then, when a task is registered, the crash rule of
-    /// each task in task name order.
+    /// each task in task name order, then the app's key horizon and the key
+    /// horizon of each task in task name order with its level.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
@@ -98,12 +114,24 @@ impl std::fmt::Display for CheckPassed {
                 Ok(())
             }
         }?;
-        if self.crash_rules.is_empty() {
-            return Ok(());
+        if !self.crash_rules.is_empty() {
+            write!(formatter, "\n  after a worker crash (WORKER_CRASHED):")?;
+            for (task_name, rule) in &self.crash_rules {
+                write!(formatter, "\n    {task_name}: {rule}")?;
+            }
         }
-        write!(formatter, "\n  after a worker crash (WORKER_CRASHED):")?;
-        for (task_name, rule) in &self.crash_rules {
-            write!(formatter, "\n    {task_name}: {rule}")?;
+        write!(
+            formatter,
+            "\n  idempotency key horizon: {} (app)",
+            self.app_key_horizon
+        )?;
+        for (task_name, horizon) in &self.key_horizons {
+            write!(
+                formatter,
+                "\n    {task_name}: {} ({})",
+                horizon.horizon(),
+                horizon.source().as_str()
+            )?;
         }
         Ok(())
     }
@@ -231,6 +259,11 @@ impl Horsies {
                 task_count: self.tasks().len(),
                 declared_error_codes: declared_error_codes(self.tasks().iter()),
                 crash_rules: crash_rules(self.tasks().iter()),
+                app_key_horizon: self.config().idempotency_key_horizon,
+                key_horizons: key_horizons(
+                    self.config().idempotency_key_horizon,
+                    self.tasks().iter(),
+                ),
             }),
             false => Err(ValidationReport::of(phase, schedule_errors)),
         }
@@ -289,6 +322,22 @@ fn declared_error_codes<'a>(
     tasks
         .filter(|(_name, task)| !task.error_codes().is_empty())
         .map(|(name, task)| (name.to_owned(), task.error_codes()))
+        .collect()
+}
+
+/// The key horizon of each registered task, by task name: the task's own,
+/// else `app`, with its level. Pure.
+fn key_horizons<'a>(
+    app: KeyHorizon,
+    tasks: impl Iterator<Item = (&'a str, &'a RegisteredTask)>,
+) -> BTreeMap<String, EffectiveKeyHorizon> {
+    tasks
+        .map(|(name, task)| {
+            (
+                name.to_owned(),
+                EffectiveKeyHorizon::resolve(app, task.key_horizon(), None),
+            )
+        })
         .collect()
 }
 
@@ -556,6 +605,7 @@ mod tests {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://postgres@127.0.0.1:1/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let policy_only = TaskOptions {
@@ -717,6 +767,7 @@ mod tests {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let passed = app.check().unwrap();
@@ -724,7 +775,8 @@ mod tests {
         assert!(passed.declared_error_codes().is_empty());
         assert_eq!(
             passed.to_string(),
-            "ok: all validations passed\n  0 task(s) registered\n  declared error codes: none"
+            "ok: all validations passed\n  0 task(s) registered\n  declared error codes: none\n  \
+             idempotency key horizon: 1 d (app)"
         );
         assert!(passed.crash_rules().is_empty());
     }
@@ -737,10 +789,11 @@ mod tests {
         let app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let static_text = "ok: all validations passed\n  0 task(s) registered\n  declared \
-                           error codes: none";
+                           error codes: none\n  idempotency key horizon: 1 d (app)";
         let id = horsies_core::InstallationId::from_uuid(
             uuid::Uuid::parse_str("0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f").unwrap(),
         );
@@ -774,6 +827,7 @@ mod tests {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let declaring = |codes: &'static [&'static str]| RegisteredTask::Blocking {
@@ -793,7 +847,39 @@ mod tests {
              after a worker crash (WORKER_CRASHED):\n    \
              charge: ends FAILED on a crash; a crash is never retried\n    \
              resize: ends FAILED on a crash; a crash is never retried\n    \
-             send_mail: ends FAILED on a crash; a crash is never retried"
+             send_mail: ends FAILED on a crash; a crash is never retried\n  \
+             idempotency key horizon: 1 d (app)\n    \
+             charge: 1 d (app)\n    \
+             resize: 1 d (app)\n    \
+             send_mail: 1 d (app)"
+        );
+    }
+
+    /// The check prints the app's key horizon, then each task's horizon in
+    /// name order with the level that declares it.
+    #[test]
+    fn the_check_prints_the_key_horizon_of_each_task_in_name_order() {
+        let mut app = Horsies::new(AppConfig::from_database_url(
+            "postgresql://localhost/horsies",
+            crate::OutageTolerance::none(),
+            KeyHorizon::from_hours(36).unwrap(),
+        ))
+        .unwrap();
+        app.register("refund", task(options("refund"))).unwrap();
+        app.register(
+            "receipt",
+            task(options("receipt")).with_key_horizon(KeyHorizon::from_days(7).unwrap()),
+        )
+        .unwrap();
+        let passed = app.check().unwrap();
+        assert_eq!(passed.app_key_horizon(), KeyHorizon::from_hours(36).unwrap());
+        let text = passed.to_string();
+        assert!(
+            text.ends_with(
+                "\n  idempotency key horizon: 36 h (app)\n    receipt: 7 d (task)\n    \
+                 refund: 36 h (app)"
+            ),
+            "{text}"
         );
     }
 
@@ -802,6 +888,7 @@ mod tests {
         let mut app = Horsies::new(AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         ))
         .unwrap();
         let retrying = |codes: Vec<TaskErrorCode>, name: &str| {
@@ -843,7 +930,12 @@ mod tests {
              charge_card: retried after a crash, at most 4 attempts\n    \
              refund: ends FAILED on a crash; a crash is never retried\n    \
              send_receipt: retried after a crash, at most 4 attempts\n    \
-             sync_ledger: ends FAILED on a crash; a crash is never retried"
+             sync_ledger: ends FAILED on a crash; a crash is never retried\n  \
+             idempotency key horizon: 1 d (app)\n    \
+             charge_card: 1 d (app)\n    \
+             refund: 1 d (app)\n    \
+             send_receipt: 1 d (app)\n    \
+             sync_ledger: 1 d (app)"
         );
     }
 
@@ -890,6 +982,7 @@ mod tests {
         let config = AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         );
         let app =
             Horsies::with_schema_mode(config.clone(), SchemaMode::MigrateAndValidate).unwrap();

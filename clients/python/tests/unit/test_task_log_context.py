@@ -14,7 +14,7 @@ import json
 import logging
 import sys
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -245,10 +245,10 @@ class TestConfigureLogging:
 
 class TestTheSetting:
     def test_an_app_config_writes_text_by_default(self) -> None:
-        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_BROKER).log_format == TextLogs()
+        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_BROKER).log_format == TextLogs()
 
     def test_json_logs_are_accepted_in_both_forms(self) -> None:
-        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_BROKER, log_format=JsonLogs()).log_format == JsonLogs()
+        assert AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_BROKER, log_format=JsonLogs()).log_format == JsonLogs()
         assert AppConfig.model_validate(
             {'database': _BROKER, 'database_outage_tolerance': {'kind': 'none'}, 'log_format': {'kind': 'json_logs'}},
         ).log_format == JsonLogs()
@@ -272,7 +272,7 @@ class TestTheCliUsesTheFormatOfTheApp:
         app.check.return_value = ValidationReport('check')
         app.registered_task_names.return_value = []
         app.declared_error_codes.return_value = {}
-        app.config = AppConfig(database_outage_tolerance=OutageTolerance.none(), database=_BROKER, log_format=JsonLogs())
+        app.config = AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=_BROKER, log_format=JsonLogs())
         mock_discover.return_value = (app, 'app', 'my.mod', None)
         args = argparse.Namespace(module='my.mod:app', module_positional=None, log_level='INFO', live=False)
 

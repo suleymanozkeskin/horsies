@@ -34,6 +34,7 @@ from horsies._core import (
     DatabasePingRecord,
     Enqueued,
     EnqueueRequest,
+    KeyedSend,
     StartAfterDelay as CoreStartAfterDelay,
     StartAt as CoreStartAt,
     StartNow as CoreStartNow,
@@ -864,7 +865,7 @@ def _enqueue_start_of(
 
 
 def _check_key_encodes(
-    task_name: str, idempotency_key: str | None,
+    task_name: str, idempotency_key: KeyedSend | None,
 ) -> Result[None, DatabaseInvalidInput]:
     """Refuse an idempotency key that UTF-8 cannot encode (a lone surrogate)
     before the core's request reads it as UTF-8 text. The refusal is the one
@@ -874,7 +875,7 @@ def _check_key_encodes(
     match idempotency_key:
         case None:
             return Ok(None)
-        case str() as key:
+        case KeyedSend(key=key):
             try:
                 _ = key.encode('utf-8')
             except UnicodeEncodeError as exc:
@@ -912,7 +913,7 @@ def _enqueue_request(
     task_options: str | None,
     retention_class_key: str,
     retain_rerun_input: bool | None,
-    idempotency_key: str | None,
+    idempotency_key: KeyedSend | None,
     send_kind: SendKind,
     trace: TraceArgument,
 ) -> Result[EnqueueRequest, DatabaseInvalidInput]:
@@ -1051,25 +1052,9 @@ class PostgresBroker:
         config: PostgresConfig,
         *,
         schema_mode: SchemaMode = SchemaMode.MIGRATE_AND_VALIDATE,
-        idempotency_reservation_window: Optional[timedelta] = None,
         retention: RetentionConfig | None = None,
     ):
         self.config = config
-        # The keyed-enqueue reservation window, snapshotted onto every
-        # keyed request at enqueue. Broker-configured by contract:
-        # default 24 hours, accepted range greater than zero through the
-        # inclusive 30-day maximum; validation is typed and happens
-        # here, at construction.
-        from horsies.core.history.identity.keys import (
-            IDEMPOTENCY_WINDOW_DEFAULT,
-            validate_reservation_window,
-        )
-
-        self.idempotency_reservation_window: timedelta = validate_reservation_window(
-            idempotency_reservation_window
-            if idempotency_reservation_window is not None
-            else IDEMPOTENCY_WINDOW_DEFAULT
-        )
         # OBSERVE_ONLY and ASSUME_INITIALIZED make this broker incapable of
         # executing DDL. Read-only tooling that constructs its own broker
         # sets one so that pointing the tool at a database can never migrate
@@ -1102,7 +1087,6 @@ class PostgresBroker:
                 to_producer_manifest(
                     config,
                     schema=wire_schema_mode(schema_mode),
-                    idempotency_reservation_window=self.idempotency_reservation_window,
                 ),
             ),
             pool_profile=self._CORE_POOL_PROFILE,
@@ -1271,7 +1255,7 @@ class PostgresBroker:
         task_options: Optional[str] = None,
         retention_class_key: RetentionClassKey | None = DEFAULT_RETENTION_CLASS_KEY,
         retain_rerun_input: Optional[bool] = None,
-        idempotency_key: Optional[str] = None,
+        idempotency_key: KeyedSend | None = None,
         trace: TraceArgument = NO_TRACE_CARRIER,
     ) -> Result[UUID, DatabaseEnqueueError]:
         """Write one PENDING task row, or answer the send that wrote it,
@@ -2316,7 +2300,7 @@ class PostgresBroker:
         delay_seconds: Optional[int] = None,
         good_until: Optional[datetime] = None,
         task_options: Optional[str] = None,
-        idempotency_key: Optional[str] = None,
+        idempotency_key: KeyedSend | None = None,
         retention_class_key: RetentionClassKey | None = DEFAULT_RETENTION_CLASS_KEY,
         retain_rerun_input: Optional[bool] = None,
         trace: TraceArgument = NO_TRACE_CARRIER,

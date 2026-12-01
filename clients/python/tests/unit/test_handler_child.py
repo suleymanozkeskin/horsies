@@ -16,6 +16,7 @@ the process.
 # pyright: reportPrivateUsage=false
 
 from __future__ import annotations
+from datetime import timedelta
 
 import asyncio
 import gc
@@ -128,6 +129,7 @@ def _make_app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@localhost/db')
             ),
@@ -729,6 +731,7 @@ class TestServedChild:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://user:pass@localhost/db')
                 ),
@@ -788,6 +791,7 @@ class TestServedChild:
         app = Horsies(
             config=AppConfig(
                 database_outage_tolerance=OutageTolerance.none(),
+                idempotency_key_horizon=timedelta(days=1),
                 database=PostgresConfig(
                     database_url=SecretStr('postgresql://user:pass@localhost/db')
                 ),
@@ -1226,6 +1230,7 @@ def test_a_refused_reader_thread_fails_the_boot(monkeypatch: pytest.MonkeyPatch)
     app = Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url=SecretStr('postgresql://user:pass@localhost/db')),
             tracing=OtelTracing(),
         ),

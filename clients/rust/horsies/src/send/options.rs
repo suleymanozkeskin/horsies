@@ -3,7 +3,9 @@
 
 use chrono::{DateTime, Utc};
 use horsies_core::manifest::WholeSeconds;
-use horsies_core::{EnqueueRetention, RetentionConfig, RetentionDays};
+use horsies_core::{
+    EnqueueRetention, KeyHorizon, RetentionConfig, RetentionDays, IDEMPOTENCY_KEY_MAX_BYTES,
+};
 
 /// When a send asks the task to start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -30,13 +32,78 @@ pub enum SendRetention {
     Period(RetentionDays),
 }
 
+/// A key text that is not an idempotency key. Nothing was built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IdempotencyKeyInvalid {
+    /// The key is empty.
+    #[error("an idempotency key has at least one byte")]
+    Empty,
+    /// The key is longer than [`IDEMPOTENCY_KEY_MAX_BYTES`] UTF-8 bytes.
+    #[error("the idempotency key is {bytes} UTF-8 bytes; the most is {IDEMPOTENCY_KEY_MAX_BYTES}")]
+    TooLong { bytes: usize },
+}
+
+/// The idempotency key of one send: 1 to [`IDEMPOTENCY_KEY_MAX_BYTES`] UTF-8
+/// bytes, scoped by the task name, and optionally its own key horizon.
+///
+/// The key holds its task until the horizon after the end of that task: the
+/// key's horizon ([`IdempotencyKey::with_horizon`]), else the task's
+/// (`idempotency_key_horizon` attribute), else
+/// `AppConfig::idempotency_key_horizon`. A horizon above the retention period
+/// of the send's class is refused at the send (`VALIDATION_FAILED`).
+///
+/// ```ignore
+/// let key = IdempotencyKey::new("receipt:42")?.with_horizon(KeyHorizon::from_days(3)?);
+/// let options = TaskSendOptions::new().idempotency_key(key);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdempotencyKey {
+    key: String,
+    horizon: Option<KeyHorizon>,
+}
+
+impl IdempotencyKey {
+    /// The key `key`, which takes the task's or the app's horizon.
+    ///
+    /// Errors: [`IdempotencyKeyInvalid`] for an empty key or one longer
+    /// than [`IDEMPOTENCY_KEY_MAX_BYTES`] UTF-8 bytes.
+    pub fn new(key: impl Into<String>) -> Result<Self, IdempotencyKeyInvalid> {
+        let key = key.into();
+        match key.len() {
+            0 => Err(IdempotencyKeyInvalid::Empty),
+            1..=IDEMPOTENCY_KEY_MAX_BYTES => Ok(Self { key, horizon: None }),
+            bytes => Err(IdempotencyKeyInvalid::TooLong { bytes }),
+        }
+    }
+
+    /// The same key with its own horizon, which replaces the task's and the
+    /// app's for this send.
+    pub fn with_horizon(self, horizon: KeyHorizon) -> Self {
+        Self {
+            horizon: Some(horizon),
+            ..self
+        }
+    }
+
+    /// The key text.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The key's own horizon, or `None` when it takes the task's or the
+    /// app's.
+    pub fn horizon(&self) -> Option<KeyHorizon> {
+        self.horizon
+    }
+}
+
 /// Options of one send (Python's `with_options` keyword arguments).
 ///
 /// ```ignore
 /// let options = TaskSendOptions::new()
 ///     .delay(WholeSeconds::from_secs(60))
 ///     .good_until(deadline)
-///     .idempotency_key(format!("invoice-{invoice_id}"))
+///     .idempotency_key(IdempotencyKey::new(format!("invoice-{invoice_id}"))?)
 ///     .retention(SendRetention::Forever);
 /// send_invoice::with_options(options).send(&app, invoice).await?;
 /// ```
@@ -44,7 +111,7 @@ pub enum SendRetention {
 pub struct TaskSendOptions {
     start: SendStart,
     good_until: Option<DateTime<Utc>>,
-    idempotency_key: Option<String>,
+    idempotency_key: Option<IdempotencyKey>,
     retention: SendRetention,
 }
 
@@ -71,12 +138,13 @@ impl TaskSendOptions {
         }
     }
 
-    /// Store the task once per `key` within the app's reservation window:
-    /// a second send of the same command answers with the task that holds
-    /// the key.
-    pub fn idempotency_key(self, key: impl Into<String>) -> Self {
+    /// Store the task once per `key` until the key horizon after the end of
+    /// the task: a second send of the same command answers with the task
+    /// that holds the key, a send of another command with that key is
+    /// `IDEMPOTENCY_KEY_CONFLICT`.
+    pub fn idempotency_key(self, key: IdempotencyKey) -> Self {
         Self {
-            idempotency_key: Some(key.into()),
+            idempotency_key: Some(key),
             ..self
         }
     }
@@ -99,8 +167,8 @@ impl TaskSendOptions {
         self.good_until
     }
 
-    pub(crate) fn key(&self) -> Option<&str> {
-        self.idempotency_key.as_deref()
+    pub(crate) fn key(&self) -> Option<&IdempotencyKey> {
+        self.idempotency_key.as_ref()
     }
 
     pub(crate) fn chosen_retention(&self) -> SendRetention {
@@ -168,14 +236,14 @@ mod tests {
         let options = TaskSendOptions::new()
             .delay(WholeSeconds::from_secs(60))
             .good_until(deadline)
-            .idempotency_key("invoice-7")
+            .idempotency_key(IdempotencyKey::new("invoice-7").unwrap())
             .retain_forever();
         assert_eq!(
             options.start(),
             SendStart::AfterDelay(WholeSeconds::from_secs(60))
         );
         assert_eq!(options.deadline(), Some(deadline));
-        assert_eq!(options.key(), Some("invoice-7"));
+        assert_eq!(options.key().map(IdempotencyKey::key), Some("invoice-7"));
         assert_eq!(options.chosen_retention(), SendRetention::Forever);
         let defaults = TaskSendOptions::new();
         assert_eq!(defaults.start(), SendStart::Now);
@@ -183,6 +251,21 @@ mod tests {
             defaults.chosen_retention(),
             SendRetention::FromQueueOrDefault
         );
+    }
+
+    #[test]
+    fn a_key_is_one_to_255_bytes_and_keeps_its_own_horizon() {
+        assert_eq!(IdempotencyKey::new(""), Err(IdempotencyKeyInvalid::Empty));
+        assert_eq!(
+            IdempotencyKey::new("k".repeat(256)),
+            Err(IdempotencyKeyInvalid::TooLong { bytes: 256 })
+        );
+        let at_bound = IdempotencyKey::new("k".repeat(255)).expect("255 bytes is a key");
+        assert_eq!(at_bound.horizon(), None);
+        let three_days = KeyHorizon::from_days(3).expect("three days is a horizon");
+        let keyed = at_bound.with_horizon(three_days);
+        assert_eq!(keyed.horizon(), Some(three_days));
+        assert_eq!(keyed.key().len(), 255);
     }
 
     #[test]

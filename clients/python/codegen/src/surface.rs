@@ -163,6 +163,12 @@ const SET_PANIC_RULE_PARAMETERS: &[StubParameter] =
 
 const TRACE_LINK_REFUSAL_PARAMETERS: &[StubParameter] = &[positional("template", "str")];
 const CRASH_RULE_PARAMETERS: &[StubParameter] = &[positional("task_options", "str | None")];
+const KEY_HORIZON_REFUSAL_PARAMETERS: &[StubParameter] = &[
+    positional("task_name", "str"),
+    positional("horizon_us", "int"),
+    positional("retention_class_key", "str | None"),
+];
+const KEY_HORIZON_TEXT_PARAMETERS: &[StubParameter] = &[positional("horizon_us", "int")];
 
 const ENQUEUE_REQUEST_PARAMETERS: &[StubParameter] = &[
     keyword("task_id", "uuid.UUID"),
@@ -174,12 +180,15 @@ const ENQUEUE_REQUEST_PARAMETERS: &[StubParameter] = &[
     keyword("start", "StartNow | StartAfterDelay | StartAt"),
     keyword("good_until", "datetime.datetime | None"),
     keyword("task_options_json", "str | None"),
-    keyword("idempotency_key", "str | None"),
+    keyword("idempotency_key", "KeyedSend | None"),
     keyword("retention_class_key", "str"),
     keyword("rerun_input", "Literal['APP_DEFAULT', 'KEEP', 'DROP']"),
     keyword("send_kind", "Literal['FIRST', 'REPEAT']"),
     keyword("trace", "NoTraceCarrier | TraceCarrier"),
 ];
+
+const KEYED_SEND_PARAMETERS: &[StubParameter] =
+    &[keyword("key", "str"), keyword("horizon_us", "int")];
 
 const ENQUEUE_PARAMETERS: &[StubParameter] = &[positional("request", "EnqueueRequest")];
 const RELEASE_CLAIMS_REQUEST_PARAMETERS: &[StubParameter] = &[
@@ -1379,8 +1388,15 @@ const ARGUMENT_CLASSES: &[StubClass] = &[
         methods: &[],
     },
     StubClass {
+        name: "KeyedSend",
+        doc: "The idempotency key of one send and its key horizon in microseconds: the key's horizon,\nelse the task's, else the app's, as the client resolved it. A horizon outside 1 to\n157680000000000 microseconds (1825 days) raises ValueError.",
+        constructor: Constructor::Parameters(KEYED_SEND_PARAMETERS),
+        properties: &[property("key", "str"), property("horizon_us", "int")],
+        methods: &[],
+    },
+    StubClass {
         name: "EnqueueRequest",
-        doc: "One frozen send. None for good_until, task_options_json or idempotency_key\nmeans no deadline, no options, no key. retention_class_key is 'forever' or\n'standard_<days>d'; the core checks it at the send. send_kind is FIRST for the first send\nof the task id and REPEAT for a send retry: a task that finished then answers from history.\ntrace is NoTraceCarrier or the TraceCarrier of the send's span.",
+        doc: "One frozen send. None for good_until, task_options_json or idempotency_key\nmeans no deadline, no options, no key; a key is a KeyedSend with its horizon.\nretention_class_key is 'forever' or 'standard_<days>d'; the core checks it at the send.\nsend_kind is FIRST for the first send of the task id and REPEAT for a send retry: a task\nthat finished then answers from history. trace is NoTraceCarrier or the TraceCarrier of\nthe send's span.",
         constructor: Constructor::Parameters(ENQUEUE_REQUEST_PARAMETERS),
         properties: &[property("task_id", "uuid.UUID")],
         methods: &[],
@@ -4194,6 +4210,18 @@ const FUNCTIONS: &[StubFunction] = &[
         parameters: CRASH_RULE_PARAMETERS,
         returns: TypeText::Plain("EndsFailed | RetriedUpTo"),
         doc: "The crash rule of the task whose stored task options text is task_options (None: a row\nwith no options), read as the worker reads it. Pure.",
+    },
+    StubFunction {
+        name: "key_horizon_refusal",
+        parameters: KEY_HORIZON_REFUSAL_PARAMETERS,
+        returns: TypeText::Plain("str | None"),
+        doc: "Why the core refuses the key horizon of horizon_us microseconds for task task_name, whose\nhistory record has the class retention_class_key (None: kept forever), or None when the\nhorizon is at most the period of the class. A horizon outside 1 microsecond to 1825 days\nand a text that is not a class key raise ValueError. Pure.",
+    },
+    StubFunction {
+        name: "key_horizon_text",
+        parameters: KEY_HORIZON_TEXT_PARAMETERS,
+        returns: TypeText::Plain("str"),
+        doc: "The text of the key horizon of horizon_us microseconds, as horsies check prints it in\nevery client: the count in the largest whole unit (d, h, min, s, else µs). A horizon\noutside 1 microsecond to 1825 days raises ValueError. Pure.",
     },
 ];
 

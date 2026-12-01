@@ -20,6 +20,7 @@ import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Final, NoReturn, assert_never
 
@@ -29,6 +30,7 @@ from horsies._core import (
     ListenAddress,
     ListenAddressRefused,
     RetriedUpTo,
+    key_horizon_text,
     parse_listen_address,
 )
 from horsies.core.app import Horsies, LiveCheckPassed
@@ -52,6 +54,7 @@ from horsies.core.installation import (
     reset_report,
 )
 from horsies.core.logging import TEXT_LOGS, get_logger
+from horsies.core.models.key_horizon import TaskKeyHorizon, key_horizon_micros
 from horsies.core.models.log_format import JsonLogs, TextLogs
 from horsies.core.models.resilience import WorkerResilienceConfig
 from horsies.core.models.schema_mode import AppRole, SchemaMode
@@ -764,6 +767,8 @@ def check_command(args: argparse.Namespace) -> None:
                     task_count=len(app.registered_task_names()),
                     declared_error_codes=app.declared_error_codes(),
                     crash_rules=app.crash_rules(),
+                    app_key_horizon=app.config.idempotency_key_horizon,
+                    key_horizons=app.key_horizons(),
                     tracing=app.config.tracing,
                 ),
             )
@@ -775,6 +780,8 @@ def check_command(args: argparse.Namespace) -> None:
                             task_count=len(app.registered_task_names()),
                             declared_error_codes=app.declared_error_codes(),
                             crash_rules=app.crash_rules(),
+                            app_key_horizon=app.config.idempotency_key_horizon,
+                            key_horizons=app.key_horizons(),
                             tracing=app.config.tracing,
                             installation=installation,
                         ),
@@ -855,18 +862,24 @@ def check_passed_text(
     task_count: int,
     declared_error_codes: Mapping[str, tuple[str, ...]],
     crash_rules: Mapping[str, EndsFailed | RetriedUpTo],
+    app_key_horizon: timedelta,
+    key_horizons: Mapping[str, TaskKeyHorizon],
     tracing: OtelTracing | NoTracing,
 ) -> str:
     """The success text of `horsies check`: the task count, then the
     declared error codes of each task that declares some, in task name
     order, or `none`, then, when a task is registered, the crash rule of
-    each task in task name order (the `line` of the core's rule), then the tracing
-    setting (`tracing_label`). The Rust client prints the same lines before
-    the tracing line (`CheckPassed`'s `Display`). Pure."""
+    each task in task name order (the `line` of the core's rule), then the
+    app's key horizon and, when a task is registered, the key horizon of
+    each task in task name order with the level that declares it, then the
+    tracing setting (`tracing_label`). The Rust client prints the same lines
+    before the tracing line (`CheckPassed`'s `Display`). Pure."""
     lines = _check_passed_lines(
         task_count=task_count,
         declared_error_codes=declared_error_codes,
         crash_rules=crash_rules,
+        app_key_horizon=app_key_horizon,
+        key_horizons=key_horizons,
     )
     lines.append(f'  tracing: {tracing_label(tracing)}')
     return '\n'.join(lines)
@@ -877,6 +890,8 @@ def live_check_passed_text(
     task_count: int,
     declared_error_codes: Mapping[str, tuple[str, ...]],
     crash_rules: Mapping[str, EndsFailed | RetriedUpTo],
+    app_key_horizon: timedelta,
+    key_horizons: Mapping[str, TaskKeyHorizon],
     tracing: OtelTracing | NoTracing,
     installation: RecordedInstallation,
 ) -> str:
@@ -889,6 +904,8 @@ def live_check_passed_text(
         task_count=task_count,
         declared_error_codes=declared_error_codes,
         crash_rules=crash_rules,
+        app_key_horizon=app_key_horizon,
+        key_horizons=key_horizons,
     )
     lines.append(installation_line(installation))
     lines.append(f'  tracing: {tracing_label(tracing)}')
@@ -900,9 +917,11 @@ def _check_passed_lines(
     task_count: int,
     declared_error_codes: Mapping[str, tuple[str, ...]],
     crash_rules: Mapping[str, EndsFailed | RetriedUpTo],
+    app_key_horizon: timedelta,
+    key_horizons: Mapping[str, TaskKeyHorizon],
 ) -> list[str]:
     """The lines of a passing check before its installation and tracing
-    lines. Pure."""
+    lines. Each horizon is the core's text (`key_horizon_text`). Pure."""
     lines = ['ok: all validations passed', f'  {task_count} task(s) registered']
     match len(declared_error_codes):
         case 0:
@@ -919,7 +938,17 @@ def _check_passed_lines(
             f'    {task_name}: {rule.line}'
             for task_name, rule in sorted(crash_rules.items())
         )
+    lines.append(f'  idempotency key horizon: {_horizon_text(app_key_horizon)} (app)')
+    lines.extend(
+        f'    {task_name}: {_horizon_text(task_horizon.horizon)} ({task_horizon.level})'
+        for task_name, task_horizon in sorted(key_horizons.items())
+    )
     return lines
+
+
+def _horizon_text(horizon: timedelta) -> str:
+    """The core's text of a checked key horizon. Pure."""
+    return key_horizon_text(key_horizon_micros(horizon))
 
 
 def get_docs_command(args: argparse.Namespace) -> None:
@@ -1046,6 +1075,7 @@ def _registryless_app(args: argparse.Namespace) -> Horsies:
             ),
             # The monitoring tool runs no worker, so it holds no result.
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
         ),
         # The monitoring tool never migrates a database it is only reading.
         schema_mode=SchemaMode.OBSERVE_ONLY,

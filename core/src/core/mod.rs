@@ -35,7 +35,7 @@ pub use task::{
     OperationalCode, OutcomeCode, RegisteredTask, ResultSlot, RetrievalCode, RetryPolicy,
     RetryPolicyError, StoredErrorRefused, SubWorkflowFailure, TaskAttemptInfo, TaskError,
     TaskErrorCode, TaskErrorKind, TaskInfo, TaskOptions, TaskResult, TaskSendError,
-    TaskSendErrorCode, TaskSendPayload, TaskSendResult, DEFAULT_CANCEL_GRACE_MS, UNDECLARED_LABEL,
+    SentKey, TaskSendErrorCode, TaskSendPayload, TaskSendResult, DEFAULT_CANCEL_GRACE_MS, UNDECLARED_LABEL,
 };
 pub use types::{TaskAttemptOutcome, TaskStatus, TASK_TERMINAL_STATES, TASK_TERMINAL_VALUES};
 pub use workflow::{

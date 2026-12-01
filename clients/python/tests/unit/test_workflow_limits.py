@@ -1,6 +1,7 @@
 """Unit tests for the workflow node limit and the nesting findings of check."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 from typing import Any
 from unittest import mock
@@ -50,6 +51,7 @@ def _app() -> Horsies:
     return Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url=SecretStr('postgresql://user:pass@localhost/db'),
             ),

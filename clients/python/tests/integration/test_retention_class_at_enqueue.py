@@ -53,6 +53,7 @@ def _test_app(broker: PostgresBroker) -> Horsies:
     if _TEST_APP is None:
         cfg = AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url='postgresql://u:p@localhost/db',
             )
@@ -83,6 +84,7 @@ def _declaring_app(broker: PostgresBroker) -> Horsies:
     if _DECLARING_APP is None:
         cfg = AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(
                 database_url='postgresql://u:p@localhost/db',
             ),

@@ -88,6 +88,7 @@ async fn a_send_inside_a_span_stores_the_carrier_of_its_send_span() {
     let mut app = Horsies::new(AppConfig::from_database_url(
         database.url(),
         horsies::OutageTolerance::none(),
+        horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),
     ))
     .expect("the app");
     let echo_function = echo::register(&mut app).expect("register echo");

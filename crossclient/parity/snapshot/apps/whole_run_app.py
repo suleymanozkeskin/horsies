@@ -173,6 +173,7 @@ def _database_url() -> str:
 
 config = AppConfig(
     database_outage_tolerance=OutageTolerance.none(),
+    idempotency_key_horizon=timedelta(days=1),
     queue_mode=QueueMode.DEFAULT,
     database=PostgresConfig(
         database_url=SecretStr(_database_url()), pool_size=5, max_overflow=5

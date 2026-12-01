@@ -19,7 +19,9 @@ async fn send_twice(app: &Horsies) -> Result<(SumHandle, SumHandle), TaskSendErr
     let later =
         chained_sum::with_options(TaskSendOptions::new().delay(WholeSeconds::from_secs(30)))
             .send(app, 1, 2);
-    let keyed = chained_sum::with_options(TaskSendOptions::new().idempotency_key("sum-3-4"))
+    let keyed = chained_sum::with_options(TaskSendOptions::new().idempotency_key(
+        horsies::IdempotencyKey::new("sum-3-4").expect("a key of 7 bytes"),
+    ))
         .send(app, 3, 4);
     Ok((later.await?, keyed.await?))
 }
@@ -34,7 +36,8 @@ async fn send_with_one_options_value(app: &Horsies) -> Result<SumHandle, TaskSen
 fn main() {
     let Ok(app) = Horsies::new(AppConfig::from_database_url(
         "postgresql://localhost/horsies",
-     horsies::OutageTolerance::none(),)) else {
+     horsies::OutageTolerance::none(),
+     horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"),)) else {
         return;
     };
     // The futures are built and dropped: no send runs.

@@ -284,6 +284,7 @@ mod tests {
         let mut config = AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         );
         let _previous = config.worker_profiles.insert(
             "web".to_owned(),
@@ -415,6 +416,7 @@ mod tests {
         let mut config = AppConfig::from_database_url(
             "postgresql://localhost/horsies",
             crate::OutageTolerance::none(),
+            crate::TEST_KEY_HORIZON,
         );
         let _previous = config.worker_profiles.insert("web".to_owned(), profile);
         assert_web_starts_with_no_preload(config);
@@ -428,6 +430,8 @@ mod tests {
     fn a_toml_profile_without_preload_starts() {
         let config: AppConfig = toml::from_str(
             r#"
+idempotency_key_horizon = 86400000000
+
 [database_outage_tolerance]
 kind = "none"
 

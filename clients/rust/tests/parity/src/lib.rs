@@ -305,7 +305,7 @@ pub struct ParityApp {
 ///
 /// Errors: the config refusal, or the first registration refusal.
 pub fn build_app(database_url: &str) -> Result<ParityApp, HorsiesError> {
-    let mut config = AppConfig::from_database_url(database_url, horsies::OutageTolerance::none());
+    let mut config = AppConfig::from_database_url(database_url, horsies::OutageTolerance::none(), horsies::KeyHorizon::from_days(1).expect("one day is a key horizon"));
     config.database.pool_size = 5;
     config.database.max_overflow = 5;
     config.database.retain_rerun_input_default = true;
@@ -770,15 +770,16 @@ async fn send_one(app: &Horsies, send: &Send) -> Result<Uuid, SendRefused> {
         SendForm::RetryOfAsyncContext => return send_retry(app, send).await,
     }
     let runtime = app.task_runtime();
-    let options = match send.idempotency_key {
-        Some(key) => TaskSendOptions::new().idempotency_key(key),
-        None => TaskSendOptions::new(),
-    };
     let refused = |error: &dyn std::fmt::Display| {
         SendRefused(format!(
             "the send of {} was refused: {error}",
             send.task_name
         ))
+    };
+    let options = match send.idempotency_key {
+        Some(key) => TaskSendOptions::new()
+            .idempotency_key(horsies::IdempotencyKey::new(key).map_err(|error| refused(&error))?),
+        None => TaskSendOptions::new(),
     };
     let missing = |error: horsies::TaskFunctionNotFound| refused(&error);
     let task_id = match send.task_name {

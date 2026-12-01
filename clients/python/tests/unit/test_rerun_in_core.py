@@ -253,6 +253,7 @@ def _app_with_charge(*, declares_transient: bool) -> Horsies:
     app = Horsies(
         config=AppConfig(
             database_outage_tolerance=OutageTolerance.none(),
+            idempotency_key_horizon=timedelta(days=1),
             database=PostgresConfig(database_url='postgresql://user:pass@localhost/db'),
         ),
     )

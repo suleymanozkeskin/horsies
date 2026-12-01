@@ -6,6 +6,7 @@ and the stop frame, and reads the child's frames.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import os
 import socket
@@ -33,6 +34,7 @@ IDLE_CPU_LIMIT_S: Final = 0.3
 ``IDLE_CPU_PROBE_S``: a loop that spins uses the whole probe."""
 
 IDLE_APP: Final = """
+from datetime import timedelta
 from horsies.core.models.outage_tolerance import OutageTolerance
 from horsies.core.app import Horsies
 from horsies.core.models.app import AppConfig
@@ -42,6 +44,7 @@ from horsies.core.models.queues import QueueMode
 app = Horsies(
     AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.DEFAULT,
         database=PostgresConfig(database_url='postgresql://u:p@localhost/none'),
     ),

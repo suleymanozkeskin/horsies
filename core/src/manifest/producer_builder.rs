@@ -2,8 +2,7 @@
 //! app (`PostgresConfig`).
 //!
 //! The Rust client and the TypeScript addon resolve their app config through
-//! this module. Python builds the same manifest from its own config types and
-//! uses the same reservation window value ([`ReservationWindowMicros::DEFAULT`]).
+//! this module. Python builds the same manifest from its own config types.
 
 use crate::core::config::socket::input::SocketValueRefused;
 use crate::core::error::HorsiesErrorCode;
@@ -11,7 +10,7 @@ use crate::core::{PostgresConfig, SessionDatabase as ConfigSessionDatabase};
 
 use super::{
     DatabaseManifest, DatabaseUrl, ManifestVersion, PoolConnections, PoolSize, ProducerManifest,
-    ReservationWindowMicros, SchemaMode, SendManifest, SessionDatabase, WholeSeconds,
+    SchemaMode, SendManifest, SessionDatabase, WholeSeconds,
 };
 
 /// The URL scheme that the core's connection layer reads.
@@ -73,8 +72,7 @@ impl DatabaseSettingRefused {
 ///
 /// Pure: no I/O. It does not run `PostgresConfig::validate`; the refusals
 /// are the bounds that the manifest adds to it, and the socket bounds that
-/// it shares. The send section holds the default reservation window
-/// ([`ReservationWindowMicros::DEFAULT`]).
+/// it shares.
 pub fn producer_manifest(
     config: &PostgresConfig,
     schema: SchemaMode,
@@ -87,12 +85,11 @@ pub fn producer_manifest(
     })
 }
 
-/// The send section of a manifest: the rerun-input default of `config` and
-/// the default reservation window. Pure.
+/// The send section of a manifest: the rerun-input default of `config`.
+/// Pure.
 pub fn send_manifest(config: &PostgresConfig) -> SendManifest {
     SendManifest {
         retain_rerun_input_default: config.retain_rerun_input_default,
-        idempotency_reservation_window: ReservationWindowMicros::DEFAULT,
     }
 }
 
@@ -166,28 +163,12 @@ fn database_manifest(
 #[cfg(test)]
 mod tests {
     use crate::core::config::socket::input::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
-    use crate::core::history::identity::keys::IDEMPOTENCY_WINDOW_DEFAULT_MICROS;
     use crate::manifest::{parse_producer_manifest, PoolRecycle};
 
     use super::*;
 
-    const ONE_DAY_MICROS: u64 = 86_400_000_000;
-
     fn broker(url: &str) -> PostgresConfig {
         PostgresConfig::from_database_url(url)
-    }
-
-    #[test]
-    fn the_default_window_is_one_day_and_the_window_of_the_broker() {
-        assert_eq!(ReservationWindowMicros::DEFAULT.get(), ONE_DAY_MICROS);
-        assert_eq!(
-            i64::try_from(ReservationWindowMicros::DEFAULT.get()),
-            Ok(IDEMPOTENCY_WINDOW_DEFAULT_MICROS)
-        );
-        assert_eq!(
-            ReservationWindowMicros::try_from(ONE_DAY_MICROS),
-            Ok(ReservationWindowMicros::DEFAULT)
-        );
     }
 
     #[test]
@@ -241,10 +222,6 @@ mod tests {
         assert_eq!(database.pool_timeout_seconds.get(), 0);
         assert_eq!(database.pool_recycle, PoolRecycle::Never);
         assert!(manifest.send.retain_rerun_input_default);
-        assert_eq!(
-            manifest.send.idempotency_reservation_window,
-            ReservationWindowMicros::DEFAULT
-        );
     }
 
     #[test]

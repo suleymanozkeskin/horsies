@@ -11,6 +11,7 @@ Combinations tested:
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import pytest
 
@@ -33,12 +34,13 @@ BROKER = PostgresConfig(
 
 
 def _default_app() -> Horsies:
-    return Horsies(config=AppConfig(database_outage_tolerance=OutageTolerance.none(), queue_mode=QueueMode.DEFAULT, database=BROKER))
+    return Horsies(config=AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), queue_mode=QueueMode.DEFAULT, database=BROKER))
 
 
 def _custom_app(*queue_names: str) -> Horsies:
     return Horsies(config=AppConfig(
         database_outage_tolerance=OutageTolerance.none(),
+        idempotency_key_horizon=timedelta(days=1),
         queue_mode=QueueMode.CUSTOM,
         database=BROKER,
         custom_queues=[CustomQueueConfig(name=n) for n in queue_names],

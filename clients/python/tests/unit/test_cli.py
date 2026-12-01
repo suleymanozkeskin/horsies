@@ -1,6 +1,7 @@
 """Unit tests for CLI module (clients/python/horsies/core/cli.py)."""
 
 from __future__ import annotations
+from datetime import timedelta
 
 import argparse
 import logging
@@ -2043,9 +2044,10 @@ class TestCheckCommandReportsEveryProfile:
     ) -> None:
         module = tmp_path / 'profiles_app.py'
         module.write_text(
+            'from datetime import timedelta\n'
             'from horsies import (AppConfig, ClaimLimits, Horsies, IsolatedChildren,\n'
             '    OutageTolerance, PostgresConfig, TaskLimit, WorkerProfile)\n'
-            'app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), \n'
+            'app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), \n'
             "    database=PostgresConfig(database_url='postgresql://u:p@h/db'),\n"
             '    worker_profiles={\n'
             "        'empty': WorkerProfile(),\n"
@@ -2077,9 +2079,10 @@ class TestCheckCommandReportsEveryProfile:
 
 
 SMALL_PARENT_POOL_APP: Final = (
+    'from datetime import timedelta\n'
     'from horsies import (AppConfig, Horsies, IsolatedChildren, OutageTolerance,\n'
     '    ParentPool, PoolSize, PostgresConfig, WorkerProfile)\n'
-    'app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), \n'
+    'app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), \n'
     "    database=PostgresConfig(database_url='postgresql://u:p@h/db'),\n"
     '    worker_profiles={\n'
     "        'small': WorkerProfile(\n"

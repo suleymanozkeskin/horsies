@@ -9,6 +9,7 @@ returns that check's code, and the nothing-ran, code and label assertions fail.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import uuid
 
@@ -69,7 +70,7 @@ def app() -> Generator[Horsies, None, None]:
     """An app whose broker cannot connect, and whose core handle records each
     call it forwards."""
     app = Horsies(
-        AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)))
+        AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(database_url=SecretStr(UNREACHABLE_URL)))
     )
     broker = app.get_broker()
     broker._core_handle = MagicMock(wraps=broker._core_handle)

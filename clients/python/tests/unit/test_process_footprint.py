@@ -11,6 +11,7 @@ that reaches the database fails at once.
 """
 
 from __future__ import annotations
+from datetime import timedelta
 
 import json
 import subprocess
@@ -98,12 +99,14 @@ WEB_PROCESS_CHECK: Final = textwrap.dedent(
     from horsies.core.app import Horsies
     from horsies.core.models.app import AppConfig
     from horsies.core.models.broker import PostgresConfig
+    from datetime import timedelta
+    from datetime import timedelta
     from horsies.core.models.outage_tolerance import OutageTolerance
     from horsies.web import AllowAll, create_monitoring_app
     from horsies.web.schema import SchemaProbe
 
     async def serve():
-        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), database=PostgresConfig(
+        app = Horsies(AppConfig(database_outage_tolerance=OutageTolerance.none(), idempotency_key_horizon=timedelta(days=1), database=PostgresConfig(
             database_url=SecretStr({UNREACHABLE_URL!r}),
         )))
         web = create_monitoring_app(app, authorization_policy=AllowAll())
