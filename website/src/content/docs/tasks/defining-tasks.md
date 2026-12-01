@@ -609,16 +609,16 @@ def import_batches(runtime: TaskRuntime, *, batch_ids: list[str]) -> Result[int,
 | ------------- | -------------------- |
 | `OPERATOR` | An operator cancel of the task: `cancel_task` with `policy=CancelPolicy.INCLUDE_RUNNING`, or the web UI |
 | `DEADLINE` | The deadline of the run: a `SHARED_ASYNC` task or a `SHARED_THREAD` task at its `timeout_ms` |
-| `CLAIM_LOST` | The claim of the run is lost: recovery or another worker took the task while it ran. What the task returns is dropped. An `ISOLATED` task is killed `cancel_grace_ms` after the cancel when it declares a grace, else at once |
+| `CLAIM_LOST` | The claim of the run is lost: recovery or another worker took the task while it ran. What the task returns is dropped. An `ISOLATED` task is killed `cancel_grace_ms` after the cancel when it declares a grace, else at once. Until the task stops, an effect that no [fencing token](/horsies/concepts/fencing-token/) guards can overlap the new attempt, for up to `cancel_grace_ms`; a write fenced with the token is refused |
 
-The first cause stays: a deadline after an operator cancel does not change it. An `async def` task can read `cancel_state()` too, for example to tell the two causes apart while it cleans up.
+The first cause stays: a deadline after an operator cancel does not change it. An `async def` task can read `cancel_state()` too, for example to tell the causes apart while it cleans up.
 
 When the task code does not stop:
 
 <!-- members: Execution -->
 - `ISOLATED`: the code runs until it returns, or until its `timeout_ms` kill. For a hard stop, set `cancel_grace_ms` on the task: the worker kills the child `cancel_grace_ms` after the cancel when the task has not stopped, with the subprocesses in its session. The task stays `CANCELLED`.
 - `SHARED_ASYNC`: after `cancel_grace_ms`, the child cancels the task a second time, as at the deadline, and takes no new task. A task that still does not stop keeps its seat; the worker kills the child only when no task in it has time left.
-- `SHARED_THREAD`: the thread runs until it returns. A thread cannot be stopped.
+- `SHARED_THREAD`: the thread runs until it returns. A thread cannot be stopped. After a `CLAIM_LOST` cancel the child takes no new task, and the worker kills it when no task in it has time left: at the latest at the `timeout_ms` of the tasks it holds.
 
 When an `async def` task in an isolated child leaves asyncio tasks on the loop after a cancel, the child does not wait for them, and the worker replaces the child.
 

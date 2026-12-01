@@ -177,6 +177,19 @@ class DockerCtl:
             finished_at=str(state.get('FinishedAt', '')),
         )
 
+    def container_env(self, service: str) -> dict[str, str]:
+        """Return the ``Config.Env`` mapping for ``service``."""
+        cid = self.find_service(service)
+        info = self._request_json('GET', f'/containers/{cid}/json')
+        raw_env = info.get('Config', {}).get('Env') or []
+        parsed: dict[str, str] = {}
+        for item in raw_env:
+            if not isinstance(item, str) or '=' not in item:
+                continue
+            key, _, value = item.partition('=')
+            parsed[key] = value
+        return parsed
+
     def start(self, service: str) -> None:
         cid = self.find_service(service)
         self._request_json('POST', f'/containers/{cid}/start', allowed_statuses=(204, 304))

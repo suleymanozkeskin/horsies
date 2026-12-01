@@ -11,14 +11,16 @@
 //!   registry of held dispatches to route it as an operator cancel
 //!   ([`LiveDispatches::request_stop`]). A notice for a run that this worker
 //!   does not hold is dropped.
-//! - A held run whose runner beat did not land is a beat miss
-//!   ([`LiveDispatches::next_beat_misses`]). The router reads the claim state
-//!   of each miss ([`ClaimStatesReader`], `horsies_run_claim_states`) and
-//!   acts on it ([`action_of`]): a held run (not started, running or
-//!   finalizing) and a run that its claim ended itself get nothing; a run
-//!   that an operator cancelled gets the operator cancel; a run whose claim
-//!   is lost gets a stop for the loss. Once the read answered for every
-//!   miss, the router confirms the coverage of the beat pass
+//! - A held run whose runner beat did not land, and which the beat
+//!   statement did not answer as held without a beat (CLAIMED, or
+//!   finalizing), is a beat miss ([`LiveDispatches::next_beat_misses`]). The
+//!   router reads the claim state of each miss ([`ClaimStatesReader`],
+//!   `horsies_run_claim_states`) and acts on it ([`action_of`]): a held run
+//!   (not started, running or finalizing) and a run that its claim ended
+//!   itself get nothing; a run that an operator cancelled gets the operator
+//!   cancel; a run whose claim is lost gets a stop for the loss. Once the
+//!   read answered for every miss, the router confirms the coverage of the
+//!   beat pass
 //!   ([`PassCoverage::confirm`](crate::worker::runner_beats::PassCoverage::confirm)).
 //! - The listener can lose notices: at a reconnect (`Gap`) and at a full
 //!   payload queue (`Overflowed`). After either, and after a payload that

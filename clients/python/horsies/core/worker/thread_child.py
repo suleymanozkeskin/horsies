@@ -75,7 +75,7 @@ from horsies.core.telemetry.attempt_span import (
     BodyEndOrder,
     BodyFirst,
     DeadlineFirst,
-    OperatorCancelFirst,
+    ParentStopFirst,
 )
 from horsies.core.types.result import Err, Ok, Result
 from horsies.core.worker.child_inbox import ParentFrameInbox
@@ -238,10 +238,11 @@ class _BodyEnded:
 
 
 @dataclass(frozen=True, slots=True)
-class _CancelledByOperator:
-    """An operator cancel reached the run before its deadline and before its
-    body returned: the run has no deadline left, and its end is
-    ``SeatCancelled`` (or the end of a start that ended the run first)."""
+class _StoppedByParent:
+    """A stop that the parent sent (an operator cancel, or a lost claim)
+    reached the run before its deadline and before its body returned: the
+    run has no deadline left, and its end is ``SeatCancelled`` (or the end
+    of a start that ended the run first)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,13 +272,13 @@ def _start_at_return(returned: ThreadSeatReturn) -> AttemptStart:
 class _ThreadRun:
     """One run in flight. ``state`` turns ``FIRED`` once, and only for a run
     with a deadline, or ``_BodyEnded`` once, when the steps of its body
-    return first, or ``_CancelledByOperator`` once, at an operator cancel
+    return first, or ``_StoppedByParent`` once, at a stop of the parent
     that came first; then ``_Returned`` once, when its task returns.
     ``cancel`` is the cancel of the run, which its runtime reads."""
 
     frame: core.SharedRunFrame
     deadline_at: _DeadlineAt | _NoDeadline
-    state: _Deadline | _BodyEnded | _CancelledByOperator | _Returned
+    state: _Deadline | _BodyEnded | _StoppedByParent | _Returned
     cancel: RunCancel
 
 
@@ -327,7 +328,7 @@ def _end_at_return(run: _ThreadRun, returned: ThreadSeatReturn) -> _EndAtReturn:
     defect, and so is a run that did not start for a deadline that has not
     fired."""
     match run.cancel.fix_end(), run.state:
-        case EndCancelled(body=body), _CancelledByOperator():
+        case EndCancelled(body=body), _StoppedByParent():
             return SeatCancelled(body=body)
         case EndCancelled(), (_Deadline() | _BodyEnded() | _Returned()):
             raise AssertionError(
@@ -338,13 +339,13 @@ def _end_at_return(run: _ThreadRun, returned: ThreadSeatReturn) -> _EndAtReturn:
         case _ as unreachable:
             assert_never(unreachable)
     match run.state, returned:
-        case _CancelledByOperator(), (StoppedBeforeRunning() | CoreStoppedBeforeStart()) as stopped:
+        case _StoppedByParent(), (StoppedBeforeRunning() | CoreStoppedBeforeStart()) as stopped:
             return stopped
-        case _CancelledByOperator(), DeadlineBeforeStart():
+        case _StoppedByParent(), DeadlineBeforeStart():
             # The start did not run before the deadline: the end of a run
             # whose deadline fired before its start.
             return SeatTimedOut()
-        case _CancelledByOperator(), (SetRunning() | RunCancelled()):
+        case _StoppedByParent(), (SetRunning() | RunCancelled()):
             raise AssertionError(
                 f'run {run.frame.dispatch} took an operator cancel and did not end cancelled',
             )
@@ -498,7 +499,7 @@ class ThreadRunTable:
             match run.state:
                 case _Deadline.PENDING:
                     pass
-                case _Deadline.FIRED | _BodyEnded() | _CancelledByOperator() | _Returned():
+                case _Deadline.FIRED | _BodyEnded() | _StoppedByParent() | _Returned():
                     logger.debug(
                         'The cancel of run %s (task %s) came at step %s; it is ignored',
                         dispatch,
@@ -510,7 +511,7 @@ class ThreadRunTable:
                     assert_never(unreachable)
             match run.cancel.request_stop(cause):
                 case CancelToBody() | CancelAfterBody():
-                    run.state = _CancelledByOperator()
+                    run.state = _StoppedByParent()
                     self._writer.send(CancelFiredFrame(dispatch=dispatch, task_id=task_id))
                     logger.info(
                         'Task %s (run %s) was cancelled by an operator; its thread runs on '
@@ -519,7 +520,7 @@ class ThreadRunTable:
                         dispatch,
                     )
                 case CancelKept():
-                    run.state = _CancelledByOperator()
+                    run.state = _StoppedByParent()
                     logger.info(
                         'Task %s (run %s) was cancelled before its body started',
                         task_id,
@@ -546,13 +547,13 @@ class ThreadRunTable:
             _ = self._fire_due()
             run = self._runs[dispatch]
             match run.state, run.deadline_at:
-                case _Deadline.PENDING | _CancelledByOperator(), _DeadlineAt(
+                case _Deadline.PENDING | _StoppedByParent(), _DeadlineAt(
                     seconds=deadline_at
                 ):
                     return StartWithin(
                         milliseconds=_milliseconds_left(deadline_at - self._clock()),
                     )
-                case _Deadline.PENDING | _CancelledByOperator(), _NoDeadline():
+                case _Deadline.PENDING | _StoppedByParent(), _NoDeadline():
                     return StartAllowed()
                 case _Deadline.FIRED, _:
                     return DeadlineBeforeStart()
@@ -580,8 +581,8 @@ class ThreadRunTable:
                 case _Deadline.PENDING:
                     run.state = _BodyEnded()
                     return BodyFirst()
-                case _CancelledByOperator():
-                    return OperatorCancelFirst()
+                case _StoppedByParent():
+                    return ParentStopFirst()
                 case _BodyEnded() | _Returned():
                     raise AssertionError(f'run {dispatch} ended its body twice')
                 case _ as unreachable:
@@ -634,7 +635,7 @@ class ThreadRunTable:
                 case (
                     _Returned()
                     | _BodyEnded()
-                    | _CancelledByOperator()
+                    | _StoppedByParent()
                     | _Deadline.PENDING
                     | _Deadline.FIRED
                 ):
@@ -653,7 +654,7 @@ class ThreadRunTable:
             match run.state:
                 case _Returned(end=end, started=started):
                     pass
-                case _Deadline.PENDING | _Deadline.FIRED | _BodyEnded() | _CancelledByOperator():
+                case _Deadline.PENDING | _Deadline.FIRED | _BodyEnded() | _StoppedByParent():
                     raise AssertionError(
                         f'run {dispatch} ended before its task returned',
                     )
@@ -721,7 +722,7 @@ class ThreadRunTable:
                 case _ as unreachable:
                     assert_never(unreachable)
             match run.state:
-                case _Deadline.FIRED | _BodyEnded() | _CancelledByOperator() | _Returned():
+                case _Deadline.FIRED | _BodyEnded() | _StoppedByParent() | _Returned():
                     continue
                 case _Deadline.PENDING if deadline_at <= now:
                     run.state = _Deadline.FIRED

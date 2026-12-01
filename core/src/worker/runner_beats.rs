@@ -23,12 +23,16 @@
 //!   whose beat did not land is a beat miss
 //!   ([`LiveDispatches::next_beat_misses`]): the cancel router reads its
 //!   claim state.
-//! - A beat pass covers the held runs for the fail-closed watchdog only when
-//!   each run that it sent got its beat, or the claim state of each miss
-//!   was read ([`PassCoverage::confirm`]): a pass that ran, but whose beats
-//!   did not land, is not a covered pass until the read answered. A held run
-//!   that is CLAIMED (not started) or finalizing gets no beat by the fence,
-//!   and is held by that read.
+//! - The beat statement also answers, on the beat connection, for each sent
+//!   run that the fence gives no beat while its claim holds: a row that is
+//!   CLAIMED (not started), or RUNNING with the finalizing marker, at this
+//!   worker and claim generation (`HELD_WITHOUT_BEAT`).
+//! - A beat pass covers the held runs for the fail-closed watchdog when each
+//!   run that it sent got its beat or was answered as held without a beat.
+//!   Only a run with neither answer is a miss, and the pass is covered once
+//!   the claim state of each miss was read ([`PassCoverage::confirm`]). So
+//!   a healthy worker whose runs are held needs no read on the main pool to
+//!   stay covered: a starved main pool cannot fail it closed.
 
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
@@ -43,7 +47,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
-use crate::broker::core_rows::column;
+use crate::broker::core_rows::{column, RowDecodeError};
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::run_claim_states::{LostEvidence, RunClaim};
 use crate::core::config::recovery::{RecoveryConfig, FAIL_CLOSED_WINDOW_DIVISOR};
@@ -108,26 +112,44 @@ const DEAD_WRITER_LINE: &str = "the runner heartbeat writer died";
 /// like every other write of a dispatch: this worker, and the claim
 /// generation of the dispatch. A row with the finalizing marker gets no beat:
 /// its attempt has ended, and the reaper reads the marker for that row.
-/// Returns the task id and the claim generation of each dispatch whose beat
-/// landed; the insert runs to its end whatever the outer select reads.
+///
+/// Returns one row per sent run whose claim holds, with its answer:
+/// - `LANDED`: the row is RUNNING with no finalizing marker, and its beat
+///   landed.
+/// - `HELD_WITHOUT_BEAT`: the row is CLAIMED (not started), or RUNNING with
+///   the finalizing marker, at this worker and claim generation. The fence
+///   gives it no beat, and this answer proves on the beat connection that
+///   its claim holds.
+///
+/// A sent run with no row is a beat miss. The insert runs to its end
+/// whatever the outer select reads.
 const INSERT_RUNNER_HEARTBEATS_SQL: &str = "\
-WITH due AS (
-    SELECT t.id, d.claimed_at
+WITH held AS (
+    SELECT t.id, d.claimed_at, t.status, t.finalizing_at
     FROM unnest($4::uuid[], $5::timestamptz[]) AS d(task_id, claimed_at)
     JOIN horsies_tasks t ON t.id = d.task_id
-    WHERE t.status = 'RUNNING'
+    WHERE t.status IN ('CLAIMED', 'RUNNING')
       AND t.claimed_by_worker_id = $1::varchar
       AND t.claimed_at = d.claimed_at
-      AND t.finalizing_at IS NULL
+), due AS (
+    SELECT held.id, held.claimed_at
+    FROM held
+    WHERE held.status = 'RUNNING'
+      AND held.finalizing_at IS NULL
 ), landed AS (
     INSERT INTO horsies_heartbeats (task_id, sender_id, role, sent_at, hostname, pid)
     SELECT due.id, $1::varchar, 'runner', NOW(), $2::varchar, $3::integer
     FROM due
     RETURNING task_id
 )
-SELECT due.id AS task_id, due.claimed_at AS claimed_at
+SELECT due.id AS task_id, due.claimed_at AS claimed_at, 'LANDED'::text AS answer
 FROM due
-JOIN landed ON landed.task_id = due.id";
+JOIN landed ON landed.task_id = due.id
+UNION ALL
+SELECT held.id AS task_id, held.claimed_at AS claimed_at, 'HELD_WITHOUT_BEAT'::text AS answer
+FROM held
+WHERE held.status = 'CLAIMED'
+   OR held.finalizing_at IS NOT NULL";
 
 /// [`INSERT_RUNNER_HEARTBEATS_SQL`] with its parameter types: worker id,
 /// hostname, pid, task ids, claim generations.
@@ -429,20 +451,19 @@ impl LiveDispatches {
             .collect()
     }
 
-    /// Note the beat pass `pass` that sent `sent` and landed `landed`: the
-    /// runs of `sent` that are still held with no stop and did not land are
-    /// its misses (every such run when the landed runs did not read). With
-    /// no miss the pass is covered now. Misses replace those of an earlier
-    /// pass that the router did not take, and wake the router, which
-    /// confirms the pass once it read their claim states.
-    fn note_pass(&self, sent: &[RunClaim], landed: &LandedRuns, pass: PassCoverage) {
+    /// Note the beat pass `pass` that sent `sent` and got `answers`: the
+    /// runs of `sent` that are still held with no stop, and whose claim the
+    /// statement did not prove held (no landed beat, no held-without-beat
+    /// answer; every such run when the answers did not read), are its
+    /// misses. With no miss the pass is covered now: a run that is CLAIMED
+    /// or finalizing needs no read on the main pool. Misses replace those of
+    /// an earlier pass that the router did not take, and wake the router,
+    /// which confirms the pass once it read their claim states.
+    fn note_pass(&self, sent: &[RunClaim], answers: &BeatAnswers, pass: PassCoverage) {
         let mut registry = self.lock();
         let misses: Vec<RunClaim> = sent
             .iter()
-            .filter(|run| match landed {
-                LandedRuns::Read(landed) => !landed.contains(*run),
-                LandedRuns::NotRead => true,
-            })
+            .filter(|run| !answers.proves_held(run))
             .filter(|run| {
                 registry.held.values().any(|dispatch| {
                     dispatch.task_id == run.task_id
@@ -734,14 +755,61 @@ pub struct BeatSender {
     pub pid: i32,
 }
 
-/// Which runs of one runner-beat statement that ran got their beat.
+/// How the runner-beat statement answered for one run that it sent (the
+/// `answer` column).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BeatAnswer {
+    /// `LANDED`: the run passed the fence and got its beat.
+    Landed,
+    /// `HELD_WITHOUT_BEAT`: the claim of the run holds at this worker and
+    /// claim generation, and the fence gives it no beat: its row is CLAIMED
+    /// (not started) or finalizing.
+    HeldWithoutBeat,
+}
+
+impl BeatAnswer {
+    /// The answer of the column text `text`, or `None` for a text outside
+    /// the statement's contract. Pure.
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "LANDED" => Some(Self::Landed),
+            "HELD_WITHOUT_BEAT" => Some(Self::HeldWithoutBeat),
+            _ => None,
+        }
+    }
+}
+
+/// What one runner-beat statement that ran answered for the runs it sent.
 #[derive(Debug)]
-enum LandedRuns {
-    /// These runs passed the fence and got their beat.
-    Read(Vec<RunClaim>),
-    /// A returned row did not decode: which runs got their beat is not
-    /// known, so every run sent counts as a miss.
+enum BeatAnswers {
+    /// Every returned row decoded. A sent run in neither list is a beat
+    /// miss.
+    Read {
+        /// These runs passed the fence and got their beat.
+        landed: Vec<RunClaim>,
+        /// The claims of these runs hold at this worker and claim
+        /// generation, and the fence gives them no beat: CLAIMED (not
+        /// started) or finalizing.
+        held_without_beat: Vec<RunClaim>,
+    },
+    /// A returned row did not decode: which runs the statement answered for
+    /// is not known, so every run sent counts as a miss.
     NotRead,
+}
+
+impl BeatAnswers {
+    /// Whether the statement proved, on the beat connection, that the claim
+    /// of `run` holds: its beat landed, or it is held without a beat. No
+    /// run is proved when the rows did not read. Pure.
+    fn proves_held(&self, run: &RunClaim) -> bool {
+        match self {
+            Self::Read {
+                landed,
+                held_without_beat,
+            } => landed.contains(run) || held_without_beat.contains(run),
+            Self::NotRead => false,
+        }
+    }
 }
 
 /// Write one runner-beat statement for the given dispatches, in autocommit
@@ -755,7 +823,7 @@ async fn write_beats(
     task_ids: &[Uuid],
     claim_generations: &[DateTime<Utc>],
     deadline: WorkDeadline,
-) -> Result<LandedRuns, StatementFailure> {
+) -> Result<BeatAnswers, StatementFailure> {
     let bound = INSERT_RUNNER_HEARTBEATS
         .bind()
         .value(&sender.worker_id)
@@ -767,25 +835,47 @@ async fn write_beats(
     let rows = pool
         .query(CheckoutClass::Reserved, &bound, deadline)
         .await?;
-    let landed: Option<Vec<RunClaim>> = rows.iter().map(landed_run).collect();
-    Ok(match landed {
-        Some(landed) => LandedRuns::Read(landed),
-        None => LandedRuns::NotRead,
+    let answered: Option<Vec<(RunClaim, BeatAnswer)>> = rows.iter().map(answered_run).collect();
+    Ok(match answered {
+        Some(answered) => {
+            let (landed, held_without_beat): (Vec<_>, Vec<_>) = answered
+                .into_iter()
+                .partition(|(_, answer)| *answer == BeatAnswer::Landed);
+            BeatAnswers::Read {
+                landed: landed.into_iter().map(|(run, _)| run).collect(),
+                held_without_beat: held_without_beat.into_iter().map(|(run, _)| run).collect(),
+            }
+        }
+        None => BeatAnswers::NotRead,
     })
 }
 
-/// The run of one row of the beat statement, or `None` when a column does
-/// not decode (logged).
-fn landed_run(row: &Row) -> Option<RunClaim> {
+/// The run and the answer of one row of the beat statement, or `None` when
+/// a column does not decode or the answer is outside the contract (logged).
+fn answered_run(row: &Row) -> Option<(RunClaim, BeatAnswer)> {
     let statement = &INSERT_RUNNER_HEARTBEATS;
     let read = column::<Uuid>(row, statement, "task_id").and_then(|task_id| {
-        column::<DateTime<Utc>>(row, statement, "claimed_at").map(|claimed_at| RunClaim {
-            task_id,
-            claimed_at,
+        column::<DateTime<Utc>>(row, statement, "claimed_at").and_then(|claimed_at| {
+            column::<String>(row, statement, "answer").and_then(|text| {
+                BeatAnswer::parse(&text)
+                    .map(|answer| {
+                        (
+                            RunClaim {
+                                task_id,
+                                claimed_at,
+                            },
+                            answer,
+                        )
+                    })
+                    .ok_or_else(|| RowDecodeError::Shape {
+                        statement: statement.name(),
+                        reason: format!("unknown beat answer '{text}'"),
+                    })
+            })
         })
     });
     match read {
-        Ok(run) => Some(run),
+        Ok(answered) => Some(answered),
         Err(error) => {
             tracing::error!(
                 %error,
@@ -1150,7 +1240,7 @@ async fn beat_once(
     )
     .await
     {
-        Ok(landed) => {
+        Ok(answers) => {
             let landed_at = Instant::now();
             let counts_from = match stale_running {
                 StaleRunningRecovery::On { threshold } => {
@@ -1171,7 +1261,7 @@ async fn beat_once(
                 coverage: coverage.clone(),
                 counts_from,
             };
-            live.note_pass(&sent, &landed, pass);
+            live.note_pass(&sent, &answers, pass);
             if ended > 0 {
                 tracing::info!(failed_attempts = ended, "runner heartbeat write recovered");
                 failure_log.reset();
@@ -1834,10 +1924,11 @@ mod tests {
     #[test]
     fn the_runner_beat_statement_is_fenced() {
         for fence in [
-            "t.status = 'RUNNING'",
+            "t.status IN ('CLAIMED', 'RUNNING')",
             "t.claimed_by_worker_id = $1::varchar",
             "t.claimed_at = d.claimed_at",
-            "t.finalizing_at IS NULL",
+            "held.status = 'RUNNING'",
+            "held.finalizing_at IS NULL",
         ] {
             assert!(INSERT_RUNNER_HEARTBEATS_SQL.contains(fence), "{fence}");
         }
@@ -1934,10 +2025,27 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(
-            matches!(&written, LandedRuns::Read(landed) if landed.len() == 1),
-            "{written:?}"
-        );
+        // The finalizing row is held without a beat; the rows of another
+        // worker and another claim generation get no answer.
+        match &written {
+            BeatAnswers::Read {
+                landed,
+                held_without_beat,
+            } => {
+                assert_eq!(
+                    landed.iter().map(|run| run.task_id).collect::<Vec<_>>(),
+                    vec![ids[0]],
+                );
+                assert_eq!(
+                    held_without_beat
+                        .iter()
+                        .map(|run| run.task_id)
+                        .collect::<Vec<_>>(),
+                    vec![ids[2]],
+                );
+            }
+            BeatAnswers::NotRead => panic!("the rows of the beat statement did not decode"),
+        }
         let beaten: Vec<Uuid> = sql::query_scalar(
             "SELECT task_id FROM horsies_heartbeats
              WHERE role = 'runner' AND sender_id = 'beat-worker' AND task_id = ANY($1)",

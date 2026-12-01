@@ -127,10 +127,11 @@ class CancelAfterEnd:
     """The end of the run is fixed: the request changed nothing."""
 
 
-type OperatorCancel = (
+type ParentStop = (
     CancelKept | CancelToBody | CancelAfterBody | CancelEarlierCause | CancelAfterEnd
 )
-"""What an operator cancel did to one run."""
+"""What a stop that the parent sent (an operator cancel, or a lost claim)
+did to one run."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +188,7 @@ class RunCancel:
         with self._lock:
             return self._phase
 
-    def request_stop(self, cause: ParentStopCause) -> OperatorCancel:
+    def request_stop(self, cause: ParentStopCause) -> ParentStop:
         """The parent stopped this run (``CancelRunFrame``): an operator
         cancelled its task, or its claim is lost.
 
@@ -443,7 +444,7 @@ class IsolatedRuns:
         with self._lock:
             self._now = _NoRunNow()
 
-    def request(self, task_id: uuid.UUID, cause: ParentStopCause) -> OperatorCancel | NotThisRun:
+    def request(self, task_id: uuid.UUID, cause: ParentStopCause) -> ParentStop | NotThisRun:
         """Control thread: the parent stopped the task ``task_id`` for
         ``cause`` (``RunCancel.request_stop`` of its run). Never blocks on
         the body."""

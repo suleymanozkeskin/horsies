@@ -1,6 +1,6 @@
 // The functions of the `sends` area of the addon, their records, and the accessor.
 //
-// - The check functions (`checkAppConfig`, `parseDeclaredErrorCodes`, `checkTaskOptions`) and the classes that they
+// - The check functions (`checkAppConfig`, `parseDeclaredErrorCodes`, `checkTaskOptions`, `crashRuleLines`) and the classes that they
 //   give are pure: they start no core, open no connection and read no clock, so `Horsies.create` can call them before
 //   a child host shapes the process runtime.
 // - `prepareSendFacts` mints a task id and starts the log forwarder of the process, so the payload warning reaches the
@@ -347,6 +347,7 @@ export interface SendsAddon {
   checkAppConfig(appConfigJson: string, schemaMode: SchemaMode): NativeEnvelope<AppConfigCheck>;
   parseDeclaredErrorCodes(codes: string[]): NativeEnvelope<DeclaredCodesCheck>;
   checkTaskOptions(facts: TaskOptionsFacts): NativeEnvelope<TaskOptionsCheck>;
+  crashRuleLines(storedOptions: string[]): NativeEnvelope<string[]>;
   enqueue(
     handle: NativeCoreHandle,
     request: EnqueueRequest,

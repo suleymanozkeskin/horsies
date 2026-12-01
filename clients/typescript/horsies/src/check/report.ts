@@ -10,12 +10,20 @@ export type CheckPhaseName = "check" | "worker-startup" | "scheduler-startup";
 /** The refusals of the first phase of a check that refused, in the order the phase found them. */
 export type CheckReport = { readonly phase: CheckPhaseName; readonly refusals: NonEmpty<HorsiesError> };
 
-/** A passing check: the count of listed tasks, and the user error codes of each task that declares some. */
+/** A passing check: the count of listed tasks, the user error codes of each task that declares some, and the crash rule of each task. */
 export type CheckPassed = {
   readonly taskCount: number;
   /** By task name, in name order. */
   readonly declaredErrorCodes: ReadonlyMap<string, readonly string[]>;
+  /**
+   * The line of the core's crash rule (`CrashRule` of the core) of each listed task, by task name, in name order. The
+   * core reads the rule from the stored options text of the task as the worker does; the client does not read the rule.
+   */
+  readonly crashRules: ReadonlyMap<string, string>;
 };
+
+/** The header of the crash rule section of the success text, as the Python and Rust clients print it. */
+const CRASH_RULE_HEADER = "  after a worker crash (WORKER_CRASHED):";
 
 /** How a check ended. */
 export type CheckOutcome =
@@ -42,15 +50,19 @@ export function reportText(report: CheckReport): string {
   return [...lines, `error: aborting due to ${String(report.refusals.length)} previous errors`].join("\n");
 }
 
-/** The success text of `check`: the task count, then the declared error codes of each task, or `none`. Pure. */
+/**
+ * The success text of `check`: the task count, then the declared error codes of each task, or `none`, then, when a
+ * task is listed, the crash rule of each task in task name order. Pure.
+ */
 export function passedText(passed: CheckPassed): string {
   const head = ["ok: all validations passed", `  ${String(passed.taskCount)} task(s) registered`];
-
-  if (passed.declaredErrorCodes.size === 0) {
-    return [...head, "  declared error codes: none"].join("\n");
-  }
-
   const tasks = Array.from(passed.declaredErrorCodes, ([name, codes]) => `    ${name}: ${codes.join(", ")}`);
+  const codes = passed.declaredErrorCodes.size === 0 ? ["  declared error codes: none"] : ["  declared error codes:", ...tasks];
 
-  return [...head, "  declared error codes:", ...tasks].join("\n");
+  const crash =
+    passed.crashRules.size === 0
+      ? []
+      : [CRASH_RULE_HEADER, ...Array.from(passed.crashRules, ([name, line]) => `    ${name}: ${line}`)];
+
+  return [...head, ...codes, ...crash].join("\n");
 }

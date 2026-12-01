@@ -67,6 +67,12 @@ Select with `FAULT_PROFILE`:
   `max_claim_renew_age_ms=180000`), `connect_timeout` 10 s, `drain_timeout=300s`,
   and `database_outage_tolerance=tolerate(60 s, 256 MiB)`. The regain bound is
   95 s and the owner-gone span 110 s.
+  - **Known interim on `default-bounds` L7:** until the reaper reads each
+    owner's recorded bound from its liveness row (a later product PR), the
+    reaper still uses compiled `OWNER_GONE_SPAN = 75 s`, which is shorter than
+    the worker's derived `regain_bound = 95 s` (a 20 s reaper-before-worker
+    overlap window). A `RED` on `default-bounds` L7 reflects that known product
+    interim rather than a harness defect.
 
 Both profiles use the same worker profiles: `fault-worker` runs 4 isolated
 children, 1 shared async child of 64 seats and 1 shared thread child of 4 seats;
@@ -80,7 +86,7 @@ Defined authoritatively by the closed `Verdict` enum in `faults/tier1/harness/re
 - **`GREEN`**: Fault trigger was empirically proven (`fault_proof` non-empty), shared invariants passed (`0` violations), and the row's durability property held under its documented precondition (including when a negative control deliberately violates the precondition to verify why the safe API is required, as in L9 9C).
 - **`AMBER`**: Fault trigger was empirically proven (`fault_proof` non-empty) and shared invariants held (`0` violations), and the row's invariant holds only with a limit explicitly stated in the public docs at the cited `doc_limit_ref` (`path:line`). An undocumented limit or open defect is **`RED`**, never `AMBER`.
 - **`RED`**: Fault trigger was proven (`fault_proof` non-empty) and a durability invariant, shared invariant, or uncaught post-injection recovery/completion check failed, or an undocumented limit was observed.
-- **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast` due to compiled `LIVENESS_REGAIN_BOUND=60s`). Never reported as `GREEN`.
+- **`INCONCLUSIVE`**: The fault was injected, but external observables could not prove that it hit the required window or timing (e.g., L7 in `fast`, where `fail_closed_window - runner_heartbeat` is `24s <= 25s` derived `regain_bound`, so liveness exit-79 cannot be deterministically isolated from the runner-heartbeat watchdog). Never reported as `GREEN`.
 - **`SETUP_FAILED`**: Harness setup failed *before* fault injection started (pytest setup phase, injection-tool error, or invariant-check DB failure). Post-injection product exceptions record `RED`.
 - **`NOT_EXERCISED`**: No run reached the fault (row not built, skipped due to an unmet host requirement, or a row precondition/retry budget did not reach fault injection).
 

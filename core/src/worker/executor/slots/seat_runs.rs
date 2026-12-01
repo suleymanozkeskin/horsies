@@ -546,9 +546,9 @@ impl<P> SeatRuns<P> {
         }
     }
 
-    /// Mark that the child applied the stop of a run (`cancel_fired`).
-    /// Valid only after the parent sent it.
-    pub fn note_cancel_fired(&mut self, run: RunRef) -> Result<(), FrameOutOfTurn> {
+    /// Mark that the child applied the stop of a run (`cancel_fired`), and
+    /// give the cause of that stop. Valid only after the parent sent it.
+    pub fn note_cancel_fired(&mut self, run: RunRef) -> Result<StopCause, FrameOutOfTurn> {
         let seat = self.checked(run)?;
         match (seat.work, &seat.report) {
             (RunWork::Refusal, _) => Err(out_of_turn(run, OutOfTurn::NoSuchStep)),
@@ -556,8 +556,9 @@ impl<P> SeatRuns<P> {
                 RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. },
                 RunStopReport::CancelRequested { cause },
             ) => {
-                seat.report = RunStopReport::CancelReported { cause: *cause };
-                Ok(())
+                let cause = *cause;
+                seat.report = RunStopReport::CancelReported { cause };
+                Ok(cause)
             }
             (RunWork::AsyncTask { .. } | RunWork::ThreadTask { .. }, _) => {
                 Err(out_of_turn(run, OutOfTurn::StepOutOfOrder))
@@ -676,6 +677,12 @@ pub enum CloseReason {
     SecondCancel,
     LoopBlocked,
     LeftoverWork,
+    /// The parent sent the stop of a lost claim to the thread run `run`. A
+    /// thread cannot be stopped, so the child takes no new task, and is
+    /// killed once no task in it has time left, as at a deadline.
+    ClaimLost {
+        run: RunRef,
+    },
     /// A thread run passed its deadline, or an async run was reported
     /// stuck: `culprit` retries isolated at the kill.
     AtDeadline {
@@ -694,6 +701,11 @@ impl fmt::Display for CloseReason {
             Self::LeftoverWork => {
                 f.write_str("work that a task left after its return needed a cancel")
             }
+            Self::ClaimLost { run } => write!(
+                f,
+                "task {} lost its claim, and a thread cannot be stopped",
+                run.task_id
+            ),
             Self::AtDeadline { culprit } => {
                 write!(f, "task {} closed it at its deadline", culprit.task_id)
             }
@@ -733,6 +745,17 @@ impl ChildService {
         match kind {
             SharedChildKind::Async => {}
             SharedChildKind::Thread => self.close_for_stop(CloseReason::AtDeadline { culprit }),
+        }
+    }
+
+    /// Close a thread child when the parent sends the stop of a lost claim
+    /// to its run `run`: a thread cannot be stopped, so the child takes no
+    /// new task. An async child stays open: it closes after the cancel
+    /// rounds of the run, as at a deadline.
+    pub fn close_at_lost_claim(&mut self, kind: SharedChildKind, run: RunRef) {
+        match kind {
+            SharedChildKind::Async => {}
+            SharedChildKind::Thread => self.close_for_stop(CloseReason::ClaimLost { run }),
         }
     }
 
@@ -918,32 +941,46 @@ fn cancelled_end_of(
     })
 }
 
+/// How the child of a run with a stop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoppedChildEnd {
+    /// The worker killed the child.
+    KilledByWorker,
+    /// The child was lost in another way: it died, or its channel broke.
+    Lost,
+}
+
+impl StoppedChildEnd {
+    fn of(cause: LossCause) -> Self {
+        match cause {
+            LossCause::KilledByParent => Self::KilledByWorker,
+            LossCause::ChildDied
+            | LossCause::ChannelLost
+            | LossCause::ProtocolViolation
+            | LossCause::ProtocolMismatch(_)
+            | LossCause::SlotDefect
+            | LossCause::SpawnerStopped => Self::Lost,
+        }
+    }
+}
+
 /// The end of a run that the parent sent a stop to, at a kill or a loss of
 /// its child: no write depends on how the child ended (the cancel recorded
 /// the attempt, or the claim is lost), so it is the end of the stop whatever
 /// ended the child. `None` for a run with no stop. Pure.
-fn cancelled_at_loss(report: &RunStopReport, cause: LossCause) -> Option<AttemptEnd> {
-    let killed = match cause {
-        LossCause::KilledByParent => true,
-        LossCause::ChildDied
-        | LossCause::ChannelLost
-        | LossCause::ProtocolViolation
-        | LossCause::ProtocolMismatch(_)
-        | LossCause::SlotDefect
-        | LossCause::SpawnerStopped => false,
-    };
-    match (report.stop_sent(), killed) {
+fn stopped_at_loss(report: &RunStopReport, cause: LossCause) -> Option<AttemptEnd> {
+    match (report.stop_sent(), StoppedChildEnd::of(cause)) {
         (RunStopSent::NotSent, _) => None,
-        (RunStopSent::Sent(StopCause::OperatorCancel), true) => {
+        (RunStopSent::Sent(StopCause::OperatorCancel), StoppedChildEnd::KilledByWorker) => {
             Some(AttemptEnd::Cancelled(CancelledEnd::ChildKilled))
         }
-        (RunStopSent::Sent(StopCause::OperatorCancel), false) => {
+        (RunStopSent::Sent(StopCause::OperatorCancel), StoppedChildEnd::Lost) => {
             Some(AttemptEnd::Cancelled(CancelledEnd::ChildLost))
         }
-        (RunStopSent::Sent(StopCause::ClaimLost(_)), true) => {
+        (RunStopSent::Sent(StopCause::ClaimLost(_)), StoppedChildEnd::KilledByWorker) => {
             Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled))
         }
-        (RunStopSent::Sent(StopCause::ClaimLost(_)), false) => {
+        (RunStopSent::Sent(StopCause::ClaimLost(_)), StoppedChildEnd::Lost) => {
             Some(AttemptEnd::ClaimLost(LostClaimEnd::ChildLost))
         }
     }
@@ -1023,8 +1060,8 @@ pub fn end_at_loss<P>(
     loss: SeenLoss,
     now: Instant,
 ) -> AttemptEnd {
-    if let Some(cancelled) = cancelled_at_loss(&seat.report, loss.0.cause) {
-        return cancelled;
+    if let Some(stopped) = stopped_at_loss(&seat.report, loss.0.cause) {
+        return stopped;
     }
     match (&seat.report, loss.0.cause) {
         (
@@ -1061,8 +1098,8 @@ pub fn end_past_deadlines<P>(
     kind: SharedChildKind,
     reason: CloseReason,
 ) -> AttemptEnd {
-    if let Some(cancelled) = cancelled_at_loss(&seat.report, LossCause::KilledByParent) {
-        return cancelled;
+    if let Some(stopped) = stopped_at_loss(&seat.report, LossCause::KilledByParent) {
+        return stopped;
     }
     match (kind, &seat.report, reason) {
         (SharedChildKind::Async, RunStopReport::LeftoverStuckReported { returned }, _) => {

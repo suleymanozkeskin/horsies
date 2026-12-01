@@ -17,8 +17,8 @@ use std::num::NonZeroU32;
 
 use chrono::{DateTime, Utc};
 use horsies_core::db::KeptOpen;
-use horsies_core::manifest::parse_producer_manifest;
 use horsies_core::db::WorkDeadline;
+use horsies_core::manifest::parse_producer_manifest;
 use horsies_core::{child_handle_setup, PoolProfile};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
