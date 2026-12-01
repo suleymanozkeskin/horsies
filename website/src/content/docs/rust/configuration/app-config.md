@@ -55,6 +55,7 @@ See [Database Config](/horsies/configuration/broker-config/#schema-initializatio
 | `worker_profiles` | `BTreeMap<String, WorkerProfile>` | [Concurrency](/horsies/workers/concurrency/) |
 | `schedule` | `Option<ScheduleConfig>` | [Scheduler Overview](/horsies/scheduling/scheduler-overview/) |
 | `resend_on_transient_error` | `bool` | [Sending Tasks](/horsies/rust/tasks/sending-tasks/#resend-on-transient-errors) |
+| `app_databases` | `AppDatabases` (`AppDatabases::new([("core", AppDatabase::same_as_horsies_database())])?`), default none. A name is 1 to 63 bytes of `[a-z][a-z0-9_]*`, at most 64 entries. In JSON and TOML: `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}` | [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/) |
 
 ```rust
 use horsies::{AppConfig, KeyHorizon, OutageTolerance, CustomQueueConfig, Horsies, QueueMode, ValidationReport};

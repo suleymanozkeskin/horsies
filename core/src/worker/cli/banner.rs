@@ -384,6 +384,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let worker_config = WorkerConfig::default();
         let profile = test_profile();
@@ -426,6 +427,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let worker_config = WorkerConfig::default();
         let profile = test_profile();
@@ -477,6 +479,7 @@ mod tests {
             worker_profiles: std::collections::BTreeMap::new(),
             schedule: None,
             resend_on_transient_error: false,
+            app_databases: crate::core::config::app_databases::AppDatabases::none(),
         };
         let worker_config = WorkerConfig::default();
         let profile = test_profile();

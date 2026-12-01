@@ -13,6 +13,52 @@ there is no migration contract between pre-1.0 versions.
 
 ## Unreleased
 
+- **Rust: send a task in the caller's transaction.** The new
+  `AppConfig::app_databases` declares the databases whose transactions a
+  send joins (`AppDatabases::new([("core",
+  AppDatabase::same_as_horsies_database())])`); the app's producer manifest
+  carries them, so the handle of a worker child declares the same names.
+  `app.app_database(name)` resolves one once (`DeclaredAppDatabase`, or
+  `AppDatabaseNotDeclared` with the declared names).
+  `AppTransaction::new(&mut caller, &database)` wraps a `SqlxCaller`, a
+  `TokioPostgresCaller` or any other `CallerTransaction`.
+  `TaskFunction::send_in`, `send_in_with_options`,
+  `TaskFunctionWithOptions::send_in` and the generated
+  `task_name::send_in(&app, &mut transaction, ...)` and
+  `task_name::with_options(options).send_in(...)` run one statement in that
+  transaction and return `Queued` with the command id, the id of the task
+  that the send creates; they never commit, roll back or change a setting.
+  A refusal that the statement knows returns at the call with the typed
+  command id: `TaskSendInError::Refused { command_id, refusal:
+  TaskSendRefused::KeyConflict { holder_task_id } }` leaves the transaction
+  usable with only the answer written, and `app.command_result(&command_id)`
+  reads that answer after the commit. The app that
+  sends checks the database name again on its own handle, so a
+  `DeclaredAppDatabase` of another app is `AppDatabaseNotDeclared`.
+  `app.command_result(&command_id)` reads the answer after the commit
+  (`CommandResult::Applied(TaskSendApplied::Enqueued(handle))` or
+  `KeyReplayed(handle)` with typed task handles, `Refused`, `NotRecorded`
+  before the commit or after a rollback), through the sealed trait
+  `CommandAnswer`; `TaskFunction::parse_command_id` reads a stored command
+  id back. The client re-exports the catalogs of the core and the caller
+  types at the crate root (`CallerTransaction`, `SqlStateOf`,
+  `SqlStateCode`, and `SqlxCaller` and `TokioPostgresCaller` with their
+  features). Core: `AppConfig` gains `app_databases` (default none; the
+  JSON and TOML form is the manifest map `{"core": {"kind":
+  "SAME_AS_HORSIES_DATABASE"}}`), `AppDatabases` reads and writes that
+  form, `AppDatabases::new` takes any location value that converts into
+  `AppDatabaseLocation`, `SendInHandleError` gains `Connect(BrokerError)`
+  for a handle whose settings were refused at open, `TaskSendInError`
+  gains the command id type `I` (default `CommandId`, mapped by
+  `map_command_id`) and its refusal becomes `Refused { command_id, refusal
+  }`, and `CommandReadError::HandleConnectFailed` takes the closed cause
+  `CommandReadHandleError` (`Open(BrokerError)` or
+  `PoolsNotReopened(PoolSettingsError)`). `TokioPostgresCaller` runs its
+  statement in one round trip (`query_typed_one`), for a rerun too. The new page "Send in Your Transaction" states the semantics:
+  isolation and `40001`, locks, the release-line fence, delay and wake-up
+  timing, the database role, the installation id after a reset, the cost
+  of answer rows, and sends from task bodies.
+
 - **Core: a draining node of a cancelled or expired workflow ends (migration
   1017).** A workflow cancel leaves a `RUNNING` node running until its task
   ends. When the retry policy retried that task (for example a crash with

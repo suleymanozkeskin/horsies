@@ -407,7 +407,7 @@ fn each_refusal_becomes_its_send_error() {
     let error: TaskSendInError<std::io::Error> = SendInRefusal::ReleaseLineAdvanced {
         stored: LineStage::Settled { line: line(9) },
     }
-    .into_error(database());
+    .into_error(database(), command_id());
     assert!(matches!(
         error,
         TaskSendInError::ReleaseLineAdvanced {
@@ -420,17 +420,47 @@ fn each_refusal_becomes_its_send_error() {
         expected: INSTALLATION,
         found: FoundInstallation::NotRecorded,
     }
-    .into_error(database());
+    .into_error(database(), command_id());
     assert!(matches!(
         error,
         TaskSendInError::TransactionOnOtherDatabase { ref database, .. } if database.as_str() == "core"
     ));
+    let id = command_id();
     let error: TaskSendInError<std::io::Error> =
         SendInRefusal::Refused(TaskSendRefused::KeyConflict {
             holder_task_id: HOLDER,
         })
-        .into_error(database());
-    assert!(matches!(error, TaskSendInError::Refused(_)));
+        .into_error(database(), id);
+    assert!(matches!(
+        error,
+        TaskSendInError::Refused {
+            command_id,
+            refusal: TaskSendRefused::KeyConflict { holder_task_id },
+        } if command_id == id && holder_task_id == HOLDER
+    ));
+}
+
+/// A refusal keeps its command id through the map to a client's typed id;
+/// every other error moves unchanged.
+#[test]
+fn a_refusal_keeps_its_command_id_through_the_typed_map() {
+    let id = command_id();
+    let refused: TaskSendInError<std::io::Error> = TaskSendInError::Refused {
+        command_id: id,
+        refusal: TaskSendRefused::RetentionClassNotRegistered {
+            class_key: "standard_9d".to_owned(),
+        },
+    };
+    let typed: TaskSendInError<std::io::Error, Uuid> = refused.map_command_id(CommandId::as_uuid);
+    assert!(matches!(
+        typed,
+        TaskSendInError::Refused { command_id, .. } if command_id == id.as_uuid()
+    ));
+    let suppressed: TaskSendInError<std::io::Error> = TaskSendInError::Suppressed;
+    assert!(matches!(
+        suppressed.map_command_id(CommandId::as_uuid),
+        TaskSendInError::<std::io::Error, Uuid>::Suppressed
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -541,6 +571,20 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::Never,
         ),
         (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::Connect(
+                BrokerError::ConnectionFailed("connection refused".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::WhenCauseClears,
+        ),
+        (
+            TaskSendInError::HandleConnectFailed(SendInHandleError::Connect(
+                BrokerError::InvalidStatus("a refused connect".to_owned()),
+            )),
+            Unchanged,
+            SendInRetry::Never,
+        ),
+        (
             TaskSendInError::HandleConnectFailed(SendInHandleError::NoInstallationTable),
             Unchanged,
             SendInRetry::Never,
@@ -607,16 +651,22 @@ fn each_error_states_the_transaction_after_it_and_its_retry_rule() {
             SendInRetry::Never,
         ),
         (
-            TaskSendInError::Refused(TaskSendRefused::KeyConflict {
-                holder_task_id: HOLDER,
-            }),
+            TaskSendInError::Refused {
+                command_id: command_id(),
+                refusal: TaskSendRefused::KeyConflict {
+                    holder_task_id: HOLDER,
+                },
+            },
             UsableAnswerWritten,
             SendInRetry::Never,
         ),
         (
-            TaskSendInError::Refused(TaskSendRefused::RetentionClassNotRegistered {
-                class_key: "standard_9d".to_owned(),
-            }),
+            TaskSendInError::Refused {
+                command_id: command_id(),
+                refusal: TaskSendRefused::RetentionClassNotRegistered {
+                    class_key: "standard_9d".to_owned(),
+                },
+            },
             UsableNothingWritten,
             SendInRetry::InNewTransaction,
         ),
@@ -774,4 +824,22 @@ fn a_recorded_answer_outside_the_task_send_answers_is_unreadable() {
         );
         assert_eq!(refused.transience(), Transience::Permanent);
     }
+}
+
+/// A failed open of the app's handle before the read is transient by the
+/// broker's rule: a refused connection may clear, a refused setting does
+/// not. Pools that cannot be opened again never clear.
+#[test]
+fn a_failed_connect_before_the_read_follows_the_broker_retry_rule() {
+    let open = |error: BrokerError| {
+        CommandReadError::HandleConnectFailed(CommandReadHandleError::Open(error)).transience()
+    };
+    assert_eq!(
+        open(BrokerError::ConnectionFailed("refused".to_owned())),
+        Transience::Transient
+    );
+    assert_eq!(
+        open(BrokerError::InvalidStatus("refused".to_owned())),
+        Transience::Permanent
+    );
 }
