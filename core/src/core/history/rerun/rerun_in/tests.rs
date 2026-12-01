@@ -123,7 +123,7 @@ fn source_read(source: Vec<StatementValue>) -> CallerRow {
 /// A read row of the fence or the installation check: the answer columns
 /// given, every source column NULL.
 fn answer_read(answer: [StatementValue; 5]) -> CallerRow {
-    let mut values = answer.to_vec();
+    let mut values = Vec::from(answer);
     values.extend(
         RERUN_READ_COLUMNS
             .iter()
@@ -551,7 +551,7 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
             RerunInErrorCode::HandleConnectFailed,
         ),
         (
-            Error::of_mint_refused(Uuid7Error::ClockOutOfRange),
+            Error::of_mint_refused(&Uuid7Error::ClockOutOfRange),
             CallerTransactionAfter::Unchanged,
             SendInRetry::Never,
             RerunInErrorCode::ValidationFailed,

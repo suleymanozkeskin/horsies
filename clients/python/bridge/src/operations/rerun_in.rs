@@ -111,9 +111,10 @@ pub struct RerunInValidationFailedRecord {
     pub message: String,
 }
 
-/// What `CoreHandle.prepare_rerun_in` gives.
+/// What `CoreHandle.prepare_rerun_in` gives. The prepared read is boxed: it
+/// is larger than both failures.
 pub enum RerunInPrepareOutcome {
-    Prepared(RerunInReadPrepared),
+    Prepared(Box<RerunInReadPrepared>),
     ValidationFailed(RerunInValidationFailedRecord),
     HandleFailed(SendInHandleFailed),
 }
@@ -125,7 +126,7 @@ impl<'py> IntoPyObject<'py> for RerunInPrepareOutcome {
 
     fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         match self {
-            Self::Prepared(record) => record.into_bound_py_any(py),
+            Self::Prepared(record) => (*record).into_bound_py_any(py),
             Self::ValidationFailed(record) => record.into_bound_py_any(py),
             Self::HandleFailed(record) => record.into_bound_py_any(py),
         }
@@ -156,7 +157,7 @@ pub async fn prepare_rerun_in_operation(
         Ok(command_id) => command_id,
         Err(error) => {
             return RerunInPrepareOutcome::ValidationFailed(RerunInValidationFailedRecord {
-                message: BridgeRerunError::of_mint_refused(error).to_string(),
+                message: BridgeRerunError::of_mint_refused(&error).to_string(),
             })
         }
     };
@@ -172,9 +173,9 @@ pub async fn prepare_rerun_in_operation(
         Ok(installation) => installation,
         Err(error) => return RerunInPrepareOutcome::HandleFailed(handle_failed(error)),
     };
-    RerunInPrepareOutcome::Prepared(RerunInReadPrepared {
+    RerunInPrepareOutcome::Prepared(Box::new(RerunInReadPrepared {
         read: rerun_in_read(&command, &policy, command_id, installation),
-    })
+    }))
 }
 
 /// The source is live; its own lifecycle owns its retry.

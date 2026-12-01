@@ -372,7 +372,7 @@ fn each_disposition_has_its_wire_name() {
 #[test]
 fn a_command_id_that_cannot_be_minted_is_the_send_class_validation_failed() {
     let prepared = mint_refused(BridgeRerunError::of_mint_refused(
-        horsies_core::Uuid7Error::EntropyOutOfRange,
+        &horsies_core::Uuid7Error::EntropyOutOfRange,
     ));
     let RerunInPreparation::Refused { error } = prepared else {
         panic!("a mint refusal is the refusal of the send catalog: {prepared:?}");

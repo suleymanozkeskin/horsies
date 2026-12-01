@@ -619,14 +619,11 @@ pub(crate) static MIGRATION_LEDGER_PRESENCE: TypedStatement = TypedStatement::ne
 /// Errors: no row, or a column that does not decode.
 pub(crate) fn reading_without_line_table(rows: &[Row]) -> Result<LineReading, RowDecodeError> {
     let statement = &MIGRATION_LEDGER_PRESENCE;
-    let row = match rows {
-        [row] => row,
-        _ => {
-            return Err(RowDecodeError::Shape {
-                statement: statement.name(),
-                reason: format!("{} rows; the statement returns one", rows.len()),
-            });
-        }
+    let [row] = rows else {
+        return Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("{} rows; the statement returns one", rows.len()),
+        });
     };
     let ledger: bool = column(row, statement, "ledger")?;
     Ok(match ledger {

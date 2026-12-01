@@ -1798,9 +1798,10 @@ fn log_fail_closed(cause: &FailClosedCause, text: &str) {
 /// How the fail-closed watchdog sees a host suspend.
 enum SuspendWatch {
     /// Each watch reads the boot clock next to the monotonic clock
-    /// ([`suspend::BootClockWatch`]).
+    /// ([`suspend::BootClockWatch`], boxed: it is larger than the cause of
+    /// the other variant).
     #[cfg(any(test, target_os = "linux"))]
-    BootClock(suspend::BootClockWatch),
+    BootClock(Box<suspend::BootClockWatch>),
     /// Each watch reads the monotonic clock only, and no suspend is seen.
     /// The windows hold on the monotonic clock; after a resume, the next
     /// regular beat pass finds the lost runs.
@@ -1852,7 +1853,7 @@ impl SuspendWatch {
         bounds: suspend::ResumeBounds,
     ) -> Self {
         match suspend::BootClockWatch::start(reader, bounds) {
-            Ok(watch) => Self::BootClock(watch),
+            Ok(watch) => Self::BootClock(Box::new(watch)),
             Err(cause) => Self::MonotonicOnly(MonotonicOnlyCause::BootClockUnread(cause)),
         }
     }

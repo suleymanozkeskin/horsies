@@ -22,7 +22,6 @@
 //! opens no span of its own.
 
 use std::fmt;
-use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -300,16 +299,13 @@ pub trait CommandAnswer<R>: sealed::Sealed<R> {}
 impl<T, E> CommandAnswer<TaskSendRefused> for TaskSendApplied<T, E> {}
 
 impl<T, E> sealed::Sealed<TaskSendRefused> for TaskSendApplied<T, E> {
-    fn read<'a>(
+    async fn read<'a>(
         broker: &'a PostgresBroker,
         command_id: horsies_core::CommandId,
         reads: &'a Arc<CoreConnection>,
-    ) -> impl Future<Output = Result<CommandResult<Self, TaskSendRefused>, CommandReadError>> + Send
-    {
-        async move {
-            let recorded = broker.read_command(command_id).await?;
-            task_send_answer(command_id, recorded, reads)
-        }
+    ) -> Result<CommandResult<Self, TaskSendRefused>, CommandReadError> {
+        let recorded = broker.read_command(command_id).await?;
+        task_send_answer(command_id, recorded, reads)
     }
 }
 

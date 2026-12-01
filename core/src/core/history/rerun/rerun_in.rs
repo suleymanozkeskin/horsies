@@ -811,7 +811,7 @@ impl<E> RerunInError<E> {
     /// The error of a command id that could not be minted, as a send names
     /// it ([`crate::TaskSendInError::ValidationFailed`] with the rule's
     /// text). Pure.
-    pub fn of_mint_refused(refused: Uuid7Error) -> Self {
+    pub fn of_mint_refused(refused: &Uuid7Error) -> Self {
         Self::ValidationFailed {
             message: format!("task identity mint failed: {refused}"),
             cause: BrokerRefusalCause::Check,

@@ -361,8 +361,9 @@ pub fn prepare_rerun_write(
 /// the eligible rerun, or the answer that ends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SourceDecision {
-    /// The source can be rerun: the facts of the new task.
-    Eligible(EligibleRerun),
+    /// The source can be rerun: the facts of the new task (boxed: they
+    /// are larger than every other answer).
+    Eligible(Box<EligibleRerun>),
     /// The rerun ends with this refusal of the source.
     Refused(RerunRefusal),
     /// The new task's retention class has no class row.
@@ -776,7 +777,7 @@ fn decide_history_source(
         },
         None => EnqueueKey::Unkeyed,
     };
-    SourceDecision::Eligible(EligibleRerun {
+    SourceDecision::Eligible(Box::new(EligibleRerun {
         task_name: source.task_name,
         queue_name: source.queue_name,
         priority: source.priority,
@@ -791,7 +792,7 @@ fn decide_history_source(
         source_task_id: source.task_id,
         rerun_root_task_id: root_task_id,
         key,
-    })
+    }))
 }
 
 /// Why the stored retry list of a source does not pass

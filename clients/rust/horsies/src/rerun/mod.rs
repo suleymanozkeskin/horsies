@@ -39,7 +39,6 @@ mod sqlx_adapter;
 #[cfg(feature = "tokio-postgres")]
 mod tokio_postgres_adapter;
 
-use std::future::Future;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -95,16 +94,13 @@ pub type RerunInFailure<D> = RerunInError<D, RerunCommandId>;
 impl CommandAnswer<RerunRefused> for RerunApplied {}
 
 impl sealed::Sealed<RerunRefused> for RerunApplied {
-    fn read<'a>(
+    async fn read<'a>(
         broker: &'a PostgresBroker,
         command_id: horsies_core::CommandId,
         _reads: &'a Arc<CoreConnection>,
-    ) -> impl Future<Output = Result<CommandResult<Self, RerunRefused>, CommandReadError>> + Send
-    {
-        async move {
-            let recorded = broker.read_rerun_command(command_id).await?;
-            rerun_command_result(command_id, recorded)
-        }
+    ) -> Result<CommandResult<Self, RerunRefused>, CommandReadError> {
+        let recorded = broker.read_rerun_command(command_id).await?;
+        rerun_command_result(command_id, recorded)
     }
 }
 
@@ -183,7 +179,8 @@ async fn rerun_command_in<C: CallerTransaction>(
     let (caller, database) = transaction.parts();
     let database = database.name().clone();
     declared_on(&handle, &database).map_err(RerunInError::AppDatabaseNotDeclared)?;
-    let command_id = horsies_core::CommandId::mint().map_err(RerunInError::of_mint_refused)?;
+    let command_id = horsies_core::CommandId::mint()
+        .map_err(|refused| RerunInError::of_mint_refused(&refused))?;
     let broker = handle.broker().await.map_err(|error| {
         RerunInError::HandleConnectFailed(horsies_core::SendInHandleError::Connect(error))
     })?;

@@ -546,7 +546,7 @@ async fn prepare_operation(
     }
     let command_id = match CommandId::mint() {
         Ok(command_id) => command_id,
-        Err(refused) => return mint_refused(BridgeRerunError::of_mint_refused(refused)),
+        Err(refused) => return mint_refused(BridgeRerunError::of_mint_refused(&refused)),
     };
     let installation = match installation_of(handle).await {
         Ok(installation) => installation,
