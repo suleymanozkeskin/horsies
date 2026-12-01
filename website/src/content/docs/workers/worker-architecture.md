@@ -388,10 +388,38 @@ On SIGTERM/SIGINT the worker:
 2. Returns tasks that wait for a child or a seat to `PENDING`, because they have not started
 3. Waits up to the `drain_timeout` of the profile for running tasks (default 300 seconds). A shared child takes no new task in this time
 4. Kills the children that still run a task. Each of these tasks takes the [child crash](/horsies/workers/heartbeats-recovery/#child-process-crash) path; for a shared child, every task in it
-5. Waits for pending result writes
-6. Closes database connections
+5. Waits for the end writes. Each end write stops by itself: a held end at the end of its end-write span, and an end that is not held after its one send. The wait is at most the longer of `finalizing_stale_threshold_ms` and `runner_heartbeat_interval_ms`, plus 10 seconds, so a database outage during the stop does not cut an end write short
+6. Releases its liveness lock and closes database connections
 
-Set `drain_timeout` below the stop window of your supervisor, and leave a few seconds for result writes. If the supervisor kills the worker first, its running tasks wait for the reaper. At the deadline, the worker records each killed task at once. A task whose child does not exit within 30 seconds of the kill is left to stale-task recovery, or, with stale RUNNING recovery off, written when the worker sees the exit before it stops.
+At the deadline, the worker records each killed task at once. A task whose child does not exit within 30 seconds of the kill is left to stale-task recovery, or, with stale RUNNING recovery off, written when the worker sees the exit before it stops.
+
+### Stop Grace of the Supervisor
+
+Give the supervisor a stop window of at least the worker stop bound:
+
+```text
+worker stop bound = drain_timeout
+                  + max(finalizing_stale_threshold_ms, runner_heartbeat_interval_ms) + 10 s
+                  + 10 s + 82.5 s + 30 s
+```
+
+| Term | Step of the stop |
+| ---- | ---------------- |
+| `drain_timeout` | The running tasks |
+| `max(finalizing_stale_threshold_ms, runner_heartbeat_interval_ms)` + 10 s | The end writes. The one send of a successful result that is not held can wait for a write of the finalize batcher until `finalizing_stale_threshold_ms` after the end of the task; 10 s is the cancel of its last statement |
+| 10 s | The close of the finalize batcher |
+| 82.5 s | The stop of the handler child (72 s with its kill waits), the stop of the two watchdogs, and the release of the liveness lock |
+| 30 s | The children are reaped |
+
+The time up to the release of the liveness lock, without the last 30 s, is the lock release bound. The worker records it in its liveness row. The worker logs both bounds at start, for example `the worker stop ends within 732.50s (...): give the process supervisor a stop grace of at least 733s`.
+
+| `drain_timeout` | `finalizing_stale_threshold_ms` | `runner_heartbeat_interval_ms` | Worker stop bound |
+| --------------- | ------------------------------- | ------------------------------ | ----------------- |
+| 300 s (default) | 300 s (default) | 30 s (default) | 732.5 s |
+| 120 s | 300 s | 30 s | 552.5 s |
+| 10 s | 30 s | 1 s | 172.5 s |
+
+If the supervisor kills the worker before its stop ends, its running tasks wait for the reaper, and its held ends wait for stale recovery, which ends each of these tasks `WORKER_CRASHED` (or retries it by policy). The default stop windows below are shorter than the worker stop bound:
 
 | Supervisor | Default stop window | Signal goes to |
 | ---------- | ------------------- | -------------- |

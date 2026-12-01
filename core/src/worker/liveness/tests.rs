@@ -142,13 +142,18 @@ fn rule(recovery: LivenessRecovery) -> LivenessRule {
 
 /// The values each take of a test worker writes: this build's line, the
 /// regain bound of [`rule`], no outage tolerance, and the lock release bound
-/// of a 300 s drain.
+/// of a 300 s drain and the outcome write drain of the default recovery
+/// config with no held end (`F` = 300 s, plus the cancel end).
 fn test_record() -> LivenessRecord {
+    use crate::worker::stop_bounds::{lock_release_bound, OutcomeWriteDrain};
     LivenessRecord {
         release_line: crate::broker::release_line::RELEASE_LINE,
         regain_bound: Duration::from_secs(60),
         outage_tolerance: Duration::ZERO,
-        lock_release_bound: crate::worker::worker::lock_release_bound(Duration::from_secs(300)),
+        lock_release_bound: lock_release_bound(
+            Duration::from_secs(300),
+            OutcomeWriteDrain::of_length(Duration::from_secs(310)),
+        ),
     }
 }
 
