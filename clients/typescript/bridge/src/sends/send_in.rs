@@ -950,19 +950,22 @@ fn error_detail(error: TaskSendInError<KeptByCaller>) -> SendInErrorDetail {
         TaskSendInError::HandleConnectFailed(cause) => SendInErrorDetail::HandleConnectFailed {
             cause: CauseRecord::of(SEND_IN_SUBJECT, &cause),
         },
-        TaskSendInError::ReleaseLineAdvanced { stored, own, seen } => {
-            SendInErrorDetail::ReleaseLineAdvanced {
-                stored: stored.into(),
-                own_line: line_number(own),
-                seen: line_advance_seen(seen),
-            }
-        }
-        TaskSendInError::ReleaseLineNotYetAdvanced { stored, own } => {
-            SendInErrorDetail::ReleaseLineNotYetAdvanced {
-                stored: stored.into(),
-                own_line: line_number(own),
-            }
-        }
+        TaskSendInError::ReleaseLineAdvanced {
+            stored,
+            own_line: own,
+            seen,
+        } => SendInErrorDetail::ReleaseLineAdvanced {
+            stored: stored.into(),
+            own_line: line_number(own),
+            seen: line_advance_seen(seen),
+        },
+        TaskSendInError::ReleaseLineNotYetAdvanced {
+            stored,
+            own_line: own,
+        } => SendInErrorDetail::ReleaseLineNotYetAdvanced {
+            stored: stored.into(),
+            own_line: line_number(own),
+        },
         TaskSendInError::TransactionOnOtherDatabase {
             database,
             expected,

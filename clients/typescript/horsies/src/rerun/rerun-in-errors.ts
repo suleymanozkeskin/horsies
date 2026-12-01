@@ -67,19 +67,19 @@ export interface RerunInHandleConnectFailed
   readonly cause: CoreFailure;
 }
 
-/** The database admits a newer release line than this build's (`own`). */
+/** The database admits a newer release line than this build's (`ownLine`). */
 export interface RerunInReleaseLineAdvanced
   extends RerunInErrorFields<"releaseLineAdvanced", typeof RerunInErrorCode.RELEASE_LINE_ADVANCED> {
   readonly stored: LineStage;
-  readonly own: number;
+  readonly ownLine: number;
   readonly seen: LineAdvanceSeen;
 }
 
-/** The database does not admit this build's line (`own`) yet. The statements wrote nothing. */
+/** The database does not admit this build's line (`ownLine`) yet. The statements wrote nothing. */
 export interface RerunInReleaseLineNotYetAdvanced
   extends RerunInErrorFields<"releaseLineNotYetAdvanced", typeof RerunInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED> {
   readonly stored: LineStage;
-  readonly own: number;
+  readonly ownLine: number;
 }
 
 /** The statements ran on a horsies database of another installation than the app's handle. They wrote nothing. */
@@ -371,11 +371,11 @@ function statementError(detail: StatementDetail, fields: RecordFields, driverErr
         kind: detail.kind,
         ...coded(fields, RerunInErrorCode.RELEASE_LINE_ADVANCED),
         stored: lineStage(detail.stored),
-        own: detail.own,
+        ownLine: detail.ownLine,
         seen: lineAdvanceSeen(detail.seen),
       };
     case "releaseLineNotYetAdvanced":
-      return { kind: detail.kind, ...coded(fields, RerunInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED), stored: lineStage(detail.stored), own: detail.own };
+      return { kind: detail.kind, ...coded(fields, RerunInErrorCode.RELEASE_LINE_NOT_YET_ADVANCED), stored: lineStage(detail.stored), ownLine: detail.ownLine };
     case "transactionOnOtherDatabase":
       return {
         kind: detail.kind,

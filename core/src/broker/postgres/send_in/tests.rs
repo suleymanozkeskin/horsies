@@ -175,7 +175,7 @@ async fn an_observe_only_send_in_handle_installs_nothing() {
             SendInHandleError::SchemaInstall(BrokerError::ReleaseLine(
                 ReleaseLineRefusal::NotYetAdvanced {
                     stored: StoredLine::NoSchema,
-                    own,
+                    own_line: own,
                 }
             )) if *own == RELEASE_LINE
         ),
@@ -547,7 +547,7 @@ async fn a_missing_function_is_schema_missing_until_the_line_advances() {
             error,
             TaskSendInError::ReleaseLineAdvanced {
                 stored: LineStage::Migrating { from, to },
-                own,
+                own_line: own,
                 seen: LineAdvanceSeen::MissingFunction { sql_state },
             } if from == RELEASE_LINE && to == next && own == RELEASE_LINE && sql_state == missing
         ),

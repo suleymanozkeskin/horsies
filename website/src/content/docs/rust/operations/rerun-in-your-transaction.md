@@ -170,8 +170,8 @@ Answer rows: one row per recorded refusal and per key replay, about 200 bytes pl
 | `AppDatabaseNotDeclared` | The app does not declare the app database of the transaction | Unchanged |
 | `HandleConnectFailed(SendInHandleError)` | The app's handle could not connect, install the schema, check the client family or read the installation id | Unchanged |
 | `ValidationFailed { message, cause }` | A check before any statement refused the rerun: the command id could not be minted. The send gives the same variant | Unchanged |
-| `ReleaseLineAdvanced { stored, own, seen }` | The database admits a newer release line than this build's | Usable, nothing written (`seen: FenceAnswered`); aborted (`seen: MissingFunction`) |
-| `ReleaseLineNotYetAdvanced { stored, own }` | The database does not admit this build's line yet. Retry after the line settles | Usable, nothing written |
+| `ReleaseLineAdvanced { stored, own_line, seen }` | The database admits a newer release line than this build's | Usable, nothing written (`seen: FenceAnswered`); aborted (`seen: MissingFunction`) |
+| `ReleaseLineNotYetAdvanced { stored, own_line }` | The database does not admit this build's line yet. Retry after the line settles | Usable, nothing written |
 | `TransactionOnOtherDatabase { database, expected, found }` | The transaction runs on a horsies database of another installation | Usable, nothing written |
 | `Refused { command_id, refusal }` | The statements refused the rerun (`RerunRefused`) | Usable; the answer is written, except for `RetentionClassNotRegistered` |
 | `ClientFamilyMismatch { stored, own }` | The database records another client family, or none | Usable, nothing written |

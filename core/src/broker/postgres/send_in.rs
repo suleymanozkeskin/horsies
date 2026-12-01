@@ -361,7 +361,7 @@ impl PostgresBroker {
                 MissingFunctionVerdict::LineAdvanced { .. } => {
                     CallerStatementFailure::ReleaseLineAdvanced {
                         stored: stage,
-                        own: RELEASE_LINE,
+                        own_line: RELEASE_LINE,
                         seen: LineAdvanceSeen::MissingFunction { sql_state: missing },
                     }
                 }

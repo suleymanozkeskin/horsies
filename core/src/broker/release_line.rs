@@ -688,18 +688,24 @@ pub(crate) fn write_line_refusal(error: &BrokerError) -> WriteLineRefusal {
 /// to }`.
 fn refused_write_line(refusal: &ReleaseLineRefusal) -> RefusedWriteLine {
     match refusal {
-        ReleaseLineRefusal::Newer { stored, own } => RefusedWriteLine::Advanced {
+        ReleaseLineRefusal::Newer {
+            stored,
+            own_line: own,
+        } => RefusedWriteLine::Advanced {
             stored: StoredLine::Stage(*stored),
             own_line: *own,
         },
-        ReleaseLineRefusal::Superseded { own, to } => RefusedWriteLine::Advanced {
+        ReleaseLineRefusal::Superseded { own_line: own, to } => RefusedWriteLine::Advanced {
             stored: StoredLine::Stage(LineStage::Migrating {
                 from: *own,
                 to: *to,
             }),
             own_line: *own,
         },
-        ReleaseLineRefusal::NotYetAdvanced { stored, own } => RefusedWriteLine::NotYetAdvanced {
+        ReleaseLineRefusal::NotYetAdvanced {
+            stored,
+            own_line: own,
+        } => RefusedWriteLine::NotYetAdvanced {
             stored: *stored,
             own_line: *own,
         },

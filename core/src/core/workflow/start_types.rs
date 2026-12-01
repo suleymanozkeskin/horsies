@@ -1071,7 +1071,7 @@ mod tests {
         let advanced = || {
             BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
                 stored: LineStage::Settled { line: line(4) },
-                own: line(3),
+                own_line: line(3),
             })
         };
         for error in [

@@ -491,16 +491,21 @@ pub enum RerunInError<E, I = CommandId> {
         message: String,
         cause: BrokerRefusalCause,
     },
-    /// The database admits a newer release line than this build's (`own`).
-    #[error("the database admits {stored}; this build of release line {own} cannot write there")]
+    /// The database admits a newer release line than this build's (`own_line`).
+    #[error(
+        "the database admits {stored}; this build of release line {own_line} cannot write there"
+    )]
     ReleaseLineAdvanced {
         stored: LineStage,
-        own: ReleaseLine,
+        own_line: ReleaseLine,
         seen: LineAdvanceSeen,
     },
     /// The database does not admit this build's line yet.
-    #[error("the database ({stored}) does not admit release line {own} yet")]
-    ReleaseLineNotYetAdvanced { stored: LineStage, own: ReleaseLine },
+    #[error("the database ({stored}) does not admit release line {own_line} yet")]
+    ReleaseLineNotYetAdvanced {
+        stored: LineStage,
+        own_line: ReleaseLine,
+    },
     /// The statements ran on a horsies database of another installation
     /// than the app's handle.
     #[error(
@@ -693,12 +698,22 @@ impl<E, I> RerunInError<E, I> {
             Self::ValidationFailed { message, cause } => {
                 RerunInError::ValidationFailed { message, cause }
             }
-            Self::ReleaseLineAdvanced { stored, own, seen } => {
-                RerunInError::ReleaseLineAdvanced { stored, own, seen }
-            }
-            Self::ReleaseLineNotYetAdvanced { stored, own } => {
-                RerunInError::ReleaseLineNotYetAdvanced { stored, own }
-            }
+            Self::ReleaseLineAdvanced {
+                stored,
+                own_line: own,
+                seen,
+            } => RerunInError::ReleaseLineAdvanced {
+                stored,
+                own_line: own,
+                seen,
+            },
+            Self::ReleaseLineNotYetAdvanced {
+                stored,
+                own_line: own,
+            } => RerunInError::ReleaseLineNotYetAdvanced {
+                stored,
+                own_line: own,
+            },
             Self::TransactionOnOtherDatabase {
                 database,
                 expected,
@@ -754,9 +769,15 @@ impl<E, I> RerunInError<E, I> {
 impl<E> From<CallerStatementFailure<E>> for RerunInError<E> {
     fn from(failure: CallerStatementFailure<E>) -> Self {
         match failure {
-            CallerStatementFailure::ReleaseLineAdvanced { stored, own, seen } => {
-                Self::ReleaseLineAdvanced { stored, own, seen }
-            }
+            CallerStatementFailure::ReleaseLineAdvanced {
+                stored,
+                own_line: own,
+                seen,
+            } => Self::ReleaseLineAdvanced {
+                stored,
+                own_line: own,
+                seen,
+            },
             CallerStatementFailure::HorsiesSchemaMissing {
                 database,
                 sql_state,
@@ -989,12 +1010,12 @@ impl RerunInStop {
             },
             Self::ReleaseLineAdvanced { stored } => RerunInError::ReleaseLineAdvanced {
                 stored,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::FenceAnswered,
             },
             Self::ReleaseLineNotYetAdvanced { stored } => RerunInError::ReleaseLineNotYetAdvanced {
                 stored,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
             },
             Self::OtherInstallation { expected, found } => {
                 RerunInError::TransactionOnOtherDatabase {

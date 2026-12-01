@@ -154,27 +154,33 @@ pub(crate) enum LineCheckMode {
 pub enum ReleaseLineRefusal {
     /// The database is at a line above this build's line.
     #[error(
-        "release line {own} is older than the database: the database is at {stored}; run a \
+        "release line {own_line} is older than the database: the database is at {stored}; run a \
          build of the database's line"
     )]
-    Newer { stored: LineStage, own: ReleaseLine },
+    Newer {
+        stored: LineStage,
+        own_line: ReleaseLine,
+    },
     /// The database does not admit this build's line yet: an older line,
     /// an advance to it that has not settled, or no settled line.
     #[error(
-        "release line {own} is not yet admitted: the database is at {stored}; run horsies \
+        "release line {own_line} is not yet admitted: the database is at {stored}; run horsies \
          upgrade with this build first"
     )]
     NotYetAdvanced {
         stored: StoredLine,
-        own: ReleaseLine,
+        own_line: ReleaseLine,
     },
     /// An advance away from this build's line runs: its workers drain, or
     /// its migrations run.
     #[error(
-        "release line {own} is superseded: an advance to release line {to} runs; run a build \
+        "release line {own_line} is superseded: an advance to release line {to} runs; run a build \
          of release line {to}"
     )]
-    Superseded { own: ReleaseLine, to: ReleaseLine },
+    Superseded {
+        own_line: ReleaseLine,
+        to: ReleaseLine,
+    },
 }
 
 /// The decision of the check.
@@ -220,7 +226,7 @@ pub(crate) fn line_verdict(
         LineReading::SchemaBeforeLine => {
             return LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
                 stored: StoredLine::SchemaBeforeLine,
-                own,
+                own_line: own,
             });
         }
         LineReading::NotSettled => {
@@ -241,7 +247,7 @@ pub(crate) fn line_verdict(
             Ordering::Equal => match (role, holder) {
                 (LineRole::Other, _) => LineVerdict::Current,
                 (LineRole::Worker, AdvanceHolder::Live) => {
-                    LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own, to })
+                    LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to })
                 }
                 (LineRole::Worker, AdvanceHolder::Abandoned) => LineVerdict::Withdraw { to },
             },
@@ -249,7 +255,9 @@ pub(crate) fn line_verdict(
             Ordering::Greater => newer(stage, own),
         },
         LineStage::Migrating { from, to } => match from.cmp(&own) {
-            Ordering::Equal => LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own, to }),
+            Ordering::Equal => {
+                LineVerdict::Refuse(ReleaseLineRefusal::Superseded { own_line: own, to })
+            }
             Ordering::Less => not_yet_advanced(stage, own),
             Ordering::Greater => newer(stage, own),
         },
@@ -261,21 +269,25 @@ pub(crate) fn line_verdict(
 fn not_settled_verdict(stored: StoredLine, own: ReleaseLine, mode: LineCheckMode) -> LineVerdict {
     match mode {
         LineCheckMode::Install => LineVerdict::Current,
-        LineCheckMode::NoInstall => {
-            LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced { stored, own })
-        }
+        LineCheckMode::NoInstall => LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
+            stored,
+            own_line: own,
+        }),
     }
 }
 
 fn not_yet_advanced(stored: LineStage, own: ReleaseLine) -> LineVerdict {
     LineVerdict::Refuse(ReleaseLineRefusal::NotYetAdvanced {
         stored: StoredLine::Stage(stored),
-        own,
+        own_line: own,
     })
 }
 
 fn newer(stored: LineStage, own: ReleaseLine) -> LineVerdict {
-    LineVerdict::Refuse(ReleaseLineRefusal::Newer { stored, own })
+    LineVerdict::Refuse(ReleaseLineRefusal::Newer {
+        stored,
+        own_line: own,
+    })
 }
 
 /// The answer of `horsies_withdraw_line_advance`.
@@ -429,7 +441,7 @@ async fn run_line_check<P: LineCheckPort>(
             }
             WithdrawAnswer::HolderLive | WithdrawAnswer::MigrationStarted => {
                 return Err(LineCheckError::Refused(ReleaseLineRefusal::Superseded {
-                    own,
+                    own_line: own,
                     to,
                 }));
             }

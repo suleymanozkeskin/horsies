@@ -559,7 +559,7 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
         (
             Error::ReleaseLineAdvanced {
                 stored: line,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::FenceAnswered,
             },
             CallerTransactionAfter::UsableNothingWritten,
@@ -569,7 +569,7 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
         (
             Error::ReleaseLineNotYetAdvanced {
                 stored: line,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
             },
             CallerTransactionAfter::UsableNothingWritten,
             SendInRetry::AfterLineSettles,
@@ -640,7 +640,7 @@ fn each_error_states_its_transaction_after_its_retry_and_its_code() {
         (
             Error::ReleaseLineAdvanced {
                 stored: line,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::MissingFunction {
                     sql_state: SqlStateCode::parse("42883").expect("a SQLSTATE"),
                 },

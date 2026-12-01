@@ -904,7 +904,10 @@ async fn a_release_line_that_does_not_admit_this_build_refuses_actions_with_503(
         &lazy_pool(),
         Arc::new(AllowAll),
         probe_with_line(WebLineVerdict::Incompatible(
-            crate::broker::release_line::ReleaseLineRefusal::Superseded { own, to: newer },
+            crate::broker::release_line::ReleaseLineRefusal::Superseded {
+                own_line: own,
+                to: newer,
+            },
         )),
         Actions::Enabled,
         MemoryAssets::standard(),

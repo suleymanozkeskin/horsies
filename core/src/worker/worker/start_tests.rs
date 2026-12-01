@@ -730,7 +730,7 @@ async fn a_worker_start_during_a_live_advance_of_its_line_is_refused_at_once() {
         matches!(
             error,
             WorkerError::Broker(BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
-                own,
+                own_line: own,
                 to: target,
             })) if own == RELEASE_LINE && target == to
         ),
@@ -784,7 +784,7 @@ async fn a_worker_start_on_a_database_of_an_older_line_is_refused_at_once() {
         matches!(
             error,
             WorkerError::Broker(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
-                own,
+                own_line: own,
                 ..
             })) if own == RELEASE_LINE
         ),

@@ -250,17 +250,17 @@ pub enum RerunError {
     Statement(#[from] StatementFailure),
     /// A statement of the rerun met a missing function or table (SQLSTATE
     /// `42883` or `42P01`), and the stored release line moved past this
-    /// build's line (`own`): an advance dropped a function that this build
+    /// build's line (`own_line`): an advance dropped a function that this build
     /// calls. `stored` is the line that the database settled, or migrates
     /// to. Nothing committed. Not retryable: this build cannot write into the
     /// database until a build of the line replaces it.
     #[error(
-        "the database advanced to release line {stored}; this build of release line {own} cannot \
+        "the database advanced to release line {stored}; this build of release line {own_line} cannot \
          rerun here ({cause})"
     )]
     ReleaseLineAdvanced {
         stored: crate::broker::release_line::ReleaseLine,
-        own: crate::broker::release_line::ReleaseLine,
+        own_line: crate::broker::release_line::ReleaseLine,
         cause: StatementFailure,
     },
     /// A row of the source read or the key claim does not have the shape its

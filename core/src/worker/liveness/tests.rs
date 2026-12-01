@@ -1315,7 +1315,7 @@ async fn a_start_on_a_database_of_another_line_tries_no_lock() {
     assert!(
         matches!(
             refused,
-            LivenessStartError::ReleaseLine(LivenessLineRefusal::Superseded { own: line, stored })
+            LivenessStartError::ReleaseLine(LivenessLineRefusal::Superseded { own_line: line, stored })
                 if line.as_sql() == own
                     && stored == crate::broker::release_line::LineStage::AdvanceRequested {
                         from: line,
@@ -1372,7 +1372,7 @@ async fn request_advance_away_from_this_line(pool: &TestPool) -> LivenessLineRef
     .expect("request an advance away from this build's line");
     assert_eq!(requested, "REQUESTED");
     LivenessLineRefusal::Superseded {
-        own,
+        own_line: own,
         stored: crate::broker::release_line::LineStage::AdvanceRequested {
             from: own,
             to: crate::broker::release_line::ReleaseLine::from_stored(own.as_sql() + 1)

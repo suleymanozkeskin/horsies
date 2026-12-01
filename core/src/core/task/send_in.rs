@@ -425,18 +425,23 @@ pub enum TaskSendInError<E, I = CommandId> {
     /// installation id.
     #[error("the app's handle could not connect: {0}")]
     HandleConnectFailed(SendInHandleError),
-    /// The database admits a newer release line than this build's (`own`).
+    /// The database admits a newer release line than this build's (`own_line`).
     /// `stored` is the stored line as the statement or the handle read it.
-    #[error("the database admits {stored}; this build of release line {own} cannot write there")]
+    #[error(
+        "the database admits {stored}; this build of release line {own_line} cannot write there"
+    )]
     ReleaseLineAdvanced {
         stored: LineStage,
-        own: ReleaseLine,
+        own_line: ReleaseLine,
         seen: LineAdvanceSeen,
     },
     /// The database does not admit this build's line yet: the line of this
     /// build is newer, no line has settled, or the advance migrations run.
-    #[error("the database ({stored}) does not admit release line {own} yet")]
-    ReleaseLineNotYetAdvanced { stored: LineStage, own: ReleaseLine },
+    #[error("the database ({stored}) does not admit release line {own_line} yet")]
+    ReleaseLineNotYetAdvanced {
+        stored: LineStage,
+        own_line: ReleaseLine,
+    },
     /// The statement ran on a horsies database of another installation than
     /// the app's handle.
     #[error(
@@ -627,12 +632,22 @@ impl<E, I> TaskSendInError<E, I> {
                 TaskSendInError::TransactionNotUsable { database, reason }
             }
             Self::HandleConnectFailed(cause) => TaskSendInError::HandleConnectFailed(cause),
-            Self::ReleaseLineAdvanced { stored, own, seen } => {
-                TaskSendInError::ReleaseLineAdvanced { stored, own, seen }
-            }
-            Self::ReleaseLineNotYetAdvanced { stored, own } => {
-                TaskSendInError::ReleaseLineNotYetAdvanced { stored, own }
-            }
+            Self::ReleaseLineAdvanced {
+                stored,
+                own_line: own,
+                seen,
+            } => TaskSendInError::ReleaseLineAdvanced {
+                stored,
+                own_line: own,
+                seen,
+            },
+            Self::ReleaseLineNotYetAdvanced {
+                stored,
+                own_line: own,
+            } => TaskSendInError::ReleaseLineNotYetAdvanced {
+                stored,
+                own_line: own,
+            },
             Self::TransactionOnOtherDatabase {
                 database,
                 expected,
@@ -683,10 +698,10 @@ impl<E, I> TaskSendInError<E, I> {
 #[derive(Debug)]
 pub enum CallerStatementFailure<E> {
     /// A missing function or table, and the stored line moved past this
-    /// build's line (`own`).
+    /// build's line (`own_line`).
     ReleaseLineAdvanced {
         stored: LineStage,
-        own: ReleaseLine,
+        own_line: ReleaseLine,
         seen: LineAdvanceSeen,
     },
     /// A missing function or table, and the stored line did not move past
@@ -712,9 +727,15 @@ pub enum CallerStatementFailure<E> {
 impl<E> From<CallerStatementFailure<E>> for TaskSendInError<E> {
     fn from(failure: CallerStatementFailure<E>) -> Self {
         match failure {
-            CallerStatementFailure::ReleaseLineAdvanced { stored, own, seen } => {
-                Self::ReleaseLineAdvanced { stored, own, seen }
-            }
+            CallerStatementFailure::ReleaseLineAdvanced {
+                stored,
+                own_line: own,
+                seen,
+            } => Self::ReleaseLineAdvanced {
+                stored,
+                own_line: own,
+                seen,
+            },
             CallerStatementFailure::HorsiesSchemaMissing {
                 database,
                 sql_state,
@@ -955,13 +976,13 @@ impl SendInRefusal {
             },
             Self::ReleaseLineAdvanced { stored } => TaskSendInError::ReleaseLineAdvanced {
                 stored,
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
                 seen: LineAdvanceSeen::FenceAnswered,
             },
             Self::ReleaseLineNotYetAdvanced { stored } => {
                 TaskSendInError::ReleaseLineNotYetAdvanced {
                     stored,
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                 }
             }
             Self::OtherInstallation { expected, found } => {

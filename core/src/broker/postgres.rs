@@ -1852,7 +1852,7 @@ impl PostgresBroker {
                         ProducerFailure::LineAdvanced { stored, cause, .. } => {
                             RerunError::ReleaseLineAdvanced {
                                 stored,
-                                own: RELEASE_LINE,
+                                own_line: RELEASE_LINE,
                                 cause,
                             }
                         }

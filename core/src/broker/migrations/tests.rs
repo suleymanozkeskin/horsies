@@ -1700,7 +1700,7 @@ async fn an_observe_only_broker_runs_no_schema_statement() {
             crate::broker::BrokerError::ReleaseLine(
                 crate::broker::release_line::ReleaseLineRefusal::NotYetAdvanced {
                     stored: crate::broker::release_line::StoredLine::NoSchema,
-                    own,
+                    own_line: own,
                 }
             ) if own == crate::broker::release_line::RELEASE_LINE
         ),
@@ -3761,7 +3761,10 @@ async fn an_install_that_waited_for_the_lock_is_refused_by_the_line_another_inst
         .expect("the install task joins");
 
     match installed {
-        Err(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced { stored, own })) => {
+        Err(BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
+            stored,
+            own_line: own,
+        })) => {
             assert_eq!(
                 stored,
                 crate::broker::release_line::StoredLine::Stage(LineStage::Settled {
@@ -3799,7 +3802,7 @@ async fn an_installing_broker_is_refused_before_the_install_lock_and_any_migrati
         .expect("the refusal does not wait for the install lock");
 
     match installed {
-        Err(error @ BrokerError::ReleaseLine(ReleaseLineRefusal::Newer { own, .. })) => {
+        Err(error @ BrokerError::ReleaseLine(ReleaseLineRefusal::Newer { own_line: own, .. })) => {
             assert_eq!(own, RELEASE_LINE);
             assert!(!error.is_retryable());
         }
@@ -7727,7 +7730,7 @@ async fn an_install_at_the_first_operation_into_a_schema_before_the_release_line
             refused,
             Err(SchemaInstallError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
                 stored: crate::broker::release_line::StoredLine::SchemaBeforeLine,
-                own,
+                own_line: own,
             })) if own == RELEASE_LINE
         ),
         "{refused:?}"

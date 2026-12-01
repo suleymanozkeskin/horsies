@@ -470,30 +470,33 @@ pub fn rerun_error_record(error: BridgeRerunError) -> RerunInErrorRecord {
             transaction_after,
             retry,
         }),
-        RerunInError::ReleaseLineAdvanced { stored, own, seen } => {
-            RerunInErrorRecord::LineAdvanced(SendInLineAdvanced {
-                stored: stored.to_string(),
-                own_line: own.get(),
-                missing_function_sql_state: match seen {
-                    LineAdvanceSeen::FenceAnswered => None,
-                    LineAdvanceSeen::MissingFunction { sql_state } => {
-                        Some(sql_state.as_str().to_owned())
-                    }
-                },
-                message,
-                transaction_after,
-                retry,
-            })
-        }
-        RerunInError::ReleaseLineNotYetAdvanced { stored, own } => {
-            RerunInErrorRecord::LineNotYetAdvanced(SendInLineNotYetAdvanced {
-                stored: stored.to_string(),
-                own_line: own.get(),
-                message,
-                transaction_after,
-                retry,
-            })
-        }
+        RerunInError::ReleaseLineAdvanced {
+            stored,
+            own_line: own,
+            seen,
+        } => RerunInErrorRecord::LineAdvanced(SendInLineAdvanced {
+            stored: stored.to_string(),
+            own_line: own.get(),
+            missing_function_sql_state: match seen {
+                LineAdvanceSeen::FenceAnswered => None,
+                LineAdvanceSeen::MissingFunction { sql_state } => {
+                    Some(sql_state.as_str().to_owned())
+                }
+            },
+            message,
+            transaction_after,
+            retry,
+        }),
+        RerunInError::ReleaseLineNotYetAdvanced {
+            stored,
+            own_line: own,
+        } => RerunInErrorRecord::LineNotYetAdvanced(SendInLineNotYetAdvanced {
+            stored: stored.to_string(),
+            own_line: own.get(),
+            message,
+            transaction_after,
+            retry,
+        }),
         RerunInError::TransactionOnOtherDatabase {
             database,
             expected,

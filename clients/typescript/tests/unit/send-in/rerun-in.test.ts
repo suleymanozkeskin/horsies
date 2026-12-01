@@ -241,8 +241,8 @@ const STAGE = { kind: "settled", line: 3 } as const;
 
 /** The errors of the decision on the row of the first statement: the second statement does not run. */
 const DECISION_FAILURES: readonly RerunInErrorRecord[] = [
-  rerunErrorRecord({ kind: "releaseLineAdvanced", stored: STAGE, own: 2, seen: { kind: "fenceAnswered" } }, "USABLE_NOTHING_WRITTEN", "NEVER"),
-  rerunErrorRecord({ kind: "releaseLineNotYetAdvanced", stored: STAGE, own: 4 }, "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES"),
+  rerunErrorRecord({ kind: "releaseLineAdvanced", stored: STAGE, ownLine: 2, seen: { kind: "fenceAnswered" } }, "USABLE_NOTHING_WRITTEN", "NEVER"),
+  rerunErrorRecord({ kind: "releaseLineNotYetAdvanced", stored: STAGE, ownLine: 4 }, "USABLE_NOTHING_WRITTEN", "AFTER_LINE_SETTLES"),
   rerunErrorRecord(
     { kind: "transactionOnOtherDatabase", database: "core", expectedInstallationId: TASK_ID, found: { kind: "notRecorded" } },
     "USABLE_NOTHING_WRITTEN",

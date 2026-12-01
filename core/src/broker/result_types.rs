@@ -1276,7 +1276,7 @@ mod tests {
             "task",
             BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
                 stored: LineStage::Settled { line: line(4) },
-                own: line(3),
+                own_line: line(3),
             }),
         );
         assert_eq!(advanced.code(), DatabaseErrorCode::ReleaseLineAdvanced);
@@ -1291,7 +1291,7 @@ mod tests {
             "task",
             BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
                 stored: StoredLine::SchemaBeforeLine,
-                own: line(3),
+                own_line: line(3),
             }),
         );
         assert_eq!(not_yet.code(), DatabaseErrorCode::ReleaseLineNotYetAdvanced);

@@ -386,7 +386,10 @@ fn line_check_cause(refusal: &ReleaseLineRefusal) -> WorkerBootCause {
 fn liveness_take_cause(refusal: &LivenessLineRefusal) -> WorkerBootCause {
     match refusal {
         LivenessLineRefusal::NotYetAdvanced { .. } => WorkerBootCause::ReleaseLineNotYetAdvanced,
-        LivenessLineRefusal::Superseded { own, stored } => match stored {
+        LivenessLineRefusal::Superseded {
+            own_line: own,
+            stored,
+        } => match stored {
             LineStage::AdvanceRequested { from, .. } | LineStage::Migrating { from, .. } => {
                 match from.cmp(own) {
                     Ordering::Equal => WorkerBootCause::ReleaseLineSuperseded,
@@ -481,14 +484,14 @@ mod tests {
         let refusals = [
             (
                 LivenessLineRefusal::Superseded {
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                     stored: LineStage::Settled { line: newer },
                 },
                 WorkerBootCause::ReleaseLineNewer,
             ),
             (
                 LivenessLineRefusal::Superseded {
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                     stored: LineStage::AdvanceRequested {
                         from: RELEASE_LINE,
                         to: newer,
@@ -498,7 +501,7 @@ mod tests {
             ),
             (
                 LivenessLineRefusal::Superseded {
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                     stored: LineStage::Migrating {
                         from: RELEASE_LINE,
                         to: newer,
@@ -508,7 +511,7 @@ mod tests {
             ),
             (
                 LivenessLineRefusal::NotYetAdvanced {
-                    own: newer,
+                    own_line: newer,
                     stored: LineStage::Settled { line: RELEASE_LINE },
                 },
                 WorkerBootCause::ReleaseLineNotYetAdvanced,
@@ -537,13 +540,13 @@ mod tests {
             (
                 ReleaseLineRefusal::Newer {
                     stored: LineStage::Settled { line: newer },
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                 },
                 WorkerBootCause::ReleaseLineNewer,
             ),
             (
                 ReleaseLineRefusal::Superseded {
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                     to: newer,
                 },
                 WorkerBootCause::ReleaseLineSuperseded,
@@ -551,7 +554,7 @@ mod tests {
             (
                 ReleaseLineRefusal::NotYetAdvanced {
                     stored: StoredLine::SchemaBeforeLine,
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                 },
                 WorkerBootCause::ReleaseLineNotYetAdvanced,
             ),
@@ -704,7 +707,7 @@ mod tests {
         let error = WorkerError::Broker(BrokerError::ReleaseLine(
             ReleaseLineRefusal::NotYetAdvanced {
                 stored: StoredLine::Stage(LineStage::NotSettled),
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
             },
         ));
         let message = error.to_string();

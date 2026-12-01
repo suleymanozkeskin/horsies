@@ -1930,7 +1930,7 @@ impl From<SchemaInstallError> for BrokerError {
             SchemaInstallError::PreLineWorkersLive { stored, .. } => {
                 BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
                     stored,
-                    own: RELEASE_LINE,
+                    own_line: RELEASE_LINE,
                 })
             }
         }

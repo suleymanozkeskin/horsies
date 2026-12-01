@@ -1561,12 +1561,15 @@ mod tests {
             (
                 BrokerError::ReleaseLine(ReleaseLineRefusal::Newer {
                     stored: LineStage::Settled { line: line(3) },
-                    own,
+                    own_line: own,
                 }),
                 settled(3),
             ),
             (
-                BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded { own, to: line(3) }),
+                BrokerError::ReleaseLine(ReleaseLineRefusal::Superseded {
+                    own_line: own,
+                    to: line(3),
+                }),
                 migrating(2, 3),
             ),
         ];
@@ -1609,7 +1612,7 @@ mod tests {
             },
             BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
                 stored: settled(2),
-                own,
+                own_line: own,
             }),
         ];
         for error in cases {

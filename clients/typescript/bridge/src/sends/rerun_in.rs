@@ -317,12 +317,12 @@ pub enum RerunInErrorDetail {
     },
     ReleaseLineAdvanced {
         stored: ReleaseLineStageRecord,
-        own: u32,
+        own_line: u32,
         seen: LineAdvanceSeenRecord,
     },
     ReleaseLineNotYetAdvanced {
         stored: ReleaseLineStageRecord,
-        own: u32,
+        own_line: u32,
     },
     TransactionOnOtherDatabase {
         database: String,
@@ -933,15 +933,15 @@ fn error_detail(error: BridgeRerunError) -> RerunInErrorDetail {
         RerunInError::HandleConnectFailed(cause) => RerunInErrorDetail::HandleConnectFailed {
             cause: CauseRecord::of(RERUN_IN_SUBJECT, &cause),
         },
-        RerunInError::ReleaseLineAdvanced { stored, own, seen } => {
+        RerunInError::ReleaseLineAdvanced { stored, own_line: own, seen } => {
             RerunInErrorDetail::ReleaseLineAdvanced {
                 stored: stored.into(),
-                own: line_number(own),
+                own_line: line_number(own),
                 seen: line_advance_seen(seen),
             }
         }
-        RerunInError::ReleaseLineNotYetAdvanced { stored, own } => {
-            RerunInErrorDetail::ReleaseLineNotYetAdvanced { stored: stored.into(), own: line_number(own) }
+        RerunInError::ReleaseLineNotYetAdvanced { stored, own_line: own } => {
+            RerunInErrorDetail::ReleaseLineNotYetAdvanced { stored: stored.into(), own_line: line_number(own) }
         }
         RerunInError::TransactionOnOtherDatabase { database, expected, found } => {
             RerunInErrorDetail::TransactionOnOtherDatabase {

@@ -1882,7 +1882,12 @@ async fn a_rerun_that_meets_a_dropped_function_after_the_advance_is_release_line
         .await
         .expect_err("the send function is gone");
 
-    let RerunError::ReleaseLineAdvanced { stored, own, cause } = &refused else {
+    let RerunError::ReleaseLineAdvanced {
+        stored,
+        own_line: own,
+        cause,
+    } = &refused
+    else {
         panic!("expected ReleaseLineAdvanced, got {refused:?}");
     };
     assert_eq!(*own, crate::broker::release_line::RELEASE_LINE);

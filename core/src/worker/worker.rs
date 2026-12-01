@@ -1207,7 +1207,7 @@ fn serve_end(
         (LivenessEnd::LineNotAdmitted { stored }, Ok(())) => Err(WorkerError::Broker(
             crate::broker::BrokerError::ReleaseLine(ReleaseLineRefusal::NotYetAdvanced {
                 stored: StoredLine::Stage(stored),
-                own: RELEASE_LINE,
+                own_line: RELEASE_LINE,
             }),
         )),
         (LivenessEnd::Released, Ok(())) => Ok(WorkerRunCompleted::Stopped),
@@ -4911,7 +4911,10 @@ mod tests {
         match ended {
             Err(
                 error @ WorkerError::Broker(crate::broker::BrokerError::ReleaseLine(
-                    ReleaseLineRefusal::NotYetAdvanced { stored, own },
+                    ReleaseLineRefusal::NotYetAdvanced {
+                        stored,
+                        own_line: own,
+                    },
                 )),
             ) => {
                 assert_eq!(stored, StoredLine::Stage(older));

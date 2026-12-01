@@ -93,7 +93,7 @@ mod tests {
                 stored(LineStage::Settled { line: line(4) }),
                 ReleaseLineRefusal::Newer {
                     stored: LineStage::Settled { line: line(4) },
-                    own,
+                    own_line: own,
                 },
             ),
             (
@@ -101,20 +101,23 @@ mod tests {
                     from: own,
                     to: line(4),
                 }),
-                ReleaseLineRefusal::Superseded { own, to: line(4) },
+                ReleaseLineRefusal::Superseded {
+                    own_line: own,
+                    to: line(4),
+                },
             ),
             (
                 stored(LineStage::Settled { line: line(2) }),
                 ReleaseLineRefusal::NotYetAdvanced {
                     stored: StoredLine::Stage(LineStage::Settled { line: line(2) }),
-                    own,
+                    own_line: own,
                 },
             ),
             (
                 LineReading::SchemaBeforeLine,
                 ReleaseLineRefusal::NotYetAdvanced {
                     stored: StoredLine::SchemaBeforeLine,
-                    own,
+                    own_line: own,
                 },
             ),
         ];
