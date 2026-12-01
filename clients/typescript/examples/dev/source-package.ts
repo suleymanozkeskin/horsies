@@ -7,7 +7,7 @@
 //   bun --preload "$PWD/examples/dev/source-package.ts" examples/quick-start.ts worker
 //
 // What it does, before the entry of the process loads:
-// - On Node, it maps the package names (`horsies`, `horsies/zod`, `horsies/rerun/pg`, `horsies/rerun/postgres`) to
+// - On Node, it maps the package names (`horsies`, `horsies/zod`, `horsies/caller/pg`, `horsies/caller/postgres`) to
 //   their source entries with a module resolve hook. Bun applies the `paths` of `examples/tsconfig.json` itself.
 // - On the main thread, it loads the dev build of the addon that `HORSIES_NATIVE_ADDON_PATH` names. A worker thread
 //   loads no addon.
@@ -24,8 +24,8 @@ import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
 const SOURCE_ENTRIES: ReadonlyMap<string, string> = new Map([
   ["horsies", new URL("../../horsies/src/index.ts", import.meta.url).href],
   ["horsies/zod", new URL("../../horsies/src/zod.ts", import.meta.url).href],
-  ["horsies/rerun/pg", new URL("../../horsies/src/rerun/pg.ts", import.meta.url).href],
-  ["horsies/rerun/postgres", new URL("../../horsies/src/rerun/postgres.ts", import.meta.url).href],
+  ["horsies/caller/pg", new URL("../../horsies/src/caller/pg.ts", import.meta.url).href],
+  ["horsies/caller/postgres", new URL("../../horsies/src/caller/postgres.ts", import.meta.url).href],
 ]);
 
 /** The runtime of this process: Bun when `process.versions.bun` is set, else Node. */

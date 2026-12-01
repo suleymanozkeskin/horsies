@@ -431,6 +431,7 @@ export default defineConfig({
 						{
 							label: 'Operations',
 							items: [
+								{ label: 'Send in Your Transaction', slug: 'typescript/operations/send-in-your-transaction' },
 								{ label: 'Rerun', slug: 'typescript/operations/rerun' },
 								{ label: 'Frameworks', slug: 'typescript/guides/frameworks' },
 								{ label: 'Testing', slug: 'typescript/operations/testing' },

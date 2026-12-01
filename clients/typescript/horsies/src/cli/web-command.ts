@@ -23,6 +23,7 @@ import {
   keyHorizonLines,
   parseDeclaredErrorCodes,
 } from "../native/sends/sends.ts";
+import { checkAppDatabases } from "../native/sends/send-in.ts";
 import { unreachable } from "../native/call/never.ts";
 import { allowAll, trustedHeader, trustedHeaderRefusalText, viewOnly } from "../web/auth.ts";
 import type { ActionsSwitch, MonitoringAuthorizationPolicy } from "../web/auth.ts";
@@ -123,6 +124,7 @@ export interface WebCommandDeps {
 /** The dependencies of `web` for the app of `context` in this process, with the check without the live step. */
 export function processWebCommandDeps(context: AppContext): WebCommandDeps {
   const checks = {
+    checkAppDatabases,
     checkAppConfig,
     parseDeclaredErrorCodes,
     checkTaskOptions,

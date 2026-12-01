@@ -606,7 +606,7 @@ Errors (each with `kind`, the code in camelCase, `code` and `message`;
 | `FAMILY_CHECK_FAILED` | `RerunError` | The family row could not be read |
 | `SEAT_RELAY_FULL` | `RerunError` | A `SHARED_THREAD` body only: the seat relay holds its bound of waiting calls. Nothing ran |
 | `DRIVER_FAILED` | `CallerRerunError` | A statement failed in the caller's driver: `statement`, `driverError`. The transaction is aborted: roll it back |
-| `NO_OPEN_TRANSACTION` | `CallerRerunError` | The connection had no open transaction, so the statement did not run; `state` tells why (`idle`, `failedTransaction`, `notConnected`, `unrecognized`) |
+| `NO_OPEN_TRANSACTION` | `CallerRerunError` | The connection had no open transaction, so the statement did not run; `state` tells why (`idle`, `failedTransaction`, `notConnected`, `unrecognized`, `notATransaction`: the root `sql` of postgres.js) |
 | `RESULT_NOT_TEXT` | `CallerRerunError` | The driver gave a column in a format other than text (`column`, `format`), for example a `pg` client with `binary: true`. Roll back |
 
 ### Rerun in the Caller's Transaction
@@ -618,8 +618,8 @@ caller's own writes. After an error, do not commit. Two adapters give a
 
 | Entry | Adapter | Takes |
 |---|---|---|
-| `horsies/rerun/pg` | `pgTransaction(client)` | A `pg` `Client` or `PoolClient` on which the caller ran `BEGIN`. A `Pool` does not compile: each query of a pool can run on another connection |
-| `horsies/rerun/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile |
+| `horsies/caller/pg` | `pgTransaction(client)` | A `pg` `Client` or `PoolClient` on which the caller ran `BEGIN`. A `Pool` does not compile: each query of a pool can run on another connection |
+| `horsies/caller/postgres` | `postgresTransaction(sql)` | The transaction `sql` that `sql.begin` of `postgres` gives its callback. The root `sql` does not compile; at run time it runs nothing (`NO_OPEN_TRANSACTION`) |
 
 `pg` (peer range `>=8.23.1 <8.24.0`) and `postgres` (peer range
 `>=3.4.9 <3.5.0`) are optional peer dependencies. Each adapter imports
@@ -629,7 +629,7 @@ nothing of its driver: it calls the object that the caller passes.
 ```ts
 import type { PoolClient } from "pg";
 import type { Horsies, RerunCommand, RerunEnqueuePolicy } from "horsies";
-import { pgTransaction } from "horsies/rerun/pg";
+import { pgTransaction } from "horsies/caller/pg";
 
 export async function rerunWithAudit(
   app: Horsies,
@@ -658,7 +658,7 @@ export async function rerunWithAudit(
 ```ts
 import type { Sql } from "postgres";
 import type { Horsies, RerunCommand, RerunOutcome, RerunEnqueuePolicy } from "horsies";
-import { postgresTransaction } from "horsies/rerun/postgres";
+import { postgresTransaction } from "horsies/caller/postgres";
 
 /** Thrown inside `sql.begin` so that postgres.js rolls the transaction back. */
 class RerunRolledBack extends Error {
@@ -850,6 +850,6 @@ import {
   type EventTypeName, type EventHandler, type EventHandlerOptions, type EventOf, type HandlerChildStartHook,
   type AnyEvent, type AttemptEnded, type AttemptEnd, type ChildResult, type WorkerDecision, type TaskClaimed,
 } from "horsies";
-import { pgTransaction } from "horsies/rerun/pg";
-import { postgresTransaction } from "horsies/rerun/postgres";
+import { pgTransaction } from "horsies/caller/pg";
+import { postgresTransaction } from "horsies/caller/postgres";
 ```

@@ -22,6 +22,9 @@ function checks(): CoreChecks & { readonly codeLists: string[][] } {
 
   return {
     codeLists,
+    checkAppDatabases: () => {
+      throw new TypeError("not called on a worker thread");
+    },
     checkAppConfig: () => {
       throw new TypeError("not called on a worker thread");
     },

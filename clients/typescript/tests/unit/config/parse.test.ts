@@ -9,6 +9,7 @@ import type { EnvironmentRead } from "../../../horsies/src/config/secret.ts";
 import type { LogFormat, SchemaMode } from "../../../horsies/src/config/process-settings.ts";
 import type { WorkerProfileInput } from "../../../horsies/src/config/worker-profiles.ts";
 import { OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
+import { AppDatabase } from "../../../horsies/src/send-in/app-databases.ts";
 
 const DATABASE_URL = "postgresql://horsies:secret@127.0.0.1:55432/horsies";
 
@@ -346,8 +347,33 @@ describe("parseAppConfig", () => {
     }
 
     assert.equal(Object.isFrozen(parsed.value), true);
-    assert.deepEqual(Object.keys(parsed.value), ["queues", "resendOnTransientError", "schemaMode", "logFormat", "keyHorizon"]);
+    assert.deepEqual(Object.keys(parsed.value), ["queues", "resendOnTransientError", "schemaMode", "logFormat", "keyHorizon", "appDatabases"]);
     assert.equal(JSON.stringify(parsed.value).includes("secret"), false);
     assert.match(parsed.value.coreConfigJson, /secret/);
+  });
+});
+
+describe("the app databases of a config", () => {
+  test("the declared entries are the core's app_databases manifest map, and the parsed config keeps the set", () => {
+    const parsed = parseAppConfig(configWith({ appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() } }), NO_ENVIRONMENT);
+
+    assert.ok(parsed.ok);
+    assert.deepEqual(JSON.parse(parsed.value.coreConfigJson).app_databases, { core: { kind: "SAME_AS_HORSIES_DATABASE" } });
+    assert.deepEqual(parsed.value.appDatabases.names, ["core"]);
+  });
+
+  test("a config that leaves them out declares none, and its text leaves the field to the core's default", () => {
+    const parsed = parseAppConfig(configWith({}), NO_ENVIRONMENT);
+
+    assert.ok(parsed.ok);
+    assert.equal("app_databases" in JSON.parse(parsed.value.coreConfigJson), false);
+    assert.deepEqual(parsed.value.appDatabases.names, []);
+  });
+
+  test("the parse leaves the names to the core's check: a name outside the rule is written as given", () => {
+    const parsed = parseAppConfig(configWith({ appDatabases: { Core: AppDatabase.sameAsHorsiesDatabase() } }), NO_ENVIRONMENT);
+
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.value.appDatabases.names, ["Core"]);
   });
 });

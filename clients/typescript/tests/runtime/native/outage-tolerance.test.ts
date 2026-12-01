@@ -13,6 +13,7 @@ import {
   HELD_RESULTS_BUDGET_BYTES_MAX,
   OUTAGE_DURATION_MS_MAX,
 } from "../../../horsies/src/_catalog/worker_manifest.ts";
+import { checkAppDatabases } from "../../../horsies/src/native/sends/send-in.ts";
 import { checkConfigWithCore, type CoreChecked, type AcceptedConfig } from "../../../horsies/src/app/core-checks.ts";
 import { type AppConfigInput, parseAppConfig } from "../../../horsies/src/config/app-config.ts";
 import { ByteSize, OutageTolerance } from "../../../horsies/src/config/outage-tolerance.ts";
@@ -33,7 +34,7 @@ void requireDevAddon();
 
 const DATABASE_URL = "postgresql://horsies@127.0.0.1:55432/horsies";
 
-const CHECKS = { checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines, keyHorizonLines, keyHorizonCheck };
+const CHECKS = { checkAppDatabases, checkAppConfig, parseDeclaredErrorCodes, checkTaskOptions, crashRuleLines, keyHorizonLines, keyHorizonCheck };
 
 /** A tolerance of 60 s with a budget of 256 MiB. */
 const TOLERATED = OutageTolerance.tolerate({ durationMs: 60_000, heldResultsBudget: ByteSize.mebibytes(256) });

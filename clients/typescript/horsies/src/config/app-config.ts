@@ -5,6 +5,9 @@
 //   source.
 // - `schemaMode`, `logFormat` and `tracing` are not fields of the core's `AppConfig`: the parsed config keeps the first
 //   two with their defaults filled (`process-settings.ts`), and `Horsies.create` reads `tracing`.
+// - `appDatabases` is the core's `app_databases`, written as its manifest map; the parse checks that each value is an
+//   `AppDatabase` (`parseAppDatabases`), and the parsed config keeps the set for `app.sendIn`. `Horsies.create` checks
+//   the names with the core's rule before the core reads the text (`checkAppDatabases`).
 // - The parse checks only what the core's config reader needs before it can read the text (`checked.ts`); the core
 //   checks every rule of the config (the bridge's `checkAppConfig`).
 // - A refusal of the cluster cap has the code `HRS-201`; a refusal of a claim field has the code of the prefetch
@@ -45,6 +48,13 @@ import { type ResilienceConfigInput, resilienceJson } from "./resilience.ts";
 import { type RetentionConfigInput, retentionJson } from "./retention.ts";
 import type { EnvironmentRead } from "./secret.ts";
 import { type WorkerProfileInput, workerProfilesJson } from "./worker-profiles.ts";
+import {
+  type AppDatabase,
+  type AppDatabases,
+  appDatabasesManifest,
+  NO_APP_DATABASES,
+  parseAppDatabases,
+} from "../send-in/app-databases.ts";
 
 /**
  * How a worker claims tasks:
@@ -110,6 +120,12 @@ export type AppConfigInput = QueueConfigInput & {
   readonly schemaMode?: SchemaMode;
   /** The format of the core log records on stderr in the worker, the scheduler, `check` and each worker child. Left out: `{ kind: "textLogs" }`. */
   readonly logFormat?: LogFormat;
+  /**
+   * The databases whose transactions `app.sendIn` joins, by name: `{ core: AppDatabase.sameAsHorsiesDatabase() }`. A
+   * name is 1 to 63 bytes of `[a-z][a-z0-9_]*`; at most 64 entries. Left out: none, and every `app.sendIn` is refused
+   * with `appDatabaseNotDeclared`.
+   */
+  readonly appDatabases?: Readonly<Record<string, AppDatabase>>;
 };
 
 /** A parsed config. The core's config text is not enumerable, so a log of the value never shows a secret. */
@@ -122,6 +138,8 @@ export type AppConfig = {
   readonly keyHorizon: KeyHorizonMicros;
   /** The JSON text of the core's `AppConfig`. It holds the database URLs. */
   readonly coreConfigJson: string;
+  /** The app databases that `app.sendIn` joins. */
+  readonly appDatabases: AppDatabases;
 };
 
 /** A `u32` field of the cluster cap. */
@@ -149,14 +167,17 @@ const SOFT_CAP_PREFETCH_BUFFER: IntegerBound = Object.freeze({
  */
 export function parseAppConfig(input: AppConfigInput, environment: EnvironmentRead): Result<AppConfig, readonly HorsiesError[]> {
   const horizon = checkedKeyHorizon(input.idempotencyKeyHorizon, "idempotencyKeyHorizon");
-  const parsed = coreConfigObject(input, environment, horizon);
+  const appDatabases = checkedAppDatabases(input.appDatabases);
+  const parsed = coreConfigObject(input, environment, horizon, appDatabases);
 
   switch (parsed.kind) {
     case "refused":
       return err(parsed.refusals);
     case "accepted":
-      // The object holds the member of the horizon, so an accepted object comes with an accepted horizon.
-      return horizon.kind === "accepted" ? ok(appConfigOf(input, parsed.value, horizon.value)) : err(horizon.refusals);
+      // The object holds the member of the horizon, so an accepted object comes with it.
+      return horizon.kind === "accepted"
+        ? ok(appConfigOf(input, parsed.value, horizon.value, appDatabases))
+        : err(refusalsOf(horizon));
     default:
       return unreachable(parsed, "parseAppConfig");
   }
@@ -169,6 +190,19 @@ function checkedKeyHorizon(value: Temporal.Duration, path: string): Checked<KeyH
   return parsed.ok
     ? accepted(parsed.value)
     : refused(refusal(HorsiesErrorCode.KEY_HORIZON_INVALID, path, keyHorizonRule(parsed.error), [KEY_HORIZON_HELP]));
+}
+
+/** The refusals of a checked value: none for an accepted one. Pure. */
+function refusalsOf<T>(checked: Checked<T>): readonly HorsiesError[] {
+  return checked.kind === "refused" ? checked.refusals : [];
+}
+
+/**
+ * The app databases of `entries`, none when left out. The core checks the names (`checkAppDatabases`); a value that no
+ * `AppDatabase` constructor made is a `TypeError`. Pure.
+ */
+function checkedAppDatabases(entries: Readonly<Record<string, AppDatabase>> | undefined): AppDatabases {
+  return entries === undefined ? NO_APP_DATABASES : parseAppDatabases(entries);
 }
 
 /** The JSON text of the core's `AppConfig` of a parsed config. Pure. */
@@ -191,6 +225,7 @@ function coreConfigObject(
   input: AppConfigInput,
   environment: EnvironmentRead,
   horizon: Checked<KeyHorizonMicros>,
+  appDatabases: AppDatabases,
 ): Checked<ConfigObject> {
   return checkedObject([
     queueEntries(input),
@@ -214,6 +249,7 @@ function coreConfigObject(
       workerProfilesJson(profiles, "workerProfiles"),
     ),
     entry("resend_on_transient_error", accepted(input.resendOnTransientError === true)),
+    optionalEntry("app_databases", input.appDatabases, (): Checked<ConfigJson> => accepted(appDatabasesManifest(appDatabases))),
   ]);
 }
 
@@ -263,7 +299,12 @@ function claimEntries(claim: ClaimMode | undefined, path: string): Checked<reado
 }
 
 /** The parsed config of an accepted input, its core object and its key horizon. Pure. */
-function appConfigOf(input: AppConfigInput, core: ConfigObject, keyHorizon: KeyHorizonMicros): AppConfig {
+function appConfigOf(
+  input: AppConfigInput,
+  core: ConfigObject,
+  keyHorizon: KeyHorizonMicros,
+  appDatabases: AppDatabases,
+): AppConfig {
   const config = {
     queues: queueSetupOf(input),
     resendOnTransientError: input.resendOnTransientError === true,
@@ -271,6 +312,7 @@ function appConfigOf(input: AppConfigInput, core: ConfigObject, keyHorizon: KeyH
     logFormat: logFormatOf(input.logFormat),
     keyHorizon,
     coreConfigJson: JSON.stringify(core),
+    appDatabases,
   };
 
   return Object.freeze(Object.defineProperty(config, "coreConfigJson", { enumerable: false }));

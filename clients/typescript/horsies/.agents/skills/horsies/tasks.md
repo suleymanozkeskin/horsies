@@ -767,6 +767,78 @@ With `resendOnTransientError: true` in the config, a retryable
 `ENQUEUE_FAILED` is sent again up to 3 times, after 200, 400 and 800 ms, as
 a repeat. A key conflict is never sent again.
 
+## Send in the Caller's Transaction
+
+`app.sendIn({ transaction, database }, contract, input, options?)` sends a
+task with one statement in a transaction that the caller owns, so the task
+commits or rolls back with the caller's own writes. It commits nothing and
+changes no setting. The horsies tables must be in the database of that
+transaction. `database` names an entry of `appDatabases` in the config of
+`Horsies.create`: `{ core: AppDatabase.sameAsHorsiesDatabase() }` (a name
+of 1 to 63 bytes of `[a-z][a-z0-9_]*`, at most 64 entries; the core's check
+refuses another set with `HRS-235` `CONFIG_INVALID_APP_DATABASES`):
+
+<!-- ts-check: alone -->
+```ts
+import type { PoolClient } from "pg";
+import { AppDatabase, defineTask, h, type Horsies } from "horsies";
+import { pgTransaction } from "horsies/caller/pg";
+
+const sendReceipt = defineTask({ name: "send_receipt", input: { orderId: h.int() }, output: h.null() });
+
+// In the config of Horsies.create: appDatabases
+export const appDatabases = { core: AppDatabase.sameAsHorsiesDatabase() };
+
+export async function placeOrder(app: Horsies, client: PoolClient, orderId: number): Promise<string | undefined> {
+  await client.query("BEGIN");
+  await client.query("INSERT INTO orders (id) VALUES ($1)", [orderId]);
+
+  const sent = await app.sendIn({ transaction: pgTransaction(client), database: "core" }, sendReceipt, { orderId });
+
+  if (!sent.ok) {
+    await client.query("ROLLBACK");
+    return undefined;
+  }
+
+  await client.query("COMMIT");
+
+  const answer = await app.commandResult(sent.value.commandId);
+
+  return answer.ok ? answer.value.kind : undefined;
+}
+```
+
+- `Queued.commandId` is the id of the new task; `commandId.text` is its
+  canonical UUID text, and `app.parseCommandId(contract, text)` restores it.
+- `app.commandResult(commandId)`: `commandApplied` (`taskEnqueued` or
+  `taskKeyReplayed`, each with a handle), `commandRefused`
+  (`taskKeyConflict`), or `commandNotRecorded` (not committed, rolled back,
+  or past retention). A send in the horsies database is never
+  `commandPending`.
+- A key that another command holds is `refused` at the call; the
+  transaction stays usable. Every `TaskSendInError` has `code` and
+  `message` (the send-in classes: a `TaskSendInErrorCode`). Every error of
+  the send-in catalog has `transactionAfter` and `retry`: after `ABORTED`
+  or `MAY_HAVE_WRITTEN`, roll back; `WHOLE_TRANSACTION` means run the whole
+  transaction again. The call never resends.
+- A driver error with no SQLSTATE after which the driver reports its
+  connection gone (`pg`: `ECONNRESET`, `Connection terminated`; `postgres.js`: `CONNECTION_CLOSED`, `CONNECTION_ENDED`,
+  `CONNECTION_DESTROYED`, `ECONNRESET`) is `statementFailed` with `sqlState`
+  `connectionLost`: `ABORTED`, `WHOLE_TRANSACTION`. A SQLSTATE wins.
+- A `CommandReadError` has `code` (a `CommandReadErrorCode`), `message` and
+  `retry` (`WHEN_CAUSE_CLEARS` or `NEVER`); `seatRelayFull` has
+  `retryable: true`.
+- A throw from `app.sendIn` (a `CoreError`, a defect) states no
+  after-state: roll the transaction back.
+- In a `SHARED_THREAD` body, `seatRelayFull` comes only before the
+  statement: nothing ran, and the transaction is as it was.
+- The adapters are `horsies/caller/pg` and `horsies/caller/postgres`
+  (`monitoring.md`, Rerun). A `pg` client with no `BEGIN`, or the root
+  `sql` of `postgres.js`, is `transactionNotUsable` with
+  `NO_OPEN_TRANSACTION`, and nothing runs.
+- A database with no horsies schema is `horsiesSchemaMissing`; another
+  horsies database is `transactionOnOtherDatabase`.
+
 ## Reads
 
 ```ts
@@ -995,6 +1067,9 @@ import {
   type SpawnRefused, type StateKey, type WorkflowTaskRuntime, type StoredWorkflowContext,
   // Sends
   type TaskSendOptions, type IdempotencyKey, type SendRetention, type TaskSendError, type RetryableSendError,
+  // Sends in the caller's transaction
+  AppDatabase, type AppTransaction, type Queued, type CommandId, type CommandResult,
+  type TaskSendApplied, type TaskSendRefused, type TaskSendInError, type CommandReadError,
   // Reads
   TaskId, type TaskHandle, type ReadError, type TaskInfo, type TaskAttempt, type Recorded,
 } from "horsies";

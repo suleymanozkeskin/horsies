@@ -39,6 +39,7 @@ import {
   keyHorizonLines,
   parseDeclaredErrorCodes,
 } from "../native/sends/sends.ts";
+import { checkAppDatabases } from "../native/sends/send-in.ts";
 import { prepareWorker, requestWorkerStop, runWorker } from "../native/worker/worker.ts";
 import { appCoreHandle } from "../app/core-access.ts";
 import { type CommandLogging, configureCommandLogging } from "../logging.ts";
@@ -290,6 +291,7 @@ export function processWorkerRunDeps(
     setLogLevel: (level) => commandLogging(level, context.config.logFormat),
     setWorkerPanicRule: () => setPanicRule("ABORT_PROCESS"),
     coreChecks: {
+    checkAppDatabases,
     checkAppConfig,
     parseDeclaredErrorCodes,
     checkTaskOptions,

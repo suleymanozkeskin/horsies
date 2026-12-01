@@ -30,8 +30,8 @@ With Bun:
 bun add horsies
 ```
 
-The package is ES modules only. Its entry points are `horsies`, `horsies/zod`, `horsies/rerun/pg` and
-`horsies/rerun/postgres`.
+The package is ES modules only. Its entry points are `horsies`, `horsies/zod`, `horsies/caller/pg` and
+`horsies/caller/postgres`.
 
 ## Platform packages
 
@@ -57,8 +57,8 @@ macOS on x86_64 has no platform package.
 | Package | Needed for |
 |---------|------------|
 | `zod` | zod schemas in `defineTask` and `defineWorkflow`, and the codecs of `horsies/zod` |
-| `pg` | `horsies/rerun/pg` |
-| `postgres` | `horsies/rerun/postgres` |
+| `pg` | `horsies/caller/pg` |
+| `postgres` | `horsies/caller/postgres` |
 | `@opentelemetry/api` | the spans and the producer metrics of an app that turns on OpenTelemetry tracing |
 
 ## Lint rule

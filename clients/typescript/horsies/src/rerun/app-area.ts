@@ -12,7 +12,7 @@ import type { SeatRelayFullOutcome } from "../seats/relay-full.ts";
 import { addonRerunBridge } from "./bridge.ts";
 import type { RerunRequest } from "./parse.ts";
 import type { RerunBridge } from "./bridge.ts";
-import type { CallerTransaction } from "./caller.ts";
+import type { CallerTransaction } from "../caller/caller.ts";
 import { rerunInApp, rerunInCaller } from "./rerun.ts";
 import type { AppRerunResult, CallerRerunResult } from "./rerun.ts";
 import type { RerunCommand, RerunEnqueuePolicy } from "./types.ts";

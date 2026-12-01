@@ -1,11 +1,11 @@
 // `rerun <task-id> [--reason TEXT]`: run a retained failed task again, in a transaction of the Acme store, with the
-// store's audit row of the rerun in the same transaction (`app.rerunTaskIn` with the `pg` adapter of `horsies/rerun/pg`).
+// store's audit row of the rerun in the same transaction (`app.rerunTaskIn` with the `pg` adapter of `horsies/caller/pg`).
 // The rerun and the audit row commit together, or neither is written.
 
 import { parseArgs } from "node:util";
 
 import { type CallerRerunError, type RerunCommand, type RerunOutcome, type RerunEnqueuePolicy, type Result, TaskId } from "horsies";
-import { pgTransaction } from "horsies/rerun/pg";
+import { pgTransaction } from "horsies/caller/pg";
 
 import type { ShowcaseApp } from "../app.ts";
 import { err, ok } from "../result.ts";

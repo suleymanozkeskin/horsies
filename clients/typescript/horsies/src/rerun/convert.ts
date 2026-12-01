@@ -14,7 +14,7 @@ import type {
   RerunOutcomeRecord,
   SqlTextValue,
 } from "../native/facades/rerun.ts";
-import type { CallerRow, CallerStatement, SqlText } from "./caller.ts";
+import type { CallerRow, CallerStatement, SqlText } from "../caller/caller.ts";
 import { contractViolation, invalidPolicy, type RerunError, type RerunStepRefused } from "./errors.ts";
 import type { RerunOutcome } from "./types.ts";
 

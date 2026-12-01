@@ -30,8 +30,8 @@ describe("entryPointsOf", () => {
     expect(entryPoints.ok && entryPoints.value.map((entry) => entry.specifier)).toEqual([
       "horsies",
       "horsies/zod",
-      "horsies/rerun/pg",
-      "horsies/rerun/postgres",
+      "horsies/caller/pg",
+      "horsies/caller/postgres",
     ]);
   });
 

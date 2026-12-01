@@ -18,7 +18,7 @@ import type {
   CallerRow,
   CallerStatement,
   CallerTransaction,
-} from "../../../horsies/src/rerun/caller.ts";
+} from "../../../horsies/src/caller/caller.ts";
 import type { RerunRequest } from "../../../horsies/src/rerun/parse.ts";
 import type { RerunCommand, RerunEnqueuePolicy } from "../../../horsies/src/rerun/types.ts";
 import type { Result } from "../../../horsies/src/wire/result.ts";

@@ -14,7 +14,7 @@ import type {
   SharedThreadSetting,
   WorkerProfileInput,
 } from "#horsies";
-import { OutageTolerance } from "#horsies";
+import { AppDatabase, OutageTolerance } from "#horsies";
 import { err, ok, type Result } from "../../../horsies/src/wire/result.ts";
 import type { Connection } from "./connection.ts";
 
@@ -188,6 +188,8 @@ export function instanceConfig(instance: Instance, connection: Connection): AppC
     databaseOutageTolerance: OutageTolerance.none(),
     idempotencyKeyHorizon: Temporal.Duration.from({ days: 1 }),
     workerProfiles: workerProfiles(instance),
+    // The horsies tables are in the database of the test's own transactions: a body sends in them (`app.sendIn`).
+    appDatabases: { core: AppDatabase.sameAsHorsiesDatabase() },
   };
 
   switch (instance) {

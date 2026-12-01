@@ -5,9 +5,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { CallerConnectionState, CallerStatement } from "../../../horsies/src/rerun/caller.ts";
-import { pgTransaction } from "../../../horsies/src/rerun/pg.ts";
-import type { PgClient, PgField, PgTextQuery, PgTextResult } from "../../../horsies/src/rerun/pg.ts";
+import type { CallerConnectionState, CallerStatement } from "../../../horsies/src/caller/caller.ts";
+import { pgTransaction } from "../../../horsies/src/caller/pg.ts";
+import type { PgClient, PgField, PgTextQuery, PgTextResult } from "../../../horsies/src/caller/pg.ts";
 
 /** A statement with one parameter of each type, as the core renders them. */
 const STATEMENT: CallerStatement = {
@@ -120,11 +120,78 @@ describe("pgTransaction", () => {
     }
   });
 
-  test("gives a rejection of the driver as driverFailed with the same error", async () => {
-    const driverError = Object.assign(new Error("invalid input syntax for type integer"), { code: "22P02" });
+  test("gives a rejection of the driver as driverFailed with the same error and its SQLSTATE", async () => {
+    const driverError = Object.assign(new Error("invalid input syntax for type integer"), { severity: "ERROR", code: "22P02" });
     const { client } = fakeClient(async () => Promise.reject(driverError));
 
-    assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), { ok: false, error: { kind: "driverFailed", driverError } });
+    assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "22P02" } },
+    });
+  });
+
+  test("pg: an error with no SQLSTATE and the message Connection terminated is connectionLost", async () => {
+    for (const message of ["Connection terminated", "Connection terminated unexpectedly"]) {
+      const driverError = new Error(message);
+      const { client } = fakeClient(async () => Promise.reject(driverError));
+
+      assert.deepEqual(
+        await pgTransaction(client).queryOne(STATEMENT),
+        { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "connectionLost" } } },
+        message,
+      );
+    }
+  });
+
+  test("pg: a socket error ECONNRESET or EPIPE is connectionLost", async () => {
+    for (const code of ["ECONNRESET", "EPIPE"]) {
+      const driverError = Object.assign(new Error(`read ${code}`), { code });
+      const { client } = fakeClient(async () => Promise.reject(driverError));
+
+      assert.deepEqual(
+        await pgTransaction(client).queryOne(STATEMENT),
+        { ok: false, error: { kind: "driverFailed", driverError, sqlState: { kind: "connectionLost" } } },
+        code,
+      );
+    }
+  });
+
+  test("pg: the error of a client that was closed has no public signal and is notADatabaseError", async () => {
+    const driverError = new Error("Client was closed and is not queryable");
+    const { client } = fakeClient(async () => Promise.reject(driverError));
+
+    Object.assign(client, { _ending: true, _ended: true, _queryable: false });
+
+    assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "notADatabaseError" } },
+    });
+  });
+
+  test("pg: an error with no SQLSTATE on an open client is notADatabaseError", async () => {
+    const driverError = new Error("could not encode the parameter");
+    const { client } = fakeClient(async () => Promise.reject(driverError));
+
+    assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "notADatabaseError" } },
+    });
+  });
+
+  test("pg: a SQLSTATE wins over a client that ended: 57P01 stays 57P01", async () => {
+    const driverError = Object.assign(new Error("terminating connection due to administrator command"), {
+      severity: "FATAL",
+      code: "57P01",
+    });
+
+    const { client } = fakeClient(async () => Promise.reject(driverError));
+
+    Object.assign(client, { _ended: true, _queryable: false });
+
+    assert.deepEqual(await pgTransaction(client).queryOne(STATEMENT), {
+      ok: false,
+      error: { kind: "driverFailed", driverError, sqlState: { kind: "database", code: "57P01" } },
+    });
   });
 
   test("runs nothing on a client with no open transaction, and names the state of each status", async () => {

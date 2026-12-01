@@ -51,9 +51,9 @@ const FOUND = { kind: "found", files: SKILL_FILES } as const;
 
 describe("entryPointSpecifiers", () => {
   test("names the import specifier of each entry point, and not package.json", () => {
-    const exportsMap = { ...EXPORTS, "./rerun/pg": { types: "./dist/rerun/pg.d.ts", default: "./dist/rerun/pg.js" } };
+    const exportsMap = { ...EXPORTS, "./caller/pg": { types: "./dist/caller/pg.d.ts", default: "./dist/caller/pg.js" } };
 
-    assert.deepEqual(entryPointSpecifiers(exportsMap), ["horsies", "horsies/zod", "horsies/rerun/pg"]);
+    assert.deepEqual(entryPointSpecifiers(exportsMap), ["horsies", "horsies/zod", "horsies/caller/pg"]);
   });
 
   test("names none for a manifest with no exports map", () => {

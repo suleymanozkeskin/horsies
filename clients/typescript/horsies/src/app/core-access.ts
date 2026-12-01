@@ -72,12 +72,35 @@ export type SendsSeatReply =
  */
 export type RelayAnswer<R> = { readonly kind: "reply"; readonly reply: R } | SeatRelayFullOutcome;
 
+/**
+ * One send in the caller's transaction that the seat relay admitted. It holds one place of the relay's bound of
+ * admitted sends until `end`, so the operations after its statement never meet a full relay.
+ */
+export interface RelayAdmission {
+  /**
+   * Send `operation`, an operation after the statement of this send (the answer of its row, or the classification of
+   * its driver failure), at once and past every bound, and give its reply. Never `seatRelayFull`. A refused core call
+   * rejects with its `CoreError`.
+   */
+  followUp<A extends keyof SeatOperationMap>(
+    area: A,
+    operation: SeatOperationMap[A]["operation"],
+  ): Promise<SeatOperationMap[A]["reply"]>;
+  /** End the send: its place is free again. The send calls it once, after its last operation. */
+  end(): void;
+}
+
+/** The answer of the seat relay to an admission: the admitted send, or `seatRelayFull` (nothing was sent). */
+export type AdmissionAnswer = { readonly kind: "admitted"; readonly admission: RelayAdmission } | SeatRelayFullOutcome;
+
 /** The channel of a seat isolate to its child's main thread. */
 export interface SeatRelay {
   request<A extends keyof SeatOperationMap>(
     area: A,
     operation: SeatOperationMap[A]["operation"],
   ): Promise<RelayAnswer<SeatOperationMap[A]["reply"]>>;
+  /** Admit one send in the caller's transaction, or answer `seatRelayFull` at its bound. Sends nothing. */
+  admit(): AdmissionAnswer;
 }
 
 /**

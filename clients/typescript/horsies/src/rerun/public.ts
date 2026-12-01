@@ -1,6 +1,6 @@
-// The public names of the rerun. `src/index.ts` exports this module. The driver adapters have their
-// own entries: `horsies/rerun/pg` (`src/rerun/pg.ts`) and `horsies/rerun/postgres`
-// (`src/rerun/postgres.ts`).
+// The public names of the rerun. `src/index.ts` exports this module. The driver adapters of a transaction that the
+// caller owns have their own entries: `horsies/caller/pg` (`src/caller/pg.ts`) and `horsies/caller/postgres`
+// (`src/caller/postgres.ts`).
 
 export type {
   RerunCommand,
@@ -47,16 +47,6 @@ export type {
   RerunUnknownStoredFamily,
 } from "./errors.ts";
 
-export type {
-  CallerColumn,
-  CallerConnectionState,
-  CallerQueryFailure,
-  CallerRow,
-  CallerStatement,
-  CallerTransaction,
-  CallerType,
-  SqlText,
-} from "./caller.ts";
 
 export type { CoreFailure } from "../_catalog/error_detail.ts";
 
